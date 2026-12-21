@@ -1,12 +1,32 @@
 # Run the GitLab CE reference UI
 
-The `forge-ce-web` adapter forwards HTTP requests to a running GitLab CE instance. Rails handles pages, sessions and access checks. Use this setup to compare behavior or test individual operations that run in Rust. For a standalone GitCrab instance, follow the [browser asset guide](ce-assets.md).
+The `forge-ce-web` gateway forwards HTTP requests to GitLab FOSS CE 19.6.2. Rails handles pages, sessions and access checks. Use disposable data on this reference server. For a standalone GitCrab instance, follow the [browser asset guide](ce-assets.md).
+
+## Start a local lab
+
+Run these commands from the repository root with Docker Compose v2.
 
 ```sh
-docker compose -f deploy/ce-web.compose.yaml up -d --build
+docker compose -f deploy/ce-web.compose.yaml config --quiet
+docker compose -f deploy/ce-web.compose.yaml up -d --build --wait --wait-timeout 720
 docker compose -f deploy/ce-web.compose.yaml ps
 ```
 
-Once GitLab reports healthy, open `http://localhost:3443`. The initial root password is in `/etc/gitlab/initial_root_password` inside the `gitlab` service. If GitCrab already uses that port, set `FORGE_CE_WEB_PORT=3444` before running Compose and open port 3444. See the [reference configuration](../deploy/ce-web.compose.yaml).
+Open [the sign-in page](http://localhost:3443/users/sign_in). GitLab stores the initial root password in `/etc/gitlab/initial_root_password` inside the `gitlab` container. Keep it out of logs. For a custom port, set `export FORGE_CE_WEB_PORT=3444` before running Compose and open [port 3444](http://localhost:3444/users/sign_in). Leave `FORGE_CE_WEB_PUBLIC_URL` unset for these defaults. For an existing test instance the gateway's public origin must match GitLab's `external_url`.
 
-For an existing test instance, match `--public-url` to the GitLab `external_url`. Check the gateway test report to see which server handled each request. The [embedded components](../frontend/README.md) run on GitCrab.
+The [reference configuration](../deploy/ce-web.compose.yaml) publishes only the gateway, on host loopback. Inside the Compose network the gateway connects to `http://gitlab:8080` (NGINX). Puma listens on `127.0.0.1:8188` inside the GitLab container and keeps its Unix socket for Workhorse. Neither Rails nor PostgreSQL has a published port. Changing the browser port leaves both internal ports unchanged.
+
+## Check the reference server
+
+Run `bash deploy/test-ce-web.sh` with ports 3443 and 3444 free, Bash, GNU timeout, curl, jq and OpenSSL. The test creates a random Compose project with fresh volumes. It starts the default gateway, checks the generated listeners and NGINX readiness, then verifies an authenticated `GET /api/v4/version` and the sign-in form through the gateway. A second start recreates the containers on port 3444 using the same volumes and the same temporary read-only API token. Both starts require a stable Puma process. The final check deliberately forces a port conflict and expects readiness to fail. The test removes its own volumes on exit.
+
+This checks the CE reference and gateway only. Run [GitCrab server tests](../CONTRIBUTING.md#integration-and-browser-tests) separately.
+
+## Diagnose an unhealthy lab
+
+```sh
+docker compose -f deploy/ce-web.compose.yaml exec gitlab gitlab-ctl status puma
+docker compose -f deploy/ce-web.compose.yaml exec gitlab curl --noproxy '*' -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/-/readiness
+```
+
+A cold start can take several minutes. Only HTTP 200 passes readiness. For persistent HTTP 502 responses or a changing Puma PID, check the Puma and NGINX logs inside the container for `EADDRINUSE` or `address already in use`. Check for a conflicting port in the persistent `/etc/gitlab/gitlab.rb`, which loads after the Compose settings. Recreate the containers with the corrected settings and keep the volumes. If the gateway returns HTTP 421, check the browser host and port against the configured public URL.
