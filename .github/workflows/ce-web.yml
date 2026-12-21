@@ -1,0 +1,25 @@
+name: GitLab CE reference lab
+
+on:
+  pull_request:
+    paths:
+      - deploy/ce-web.compose.yaml
+      - deploy/test-ce-web.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ce-web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Check startup, restart and port conflict on GitLab CE 19.6.2
+        run: bash deploy/test-ce-web.sh

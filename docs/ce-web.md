@@ -20,7 +20,7 @@ The [reference configuration](../deploy/ce-web.compose.yaml) publishes only the 
 
 Run `bash deploy/test-ce-web.sh` with ports 3443 and 3444 free, Bash, GNU timeout, curl, jq and OpenSSL. The test creates a random Compose project with fresh volumes. It starts the default gateway, checks the generated listeners and NGINX readiness, then verifies an authenticated `GET /api/v4/version` and the sign-in form through the gateway. A second start recreates the containers on port 3444 using the same volumes and the same temporary read-only API token. Both starts require a stable Puma process. The final check deliberately forces a port conflict and expects readiness to fail. The test removes its own volumes on exit.
 
-This checks the CE reference and gateway only. Run [GitCrab server tests](../CONTRIBUTING.md#integration-and-browser-tests) separately.
+The [reference lab workflow](../.github/workflows/ce-web.yml) runs this check on pull requests that change the Compose file or test. By default the test builds the gateway from the checkout. To reuse a local gateway image, set `CE_WEB_TEST_IMAGE` to its image name. Run [GitCrab server tests](../CONTRIBUTING.md#integration-and-browser-tests) separately.
 
 ## Diagnose an unhealthy lab
 
