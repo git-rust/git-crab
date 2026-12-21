@@ -72,11 +72,20 @@ external_files() {
         -v "$lab-backup:/backup:$backup_mode" "$old" "${@:2}"
 }
 
+# Docker can reset a connection before the service starts listening. Retry only
+# these read-only startup probes. Each caller requires the expected HTTP status.
+startup_probe() {
+    local code
+    code=$(curl -q --noproxy '*' -sS --retry 30 --retry-all-errors --retry-delay 1 \
+        --retry-max-time 60 --max-time 5 -o "$3" -w '%{http_code}' "$1")
+    [[ $code == "$2" ]] || { echo "Expected HTTP $2 from $1, got $code" >&2; return 1; }
+}
+
 start() {
     docker run -d --stop-signal SIGINT --name "$stack-app" "${serve[@]}" -p 127.0.0.1::3030 "$1" >/dev/null
     base="http://$(docker port "$stack-app" 3030/tcp)"
-    curl -q --noproxy '*' -fsS --retry 30 --retry-connrefused --retry-delay 1 --max-time 5 \
-        "$base/health/ready" | jq -e '.database and .storage' >/dev/null
+    startup_probe "$base/health/ready" 200 "$work/ready"
+    jq -e '.database == true and .storage == true' "$work/ready" >/dev/null
     start_registry
 }
 

@@ -23,8 +23,7 @@ start_registry() {
         -e REGISTRY_AUTH_TOKEN_ROOTCERTBUNDLE=/var/lib/registry/issuer.crt \
         "$registry_image" >/dev/null
     registry="http://$(docker port "$stack-registry" 5000/tcp)"
-    [[ $(curl -q --noproxy '*' -sS --retry 10 --retry-connrefused --retry-delay 1 \
-        --max-time 5 -o /dev/null -w '%{http_code}' "$registry/v2/") == 401 ]]
+    startup_probe "$registry/v2/" 401 /dev/null
 }
 
 registry_token() {
