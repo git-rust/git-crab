@@ -11,6 +11,8 @@ services:
         nginx['listen_port'] = 8080
         nginx['listen_https'] = false
         letsencrypt['enable'] = false
+        puma['listen'] = '127.0.0.1'
+        puma['port'] = 8188
         puma['worker_processes'] = 0
         sidekiq['concurrency'] = 4
         prometheus_monitoring['enable'] = false
@@ -20,7 +22,11 @@ services:
       - gitlab_data:/var/opt/gitlab
       - gitlab_assets_19_6_2:/opt/gitlab/embedded/service/gitlab-rails/public/assets
     healthcheck:
-      test: [CMD, curl, --fail, --silent, 'http://127.0.0.1:8080/-/readiness']
+      test:
+        - CMD-SHELL
+        - >-
+          test "$$(curl -q --noproxy '*' -sS -m 8 -o /dev/null -w '%{http_code}'
+          http://127.0.0.1:8080/-/readiness)" = 200
       start_period: 3m
       interval: 15s
       timeout: 10s
