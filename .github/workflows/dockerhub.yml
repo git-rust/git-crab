@@ -93,6 +93,9 @@ jobs:
             --label "org.opencontainers.image.version=$VERSION" .
       - name: Verify readiness, HTTP push and persistence after container replacement
         run: bash deploy/test-image.sh
+      - name: Rehearse upgrade from alpha.1 and recovery on independent volumes
+        timeout-minutes: 10
+        run: bash deploy/test-upgrade.sh
       - name: Package twice and test the standalone installation
         run: |
           bash deploy/package-linux.sh "$GITCRAB_IMAGE" "$VERSION" "$ARCH" assets

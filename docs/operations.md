@@ -109,6 +109,27 @@ Before upgrading, take a verified offline snapshot and record the release, branc
 
 Check readiness, sign-in, Git refs over HTTPS and SSH, and access for an owner, a reader and an outsider. Verify representative LFS objects, attachments, packages and CI artifacts by digest. For an external registry, test pulling by tag and digest and check that unauthorized clients cannot read private images.
 
+### Run the packaged upgrade rehearsal
+
+Run [the same test as the image workflow](../deploy/test-upgrade.sh) on an isolated Linux Docker daemon with Bash, Git, curl, jq, OpenSSL, GNU Coreutils and tar. Use a clean checkout at the candidate commit. The following example tests a local build. For a published candidate, pull its verified index by digest and set `GITCRAB_IMAGE` to that reference instead.
+
+```bash
+revision=$(git rev-parse HEAD)
+export GITCRAB_IMAGE="gitcrab-rehearsal:$revision"
+docker build --target native --provenance=false --tag "$GITCRAB_IMAGE" \
+  --label "org.opencontainers.image.revision=$revision" .
+bash deploy/test-upgrade.sh
+```
+
+The test pins [alpha.1](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.1), PostgreSQL 17 and Distribution by digest. It resolves the candidate to a local image ID before starting any services. Record the printed image IDs, architecture, source revisions, schema versions and measurements with the release. All data is synthetic. The test publishes random loopback ports and removes its own volumes on exit. Keep shell tracing off to protect temporary credentials.
+
+1. On alpha.1, create a private project, a branch and tag, a masked CI variable, an LFS object, an upload, a generic package and a completed job with a trace and ZIP. Exercise the Runner HTTP endpoints directly. Push an OCI manifest to a separate filesystem registry.
+2. Stop writers, save every applied migration and checksum, run an offline backup and verify it with `verify-backup --git-fsck`. Save the registry files and token issuer separately at the same checkpoint.
+3. Start the candidate on the original volumes, verify the migration history, permissions and contents and make an authenticated write. Require alpha.1 to reject the upgraded schema. If both builds have identical migrations, the test temporarily records a synthetic future migration **only in the disposable database**. Fence the candidate and keep its later write separate for reconciliation.
+4. Restore alpha.1 from the read-only backup on another Docker network with fresh volumes. Exercise a full temporary filesystem, an interrupted restore after file publication, a missing registry archive and a wrong CI key. Resume the matching restore and compare refs, the SSH fingerprint, decrypted value, downloaded bytes and access for an owner, a reporter and an outsider. Fetch the OCI manifest by tag and digest and compare the blob before accepting a new authenticated write.
+
+Backup size includes the database dump, repositories, keys and external archive. Restored size combines PostgreSQL database size and the apparent size of the restored files. Backup time covers snapshot creation. Resume time covers registry extraction and the resumed GitCrab restore. Recovery time starts with the interrupted restore and ends at the first successful authenticated project creation, including failure checks, service startup and verification. These timings describe a small test fixture. Measure your own recovery window on an isolated copy before planning maintenance.
+
 ## Rotate keys
 
 **Git SSH host key.** Record the trusted fingerprint from `/help/instance_configuration` or authenticated `GET /api/account`. Stop GitCrab and secure the old `.forge-ssh-host-key` from the repository root. Install a new unencrypted Ed25519 private key there, owned by the service user with mode `0600`. Restart GitCrab and verify the new fingerprint through a trusted channel before updating clients' `known_hosts`. Keep strict host key checking enabled. To roll back, stop GitCrab and restore the previous key. A snapshot also restores the host key from its own point in time.
