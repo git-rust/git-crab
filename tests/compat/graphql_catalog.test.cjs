@@ -144,6 +144,30 @@ test('complete paired evidence separates upstream missing field and pagination d
   assert.equal(compareResponses(docs, ce, forge, run, candidate).differences, 1);
 });
 
+test('pagination must be possible for the observed root even when both sides agree', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const compare = (options) => compareResponses(docs, ce, forge, run, candidate, options);
+  const page = { hasNextPage: false, endCursor: false, nodes: 0 };
+  for (const side of [ce, forge]) side.rows[4].result.pagination = [page];
+  assert.equal(compare().differences, 0);
+
+  for (const side of [ce, forge]) {
+    side.rows[4].result.pagination = [{}];
+    side.rows[5].result.pagination = [page]; // revoked, private root is null
+    side.rows[6].result = { error: 'pagination_contract' };
+  }
+  const missing = ce.rows.find((row) => row.result.error === 'ce_missing_field');
+  missing.result.pagination = [page];
+  assert.throws(() => compare(), /pagination_contract/);
+  const report = compare({ collectFailures: true });
+  assert.equal(report.differences, 4);
+  for (const row of report.rows.slice(4, 7)) {
+    assert.equal(row.ce.failure, 'pagination_contract');
+    assert.equal(row.forge.failure, 'pagination_contract');
+  }
+  assert.equal(report.rows[ce.rows.indexOf(missing)].ce.failure, 'pagination_contract');
+});
+
 test('reject fallback, dropped roles, repeats, wrong run, unexpected errors and lost writes', () => {
   const { docs, ce, forge, run } = pairedFixture();
   assert.throws(() => compareResponses(docs.slice(0, 2), ce, forge, run, candidate));

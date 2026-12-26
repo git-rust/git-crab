@@ -96,35 +96,45 @@ impl Bundle {
     }
 }
 
-fn pagination(value: &Value, out: &mut Vec<Value>) {
+fn pagination(value: &Value, out: &mut Vec<Value>) -> Result<(), &'static str> {
+    const INVALID: &str = "pagination_contract";
     match value {
-        Value::Array(values) => values.iter().for_each(|v| pagination(v, out)),
+        Value::Array(values) => values.iter().try_for_each(|v| pagination(v, out))?,
         Value::Object(object) => {
             if let Some(info) = object.get("pageInfo") {
                 let mut page = json!({});
                 for key in ["hasNextPage", "hasPreviousPage"] {
                     if let Some(flag) = info.get(key) {
-                        assert!(flag.is_boolean());
-                        page[key] = flag.clone();
+                        page[key] = json!(flag.as_bool().ok_or(INVALID)?);
                     }
                 }
                 for key in ["startCursor", "endCursor"] {
                     if let Some(cursor) = info.get(key) {
-                        assert!(cursor.is_string() || cursor.is_null());
+                        if !cursor.is_string() && !cursor.is_null() {
+                            return Err(INVALID);
+                        }
                         page[key] = json!(!cursor.is_null());
                     }
                 }
+                if !info.is_null() && page == json!({}) {
+                    return Err(INVALID);
+                }
                 for key in ["nodes", "edges"] {
                     if let Some(rows) = object.get(key) {
-                        page[key] = json!(rows.as_array().map(Vec::len));
+                        page[key] = if rows.is_null() {
+                            Value::Null
+                        } else {
+                            json!(rows.as_array().ok_or(INVALID)?.len())
+                        };
                     }
                 }
                 out.push(if info.is_null() { Value::Null } else { page });
             }
-            object.values().for_each(|v| pagination(v, out));
+            object.values().try_for_each(|v| pagination(v, out))?;
         }
         _ => {}
     }
+    Ok(())
 }
 
 fn query_result(
@@ -175,7 +185,7 @@ fn query_result(
         summary[key] = json!(if value.is_null() { "null" } else { "present" });
     }
     let mut pages = Vec::new();
-    pagination(&reply["data"], &mut pages);
+    pagination(&reply["data"], &mut pages)?;
     Ok(json!({"error":missing.then_some("denied"),"data":summary,"pagination":pages}))
 }
 
@@ -200,6 +210,30 @@ fn browser_evidence_checks_errors_permissions_and_hides_values() {
     let invalid = json!({"errors":[{"message":"unexpected"}],"data":{"project":null}});
     for reply in [invalid, owner] {
         assert!(query_result("x", &reply, &baseline, true, false).is_err());
+    }
+}
+
+#[test]
+fn malformed_pagination_is_a_redacted_case_failure() {
+    let baseline = json!({"browser_roots":{"x":["project"]}});
+    let observe = |connection: Value| {
+        let reply = json!({"data":{"project":{"groups":[connection]}}});
+        query_result("x", &reply, &baseline, false, false)
+    };
+    let valid = json!({"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]});
+    assert_eq!(
+        observe(valid).unwrap()["pagination"],
+        json!([{"hasNextPage":false,"endCursor":false,"nodes":0}])
+    );
+    for invalid in [
+        json!({"pageInfo":"private"}),
+        json!({"pageInfo":{}}),
+        json!({"pageInfo":{"hasNextPage":"private"}}),
+        json!({"pageInfo":{"startCursor":false}}),
+        json!({"pageInfo":{"hasNextPage":true},"nodes":{"name":"private"}}),
+        json!({"pageInfo":{"endCursor":null},"edges":0}),
+    ] {
+        assert_eq!(observe(invalid), Err("pagination_contract"));
     }
 }
 

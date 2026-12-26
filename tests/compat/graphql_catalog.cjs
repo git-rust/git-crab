@@ -311,12 +311,16 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
           || !isDeepStrictEqual(Object.keys(row.result).sort(), ['data', 'error', 'pagination'])
           || !Array.isArray(row.result.pagination)) {
           const reasons = ['wrong_missing_field_response', 'wrong_denial', 'unexpected_graphql_errors',
-            'missing_data', 'wrong_selection', 'wrong_visibility'];
+            'missing_data', 'wrong_selection', 'wrong_visibility', 'pagination_contract'];
           return invalid(reasons.includes(row.result?.error) ? row.result.error : 'response_contract');
+        }
+        if (row.result.pagination.length && (missing || roots.every((root) => data[root] === 'null'))) {
+          return invalid('pagination_contract');
         }
         for (const page of row.result.pagination) {
           if (page === null) continue;
           if (!page || typeof page !== 'object' || Array.isArray(page)
+            || !['hasNextPage', 'hasPreviousPage', 'startCursor', 'endCursor'].some((key) => Object.hasOwn(page, key))
             || Object.entries(page).some(([field, value]) => ['nodes', 'edges'].includes(field)
               ? value !== null && !(Number.isSafeInteger(value) && value >= 0)
               : !['hasNextPage', 'hasPreviousPage', 'startCursor', 'endCursor'].includes(field)
