@@ -143,6 +143,97 @@ fn guest_project_metadata_distinguishes_empty_and_seeded_repositories() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn mixed_project_page_keeps_guest_markers_independent_when_one_repository_is_unavailable() {
+    use super::deploy_keys::{api, auth_for};
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let reader = auth_for(&db, "reader");
+    let (_app, base) = serve(db.forge(), root.path());
+    let get = |path: &str| api(&base, path, &reader, "GET", None, 200);
+    let user = get("/api/v4/user");
+    let create = |name: &str, seeded: bool, level: Option<i32>, access: &str| {
+        let project = api(
+            &base,
+            "/api/v4/projects",
+            &owner,
+            "POST",
+            Some(json!({
+                "name": name, "visibility":"private", "initialize_with_readme":seeded, "default_branch":"main",
+                "builds_access_level":"disabled", "merge_requests_access_level":"disabled",
+                "repository_access_level":access
+            })),
+            201,
+        );
+        let id = project["id"].as_i64().unwrap();
+        if let Some(level) = level {
+            api(
+                &base,
+                &format!("/api/v4/projects/{id}/members"),
+                &owner,
+                "POST",
+                Some(json!({"user_id":user["id"], "access_level":level})),
+                201,
+            );
+        }
+        id
+    };
+    let offline = create("mixed-offline", true, Some(10), "enabled");
+    // Only this project exists when we locate its bare repository.
+    let repo = fs::read_dir(root.path().join("repos"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "git"))
+        .unwrap();
+    let empty = create("mixed-empty", false, Some(10), "enabled");
+    let reporter = create("mixed-reporter", true, Some(20), "enabled");
+    let seeded = create("mixed-seeded", true, Some(10), "enabled");
+    let disabled = create("mixed-disabled", false, Some(10), "disabled");
+    let hidden = create("mixed-hidden", true, None, "enabled");
+    let ids = [offline, empty, reporter, seeded, disabled];
+    let check = |unavailable: bool| {
+        for simple in [false, true] {
+            let page = get(&format!(
+                "/api/v4/projects?search=mixed-&order_by=id&sort=asc&simple={simple}"
+            ));
+            let rows = page.as_array().unwrap();
+            assert_eq!(rows.len(), ids.len());
+            for (row, id) in rows.iter().zip(ids) {
+                assert_eq!(row["id"], id);
+                if id == reporter {
+                    assert_eq!(row["default_branch"], "main");
+                } else {
+                    assert!(row.get("default_branch").is_none());
+                    assert!(row.get("readme_url").is_none());
+                }
+                if simple || id == disabled || (unavailable && id == offline) {
+                    assert!(row.get("empty_repo").is_none());
+                } else {
+                    assert_eq!(row["empty_repo"], id == empty);
+                }
+            }
+        }
+        let detail = get(&format!("/api/v4/projects/{offline}"));
+        if unavailable {
+            assert!(detail.get("empty_repo").is_none());
+        } else {
+            assert_eq!(detail["empty_repo"], false);
+        }
+        let hidden_path = format!("/api/v4/projects/{hidden}");
+        api(&base, &hidden_path, &reader, "GET", None, 404);
+    };
+    check(false);
+    let moved = root.path().join("offline.git");
+    fs::rename(&repo, &moved).unwrap();
+    check(true);
+    fs::rename(&moved, &repo).unwrap();
+    check(false);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn owner_updates_project_visibility_with_live_access_and_unchanged_refs() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
