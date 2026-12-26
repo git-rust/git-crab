@@ -1,6 +1,5 @@
 use super::{
-    Postgres, TestProcess, checked, expect_failure, fs, json, post, request, serve, sql,
-    wait_for,
+    Postgres, TestProcess, checked, expect_failure, fs, json, post, request, serve, sql, wait_for,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
