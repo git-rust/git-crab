@@ -1,6 +1,6 @@
 use super::{
-    Postgres, TestProcess, checked, expect_failure, fs, json, post, request, serve, sql,
-    wait_for,
+    Postgres, TestProcess, checked, expect_failure, fs, json, post, request, serve, sql, wait_for,
+    worker_phase,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
@@ -28,6 +28,23 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
     let live = tempfile::tempdir().unwrap();
     let root = live.path();
     let db = Postgres::start(root);
+    assert_eq!(worker_phase(&db)["phase"], "stopped");
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT count(*) FROM pg_tables WHERE schemaname='public'"
+        ),
+        "0"
+    );
+    sql(&db, "CREATE ROLE observer LOGIN");
+    let mut unprivileged = db.dsn.clone();
+    unprivileged.set_username("observer").unwrap();
+    expect_failure(
+        db.forge()
+            .env("DATABASE_URL", unprivileged.as_str())
+            .arg("worker-status"),
+        "operator access",
+    );
     let owner = account(&db, root, "owner");
     let revoked = account(&db, root, "revoked");
     let outsider = account(&db, root, "outsider");
@@ -51,6 +68,7 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         ]);
         command
     };
+    assert_eq!(worker_phase(&db)["phase"], "serving");
     expect_failure(&mut freeze(), "database is busy");
     drop(app);
     expect_failure(
@@ -72,6 +90,14 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
     assert_eq!(hold["queues"]["running_jobs"], 1);
     assert_eq!(hold["queues"]["system_hooks"], 1);
     assert_eq!(hold["queues"]["due_schedules"], 1);
+    let check_frozen = |db: &Postgres| {
+        let phase = worker_phase(db);
+        assert_eq!(phase["phase"], "frozen");
+        assert_eq!(phase["checkpoint"], id);
+        assert_eq!(phase["workers_paused"], true);
+        assert!(!phase.to_string().contains(ORIGIN));
+    };
+    check_frozen(&db);
     let verify = || {
         let mut command = cutover(&db, root);
         command.args(["verify", "--checkpoint", id]);
@@ -111,6 +137,31 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
                     .map(|address| format!("http://{address}"))
             })
         });
+        assert_eq!(worker_phase(&db)["phase"], "validate");
+        let monitor = "/api/v4/admin/worker_status";
+        assert_eq!(request(&base, monitor, &[]).0, 401);
+        assert_eq!(request(&base, monitor, &["-H", &outsider]).0, 403);
+        assert_eq!(request(&base, monitor, &["-H", &revoked]).0, 401);
+        assert_eq!(
+            request(&base, monitor, &["-H", &owner, "--json", "{}"]).0,
+            405
+        );
+        let (code, body) = request(&base, monitor, &["-H", &owner]);
+        assert_eq!(code, 200);
+        let held: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(held["phase"], "validate");
+        assert_eq!(held["workers_paused"], true);
+        assert_eq!(held["checkpoint"], id);
+        assert_eq!(held["active_transfers"], 0);
+        assert_eq!(held["queues"]["system_webhook"]["depth"], 1);
+        assert!(
+            held["queues"]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|q| q["state"] == "paused" && q["last_success_unix_seconds"].is_null())
+        );
+        assert!(!body.contains("http") && !body.contains("owner"));
         let (status, body) = request(&base, &project_path, &["-H", &owner]);
         assert_eq!(status, 200);
         assert!(body.contains("https://rehearsal.example.invalid/owner/hold.git"));
@@ -172,6 +223,7 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
             .arg("--repos")
             .arg(restored.path().join("repos")),
     );
+    check_frozen(&target);
     let resume = |user: &str| {
         let mut command = cutover(&target, restored.path());
         command.args([
@@ -207,6 +259,11 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         resume("owner").arg("--source-isolated"),
         "no frozen checkpoint",
     );
+    let resumed = worker_phase(&target);
+    assert_eq!(resumed["phase"], "stopped");
+    assert_eq!(resumed["workers_paused"], false);
+    assert!(resumed["checkpoint"].is_null());
+    check_frozen(&db);
     checked(target.forge().args(["create-user", "target-only"]));
     stopped();
     assert_eq!(

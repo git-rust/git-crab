@@ -1,3 +1,4 @@
+pub(crate) mod phase;
 pub(crate) mod workers;
 
 use crate::App;

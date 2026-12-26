@@ -16,7 +16,7 @@ use url::Url;
 use uuid::Uuid;
 
 // Shared by CLI tools and the HTTP process. An offline backup or restore needs exclusive access.
-const MAINTENANCE_KEY: i64 = 0x466f726765;
+pub(crate) const MAINTENANCE_KEY: i64 = 0x466f726765;
 pub async fn lease(db: &PgPool, exclusive: bool) -> Result<PoolConnection<Postgres>> {
     let mut conn = db.acquire().await?;
     let query = if exclusive {

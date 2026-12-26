@@ -11,9 +11,10 @@ use axum::{
 };
 use chrono::Utc;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use std::{
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicI64, AtomicU64, Ordering::Relaxed},
@@ -173,15 +174,20 @@ fn push_sample(root: &Path) -> io::Result<(Sample, bool)> {
     Ok((sample, false))
 }
 
+pub(crate) enum Mode {
+    Serving(usize),
+    Frozen(Uuid),
+}
+
 impl Workers {
-    async fn sample(&self, app: &App) -> WebResult<Value> {
+    async fn sample(&self, db: &PgPool, repos: &Arc<PathBuf>, mode: Mode) -> WebResult<Value> {
         let mut cache = self.snapshot.lock().await;
         if let Some((at, value)) = &*cache
             && at.elapsed() < Duration::from_secs(2)
         {
             return Ok(value.clone());
         }
-        let mut tx = app.db.begin().await.map_err(internal)?;
+        let mut tx = db.begin().await.map_err(internal)?;
         sqlx::query("SET LOCAL statement_timeout='750ms'")
             .execute(&mut *tx)
             .await
@@ -191,7 +197,7 @@ impl Workers {
             .await
             .map_err(|_| BUSY)?;
         tx.rollback().await.map_err(internal)?;
-        let root = app.repos.clone();
+        let root = repos.clone();
         let guard = self.disk.clone().try_lock_owned().map_err(|_| BUSY)?;
         let (mut push, partial) = tokio::task::spawn_blocking(move || {
             let _guard = guard;
@@ -214,20 +220,46 @@ impl Workers {
             queues[&sample.queue] = beat.summary(&sample, now, grace, sample.depth > 1000);
         }
         let lease = self.lease.success.load(Relaxed);
-        let value = json!({"sampled_at_unix_seconds":now,"phase":"serving",
+        let (phase, checkpoint, transfers, limit) = match mode {
+            Mode::Serving(active) => ("serving", None, active, TRANSFER_LIMIT),
+            Mode::Frozen(id) => {
+                for queue in queues
+                    .as_object_mut()
+                    .expect("fixed queue map")
+                    .values_mut()
+                {
+                    queue["state"] = json!("paused");
+                }
+                ("validate", Some(id), 0, 0)
+            }
+        };
+        let value = json!({"sampled_at_unix_seconds":now,"phase":phase,
+            "checkpoint":checkpoint,"workers_paused":checkpoint.is_some(),
             "lease_last_success_unix_seconds":(lease>0).then_some(lease),
-            "active_transfers":TRANSFER_LIMIT.saturating_sub(app.transfers.available_permits()),
-            "transfer_limit":TRANSFER_LIMIT,"queues":queues});
+            "active_transfers":transfers,"transfer_limit":limit,"queues":queues});
         *cache = Some((Instant::now(), value.clone()));
         Ok(value)
+    }
+
+    pub(crate) async fn response(
+        &self,
+        db: &PgPool,
+        repos: &Arc<PathBuf>,
+        mode: Mode,
+    ) -> WebResult<Response> {
+        let value = tokio::time::timeout(Duration::from_secs(2), self.sample(db, repos, mode))
+            .await
+            .map_err(|_| BUSY)??;
+        Ok(([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response())
     }
 }
 
 pub(crate) async fn response(app: &App) -> WebResult<Response> {
-    let value = tokio::time::timeout(Duration::from_secs(2), app.probe.workers.sample(app))
+    let transfers = TRANSFER_LIMIT.saturating_sub(app.transfers.available_permits());
+    app.probe
+        .workers
+        .response(&app.db, &app.repos, Mode::Serving(transfers))
         .await
-        .map_err(|_| BUSY)??;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response())
 }
 
 #[cfg(test)]

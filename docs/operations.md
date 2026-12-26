@@ -74,22 +74,19 @@ The operator response reports the serving phase, sample time, most recent databa
 
 ### Recognize a maintenance hold
 
-During an offline backup, restore, exclusive import or key rotation all serving workers are expected to stop. The HTTP status endpoint is then unavailable. A database operator can identify the phase from the exclusive maintenance lease in the target database.
+Run `gitcrab worker-status` against the target database using the database owner or an operator with `pg_read_all_stats` and SELECT access to `public.forge_cutover`. It only reads PostgreSQL metadata and the checkpoint UUID. It never acquires the maintenance lease, opens storage or migrates a database. This works even before a fresh restore has created any tables. Record the timestamp and checkpoint UUID in the private incident record. Avoid using UUIDs as metric labels.
 
-```sql
-SELECT CASE a.application_name
-  WHEN 'gitcrab:backup' THEN 'backup'
-  WHEN 'gitcrab:restore' THEN 'restore'
-  WHEN 'gitcrab:import' THEN 'import'
-  WHEN 'gitcrab:key-rotation' THEN 'key-rotation'
-  ELSE 'exclusive maintenance'
-END AS phase
-FROM pg_locks l JOIN pg_stat_activity a USING (pid)
-WHERE l.locktype='advisory' AND l.classid=70 AND l.objid=1869768549
-  AND l.mode='ExclusiveLock' AND l.granted AND a.datname=current_database();
-```
+| Phase | Interpretation |
+| --- | --- |
+| `serving` | A serving process holds a shared lease. Confirm readiness and live progress separately. |
+| `backup`, `restore`, `import`, `key-rotation` | An exclusive operation is active. All serving workers are expected to pause. The checkpoint field is null during restore until the operation releases its lease. |
+| `freeze`, `verify`, `validate`, `effects`, `resume` | A [cutover operation](migration.md) holds the lease. Wait for successful completion and compare the durable checkpoint. |
+| `frozen` | A committed write fence survives process restarts and restores. Confirm the UUID on each copy. All serving workers stay paused. |
+| `stopped`, `unknown` | No serving lease or confirmed maintenance phase. Check for an interrupted operation or unexpected lock holder and investigate missing probes. |
 
-Suppress worker alerts only for a confirmed maintenance window. An external write freeze before the offline command starts requires a separate maintenance record. If the lease disappears unexpectedly, investigate the command's exit and verify storage before restarting. After a restore, complete the checks below and monitor the first successful worker cycles.
+During `cutover validate`, the administrator endpoint runs on the isolated listener. It returns `phase=validate`, `workers_paused=true`, the checkpoint, zero transfer capacity and `state=paused` for every queue. Age and depth stay observable without starting workers or recording a successful cycle. A normal serving snapshot reports `workers_paused=false`.
+
+Suppress worker alerts only when `workers_paused=true` agrees with an approved maintenance window. Session names are observational and cannot establish authorization. An external write freeze before the offline command starts requires a separate maintenance record. A missing lease never proves a successful restore. Check the command result, verify storage and complete the recovery checks below before restarting. Confirm a fresh lease timestamp and successful cycles on the approved side. Keep the source fenced.
 
 ## Backup and restore
 
