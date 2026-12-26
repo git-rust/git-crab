@@ -73,7 +73,10 @@ const PAGES: &[&str] = &[
 ];
 
 pub fn is_page(path: &str) -> bool {
-    PAGES.contains(&path) || path.starts_with("/groups/") || super::profiles::is_page(path)
+    PAGES.contains(&path)
+        || path.starts_with("/groups/")
+        || path.starts_with("/explore/projects/topics/")
+        || super::profiles::is_page(path)
 }
 
 pub fn routes() -> Router<App> {
@@ -118,6 +121,10 @@ pub fn routes() -> Router<App> {
         .route("/{owner}/{project}/-/activity", get(activity::project_feed))
         .merge(super::profiles::routes())
         .route("/dashboard/groups.json", get(groups::browser_list))
+        .route(
+            "/explore/projects/topics/{topic}",
+            get(super::topics::web::page),
+        )
         .route("/explore/groups.json", get(groups::browser_list))
         .route("/api/dashboard/groups", get(groups::list))
         .route("/{group}", get(groups::namespace))

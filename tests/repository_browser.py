@@ -52,6 +52,33 @@ def pipeline_template(page, project, base):
     editor.close()
 
 
+def topic_links(browser, project):
+    for width, height in ((1440, 900), (390, 844)):
+        with browser.new_context(locale="en-US", viewport={"width": width, "height": height}) as context:
+            page = context.new_page()
+            page.goto(project.web_url)
+            topics = page.get_by_test_id("project_topic_list")
+            expect(topics.locator("a:visible")).to_have_count(3)
+            more = topics.get_by_role("button", name="Show 2 more")
+            more.focus()
+            more.press("Enter")
+            expect(topics.locator("a:visible")).to_have_count(5)
+            expect(more).not_to_be_visible()
+            link = topics.get_by_role("link", name="language/rus...")
+            expect(link).to_have_attribute("href", "/explore/projects/topics/language%252Frust%252Bweb")
+            link.click()
+            expect(page.get_by_role("heading", name="Projects with this topic")).to_be_visible()
+            project_link = page.get_by_test_id("projects-list").locator('a.project[href="/owner/repository-browser"]')
+            expect(project_link).to_have_attribute("href", "/owner/repository-browser")
+            field = page.get_by_role("searchbox", name="Filter by name")
+            field.fill("missing")
+            field.press("Enter")
+            expect(project_link).to_have_count(0)
+            field.fill("browser")
+            field.press("Enter")
+            expect(project_link).to_have_count(1)
+
+
 def exercise(root):
     env = os.environ | {
         "GIT_AUTHOR_NAME": "File Owner", "GIT_AUTHOR_EMAIL": "owner@example.invalid",
@@ -64,7 +91,10 @@ def exercise(root):
                   for u in ("owner", "visitor")}
         with smoke.application(root, env) as base, sync_playwright() as pw:
             gl = gitlab.Gitlab(base, private_token=tokens["owner"])
-            project = gl.projects.create({"name": "repository-browser", "visibility": "public", "initialize_with_readme": True})
+            project = gl.projects.create({
+                "name": "repository-browser", "visibility": "public", "initialize_with_readme": True,
+                "topics": ["alpha", "beta", "docs", "language/rust+web", "test"],
+            })
             git_auth = smoke.auth("owner", tokens["owner"])
             clone = root / "checkout"
             smoke.git(env, "clone", project.http_url_to_repo, clone, credentials=git_auth)
@@ -162,7 +192,9 @@ def exercise(root):
 
             expect.set_options(timeout=20000)
             browser = pw.chromium.launch(executable_path=os.environ["CHROMIUM"])
-            page = browser.new_page(locale="en-US")
+            topic_links(browser, project)
+            context = browser.new_context(locale="en-US")
+            page = context.new_page()
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.goto(url)
@@ -375,6 +407,7 @@ def exercise(root):
                 expect(tab.get_by_test_id("file-tree-table")).to_have_count(0)
                 assert requests.get(private_blob, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
             assert not errors, errors
+            context.close()
             browser.close()
 
 

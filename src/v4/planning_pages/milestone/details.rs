@@ -18,7 +18,6 @@ struct Item {
     project_path: String,
     iid: i64,
     title: String,
-    author: String,
     assignee_name: Option<String>,
     assignee_id: Option<i64>,
     labels: sqlx::types::Json<Vec<Badge>>,
@@ -97,14 +96,14 @@ impl Item {
 struct Contents {
     issues: Vec<Item>,
     reviews: Vec<Item>,
-    users: BTreeSet<String>,
+    participants: BTreeSet<i64>,
     labels: BTreeMap<(String, i64), (Badge, usize, usize)>,
 }
 
 impl Contents {
     async fn load(app: &App, ctx: &Context, m: &Milestone) -> WebResult<Self> {
         let issues=sqlx::query_as::<_,Item>("SELECT f.project_id,p.owner||'/'||p.name AS project_path,
-            f.iid,f.title,f.author,f.assignee_name,f.assignee_id,p.display_name AS project_title,f.confidential,
+            f.iid,f.title,f.assignee_name,f.assignee_id,p.display_name AS project_title,f.confidential,
             (SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.name),'[]') FROM issue_labels x
                 JOIN project_labels l ON l.id=x.label_id
                 WHERE x.project_id=p.id AND x.issue_iid=f.iid
@@ -117,7 +116,7 @@ impl Contents {
         let mut reviews = Vec::new();
         if m.reviews > 0 {
             reviews=sqlx::query_as::<_,Item>("SELECT r.project_id,p.owner||'/'||p.name AS project_path,
-                r.iid,r.title,r.author,r.assignee_name,r.assignee_id,p.display_name AS project_title,false AS confidential,
+                r.iid,r.title,r.assignee_name,r.assignee_id,p.display_name AS project_title,false AS confidential,
             (SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.name),'[]') FROM review_labels x
                 JOIN project_labels l ON l.id=x.label_id
                 WHERE x.project_id=p.id AND x.review_iid=r.iid
@@ -149,11 +148,9 @@ impl Contents {
                 }
             }
         }
-        let mut users = BTreeSet::new();
-        for row in issues.iter().chain(&reviews) {
-            users.insert(row.author.clone());
-            users.extend(row.assignee_name.iter().cloned());
-        }
+        // Milestoneish#issue_participants_visible_by_user counts only assignees
+        // of issues the viewer can read, once per account.
+        let participants = issues.iter().filter_map(|row| row.assignee_id).collect();
         let mut labels = BTreeMap::new();
         for row in &issues {
             for label in row.labels.iter() {
@@ -170,7 +167,7 @@ impl Contents {
         Ok(Self {
             issues,
             reviews,
-            users,
+            participants,
             labels,
         })
     }
@@ -281,7 +278,7 @@ pub(super) async fn show(app: &App, ctx: &Context, m: &Milestone, path: &str) ->
         closed_reviews = closed,
         merged_reviews = merged,
         open_reviews = contents.reviews.len() - closed - merged,
-        participants = contents.users.len(),
+        participants = contents.participants.len(),
         labels = contents.labels.len(),
         estimate = estimate,
         spent = spent,
@@ -341,6 +338,20 @@ fn columns(path: &str, milestone: &str, items: &[Item], reviews: bool) -> String
     html
 }
 
+fn participant(username: &str, display: &str, id: i64) -> String {
+    let user = escape(username);
+    let title = escape(display);
+    let label = if display.chars().count() > 40 {
+        let prefix: String = display.chars().take(37).collect();
+        format!("{}...", escape(&prefix))
+    } else {
+        title.clone()
+    };
+    format!(
+        r#"<li><a href="/{user}" title="{title}" class="gl-flex"><img class="avatar s32 gl-mr-3" alt="" src="/api/v4/users/{id}/avatar"><div class="gl-flex gl-flex-col"><strong>{label}</strong><small class="gl-text-default">{user}</small></div></a></li>"#
+    )
+}
+
 pub(super) async fn tab(
     app: &App,
     ctx: &Context,
@@ -354,11 +365,16 @@ pub(super) async fn tab(
         "merge_requests.json" => Ok(columns(path, &m.title, &contents.reviews, true)),
         "participants.json" => {
             let mut html = String::from(r#"<ul class="bordered-list">"#);
-            let users:Vec<(String,String,i64)>=sqlx::query_as("SELECT username,coalesce(display_name,username),api_id FROM accounts WHERE username=ANY($1) ORDER BY username")
-                .bind(contents.users.into_iter().collect::<Vec<_>>()).fetch_all(&app.db).await.map_err(internal)?;
+            let users: Vec<(String, String, i64)> = sqlx::query_as(
+                "SELECT username,coalesce(display_name,username),api_id FROM accounts
+                 WHERE api_id=ANY($1) ORDER BY username",
+            )
+            .bind(contents.participants.into_iter().collect::<Vec<_>>())
+            .fetch_all(&app.db)
+            .await
+            .map_err(internal)?;
             for (name, display, id) in users {
-                let user = escape(&name);
-                html.push_str(&format!(r#"<li><a href="/{user}" class="gl-flex"><img class="avatar s32 gl-mr-3" alt="" src="/api/v4/users/{id}/avatar"><div class="gl-flex gl-flex-col"><strong>{}</strong><small class="gl-text-default">{user}</small></div></a></li>"#,escape(&display)));
+                html.push_str(&participant(&name, &display, id));
             }
             html.push_str("</ul>");
             Ok(html)
@@ -386,5 +402,21 @@ pub(super) async fn tab(
             Ok(html)
         }
         _ => Err(missing()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::participant;
+
+    #[test]
+    fn participant_truncates_before_escaping_and_keeps_the_full_title() {
+        let prefix = "é".repeat(36);
+        let full = format!("{prefix}&<>");
+        let row = participant("reader", &format!("{full}x"), 7);
+        assert!(row.contains(&format!("<strong>{prefix}&amp;&lt;&gt;x</strong>")));
+        let row = participant("reader", &format!(r#"{full}x""#), 7);
+        assert!(row.contains(&format!("<strong>{prefix}&amp;...</strong>")));
+        assert!(row.contains(&format!(r#"title="{prefix}&amp;&lt;&gt;x&quot;""#)));
     }
 }

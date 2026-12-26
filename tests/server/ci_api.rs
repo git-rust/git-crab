@@ -760,6 +760,51 @@ fn topic_search_and_detail_use_stable_ids_and_visible_project_counts() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_topic_links_show_only_visible_matches() {
+    project("", |owner, reporter, p| {
+        let term = "language/rust+web";
+        let topic = "/explore/projects/topics/language%252Frust%252Bweb";
+        let other = owner.post(
+            "/api/v4/projects",
+            json!({"name":"private-match","visibility":"private","topics":[term]}),
+        );
+        let other_id = other["id"].as_i64().unwrap();
+        reporter.expect("GET", topic, None, 404);
+        let topics = json!(["ab", "cde", "fgh", term, "untrusted <tag> & value"]);
+        owner.put(p, json!({"topics":topics}));
+        let overview = reporter.expect("GET", "/owner/gate", None, 200);
+        assert!(overview.contains(r#"data-testid="project_topic_list""#));
+        assert!(overview.contains(r#"aria-label="Show 2 more""#));
+        assert!(overview.contains(&format!(r#"href="{topic}""#)));
+        assert!(overview.contains(r#"title="untrusted &lt;tag&gt; &amp; value""#));
+        assert!(!overview.contains("untrusted <tag>"));
+        let visible = reporter.expect("GET", topic, None, 200);
+        assert!(visible.contains("Projects with this topic"));
+        assert!(visible.contains(r#"href="/owner/gate""#));
+        assert!(!visible.contains("private-match"));
+        let both = owner.expect("GET", topic, None, 200);
+        assert!(both.contains(r#"href="/owner/private-match""#));
+        assert!(both.contains(r#"href="/owner/gate""#));
+        let filtered = owner.expect("GET", &format!("{topic}?name=gate"), None, 200);
+        assert!(filtered.contains(r#"href="/owner/gate""#));
+        assert!(!filtered.contains("private-match"));
+        let short = owner.expect("GET", &format!("{topic}?name=ga"), None, 200);
+        assert!(short.contains("Enter at least three characters"));
+        owner.expect("GET", &format!("{topic}?page=0"), None, 400);
+        let user = reporter.get("/api/v4/user");
+        owner.expect("DELETE", &format!("{p}/members/{}", user["id"]), None, 204);
+        reporter.expect("GET", topic, None, 404);
+        owner.put(p, json!({"topics":[]}));
+        owner.put(
+            &format!("/api/v4/projects/{other_id}"),
+            json!({"topics":[]}),
+        );
+        owner.expect("GET", topic, None, 404);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn feature_flags_settings_enforce_current_role_and_privileged_changes() {
     project("", |owner, member, p| {
         let path = format!("{p}/feature_flags_settings");
