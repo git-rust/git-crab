@@ -48,6 +48,68 @@ fn merged_at_is_explicit_and_survives_repeated_reads() {
     });
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn native_merge_user_is_the_actor_who_accepted_the_request() {
+    with_project(|owner, developer, project| {
+        let merger = owner.get("/api/v4/user");
+        let author = developer.get("/api/v4/user");
+        assert_ne!(merger["id"], author["id"]);
+        let commit = owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        developer.expect("GET", &list, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":author["id"],"access_level":30}),
+        );
+        let mr = developer.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        assert_eq!(mr["author"]["id"], author["id"]);
+        let path = format!("{list}/{}", mr["iid"]);
+        let pending = |row: &Value, state: &str| {
+            assert_eq!(row["state"], state);
+            for key in ["merge_user", "merged_by"] {
+                assert_eq!(row.get(key), Some(&Value::Null), "{key}");
+            }
+        };
+        pending(&mr, "opened");
+        pending(&owner.get(&path), "opened");
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            pending(&owner.put(&path, json!({"state_event":event})), state);
+            pending(&developer.get(&path), state);
+        }
+        let merged = owner.put(&format!("{path}/merge"), json!({"sha":commit["id"]}));
+        for row in [
+            merged,
+            developer.get(&path),
+            owner.get(&path),
+            developer.get(&path),
+        ] {
+            assert_eq!(row["state"], "merged");
+            assert!(row["merged_at"].is_string());
+            assert_eq!(row["author"]["id"], author["id"]);
+            let user = &row["merge_user"];
+            assert_eq!(user, &row["merged_by"]);
+            assert_eq!(user["id"], merger["id"]);
+            assert_eq!(user["username"], merger["username"]);
+            assert_eq!(user["state"], "active");
+            assert_eq!(user["locked"], false);
+            assert!(user.get("public_email").is_some());
+            for private in ["email", "last_sign_in_at", "current_sign_in_at"] {
+                assert!(user.get(private).is_none());
+            }
+        }
+    });
+}
+
 fn with_project(run: impl FnOnce(Api, Api, &str)) {
     let dir = tempfile::tempdir().unwrap();
     let db = Postgres::start(dir.path());

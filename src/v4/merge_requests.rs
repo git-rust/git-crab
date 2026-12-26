@@ -131,6 +131,52 @@ impl Row {
         }
         body
     }
+    async fn accepted_by(
+        &self,
+        app: &App,
+        project: &Project,
+        repo: &Repo,
+    ) -> WebResult<Option<(DateTime<Utc>, Value)>> {
+        // Match the visibility rules for a resource bot that created a membership.
+        type Event = (
+            DateTime<Utc>,
+            i64,
+            String,
+            String,
+            Option<String>,
+            bool,
+            bool,
+        );
+        let event: Option<Event> = sqlx::query_as(&format!(
+            "SELECT a.created_at,u.api_id,u.username,
+                    CASE WHEN u.resource_bot AND NOT EXISTS (
+                        SELECT FROM resource_token_bots b LEFT JOIN namespaces n ON n.id=b.namespace_id
+                        WHERE b.username=u.username AND (b.project_id=$2 OR n.visibility='public'
+                            OR (n.visibility='internal' AND forge_can_read_internal($3))
+                            OR EXISTS(SELECT FROM namespace_membership h
+                                      WHERE h.namespace_id=n.id AND h.actor=$3))
+                    ) THEN '****' ELSE coalesce(u.display_name,u.username) END,
+                    CASE WHEN NOT u.resource_bot THEN {} END,u.blocked,
+                    coalesce(u.login_locked_until>statement_timestamp(),false)
+             FROM review_activity a JOIN accounts u ON u.username=a.actor
+             WHERE a.review_id=$1 AND a.action='accepted'",
+            super::profiles::PUBLIC_EMAIL
+        ))
+        .bind(self.id)
+        .bind(project.id)
+        .bind(&repo.actor)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?;
+        Ok(
+            event.map(|(at, id, username, name, email, blocked, locked)| {
+                let mut user =
+                    super::profiles::public_account(app, id, &username, name, email, blocked);
+                user["locked"] = Value::Bool(locked);
+                (at, user)
+            }),
+        )
+    }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {
         let status = self.status(app, repo).await?;
         let Json(mut body) = self.detail_at(app, project, repo, &status).await?;
@@ -152,17 +198,19 @@ impl Row {
         if status.archive.is_none() {
             // The merge endpoint loads its row before publishing. Read the accepted
             // event after settlement, as for the GraphQL mergedAt field.
-            let merged_at = if status.state == "merged" {
-                sqlx::query_scalar::<_, DateTime<Utc>>(
-                    "SELECT created_at FROM review_activity WHERE review_id=$1 AND action='accepted'",
-                )
-                .bind(self.id)
-                .fetch_optional(&app.db)
-                .await
-                .map_err(internal)?
+            let accepted = if status.state == "merged" {
+                self.accepted_by(app, project, repo).await?
             } else {
                 None
             };
+            let merged_at = accepted.as_ref().map(|(at, _)| *at);
+            // An open import need not have an archive or a local creator event.
+            // There is no separate scheduled merge user on a native request.
+            if self.native_opened || accepted.is_some() {
+                let actor = accepted.map_or(Value::Null, |(_, user)| user);
+                body["merged_by"] = actor.clone();
+                body["merge_user"] = actor;
+            }
             let stamp = merged_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true));
             body["merged_at"] = json!(stamp);
         }
