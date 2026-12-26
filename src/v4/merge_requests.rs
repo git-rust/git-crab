@@ -182,6 +182,8 @@ impl Row {
             .0
             .detailed_status();
         body["detailed_merge_status"] = json!(detailed);
+        // A closed request or an unmet policy alone is not a Git conflict.
+        body["has_conflicts"] = json!(detailed == "conflict");
         body["merge_status"] = json!(match detailed {
             "mergeable" => "can_be_merged",
             "unchecked" => "unchecked",
