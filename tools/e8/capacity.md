@@ -171,9 +171,11 @@ The evaluator checks each raw `ci.pipeline` row against the
 warm-ups and 20 timed pipelines. Each row must report the integer
 `bytes` in the profile (`ci_payload_bytes`, currently 65,536). Each `queue_ms` must equal the sum of
 the producer and consumer queue times at microsecond precision, even
-when a wrong value would leave the p95 unchanged. It recomputes the three
-nearest-rank queue percentiles independently for each series. Only the
-timed queue p95 enters the comparison.
+when a wrong value would leave the p95 unchanged. The two jobs run in
+[successive stages](../e7/ci.yml), so their combined queue time must fit
+inside the observed pipeline duration. Submission can overlap the first
+queue. The evaluator recomputes the three nearest-rank queue percentiles
+independently for each series. Only the timed queue p95 enters the comparison.
 
 Every generic package publication and download must report the profile's
 65,536 bytes, including warm-ups. The [Registry client](../e7/registry.sh)

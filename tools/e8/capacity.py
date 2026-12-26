@@ -122,6 +122,7 @@ def queue_series(raw, metrics, expected):
                 and elapsed > 0 and micros(row.get("submit_ms")) <= elapsed, "invalid CI sample")
         total = micros(row.get("producer_queue_ms")) + micros(row.get("consumer_queue_ms"))
         require(total == micros(row.get("queue_ms")), "inconsistent CI queue")
+        require(total <= elapsed, "CI queue exceeds pipeline duration")
         totals.append(total)
         active += elapsed
     require(len(totals) == expected, "incomplete CI series")

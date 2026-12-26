@@ -285,6 +285,19 @@ class Capacity(unittest.TestCase):
         row["bytes"] = size
         c.check_queues(data, self.report)
 
+    def test_sequential_job_queues_fit_inside_the_measured_pipeline(self):
+        data = ci_input(self.report)
+        row = data["rounds"]["B"]["raw"]["forge"]["load"][-1]
+        queue = self.report["rounds"]["B"]["load"]["forge"]["ci.pipeline"]["queue_ms"]
+        # One outlier changes p99 but leaves the timed p95 unchanged.
+        row.update(producer_queue_ms=4, consumer_queue_ms=4, queue_ms=8)
+        queue["p99_ms"] = 8
+        c.check_queues(data, self.report)
+        row.update(producer_queue_ms=4.001, queue_ms=8.001)
+        queue["p99_ms"] = 8.001
+        with self.assertRaisesRegex(ValueError, "queue exceeds pipeline"):
+            c.check_queues(data, self.report)
+
     def test_raw_queue_nearest_rank_per_side_and_round(self):
         data = ci_input(self.report)
         rows = data["rounds"]["B"]["raw"]["forge"]["load"]
