@@ -6,7 +6,7 @@ use crate::{
     access::{WebError, WebResult, missing},
     v4::{
         issue_awards,
-        wiki::notes::{Scope, Thread},
+        wiki::notes::{Scope, THREADED, Thread},
     },
 };
 use chrono::{DateTime, Utc};
@@ -26,6 +26,7 @@ struct AwardRow {
 struct Row {
     id: i64,
     discussion_id: Uuid,
+    threaded: bool,
     author: String,
     author_id: i64,
     display_name: String,
@@ -51,7 +52,7 @@ impl Scope {
         WorkItemDiscussion {
             id: ID(format!("gid://gitlab/Discussion/{}", row.discussion_id)),
             reply_id: ID(row.discussion_id.to_string()),
-            resolvable: true,
+            resolvable: row.threaded,
             resolved: row.resolved_at.is_some(),
             resolved_at: row.resolved_at.map(Time::millis),
             resolved_by: row.resolver_id.map(|id| {
@@ -63,7 +64,7 @@ impl Scope {
                 )
             }),
             user_permissions: DiscussionPermissions {
-                resolve_note: self.level >= 20 && self.writable,
+                resolve_note: row.threaded && self.level >= 20 && self.writable,
             },
             notes: NoteConnection { nodes: vec![] },
         }
@@ -108,7 +109,7 @@ impl Scope {
             user_permissions: NotePermissions {
                 admin_note: self.writable && (row.author == req.actor || self.level >= 40),
                 create_note: self.writable,
-                resolve_note: self.writable && self.level >= 20,
+                resolve_note: row.threaded && self.writable && self.level >= 20,
                 award_emoji: self.writable,
             },
             system_note_metadata: None,
@@ -157,8 +158,8 @@ impl Scope {
                 },
             ));
         }
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT n.*,a.api_id AS author_id,coalesce(a.display_name,a.username) AS display_name,
+        let rows: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT n.*,{THREADED} AS threaded,a.api_id AS author_id,coalesce(a.display_name,a.username) AS display_name,
                     e.api_id AS editor_id,coalesce(e.display_name,e.username) AS editor_name,
                     r.api_id AS resolver_id,coalesce(r.display_name,r.username) AS resolver_name
              FROM wiki_notes n JOIN accounts a ON a.username=n.author
@@ -167,7 +168,7 @@ impl Scope {
              WHERE n.page_id=$1 AND (NOT n.internal OR $2)
                AND ($3::uuid IS NULL OR n.discussion_id=$3)
              ORDER BY n.id LIMIT 5000",
-        )
+        ))
         .bind(self.page)
         .bind(self.level >= 20)
         .bind(thread)
@@ -467,11 +468,11 @@ pub(in crate::v4::graphql) async fn resolve(
     if scope.level < 20 {
         return Err(Error::new(DENIED));
     }
-    sqlx::query(
-        "UPDATE wiki_notes SET resolved_at=CASE WHEN $1 THEN now() END,
+    let changed = sqlx::query(&format!(
+        "UPDATE wiki_notes n SET resolved_at=CASE WHEN $1 THEN now() END,
              resolved_by=CASE WHEN $1 THEN $2::text END
-         WHERE discussion_id=$3 AND page_id=$4",
-    )
+         WHERE n.discussion_id=$3 AND n.page_id=$4 AND {THREADED}",
+    ))
     .bind(input.resolve)
     .bind(&req.actor)
     .bind(thread)
@@ -480,6 +481,9 @@ pub(in crate::v4::graphql) async fn resolve(
     .await
     .map_err(internal)
     .map_err(graphql_error)?;
+    if changed.rows_affected() == 0 {
+        return Err(Error::new(DENIED));
+    }
     let (_, mut discussions, _) = scope
         .contents(req, Some(thread), None)
         .await

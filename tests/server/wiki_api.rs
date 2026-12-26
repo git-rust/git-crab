@@ -34,7 +34,7 @@ fn graphql(api: Api<'_>, query: &str, variables: Value) -> Value {
 
 fn home(api: Api<'_>, project: &Value) -> Value {
     graphql(api,r#"query wikiPageQuery($projectId:ProjectID) {
-        wikiPage(projectId:$projectId,slug:"Home"){id discussions {nodes {notes {nodes {id body author {username} lastEditedAt lastEditedBy {username}}}}}}
+        wikiPage(projectId:$projectId,slug:"Home"){id discussions {nodes {id resolvable resolved notes {nodes {id body author {username} lastEditedAt lastEditedBy {username}}}}}}
     }"#,json!({"projectId":format!("gid://gitlab/Project/{}",project["id"])}))["wikiPage"].clone()
 }
 
@@ -251,5 +251,64 @@ fn git_wiki_paths_keep_spaces_until_an_api_edit_normalizes_them() {
         );
         owner.expect("GET", &original, None, 404);
         assert_eq!(owner.get(&historical), before);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn wiki_discussions_can_be_resolved_only_after_a_reply() {
+    wiki(|owner, member, project| {
+        let saved = owner.post(
+            &format!("/api/v4/projects/{}/wikis", project["id"]),
+            json!({"title":"Home","content":"Sample"}),
+        );
+        let notes = format!(
+            "/api/v4/projects/{}/wiki_pages/{}/notes",
+            project["id"], saved["wiki_page_meta_id"]
+        );
+        let page = home(owner, &project);
+        let create = |client, discussion: &Value| {
+            graphql(client,r#"mutation createWikiPageNote($input: CreateNoteInput!) {
+                createNote(input:$input){note {discussion {id resolvable resolved userPermissions {resolveNote}}}}
+            }"#,json!({"input":{"noteableId":page["id"],"body":"Wiki note","discussionId":discussion}}))
+                ["createNote"]["note"]["discussion"].clone()
+        };
+        let single = create(owner, &Value::Null);
+        let id = &single["id"];
+        let current = || home(owner, &project)["discussions"]["nodes"][0].clone();
+        assert_eq!(single["resolvable"], false);
+        assert_eq!(single["userPermissions"]["resolveNote"], false);
+        assert_eq!(current()["resolvable"], false);
+        let toggle = |resolve: bool| {
+            let query = "mutation ($id:DiscussionID!,$resolve:Boolean!) {
+                discussionToggleResolve(input:{id:$id, resolve:$resolve}) { discussion { id resolved } }
+            }";
+            serde_json::from_str::<Value>(&owner.expect(
+                "POST",
+                "/api/graphql",
+                Some(json!({"query":query,"variables":{"id":id,"resolve":resolve}})),
+                200,
+            ))
+            .unwrap()
+        };
+        assert_eq!(toggle(true)["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(current()["resolved"], false);
+        assert_eq!(owner.get(&notes)[0]["resolvable"], false);
+
+        let reply = create(member, id);
+        assert_eq!(reply["id"], *id);
+        assert_eq!(reply["resolvable"], true);
+        assert_eq!(current()["resolvable"], true);
+        assert_eq!(owner.get(&notes)[0]["resolvable"], true);
+        for resolve in [true, false] {
+            let result = toggle(resolve);
+            assert!(result["errors"].is_null(), "{result}");
+            assert_eq!(
+                result["data"]["discussionToggleResolve"]["discussion"]["resolved"],
+                resolve
+            );
+            assert_eq!(current()["resolved"], resolve);
+            assert_eq!(owner.get(&notes)[0]["resolved"], resolve);
+        }
     });
 }
