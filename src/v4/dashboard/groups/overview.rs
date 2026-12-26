@@ -191,7 +191,8 @@ pub(super) async fn page(
         ).bind(actor).bind(g.id).fetch_optional(&mut *conn).await.map_err(internal)?;
         let notifications = if g.access_level > 0 || g.visibility != "private" {
             format!(
-                r#"<div class="js-vue-notification-dropdown" data-container-class="gl-align-top" data-disabled="false" data-dropdown-items="[&quot;global&quot;,&quot;watch&quot;,&quot;participating&quot;,&quot;mention&quot;,&quot;disabled&quot;]" data-group-id="{}" data-help-page-path="/help/user/profile/notifications.md" data-notification-level="{}"></div>"#,
+                r#"<div class="js-vue-notification-dropdown" data-container-class="gl-align-top" data-disabled="false" data-dropdown-items="{}" data-group-id="{}" data-help-page-path="/help/user/profile/notifications.md" data-notification-level="{}"></div>"#,
+                crate::v4::notification_settings::dropdown_items(true),
                 g.id,
                 escape(notification_level.as_deref().unwrap_or("global"))
             )
