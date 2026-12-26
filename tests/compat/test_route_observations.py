@@ -1,6 +1,7 @@
 """Offline controls for the synthetic paired REST client. No servers or credentials."""
 from contextlib import redirect_stdout
 from copy import deepcopy
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -19,16 +20,16 @@ def cases():
         body = dict.fromkeys(("slug", "active", "events", "properties", "redacted"), True)
         persisted = body.copy()
         if signature == client.ARTIFACT:
-            headers = {"type": "text/plain", "etag": "match"}
+            headers = {"type": "application/octet-stream", "etag": "match"}
             body, persisted = {"bytes": True}, {"archive": True}
         if signature == client.HEAD:
-            headers = dict.fromkeys(client.FILE_HEADERS, "match")
+            headers = dict.fromkeys(inventory.FILE_HEADERS, "match")
             body, persisted = {"empty": True}, {"unchanged": True}
         report[signature] = {"status": 200, "response": body, "headers": headers,
                              "denied": 404, "denial_redacted": True, "persisted": persisted | {"status": 200}}
     report[client.PROJECT]["unknown_slug"] = {
         "status": 404, "headers": {"type": "application/json"}, "denied": 401,
-        "response": {"redacted": True}, "persisted": {"lookup": 400, "unchanged": True},
+        "response": {"empty": False, "redacted": True}, "persisted": {"lookup": 400, "unchanged": True},
     }
     return report
 
@@ -59,7 +60,9 @@ class RouteObservations(unittest.TestCase):
                 self.assertEqual(code, int(bool(change)))
                 path.write_text(json.dumps(data))
                 observed = deepcopy(rows)
-                inventory.apply_observations(observed, path, "a" * 40, False)
+                binding = inventory.apply_observations(observed, path, "a" * 40, False)
+                self.assertEqual(binding, {"scenario": "ce.route_observations", "forge_binary_sha256": "b" * 64,
+                                           "observations_sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
                 self.assertEqual(sum(row["behavior"] == "verified" for row in observed), 3 if change else 4)
                 self.assertEqual(inventory.digest_routes([(r["method"], r["template"]) for r in observed]), before)
                 self.assertEqual(len(observed), 4)
@@ -77,6 +80,63 @@ class RouteObservations(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(inventory.behavior(report["cases"][0]), "untested")
         self.assertEqual([inventory.behavior(case) for case in report["cases"][1:]], ["verified"] * 3)
+
+        # A stale PASS label cannot authorize a different pair of observations.
+        original, _ = self.compare(cases(), cases())
+        for index, change in (
+            (0, lambda row: row.pop("unknown_slug")),
+            (0, lambda row: row["unknown_slug"]["persisted"].update(unchanged=False)),
+            (1, lambda row: row.update(denial_redacted=False)),
+            (2, lambda row: row["persisted"].update(archive=False)),
+            (3, lambda row: row["headers"].update(size="different")),
+        ):
+            case = deepcopy(original["cases"][index])
+            for side in ("ce", "forge"):
+                change(case[side])
+            self.assertEqual(inventory.behavior(case), "untested")
+        project = original["cases"][0]
+        self.assertEqual(inventory.behavior(project | {"probes": project["probes"][:1]}), "untested")
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "ce.route_observations.json"
+            for change in ({"forge_binary_sha256": "invalid"}, {"cases": original["cases"][:-1]},
+                           {"cases": original["cases"][::-1]}):
+                path.write_text(json.dumps(original | change))
+                rows = [{"method": method, "template": template} for method, template in cases()]
+                with self.assertRaises(ValueError):
+                    inventory.apply_observations(rows, path, "a" * 40, False)
+
+    def test_attachment_type_and_etag_come_from_the_slash_ref_download(self):
+        archive = b"fixture-archive"
+        digest = hashlib.sha256(archive).hexdigest()
+        tag = hashlib.sha256(f"{digest}:{client.FILE}".encode()).hexdigest()
+        for mime, expected in (("Application/Octet-Stream; private=FIXTURE", "application/octet-stream"),
+                               ("text/plain; charset=utf-8", "text/plain"), ("FIXTURE", "other"), ("", "absent")):
+            headers = {"Content-Type": mime, "ETag": f'"{tag}"'}
+            replies = [(200, headers, client.CONTENT), (404, {}, b"not found"), (200, {}, archive)]
+            with patch.object(client, "registry_request", side_effect=replies) as calls:
+                row = client.artifact("http://127.0.0.1:1", "FIXTURE", "/projects/5", 7, archive)
+            path = ("/projects/5/jobs/artifacts/route/fixture/raw/nested/value.txt"
+                    "?job=produce&search_recent_successful_pipelines=false")
+            self.assertEqual([c.args[1] for c in calls.call_args_list], [path, path, "/projects/5/jobs/7/artifacts"])
+            self.assertEqual(row["headers"], {"type": expected, "etag": "match"})
+            self.assertEqual(inventory.checks("artifact", row)["headers"], expected == "application/octet-stream")
+            self.assertNotIn("FIXTURE", json.dumps(row))
+
+    def test_by_ref_attachment_type_is_required_even_when_the_payload_matches(self):
+        candidate, reference = cases(), cases()
+        candidate[client.ARTIFACT]["headers"]["type"] = "text/plain"
+        data, code = self.compare(candidate, reference)
+        self.assertEqual(code, 1)
+        case = data["cases"][2]
+        self.assertEqual(inventory.behavior(case), "divergent")
+        probe, = case["probes"]
+        self.assertEqual(probe["different_headers"], ["type"])
+        self.assertEqual(probe["ce_failed"], [])
+        self.assertEqual(probe["forge_failed"], ["headers"])
+        # A broken reference cannot certify the same mistake on the candidate.
+        data, code = self.compare(candidate, candidate)
+        self.assertEqual(code, 1)
+        self.assertEqual(inventory.behavior(data["cases"][2]), "untested")
 
     def test_reference_failure_preserves_five_probes_and_independent_head(self):
         reference, candidate = cases(), cases()

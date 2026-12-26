@@ -15,7 +15,7 @@ from zipfile import ZipFile
 from ci_artifact_refs import artifact_ref_path, definition
 from ci_deployments import wait_for
 from generic_packages import registry_request
-from route_inventory import behavior
+from route_inventory import ARTIFACT, GROUP, HEAD, MATRIX, PROJECT, behavior, matrix_probes
 from run import PIN, api, disposable_server, git, smoke
 from runner_execution import claim_job
 from ci_job_protocol import upload_archive
@@ -24,14 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BRANCH = "route/fixture"
 FILE = "nested/value.txt"
 CONTENT = b"route-probe\n"
-DENIED = {401, 403, 404}
 TASKS = json.loads((ROOT / "tests/fixtures/task-integrations.json").read_text())
 SLUG, SECRET, OPTION, BRANCHES = next(row for row in TASKS if row[0] == "asana")
-PROJECT = ("PUT", "/projects/:/integrations/" + SLUG)
-GROUP = ("PUT", "/groups/:/integrations/" + SLUG)
-ARTIFACT = ("GET", "/projects/:/jobs/artifacts/:/raw/*")
-HEAD = ("HEAD", "/projects/:/repository/files/:")
-FILE_HEADERS = {"file-path", "file-name", "size", "commit-id", "last-commit-id", "blob-id", "content-sha256", "ref"}
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -209,51 +203,6 @@ def observe(base, token, side):
         return {HEAD: head, ARTIFACT: entry, PROJECT: project_settings, GROUP: group_settings}
 
 
-def checks(probe, row):
-    """Report each strict control separately, without echoing any measured value."""
-    if probe == "unknown_slug":
-        return {"status": row["status"] in (400, 404), "denied": row["denied"] in DENIED,
-                "response": row["response"]["redacted"] is True,
-                "persisted": row["persisted"]["lookup"] in (400, 404) and row["persisted"]["unchanged"] is True}
-    required = {"status": row["status"] == 200, "denied": row["denied"] in DENIED,
-                "denial_redacted": row["denial_redacted"] is True}
-    if probe == "file_head":
-        headers = dict.fromkeys(FILE_HEADERS, "match")
-        body, persisted = {"empty": True}, {"status": 200, "unchanged": True}
-    elif probe == "artifact":
-        headers = {"type": "text/plain", "etag": "match"}
-        body, persisted = {"bytes": True}, {"status": 200, "archive": True}
-    else:
-        headers = {"type": "application/json"}
-        body = dict.fromkeys(("slug", "active", "events", "properties", "redacted"), True)
-        persisted = body | {"status": 200}
-    # Keep JSON booleans distinct from integers, including in the read-back.
-    return required | {"headers": row["headers"] == headers,
-                       "response": same(row["response"], body),
-                       "persisted": same(row["persisted"], persisted)}
-
-
-def same(first, second):
-    return json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
-
-
-def probe_result(name, forge, ce):
-    def failures(row):
-        return [field for field, ok in checks(name, row).items() if not ok]
-
-    result = {"name": name, "forge_failed": failures(forge)}
-    if ce is not None:
-        result["ce_failed"] = failures(ce)
-        fields = ("status", "response", "headers", "denied", "denial_redacted", "persisted")
-        result["different"] = [field for field in fields if not same(ce.get(field), forge.get(field))]
-        if "headers" in result["different"]:
-            result["different_headers"] = [key for key in sorted(FILE_HEADERS | {"type", "etag"})
-                                           if ce["headers"].get(key) != forge["headers"].get(key)]
-    result["passed"] = not any(result.get(key) for key in ("ce_failed", "forge_failed", "different"))
-    print("PASS" if result["passed"] else "FAIL", name, flush=True)
-    return result
-
-
 def clean_revision():
     if git(ROOT, "status", "--porcelain"):
         raise ValueError("dirty checkout")
@@ -279,25 +228,20 @@ def reference(base, token, username):
 def compare(forge, ce, revision, digest):
     cases = []
     failed = False
-    for name, signature in (("project", PROJECT), ("group", GROUP), ("artifact", ARTIFACT), ("file_head", HEAD)):
+    for signature in MATRIX:
         method, template = signature
         case = {"method": method, "template": template, "forge": forge[signature]}
-        current = forge[signature].copy()
-        reference = ce[signature].copy() if ce is not None else None
-        if reference is not None:
+        if ce is not None:
             case["ce"] = ce[signature]
-        if signature == PROJECT:
-            unknown = current.pop("unknown_slug")
-            expected = reference.pop("unknown_slug") if reference is not None else None
-        probes = [probe_result(name, current, reference)]
-        if signature == PROJECT:
-            probes.append(probe_result("unknown_slug", unknown, expected))
+        probes = matrix_probes(case)
+        for probe in probes:
+            print("PASS" if probe["passed"] else "FAIL", probe["name"], flush=True)
         case["probes"] = probes
         cases.append(case)
         # A failed reference blocks credit for its own route. Keep measuring
         # independent routes and retain every failed comparison in the report.
         failed |= any(not probe["passed"] for probe in probes)
-        if reference is not None:
+        if ce is not None:
             failed |= behavior(case) != "verified"
     return {"forge_revision": revision, "forge_binary_sha256": digest,
             "ce_revision": PIN if ce is not None else None, "cases": cases}, int(failed)

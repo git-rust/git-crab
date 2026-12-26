@@ -26,6 +26,7 @@ ROUTE_STEPS = set("startup identity group_create project_create commit runner pi
 ROUTE_FIELDS = {"status", "response", "headers", "denied", "denial_redacted", "persisted"}
 ROUTE_HEADERS = {"type", "etag", "file-name", "file-path", "size", "ref", "commit-id",
                  "last-commit-id", "blob-id", "content-sha256"}
+ARTIFACT_TYPES = {"application/octet-stream": "binary", "text/plain": "plain_text", "absent": "absent"}
 DIFF = ("diff.ready", "diff.blobs")
 CASES = {
     "summary": ("summary.empty", "summary.stars-topics", "summary.plain", "summary.markdown", "summary.fallback"),
@@ -213,18 +214,27 @@ def route_probes(cases):
             if "headers" in item["different"]:
                 require(isinstance(row["different_headers"], list) and set(row["different_headers"]) <= ROUTE_HEADERS)
                 item["different_headers"] = sorted(set(row["different_headers"]))
+            if item["name"] == "artifact":
+                item["artifact_media"] = {
+                    side: ARTIFACT_TYPES.get(case[side]["headers"]["type"], "other")
+                    for side in ("ce", "forge")
+                }
             item["passed"] = not (item["ce_failed"] or item["forge_failed"] or item["different"])
             require(item["passed"] is row["passed"])
             output.append(item)
     return output
 
 
-def route_evidence(observations, catalog, revision, digest):
+def route_evidence(payload, catalog, revision, digest):
+    observations = json.loads(payload)
+    observed_digest = hashlib.sha256(payload).hexdigest()
     require(observations["ce_revision"] == UPSTREAM and observations["forge_revision"] == revision
             and observations["forge_binary_sha256"] == digest)
     cases = observations["cases"]
     require(tuple((case["method"], case["template"]) for case in cases) == ROUTE_CASES)
     require(all(cases[0][side].get("unknown_slug") for side in ("ce", "forge")))
+    require(catalog.get("paired") == {"scenario": ROUTES, "forge_binary_sha256": digest,
+                                      "observations_sha256": observed_digest})
     ce, forge = catalog["ce"], catalog["forge"]
     require(ce["version"] == VERSION[0] and ce["edition"] == "CE" and ce["registry_sha256"] == REGISTRY_SHA
             and forge["revision"] == revision and forge["v4_source_dirty"] is False)
@@ -241,6 +251,7 @@ def route_evidence(observations, catalog, revision, digest):
     require(counts == totals["behavior"] and type(matches) is int and 0 <= matches <= len(rows))
     probes = route_probes(cases)
     return {"stage": "routes.inventory", "registered": len(rows), "exact_signatures": matches,
+            "observations_sha256": observed_digest,
             "behavior": counts, "expected_paired": len(ROUTE_CASES), "registry_sha256": REGISTRY_SHA,
             "probes": probes, "passed": counts["verified"] == len(ROUTE_CASES) and all(p["passed"] for p in probes)}
 
@@ -271,9 +282,8 @@ def paired_routes(private, binary, revision, digest):
     require(not inventory.exists())
     run(sys.executable, "-B", "tests/compat/route_inventory.py", registry, "--forge", ROOT,
         "--paired", paired, "--catalog", inventory, env=env)
-    row = route_evidence(json.loads(paired.read_bytes()), json.loads(inventory.read_bytes()), revision, digest)
+    row = route_evidence(paired.read_bytes(), json.loads(inventory.read_bytes()), revision, digest)
     require(not run("git", "status", "--porcelain").strip())
-    row["observations_sha256"] = hashlib.sha256(paired.read_bytes()).hexdigest()
     print(json.dumps(row), flush=True)
     return [progress["passed"], row["passed"]]
 
