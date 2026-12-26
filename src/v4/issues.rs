@@ -233,6 +233,8 @@ impl Issue {
 
     fn project_json(&self, app: &App, ctx: &Context) -> Value {
         let mut body = self.json(app, ctx);
+        // CE's presenter returns null when no Service Desk sender is stored.
+        body["service_desk_reply_to"] = Value::Null;
         body["task_completion_status"] = json!(
             super::graphql::TaskCompletionStatus::from_description(&self.description)
         );
