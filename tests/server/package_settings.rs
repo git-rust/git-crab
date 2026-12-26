@@ -116,6 +116,9 @@ fn reporter_reads_package_settings_without_project_write_access() {
     );
     let get = |url: &str| api(&base, url, &reader, "GET", None, 200);
     let check = |enabled: bool, level: &str| {
+        let owner_detail = api(&base, &path, &owner, "GET", None, 200);
+        assert_eq!(owner_detail["packages_enabled"], enabled);
+        assert_eq!(owner_detail["package_registry_access_level"], level);
         let detail = get(&path);
         let list = get("/api/v4/projects?search=sample");
         for row in [&detail, &list[0]] {
@@ -142,6 +145,15 @@ fn reporter_reads_package_settings_without_project_write_access() {
         "PUT",
         Some(json!({"packages_enabled":false})),
         200,
+    );
+    check(false, "disabled");
+    api(
+        &base,
+        &path,
+        &reader,
+        "PUT",
+        Some(json!({"package_registry_access_level":"public"})),
+        403,
     );
     check(false, "disabled");
     api(
