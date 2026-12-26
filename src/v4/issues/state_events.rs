@@ -13,13 +13,15 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-const SELECT: &str = "SELECT e.id,e.issue_id,e.author,e.state,e.created_at,a.api_id AS author_id
+const SELECT: &str =
+    "SELECT e.id,e.issue_id,e.source_commit,e.author,e.state,e.created_at,a.api_id AS author_id
     FROM issue_state_events e JOIN accounts a ON a.username=e.author WHERE e.issue_id=$1";
 
 #[derive(sqlx::FromRow)]
 struct Event {
     id: i64,
     issue_id: i64,
+    source_commit: Option<String>,
     author: String,
     author_id: i64,
     state: String,
@@ -34,7 +36,7 @@ impl Event {
             "created_at": self.created_at,
             "resource_type": "Issue",
             "resource_id": self.issue_id,
-            "source_commit": null,
+            "source_commit": self.source_commit,
             "source_merge_request_id": null,
             "state": self.state,
         })
@@ -63,13 +65,15 @@ pub(in crate::v4) async fn list(
             .fetch_one(&mut *tx)
             .await
             .map_err(internal)?;
-    let events: Vec<Event> = sqlx::query_as(&format!("{SELECT} ORDER BY e.id LIMIT $2 OFFSET $3"))
-        .bind(issue_id)
-        .bind(i64::from(page.size))
-        .bind(page.offset() as i64)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(internal)?;
+    let events: Vec<Event> = sqlx::query_as(&format!(
+        "{SELECT} ORDER BY e.gitlab_source_id NULLS LAST,e.id LIMIT $2 OFFSET $3"
+    ))
+    .bind(issue_id)
+    .bind(i64::from(page.size))
+    .bind(page.offset() as i64)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     page.response(
         &app.origin,

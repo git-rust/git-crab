@@ -12,7 +12,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs::File,
     io::Read,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -24,8 +24,8 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
     pub(super) project_id: i64,
-    partition_id: i64,
-    pipeline_id: i64,
+    pub(super) partition_id: i64,
+    pub(super) pipeline_id: i64,
     pub(super) sha: String,
     variables: Vec<Variable>,
 }
@@ -39,7 +39,14 @@ struct Variable {
     raw: bool,
 }
 
-pub(super) fn read(path: &Path) -> Result<BTreeMap<(i64, i64), Snapshot>> {
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum Entry {
+    Parsed(Snapshot),
+    Invalid(serde::de::IgnoredAny),
+}
+
+pub(super) fn read(path: &Path) -> Result<Vec<Entry>> {
     const LIMIT: u64 = 8 * 1024 * 1024;
     let file = File::options()
         .read(true)
@@ -57,34 +64,35 @@ pub(super) fn read(path: &Path) -> Result<BTreeMap<(i64, i64), Snapshot>> {
         bytes.len() as u64 <= LIMIT,
         "variable snapshot exceeds 8 MiB"
     );
-    let rows: Vec<Snapshot> = serde_json::from_slice(&bytes).map_err(|error| {
-        anyhow::anyhow!(
-            "invalid historical variable snapshot at {}:{}",
-            error.line(),
-            error.column()
-        )
-    })?;
-    let mut snapshots = BTreeMap::new();
-    for snapshot in rows {
+    serde_json::from_slice(&bytes)
+        .map_err(|_| anyhow::anyhow!("invalid historical variable snapshot"))
+}
+
+impl Snapshot {
+    pub(super) fn valid(&self) -> bool {
         let mut keys = BTreeSet::new();
-        ensure!(
-            snapshot
-                .variables
-                .iter()
-                .all(|item| valid_variable_key(&item.key)
-                    && keys.insert(item.key.as_str())
-                    && matches!(item.variable_type.as_str(), "env_var" | "file")
-                    && !item.value.contains('\0')),
-            "invalid or duplicate historical variable"
-        );
-        ensure!(
-            snapshots
-                .insert((snapshot.partition_id, snapshot.pipeline_id), snapshot)
-                .is_none(),
-            "duplicate historical variable snapshot"
-        );
+        self.variables.iter().all(|item| {
+            valid_variable_key(&item.key)
+                && keys.insert(item.key.as_str())
+                && matches!(item.variable_type.as_str(), "env_var" | "file")
+                && !item.value.contains('\0')
+        })
     }
-    Ok(snapshots)
+
+    pub(super) fn unchanged(
+        &self,
+        project: Uuid,
+        instance: &str,
+        key: &Key,
+        previous: &[u8],
+    ) -> Result<bool> {
+        let fingerprint = STANDARD_NO_PAD.encode(import_export::fingerprint(self)?);
+        let scope = Scope::PipelineImport {
+            partition: self.partition_id,
+            pipeline: self.pipeline_id,
+        };
+        Ok(key.open(project, instance, scope, previous)? == fingerprint)
+    }
 }
 
 pub(super) async fn attach(
