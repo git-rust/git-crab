@@ -109,6 +109,11 @@ impl Status {
 }
 #[derive(Deserialize)]
 struct Exported {
+    latest_merge_request_diff_id: Option<i64>,
+    #[serde(default, deserialize_with = "present")]
+    inline_diffs: bool,
+    #[serde(default, deserialize_with = "present")]
+    inline_diff_ids: bool,
     approvals: Option<Vec<approvals::Exported>>,
     id: i64,
     title: String,
@@ -151,6 +156,8 @@ struct Assignee {
 #[derive(Serialize)]
 struct Review {
     #[serde(skip)]
+    latest_diff: Option<i64>,
+    #[serde(skip)]
     approvals: Vec<approvals::Vote>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_project: Option<i64>,
@@ -183,23 +190,37 @@ struct Review {
     #[serde(skip_serializing_if = "Option::is_none")]
     archive: Option<Source>,
 }
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(d)?;
+    Ok(true)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum History {
+    Supplied,
+    RequireInline,
+    Audit,
+}
+
 struct Batch {
+    invalid_versions: BTreeSet<i64>,
     diffs: Option<external_diffs::Manifest>,
     rows: BTreeMap<i64, Review>,
     iids: BTreeSet<i64>,
     skipped: Vec<i64>,
     skips: Skips,
 }
-/// Reads the merge requests of project `source`, with their inline diffs if requested.
+/// Always account for supplied inline versions. A strict audit reports invalid history per review.
 fn read(
     path: &Path,
     users: &BTreeMap<i64, String>,
     source: i64,
     projects: Option<&crate::import_forks::ProjectMap>,
-    inline_diffs: bool,
+    history: History,
 ) -> Result<Batch> {
     let mut batch = Batch {
-        diffs: inline_diffs.then(external_diffs::Manifest::default),
+        diffs: None,
+        invalid_versions: BTreeSet::new(),
         rows: BTreeMap::new(),
         iids: BTreeSet::new(),
         skipped: Vec::new(),
@@ -316,6 +337,7 @@ fn read(
             .filter_map(|(number, note)| note.thread.take().map(|thread| (*number, thread)))
             .collect();
         let review = Review {
+            latest_diff: row.latest_merge_request_diff_id,
             approvals: approvals::mapped(
                 row.approvals.unwrap_or_default(),
                 row.id,
@@ -362,8 +384,16 @@ fn read(
             notes,
             diff_notes,
         };
-        if let Some(diffs) = &mut batch.diffs {
-            diffs.add_inline(line, source, row.id, &review)?;
+        if (history == History::RequireInline || row.inline_diffs || row.inline_diff_ids)
+            && let Err(error) = batch
+                .diffs
+                .get_or_insert_default()
+                .add_inline(line, source, row.id, &review)
+        {
+            if history != History::Audit {
+                return Err(error);
+            }
+            batch.invalid_versions.insert(row.id);
         }
         ensure!(
             batch.rows.insert(row.id, review).is_none(),
@@ -372,7 +402,8 @@ fn read(
         Ok(())
     })?;
     ensure!(
-        !inline_diffs || (!batch.rows.is_empty() && batch.skips.count(Object::MergeRequests) == 0),
+        history != History::RequireInline
+            || (!batch.rows.is_empty() && batch.skips.count(Object::MergeRequests) == 0),
         "inline diffs require a complete batch of supported merge requests"
     );
     Ok(batch)
@@ -569,8 +600,17 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         &records::users(&options.users)?,
         source,
         mapping.as_ref(),
-        options.inline_diffs,
+        if options.inline_diffs {
+            History::RequireInline
+        } else {
+            History::Supplied
+        },
     )?;
+    ensure!(
+        options.external_diffs.is_none() || batch.diffs.is_none(),
+        "cannot combine inline snapshots and an external diff manifest in the same import"
+    );
+    let importing_inline = batch.diffs.is_some();
     let mut diffs = options
         .external_diffs
         .as_deref()
@@ -850,7 +890,7 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         batch.skips.count(Object::MergeRequestLinks),
         batch.skips.count(Object::MergeRequestApprovals)
     );
-    if options.inline_diffs {
+    if importing_inline {
         println!("{versions_imported} inline diff versions imported");
     } else if diffs.is_some() {
         println!("{versions_imported} external diff versions imported");

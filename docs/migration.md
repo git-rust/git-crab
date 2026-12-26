@@ -365,7 +365,7 @@ Use `import-issues` with NDJSON containing original issue IDs and `--users` for 
 
 For `closed` and `reopened` events, include the original `id` and `issue_id` under `resource_state_events`. Include the original `source_commit` as a full 40-digit Git object ID for commit-driven closures and explicit `null` for manual events. GitCrab records the source's statement of origin. Verify reachability separately in the repository snapshot. Require `source_merge_request_id` to be explicit `null` and `close_after_error_tracking_resolve` and `close_auto_resolve_prometheus_alert` to be `false`. Leave unknown values unknown and review the skipped counts. Never fill these fields by inference. Replaying a verified export can add commit-driven closures to existing manual-only history while preserving local note removals.
 
-REST uses local event IDs. Map old event URLs and check ordering for equal timestamps. You can add events from the same snapshot to an earlier import while the target issue has no state events. Verify that a replay avoids duplicates.
+REST uses local event IDs. Map old event URLs and check ordering for equal timestamps. Backfill requires that the existing event IDs still match the old receipt and that nobody added local events. Verify that a replay avoids duplicates.
 
 ### External merge request diffs
 
@@ -387,6 +387,10 @@ gitcrab import-merge-requests \
 ```
 
 Changed content or a conflicting version ID stops the import. Repeat with the same manifest and verify zero new versions. Compare commits, diffs and permissions at `/api/v4/projects/:id/merge_requests/:iid/versions/:version_id` using the mapped project ID.
+
+For an open same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import external versions in a separate batch. For strict reconciliation, pass the same `--external-diffs` manifest to `audit-project-export` outside the project NDJSON directory. The audit checks the imported version set, timestamps, SHA triples, commit order, metadata and patch bytes. Later local pushes cannot replace a missing source version. A missing manifest for a declared version and an incomplete archive both stop reconciliation.
+
+A plain export with neither a diff inventory nor a latest diff ID cannot establish the complete version history. Obtain those details independently from the approved snapshot. The migration runner cannot stage a separate external diff manifest. Use the standalone commands for those projects.
 
 ### Check that nothing was lost
 

@@ -60,6 +60,15 @@ async fn import_notes(
     let mut imported = 0;
     for (source_note, note) in notes {
         let thread = note.thread.as_ref().map(|thread| thread.id.as_str());
+        let resolved = note.thread.as_ref().and_then(|thread| thread.resolved_at);
+        let resolver = note
+            .thread
+            .as_ref()
+            .and_then(|thread| thread.resolved_by.as_ref());
+        ensure!(
+            resolved.is_some() == resolver.is_some(),
+            "source issue discussion {source_note} lacks a resolution actor"
+        );
         let hash = if note.internal {
             let hash = fingerprint(&(&note, thread))?;
             let prior: Option<(i64, Option<Vec<u8>>)> = sqlx::query_as(
@@ -83,8 +92,8 @@ async fn import_notes(
             None
         };
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO issue_notes(issue_id,body,author,created_at,updated_at,internal,thread_id)
-             VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+            "INSERT INTO issue_notes(issue_id,body,author,created_at,updated_at,internal,thread_id,resolved_at,resolved_by)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
         )
         .bind(issue)
         .bind(note.body)
@@ -93,6 +102,8 @@ async fn import_notes(
         .bind(note.updated_at)
         .bind(note.internal)
         .bind(thread)
+        .bind(resolved)
+        .bind(resolver.map(|actor| &actor.username))
         .fetch_one(&mut *db)
         .await
         .with_context(|| {

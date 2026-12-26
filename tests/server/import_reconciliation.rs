@@ -25,7 +25,7 @@ fn sql(db: &Postgres, statement: &str) -> String {
 }
 
 /// Independent of the implementation: `LC_ALL=C sort | sha256sum`.
-fn expected(ids: &[&str]) -> Value {
+pub(super) fn expected(ids: &[&str]) -> Value {
     let mut ids = ids.to_vec();
     ids.sort_unstable();
     let lines: String = ids.iter().map(|id| format!("{id}\n")).collect();

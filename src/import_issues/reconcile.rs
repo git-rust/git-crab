@@ -180,7 +180,7 @@ async fn notes(
     project: i64,
 ) -> Result<BTreeMap<i64, NoteRow>> {
     let rows: Vec<NoteRow> = sqlx::query_as(
-        "SELECT r.source_note,r.source_issue AS source_parent,n.id,n.author,n.body,n.created_at,n.updated_at,n.thread_id,n.internal,
+        "SELECT r.source_note,r.source_issue AS source_parent,n.id,n.author,n.body,n.created_at,n.updated_at,n.thread_id,n.resolved_at,n.resolved_by,n.internal,
                 n.issue_id IS NOT DISTINCT FROM i.issue_id AS parent_matches
          FROM gitlab_issue_note_imports r
          JOIN gitlab_issue_imports i USING (target_project,source_project,source_issue)

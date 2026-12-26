@@ -215,6 +215,18 @@ impl Ledger {
         content: Option<&[u8]>,
         receipt: Option<Receipt>,
     ) {
+        self.record_checked(object, source_id, content, receipt, None);
+    }
+
+    /// Keep a nested verification failure on its parent without double-counting it.
+    pub fn record_checked(
+        &mut self,
+        object: Object,
+        source_id: impl ToString,
+        content: Option<&[u8]>,
+        receipt: Option<Receipt>,
+        problem: Option<&'static str>,
+    ) {
         let (action, reason, target) = match receipt {
             None => (Action::Absent, "no_import_receipt", None),
             Some(Receipt { live: None, .. }) => {
@@ -232,6 +244,10 @@ impl Ledger {
                 live: Some((target, true)),
                 ..
             }) => (Action::Verified, "matched", Some(target)),
+        };
+        let (action, reason) = match (action, problem) {
+            (Action::Verified | Action::Changed, Some(reason)) => (Action::Changed, reason),
+            _ => (action, reason),
         };
         self.classify(object, Some(source_id.to_string()), action, reason);
         if let Some(outcome) = self.outcomes.last_mut() {

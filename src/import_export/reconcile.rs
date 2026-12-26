@@ -26,11 +26,7 @@ pub(crate) struct NoteRow {
     updated_at: Option<DateTime<Utc>>,
     internal: Option<bool>,
     thread_id: Option<String>,
-    // Issues have thread membership only. A resolved source discussion
-    // must not compare equal if the target has no resolution.
-    #[sqlx(default)]
     resolved_at: Option<DateTime<Utc>>,
-    #[sqlx(default)]
     resolved_by: Option<String>,
     #[sqlx(default)]
     position: Option<Value>,

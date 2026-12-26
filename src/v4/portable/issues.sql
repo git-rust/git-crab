@@ -19,8 +19,10 @@ SELECT jsonb_build_object(
         SELECT jsonb_build_object('id',n.id,'project_id',p.api_id,'noteable_type','Issue','noteable_id',i.id,
             'author_id',a.api_id,'created_at',n.created_at,'updated_at',n.updated_at,
             'system',false,'internal',n.internal,'note',n.body,'discussion_id',n.thread_id,
+            'resolved_at',n.resolved_at,'resolved_by_id',resolver.api_id,
             'type',CASE WHEN n.thread_id IS NOT NULL THEN 'DiscussionNote' END)
         FROM issue_notes n JOIN accounts a ON a.username=n.author
+        LEFT JOIN accounts resolver ON resolver.username=n.resolved_by
         WHERE n.issue_id=i.id ORDER BY n.id),
     'resource_state_events',ARRAY(
         SELECT jsonb_build_object('id',e.id,'issue_id',i.id,'user_id',a.api_id,'state',e.state,

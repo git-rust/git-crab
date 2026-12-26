@@ -274,6 +274,7 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
             "id":id,"iid":7,"project_id":project,"title":name,"author_id":1,"state":"closed",
             "confidential":true,"created_at":date,"updated_at":date,"closed_at":date,"closed_by_id":2,
             "notes":[{"id":id+4,"project_id":project,"author_id":2,"noteable_id":id,"noteable_type":"Issue",
+                "type":"DiscussionNote","discussion_id":"a".repeat(40),"resolved_at":date,"resolved_by_id":1,
                 "system":false,"internal":true,"created_at":date,"updated_at":date,"note":format!("{name} internal")}],
             "resource_state_events":[event(3,2,"closed",sha.clone()),event(1,1,"closed",Value::Null),
                 event(2,2,"reopened",Value::Null),event(5,2,"closed",json!("ambiguous"))]
@@ -306,6 +307,8 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 assert_eq!(notes[0]["body"], format!("{name} internal"));
                 assert_eq!(notes[0]["internal"], true);
                 assert_eq!(notes[0]["author"]["username"], "reviewer");
+                assert_eq!(notes[0]["resolved"], true);
+                assert_eq!(notes[0]["resolved_by"]["username"], "owner");
                 let path = format!("{issue}/resource_state_events");
                 let history = api.get(&path);
                 assert_eq!(history.as_array().unwrap().len(), 3);
