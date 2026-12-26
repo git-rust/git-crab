@@ -339,6 +339,15 @@ impl Policy {
                 .iter()
                 .any(|i| permits(self.rules[i].push_access_level, level))
     }
+    pub(crate) fn can_rebase(&self, branch: &[u8], permission: Permission) -> bool {
+        self.can_push(branch, permission.level())
+            && (!self.matches(branch)
+                || self
+                    .patterns
+                    .matches(branch)
+                    .iter()
+                    .any(|i| self.rules[i].allow_force_push))
+    }
     pub fn can_merge(&self, branch: &[u8], permission: Permission) -> bool {
         if self.pending_default && permission < Permission::Maintain {
             return false;

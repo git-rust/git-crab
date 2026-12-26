@@ -98,6 +98,8 @@ fn can_delete_protected_ref(level: u8, api_ref_update: bool) -> bool {
 pub fn pre_receive() -> Result<()> {
     // receive-pack runs push hooks in GIT_DIR. Invalid or unreadable policy fails the push.
     let authority = crate::push_access::authority()?;
+    // The parent now holds the publication gate until receive-pack exits.
+    crate::v4::rebase::verify_target()?;
     let deploy = authority.is_deploy();
     let api_ref_update = std::env::var("FORGE_API_REF_UPDATE").as_deref() == Ok("1");
     let repo = FsPath::new(".");

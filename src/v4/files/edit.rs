@@ -92,27 +92,23 @@ impl Content {
     }
 }
 
-impl CommitInput {
-    fn validate(&self) -> WebResult<()> {
-        if self.commit_message.trim().is_empty()
-            || self.commit_message.len() > 65536
-            || self.commit_message.contains('\0')
-        {
-            return Err(bad_request("Invalid commit message"));
-        }
-        for field in [self.author_name.as_deref(), self.author_email.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            if field.trim().is_empty()
-                || field.len() > 1024
-                || field.contains(['\n', '\r', '\0', '<', '>'])
-            {
-                return Err(bad_request("Invalid author identity"));
-            }
-        }
-        Ok(())
+pub(in crate::v4) fn validate_commit(
+    message: &str,
+    author_name: Option<&str>,
+    author_email: Option<&str>,
+) -> WebResult<()> {
+    if message.trim().is_empty() || message.len() > 65536 || message.contains('\0') {
+        return Err(bad_request("Invalid commit message"));
     }
+    for field in [author_name, author_email].into_iter().flatten() {
+        if field.trim().is_empty()
+            || field.len() > 1024
+            || field.contains(['\n', '\r', '\0', '<', '>'])
+        {
+            return Err(bad_request("Invalid author identity"));
+        }
+    }
+    Ok(())
 }
 
 pub(in crate::v4) async fn stage_command(
@@ -266,7 +262,11 @@ async fn publish(
     expected_head: Option<&str>,
 ) -> WebResult<(Repo, String)> {
     let (_, repo, token) = write::writable(app, headers, id).await?;
-    edit.validate()?;
+    validate_commit(
+        &edit.commit_message,
+        edit.author_name.as_deref(),
+        edit.author_email.as_deref(),
+    )?;
     let full = write::new_name(&repo, "refs/heads/", &edit.branch).await?;
     let current = repo
         .output(&["show-ref", "--verify", "--hash", "--", &full], 128)
@@ -447,8 +447,56 @@ async fn publish(
         }
     }
     let tree = stage_command(&stage, git(), &["write-tree"], Stdio::null(), 128).await?;
-    let mut args = vec!["commit-tree", oid(&tree)?];
-    if let Some(base) = &parent {
+    let new = publish_tree(
+        app,
+        &repo,
+        token,
+        &stage,
+        TreeUpdate {
+            tree: oid(&tree)?,
+            parent: parent.as_deref(),
+            full: &full,
+            old,
+            message: &edit.commit_message,
+            author_name: edit.author_name.as_deref(),
+            author_email: edit.author_email.as_deref(),
+        },
+    )
+    .await?;
+    Ok((repo, new))
+}
+
+pub(in crate::v4) struct TreeUpdate<'a> {
+    pub tree: &'a str,
+    pub parent: Option<&'a str>,
+    pub full: &'a str,
+    pub old: Option<&'a str>,
+    pub message: &'a str,
+    pub author_name: Option<&'a str>,
+    pub author_email: Option<&'a str>,
+}
+
+// Both file edits and commit actions publish through receive-pack. The old
+// destination tip is independent of the parent when creating a review branch.
+pub(in crate::v4) async fn publish_tree(
+    app: &App,
+    repo: &Repo,
+    token: [u8; 32],
+    stage: &Repo,
+    update: TreeUpdate<'_>,
+) -> WebResult<String> {
+    let TreeUpdate {
+        tree,
+        parent,
+        full,
+        old,
+        message,
+        author_name,
+        author_email,
+    } = update;
+    validate_commit(message, author_name, author_email)?;
+    let mut args = vec!["commit-tree", tree];
+    if let Some(base) = parent {
         args.extend(["-p", base]);
     }
     let identity = crate::commit_identity::load(&app.db, &repo.actor)
@@ -459,29 +507,23 @@ async fn publish(
     command
         .env("GIT_COMMITTER_NAME", &identity.name)
         .env("GIT_COMMITTER_EMAIL", &default_email)
-        .env(
-            "GIT_AUTHOR_NAME",
-            edit.author_name.as_ref().unwrap_or(&identity.name),
-        )
-        .env(
-            "GIT_AUTHOR_EMAIL",
-            edit.author_email.as_ref().unwrap_or(&default_email),
-        );
+        .env("GIT_AUTHOR_NAME", author_name.unwrap_or(&identity.name))
+        .env("GIT_AUTHOR_EMAIL", author_email.unwrap_or(&default_email));
     let new = stage_command(
-        &stage,
+        stage,
         command,
         &args,
-        write::input(edit.commit_message.as_bytes())?,
+        write::input(message.as_bytes())?,
         128,
     )
     .await?;
     let new = oid(&new)?;
     let mut revisions = format!("{new}\n");
-    if let Some(base) = &parent {
+    if let Some(base) = parent {
         revisions.push_str(&format!("^{base}\n"));
     }
     let pack = stage_command(
-        &stage,
+        stage,
         git(),
         &["pack-objects", "--stdout", "--revs"],
         write::input(revisions.as_bytes())?,
@@ -490,15 +532,15 @@ async fn publish(
     .await?;
     write::publish_pack(
         app,
-        &repo,
+        repo,
         token,
-        &full,
+        full,
         old.unwrap_or(write::ZERO),
         new,
         &pack,
     )
     .await?;
-    Ok((repo, new.to_owned()))
+    Ok(new.to_owned())
 }
 
 pub(in crate::v4) struct WebChange<'a> {

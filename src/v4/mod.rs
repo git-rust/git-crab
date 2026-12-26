@@ -103,6 +103,7 @@ mod query_token;
 mod refs;
 pub(crate) use refs::commits as commit_details;
 pub(crate) use refs::pages::routes as reference_pages;
+pub(crate) mod rebase;
 pub(crate) mod registry_repositories;
 pub(crate) use registry_repositories::cleanup::worker as registry_cleanup_worker;
 mod releases;
@@ -457,6 +458,10 @@ pub fn routes(app: App) -> Router<App> {
         .route(
             "/projects/{id}/merge_requests/{iid}/merge_ref",
             get(merge_requests::merge_ref),
+        )
+        .route(
+            "/projects/{id}/merge_requests/{iid}/rebase",
+            axum::routing::put(rebase::enqueue),
         )
         .route(
             "/projects/{id}/merge_requests/{iid}/merge",
