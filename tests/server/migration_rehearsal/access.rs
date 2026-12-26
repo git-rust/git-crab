@@ -731,6 +731,14 @@ impl Fixture {
         let mut header = tempfile::NamedTempFile::new().unwrap();
         writeln!(header, "PRIVATE-TOKEN: {}", pat["token"].as_str().unwrap()).unwrap();
         let pat_file = format!("@{}", header.path().display());
+        let pat_user = || request(&base, "/api/v4/user", &["-H", &pat_file]);
+        let (status, profile) = pat_user();
+        assert_eq!(status, 200);
+        assert!(serde_json::from_str::<Value>(&profile).unwrap()["id"] == dev_id);
+        let check_revocation = || {
+            assert!(Api::new(&base, dev).get("/api/v4/user")["id"] == dev_id);
+            assert_eq!(pat_user().0, 401);
+        };
         let write = |observed: &mut Observations, auth: &str, action: &str| {
             let (status, _) = request(
                 &base,
@@ -775,6 +783,7 @@ impl Fixture {
             None,
         );
 
+        check_revocation();
         let jar = dir.join("developer.cookies");
         let jar = jar.to_str().unwrap();
         login(db, &base, "developer", jar);
@@ -791,6 +800,7 @@ impl Fixture {
         owner.expect("DELETE", &format!("{PROJECT}/members/{dev_id}"), None, 204);
         write(&mut observed, &dev.private, "removed_write");
         replay_members(db, &self.root);
+        check_revocation();
         let status = request(&base, PROJECT, &["-H", &dev.private]).0;
         observed.record(
             ("developer", "rest", "membership_replay"),
@@ -821,6 +831,7 @@ impl Fixture {
             "UPDATE members SET expires_at=current_date-1 WHERE username='guest'",
         );
         replay_members(db, &self.root);
+        check_revocation();
         let status = request(&base, PROJECT, &["-H", &users["guest"].private]).0;
         observed.record(
             ("guest", "rest", "expired_grant"),

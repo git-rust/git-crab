@@ -59,6 +59,7 @@ class Access(unittest.TestCase):
             removed = []
             writes = []
             replays = []
+            pat_reads = []
             expiry = "2099-12-31"
             prefix = "access" if phase == "source" else ""
             dates = {"guest": "2022-01-02T03:04:05.001Z", "developer": "2022-01-02T03:04:05.002Z",
@@ -80,6 +81,10 @@ class Access(unittest.TestCase):
 
             def mock_api(base, token, path, method="GET", body=None, expected=200):
                 if path == "/api/v4/user":
+                    if token == "readonly":
+                        self.assertFalse(removed)
+                        pat_reads.append("active")
+                        token = "developer"
                     return {"id": ids[token], "username": prefix + token}
                 if path == project + "/deploy_keys":
                     return keys
@@ -123,6 +128,10 @@ class Access(unittest.TestCase):
                 return moved if "transfer" in saved else details
 
             def mock_request(base, token, path, method="GET", body=None):
+                if path == "/api/v4/user" and token == "readonly":
+                    self.assertIn("/api/v4/personal_access_tokens/18", removed)
+                    pat_reads.append(len(replays))
+                    return 401, b"revoked"
                 if path == project + "/transfer":
                     self.assertEqual((token, method, body), ("owner", "PUT", {"namespace": 99}))
                     saved.add("transfer")
@@ -228,7 +237,17 @@ class Access(unittest.TestCase):
             self.assertEqual(removed, ["/api/v4/personal_access_tokens/18", project + f"/members/{ids['developer']}"])
             self.assertEqual(expired, [ids["guest"]])
             self.assertEqual(replays, [2, 2])
+            self.assertEqual(pat_reads, ["active", 0, 1, 2])
         self.assertEqual(lab.review(phases)["lost_permissions"], 0)
+
+    def test_revocation_requires_an_active_account_and_an_invalid_pat(self):
+        for active_id, status in ((8, 401), (7, 200), (7, 403), (7, 404), (7, 500)):
+            with self.subTest(active_id=active_id, status=status), \
+                    patch.object(lab, "api", return_value={"id": active_id}), \
+                    patch.object(lab, "request", return_value=(status, b"private profile")):
+                with self.assertRaises(ValueError) as caught:
+                    lab.check_revoked_pat("test", "active", 7, "revoked")
+                self.assertNotIn("private profile", str(caught.exception))
 
     def test_lfs_rejects_redirects_different_objects_and_credential_substitution(self):
         base = "http://127.0.0.1:1241"

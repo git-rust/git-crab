@@ -842,7 +842,10 @@ and replay. A blank page or a failed navigation stops the run.
 
 The Developer checks a read-only token, its revocation, issue creation
 before and after membership removal, and the original credential after
-membership replay. After removal, the Developer retries the same LFS
+membership replay. The read-only token must first identify the Developer
+at `GET /user` and then return 401 after revocation and each membership
+retry. The original credential must still identify the same account.
+After removal, the Developer retries the same LFS
 download URL and requests the private tree with the original session
 cookie. The Owner independently checks persisted writes.
 

@@ -309,6 +309,12 @@ def deploy_key_decisions(phase, base, scope, snapshot, owner, ssh, key_id):
     yield read("revoked_key")
 
 
+def check_revoked_pat(base, developer, actor, revoked):
+    # Project visibility alone cannot distinguish a revoked PAT from a lost grant.
+    require(api(base, developer, API + "/user")["id"] == actor)
+    require(request(base, revoked, API + "/user")[0] == 401)
+
+
 def observe(phase, base, env, snapshot, admin, users, replay, passwords, blocked_cookie, ssh, key_id, expire):
     from ce_import import stage
     from ci_migration_drain import PACKAGE, PAYLOAD, smoke
@@ -411,10 +417,12 @@ def observe(phase, base, env, snapshot, admin, users, replay, passwords, blocked
     actor = identities["developer"]
     pat = api(base, admin, f"{API}/users/{actor}/personal_access_tokens", "POST",
               {"name": "Read-only fixture", "scopes": ["read_api"]}, 201)
+    require(api(base, pat["token"], API + "/user")["id"] == actor)
     read("scoped_read", pat["token"])
     write("scoped_write", pat["token"])
     api(base, admin, f"{API}/personal_access_tokens/{pat['id']}", "DELETE", expected=204)
     read("revoked_token", pat["token"])
+    check_revoked_pat(base, developer, actor, pat["token"])
     stage(phase + ".session_and_token", len(rows))
     with sessions.browser(base, project, usernames, cookies) as render:
         for name in ACTORS:
@@ -424,7 +432,7 @@ def observe(phase, base, env, snapshot, admin, users, replay, passwords, blocked
         write("removed_write", developer)
         replay()
         rows.append(observation(phase, ("developer", "browser", "old_session"), *render("developer")))
-    require(api(base, developer, API + "/user")["id"] == actor)
+    check_revoked_pat(base, developer, actor, pat["token"])
     read("membership_replay", developer)
     rows.append(observation(phase, ("developer", "web", "old_session"), *sessions.tree(base, cookie, project)))
     status, data = probes.lfs_request(base, lfs, credentials("developer"))
@@ -438,6 +446,7 @@ def observe(phase, base, env, snapshot, admin, users, replay, passwords, blocked
     check_removed_guest(base, users["guest"], guest, scope, expected_project)
     require(request(base, owner, member)[0] == 404)
     replay()
+    check_revoked_pat(base, developer, actor, pat["token"])
     require(api(base, users["guest"], API + "/user")["id"] == guest)
     status, data = request(base, users["guest"], scope)
     require(status in (200, 403, 404))
