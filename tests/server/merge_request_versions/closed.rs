@@ -1,0 +1,228 @@
+use crate::{Api, GitAccount, Postgres, checked, import_reconciliation::expected, request, serve};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path, process::Command};
+
+const PROJECT: &str = "/api/v4/projects/owner%2Farchive";
+const OPENED: &str = "2026-03-01T08:30:01.123456Z";
+const CLOSED: &str = "2026-03-01T09:00:01.123456Z";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let bytes = checked(
+        Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(["-c", "user.name=Writer", "-c", "user.email=writer@example.invalid"])
+            .args(args),
+    );
+    String::from_utf8(bytes).unwrap().trim().to_owned()
+}
+
+fn source(dir: &Path) -> Value {
+    git(dir, &["init", "-b", "main"]);
+    fs::write(dir.join("proposal.txt"), "before\n").unwrap();
+    git(dir, &["add", "proposal.txt"]);
+    git(dir, &["commit", "-m", "Original"]);
+    let base = git(dir, &["rev-parse", "HEAD"]);
+    let mut versions = Vec::new();
+    // Two sibling commits from a rewritten branch. Existing project tags
+    // preserve each revision after the source branch has gone.
+    for (id, tag, change, date) in [
+        (84, "first", "initial", OPENED),
+        (87, "last", "replacement", "2026-03-01T08:45:01.246810Z"),
+    ] {
+        git(dir, &["switch", "-C", "removed", "main"]);
+        fs::write(dir.join("proposal.txt"), format!("{change}\n")).unwrap();
+        git(dir, &["commit", "-am", change]);
+        git(dir, &["tag", tag]);
+        let head = git(dir, &["rev-parse", "HEAD"]);
+        let patch = Sha256::digest(format!(
+            "diff --git a/proposal.txt b/proposal.txt\n--- a/proposal.txt\n+++ b/proposal.txt\n-before\n+{change}\n"
+        ));
+        versions.push(json!({
+            "id":id,"project_id":8,"merge_request_id":61,"diff_type":1,"stored_externally":false,
+            "created_at":date,"state":"collected","real_size":"1","base_commit_sha":base,
+            "start_commit_sha":base,"head_commit_sha":head,"patch_id_sha":format!("{patch:x}"),
+            "files_count":1,"commits_count":1,"commits":[head],"files":[{
+                "old_path":"proposal.txt","new_path":"proposal.txt","a_mode":"100644","b_mode":"100644",
+                "new_file":false,"deleted_file":false,"renamed_file":false,"generated_file":false,
+                "collapsed":false,"too_large":false,"diff":format!("@@ -1 +1 @@\n-before\n+{change}\n")
+            }]
+        }));
+    }
+    git(dir, &["switch", "main"]);
+    git(dir, &["branch", "-D", "removed"]);
+    git(dir, &["bundle", "create", "source.bundle", "--branches", "--tags"]);
+    json!({
+        "id":61,"iid":3,"target_project_id":8,"source_project_id":8,"state":"closed",
+        "title":"Archived proposal","author_id":1,"created_at":OPENED,"updated_at":CLOSED,
+        "source_branch":"removed","target_branch":"main","metrics":{"latest_closed_at":CLOSED},
+        "merge_request_diff":{"base_commit_sha":base,"start_commit_sha":base,
+                              "head_commit_sha":versions[1]["head_commit_sha"]},
+        "latest_merge_request_diff_id":87,"inline_diff_ids":[84,87],"inline_diffs":versions
+    })
+}
+
+fn audit(db: &Postgres, dir: &Path, row: &Value, problem: Option<&str>) {
+    let tree = dir.join("export");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("merge_requests.ndjson"), format!("{row}\n")).unwrap();
+    let manifest = dir.join("manifest.json");
+    fs::write(
+        &manifest,
+        json!({"format_version":1,"projects":[{"source_project":8,
+            "relations":{"merge_requests":expected(&["61"])}}]}).to_string(),
+    )
+    .unwrap();
+    let result = db.forge().args([
+        "audit-project-export", "--owner", "owner", "--name", "archive", "--source-project", "8", "--users",
+    ]).arg(dir.join("users.tsv")).arg("--source").arg(tree).arg("--manifest").arg(manifest)
+        .output().unwrap();
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let checks = &report["reconciliation"];
+    assert_eq!(result.status.success(), problem.is_none(), "{checks}");
+    assert_eq!(checks["passed"], problem.is_none());
+    if let Some(reason) = problem {
+        assert_eq!(checks["relations"]["merge_requests"]["outcomes"]["changed"][reason], 1);
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn preserves_closed_versions_without_recreating_a_deleted_branch() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let row = source(dir);
+    let db = Postgres::start(dir);
+    let token = checked(db.forge().args(["create-user", "owner"]));
+    let repos = dir.join("repos");
+    checked(db.forge().args([
+        "import-repository", "--owner", "owner", "--name", "archive", "--default-branch", "main", "--source",
+    ]).arg(dir.join("source.bundle")).arg("--repos").arg(&repos));
+    let repo = fs::read_dir(&repos).unwrap().map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "git")).unwrap();
+    let refs = git(&repo, &["show-ref"]);
+    let users = dir.join("users.tsv");
+    fs::write(&users, "1\towner\n").unwrap();
+    let import = |db: &Postgres, repos: &Path, record: &Value| {
+        let input = dir.join("reviews.ndjson");
+        fs::write(&input, format!("{record}\n")).unwrap();
+        let mut command = db.forge();
+        command.args([
+            "import-merge-requests", "--owner", "owner", "--name", "archive", "--source-project", "8",
+            "--inline-diffs", "--users",
+        ]).arg(&users).arg("--source").arg(input).arg("--repos").arg(repos);
+        command
+    };
+    let reject = |record: &Value, reason: &str| {
+        let result = import(&db, &repos, record).output().unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success() && error.contains(reason), "{error}");
+    };
+    for key in ["inline_diff_ids", "merge_request_diff", "metrics"] {
+        let mut invalid = row.clone();
+        invalid.as_object_mut().unwrap().remove(key);
+        reject(&invalid, "conflicting closed merge request history");
+    }
+    for key in ["base_commit_sha", "start_commit_sha", "head_commit_sha"] {
+        let mut invalid = row.clone();
+        invalid["merge_request_diff"][key] = row["inline_diffs"][0]["head_commit_sha"].clone();
+        reject(&invalid, "conflicting closed merge request history");
+    }
+    let mut invalid = row.clone();
+    invalid["metrics"]["latest_closed_at"] = json!(OPENED);
+    reject(&invalid, "conflicting closed merge request history");
+    let mut omitted = row.clone();
+    omitted["inline_diffs"].as_array_mut().unwrap().remove(0);
+    reject(&omitted, "missing, duplicate or unordered inline diff versions");
+    for (version, tag) in [(0, "refs/tags/first"), (1, "refs/tags/last")] {
+        let sha = row["inline_diffs"][version]["head_commit_sha"].as_str().unwrap();
+        git(&repo, &["update-ref", "refs/forge/private", sha]);
+        git(&repo, &["update-ref", "-d", tag]);
+        reject(&row, "not reachable through project branches or tags");
+        git(&repo, &["update-ref", tag, sha]);
+        git(&repo, &["update-ref", "-d", "refs/forge/private"]);
+    }
+    checked(import(&db, &repos, &row).arg("--dry-run"));
+    let (app, base) = serve(db.forge(), dir);
+    let owner = GitAccount::with_token(dir, &base, "owner", std::str::from_utf8(&token).unwrap().trim());
+    let reviewer = GitAccount::create(&db, dir, &base, "reviewer");
+    let outsider = GitAccount::create(&db, dir, &base, "outsider");
+    let api = Api::new(&base, &owner);
+    assert_eq!(api.get(&format!("{PROJECT}/merge_requests")), json!([]));
+    let reviewer_id = Api::new(&base, &reviewer).get("/api/v4/user")["id"].clone();
+    api.post(&format!("{PROJECT}/members"), json!({"user_id":reviewer_id,"access_level":30}));
+    let report = checked(&mut import(&db, &repos, &row));
+    assert!(String::from_utf8_lossy(&report).contains("2 inline diff versions imported"));
+    assert_eq!(git(&repo, &["show-ref"]), refs);
+    audit(&db, dir, &row, None);
+    audit(&db, dir, &omitted, Some("invalid_inline_diff_history"));
+    omitted["inline_diff_ids"] = json!([87]);
+    reject(&omitted, "imported inline diff version set changed");
+    audit(&db, dir, &omitted, Some("diff_version_set_differs"));
+    // Version data alone must not make an incomplete archive look reconciled.
+    checked(Command::new("psql").args([
+        "-XAtq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        "UPDATE gitlab_review_history SET patch=NULL",
+    ]));
+    reject(&row, "complete archived patch and commit list");
+    audit(&db, dir, &row, Some("incomplete_archived_history"));
+    checked(import(&db, &repos, &row).arg("--refresh-history"));
+    audit(&db, dir, &row, None);
+
+    let review = format!("{PROJECT}/merge_requests/3");
+    let versions = format!("{review}/versions");
+    let verify = |base: &str| {
+        for user in [&owner, &reviewer] {
+            let client = Api::new(base, user);
+            let mr = client.get(&review);
+            assert_eq!(mr["state"], "closed");
+            assert_eq!(mr["closed_at"], CLOSED);
+            assert_eq!(mr["sha"], row["merge_request_diff"]["head_commit_sha"]);
+            assert_eq!(client.get(&format!("{review}/commits"))[0]["id"], mr["sha"]);
+            assert_eq!(client.get(&format!("{review}/diffs")), row["inline_diffs"][1]["files"]);
+            let list = client.get(&versions);
+            assert_eq!(list.as_array().unwrap().len(), 2);
+            for (index, id) in [(0, 84), (1, 87)] {
+                let expected = &row["inline_diffs"][index];
+                assert_eq!(list[1 - index]["id"], id);
+                let actual = client.get(&format!("{versions}/{id}"));
+                assert_eq!(actual["merge_request_id"], mr["id"]);
+                assert_eq!(actual["diffs"], expected["files"]);
+                assert_eq!(actual["commits"][0]["id"], expected["head_commit_sha"]);
+                assert_eq!(actual["commits"][0]["author_name"], "Writer");
+                for key in ["base_commit_sha", "start_commit_sha", "head_commit_sha", "patch_id_sha", "created_at"] {
+                    assert_eq!(actual[key], expected[key]);
+                }
+            }
+        }
+        let api = Api::new(base, &owner);
+        api.expect("GET", &format!("{PROJECT}/repository/branches/removed"), None, 404);
+        api.expect("PUT", &review, Some(json!({"state_event":"reopen"})), 409);
+        for path in [&versions, &format!("{versions}/84"), &format!("{versions}/87")] {
+            assert_eq!(request(base, path, &[]).0, 401);
+            Api::new(base, &outsider).expect("GET", path, None, 404);
+        }
+    };
+    verify(&base);
+    drop(app);
+    let backup = dir.join("backup");
+    checked(db.forge().args(["backup", "--repos"]).arg(&repos).arg("--destination").arg(&backup));
+    let fresh = dir.join("fresh");
+    fs::create_dir(&fresh).unwrap();
+    let restored = Postgres::start(&fresh);
+    let copy = fresh.join("repos");
+    checked(restored.forge().args(["restore", "--source"]).arg(backup).arg("--repos").arg(&copy));
+    let (_app, base) = serve(restored.forge(), &fresh);
+    verify(&base);
+    let replay = checked(&mut import(&restored, &copy, &row));
+    assert!(String::from_utf8_lossy(&replay).contains("0 inline diff versions imported"));
+    audit(&restored, dir, &row, None);
+    Api::new(&base, &owner).expect("DELETE", &format!("{PROJECT}/members/{reviewer_id}"), None, 204);
+    Api::new(&base, &reviewer).expect("GET", &format!("{versions}/84"), None, 404);
+}

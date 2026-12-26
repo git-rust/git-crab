@@ -435,7 +435,17 @@ gitcrab import-merge-requests \
 
 Changed content or a conflicting version ID stops the import. Repeat with the same manifest and verify zero new versions. Compare commits, diffs and permissions at `/api/v4/projects/:id/merge_requests/:iid/versions/:version_id` using the mapped project ID.
 
-For an open same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import external versions in a separate batch. For strict reconciliation, pass the same `--external-diffs` manifest to `audit-project-export` outside the project NDJSON directory. The audit checks the imported version set, timestamps, SHA triples, commit order, metadata and patch bytes. Later local pushes cannot replace a missing source version. A missing manifest for a declared version and an incomplete archive both stop reconciliation.
+For an open or closed same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import external versions in a separate batch. For strict reconciliation, pass the same `--external-diffs` manifest to `audit-project-export` outside the project NDJSON directory. The audit checks the imported version set, timestamps, SHA triples, commit order, metadata and patch bytes. Later local pushes cannot replace a missing source version. A missing manifest for a declared version and an incomplete archive both stop reconciliation.
+
+For a closed, unmerged review, supply the full ordered `inline_diff_ids`,
+`metrics.latest_closed_at` and the final `merge_request_diff` with its base,
+start and head commit SHAs. The final version must match that triple and
+predate or coincide with closure. The original source branch can be gone.
+Each version's start and head must still be reachable through the project's
+existing branches or tags at import and replay. A missing commit, a private
+ref alone or an incomplete archived patch or commit list blocks this import.
+Keep the source inventory independently for comparison. Never recreate
+branches or publish private refs to make a review pass these checks.
 
 A plain export with neither a diff inventory nor a latest diff ID cannot establish the complete version history. Obtain those details independently from the approved snapshot. The migration runner cannot stage a separate external diff manifest. Use the standalone commands for those projects.
 
@@ -742,9 +752,9 @@ the source branch. Both users must still see both versions. The check matches
 the [regular diff inventory](../tools/e8/forward-reviews.sql), SHA triples,
 commit identities, patch bytes and the manual closure event with CE REST.
 Anonymous and blocked reads must fail. The separate `ce.review_source_only`
-report lists `closed_mr_inline_history` under `not_imported`. The current
-inline importer requires an open same-project MR. The GitCrab import and
-restore checkpoints below exclude this MR.
+report lists `closed_mr_inline_history` under `not_imported`. Neither head
+of this rewritten proposal survives in a project branch or tag. The GitCrab
+import and restore checkpoints below exclude this MR.
 
 The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`

@@ -192,7 +192,7 @@ def capture(directory, private, cid):
     for path in ("/user", package, *(record[0] for record in controls)):
         require(smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0] in (401, 403, 404))
     check_denied(review_paths, lambda path: smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0])
-    # Closed MRs cannot currently carry inline versions through the importer.
+    # Neither rewritten head survives in a source project branch or tag.
     # Keep these checks out of the GitCrab checkpoints and target input files.
     print(json.dumps({"stage": "ce.review_source_only", "versions": 2, "force_pushes": 1,
                       "manual_closures": 1, "deleted_branches": 1, "denied_reads": len(review_paths) * 2,
