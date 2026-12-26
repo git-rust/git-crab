@@ -115,6 +115,52 @@ fn sidebar_issue_without_iid_uses_the_most_recent_visible_issue() {
 }
 
 #[test]
+#[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
+fn project_issue_relative_references_follow_the_issue_iid() {
+    super::paired::with_project(
+        json!({"visibility":"private"}),
+        |base, owner, outsider, project| {
+            let issues = format!("/api/v4/projects/{}/issues", project["id"]);
+            let path = project["path_with_namespace"].as_str().unwrap();
+            let check = |row: &serde_json::Value| {
+                let short = format!("#{}", row["iid"].as_i64().unwrap());
+                assert_eq!(row["references"]["relative"], short);
+                assert_eq!(row["references"]["short"], short);
+                assert_eq!(row["references"]["full"], format!("{path}{short}"));
+            };
+            for title in ["First", "Second"] {
+                let created = api(
+                    base,
+                    &issues,
+                    owner,
+                    "POST",
+                    Some(json!({"title":title})),
+                    201,
+                );
+                let issue = format!("{issues}/{}", created["iid"]);
+                api(base, &issue, outsider, "GET", None, 404);
+                check(&created);
+                check(&api(base, &issue, owner, "GET", None, 200));
+                check(&api(
+                    base,
+                    &issue,
+                    owner,
+                    "PUT",
+                    Some(json!({"state_event":"close"})),
+                    200,
+                ));
+            }
+            let listed = api(base, &issues, owner, "GET", None, 200);
+            let rows = listed.as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            for row in rows {
+                check(row);
+            }
+        },
+    );
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_levels_restrict_existing_items_and_new_reports_after_revocation_and_restart() {
     let dir = tempfile::tempdir().unwrap();
