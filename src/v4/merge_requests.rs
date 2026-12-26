@@ -14,7 +14,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -163,7 +163,8 @@ impl Row {
             } else {
                 None
             };
-            body["merged_at"] = json!(merged_at);
+            let stamp = merged_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true));
+            body["merged_at"] = json!(stamp);
         }
         body["user"] = json!({"can_merge":can_merge});
         Ok(Json(body))
