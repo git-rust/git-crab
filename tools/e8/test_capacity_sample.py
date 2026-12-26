@@ -1,0 +1,235 @@
+"""Generated inputs only. No live database, Docker or cgroup access."""
+import hashlib
+import io
+import json
+import os
+import subprocess
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import capacity as c
+import capacity_sample as sample
+from test_capacity import fixture
+
+
+def session(**updates):
+    return {'max_connections': 4, 'active': 2, 'blocked': 0, 'deadlocks': 5,
+            'temp_bytes': 40000, 'epoch': [10, 'start', None]} | updates
+
+
+class Sampling(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.report, self.record = fixture()
+        self.budget = self.report['environment']['limits']
+        for field, value in zip(sample.LIMITS, ('400000 100000', '8589934592', '0-3')):
+            (self.root / field).write_text(value + '\n')
+        (self.root / 'memory.events').write_text('low 5\nhigh 8\nmax 9\noom 1\noom_kill 1\n')
+        (self.root / 'cpu.stat').write_text('usage_usec 2500\nnr_throttled 20\n')
+        (self.root / 'io.pressure').write_text('some avg10=0 total=500\nfull avg10=0 total=321\n')
+        self.cg = sample.cgroup(self.root)
+
+    def test_exact_contract_deltas_and_first_signal(self):
+        self.assertEqual(sample.host_limits(self.root), self.budget)
+        self.assertEqual(self.cg, {'oom': 1, 'oom_kill': 1, 'cpu_throttled': 20, 'memory_high': 8, 'io_full_us': 321})
+        window = sample.Window(self.budget)
+        window.observe(0, lambda: self.cg, {'ce': session, 'forge': session})
+        mid = self.cg | {'io_full_us': 370, 'memory_high': 9}
+        window.observe(1004, lambda: mid, {'ce': lambda: session(blocked=2), 'forge': session})
+        window.observe(2032, lambda: mid | {'memory_high': 12, 'cpu_throttled': 23},
+                       {'ce': lambda: session(active=4, temp_bytes=50000), 'forge': lambda: session(deadlocks=6)})
+        data = window.data
+        self.assertEqual(set(data), set(c.template()['rounds']['A']['load']))
+        self.assertEqual(data['samples'], 3)
+        self.assertEqual(data['first_ms'], {'memory_high': 1004, 'io_full_us': 1004, 'cpu_throttled': 2032,
+                                           'ce.db_full': 2032})
+        self.assertEqual(data['cgroup'], {'oom': 0, 'oom_kill': 0, 'cpu_throttled': 3, 'memory_high': 4,
+                                          'io_full_us': 49, 'lost_samples': 0})
+        self.assertEqual(data['database']['ce'], {'max_connections': 4, 'peak_active': 4, 'blocked_samples': 1,
+                                                 'temp_bytes': 10000, 'deadlocks': 0, 'samples': 3, 'lost_samples': 0})
+        self.record['rounds']['A']['load'] = data
+        result = c.assess(self.report, self.record, 'e' * 64)
+        self.assertEqual(result['misses'], ['A.load.forge.deadlocks'])
+        self.assertEqual(result['first_saturation']['offset_ms'], 1004)
+
+    def test_reject_missing_duplicate_negative_and_reset_counters(self):
+        for contents in ('usage_usec 10', 'nr_throttled 5\nnr_throttled 5', 'nr_throttled -1', 'nr_throttled 19'):
+            (self.root / 'cpu.stat').write_text(contents)
+            window = sample.Window(self.budget)
+            window.observe(0, lambda: self.cg, dict.fromkeys(c.SIDES, session))
+            with self.assertRaises((ValueError, KeyError)):
+                window.observe(1000, lambda: sample.cgroup(self.root), dict.fromkeys(c.SIDES, session))
+            self.assertEqual(window.data['cgroup']['lost_samples'], 1)
+        for key in self.cg:
+            window = sample.Window(self.budget)
+            window.observe(0, lambda: self.cg, dict.fromkeys(c.SIDES, session))
+            with self.assertRaisesRegex(ValueError, 'reset'):
+                window.observe(1000, lambda: self.cg | {key: 0}, dict.fromkeys(c.SIDES, session))
+
+    def test_database_gaps_negative_values_resets_and_configuration_changes(self):
+        for change in ({'active': -1}, {'blocked': -1}, {'temp_bytes': 39999}, {'deadlocks': 4},
+                       {'max_connections': 12}, {'active': 5}, {'epoch': [10, 'start', 'reset']},
+                       {'epoch': [10, 'restarted', None]}, {'epoch': []}, {'active': None}):
+            window = sample.Window(self.budget)
+            window.observe(0, lambda: self.cg, dict.fromkeys(c.SIDES, session))
+            with self.assertRaises(ValueError):
+                window.observe(1000, lambda: self.cg, {'ce': session, 'forge': lambda: session(**change)})
+            self.assertEqual(window.data['database']['forge']['lost_samples'], 1)
+            self.assertEqual(window.data['database']['ce']['lost_samples'], 0)
+        with self.assertRaises(KeyError):
+            window.observe(2000, lambda: self.cg, {'ce': lambda: {}})
+
+    def clock(self, delay=0):
+        (self.root / 'resources.start').write_text('1000\n')
+        (self.root / 'resources.stop').write_text('61010\n')
+        clock = [1_000_000_000]
+
+        def advance(seconds):
+            clock[0] += round(seconds * 1_000_000_000) + delay
+
+        return patch.multiple(sample.time, monotonic_ns=lambda: clock[0], time_ns=lambda: clock[0], sleep=advance)
+
+    def test_shared_boundaries_and_stalled_sampler(self):
+        db = {side: SimpleNamespace(stdin=io.BytesIO(), stdout=None) for side in c.SIDES}
+        with patch.object(sample, 'CG', self.root), patch.object(sample, 'receive', return_value=session()):
+            window = sample.Window(self.budget)
+            with self.clock():
+                self.assertEqual(sample.observe(self.root, window, self.budget, db), 60010)
+            self.assertEqual(window.data['samples'], 62)
+            self.assertEqual(window.data['first_ms'], {})
+            for side in c.SIDES:
+                self.assertEqual(db[side].stdin.getvalue(), sample.SQL * 62)
+            window = sample.Window(self.budget)
+            with self.clock(2_000_000_000), self.assertRaisesRegex(ValueError, 'missed'):
+                sample.observe(self.root, window, self.budget, db)
+            self.assertEqual(window.data['cgroup']['lost_samples'], 1)
+            for side in c.SIDES:
+                self.assertEqual(window.data['database'][side]['lost_samples'], 1)
+
+    def test_driver_binds_two_local_channels_without_emitting_password_or_sql(self):
+        env = self.report['environment']
+        for label in 'AB':
+            run = self.root / label.lower()
+            run.mkdir(mode=0o700)
+            directory = run / 'forge' if label == 'A' else self.root / 'converted'
+            directory.mkdir()
+            (directory / 'password').write_text('b' * 48)
+            results = run / 'results'
+            results.mkdir()
+            (results / 'environment.json').write_text(json.dumps(env))
+            (results / 'input.json').write_text(json.dumps({'environment': env}))
+            for side in c.SIDES:
+                data = self.report['rounds'][label]['resources']['load'][side]
+                (results / f'{side}-load.partial.json').write_text(json.dumps(data) + '\n')
+            (run / 'resources.start').write_text('1000')
+            (run / 'resources.stop').write_text('61010')
+            variables = dict(E7_RUN=str(run), E8_LAB=str(self.root), E8_REPLAY='1' if label == 'B' else '',
+                             E8_CAPACITY='1', E8_DISPOSABLE_CE_ID='e' * 64, E7_CE_CONTAINER='e' * 64,
+                             E7_LABEL=self.report['run_id'])
+            result = {}
+            limits = SimpleNamespace(stdout=b'400000 100000\n8589934592\n0-3\n')
+            with patch.dict(os.environ, variables), patch.object(sample, 'CG', self.root), self.clock(), \
+                    patch.object(sample.subprocess, 'run', return_value=limits) as read_limits, \
+                    patch.object(sample, 'receive', return_value=session()), \
+                    patch.object(sample.signal, 'signal'), patch.object(sample, 'connection') as connection:
+                connection.side_effect = lambda *_: SimpleNamespace(stdin=io.BytesIO(), stdout=None)
+                sample.live('load', result)
+            self.assertEqual(read_limits.call_count, 2)
+            self.assertEqual(connection.call_count, 2)
+            self.assertIn('/var/opt/gitlab/postgresql', connection.call_args_list[0].args[1])
+            self.assertIn('127.0.0.1', connection.call_args_list[1].args[1])
+            self.assertEqual(result['round'], label)
+            self.assertEqual(result['observation']['samples'], 62)
+            self.assertNotIn('b' * 48, json.dumps(result))
+            self.assertNotIn('pg_stat', json.dumps(result))
+
+    def test_failure_retains_incomplete_observations_without_raw_errors(self):
+        def fail(_name, result):
+            window = sample.Window(self.budget)
+            result.update(failed_at='sampling', observation=window.data)
+            window.observe(0, lambda: self.cg, dict.fromkeys(c.SIDES, session))
+
+            def interrupted():
+                raise OSError('private data')
+
+            window.observe(1000, lambda: self.cg, {'ce': session, 'forge': interrupted})
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sample, 'live', side_effect=fail), patch.multiple(
+                sample.sys, argv=['capacity_sample', '--window', 'idle'], stdout=out, stderr=err):
+            self.assertEqual(sample.main(), 2)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result['status'], 'blocked')
+        self.assertEqual(result['failed_at'], 'sampling')
+        self.assertEqual(result['observation']['database']['forge']['lost_samples'], 1)
+        self.assertNotIn('private data', out.getvalue() + err.getvalue())
+
+    def test_opt_in_shell_barriers_keep_interrupted_windows_partial(self):
+        # The existing shell harness runs one synthetic interruption and one success.
+        dummy = self.root / 'python3'
+        dummy.write_text("""#!/bin/bash
+set -eu
+[[ $* == "-B tools/e8/capacity_sample.py --window "* ]]
+trap '' USR1
+echo ready > "$E7_RUN/capacity.ready"
+while [[ ! -s $E7_RUN/resources.stop ]]; do sleep 0.02; done
+echo '{"fixture":true}'
+""")
+        dummy.chmod(0o700)
+        env = {'PATH': str(self.root) + os.pathsep + os.environ['PATH'], 'E8_CAPACITY': '1'}
+        run = subprocess.run(['bash', 'tools/e7/test-windows.sh'], env=env, capture_output=True,
+                             cwd=Path(__file__).resolve().parents[2], timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_truncated_or_duplicate_database_reply(self):
+        for raw in (b'', b'{"active":2}', b'{"active":2,"active":1}\n'):
+            reader, writer = os.pipe()
+            with os.fdopen(reader, 'rb') as stream:
+                os.write(writer, raw)
+                os.close(writer)
+                with self.assertRaises(ValueError):
+                    sample.receive(stream)
+
+    def test_assemble_both_rounds_only_from_bound_complete_windows(self):
+        env = self.report['environment']
+        for label in 'AB':
+            results = self.root / label.lower() / 'results'
+            results.mkdir(parents=True)
+            for name in c.WINDOWS:
+                obs = self.record['rounds'][label][name]
+                obs['samples'] = 62
+                bound = sample.binding(label, name, self.report['run_id'], env)
+                hashes = {}
+                for side in c.SIDES:
+                    obs['database'][side]['samples'] = 62
+                    raw = json.dumps(self.report['rounds'][label]['resources'][name][side]).encode()
+                    (results / f'{side}-{name}.json').write_bytes(raw)
+                    hashes[side] = hashlib.sha256(raw).hexdigest()
+                bound.update(observation=obs, status='complete', elapsed_ms=60010, e7_sha256=hashes)
+                file = results / f'capacity-{name}.json'
+                file.write_text(json.dumps(bound))
+        final = self.root / 'b/results/final.json'
+        final.write_text(json.dumps(self.report))
+        manual = self.record | {key: c.template()[key] for key in ('candidate', 'input_sha256', 'rounds')}
+        record = sample.collect(self.root, manual)
+        self.assertEqual(record['input_sha256'], hashlib.sha256(final.read_bytes()).hexdigest())
+        self.assertEqual(c.assess(self.report, record, record['input_sha256'])['status'], 'within_profile')
+        with self.assertRaisesRegex(ValueError, 'overwrite'):
+            sample.collect(self.root, record)
+        for change in ({'status': 'blocked'}, {'round': 'A'}, {'window': 'idle'}, {'candidate': {}},
+                       {'elapsed_ms': 10000}, {'e7_sha256': dict.fromkeys(c.SIDES, '0' * 64)}):
+            file.write_text(json.dumps(bound | change))
+            with self.assertRaises(ValueError):
+                sample.collect(self.root, c.template())
+        file.rename(file.with_suffix('.partial.json'))
+        with self.assertRaises(FileNotFoundError):
+            sample.collect(self.root, c.template())
+
+
+if __name__ == '__main__':
+    unittest.main()
