@@ -44,9 +44,12 @@ class Evidence(unittest.TestCase):
 
         manifests = {"ce_to_forge": "c" * 64, "forge_to_ce": "d" * 64}
         exchange = {name: {"direct": {"source_sha256": sha}} for name, sha in manifests.items()}
-        exchange.update(checkpoint={"freeze_and_storage_ms": 2}, round_b="completed")
+        exchange.update(checkpoint={"attempt": "e" * 32, "fence_start_ms": 1000, "freeze_and_storage_ms": 2,
+                                    "dump_and_direct_ms": 1, "conversion_ms": 1},
+                        resume={"attempt": "e" * 32, "reads_verified_ms": 1005, "writes_verified_ms": 1010,
+                                "conversion_and_restart_ms": 1}, round_b="completed")
         self.raw = {
-            "exchange": exchange,
+            "exchange": exchange, "error": "",
             "run_id": "e7aa55",
             "environment": {"ce": {"revision": candidate.CE},
                             "forge": {"revision": "a" * 40, "sha256": "b" * 64},
@@ -64,7 +67,7 @@ class Evidence(unittest.TestCase):
                         "effective_access": access_evidence(self.bound),
                         "started": 1, "finished": 2, "expires": 4, "recovery": self.recovery}
         self.report = {"run_id": "e7aa55", "failures": [], "passed": True,
-                       "environment": deepcopy(self.raw["environment"]), "exchange": deepcopy(exchange),
+                       "error": "", "environment": deepcopy(self.raw["environment"]), "exchange": deepcopy(exchange),
                        "transfer_modes": {"ce_to_forge": "direct", "forge_to_ce": "direct"},
                        "budgets": {key: {"passed": True, "misses": []} for key in "AB"},
                        "recovery": {"interval": {"fence_to_reads_ms": 5, "fence_to_writes_ms": 10},
@@ -110,6 +113,33 @@ class Evidence(unittest.TestCase):
         ):
             self.report["recovery"] = {**saved, field: value}
             self.assertEqual(self.verdict()["verdict"], "NO-GO")
+
+    def test_candidate_requires_the_same_attempt_and_observed_recovery_interval(self):
+        exchange = self.report["exchange"]
+        for field, change in (
+            ("checkpoint", {"attempt": "z" * 32}),
+            ("checkpoint", {"fence_start_ms": 999}),
+            ("resume", {"attempt": "f" * 32}),
+            ("resume", {"reads_verified_ms": 1006}),
+            ("resume", {"writes_verified_ms": 1011}),
+            ("resume", {"writes_verified_ms": None}),
+        ):
+            with self.subTest(field=field, change=change), patch.dict(exchange[field], change):
+                result = self.verdict()
+                self.assertEqual(result["verdict"], "NO-GO")
+                self.assertEqual(result["recovery"], {"downtime": "unverified"})
+        with patch.dict(exchange, {"round_b": "interrupted"}):
+            self.assertEqual(self.verdict()["verdict"], "NO-GO")
+
+    def test_driver_error_cannot_disappear_or_accompany_a_success(self):
+        self.raw["error"] = "driver-step"
+        self.receipt["input_sha256"] = candidate.digest(self.raw)
+        with self.assertRaises(ValueError):
+            self.evaluate_receipt()
+        self.report["error"] = self.raw["error"]
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertNotIn("driver-step", json.dumps(result))
 
     def test_both_rollbacks_preserve_every_acknowledgment(self):
         for phase in ("before_writes", "after_writes"):

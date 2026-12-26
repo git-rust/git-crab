@@ -507,6 +507,9 @@ restored `"Ready"`. Keep the original entry format across both trials.
 
 Check each source SQL digest against the verified manifest for that same
 direction. Swapping the two different source digests fails this check.
+Require an empty driver error and the same attempt in the checkpoint
+and resume records. Both recovery intervals must match the elapsed times
+from the fence start to the verified read and write in the original run.
 The comparison cannot establish independent collection from digest values
 alone. Retain both dumps and both original client logs in the private lab.
 

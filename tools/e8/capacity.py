@@ -90,8 +90,10 @@ def check_identity(report, record, source_sha):
         text(clients[field])
     for field in ("ruby", "bundler", "chromedriver"):
         text(clients["qa"][field])
-    for key, expected in PROFILE["environment"].items():
-        require(env["profile"][key] == expected, "different workload")
+    # Python equality treats true, 1 and 1.0 alike, including in the API concurrency list.
+    expected = PROFILE["environment"]
+    profile = {key: env["profile"][key] for key in expected}
+    require(json.dumps(profile, sort_keys=True) == json.dumps(expected, sort_keys=True), "different workload")
     for key in ("cpu_model", "storage", "network"):
         text(record["host"][key])
     number(record["host"]["ram_bytes"], minimum=1, integer=True)
