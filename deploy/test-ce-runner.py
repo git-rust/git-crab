@@ -91,9 +91,11 @@ class Gate(unittest.TestCase):
                   patch.object(lab, "push", side_effect=[(state, {}, "/runners/8", True),
                                                          (target, {}, "/runners/11", True)]),
                   patch.object(lab, "coordinator", side_effect=coordinator),
-                  patch.multiple(lab, stage=Mock(), api=Mock(), inventory=Mock(return_value=({}, None)), archive_evidence=Mock(),
+                  patch.multiple(lab, stage=Mock(), api=Mock(), inventory=Mock(return_value=({}, [23, 7, 31])),
+                                 archive_evidence=Mock(),
                                  seed=Mock(return_value=SHA), allow_receiver=Mock(), subscribe=Mock(), idle=Mock(),
                                  evidence=Mock(return_value={}))):
+                hooks.return_value.__enter__.return_value.observe.return_value = 31
                 if accepted:
                     with self.assertRaises(ValueError):
                         lab.paired(MagicMock(), "image")
@@ -102,6 +104,8 @@ class Gate(unittest.TestCase):
                     lab.paired(MagicMock(), "image")
                     self.assertEqual(hooks.call_args_list, [call(8, BEFORE, SHA, "image", "ce-container"),
                                                            call(8, BEFORE, SHA, "image")])
+                    observed = hooks.return_value.__enter__.return_value.observe.call_args_list
+                    self.assertEqual([entry.args[0] for entry in observed], ["ce", "target", "restart"])
                     self.assertEqual(probes, [("ce", "worker"), ("target", "worker"),
                                               ("target", "drained"), ("restart", "worker"),
                                               ("restart", "drained")])
@@ -424,13 +428,51 @@ class Gate(unittest.TestCase):
             for changed in ([24, 7, 31], [23, 7, 32]):
                 self.assertNotEqual(read(totals, changed, hook), (totals, records))
 
+    def test_push_receiver_must_match_the_recorded_event_and_restart(self):
+        headers = {"webhook-id": "synthetic-id", "Idempotency-Key": "synthetic-id"}
+        data = {"object_kind": "push", "event_name": "push", "project_id": 8, "before": BEFORE, "after": SHA,
+                "ref": "refs/heads/main", "ref_protected": True, "checkout_sha": SHA,
+                "commits": [{"id": SHA}], "total_commits_count": 1}
+        event = {"id": 31, "url": BASE + "/hooks", "trigger": "push_hooks", "response_status": "200",
+                 "request_headers": headers, "request_data": data}
+        hook = lab.Hook(BASE, "synthetic")
+        digest = sha256(b"synthetic-id").hexdigest()
+        self.assertEqual(receiver.delivery_digest(headers), digest)
+        for malformed in ({}, {"webhook-id": "other"}, headers | {"Webhook-ID": "duplicate"},
+                          headers | {"Idempotency-Key": "other"}, {"webhook-id": "", "Idempotency-Key": ""}):
+            self.assertIsNone(receiver.delivery_digest(malformed))
+        with self.assertRaises(ValueError):
+            hook.finish(json.dumps([digest]))
+        with patch.dict("sys.modules", {"ci_migration_drain": Mock(wait_for=lambda poll, *a, **k: poll())}), \
+                patch.object(lab, "api", return_value=[event]) as api:
+            def observe():
+                return hook.observe(BASE, "owner", 8, 7, BEFORE, SHA)
+
+            self.assertEqual(observe(), 31)
+            api.assert_called_once_with(BASE, "owner", "/api/v4/projects/8/hooks/7/events")
+            self.assertEqual(observe(), 31)
+            wrong = {"webhook-id": "other", "Idempotency-Key": "other"}
+            for invalid in ([], [event, event], [event | {"request_headers": wrong}], [event | {"id": 32}],
+                            [event | {"response_status": "503"}], [event | {"trigger": "pipeline_hooks"}],
+                            [event | {"url": BASE + "/other"}], [event | {"request_data": data | {"before": SHA}}]):
+                api.return_value = invalid
+                with self.assertRaises(ValueError):
+                    observe()
+        for received in ([], [True], [None], ["other"], [digest, digest]):
+            with self.assertRaises(ValueError):
+                hook.finish(json.dumps(received))
+        self.assertNotIn(digest, repr(hook))
+        hook.finish(json.dumps([digest]))
+        self.assertEqual(hook.deliveries, 1)
+
     def test_only_completed_receiver_and_recovered_live_phases_count(self):
         for result in ([], [False], [True, True], [1], True):
             with self.assertRaises(ValueError):
                 lab.Hook(BASE, "synthetic").finish(json.dumps(result))
         hook = lab.Hook(BASE, "synthetic")
         self.assertNotIn(hook.token, repr(hook))
-        hook.finish(b"[true]")
+        hook.observed = (31, sha256(b"synthetic-id").hexdigest())
+        hook.finish(json.dumps([hook.observed[1]]))
         phase = {"pipeline_id": 11, "job_ids": {"producer": 13, "consumer": 14, "untagged": 15},
                  "statuses": {"producer": "success", "consumer": "success", "untagged": "canceled"},
                  "deliveries": hook.deliveries, "trace_recovered": True}

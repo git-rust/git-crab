@@ -20,6 +20,7 @@ from ce_lab import VERSION, disposable, require, run
 from ce_package_import import api, request
 import ce_ci_history as history
 import runner_gate as gate
+import runner_receiver
 
 TAG = gate.TAG
 STATUSES = {"producer": "success", "consumer": "success", "untagged": "canceled"}
@@ -57,10 +58,30 @@ class Hook:
     origin: str
     token: str = field(repr=False)
     deliveries: int = 0
+    observed: tuple[int, str] | None = field(default=None, repr=False)
+
+    def observe(self, base, owner, project, hook_id, before, sha):
+        from ci_migration_drain import wait_for
+
+        # CE persists the event asynchronously. Read the unfiltered journal
+        # so a failed attempt cannot disappear behind a successful response.
+        require(type(hook_id) is int and hook_id > 0)
+        path = f"/api/v4/projects/{project}/hooks/{hook_id}/events"
+        rows = wait_for(lambda: api(base, owner, path), "push event", timeout=30)
+        require(isinstance(rows, list) and len(rows) == 1)
+        event = rows[0]
+        require(type(event["id"]) is int and event["id"] > 0 and event["response_status"] == "200"
+                and event["url"] == self.origin + "/hooks" and event["trigger"] == "push_hooks"
+                and runner_receiver.matching_push(event["request_data"], project, before, sha)
+                and isinstance(event["request_headers"], dict))
+        key = runner_receiver.delivery_digest(event["request_headers"])
+        require(key is not None and self.observed in (None, (event["id"], key)))
+        self.observed = (event["id"], key)
+        return event["id"]
 
     def finish(self, response):
         results = json.loads(response)
-        require(isinstance(results, list) and len(results) == 1 and results[0] is True)
+        require(self.observed is not None and results == [self.observed[1]])
         self.deliveries = len(results)
 
 
@@ -409,9 +430,11 @@ def converted(directory, env, identity, source, archive, sha, archived, ce_runne
             require(archive_evidence(base, owner, peer, source, archive, converted=True) == archived)
             subscribe(base, owner, project, hook, include_history=False, existing=hook_id)
             state, before, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "converted")
+            event_id = hook.observe(base, owner, project, hook_id, source["sha"], sha)
             subscribe(base, owner, project, hook, include_history=True, existing=hook_id)
             require(archive_evidence(base, owner, peer, source, archive, converted=True, live=before) == archived)
         snapshot = inventory(env, hook_id=hook_id)
+        require(snapshot[1][2] == event_id)
         history.receipt(source, json.loads(cli(*command)), "matched")
         require(inventory(env, hook_id=hook_id) == snapshot)
         stage("converted.history-replay", 1)
@@ -422,6 +445,7 @@ def converted(directory, env, identity, source, archive, sha, archived, ce_runne
             require(archive_evidence(base, owner, peer, source, archive, converted=True, live=before) == archived)
             idle(base, state[4])
             api(base, owner, route, "DELETE", expected=204)
+            hook.observe(base, owner, project, hook_id, source["sha"], sha)
             stage("restarted.verified-jobs", len(state[3]))
         require(inventory(env, hook_id=hook_id) == snapshot)
     return before | {"deliveries": hook.deliveries, "trace_recovered": recovered}, snapshot[0]
@@ -510,7 +534,7 @@ def paired(directory, identity):
             stage("ce.receiver-listening", 1)
             allow_receiver(cid, hook.origin)
             stage("ce.receiver-allowed", 1)
-            subscribe(base, owner, project, hook, include_history=False)
+            hook_id = subscribe(base, owner, project, hook, include_history=False)
             stage("ce.push-subscribed", 1)
             state, ce, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "ce")
             # Check the worker that ran both jobs as well as the drained registration.
@@ -518,6 +542,7 @@ def paired(directory, identity):
             require(archive_evidence(base, owner, peer, source, archive, converted=False, live=ce) == archived)
             api(base, owner, route, "DELETE", expected=204)
             verify_credential(base, worker, 403)
+            hook.observe(base, owner, project, hook_id, source["sha"], sha)
     ce.update(deliveries=hook.deliveries, trace_recovered=recovered)
     stage("ce.delivery", ce["deliveries"])
     target, totals = converted(directory, env, identity, source, archive, sha, archived, (worker, drained))
