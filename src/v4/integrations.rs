@@ -394,6 +394,10 @@ async fn update(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> WriteResult<Response> {
+    // CE mounts one PUT per catalog entry. An unknown slug hits the API's
+    // catch-all before authentication, regardless of whether the target exists.
+    // Group availability remains a separate check after authorization.
+    catalog::spec(&slug, true, false)?;
     let (target, tx) = authorize(&app, &headers, kind, &id, false).await?;
     let params = catalog::params(&headers, uri.query(), &body)?;
     save_settings(app, target, tx, slug, params, false).await

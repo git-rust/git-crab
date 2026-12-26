@@ -22,11 +22,18 @@ pub(in crate::v4) fn instance_routes() -> Router<App> {
     Router::new()
         .route("/application/settings", get(settings).put(update))
         .route("/application/statistics", get(statistics::application))
+        .route("/admin/worker_status", get(worker_status))
         .route("/audit_events", get(statistics::audit_events))
         .route("/users/{id}/block", post(block).layer(Extension(true)))
         .route("/users/{id}/unblock", post(block).layer(Extension(false)))
         .route("/users/{id}/custom_attributes", get(attributes))
         .route("/users/{id}/custom_attributes/{key}", get(attribute))
+}
+
+async fn worker_status(State(app): State<App>, headers: HeaderMap) -> WebResult<Response> {
+    let auth = admin_transaction(&app, &headers).await?;
+    auth.rollback().await.map_err(internal)?;
+    crate::health::workers::response(&app).await
 }
 
 pub(crate) async fn require_group_creation(conn: &mut PgConnection, actor: &str) -> WebResult<()> {
