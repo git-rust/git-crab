@@ -96,7 +96,14 @@ fn restored_graph_rejects_changed_heads_extra_refs_and_corrupt_historical_lfs() 
     let location = {
         let live = tempfile::tempdir_in(root.path()).unwrap();
         let target = Target::with_bob(&source, live.path(), "instance");
-        checked(&mut target.command("run.json"));
+        // A linked worktree may be mounted without the host's Git metadata.
+        let launch = tempfile::tempdir_in(root.path()).unwrap();
+        fs::write(
+            launch.path().join(".git"),
+            "gitdir: ../unmounted/checkout\n",
+        )
+        .unwrap();
+        checked(target.command("run.json").current_dir(launch.path()));
         checked(target.command("verify.json").arg("--verify-only"));
         checked(
             target
