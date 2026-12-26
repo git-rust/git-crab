@@ -175,6 +175,14 @@ when a wrong value would leave the p95 unchanged. It recomputes the three
 nearest-rank queue percentiles independently for each series. Only the
 timed queue p95 enters the comparison.
 
+Every generic package publication and download must report the profile's
+65,536 bytes, including warm-ups. The [Registry client](../e7/registry.sh)
+uploads each file and verifies its download byte for byte through the
+[edge proxy](../e7/edge.cjs). In each load window the proxy must therefore
+record at least 6,553,600 bytes in each direction on each side. Other
+services can count the same traffic again. Their totals cannot establish
+that the proxy observed it. This lower bound does not apply at idle.
+
 The cgroup observer and both databases must cover every scheduled slot.
 Their shared interval and the two E7 process intervals must differ by less
 than 100 ms. For each E7 process sampler, `periodic_ms` is the elapsed
