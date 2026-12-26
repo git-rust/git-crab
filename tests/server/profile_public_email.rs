@@ -8,47 +8,55 @@ const PRIMARY: &str = "profile+primary@example.invalid";
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
-fn discord_on_current_and_peer_profiles_preserves_saved_and_cleared_values() {
+fn current_user_twitter_defaults_without_mutating_profile_storage() {
     use super::{
         deploy_keys::{api, auth_for},
         integration_commands::login,
     };
+    use std::process::Command;
 
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
     let owner = auth_for(&db, "owner");
     let peer = auth_for(&db, "peer");
     let (_app, base) = serve(db.forge(), root.path());
+    let read = |path: &str| api(&base, path, &owner, "GET", None, 200);
     let verify = |expected: &str| {
-        let own = api(&base, "/api/v4/user", &owner, "GET", None, 200);
-        assert_eq!(own["username"], "owner");
-        let path = format!("/api/v4/users/{}", own["id"]);
-        let detail = api(&base, &path, &peer, "GET", None, 200);
-        assert_eq!(detail["id"], own["id"]);
-        assert!(detail.get("email").is_none());
-        let list = api(
-            &base,
-            "/api/v4/users?username=owner",
-            &peer,
-            "GET",
-            None,
-            200,
-        );
-        assert_eq!(list[0]["id"], own["id"]);
-        assert!(list[0].get("discord").is_none());
-        assert_eq!(
-            (own["discord"].as_str(), detail["discord"].as_str()),
-            (Some(expected), Some(expected))
-        );
+        for _ in 0..2 {
+            let current = read("/api/v4/user");
+            assert_eq!(current["username"], "owner");
+            assert_eq!(current["twitter"], expected);
+        }
+        let list = read("/api/v4/users?username=owner");
+        assert_eq!(list[0]["username"], "owner");
+        assert!(list[0].get("twitter").is_none());
+        let path = format!("/api/v4/users/{}", list[0]["id"]);
+        let visible = api(&base, &path, &peer, "GET", None, 200);
+        assert_eq!(visible["id"], list[0]["id"]);
+        assert_eq!(visible["twitter"], expected);
+        assert!(visible.get("email").is_none());
+        assert!(visible.get("created_at").is_none());
     };
+    let stored = || {
+        let row = checked(Command::new("psql").args([
+            "-XAtq", "-v", "ON_ERROR_STOP=1", "-d", db.dsn.as_str(), "-c",
+            "SELECT coalesce(profile_details ? 'twitter', false) FROM accounts WHERE username='owner'",
+        ]));
+        String::from_utf8(row).unwrap().trim().to_owned()
+    };
+    assert_eq!(stored(), "f");
     verify("");
+    assert_eq!(stored(), "f");
+
     let jar = root.path().join("profile.cookies");
     let jar = jar.to_str().unwrap();
     login(&db, &base, "owner", jar);
-    for (field, expected) in [
-        ("user[discord]=123456789012345678", "123456789012345678"),
-        ("user[bio]=Updated", "123456789012345678"),
-        ("user[discord]=", ""),
+    for (field, expected, present) in [
+        ("user[bio]=Synthetic", "", "f"),
+        ("user[twitter]=@qa_one", "@qa_one", "t"),
+        ("user[bio]=Updated", "@qa_one", "t"),
+        ("user[twitter]=@qa_two", "@qa_two", "t"),
+        ("user[twitter]=", "", "t"),
     ] {
         let (status, body) = request(
             &base,
@@ -71,6 +79,7 @@ fn discord_on_current_and_peer_profiles_preserves_saved_and_cleared_values() {
         assert_eq!(saved["message"], "Profile was successfully updated");
         assert!(saved.get("status").is_none());
         verify(expected);
+        assert_eq!(stored(), present);
     }
 }
 
@@ -297,4 +306,89 @@ fn published_email_requires_browser_opt_in_and_clears_on_address_change() {
     primary("replacement@example.invalid");
     assert_eq!(json_get(&user_path, &peer)["public_email"], "");
     assert_eq!(json_get(&directory, &peer), json!([]));
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn profile_linkedin_round_trips_without_changing_directory_entries() {
+    check_profile_handle("linkedin", "fixture-first", "fixture-next");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn discord_on_current_and_peer_profiles_preserves_saved_and_cleared_values() {
+    check_profile_handle("discord", "12345678901234567", "12345678901234567890");
+}
+
+fn check_profile_handle(handle: &str, first: &str, next: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = super::deploy_keys::auth_for(&db, "owner");
+    let peer = super::deploy_keys::auth_for(&db, "peer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let jar = root.path().join("profile.cookies");
+    let jar = jar.to_str().unwrap();
+    super::integration_commands::login(&db, &base, "owner", jar);
+    let read = || {
+        let (status, body) = request(&base, "/api/v4/user", &["--cookie", jar]);
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let id = read()["id"].as_i64().unwrap();
+    let path = format!("/api/v4/users/{id}");
+    let peer_read = |route: &str| super::deploy_keys::api(&base, route, &peer, "GET", None, 200);
+    let verify = |expected: &str| {
+        let current = read();
+        assert_eq!(current["username"], "owner");
+        assert_eq!(current["id"], id);
+        assert_eq!(current[handle], expected);
+        assert_eq!(read()[handle], expected);
+        let own = super::deploy_keys::api(&base, "/api/v4/user", &owner, "GET", None, 200);
+        assert_eq!(own["id"], id);
+        assert_eq!(own[handle], expected);
+        let visible = peer_read(&path);
+        assert_eq!(visible["id"], id);
+        assert_eq!(visible[handle], expected);
+        for key in [
+            "email",
+            "created_at",
+            "preferred_language",
+            "private_profile",
+        ] {
+            assert!(visible.get(key).is_none());
+        }
+        let list = peer_read("/api/v4/users?username=owner");
+        assert_eq!(list[0]["id"], id);
+        assert!(list[0].get(handle).is_none());
+    };
+    verify("");
+    for (field, value, expected) in [
+        ("bio", "Synthetic", ""),
+        (handle, first, first),
+        ("bio", "Updated", first),
+        (handle, next, next),
+        (handle, "", ""),
+    ] {
+        let (status, body) = request(
+            &base,
+            PROFILE,
+            &[
+                "--cookie",
+                jar,
+                "--header",
+                &format!("Origin: {base}"),
+                "--header",
+                "Accept: application/json",
+                "--data",
+                "_method=put",
+                "--data-urlencode",
+                &format!("user[{field}]={value}"),
+            ],
+        );
+        assert_eq!(status, 200);
+        let saved = serde_json::from_str::<Value>(&body).unwrap();
+        assert_eq!(saved["message"], "Profile was successfully updated");
+        assert!(saved.get("status").is_none());
+        verify(expected);
+    }
 }
