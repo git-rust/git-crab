@@ -6,6 +6,51 @@ use std::{fs, process::Command};
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
+fn current_user_returns_account_creation_time_in_utc_milliseconds() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = super::GitAccount::create(&db, root.path(), &base, "owner");
+    let peer = super::GitAccount::create(&db, root.path(), &base, "peer");
+    checked(Command::new("psql").args([
+        "-Xq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        "UPDATE accounts SET created_at=TIMESTAMPTZ '2024-01-02 03:04:05.123987+02' WHERE username='owner';
+         UPDATE accounts SET created_at=TIMESTAMPTZ '2023-04-05 06:07:08Z' WHERE username='peer'",
+    ]));
+    let owner = super::Api::new(&base, &owner);
+    let peer = super::Api::new(&base, &peer);
+    let user = owner.get("/api/v4/user");
+    assert_eq!(user["created_at"], "2024-01-02T01:04:05.123Z");
+    assert_eq!(
+        peer.get("/api/v4/user")["created_at"],
+        "2023-04-05T06:07:08.000Z"
+    );
+    assert_eq!(owner.get("/api/v4/user")["created_at"], user["created_at"]);
+
+    let directory = peer.get("/api/v4/users?username=owner");
+    assert_eq!(directory[0]["id"], user["id"]);
+    assert!(directory[0].get("created_at").is_none());
+    let visible = peer.get(&format!("/api/v4/users/{}", user["id"]));
+    assert_eq!(visible["username"], "owner");
+    assert!(visible.get("created_at").is_none());
+    let (status, body) = request(
+        &base,
+        "/api/v4/user",
+        &["--header", "PRIVATE-TOKEN: invalid-synthetic-token"],
+    );
+    assert_eq!(status, 401);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"message":"401 Unauthorized"})
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
 fn current_user_rejects_missing_and_unknown_tokens_like_ce() {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
