@@ -24,6 +24,8 @@ mod backup;
 mod badges;
 #[path = "server/ci_api.rs"]
 mod ci_api;
+#[path = "server/ci_child_forward.rs"]
+mod ci_child_forward;
 #[path = "server/ci_dotenv_artifacts.rs"]
 mod ci_dotenv_artifacts;
 #[path = "server/ci_environment_stop.rs"]

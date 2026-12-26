@@ -82,6 +82,13 @@ Use `$OUT/contracts-ce/controls.json` as `CE_CAPTURE` for the [REST and GraphQL 
 
 ### Verify the route inventory
 
+Run the same local checks as Quality from the repository root. They check unique family and state keys, handler symbols, scenario paths and renderer categories without Rails. A root Python scenario may have moved to `tests/server` with the same basename and a `.rs` suffix. Mark missing pages explicitly with kind `missing` and handler `-`.
+
+```sh
+node --test tests/visual/web_inventory.test.cjs
+node tests/visual/web_inventory.cjs
+```
+
 Set `CE_CONTAINER` to the disposable CE container. Compare Rails GET routes, templates and browser entry points with the [route matrix](../fixtures/ce-19.6.2/ce-web-routes.tsv) and GitCrab handlers. In the matrix, `P` denotes a project path, `G` a group path and `=` repeats the controller/action for a template or entry. Review the unclassified actions and entries in `inventory.json`.
 
 ```sh
