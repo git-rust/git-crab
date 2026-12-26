@@ -349,6 +349,12 @@ Coverage credits only the explicitly mapped operations. The inventory counts for
 
 The client driver revokes its temporary SSH keys and runners. The paired driver leaves the converted databases and private registries available for inspection. Stop the two standalone registries and the converted PostgreSQL cluster, then follow [the lab restoration steps](reverse/README.md) with the new CE target fenced. Keep the original stores offline until the target is fenced. Check the original database identities and storage hashes before reopening the lab. Revoke fixture credentials and dispose of the private test data when the investigation ends.
 
+## README preview
+
+The [isolated README job](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657208959) ran the [project summary and browser checks](../../tests/compat/README.md#project-summary-and-readme) against CE 19.6.2 and GitCrab `c783f17c95ab83dca5e4e9f4dd1ac5b431fa10ae`. Both sides passed all five shared API checks, including Markdown precedence and fallback to plain text after deletion. GitCrab also passed the activity timestamp check.
+
+Chromium passed all seven cases on each server. Signed-out and Reporter sessions saw the empty repository and followed the selected file from the overview to the blob viewer and its direct URL. The rendered Markdown heading, body, plain text fallback and script safety checks passed. The Reporter could read the private project before removal and could no longer see its README after removal. Repeat these checks on the converted data before counting any round B results.
+
 ## Validate stock GraphQL documents
 
 Use the CE 19.6.2 catalog, CE introspection and GitLab checkout from the
