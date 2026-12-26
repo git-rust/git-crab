@@ -141,6 +141,17 @@ def check_queues(source, report):
                              report["rounds"][label][stage][side]["ci.pipeline"], expected)
 
 
+def check_registry_traffic(services, prefix, image_bytes):
+    # edge.cjs forwards each /v2/ upload and download to Registry. Generic packages
+    # also cross the outer proxy, but go to the application behind it.
+    for key, op in (("tcp_rx_bytes", "registry.generic.publish"), ("tcp_tx_bytes", "registry.generic.download")):
+        packages = counts("load")[op] * PROFILE["fixture"]["generic_package_bytes"]
+        require(number(services["registry"][key], integer=True) >= image_bytes,
+                f"{prefix} registry {key} below OCI traffic")
+        require(number(services["proxy"][key], integer=True) >= packages + image_bytes,
+                f"{prefix} proxy {key} below combined package and OCI traffic")
+
+
 def check_registry(source):
     size = PROFILE["fixture"]["generic_package_bytes"]
     for label in "AB":
@@ -164,6 +175,10 @@ def check_registry(source):
                         f"{label}.{stage}.{side} inconsistent OCI push/pull bytes")
                 images[side] = sizes[::2]
             require(images["ce"] == images["forge"], f"{label}.{stage} different OCI image sizes")
+            if stage == "load":
+                for side in SIDES:
+                    services = source["rounds"][label]["resources"]["load"][side]["services"]
+                    check_registry_traffic(services, f"{label}.load.{side}", sum(images[side]))
 
 
 def operations(data, label, misses):
@@ -268,12 +283,8 @@ def resources(pair, obs, label, window, limits, misses):
     for side in SIDES:
         numbers = service_totals(pair[side], side)
         if window == "load":
-            # registry.sh sends each package through edge.cjs and reads it back uncompressed.
-            proxy = pair[side]["services"]["proxy"]
-            for key, op in (("tcp_rx_bytes", "registry.generic.publish"),
-                            ("tcp_tx_bytes", "registry.generic.download")):
-                require(proxy[key] >= counts("load")[op] * PROFILE["fixture"]["generic_package_bytes"],
-                        f"{prefix}.{side} proxy {key} below generic package traffic")
+            # The sampler can check the fixed package floor before the evaluator sees the OCI rows.
+            check_registry_traffic(pair[side]["services"], f"{prefix}.{side}", image_bytes=0)
         db = {k: number(obs["database"][side][k], integer=True) for k in DATABASE}
         require(db["samples"] == samples and not db["lost_samples"] and db["blocked_samples"] <= samples
                 and 0 < db["max_connections"]
@@ -307,6 +318,7 @@ def check_checkpoint(report):
     proof = report["recovery"]
     manifests = {key: exchange[key]["direct"]["source_sha256"] for key in DIRECTIONS}
     require(proof["verified_manifest_sql_sha256"] == manifests, "different source checkpoints")
+    require(manifests["ce_to_forge"] != manifests["forge_to_ce"], "same SQL dump for both origins")
     start = number(fence["fence_start_ms"], minimum=1, integer=True)
     for operation in ("reads", "writes"):
         verified = number(resume[f"{operation}_verified_ms"], minimum=1, integer=True)

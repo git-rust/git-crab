@@ -190,6 +190,14 @@ on both sides at the same position in the run. The total can vary by tag.
 These counts check paired transfers. The client also verifies the actual
 downloaded bytes against the files it pushed.
 
+For each load window, sum the observed image sizes once per push. The
+`registry` service must account for at least that many bytes in each
+direction. The `proxy` must cover both this OCI total and the Generic package
+traffic above. The [E7 counter collector](../e7/resources.rs) records the
+outer TLS connection separately from the proxy's Registry connections.
+These checks use the measured sizes for the same side and round and exclude
+warm-ups. Extra traffic on another service cannot fill a gap on either hop.
+
 The cgroup observer and both databases must cover every scheduled slot.
 Their shared interval and the two E7 process intervals must differ by less
 than 100 ms. For each E7 process sampler, `periodic_ms` is the elapsed
@@ -229,6 +237,10 @@ The capacity check requires a completed round B, matching fence and
 resume attempt IDs, and the verified source dump digest for each direction.
 It compares the reported recovery intervals to the original fence, read
 and write timestamps.
+
+The SQL digests must differ. `direct.sh` restores two full dumps and
+requires opposite origin markers in the issues table. Restoring one dump
+twice cannot satisfy both checks.
 
 Exit 2 means invalid evidence. Exit 1 means a failed measurement or open
 downtime decision. Exit 0 applies only to this measured profile and selected

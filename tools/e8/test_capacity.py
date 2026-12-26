@@ -18,7 +18,10 @@ def sampled_services(side):
     services = {name: dict.fromkeys(c.COUNTERS, size) for name in names}
     for values in services.values():
         values.update(mean_pss_bytes=size * 1024, peak_pss_bytes=size * 1024)
-    services["proxy"].update(tcp_rx_bytes=100 * 65536, tcp_tx_bytes=100 * 65536)
+    images = sum(66600 + i for i in range(100))
+    for key in ("tcp_rx_bytes", "tcp_tx_bytes"):
+        services["proxy"][key] = 100 * 65536 + images
+        services["registry"][key] = images
     return {"elapsed_ms": 60010, "samples": 61, "clock_ticks_per_second": 100, "services": services,
             "periodic_ms": 60000, "periodic_offsets_ms": list(range(0, 60000, 1000)),
             "total": {key: sum(row[key] for row in services.values()) for key in c.COUNTERS}}
@@ -93,6 +96,8 @@ def ci_input(report):
 
 def client_input(report):
     source = ci_input(report)
+    for label in "AB":
+        source["rounds"][label]["resources"] = report["rounds"][label]["resources"]
     for label, side, stage in product("AB", c.SIDES, ("warm", "load")):
         rows = source["rounds"][label]["raw"][side][stage]
         count = 2 if stage == "warm" else 100
@@ -170,6 +175,13 @@ class Capacity(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.evaluate()
 
+    def test_one_sql_dump_cannot_prove_both_origins(self):
+        manifests = self.report["recovery"]["verified_manifest_sql_sha256"]
+        manifests["forge_to_ce"] = manifests["ce_to_forge"]
+        self.report["exchange"]["forge_to_ce"]["direct"]["source_sha256"] = manifests["ce_to_forge"]
+        with self.assertRaisesRegex(ValueError, "same SQL dump"):
+            self.evaluate()
+
     def test_each_generic_package_has_the_profile_payload(self):
         data = client_input(self.report)
         for label, side, stage in product("AB", c.SIDES, ("warm", "load")):
@@ -208,6 +220,26 @@ class Capacity(unittest.TestCase):
                     pair[0]["bytes"] = pair[1]["bytes"] = invalid
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "OCI"):
                 c.check_registry(data)
+
+    def test_load_counters_include_the_exact_image_bytes_on_each_network_hop(self):
+        source = client_input(self.report)
+        c.check_registry(source)
+        for label, side, service, key in product("AB", c.SIDES, ("registry", "proxy"), ("tcp_rx_bytes", "tcp_tx_bytes")):
+            row = source["rounds"][label]["resources"]["load"][side]
+            # Keep the service sum correct. A byte on another service cannot replace the missing transfer.
+            row["services"][service][key] -= 1
+            row["services"]["runner"][key] += 1
+            with self.subTest(label=label, side=side, service=service, key=key):
+                with self.assertRaisesRegex(ValueError, service):
+                    c.check_registry(source)
+            row["services"][service][key] += 1
+            row["services"]["runner"][key] -= 1
+        # A larger tag on both sides raises the minimum without changing the configured workload.
+        for side in c.SIDES:
+            for image in source["rounds"]["B"]["raw"][side]["load"][2:4]:
+                image["bytes"] += 1
+        with self.assertRaises(ValueError):
+            c.check_registry(source)
 
     def test_raw_ci_samples_must_include_both_queue_times(self):
         for label in "AB":
