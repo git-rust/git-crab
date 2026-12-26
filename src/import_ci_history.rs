@@ -438,6 +438,7 @@ async fn import_pipeline(
     repo: &Path,
     pipeline: Pipeline,
     directory: &File,
+    keep_latest_artifact: bool,
 ) -> Result<PipelineResult> {
     // The full typed snapshot includes the declared payload hashes. Verify the actual
     // supported bytes on every attempt, including a retry after local deletion.
@@ -544,10 +545,10 @@ async fn import_pipeline(
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO ci_pipelines
          (id,iid,project_id,checkout_id,source,sha,before_sha,branch,actor,status,created_at,updated_at,
-          protected_ref,schedule_id,child_depth,imported_history,tag,history_started_at,history_finished_at)
+          protected_ref,schedule_id,child_depth,imported_history,tag,history_started_at,history_finished_at,keep_latest_artifact)
          OVERRIDING SYSTEM VALUE
          VALUES(coalesce($15,nextval('ci_pipelines_id_seq')),
-                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,$16,$17,$18)
+                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,$16,$17,$18,$19)
          RETURNING id",
     )
     .bind(pipeline.iid)
@@ -568,6 +569,7 @@ async fn import_pipeline(
     .bind(pipeline.tag)
     .bind(pipeline.started_at)
     .bind(pipeline.finished_at)
+    .bind(keep_latest_artifact)
     .fetch_one(&mut *db)
     .await
     .map_err(|error| conflicting_id(error, "ci_pipelines_pkey", "pipeline", pipeline.id))
@@ -699,6 +701,7 @@ pub async fn run(db: &PgPool, options: CiHistoryOptions) -> Result<()> {
         pipeline_ids,
         job_ids,
         edges,
+        locks,
         variable_snapshots,
         directory,
         skipped_metadata,
@@ -758,13 +761,38 @@ pub async fn run(db: &PgPool, options: CiHistoryOptions) -> Result<()> {
     let mut results = BTreeMap::new();
     for (iid, pipeline) in pipelines {
         let source = pipeline.id;
-        let result = import_pipeline(&mut tx, &options, project, &repo, pipeline, &directory)
-            .await
-            .with_context(|| format!("import source pipeline {source}"))?;
+        let result = import_pipeline(
+            &mut tx,
+            &options,
+            project,
+            &repo,
+            pipeline,
+            &directory,
+            locks.get(&iid).copied().unwrap_or(true),
+        )
+        .await
+        .with_context(|| format!("import source pipeline {source}"))?;
         results.insert(iid, result);
     }
     for edge in edges {
         link_child(&mut tx, project, edge, &results).await?;
+    }
+    for (iid, locked) in locks {
+        let result = &results[&iid];
+        if let Some(id) = result.target_id {
+            let (stored, released): (bool, bool) = sqlx::query_as(
+                "SELECT keep_latest_artifact,forge_ci_artifacts_released(id)
+                 FROM ci_pipelines WHERE id=$1 AND project_id=$2 AND imported_history FOR SHARE",
+            )
+            .bind(id)
+            .bind(project)
+            .fetch_one(&mut *tx)
+            .await?;
+            ensure!(
+                stored == locked && (result.action != "imported" || released != locked),
+                "historical artifact retention differs from the source"
+            );
+        }
     }
     if let Some(&largest) = pipeline_ids.last() {
         advance_identity_sequence(&mut tx, "ci_pipelines_id_seq", largest).await?;
