@@ -62,6 +62,69 @@ fn native_merge_request_reports_origin_across_state_changes() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn unmerged_reference_counts_follow_visibility_and_mr_state() {
+    with_project(|owner, reader, project| {
+        let list = format!("{project}/issues");
+        let target = owner.post(&list, json!({"title":"Reference target"}));
+        let other = owner.post(&list, json!({"title":"Mention only"}));
+        let item = format!("{list}/{}", target["iid"]);
+        reader.expect("GET", &item, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add work",
+                "actions":[{"action":"create","file_path":"work","content":"one"}]
+            }),
+        );
+        let mr = owner.post(
+            &format!("{project}/merge_requests"),
+            json!({
+                "title":format!("Fix #{}",target["iid"]),
+                "description":format!("Closes #{}\n\nSee #{}",target["iid"],other["iid"]),
+                "source_branch":"topic","target_branch":"main"
+            }),
+        );
+        let path = format!("{project}/merge_requests/{}", mr["iid"]);
+        let check = |n: u64| {
+            assert_eq!(reader.get(&item)["merge_requests_count"], n);
+            let page = reader.get(&format!("{list}?scope=all&per_page=5"));
+            let rows = page.as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            for (issue, expected) in [(&target, n), (&other, 0)] {
+                let row = rows.iter().find(|r| r["id"] == issue["id"]).unwrap();
+                assert_eq!(row["state"], "opened");
+                assert_eq!(row["merge_requests_count"], expected);
+            }
+            assert_eq!(reader.get(&item)["merge_requests_count"], n);
+        };
+        check(1);
+        reader.expect("PUT", &path, Some(json!({"description":"Unlink"})), 403);
+        check(1);
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            assert_eq!(
+                owner.put(&path, json!({"state_event":event}))["state"],
+                state
+            );
+            check(1);
+        }
+        owner.put(project, json!({"merge_requests_access_level":"disabled"}));
+        check(0);
+        owner.put(project, json!({"merge_requests_access_level":"enabled"}));
+        check(1);
+        owner.put(
+            &path,
+            json!({"title":"New title","description":"No references"}),
+        );
+        check(0);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_issues_count_visible_recorded_merge_closures_by_issue() {
     with_project(|owner, reader, project| {
         let list = format!("{project}/issues");
