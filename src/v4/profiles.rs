@@ -320,6 +320,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     profile.website_url.get_or_insert_default();
     profile.organization.get_or_insert_default();
     profile.job_title.get_or_insert_default();
+    profile.twitter.get_or_insert_default();
     profile.private_profile.get_or_insert(false);
     profile
         .preferred_language
