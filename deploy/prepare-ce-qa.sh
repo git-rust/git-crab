@@ -62,7 +62,12 @@ cd source/qa
 export BUNDLE_FROZEN=true BUNDLE_PATH="$root/gems" BUNDLE_GEMFILE="$PWD/Gemfile"
 bundle "_${bundler}_" install --jobs 3 --retry 2
 bundle check
-[[ $(bundle --version) == "Bundler version $bundler" ]]
+# Bundler 4 reports only the version number for --version.
+installed_bundler=$(bundle --version)
+if [[ $installed_bundler != "$bundler" ]]; then
+    printf 'Expected Bundler %s from the pinned QA lockfile.\n' "$bundler" >&2
+    exit 1
+fi
 [[ -z $(git status --porcelain --untracked-files=no) ]]
 # Use the hosted runner's Chrome and ChromeDriver. Never let Selenium
 # download a driver after any disposable credentials have been created.

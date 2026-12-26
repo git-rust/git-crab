@@ -12,13 +12,15 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use chrono::{DateTime, SecondsFormat, Utc};
 pub(super) use page::{Navigation, is_page, overview, redirect, routes};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{FromRow, types::Json as SqlJson};
 
 pub(super) const PUBLIC_EMAIL: &str =
-    "CASE WHEN u.public_email = '' OR u.public_email = u.primary_email
+    "CASE WHEN u.public_email = ''
+        OR (u.public_email = u.primary_email AND u.primary_email_verified_at IS NOT NULL)
         OR EXISTS(SELECT FROM account_secondary_emails e
                   WHERE e.username=u.username AND e.email=u.public_email AND e.confirmed_at IS NOT NULL)
      THEN u.public_email END";
@@ -262,6 +264,7 @@ pub(super) async fn list(
 #[derive(FromRow)]
 struct CurrentAccount {
     api_id: i64,
+    created_at: DateTime<Utc>,
     name: String,
     primary_email: Option<String>,
     selected_commit_email: Option<String>,
@@ -284,7 +287,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
             _ => error,
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
-        "SELECT api_id,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
+        "SELECT api_id,created_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
                 {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details
          FROM accounts u WHERE username=$1"
     ))
@@ -293,6 +296,11 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     .await
     .map_err(internal)?;
     let mut user = basic(&app, account.api_id, &actor);
+    user["created_at"] = Value::String(
+        account
+            .created_at
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+    );
     user["is_admin"] = Value::Bool(account.instance_admin);
     user["bot"] = Value::Bool(account.resource_bot);
     user["projects_limit"] = json!(account.projects_limit);
@@ -325,7 +333,16 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         .preferred_language
         .get_or_insert_with(|| "en".into());
     profile.fill_entity(&mut user, true);
-    Ok(Json(user))
+    Ok(profile_response(user))
+}
+
+// CE user_details.github is non-null and defaults to an empty string.
+// Leave directory entries, admin writes and stored profile data unchanged.
+fn profile_response(mut user: Value) -> Json<Value> {
+    if user.get("github").is_none() {
+        user["github"] = json!("");
+    }
+    Json(user)
 }
 
 #[derive(FromRow)]
@@ -362,7 +379,7 @@ pub(super) async fn get(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    Ok(Json(visible_account(&app, id, account)))
+    Ok(profile_response(visible_account(&app, id, account)))
 }
 
 pub(super) async fn admin_account(

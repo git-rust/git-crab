@@ -21,7 +21,11 @@ fn group_members_expose_only_the_selected_public_email() {
     peer.expect("GET", &members, None, 404);
     let id = peer.get("/api/v4/user")["id"].clone();
     let direct = format!("{members}/{id}");
-    let effective = format!("{members}/all/{id}");
+    let child = api.post(
+        "/api/v4/groups",
+        json!({"name":"Child","path":"child","parent_id":group["id"],"visibility":"private"}),
+    );
+    let inherited = format!("/api/v4/groups/{}/members/all", child["id"]);
     let set = |stmt: &str| {
         checked(Command::new("psql").args([
             "-XAtq",
@@ -36,21 +40,59 @@ fn group_members_expose_only_the_selected_public_email() {
     let grant = api.post(&members, json!({"user_id":id,"access_level":20}));
     assert_eq!(grant.get("public_email"), Some(&Value::Null));
     assert!(grant.get("email").is_none());
+    assert!(grant["created_at"].is_string());
+    let verify = |expected: Value| {
+        let profile = api.get(&format!("/api/v4/users/{id}"));
+        assert_eq!(profile.get("public_email"), Some(&expected));
+        for path in [&members, &format!("{members}/all"), &inherited] {
+            let row = api.get(&format!("{path}/{id}"));
+            assert_eq!(row["id"], id);
+            assert_eq!(row["created_at"], grant["created_at"]);
+            assert_eq!(row.get("public_email"), Some(&expected));
+            for field in ["email", "primary_email", "commit_email"] {
+                assert!(row.get(field).is_none());
+            }
+            let list = api.get(&format!("{path}?query=rEaDeR&per_page=1"));
+            assert_eq!(list, json!([row]));
+        }
+    };
+    let search = |email: &str, found: bool| {
+        for path in [&members, &inherited] {
+            let list = api.get(&format!("{path}?query={email}"));
+            if found {
+                assert_eq!(list.as_array().unwrap().len(), 1);
+                assert_eq!(list[0]["id"], id);
+            } else {
+                assert_eq!(list, json!([]));
+            }
+        }
+    };
+    verify(Value::Null);
+    search("reader@example.invalid", false);
     set("UPDATE accounts SET public_email=primary_email WHERE username='reader'");
     let updated = api.put(&direct, json!({"access_level":30}));
     assert_eq!(updated["public_email"], "reader@example.invalid");
-    for path in [&members, &format!("{members}/all")] {
-        let list = api.get(&format!("{path}?query=reader"));
-        assert_eq!(list[0]["public_email"], updated["public_email"]);
-        assert_eq!(
-            api.get(&format!("{path}/{id}"))["public_email"],
-            updated["public_email"]
-        );
-    }
-    set("UPDATE accounts SET public_email='unconfirmed@example.invalid' WHERE username='reader'");
-    assert_eq!(api.get(&effective).get("public_email"), Some(&Value::Null));
-    set("UPDATE accounts SET public_email='' WHERE username='reader'");
-    assert_eq!(api.get(&direct)["public_email"], "");
+    verify(json!("reader@example.invalid"));
+    search("READER@example.invalid", true);
+    search("reader@example", false);
+    set("UPDATE accounts SET primary_email_verified_at=NULL WHERE username='reader'");
+    verify(Value::Null);
+    search("reader@example.invalid", false);
+    set("INSERT INTO account_secondary_emails(username,email)
+         VALUES ('reader','alias@example.invalid');
+         UPDATE accounts SET public_email='alias@example.invalid' WHERE username='reader'");
+    verify(Value::Null);
+    search("alias@example.invalid", false);
+    set("UPDATE account_secondary_emails SET confirmed_at=now() WHERE username='reader'");
+    verify(json!("alias@example.invalid"));
+    search("alias@example.invalid", true);
+    search("reader@example.invalid", false);
+    set("UPDATE accounts SET resource_bot=true WHERE username='reader'");
+    assert_eq!(api.get(&direct).get("public_email"), Some(&Value::Null));
+    search("alias@example.invalid", false);
+    set("UPDATE accounts SET resource_bot=false,public_email='' WHERE username='reader'");
+    verify(json!(""));
+    search("alias@example.invalid", false);
 }
 
 #[test]
@@ -131,6 +173,54 @@ fn private_group_members_include_the_user_profile_url() {
     assert_eq!(updated["avatar_url"], grant["avatar_url"]);
     assert_eq!(api.get(&direct), updated);
     assert_eq!(members[0]["web_url"], format!("{base}/owner"));
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn direct_group_members_show_the_original_grant_date() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let api = Api::new(&base, &owner);
+    let other = Api::new(&base, &reader);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Private group","path":"private-group","visibility":"private"}),
+    );
+    let members = format!("/api/v4/groups/{}/members", group["id"]);
+    other.expect("GET", &members, None, 404);
+    let id = other.get("/api/v4/user")["id"].clone();
+    let path = format!("{members}/{id}");
+    let grant = api.post(&members, json!({"user_id":id,"access_level":20}));
+    assert!(grant["created_at"].is_string());
+    assert_eq!(api.get(&path)["created_at"], grant["created_at"]);
+
+    checked(Command::new("psql").args([
+        "-Xq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        "UPDATE group_members SET created_at='2022-01-02T05:04:05.123456+02:00' WHERE username='reader'",
+    ]));
+    let expected = "2022-01-02T03:04:05.123Z";
+    let listed = api.get(&format!("{members}?query=reader&per_page=1"));
+    assert_eq!(listed[0]["id"], id);
+    assert_eq!(listed[0]["created_at"], expected);
+    other.expect("PUT", &path, Some(json!({"access_level":40})), 403);
+    let saved = api.get(&path);
+    assert_eq!(saved["access_level"], 20);
+    assert_eq!(saved["created_at"], expected);
+    let updated = api.put(&path, json!({"access_level":30,"expires_at":"2099-01-01"}));
+    assert_eq!(updated["created_at"], expected);
+    assert_eq!(updated["expires_at"], "2099-01-01");
+    assert_eq!(api.get(&path), updated);
+    let effective = api.get(&format!("{members}/all/{id}"));
+    for field in ["id", "access_level", "created_at", "expires_at"] {
+        assert_eq!(effective[field], updated[field]);
+    }
 }
 
 #[test]
@@ -369,4 +459,103 @@ fn deleting_group_membership_cascades_unless_subresources_are_skipped() {
         assert_eq!(role(&child_owner), 50);
         assert_eq!(role(&outside_member), 20);
     }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn effective_group_members_show_the_selected_grant_date() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let api = Api::new(&base, &owner);
+    let parent = api.post(
+        "/api/v4/groups",
+        json!({"name":"Parent","path":"parent","visibility":"private"}),
+    );
+    let child = api.post(
+        "/api/v4/groups",
+        json!({"name":"Child","path":"child","parent_id":parent["id"],"visibility":"private"}),
+    );
+    let leaf = api.post(
+        "/api/v4/groups",
+        json!({"name":"Leaf","path":"leaf","parent_id":child["id"],"visibility":"private"}),
+    );
+    let top = format!("/api/v4/groups/{}/members", parent["id"]);
+    let nested = format!("/api/v4/groups/{}/members", child["id"]);
+    let other = Api::new(&base, &reader);
+    let id = other.get("/api/v4/user")["id"].clone();
+    let effective = format!("/api/v4/groups/{}/members/all", leaf["id"]);
+    let detail = format!("{nested}/all/{id}");
+    let list = format!("{nested}/all?query=reader&per_page=1");
+    other.expect("GET", &list, None, 404);
+    other.expect("GET", &detail, None, 404);
+    let check = |level: i64, expected: &str| {
+        let row = api.get(&detail);
+        assert_eq!(row["id"], id);
+        assert_eq!(row["access_level"], level);
+        assert_eq!(row["created_at"], expected);
+        let members = api.get(&list);
+        assert_eq!(members.as_array().unwrap().len(), 1);
+        assert_eq!(members[0], row);
+    };
+    let grant = |scope: &str, group: &Value, timestamp: &str| {
+        api.post(scope, json!({"user_id":id,"access_level":20}));
+        checked(Command::new("psql").args([
+            "-Xq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            &format!("UPDATE group_members SET created_at='{timestamp}' WHERE username='reader' AND namespace_id={}",group["id"].as_i64().unwrap()),
+        ]));
+    };
+    let inherited = "2022-01-02T03:04:05.123Z";
+    grant(&top, &parent, "2022-01-02T05:04:05.123456+02:00");
+    api.expect("GET", &format!("{nested}/{id}"), None, 404);
+    check(20, inherited);
+    let direct = "2023-02-03T04:05:06.456Z";
+    grant(&nested, &child, direct);
+    check(20, direct);
+    // A shorter, equally strong direct grant supplies both dates on the child.
+    // The permanent parent grant still wins on the leaf.
+    api.put(
+        &format!("{nested}/{id}"),
+        json!({"access_level":20,"expires_at":"2099-01-01"}),
+    );
+    check(20, direct);
+    assert_eq!(api.get(&detail)["expires_at"], "2099-01-01");
+    assert_eq!(
+        api.get(&format!("{effective}/{id}"))["created_at"],
+        inherited
+    );
+    assert!(api.get(&format!("{effective}/{id}"))["expires_at"].is_null());
+    api.put(
+        &format!("{nested}/{id}"),
+        json!({"access_level":20,"expires_at":null}),
+    );
+    assert!(api.get(&detail)["expires_at"].is_null());
+    // Neither grant is direct on the leaf. The older grant wins on equal expiry.
+    let inherited_date = || {
+        let listing = api.get(&format!("{effective}?query=reader"));
+        assert_eq!(listing.as_array().unwrap().len(), 1);
+        let row = api.get(&format!("{effective}/{id}"));
+        assert_eq!(row, listing[0]);
+        row["created_at"].clone()
+    };
+    assert_eq!(inherited_date(), inherited);
+    checked(Command::new("psql").args([
+        "-Xq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        &format!("UPDATE group_members SET expires_at=CURRENT_DATE+7 WHERE username='reader' AND namespace_id={}",parent["id"].as_i64().unwrap()),
+    ]));
+    // The later expiry now wins between two ancestors of equal rank.
+    assert_eq!(inherited_date(), direct);
+    api.put(&format!("{top}/{id}"), json!({"access_level":30}));
+    check(30, inherited);
+    assert_eq!(inherited_date(), inherited);
 }

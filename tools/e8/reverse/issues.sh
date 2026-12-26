@@ -16,10 +16,11 @@ if [[ ${1:-} == verify-edit ]]; then verify_edit; exit; fi
 if [[ -f relations.json ]]; then verify_edit; fi
 source_sql -c "SELECT json_build_object('id',i.id,'iid',i.iid,'uuid',i.project_id,'author',i.author,
     'title',i.title,'description',CASE WHEN i.description_is_null THEN NULL ELSE i.description END,
-    'created_at',i.created_at,'last_iid',c.last_iid,'version',i.state_version,
+    'created_at',i.created_at,'updated_at',i.updated_at,'last_iid',c.last_iid,'version',i.state_version,
     'subscribed',(SELECT subscribed FROM thread_subscriptions WHERE username=i.author AND project_id=i.project_id AND issue_iid=i.iid))
     FROM issues i JOIN issue_counters c ON c.project_id=i.project_id
-    WHERE NOT i.is_closed AND NOT i.confidential AND i.milestone_id IS NULL ORDER BY i.id" > issues
+    WHERE NOT i.is_closed AND NOT i.confidential AND i.milestone_id IS NULL
+        AND isfinite(i.created_at) AND isfinite(i.updated_at) ORDER BY i.id" > issues
 [[ $(source_sql -c 'SELECT count(*) FROM issues') == 3 && $(wc -l <issues) == 3 ]]
 jq -se --arg label "$E7_LABEL" 'map(select(.title==($label+"-forge")))|length==1' issues >/dev/null
 while IFS= read -r source; do
@@ -51,14 +52,20 @@ while IFS= read -r source; do
       'select(.iid==$row.iid and .title==$row.title and .state=="opened" and .author.username==$row.author
           and .imported==false and .imported_from=="none"
           and (.description//"")==($row.description//"") and ($row.subscribed==null or .subscribed==$row.subscribed))
-        | {source:$row.id,target:.id,iid,project_id,created_at:$row.created_at,last_iid:$row.last_iid}' > "$file"
+        | {source:$row.id,target:.id,iid,project_id,created_at:$row.created_at,updated_at:$row.updated_at,last_iid:$row.last_iid}' > "$file"
 done < issues
 jq -s . ./*.issue > issue-map
 events=$(source_sql -c 'SELECT json_agg(json_build_object(
     $$issue_id$$,issue_id,$$author$$,author,$$state$$,state,$$created_at$$,created_at) ORDER BY id)
     FROM issue_state_events')
 [[ $(jq length <<<"$events") == 44 ]]
-target_sql -v issues="$(<issue-map)" -v events="$events" -v edit="$(<issue-edit)" < "$base/events.sql"
+mapped=$(<issue-map)
+if [[ -f relations.json ]]; then
+    # Require the original mapping. A completed recovery must never reset a local edit.
+    mapped=$(jq -ce --slurpfile current issue-map '
+        select(.issues==$current[0]) | .issues | map(.retry=true)' relations.json)
+fi
+target_sql -v issues="$mapped" -v events="$events" -v edit="$(<issue-edit)" < "$base/events.sql"
 verify_edit
 ui=$(jq -er .id ui.project)
 api owner GET "projects/$ui/issues/1/resource_state_events?per_page=100" |

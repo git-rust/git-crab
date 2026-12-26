@@ -1,0 +1,184 @@
+"""Capture only a disposable CE fixture and replay it on a fresh native cluster."""
+from hashlib import file_digest
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+from ce_lab import VERSION, disposable, require, run
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = ROOT / "target/debug/forge-server"
+CASE = "import_accounts::imports_account_snapshot_membership_and_restored_git_access"
+MARKERS = ("package-negative", "active", "blocked", "stale-replay", "restored")
+ACCOUNT_PASS = {
+    "PASS: CE profile import, collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
+    "PASS: Account import, username and email collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
+}
+
+# Only two synthetic issue histories are selected. SQL carries provenance
+# fields that are missing from the ordinary REST state event response.
+HISTORY = b"""
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL TIME ZONE 'UTC';
+SELECT json_build_object(
+    'id',i.id,'iid',i.iid,'project_id',i.project_id,'author_id',i.author_id,'title',i.title,
+    'created_at',i.created_at::timestamptz,'updated_at',i.updated_at::timestamptz,
+    'confidential',i.confidential,'state',CASE WHEN i.state_id=2 THEN 'closed' END,
+    'closed_at',i.closed_at::timestamptz,'closed_by_id',to_jsonb(i)->'closed_by_id',
+    'notes',(SELECT json_agg(json_build_object(
+        'id',n.id,'project_id',n.project_id,'noteable_id',n.noteable_id,'noteable_type',n.noteable_type,
+        'author_id',n.author_id,'note',n.note,'system',n.system,'internal',n.internal,
+        'created_at',n.created_at::timestamptz,'updated_at',n.updated_at::timestamptz) ORDER BY n.id)
+        FROM notes n WHERE n.project_id=i.project_id AND n.noteable_type='Issue'
+        AND n.noteable_id=i.id AND NOT n.system),
+    'resource_state_events',(SELECT json_agg(to_jsonb(e) || jsonb_build_object(
+        'created_at',e.created_at::timestamptz,'state',CASE WHEN e.state=2 THEN 'closed' END) ORDER BY e.id)
+        FROM resource_state_events e WHERE e.issue_id=i.id))
+FROM issues i WHERE i.project_id IN (:'first'::bigint, :'second'::bigint) ORDER BY i.project_id;
+COMMIT;
+"""
+
+
+def stage(name, count):
+    print(json.dumps({"stage": name, "confirmed": count}), flush=True)
+
+
+def identities(active, blocked, actor):
+    for row, state in ((active, "active"), (blocked, "blocked")):
+        require(row["id"] == actor and row["username"] == "rollbackpeer" and row["state"] == state
+                and row["external"] is False and row["user_type"] == 0 and row["verified_primary_email"] is None)
+
+
+def issue_pair(rows, actor):
+    require(len(rows) == 2 and rows[0]["iid"] == rows[1]["iid"] > 0)
+    for key in ("project_id", "id", "title"):
+        require(rows[0][key] != rows[1][key])
+    for row in rows:
+        require(row["confidential"] is True and row["author_id"] == actor and row["state"] == "closed")
+        note, = row["notes"]
+        event, = row["resource_state_events"]
+        require(note["author_id"] == actor and note["internal"] is True and note["system"] is False
+                and note["noteable_id"] == row["id"] and note["project_id"] == row["project_id"])
+        require(event["user_id"] == actor and event["state"] == "closed" and event["issue_id"] == row["id"]
+                and event["source_commit"] is None and event["source_merge_request_id"] is None)
+
+
+def capture(directory, private, cid):
+    sys.path.insert(0, str(ROOT / "tests/compat"))
+    from ci_migration_drain import PACKAGE, PAYLOAD, capture_package, smoke, wire
+
+    base = private["FORGE_TEST_CE_URL"]
+    require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base) and re.fullmatch("[a-f0-9]{64}", cid))
+    sql = ["docker", "exec", "-i", cid, "gitlab-psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+           "-d", "gitlabhq_production"]
+
+    def account():
+        source = (ROOT / "scripts/export-accounts.sql").read_bytes()
+        return json.loads(run(*sql, "-v", "username=rollbackpeer", data=source))
+
+    def owner(*args, **kwargs):
+        return wire(base, private["QA_TOKEN"], *args, **kwargs)
+
+    def peer(*args, **kwargs):
+        return wire(base, private["QA_PEER_TOKEN"], *args, **kwargs)
+
+    actor, admin = peer("/user")["id"], owner("/user")["id"]
+    active = account()
+    require(active["id"] == actor and active["state"] == "active" and actor != admin)
+    projects, controls = [], []
+    for label in ("first", "second"):
+        project = owner("/projects", "POST", {"name": "source-" + label, "visibility": "private",
+                                             "auto_devops_enabled": False}, 201)
+        projects.append(project["id"])
+        scope = f"/projects/{project['id']}"
+        owner(scope + "/members", "POST", {"user_id": actor, "access_level": 30}, 201)
+        issue = peer(scope + "/issues", "POST", {"title": "Report " + label, "confidential": True}, 201)
+        path = scope + f"/issues/{issue['iid']}"
+        note = peer(path + "/notes", "POST", {"internal": True, "body": "Private " + label}, 201)
+        peer(path, "PUT", {"state_event": "close"})
+        saved = owner(path)
+        require(saved["state"] == "closed" and saved["confidential"] and saved["author"]["id"] == actor)
+        require(owner(path + f"/notes/{note['id']}")["internal"] is True)
+        require(smoke.api(base, "/api/v4" + path)[0] in (401, 403, 404))
+        controls.append((path, saved, note))
+    package = f"/projects/{projects[0]}" + PACKAGE
+    owner(package, "PUT", PAYLOAD, 201)
+    require(peer(package, raw=True) == PAYLOAD)
+    capture_package(owner, directory, projects[0], admin)
+    stage("ce.active", 2)
+    require(smoke.api(base, f"/api/v4/users/{actor}/block", "Bearer " + private["QA_TOKEN"], "POST")[0]
+            in (200, 201))
+    blocked = account()
+    identities(active, blocked, actor)
+    for path in ("/user", package, *(record[0] for record in controls)):
+        require(smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0] in (401, 403, 404))
+    source = run(*sql, "-v", f"first={projects[0]}", "-v", f"second={projects[1]}", data=HISTORY)
+    rows = [json.loads(line) for line in source.splitlines()]
+    issue_pair(rows, actor)
+    for row, project, (_, issue, note) in zip(rows, projects, controls, strict=True):
+        require(row["project_id"] == project and row["id"] == issue["id"] and row["iid"] == issue["iid"]
+                and row["title"] == issue["title"] and row["notes"][0]["id"] == note["id"]
+                and row["notes"][0]["note"] == note["body"])
+    for name, row in (("active", active), ("blocked", blocked), ("first", rows[0]), ("second", rows[1])):
+        (directory / (name + ".ndjson")).write_text(json.dumps(row) + "\n")
+    (directory / "owner.tsv").write_text(f"{admin}\towner\n")
+    stage("ce.blocked", 4)
+
+
+def evidence(output):
+    summaries = re.findall(r"^test result: .*", output, re.M)
+    require(len(summaries) == 1 and summaries[0].startswith(
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
+    require(tuple(re.findall(r"^CE_IMPORT ([^\r\n]+)$", output, re.M)) == MARKERS)
+    return {"confirmed": len(MARKERS), "expected": len(MARKERS), "skipped": 0}
+
+
+def target(directory, private):
+    keys = ("PATH", "USER", "HOME", "LANG", "CARGO_HOME", "RUSTUP_HOME", "CARGO_PROFILE_DEV_DEBUG",
+            "CARGO_TARGET_DIR", "CARGO_INCREMENTAL")
+    env = {key: private[key] for key in keys if key in private}
+    env.update(FORGE_BIN=str(BINARY), NO_PROXY="*", no_proxy="*", TMPDIR=str(directory),
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    result = run(sys.executable, "-B", "tests/import_accounts.py", "--ce-snapshot", directory / "active.ndjson",
+                 env=env, timeout=300)
+    require(result.strip() in ACCOUNT_PASS)
+    stage("gitcrab.accounts", 1)
+    env["FORGE_TEST_CE_IMPORT"] = str(directory)
+    result = run("cargo", "test", "--offline", "--locked", "--test", "server", "--", "--ignored",
+                 "--exact", CASE, "--nocapture", env=env, timeout=600)
+    return evidence(result)
+
+
+def digest():
+    require(BINARY.resolve() == BINARY and BINARY.is_file() and os.access(BINARY, os.X_OK))
+    with BINARY.open("rb") as binary:
+        return file_digest(binary, "sha256").hexdigest()
+
+
+def exercise():
+    os.chdir(ROOT)
+    revision = run("git", "rev-parse", "HEAD").strip()
+    require(__debug__ and os.environ.get("GITHUB_REF") == "refs/heads/main"
+            and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("GITHUB_SHA") == revision and re.fullmatch("[a-f0-9]{40}", revision)
+            and Path(os.environ["GITHUB_WORKSPACE"]).resolve() == ROOT and not run("git", "status", "--porcelain"))
+    binary = digest()
+    with tempfile.TemporaryDirectory(prefix="ci-", dir="/tmp") as work:
+        directory = Path(work)
+        with disposable(peer=True, with_container=True) as (private, cid):
+            capture(directory, private, cid)
+        result = target(directory, private)
+    require(digest() == binary and run("git", "rev-parse", "HEAD").strip() == revision
+            and not run("git", "status", "--porcelain"))
+    print(json.dumps(dict(result, candidate=revision, binary_sha256=binary, ce=VERSION[0], revision=VERSION[1],
+                          projects=2, issues=2, internal_notes=2, manual_closures=2, generic_files=1)))
+
+
+if __name__ == "__main__":
+    try:
+        exercise()
+    except Exception:
+        sys.exit("Isolated import failed. Missing evidence, changed inputs or unverified cleanup blocks completion.")

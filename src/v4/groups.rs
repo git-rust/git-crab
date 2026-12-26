@@ -814,7 +814,17 @@ async fn projects(
 }
 fn member_from(all: bool) -> &'static str {
     if all {
-        "FROM namespace_membership g JOIN accounts u ON u.username=g.actor WHERE g.namespace_id=$1"
+        // CE selects one grant for the entire response. Prefer a direct grant
+        // on equal access, even if an inherited grant has a longer term.
+        "FROM namespace_membership g JOIN accounts u ON u.username=g.actor
+         LEFT JOIN LATERAL (
+            SELECT m.created_at,m.expires_at
+            FROM namespaces n JOIN group_members m ON m.namespace_id=ANY(n.traversal_ids)
+            WHERE n.id=g.namespace_id AND n.kind='group' AND m.username=u.username
+              AND m.access_level=g.access_level AND forge_membership_active(m.expires_at)
+            ORDER BY (m.namespace_id=n.id) DESC,m.expires_at DESC NULLS FIRST,m.created_at
+            LIMIT 1
+         ) selected ON true WHERE g.namespace_id=$1"
     } else {
         "FROM group_members g JOIN accounts u ON u.username=g.username WHERE g.namespace_id=$1 AND forge_membership_active(g.expires_at)"
     }
@@ -827,30 +837,43 @@ pub(super) struct Member {
     public_email: Option<String>,
     access_level: i32,
     state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_at: Option<String>,
     expires_at: Option<chrono::NaiveDate>,
 }
-fn member_select() -> &'static str {
-    static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+fn member_email() -> &'static str {
+    static EMAIL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
-            "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u.username) AS name,
-             CASE WHEN NOT u.resource_bot THEN {} END AS public_email,g.access_level,'active'::text AS state",
+            "CASE WHEN NOT u.resource_bot THEN {} END",
             super::profiles::PUBLIC_EMAIL
         )
     });
-    QUERY.as_str()
+    EMAIL.as_str()
 }
-fn member_expiry(all: bool) -> &'static str {
+fn member_select(all: bool) -> String {
+    format!(
+        "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u.username) AS name,
+         {} AS public_email,g.access_level,'active'::text AS state,{}",
+        member_email(),
+        member_dates(all)
+    )
+}
+const DIRECT_DATES: &str = r#"to_char(g.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,g.expires_at"#;
+fn member_dates(all: bool) -> &'static str {
     if all {
-        "(SELECT until_date FROM forge_group_member_term(g.namespace_id,u.username))"
+        // A share-only grant has a term but no membership in the hierarchy.
+        r#"to_char(selected.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+           CASE WHEN selected.created_at IS NOT NULL THEN selected.expires_at
+                ELSE (SELECT until_date FROM forge_group_member_term(g.namespace_id,u.username))
+           END AS expires_at"#
     } else {
-        "g.expires_at"
+        DIRECT_DATES
     }
 }
 async fn member_row(db: &mut PgConnection, group: i64, user: i64, all: bool) -> WebResult<Member> {
     sqlx::query_as(&format!(
-        "{}, {} AS expires_at {} AND u.api_id=$2",
-        member_select(),
-        member_expiry(all),
+        "{} {} AND u.api_id=$2",
+        member_select(all),
         member_from(all)
     ))
     .bind(group)
@@ -915,11 +938,19 @@ async fn members(
     let page = q.pagination.validate()?;
     let mut tx = issues::snapshot(&app.db).await?;
     let ns = visible_members_group(&mut tx, &actor, &id).await?;
+    let search = q.query.unwrap_or_default();
+    // CE User.search matches only a complete public address. Keep ordinary
+    // name and username searches independent of email verification lookups.
+    let email_match = if search.contains('@') {
+        format!(" OR lower({})=lower($2)", member_email())
+    } else {
+        String::new()
+    };
     let filter = format!(
-        "{} AND (strpos(lower(u.username),lower($2))>0 OR strpos(lower(u.display_name),lower($2))>0)",
+        "{} AND (strpos(lower(u.username),lower($2))>0
+            OR strpos(lower(u.display_name),lower($2))>0{email_match})",
         member_from(all)
     );
-    let search = q.query.unwrap_or_default();
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
         .bind(ns.id)
         .bind(&search)
@@ -927,9 +958,8 @@ async fn members(
         .await
         .map_err(internal)?;
     let rows: Vec<Member> = sqlx::query_as(&format!(
-        "{}, {} AS expires_at {filter} ORDER BY u.username LIMIT $3 OFFSET $4",
-        member_select(),
-        member_expiry(all)
+        "{} {filter} ORDER BY u.username LIMIT $3 OFFSET $4",
+        member_select(all)
     ))
     .bind(ns.id)
     .bind(search)
@@ -1149,9 +1179,9 @@ pub(super) async fn change_membership(
         None
     } else {
         let row = sqlx::query_as(&format!(
-            "{},g.expires_at FROM group_members g JOIN accounts u ON u.username=g.username
+            "{} FROM group_members g JOIN accounts u ON u.username=g.username
              WHERE g.namespace_id=$1 AND u.api_id=$2",
-            member_select(),
+            member_select(false),
         ))
         .bind(ns.id)
         .bind(user)

@@ -1,0 +1,104 @@
+"""Offline negative controls for the private CE import workflow."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import ce_import as trial
+
+
+class ImportEvidence(unittest.TestCase):
+    def test_exact_test_and_all_restore_markers_required(self):
+        summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
+        marks = "".join(f"CE_IMPORT {marker}\n" for marker in trial.MARKERS)
+        self.assertEqual(trial.evidence(marks + summary)["confirmed"], len(trial.MARKERS))
+        for bad in (summary, marks, marks + summary * 2, marks * 2 + summary,
+                    marks + summary.replace("1 passed", "0 passed"),
+                    marks + summary.replace("0 ignored", "1 ignored"),
+                    marks.replace(trial.MARKERS[0], "PRIVATE-MESSAGE") + summary):
+            with self.assertRaises(ValueError) as error:
+                trial.evidence(bad)
+            self.assertNotIn("PRIVATE-MESSAGE", str(error.exception))
+
+    def test_identity_state_and_source_must_match(self):
+        source = {"id": 6, "username": "rollbackpeer", "state": "active", "user_type": 0,
+                  "verified_primary_email": None, "external": False}
+        changed = source | {"state": "blocked"}
+        trial.identities(source, changed, 6)
+        for override in ({"state": "active"}, {"id": 7}, {"username": "other"},
+                         {"verified_primary_email": "private"}, {"user_type": 6}):
+            with self.assertRaises(ValueError):
+                trial.identities(source, changed | override, 6)
+
+    def test_two_private_issues_must_have_distinct_ids_and_one_iid(self):
+        def row(index):
+            return {"id": index, "project_id": index + 10, "iid": 1, "author_id": 6, "confidential": True,
+                    "state": "closed", "title": f"Report {index}",
+                    "notes": [{"id": index + 100, "author_id": 6, "internal": True, "system": False,
+                               "noteable_id": index, "project_id": index + 10}],
+                    "resource_state_events": [{"id": index + 90, "state": "closed", "user_id": 6,
+                                               "issue_id": index, "source_commit": None,
+                                               "source_merge_request_id": None}]}
+        first, second = row(1), row(2)
+        trial.issue_pair([first, second], 6)
+        for change in ({"project_id": 11}, {"id": 1}, {"iid": 2}, {"author_id": 7}, {"notes": []},
+                       {"confidential": False}, {"resource_state_events": []},
+                       {"notes": [second["notes"][0] | {"internal": False}]}):
+            with self.assertRaises(ValueError):
+                trial.issue_pair([first, second | change], 6)
+
+    def test_blocker_or_untrusted_output_never_yields_credit(self):
+        with tempfile.TemporaryDirectory() as work:
+            snapshot = Path(work)
+            private = {"TMPDIR": work, "PATH": "/bin", "QA_TOKEN": "private-token", "QA_PEER_PASSWORD": "private",
+                       "FORGE_BIN": "/outside", "FORGE_TEST_CE_URL": "http://127.0.0.1:8000"}
+            with patch.object(trial, "run", return_value="PASS: wrong case\n") as run:
+                with self.assertRaises(ValueError):
+                    trial.target(snapshot, private)
+                self.assertEqual(run.call_count, 1)
+                env = run.call_args.kwargs["env"]
+                self.assertNotIn("private", json.dumps(env))
+                self.assertNotIn("FORGE_TEST_CE_URL", env)
+                self.assertEqual(env["FORGE_BIN"], str(trial.BINARY))
+
+    def test_candidate_runs_after_source_cleanup_without_any_endpoint(self):
+        order = []
+
+        @contextmanager
+        def lab(peer, with_container):
+            self.assertTrue(peer and with_container)
+            order.append("source")
+            yield {"QA_TOKEN": "fixture"}, "c" * 64
+            order.append("cleanup")
+
+        def verify(path, private):
+            self.assertEqual(order, ["source", "capture", "cleanup"])
+            self.assertFalse(path.resolve().is_relative_to(trial.ROOT))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+            order.append("verify")
+            return {"confirmed": len(trial.MARKERS)}
+
+        with patch.dict(trial.os.environ, GITHUB_REF="refs/heads/main", GITHUB_SHA="a" * 40,
+                        GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_WORKSPACE=str(trial.ROOT)), \
+                patch.object(trial, "run", side_effect=["a" * 40, "", "a" * 40, ""]), \
+                patch.object(trial, "digest", return_value="b" * 64), patch.object(trial, "disposable", lab), \
+                patch.object(trial, "capture", side_effect=lambda *args: order.append("capture")), \
+                patch.object(trial, "target", verify), patch("builtins.print") as emitted:
+            trial.exercise()
+        self.assertEqual(order[-1], "verify")
+        self.assertNotIn("fixture", repr(emitted.call_args_list))
+
+    def test_disallow_dirty_checkout_or_unapproved_ref(self):
+        for ref, dirty in (("topic", ""), ("main", "secret")):
+            with patch.dict(trial.os.environ, GITHUB_REF="refs/heads/" + ref, GITHUB_SHA="a" * 40,
+                            GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_WORKSPACE=str(trial.ROOT)), \
+                    patch.object(trial, "run", side_effect=["a" * 40, dirty]), patch.object(trial, "disposable") as setup:
+                with self.assertRaises(ValueError):
+                    trial.exercise()
+                setup.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

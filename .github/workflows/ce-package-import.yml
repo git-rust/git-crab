@@ -1,0 +1,32 @@
+name: Isolated CE project file import
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  restore:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check client and checkpoint controls offline
+        run: |
+          npm --version
+          python3 -B scripts/test_prepare_migration_files.py
+          python3 -B deploy/test-ce-package-import.py
+      - name: Prepare the locked candidate and native file regressions
+        run: cargo test --locked --test server --no-run
+      - name: Capture, import and restore six private CE files
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          python3 -B deploy/ce_package_import.py
