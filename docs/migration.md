@@ -544,6 +544,7 @@ jq -r .id tree/project/issues.ndjson | LC_ALL=C sort | sha256sum
 | `issue_notes`, `merge_request_notes`, `issue_state_events` | Source ID, or `null` if the export omits it |
 | `issue_links`, `merge_request_links` | `ISSUE:label:LABEL` or `ISSUE:milestone:MILESTONE` with source IDs |
 | `merge_request_approvals` | `MERGE_REQUEST:user:USER` with source IDs |
+| `merge_request_state_events` | Source event ID for a verified manual close |
 | `releases` | Tag |
 | `release_links` | `TAG:asset:NAME` or `TAG:milestone:MILESTONE` |
 | `project_policies` | Field name in the project API |
@@ -872,9 +873,11 @@ The event time and the closure metric keep their original timestamps.
 
 For a closed same-project MR, supply one `resource_state_events` entry
 from the same snapshot as `metrics.latest_closed_by_id` and
-`metrics.latest_closed_at`. Keep the original event ID, MR ID, actor and
-time. The event must be a manual close with no issue, commit, source MR
-or automation flag. Include its source ID under
+`metrics.latest_closed_at`. Keep the original `id`, `merge_request_id`,
+`user_id`, `created_at` and `state` (`closed`). The actor must match the
+metric. Supply explicit nulls for `issue_id`, `source_commit` and
+`source_merge_request_id`. Both `close_after_error_tracking_resolve` and
+`close_auto_resolve_prometheus_alert` must be false. Include its source ID under
 `merge_request_state_events` in the strict manifest. An older archive
 without this evidence leaves attribution unknown. An unchanged archive
 can receive the missing proof once. Conflicting evidence, multiple events
