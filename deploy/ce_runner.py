@@ -351,7 +351,7 @@ def inventory(env, *, pushed):
     return totals
 
 
-def converted(directory, env, identity, source, archive, sha, archived, old_ce_runner):
+def converted(directory, env, identity, source, archive, sha, archived, ce_runners):
     from run import smoke
 
     project = source["project_id"]
@@ -381,7 +381,8 @@ def converted(directory, env, identity, source, archive, sha, archived, old_ce_r
         inventory(env, pushed=False)
         stage("converted.history", 1)
         with smoke.application(root, env, binary=BINARY) as base:
-            verify_credential(base, old_ce_runner, 403)
+            for runner in ce_runners:
+                verify_credential(base, runner, 403)
             require(archive_evidence(base, owner, peer, source, archive, converted=True) == archived)
             subscribe(base, owner, project, hook, include_history=False, existing=hook_id)
             state, before, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "converted")
@@ -392,7 +393,8 @@ def converted(directory, env, identity, source, archive, sha, archived, old_ce_r
         require(inventory(env, pushed=True) == totals)
         stage("converted.history-replay", 1)
         with smoke.application(root, env, binary=BINARY) as base:
-            verify_credential(base, old_ce_runner, 403)
+            for runner in ce_runners:
+                verify_credential(base, runner, 403)
             require(evidence(base, owner, peer, state) == before)
             require(archive_evidence(base, owner, peer, source, archive, converted=True, live=before) == archived)
             idle(base, state[4])
@@ -488,12 +490,14 @@ def paired(directory, identity):
             subscribe(base, owner, project, hook, include_history=False)
             stage("ce.push-subscribed", 1)
             state, ce, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "ce")
-            old_ce_runner = state[5]
+            # Check the worker that ran both jobs as well as the drained registration.
+            worker, drained = state[4:6]
             require(archive_evidence(base, owner, peer, source, archive, converted=False, live=ce) == archived)
             api(base, owner, route, "DELETE", expected=204)
+            verify_credential(base, worker, 403)
     ce.update(deliveries=hook.deliveries, trace_recovered=recovered)
     stage("ce.delivery", ce["deliveries"])
-    target, totals = converted(directory, env, identity, source, archive, sha, archived, old_ce_runner)
+    target, totals = converted(directory, env, identity, source, archive, sha, archived, (worker, drained))
     stage("converted.delivery", target["deliveries"])
     return ce, target, sha, archived, totals
 

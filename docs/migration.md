@@ -925,9 +925,10 @@ On GitCrab a hook subscribes to job and pipeline events for the initial
 history import and the replay after the live push. It subscribes only to
 pushes during the live run. The server stops before each import. The
 driver checks that the queues stay empty, the archived job cannot retry,
-and the revoked CE runner token fails on GitCrab. After restart the job
-IDs, statuses, project and pipeline IDs, stages, tags, trace digests and
-artifact digests must match. The canceled untagged job must have no
+and CE rejects both the drained registration and the worker registration
+when revoked. GitCrab must reject both registrations after import and
+again after restart. The restart must also preserve the job IDs, statuses,
+project and pipeline IDs, stages, tags, trace digests and artifact digests. The canceled untagged job must have no
 start time, Runner or Runner manager. The
 `archived_tag` report covers the single historical job. The top-level
 pipeline, job, delivery and trace recovery counts cover only the two new

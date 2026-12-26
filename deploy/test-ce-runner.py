@@ -1,4 +1,5 @@
 """Offline checks for the disposable Runner. No network, images, Git or processes."""
+from contextlib import nullcontext
 from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
@@ -59,6 +60,46 @@ class Gate(unittest.TestCase):
                 self.assertEqual(emitted.call_args_list, [
                     call(json.dumps({"stage": name, "confirmed": 1}), flush=True) for name in stages[:index + 1]
                 ])
+
+    def test_both_ce_registrations_stay_revoked_during_conversion_and_restart(self):
+        # The drained runner never ran the jobs. The replacement did.
+        live, paused = {"id": 8, "token": "worker"}, {"id": 9, "token": "drained"}
+        state = (None, None, None, {}, live, paused)
+        target = (None, None, None, {}, {"token": "new"}, {"token": "other"})
+        private = {"FORGE_TEST_CE_URL": "ce", "QA_TOKEN": "owner", "QA_PEER_TOKEN": "peer"}
+        for accepted in (None, ("ce", "worker"), ("target", "worker"), ("restart", "worker"),
+                         ("target", "drained"), ("restart", "drained")):
+            smoke = MagicMock()
+            smoke.application.side_effect = [nullcontext(s) for s in ("first", "target", "restart")]
+            smoke.run.return_value.stdout = b'{"snapshot_sha256":"synthetic"}'
+            probes = []
+
+            def coordinator(base, path, body):
+                self.assertEqual(path, gate.VERIFY)
+                probes.append((base, body["token"]))
+                if probes[-1] == accepted:
+                    return 200, json.dumps({"id": 8 if body["token"] == "worker" else 9}).encode()
+                return 403, b""
+
+            with (self.subTest(accepted=accepted), patch.dict("sys.modules", {"run": Mock(smoke=smoke)}),
+                  patch.object(lab, "disposable", return_value=nullcontext((private, "ce-container"))),
+                  patch.object(lab.history, "capture", return_value=({"project_id": 8, "user_id": 7}, 3, b"archive")),
+                  patch.object(lab.history, "receipt"), patch.object(lab, "receiver", MagicMock()),
+                  patch.object(lab, "push", side_effect=[(state, {}, "/runners/8", True),
+                                                         (target, {}, "/runners/11", True)]),
+                  patch.object(lab, "coordinator", side_effect=coordinator),
+                  patch.multiple(lab, stage=Mock(), api=Mock(), inventory=Mock(), archive_evidence=Mock(),
+                                 seed=Mock(), allow_receiver=Mock(), subscribe=Mock(), idle=Mock(),
+                                 evidence=Mock(return_value={}))):
+                if accepted:
+                    with self.assertRaises(ValueError):
+                        lab.paired(MagicMock(), "image")
+                    self.assertEqual(probes[-1], accepted)
+                else:
+                    lab.paired(MagicMock(), "image")
+                    self.assertEqual(probes, [("ce", "worker"), ("target", "worker"),
+                                              ("target", "drained"), ("restart", "worker"),
+                                              ("restart", "drained")])
 
     def test_ce_only_allows_the_assigned_loopback_receiver(self):
         cid = "a" * 64
