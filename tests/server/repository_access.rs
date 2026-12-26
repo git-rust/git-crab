@@ -575,6 +575,10 @@ fn repository_feature_access_controls_code_without_hiding_project_metadata() {
         diff
     );
     let full = json_call(owner, "GET", &rest_compare, None, 200);
+    let changes = full["diffs"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["new_path"], "specimen.txt");
+    assert_eq!(changes[0].get("generated_file"), Some(&Value::Null));
     let abbreviated = json_call(
         owner,
         "GET",
