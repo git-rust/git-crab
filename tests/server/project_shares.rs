@@ -310,7 +310,10 @@ fn readme_cache_tracks_branch_changes_deletions_and_lost_code_access() {
     }
     owner.put(&scope, json!({"default_branch":"main"}));
     check("main");
-    owner.put(&format!("{scope}/members/{peer}"), json!({"access_level":10}));
+    owner.put(
+        &format!("{scope}/members/{peer}"),
+        json!({"access_level":10}),
+    );
     for row in rows() {
         for field in ["readme_url", "default_branch", "empty_repo"] {
             assert!(row.get(field).is_none());
