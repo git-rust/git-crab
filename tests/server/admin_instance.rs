@@ -46,13 +46,17 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
         Some(json!({"signup_enabled":false})),
         403,
     );
-    let owner_id = api(&base, "/api/v4/user", &owner, "GET", None, 200)["id"].clone();
+    let self_view = api(&base, "/api/v4/user", &owner, "GET", None, 200);
+    assert!(self_view.get("is_admin").is_none());
+    let owner_id = &self_view["id"];
     let own = format!("{USERS}/{owner_id}");
     for actor in [&owner, &admin] {
         api(&base, &own, actor, "PUT", Some(json!({"admin":true})), 403);
     }
     assert_eq!(get(&own)["is_admin"], false);
-    let admin_id = get("/api/v4/user")["id"].clone();
+    let operator = get("/api/v4/user");
+    assert_eq!(operator["is_admin"], true);
+    let admin_id = &operator["id"];
     api(
         &base,
         &format!("{USERS}/{admin_id}/block"),
@@ -102,6 +106,7 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
     api(&base, USERS, &admin, "POST", Some(payload.clone()), 403);
     payload["admin"] = json!(false);
     let account = api(&base, USERS, &admin, "POST", Some(payload), 201);
+    assert_eq!(account["is_admin"], false);
     assert_eq!(account["projects_limit"], 0);
     assert_eq!(account["can_create_group"], false);
     let path = format!("{USERS}/{}", account["id"]);

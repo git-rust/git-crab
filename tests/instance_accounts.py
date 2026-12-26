@@ -51,7 +51,7 @@ def exercise(root,env):
                 assert status==200,status
                 return data
             new={"username":"qa-dev","password":"Temporary-Test-Password","name":"QA Developer","email":"qa-dev@example.test","skip_confirmation":True}
-            assert identity(operator)["is_admin"] is False
+            assert "is_admin" not in identity(operator)
             assert api(users,operator,"POST",new)[0]==403
             assert api(users,None,"POST",new)[0]==401
             cli("grant-instance-admin","fixtureadmin")
@@ -188,7 +188,7 @@ def exercise(root,env):
             # Owner access to a project has no effect on instance administration.
             assert api(users,full["token"],"POST",new)[0]==403
             cli("revoke-instance-admin","fixtureadmin")
-            assert not identity(operator)["is_admin"]
+            assert "is_admin" not in identity(operator)
             assert api(create,operator,"POST",{"name":"after-revoke","scopes":["api"]})[0]==403
             # Expire against the same UTC date the API uses.
             expire = "UPDATE personal_access_tokens SET expires_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date WHERE id="
