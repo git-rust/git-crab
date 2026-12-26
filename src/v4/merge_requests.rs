@@ -46,6 +46,7 @@ pub(super) struct Row {
     pub(super) description: String,
     pub(super) author: String,
     pub(super) author_id: i64,
+    author_bot: bool,
     pub(super) source_api_id: Option<i64>,
     pub(super) source_branch: String,
     pub(super) target_branch: String,
@@ -60,6 +61,7 @@ const FROM: &str = "FROM review_details r JOIN reviews timestamps ON timestamps.
         AND EXISTS(SELECT FROM forge_readable_projects(reviewer.username) visible WHERE visible.id=r.project_id)";
 const COLUMNS: &str = "EXISTS(SELECT FROM gitlab_review_approvals a WHERE a.review_id=r.id) AS has_imported_approvals,(SELECT p.api_id FROM review_sources s JOIN projects p ON p.id=s.source_project_id WHERE s.review_id=r.id) AS source_api_id, h.review_id IS NOT NULL AS historical,
     h.squash_sha AS historical_squash_sha,h.merge_sha AS historical_merge_sha,h.head_sha AS historical_head,h.merged_at AS historical_merged_at,timestamps.retarget_diff_refs,r.remove_source_branch,r.squash,forge_ready_title(r.title)<>r.title AS draft,r.id,r.api_id,r.iid,r.title,r.description,r.author,r.author_id,r.source_branch,r.target_branch,r.created_at,timestamps.updated_at,r.milestone,r.labels,r.assignee_id,r.assignee_name,assignee_user.display_name AS assignee_display_name,
+    (SELECT resource_bot FROM accounts WHERE api_id=r.author_id) AS author_bot,
     reviewer_user.username AS reviewer_name,reviewer_user.api_id AS reviewer_id,r.project_id";
 impl Row {
     pub(super) fn default_merge_commit_message(
@@ -130,6 +132,7 @@ impl Row {
                 status.state
             },
         );
+        body["author"]["bot"] = json!(self.author_bot);
         body["subscribed"] = json!(
             super::notifications::subscribed(
                 &app.db,
@@ -158,12 +161,16 @@ impl Row {
             }
             body["squash_commit_sha"] = json!(status.squash_sha);
         }
-        body["detailed_merge_status"] = json!(
-            reviews::mergeability_for(app, repo, self.id)
-                .await?
-                .0
-                .detailed_status()
-        );
+        let detailed = reviews::mergeability_for(app, repo, self.id)
+            .await?
+            .0
+            .detailed_status();
+        body["detailed_merge_status"] = json!(detailed);
+        body["merge_status"] = json!(match detailed {
+            "mergeable" => "can_be_merged",
+            "unchecked" => "unchecked",
+            _ => "cannot_be_merged",
+        });
         body["blocking_discussions_resolved"] =
             json!(!crate::discussion_policy::blocked(&app.db, self.id).await?);
         if let Some(h) = &status.archive {

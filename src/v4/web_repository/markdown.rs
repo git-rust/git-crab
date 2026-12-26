@@ -1,9 +1,16 @@
+mod references;
+
+use self::references::References;
 use crate::web::escape;
 use crate::{
+    App,
     access::{WebResult, internal, missing},
     lfs::pointers::pointer,
     repository::Repo,
-    v4::{archive::short_reference, files::lookup_blob, wiki::attachments},
+    v4::{
+        Project, archive::short_reference, files::lookup_blob, integrations::tracker,
+        wiki::attachments,
+    },
 };
 use axum::{
     Json,
@@ -108,13 +115,28 @@ pub(super) async fn page(
             escape(&raw),
             escape(alt)
         )
+    } else if crate::v4::project_summary::plain_readme(path) {
+        // CE PreviewIndex requests viewer=rich for every README, including
+        // text files. Preserve whitespace without interpreting Markdown or HTML.
+        let text = read_text(repo, commit, path, MARKDOWN_LIMIT)
+            .await?
+            .ok_or_else(missing)?;
+        format!(
+            r#"<div class="file-content"><pre>{}</pre></div>"#,
+            escape(&text)
+        )
     } else {
         let text = load(repo, commit, path).await?.ok_or_else(missing)?;
         // CE projects/blob/viewers/_markup supplies this wrapper for the blob
         // and repository README. Work-item descriptions own their own .md root.
         format!(
             r#"<div class="file-content js-markup-content md">{}</div>"#,
-            render_document(&text, Some(Uploads::Project(project)), None, Some(links))
+            render_document(
+                &text,
+                Some(Uploads::Project(project)),
+                References::default(),
+                Some(links)
+            )
         )
     };
     Ok((
@@ -324,7 +346,7 @@ pub(in crate::v4) fn render_wiki(source: &str, base: &str) -> String {
 pub(in crate::v4) fn render_tracked(
     source: &str,
     project: Option<i64>,
-    tracker: Option<&crate::v4::integrations::tracker::Tracker>,
+    tracker: Option<&tracker::Tracker>,
 ) -> String {
     render_from(source, project.map(Uploads::Project), tracker)
 }
@@ -332,21 +354,49 @@ pub(in crate::v4) fn render_tracked(
 fn render_from(
     source: &str,
     uploads: Option<Uploads<'_>>,
-    tracker: Option<&crate::v4::integrations::tracker::Tracker>,
+    tracker: Option<&tracker::Tracker>,
 ) -> String {
-    render_document(source, uploads, tracker, None)
+    let references = References {
+        tracker,
+        ..Default::default()
+    };
+    render_document(source, uploads, references, None)
+}
+
+pub(in crate::v4) async fn render_gfm(
+    app: &App,
+    actor: &str,
+    project: Option<&Project>,
+    source: &str,
+) -> WebResult<String> {
+    let tracker = match project {
+        Some(project) => tracker::load(app, project).await?,
+        None => None,
+    };
+    let mut references = References {
+        tracker: tracker.as_ref(),
+        remaining_emoji: references::LIMIT,
+        ..Default::default()
+    };
+    if let Some(project) = project
+        && tracker.is_none()
+    {
+        references.issues = references::visible_links(app, actor, project, source).await?;
+    }
+    let uploads = project.map(|p| Uploads::Project(p.api_id));
+    Ok(render_document(source, uploads, references, None))
 }
 
 fn render_document(
     source: &str,
     uploads: Option<Uploads<'_>>,
-    tracker: Option<&crate::v4::integrations::tracker::Tracker>,
+    mut references: References<'_>,
     links: Option<&RepositoryLinks<'_>>,
 ) -> String {
     let mut link_budget = RESOLVED_LINKS_LIMIT;
     let mut destinations = Vec::new();
     let mut code = false;
-    let mut remaining = 1000;
+    let mut remaining = references::LIMIT;
     let mut rewrite = |mut event, image| match event {
         Event::Html(data) | Event::InlineHtml(data) => Some(Event::Text(data)),
         Event::Start(Tag::CodeBlock(_)) => {
@@ -358,7 +408,7 @@ fn render_document(
             Some(event)
         }
         Event::Text(ref text) if !code && destinations.is_empty() => {
-            if let Some(html) = tracker.and_then(|t| t.linkify(text, &mut remaining)) {
+            if let Some(html) = references.render(text, &mut remaining) {
                 Some(Event::InlineHtml(html.into()))
             } else {
                 Some(event)
@@ -462,6 +512,29 @@ mod tests {
     }
 
     #[test]
+    fn gfm_emoji_expand_only_recognized_shortcodes_in_prose() {
+        let references = References {
+            remaining_emoji: 2,
+            ..Default::default()
+        };
+        let html = render_document(
+            ":party_popper: & <img> :unknown: foo:tada: :100:bar `:100:` [link](https://example.test/:tada:)\n\n\
+             ```\n:tada:\n```\n\n**:100:** :tada:",
+            None,
+            references,
+            None,
+        );
+        assert_eq!(html.matches("<gl-emoji ").count(), 2);
+        assert!(html.contains(r#"data-name="tada""#));
+        assert!(html.contains(r#"data-name="100""#));
+        assert!(html.contains("&amp; &lt;img&gt; :unknown: foo:tada: :100:bar"));
+        assert!(html.contains("<code>:100:</code>"));
+        assert!(html.contains(r#"href="https://example.test/:tada:""#));
+        assert!(html.contains("<pre><code>:tada:\n</code></pre>"));
+        assert!(html.contains("</strong> :tada:"));
+    }
+
+    #[test]
     fn heading_slugs_follow_glfm_and_number_repeats() {
         let mut headings = Headings::default();
         for (text, slug) in [
@@ -562,7 +635,12 @@ mod tests {
         let mut repo = Repo::for_import(uuid::Uuid::nil(), Default::default(), "owner".into());
         repo.project_url = Some("https://example.test/group/project".parse().unwrap());
         let links = RepositoryLinks::new(&repo, reference, ref_type, path).unwrap();
-        render_document(source, Some(Uploads::Project(7)), None, Some(&links))
+        render_document(
+            source,
+            Some(Uploads::Project(7)),
+            References::default(),
+            Some(&links),
+        )
     }
 
     #[test]

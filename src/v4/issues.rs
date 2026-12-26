@@ -61,10 +61,6 @@ impl Context {
             permission,
         })
     }
-    pub(super) async fn reader(app: &App, headers: &HeaderMap, id: &str) -> WebResult<Self> {
-        let actor = super::viewer(app, headers).await?;
-        Self::reader_for(app, actor, id).await
-    }
     pub(super) async fn reader_for(app: &App, actor: String, id: &str) -> WebResult<Self> {
         let project = super::find_from(app, &actor, id, super::READABLE_PROJECTS).await?;
         Self::with_project(actor, project)
@@ -201,7 +197,7 @@ pub(super) fn validate_text(value: &str, max: usize, required: bool) -> WebResul
     Ok(())
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, Deserialize)]
 pub(super) struct Issue {
     issue_type: String,
     imported_from: String,
@@ -231,6 +227,14 @@ pub(super) struct Issue {
     assignee_name: Option<String>,
 }
 impl Issue {
+    fn project_json(&self, app: &App, ctx: &Context) -> Value {
+        let mut body = self.json(app, ctx);
+        // Within the issue's own project, no namespace or project prefix is needed.
+        let references = &mut body["references"];
+        references["relative"] = references["short"].clone();
+        body
+    }
+
     pub(super) fn json(&self, app: &App, ctx: &Context) -> Value {
         let path = format!("{}/{}", ctx.project.owner, ctx.project.name);
         self.json_at(
@@ -252,6 +256,14 @@ impl Issue {
         can_set_metadata: bool,
         can_delete: bool,
     ) -> Value {
+        let mut body = self.entity(app, path, project_id);
+        body["user_permissions"] = json!({
+            "can_update":can_edit,"can_set_issue_metadata":can_set_metadata,"can_delete":can_delete
+        });
+        body
+    }
+
+    pub(super) fn entity(&self, app: &App, path: &str, project_id: i64) -> Value {
         let reference = format!("#{}", self.iid);
         let url = format!("{}{path}/-/issues/{}", app.origin, self.iid);
         let assignee = self
@@ -261,11 +273,11 @@ impl Issue {
         json!({"id":self.id,"iid":self.iid,"project_id":project_id,"title":self.title,
             "imported":self.imported_from!="none","imported_from":self.imported_from,
             "discussion_locked":self.discussion_locked,
+            "type":self.issue_type.to_uppercase(),
             "description":(!self.description_is_null).then_some(&self.description),"issue_type":self.issue_type,"confidential":self.confidential,"upvotes":self.upvotes,"downvotes":self.downvotes,"state":if self.is_closed {"closed"} else {"opened"},
             "author":super::profiles::basic(app,self.author_id,&self.author),"created_at":self.created_at,"updated_at":self.updated_at,
             "start_date":self.start_date,"due_date":self.due_date,"closed_at":self.closed_at,"closed_by":self.closer_id.zip(self.closed_by.as_ref()).map(|(id,name)|super::profiles::basic(app,id,name)),
-            "web_url":url,"user_notes_count":self.note_count,"labels":self.labels,"milestone":self.milestone.clone().map(|m|super::milestones::body_at(app,path,m)),"assignee":assignee,"assignees":assignee.iter().collect::<Vec<_>>(),"references":{"short":reference,"full":format!("{path}{reference}")},
-            "user_permissions":{"can_update":can_edit,"can_set_issue_metadata":can_set_metadata,"can_delete":can_delete}})
+            "web_url":url,"user_notes_count":self.note_count,"labels":self.labels,"milestone":self.milestone.clone().map(|m|super::milestones::body_at(app,path,m)),"assignee":assignee,"assignees":assignee.iter().collect::<Vec<_>>(),"references":{"short":reference,"full":format!("{path}{reference}")}})
     }
 }
 
@@ -407,10 +419,15 @@ async fn list_for(
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
+    let render = if fixed.is_some() {
+        Issue::json
+    } else {
+        Issue::project_json
+    };
     page.response(
         &app.origin,
         uri,
-        rows.iter().map(|row| row.json(app, &ctx)).collect(),
+        rows.iter().map(|row| render(row, app, &ctx)).collect(),
         total as u64,
     )
 }
@@ -431,7 +448,7 @@ pub(super) async fn detail(
             .await
             .map_err(internal)?
             .ok_or_else(item_missing)?
-            .json(&app, &ctx);
+            .project_json(&app, &ctx);
     body["subscribed"] = json!(
         super::notifications::subscribed(
             &app.db,
@@ -474,7 +491,7 @@ pub(super) async fn create(
     crate::v4::input::Input(input): crate::v4::input::Input<NewIssue>,
 ) -> super::input::WriteResult<(StatusCode, Json<Value>)> {
     let (ctx, issue) = create_report(&app, &headers, &id, input).await?;
-    let mut body = issue.json(&app, &ctx);
+    let mut body = issue.project_json(&app, &ctx);
     body["subscribed"] = json!(true);
     Ok((StatusCode::CREATED, Json(body)))
 }
@@ -743,7 +760,7 @@ pub(super) async fn edit(
     super::input::Input(input): super::input::Input<Edit>,
 ) -> super::input::WriteResult<Response> {
     let (ctx, issue) = edit_report(&app, &headers, &id, iid, None, input).await?;
-    let mut body = issue.json(&app, &ctx);
+    let mut body = issue.project_json(&app, &ctx);
     body["subscribed"] = json!(
         super::notifications::subscribed(
             &app.db,

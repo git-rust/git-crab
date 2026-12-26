@@ -38,6 +38,7 @@ struct Selection {
     title: Option<String>,
     #[serde(rename = "merge_request[description]")]
     description: Option<String>,
+    cherry_picked_merge_request_id: Option<i64>,
     change_branches: Option<String>,
     target_project_id: Option<i64>,
     #[serde(rename = "ref")]
@@ -246,13 +247,32 @@ pub(crate) async fn new_page(
             from
         }
     });
+    let picked_description: Option<String> = if let Some(id) = input.cherry_picked_merge_request_id
+    {
+        sqlx::query_scalar(
+            "SELECT description FROM reviews WHERE project_id=$1 AND api_id=$2
+            AND forge_merge_requests_available(project_id,$3)",
+        )
+        .bind(destination.id)
+        .bind(id)
+        .bind(&actor)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?
+    } else {
+        None
+    };
     let fields = Fields {
         project: destination,
         actor: &actor,
         source: from,
         target: to,
         title,
-        description: input.description.as_deref().unwrap_or_default(),
+        description: input
+            .description
+            .as_deref()
+            .or(picked_description.as_deref())
+            .unwrap_or_default(),
         head: &head,
         existing: None,
         fork: other.is_some(),
@@ -489,7 +509,7 @@ fn number(text: &str) -> WebResult<i64> {
         .ok_or_else(|| bad_request("Invalid merge request reference"))
 }
 
-fn check_origin(app: &App, headers: &HeaderMap) -> WebResult<()> {
+pub(in crate::v4::web_repository) fn check_origin(app: &App, headers: &HeaderMap) -> WebResult<()> {
     if has_session_cookie(headers) && !same_origin(app, headers) {
         return Err(WebError(
             StatusCode::FORBIDDEN,

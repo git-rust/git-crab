@@ -129,6 +129,11 @@ def exercise(root, env):
             expect(page.get_by_role("link", name="Reopen milestone")).to_be_visible()
             assert call(group_api + "/milestones")[0]["state"] == "closed"
             call(api + "/milestones", {"title": "Project beta"})
+            page.goto(project_path + "milestones")
+            expect(page.locator("body")).to_have_attribute("data-page", "projects:milestones:index")
+            page.get_by_test_id("milestone-link").filter(has_text="Project beta").get_by_role("link").click()
+            expect(page.locator("body")).to_have_attribute("data-page", "projects:milestones:show")
+            expect(page.get_by_test_id("milestone-title-content")).to_have_text("Project beta")
             page.goto("/dashboard/milestones")
             expect(page.locator("body")).to_have_attribute("data-page", "dashboard:milestones:index")
             title = page.get_by_test_id("milestone-link")

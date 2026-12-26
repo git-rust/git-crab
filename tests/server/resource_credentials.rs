@@ -15,6 +15,68 @@ fn header(value: &str) -> tempfile::NamedTempFile {
 
 #[test]
 #[ignore = "requires PostgreSQL, curl and Git"]
+fn merge_request_author_bot_flag_follows_the_author() {
+    let root = tempfile::tempdir().unwrap();
+    let postgres = Postgres::start(root.path());
+    let owner = auth_for(&postgres, "owner");
+    let (_app, base) = serve(postgres.forge(), root.path());
+    let post = |path: &str, body| api(&base, path, &owner, "POST", Some(body), 201);
+    let project = post(
+        "/api/v4/projects",
+        json!({"name":"reviews","visibility":"private","initialize_with_readme":true}),
+    );
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    let issued = post(
+        &format!("{project}/access_tokens"),
+        json!({
+            "name":"Contributor", "scopes":["api"], "access_level":30,
+            "expires_at":Utc::now().date_naive() + Days::new(7)
+        }),
+    );
+    let bot = header(&format!(
+        "PRIVATE-TOKEN: {}",
+        issued["token"].as_str().unwrap()
+    ));
+    let reviews = format!("{project}/merge_requests");
+    for (branch, author, reader, is_bot) in [
+        ("automated", &bot, &owner, true),
+        ("manual", &owner, &bot, false),
+    ] {
+        let account = api(&base, "/api/v4/user", author, "GET", None, 200);
+        post(
+            &format!("{project}/repository/files/{branch}"),
+            json!({"branch":branch,"start_branch":"main","content":branch,"commit_message":"Add file"}),
+        );
+        let created = api(
+            &base,
+            &reviews,
+            author,
+            "POST",
+            Some(json!({"title":branch,"source_branch":branch,"target_branch":"main"})),
+            201,
+        );
+        let path = format!("{reviews}/{}", created["iid"]);
+        assert_eq!(request(&base, &path, &[]).0, 404);
+        let read = api(&base, &path, reader, "GET", None, 200);
+        let updated = api(
+            &base,
+            &path,
+            &owner,
+            "PUT",
+            Some(json!({"title":"Reviewed"})),
+            200,
+        );
+        for response in [created, read, updated] {
+            assert_eq!(response["author"]["id"], account["id"]);
+            assert_eq!(response["author"]["bot"], is_bot);
+            assert!(response["author"].get("email").is_none());
+            assert!(response["author"].get("token").is_none());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, curl and Git"]
 fn resource_credentials_follow_source_membership_and_revocation() {
     let root = tempfile::tempdir().unwrap();
     let postgres = Postgres::start(root.path());

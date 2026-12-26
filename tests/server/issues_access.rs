@@ -1,10 +1,56 @@
 use super::{
     Postgres,
     deploy_keys::{api, auth_for},
-    request, serve,
+    header_value, request, request_with_headers, serve,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::net::TcpListener;
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
+fn project_issues_omit_previous_link_beyond_the_last_page() {
+    super::paired::with_project(
+        json!({"visibility":"private"}),
+        |base, owner, outsider, project| {
+            let issues = format!("/api/v4/projects/{}/issues", project["id"]);
+            for title in ["first", "second"] {
+                api(
+                    base,
+                    &issues,
+                    owner,
+                    "POST",
+                    Some(json!({"title":title})),
+                    201,
+                );
+            }
+            let page =
+                |number| format!("{issues}?order_by=created_at&sort=asc&per_page=1&page={number}");
+            api(base, &page(3), outsider, "GET", None, 404);
+            let file = tempfile::NamedTempFile::new().unwrap();
+            for (number, previous) in [(2, "1"), (3, "")] {
+                let (status, headers, body) = request_with_headers(
+                    base,
+                    &page(number),
+                    &["-H", &format!("@{}", owner.path().display())],
+                    file.path(),
+                );
+                assert_eq!(status, 200);
+                let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+                if number == 2 {
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0]["title"], "second");
+                } else {
+                    assert!(rows.is_empty());
+                }
+                assert_eq!(header_value(&headers, "X-Total-Pages"), Some("2"));
+                assert_eq!(header_value(&headers, "X-Prev-Page"), Some(previous));
+                let links = header_value(&headers, "Link").unwrap();
+                assert!(links.contains("rel=\"first\"") && links.contains("rel=\"last\""));
+                assert_eq!(links.contains("rel=\"prev\""), number == 2);
+            }
+        },
+    );
+}
 
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
@@ -63,6 +109,52 @@ fn sidebar_issue_without_iid_uses_the_most_recent_visible_issue() {
                     query(peer, Some(iid)),
                     json!({"latest":public,"selected":null})
                 );
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
+fn project_issue_relative_references_follow_the_issue_iid() {
+    super::paired::with_project(
+        json!({"visibility":"private"}),
+        |base, owner, outsider, project| {
+            let issues = format!("/api/v4/projects/{}/issues", project["id"]);
+            let path = project["path_with_namespace"].as_str().unwrap();
+            let check = |row: &serde_json::Value| {
+                let short = format!("#{}", row["iid"].as_i64().unwrap());
+                assert_eq!(row["references"]["relative"], short);
+                assert_eq!(row["references"]["short"], short);
+                assert_eq!(row["references"]["full"], format!("{path}{short}"));
+            };
+            for title in ["First", "Second"] {
+                let created = api(
+                    base,
+                    &issues,
+                    owner,
+                    "POST",
+                    Some(json!({"title":title})),
+                    201,
+                );
+                let issue = format!("{issues}/{}", created["iid"]);
+                api(base, &issue, outsider, "GET", None, 404);
+                check(&created);
+                check(&api(base, &issue, owner, "GET", None, 200));
+                check(&api(
+                    base,
+                    &issue,
+                    owner,
+                    "PUT",
+                    Some(json!({"state_event":"close"})),
+                    200,
+                ));
+            }
+            let listed = api(base, &issues, owner, "GET", None, 200);
+            let rows = listed.as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            for row in rows {
+                check(row);
             }
         },
     );
@@ -377,6 +469,29 @@ fn project_search_filters_before_pagination_even_without_repository_access() {
                     201,
                 );
             }
+            for (page, count, previous) in [(2, 3, "1"), (3, 0, "")] {
+                let headers = tempfile::NamedTempFile::new().unwrap();
+                let (code, response, body) = super::request_with_headers(
+                    base,
+                    &format!("{path}/issues?per_page=3&page={page}"),
+                    &["-H", &format!("@{}", owner.path().display())],
+                    headers.path(),
+                );
+                assert_eq!(code, 200);
+                assert_eq!(
+                    serde_json::from_str::<Vec<Value>>(&body).unwrap().len(),
+                    count
+                );
+                assert_eq!(
+                    super::header_value(&response, "x-prev-page"),
+                    Some(previous)
+                );
+                let links = super::header_value(&response, "link").unwrap();
+                assert_eq!(links.contains(r#"rel="prev""#), page == 2);
+                for rel in ["first", "last"] {
+                    assert!(links.contains(&format!(r#"rel="{rel}""#)));
+                }
+            }
             let search = |project: &str, user: &tempfile::NamedTempFile, query: &str, status| {
                 api(
                     base,
@@ -487,6 +602,45 @@ fn project_search_filters_before_pagination_even_without_repository_access() {
             set(json!({"issues_access_level":"disabled"}));
             assert_eq!(search(&path, owner, "crimson", 200), json!([]));
             assert_eq!(search(&path, peer, "crimson", 200), json!([]));
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
+fn project_issue_type_tracks_the_stored_kind_after_edit() {
+    super::paired::with_project(
+        json!({"visibility":"private"}),
+        |base, owner, outsider, project| {
+            let issues = format!("/api/v4/projects/{}/issues", project["id"]);
+            let created = api(
+                base,
+                &issues,
+                owner,
+                "POST",
+                Some(json!({"title":"Investigate outage"})),
+                201,
+            );
+            let issue = format!("{issues}/{}", created["iid"]);
+            api(base, &issue, outsider, "GET", None, 404);
+            assert_eq!(created["issue_type"], "issue");
+            assert_eq!(created["type"], "ISSUE");
+
+            let edited = api(
+                base,
+                &issue,
+                owner,
+                "PUT",
+                Some(json!({"issue_type":"incident"})),
+                200,
+            );
+            let saved = api(base, &issue, owner, "GET", None, 200);
+            let listed = api(base, &issues, owner, "GET", None, 200);
+            for row in [&edited, &saved, &listed[0]] {
+                assert_eq!(row["id"], created["id"]);
+                assert_eq!(row["issue_type"], "incident");
+                assert_eq!(row["type"], "INCIDENT");
+            }
         },
     );
 }

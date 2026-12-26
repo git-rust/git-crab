@@ -2,6 +2,7 @@ mod approvals;
 pub(crate) mod archive;
 pub(crate) mod archived_reviews;
 mod artifact_settings;
+mod badges;
 pub(crate) mod boards;
 mod changelog;
 pub(crate) mod ci_catalog;
@@ -33,8 +34,10 @@ mod resource_credentials;
 pub(crate) mod resource_events;
 pub(crate) use environments::stop_for_deleted_branch;
 mod events;
+mod feature_flags;
 pub(crate) mod files;
 pub(crate) mod forks;
+mod freeze_periods;
 pub(crate) mod graphql;
 mod group_planning;
 pub(crate) mod groups;
@@ -118,6 +121,7 @@ mod reviewers;
 pub(crate) mod secure_files;
 pub(crate) use review_changes::{anonymous_web_download, web_download};
 mod templates;
+mod topics;
 mod transfer;
 pub(crate) use transfer::redirect_browser_alias;
 mod tree;
@@ -163,6 +167,7 @@ pub fn routes(app: App) -> Router<App> {
         )
         .route("/projects/{id}/events", get(events::list))
         .merge(templates::routes())
+        .merge(topics::routes())
         .merge(profile_emails::api_routes())
         .merge(notification_settings::routes())
         .merge(notifications::routes())
@@ -178,6 +183,8 @@ pub fn routes(app: App) -> Router<App> {
         .merge(runners::routes())
         .merge(coordinator::routes())
         .merge(environments::routes())
+        .merge(freeze_periods::routes())
+        .merge(feature_flags::routes())
         .merge(deploy_keys::routes())
         .merge(resource_credentials::routes())
         .merge(crate::oauth::applications::routes())
@@ -239,6 +246,7 @@ pub fn routes(app: App) -> Router<App> {
             get(notification_settings::get).put(notification_settings::update),
         )
         .merge(approvals::routes())
+        .merge(badges::routes())
         .merge(boards::routes())
         .route("/merge_requests", get(merge_requests::global_list))
         .route(
@@ -294,11 +302,13 @@ pub fn routes(app: App) -> Router<App> {
         )
         .route(
             "/projects/{id}/repository/commits/{sha}/discussions/{thread}/notes",
-            axum::routing::post(commit_comments::threads::reply),
+            get(commit_comments::threads::notes).post(commit_comments::threads::reply),
         )
         .route(
             "/projects/{id}/repository/commits/{sha}/discussions/{thread}/notes/{note}",
-            axum::routing::put(commit_comments::threads::edit),
+            get(commit_comments::threads::note)
+                .put(commit_comments::threads::edit)
+                .delete(commit_comments::threads::remove),
         )
         .route(
             "/projects/{id}/repository/commits/{sha}/diff",
@@ -537,6 +547,14 @@ pub fn routes(app: App) -> Router<App> {
             get(refs::branch)
                 .head(refs::branch_exists)
                 .delete(refs::write::delete_branch),
+        )
+        .route(
+            "/projects/{id}/repository/branches/{name}/protect",
+            axum::routing::put(refs::protect),
+        )
+        .route(
+            "/projects/{id}/repository/branches/{name}/unprotect",
+            axum::routing::put(refs::unprotect),
         )
         .route(
             "/projects/{id}/repository/tags",
@@ -855,6 +873,7 @@ impl Page {
         prev: Option<u64>,
     ) -> WebResult<Response> {
         let current = u64::from(self.number);
+        let prev = prev.filter(|_| current <= pages);
         let next = (current < pages).then_some(current + 1);
         for (header, value) in [
             ("x-page", current.to_string()),

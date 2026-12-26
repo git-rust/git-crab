@@ -5,6 +5,32 @@ use serde_json::{Value, json};
 use std::{fs, process::Command};
 
 #[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn current_user_rejects_missing_and_unknown_tokens_like_ce() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = super::GitAccount::create(&db, root.path(), &base, "owner");
+    let current = |options: &[&str]| {
+        let (status, body) = request(&base, "/api/v4/user", options);
+        (status, serde_json::from_str::<Value>(&body).unwrap())
+    };
+    let (status, user) = current(&["--header", &owner.private]);
+    assert_eq!(status, 200);
+    assert_eq!(user["username"], "owner");
+
+    // GitLab CE 19.6.2 returns the same JSON for both guest requests.
+    let denied = (401, json!({"message":"401 Unauthorized"}));
+    assert_eq!(
+        [
+            current(&[]),
+            current(&["--header", "PRIVATE-TOKEN: invalid-synthetic-token"]),
+        ],
+        [denied.clone(), denied]
+    );
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn granular_repository_tags_preserve_the_selected_project_on_rotation() {
     use super::{

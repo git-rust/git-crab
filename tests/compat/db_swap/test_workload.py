@@ -1,0 +1,161 @@
+"""Offline behavior checks for the two phases of the REST workload."""
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import workload
+
+
+class Fixture:
+    user = "swapowner"
+    reader = "swapreader"
+    token, reader_token, temporary_token = object(), object(), object()
+
+    def __init__(self):
+        self.calls = {}
+        self.checks = {}
+        self.skips = {}
+        self.responses = {}
+        for role, name, uid in (("owner", self.user, 1), ("reader", self.reader, 2)):
+            user = {"username": name, "id": uid}
+            self.responses["auth." + role] = user
+            self.responses["users." + role] = [user]
+            self.responses[f"auth.{role}.self"] = {
+                "id": uid + 10, "user_id": uid, "active": True, "revoked": False, "scopes": ["api"],
+            }
+        self.responses.update({
+            "auth.temporary": {"id": 13, "user_id": 1},
+            "auth.revoked.read": {"id": 13, "revoked": True, "active": False},
+            "users.missing": [],
+            "groups.create": {"id": 5},
+            "groups.read": {"id": 5, "full_path": "swap-lab", "visibility": "private"},
+            "groups.members": [{"id": 1, "access_level": 50}],
+            "projects.create": {"id": 6},
+            "projects.read": {"id": 6, "path_with_namespace": "swap-lab/sample", "visibility": "private",
+                              "description": workload.DESCRIPTION, "builds_access_level": "disabled"},
+            "projects.allowed": {"id": 6},
+            "projects.repeat": {"id": 6, "description": workload.DESCRIPTION},
+            "projects.members": [{"id": 2, "access_level": 20}],
+            "labels.create": {"id": 7},
+            "labels.read": {"id": 7, "name": workload.LABEL, "color": "#336699"},
+            "issues.next": {"iid": 2},
+            "issues.page.1": [{"iid": 1}],
+            "issues.page.2": [{"iid": 2}],
+            "issues.page.3": [],
+        })
+        for key, title in (("issues", "Verify guide"), ("mr", "Review guide")):
+            item = {"id": 31, "iid": 1, "title": title, "project_id": 6, "state": "opened",
+                    "labels": [workload.LABEL], "source_branch": "topic", "target_branch": "main"}
+            for op in ("create", "read", "repeat", "reopen"):
+                self.responses[key + "." + op] = item.copy()
+            self.responses[key + ".close"] = {"state": "closed"}
+            note = {"id": 72, "body": "Confirmed before exchange", "author": {"username": self.reader}}
+            self.responses[key + ".note.add"] = note
+            self.responses[key + ".note.list"] = [note]
+            self.responses[key + ".note.inherited"] = [note]
+
+    def api(self, case, method, path, *, body=None, actor="owner", expect=(200,)):
+        assert case not in self.calls, case
+        self.calls[case] = (method, path, body, actor, expect)
+        return expect[0], self.responses.get(case)
+
+    def check(self, case, ok):
+        self.checks[case] = ok
+
+    def skip(self, case, reason):
+        self.skips[case] = reason
+
+
+class TestWorkload(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.workdir = Path(directory.name)
+        self.client = Fixture()
+        git = patch.object(workload, "exercise", return_value=True)
+        self.git = git.start()
+        self.addCleanup(git.stop)
+
+    def seed(self):
+        workload.run(self.client, self.workdir, "seed")
+
+    def test_seed_and_replay(self):
+        self.seed()
+        self.git.assert_called_once_with(self.client, self.workdir, "swap-lab/sample", "seed")
+        self.assertEqual(self.client.skips, {})
+        self.assertEqual([k for k, v in self.client.checks.items() if not v], [])
+        manifest = self.workdir / "fixture-ids.json"
+        saved = manifest.read_bytes()
+        self.assertTrue(all(type(v) is int for v in json.loads(saved).values()))
+        calls = list(self.client.calls)
+        self.assertLess(calls.index("projects.outsider"), calls.index("projects.grant"))
+        self.assertLess(calls.index("projects.grant"), calls.index("projects.allowed"))
+        self.assertEqual(self.client.calls["auth.revoke"],
+                         ("DELETE", "/personal_access_tokens/self", None, "temporary", (204,)))
+        replay = Fixture()
+        replay.responses["issues.next"] = {"iid": 3}
+        replay.responses["issues.page.3"] = [{"iid": 3}]
+        replay.responses["issues.page.4"] = []
+        for key in ("issues", "mr"):
+            added = {"id": 73, "body": "Confirmed after exchange", "author": {"username": replay.reader}}
+            replay.responses[key + ".note.add"] = added
+            replay.responses[key + ".note.list"].append(added)
+        workload.run(replay, self.workdir, "replay")
+        self.assertEqual(replay.skips, {})
+        self.assertEqual([k for k, v in replay.checks.items() if not v], [])
+        self.assertIn("auth.revoked.denied", replay.calls)
+        self.assertFalse({"groups.create", "projects.grant", "auth.revoke", "issues.create"} & replay.calls.keys())
+        self.assertEqual(manifest.read_bytes(), saved)
+
+    def test_replay_flags_corruption_and_continues(self):
+        self.seed()
+        replay = Fixture()
+        replay.responses["issues.read"]["id"] = 32
+        replay.responses["mr.note.inherited"] = []
+        replay.responses["issues.page.2"] = [{"iid": 1}]
+        workload.run(replay, self.workdir, "replay")
+        self.assertFalse(replay.checks["issues.inherited"])
+        self.assertFalse(replay.checks["mr.note.preserved"])
+        self.assertFalse(replay.checks["issues.page.2.iid"])
+        self.assertFalse(replay.checks["issues.sequence"])
+        self.assertIn("mr.repeat", replay.calls)
+
+    def test_missing_manifest_is_not_a_new_seed(self):
+        workload.run(self.client, self.workdir, "replay")
+        self.assertFalse(self.client.checks["fixture.ids"])
+        self.assertIn("projects.read", self.client.calls)
+        self.assertTrue(all(call[0] == "GET" for call in self.client.calls.values()))
+        self.assertIn("issues", self.client.skips)
+        self.git.assert_not_called()
+
+    def test_never_revoke_participant(self):
+        self.client.temporary_token = self.client.reader_token
+        self.seed()
+        self.assertNotIn("auth.revoke", self.client.calls)
+        self.assertIn("auth.revoke", self.client.skips)
+
+    def test_no_git_if_ci_is_enabled(self):
+        self.client.responses["projects.read"]["builds_access_level"] = "enabled"
+        self.seed()
+        self.git.assert_not_called()
+        self.assertIn("git", self.client.skips)
+
+    def test_missing_topic_does_not_skip_issues(self):
+        self.git.return_value = False
+        self.seed()
+        self.assertIn("issues.repeat", self.client.calls)
+        self.assertIn("mr.create", self.client.skips)
+
+    def test_malformed_data_never_becomes_an_id(self):
+        self.client.responses["groups.create"] = {"id": "not-an-id"}
+        self.seed()
+        self.assertIn("projects.create", self.client.skips)
+        self.git.assert_not_called()
+        self.assertNotIn("not-an-id", (self.workdir / "fixture-ids.json").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,6 +7,7 @@ use super::super::{
     planning::{LabelConnection, StoredLabel, assigned_labels},
     repository::{commits::CommitConnection, last_commit::Commit},
     time_tracking::{Logs, Timelog, Tracking},
+    work_items::detail::notes::{NoteConnection, merge_request},
 };
 use super::todos::{TodoConnection, TodoState};
 use super::{MergeRequestReviewState, Pagination, pipeline_tab};
@@ -938,6 +939,32 @@ impl MergeRequestObject {
 
     async fn task_completion_status(&self) -> TaskCompletionStatus {
         TaskCompletionStatus::from_description(&self.row.description)
+    }
+
+    #[graphql(complexity = "10 + child_complexity")]
+    async fn notes(
+        &self,
+        ctx: &Context<'_>,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<NoteConnection> {
+        let page = Pagination {
+            after,
+            before,
+            first,
+            last,
+        };
+        merge_request::list(ctx.data::<ApiRequest>()?, &self.project, &self.row, page).await
+    }
+
+    async fn mergeable_discussions_state(&self, ctx: &Context<'_>) -> Result<bool> {
+        let request = ctx.data::<ApiRequest>()?;
+        let blocked = crate::discussion_policy::blocked(&request.app.db, self.row.id)
+            .await
+            .map_err(graphql_error)?;
+        Ok(!blocked)
     }
 
     async fn resolvable_discussions_count(&self, ctx: &Context<'_>) -> Result<i32> {

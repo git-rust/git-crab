@@ -22,6 +22,7 @@ pub(super) mod markdown;
 pub(crate) mod stock_artifacts;
 mod stock_blob;
 mod stock_commit;
+pub(crate) use stock_commit::change::routes as commit_action_routes;
 pub(crate) mod stock_compare;
 pub(crate) mod stock_editor;
 pub(crate) mod stock_environment;

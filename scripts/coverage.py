@@ -93,6 +93,23 @@ def objects(command, package):
     return artifacts
 
 
+def run_manual_bridge():
+    start = time.monotonic()
+    # Inherit FORGE_BIN and LLVM_PROFILE_FILE, and keep assertions enabled
+    # even if the user's environment sets PYTHONOPTIMIZE.
+    result = subprocess.run([sys.executable, "-E", "tests/compat/ci_manual_bridge_access.py"],
+                            capture_output=True)
+    try:
+        report = json.loads(result.stdout) if not result.returncode else None
+    except ValueError:
+        report = None
+    if (not isinstance(report, dict) or report.get("revocation_checked") is not True
+            or report.get("target_pipelines") != 2):
+        raise RuntimeError("Cross-project manual bridge scenario failed or incomplete")
+    return ("- Cross-project manual bridge role matrix, revocation and two downstream links "
+            f"passed in {time.monotonic() - start:.1f} seconds")
+
+
 def run_tests(label, command):
     print(f"Testing {label}", flush=True)
     # Keep test output and disposable fixture data out of public logs.
@@ -106,6 +123,30 @@ def run_tests(label, command):
                            result.stdout, re.M)
         raise RuntimeError(f"{label} failed or ran no tests. Failed tests {names}. Locations {sites}")
     return f"- {label} passed {passed}, ignored {ignored}"
+
+
+# Inspect production objects before merging in unit-test hits.
+CHILD_PROBES = {
+    "src/health.rs": "let mut cache = app.probe.0.lock()",
+    "interop/ce-web/src/main.rs": "let listener = tokio::net::TcpListener::bind(options.listen)",
+    "interop/ce-web/src/pipeline_inputs.rs": 'id.split_once("/jobs/")',
+    "interop/ce-web/src/pipeline_inputs/job.rs": "fetch_archive(gateway, self.job_archive_request(id)?)",
+}
+
+
+def child_hits(files):
+    summary = []
+    for path, marker in CHILD_PROBES.items():
+        lines = (ROOT / path).read_text().splitlines()
+        matches = [i for i, line in enumerate(lines, 1) if marker in line]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one child coverage probe in {path}")
+        number = matches[0]
+        hits = files.get(path, {}).get(number, 0)
+        if not hits:
+            raise ValueError(f"No child process hits in {path}:{number}")
+        summary.append(f"- `{path}:{number}` recorded {hits} hits")
+    return summary
 
 
 def measure(temp, output):
@@ -138,9 +179,13 @@ def measure(temp, output):
     summary.append(run_tests("PostgreSQL", ["cargo", "test", "--locked", "-p", "forge-server", "--test", "server",
                                             "--", "--ignored", "--skip", PAIRED]))
     os.environ["FORGE_BIN"] = str(target / "debug/forge-server")
+    summary.append(run_manual_bridge())
     if subprocess.run([sys.executable, "tests/smoke.py"], capture_output=True).returncode:
         raise RuntimeError("Git and PostgreSQL smoke failed")
-    summary.extend(["- Git and PostgreSQL smoke passed",
+    gateway = target / "debug/forge-ce-web"
+    if subprocess.run([sys.executable, "tests/ce_web_gateway.py", gateway], capture_output=True).returncode:
+        raise RuntimeError("CE web gateway loopback test failed")
+    summary.extend(["- Git and PostgreSQL smoke passed", "- CE web gateway and job artifacts passed",
                     "- Paired CE crash replay, external Runner and browser checks excluded", ""])
     raw = sorted(profiles.glob("*.profraw"))
     if not raw:
@@ -157,11 +202,7 @@ def measure(temp, output):
                                    *(f"-object={p}" for p in rest)).splitlines())
 
     files = export(production)
-    # Check before adding unit test binaries. Only the child server exercises readiness.
-    ready = next(i for i, line in enumerate((ROOT / "src/health.rs").read_text().splitlines(), 1)
-                 if "let mut cache = app.probe.0.lock()" in line)
-    if not files.get("src/health.rs", {}).get(ready):
-        raise ValueError("Child server readiness handler has no hits")
+    summary.extend(child_hits(files))
     combined = export(production | tests)
     for source in SOURCES:
         if not any(path.startswith(source) for path in files):
@@ -170,7 +211,7 @@ def measure(temp, output):
         for number in counts:
             counts[number] = max(counts[number], combined.get(path, {}).get(number, 0))
     output.mkdir(parents=True, exist_ok=True)
-    summary += [report(output, files), "", f"Child readiness verified. {len(raw)} profiles merged.",
+    summary += [report(output, files), "", f"Child readiness and gateway coverage verified. {len(raw)} profiles merged.",
                 f"Elapsed time {time.monotonic() - start:.0f} seconds."]
     (output / "summary.md").write_text("\n".join(summary) + "\n")
     print("\n".join(summary))

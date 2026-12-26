@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from public_tracking import REST_SECTIONS, followup
 from rest_contract_catalog import (
     CE_REVISION, browser_evidence, internal_client, normalize_ce_path, protocol_client, route_evidence,
     tracking, upstream_evidence,
@@ -73,6 +74,10 @@ def forge_routes(root):
                 if args == "admin_accounts::instance_routes()":
                     visit(file.parent / "admin_accounts/instance.rs", prefix, "instance_routes")
                     continue
+                draft = re.fullmatch(r'"([^"]+)",\s*web_repository::stock_merge_request::draft_routes\(\),?', args)
+                if match[1] == "nest" and draft:
+                    visit(file.parent / "web_repository/stock_merge_request/drafts/rest.rs", prefix + draft[1])
+                    continue
                 if not child: raise ValueError(f"Unrecognized router in {file}: {args}")
                 modules = child[1].split("::")
                 if modules[0] == "crate":
@@ -128,6 +133,19 @@ def forge_routes(root):
                 if route != "base":
                     suffix = re.fullmatch(r'&format!\("\{base\}([^"]+)"\)', route)[1]
                     paths = [base + suffix.replace("{{", "{").replace("}}", "}") for base in paths]
+            elif file.name == "resource_events.rs":
+                route, handlers = args.split(",", 1)
+                feeds = re.search(r'for \(segment, parent, kind\) in \[([^]]+)\]', source)
+                root_format = re.search(r'let root = format!\("([^"]+)"\)', source)
+                suffix = re.fullmatch(r'&format!\("\{root\}([^"]+)"\)', route)
+                if not feeds or not root_format or (route != "&root" and not suffix):
+                    raise ValueError(f"Unrecognized event route in {file}: {route}")
+                pattern = root_format[1] + (suffix[1] if suffix else "")
+                feed = re.compile(r'\("([^"]+)",\s*Kind::\w+,\s*"([^"]+)"\)')
+                pairs = feed.findall(feeds[1])
+                if not pairs or feed.sub("", feeds[1]).replace(",", "").strip():
+                    raise ValueError(f"Unrecognized resource feeds in {file}")
+                paths = [pattern.format(segment=segment, kind=kind) for segment, kind in pairs]
             elif file.name=="issue_awards.rs":
                 pattern=re.search(r'let root = format!\("([^"]+)"\)',source)[1]
                 group=re.search(r'for \(segment, kind\) in \[([^]]+)\]',source)[1]
@@ -147,9 +165,10 @@ def forge_routes(root):
                          for name in re.findall(r'\("([^"]+)"', scopes)]
             else:
                 raise ValueError(f"Unrecognized route registration in {file}: {args[:70]}")
-            if file == root / "src/v4/mod.rs" and handlers.strip().rstrip(",") == "notes::issue_activity()":
+            notes = re.fullmatch(r'(?:super::)?notes::(issue_activity|issue_reply)\(\)', handlers.strip().rstrip(","))
+            if notes:
                 helper = (file.parent / "notes.rs").read_text()
-                handlers = re.search(r"fn issue_activity\(\) -> [^{]+\{(.*?)^\}", helper, re.S | re.M)[1]
+                handlers = re.search(rf"fn {notes[1]}\(\) -> [^{{]+\{{(.*?)^\}}", helper, re.S | re.M)[1]
             methods=re.findall(r"(?:^|\.|::|\s)(get|post|put|patch|delete|head|options)\s*\(",handlers)
             if not methods:
                 raise ValueError(f"Unrecognized handlers for {paths} in {file}")
@@ -232,7 +251,75 @@ def digest_routes(routes):
     return hashlib.sha256(normalized).hexdigest()
 
 
-def catalog(source, source_bytes, tree, registered, forge, common, aliases, checkout=None, capture=None):
+def candidate(signature, forge, slugs):
+    """Recognize only dispatchers mounted in the inspected tree. Never infer a pass."""
+    if signature in forge:
+        return None
+    method, path = signature
+    slug = re.fullmatch(r"(/projects/:/(?:integrations|services)|/groups/:/integrations)/([a-z0-9-]+)", path)
+    if method == "PUT" and slug and (method, slug[1] + "/:") in forge and slug[2] in slugs:
+        return {"kind": "integration_slug", "route": slug[1] + "/:", "slug": slug[2],
+                "handler": "src/v4/integrations.rs#update",
+                "catalog": "src/v4/integrations/catalog.json", "guard": "src/v4/integrations/catalog.rs#spec"}
+    prefix = "/projects/:/jobs/artifacts/"
+    if (method == "GET" and (method, prefix + "*") in forge
+            and path in {prefix + ":/download", prefix + ":/raw/*"}):
+        return {"kind": "artifact_ref", "route": prefix + "*",
+                "handler": "src/v4/coordinator/artifacts/by_ref.rs#download"}
+    files = "/projects/:/repository/files/:"
+    if method == "HEAD" and ("GET", path) in forge and path in {files, files + "/blame"}:
+        handler = "files.rs#file" if path == files else "files/blame.rs#get"
+        return {"kind": "implicit_head", "route": "GET " + path, "handler": "src/v4/" + handler}
+    return None
+
+
+def behavior(case):
+    ce, forge = case.get("ce"), case.get("forge")
+    required = {"status", "response", "headers", "denied", "persisted"}
+    for result in (ce, forge):
+        if not isinstance(result, dict) or not required <= result.keys():
+            return "untested"
+        if any(type(result[key]) is not int or not 100 <= result[key] <= 599 for key in ("status", "denied")):
+            return "untested"
+        if (result["persisted"] is None or not isinstance(result["headers"], dict)
+                or not result["headers"]
+                or not all(isinstance(value, str) and value for value in result["headers"].values())):
+            return "untested"
+        if result["response"] is None and case["method"] != "HEAD" and result["status"] != 204:
+            return "untested"
+    if not 200 <= ce["status"] < 300 or ce["denied"] not in (401, 403, 404):
+        return "untested"
+    if forge["status"] in (405, 501):
+        return "unsupported"
+    # JSON comparison distinguishes false, zero and null, including inside the response.
+    return "verified" if json.dumps(ce, sort_keys=True) == json.dumps(forge, sort_keys=True) else "divergent"
+
+
+def apply_observations(rows, artifact, revision, dirty):
+    if not artifact:
+        return
+    def unique(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError("Repeated key in paired observations")
+        return values
+
+    data = json.loads(artifact.read_text(), object_pairs_hook=unique)
+    if not isinstance(data.get("cases"), list) or not data["cases"]:
+        raise ValueError("Expected at least one paired case")
+    if dirty or data["ce_revision"] != CE_REVISION or data["forge_revision"] != revision:
+        raise ValueError("Paired contract evidence must match both clean revisions")
+    lookup = {(row["method"], row["template"]): row for row in rows}
+    for i, case in enumerate(data["cases"]):
+        signature = case["method"], case["template"]
+        if signature not in lookup or "evidence" in lookup[signature]:
+            raise ValueError(f"Unknown or repeated paired contract {signature}")
+        row = lookup[signature]
+        row["behavior"] = behavior(case)
+        row["evidence"] = f"{artifact.name}#/cases/{i}"
+
+
+def catalog(source, source_bytes, tree, registered, forge, common, aliases, checkout=None, capture=None, paired=None):
     evidence = route_evidence(registered, Path(__file__).resolve().parents[2])
     source_evidence = upstream_evidence(checkout, registered) if checkout else {}
     observed = browser_evidence(capture, registered) if capture else {}
@@ -247,11 +334,12 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
         for endpoint in endpoints:
             if endpoint not in owners[signature]:
                 owners[signature].append(endpoint)
+    slugs = json.loads((tree / "src/v4/integrations/catalog.json").read_text())
     rows = []
     for method, path in sorted(registered):
         signature = method, path
         sector = section(path)
-        subsystem, issue = tracking(path, sector)
+        subsystem = tracking(path, sector)
         probes = evidence.get(signature, [])
         references = source_evidence.get(signature, [])
         browser = observed.get(signature, [])
@@ -292,7 +380,8 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
             "method": method, "template": path,
             "ce_templates": sorted(registered[signature]),
             "section": sector, "subsystem": subsystem,
-            "tracking": {"issue": issue, "scope": "rest_compatibility" if issue == 26 else "resource_family"},
+            "tracking": {**followup(subsystem),
+                         "scope": "rest_compatibility" if subsystem in REST_SECTIONS else "resource_family"},
             "applicability": applicability,
             "clients": sorted(clients),
             "client_status": ("observed" if browser else "known" if probes else
@@ -304,14 +393,20 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
             "ce_sources": references,
             "ce_browser": browser,
             "ce_endpoints": endpoints,
+            "behavior": "untested",
+            "candidate": None if signature in common else candidate(signature, forge, slugs),
             "forge_signature": "match" if signature in common else "no_exact_match",
         })
     forge_revision = subprocess.check_output(["git", "-C", tree, "rev-parse", "HEAD"], text=True).strip()
     forge_route_status = subprocess.check_output(
         ["git", "-C", tree, "status", "--porcelain", "--", "src/v4"], text=True,
     )
+    if paired:
+        status = subprocess.check_output(["git", "-C", tree, "status", "--porcelain"], text=True)
+        apply_observations(rows, paired, forge_revision, bool(status))
+    outcomes = Counter(row["behavior"] for row in rows)
     return {
-        "format": 2,
+        "format": 3,
         "ce": {
             "version": source["version"], "edition": source["release"],
             "revision": CE_REVISION if checkout or ce_revision else "unknown",
@@ -341,6 +436,8 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
         },
         "totals": {
             "ce_routes": len(rows), "forge_routes": len(forge), "matching_signatures": len(common),
+            "candidate_dispatch": dict(Counter(r["candidate"]["kind"] for r in rows if r["candidate"])),
+            "behavior": {key: outcomes[key] for key in ("untested", "verified", "divergent", "unsupported")},
             "forge_probe_sources": len(evidence), "ce_doc_or_spec_sources": len(source_evidence),
             "ce_browser_observed": len(observed), "ce_handler_sources": len(owners),
             "applicability": dict(sorted(Counter(row["applicability"] for row in rows).items())),
@@ -356,13 +453,16 @@ if __name__=="__main__":
     parser.add_argument("ce",type=Path)
     parser.add_argument("--forge",type=Path,default=Path.cwd())
     parser.add_argument("--catalog", type=Path, help="Write the full REST contract catalog to this JSON file")
+    parser.add_argument("--paired", type=Path, help="Paired client observations from these revisions")
     parser.add_argument("--ce-checkout", type=Path, help="Git repository containing the pinned CE docs and request specs")
     parser.add_argument("--ce-browser-capture", type=Path, help="CE frontend-contracts controls.json from the disposable fixture")
     args=parser.parse_args()
+    if args.paired and not args.catalog:
+        parser.error("--paired requires --catalog")
     source_bytes = args.ce.read_bytes()
     source = json.loads(source_bytes)
     sets = route_sets(source, args.forge)
     if args.catalog:
-        result = catalog(source, source_bytes, args.forge, *sets, args.ce_checkout, args.ce_browser_capture)
+        result = catalog(source, source_bytes, args.forge, *sets, args.ce_checkout, args.ce_browser_capture, args.paired)
         args.catalog.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps(summarize(source, *sets), indent=2))

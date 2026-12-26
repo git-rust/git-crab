@@ -180,6 +180,7 @@ pub(in crate::v4::graphql) async fn create(
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "WorkItemDescriptionTemplate")]
 struct DescriptionTemplate {
     name: String,
     project_id: BigInt,
@@ -187,6 +188,7 @@ struct DescriptionTemplate {
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "WorkItemDescriptionTemplateConnection")]
 pub(in crate::v4::graphql) struct DescriptionTemplateConnection {
     nodes: Vec<DescriptionTemplate>,
 }
@@ -208,7 +210,7 @@ pub(in crate::v4::graphql) async fn templates(
                 nodes.push(DescriptionTemplate {
                     name: name.to_owned(),
                     project_id: BigInt(project.api_id as u64),
-                    category: "project",
+                    category: "Project Templates",
                 });
             }
         }
