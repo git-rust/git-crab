@@ -723,8 +723,12 @@ The [fixture](../deploy/ce_import.py) exports one ordinary account with
 Two private projects have distinct confidential issues with the same IID,
 each with a manual closure and an internal note by that account. The first
 project also supplies a Generic package with a known payload. All records
-come from this disposable source. The capture excludes primary email and
-credentials. It is a scoped rehearsal, with separate read-only SQL snapshots
+come from this disposable source. Before import, the job matches the SQL
+issue, note and closure event to the administrator's CE REST reads by ID.
+It checks the authors, parent links, visibility, closure origin and dates
+at REST millisecond precision. The import uses the original SQL timestamps.
+The capture excludes primary email and credentials. It is a scoped
+rehearsal, with separate read-only SQL snapshots
 for the account transitions and the issue histories. It does not attest
 to a production write freeze.
 

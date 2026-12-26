@@ -60,6 +60,47 @@ class ImportEvidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 trial.issue_pair([first, second | change], 6)
 
+    def test_equal_counts_cannot_hide_a_change_between_ce_rest_and_sql(self):
+        created = "2026-03-01T08:30:01.123456+00:00"
+        closed = "2026-03-01T08:32:00.010+00:00"
+        saved = {"id": 31, "project_id": 11, "iid": 1, "author_id": 6, "closed_by_id": 6,
+                 "title": "Report", "state": "closed", "confidential": True,
+                 "created_at": created, "updated_at": closed, "closed_at": closed,
+                 "notes": [{"id": 90, "project_id": 11, "noteable_id": 31, "noteable_type": "Issue",
+                            "author_id": 6, "internal": True, "system": False, "note": "Private",
+                            "created_at": created, "updated_at": created}],
+                 "resource_state_events": [{"id": 25, "issue_id": 31, "user_id": 6, "state": "closed",
+                                            "created_at": closed, "source_commit": None,
+                                            "source_merge_request_id": None}]}
+        actor = {"id": 6}
+        other = {"id": 8}
+        instant = "2026-03-01T09:30:01.123+01:00"
+        issue = {"id": 31, "project_id": 11, "iid": 1, "author": actor, "closed_by": actor,
+                 "title": "Report", "state": "closed", "confidential": True,
+                 "created_at": instant, "updated_at": closed, "closed_at": closed}
+        note = {"id": 90, "project_id": 11, "noteable_id": 31, "noteable_type": "Issue", "noteable_iid": 1,
+                "author": actor, "internal": True, "system": False, "body": "Private",
+                "created_at": instant, "updated_at": instant}
+        event = {"id": 25, "resource_id": 31, "resource_type": "Issue", "user": actor, "state": "closed",
+                 "created_at": closed, "source_commit": None, "source_merge_request_id": None}
+        trial.check_history(saved, issue, note, [event])
+        for change in ({"author": other}, {"closed_by": other}, {"iid": 2}, {"confidential": False},
+                       {"created_at": closed}, {"updated_at": instant}, {"closed_at": instant}):
+            with self.assertRaises(ValueError):
+                trial.check_history(saved, issue | change, note, [event])
+        for change in ({"author": other}, {"noteable_id": 32}, {"noteable_iid": 2}, {"internal": False},
+                       {"created_at": closed}, {"updated_at": None}, {"updated_at": "2026-03-01T08:30:01.123"}):
+            with self.assertRaises(ValueError):
+                trial.check_history(saved, issue, note | change, [event])
+        for change in ({"id": 26}, {"resource_id": 32}, {"resource_type": "MergeRequest"}, {"user": other},
+                       {"source_commit": "a" * 40}, {"source_merge_request_id": 5},
+                       {"created_at": "2026-03-01T08:32:00.011Z"}):
+            with self.assertRaises(ValueError):
+                trial.check_history(saved, issue, note, [event | change])
+        for events in ([], [event, event]):
+            with self.assertRaises(ValueError):
+                trial.check_history(saved, issue, note, events)
+
     def test_blocker_or_untrusted_output_never_yields_credit(self):
         with tempfile.TemporaryDirectory() as work:
             snapshot = Path(work)

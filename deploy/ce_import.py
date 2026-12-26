@@ -1,4 +1,5 @@
 """Capture only a disposable CE fixture and replay it on a fresh native cluster."""
+from datetime import datetime
 from hashlib import file_digest
 import json
 import os
@@ -18,8 +19,8 @@ ACCOUNT_PASS = {
     "PASS: Account import, username and email collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
 }
 
-# Only two synthetic issue histories are selected. SQL carries provenance
-# fields that are missing from the ordinary REST state event response.
+# Only two synthetic issue histories are selected. SQL also carries the
+# automatic closure flags absent from the REST state event response.
 HISTORY = b"""
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL TIME ZONE 'UTC';
@@ -71,6 +72,40 @@ def issue_pair(rows, actor):
         require(rows[0][relation][0]["id"] != rows[1][relation][0]["id"])
 
 
+def check_history(row, issue, note, events):
+    """Bind the CE snapshot to independently read REST records before import."""
+    def milliseconds(value):
+        require(isinstance(value, str))
+        date = datetime.fromisoformat(value)
+        require(date.tzinfo is not None)
+        # Match CE REST precision while retaining the SQL timestamps for import.
+        return date.replace(microsecond=date.microsecond // 1000 * 1000)
+
+    for key in ("project_id", "id", "iid", "title", "state"):
+        require(row[key] == issue[key])
+    require(issue["confidential"] is row["confidential"] and issue["author"]["id"] == row["author_id"]
+            and issue["closed_by"]["id"] == row["closed_by_id"])
+    saved_note, = row["notes"]
+    for key in ("project_id", "id", "noteable_id", "noteable_type"):
+        require(saved_note[key] == note[key])
+    require(note["noteable_type"] == "Issue" and note["noteable_iid"] == row["iid"]
+            and note["author"]["id"] == saved_note["author_id"] and note["body"] == saved_note["note"]
+            and note["internal"] is saved_note["internal"] and note["system"] is saved_note["system"])
+    saved_event, = row["resource_state_events"]
+    event, = events
+    require(event["resource_type"] == "Issue" and event["resource_id"] == saved_event["issue_id"]
+            and event["user"]["id"] == saved_event["user_id"])
+    for key in ("id", "state", "source_commit", "source_merge_request_id"):
+        require(event[key] == saved_event[key])
+    for saved, observed, dates in (
+        (row, issue, ("created_at", "updated_at", "closed_at")),
+        (saved_note, note, ("created_at", "updated_at")),
+        (saved_event, event, ("created_at",)),
+    ):
+        for key in dates:
+            require(milliseconds(saved[key]) == milliseconds(observed[key]))
+
+
 def capture(directory, private, cid):
     sys.path.insert(0, str(ROOT / "tests/compat"))
     from ci_migration_drain import PACKAGE, PAYLOAD, capture_package, smoke, wire
@@ -105,10 +140,10 @@ def capture(directory, private, cid):
         note = peer(path + "/notes", "POST", {"internal": True, "body": "Private " + label}, 201)
         peer(path, "PUT", {"state_event": "close"})
         saved = owner(path)
-        require(saved["state"] == "closed" and saved["confidential"] and saved["author"]["id"] == actor)
-        require(owner(path + f"/notes/{note['id']}")["internal"] is True)
+        internal = owner(path + f"/notes/{note['id']}")
+        require(saved["id"] == issue["id"] and internal["id"] == note["id"] and internal["body"] == note["body"])
         require(smoke.api(base, "/api/v4" + path)[0] in (401, 403, 404))
-        controls.append((path, saved, note))
+        controls.append((path, saved, internal, owner(path + "/resource_state_events")))
     package = f"/projects/{projects[0]}" + PACKAGE
     owner(package, "PUT", PAYLOAD, 201)
     require(peer(package, raw=True) == PAYLOAD)
@@ -123,10 +158,10 @@ def capture(directory, private, cid):
     source = run(*sql, "-v", f"first={projects[0]}", "-v", f"second={projects[1]}", data=HISTORY)
     rows = [json.loads(line) for line in source.splitlines()]
     issue_pair(rows, actor)
-    for row, project, (_, issue, note) in zip(rows, projects, controls, strict=True):
-        require(row["project_id"] == project and row["id"] == issue["id"] and row["iid"] == issue["iid"]
-                and row["title"] == issue["title"] and row["notes"][0]["id"] == note["id"]
-                and row["notes"][0]["note"] == note["body"])
+    for row, project, (_, issue, note, events) in zip(rows, projects, controls, strict=True):
+        require(row["project_id"] == project)
+        check_history(row, issue, note, events)
+    stage("ce.issue_history", len(rows))
     for name, row in (("active", active), ("blocked", blocked), ("first", rows[0]), ("second", rows[1])):
         (directory / (name + ".ndjson")).write_text(json.dumps(row) + "\n")
     (directory / "owner.tsv").write_text(f"{admin}\towner\n")
