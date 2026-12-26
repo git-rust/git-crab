@@ -971,13 +971,13 @@ async fn membership(
     user: i64,
     change: Change,
     expires_at: crate::membership::Expiry,
-) -> WebResult<Option<Member>> {
+) -> WebResult<Option<ListedMember>> {
     let actor = identify_v4(&app.db, &headers).await?;
     let mut tx = app.db.begin().await.map_err(internal)?;
     lock(&mut tx).await?;
     let row = change_membership(&mut tx, &actor, &id, user, change, expires_at).await?;
     tx.commit().await.map_err(internal)?;
-    Ok(row)
+    Ok(row.map(|member| member.with_profile(app)))
 }
 
 pub(super) async fn invitation_group(
@@ -1152,7 +1152,7 @@ async fn add_member(
     headers: HeaderMap,
     Path(id): Path<String>,
     crate::v4::input::Input(input): crate::v4::input::Input<NewMember>,
-) -> WebResult<(StatusCode, Json<Member>)> {
+) -> WebResult<(StatusCode, Json<ListedMember>)> {
     let user_id = match (input.user_id, input.username.as_deref()) {
         (Some(id), None) => id,
         (None, Some(name)) => {
@@ -1189,7 +1189,7 @@ async fn change_member(
     headers: HeaderMap,
     Path((id, user)): Path<(String, i64)>,
     Json(input): Json<Level>,
-) -> WebResult<Json<Member>> {
+) -> WebResult<Json<ListedMember>> {
     Ok(Json(
         membership(
             &app,

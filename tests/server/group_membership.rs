@@ -16,7 +16,8 @@ fn private_group_members_include_the_user_profile_url() {
         json!({"name":"Private group","path":"private-group","visibility":"private"}),
     );
     let path = format!("/api/v4/groups/{}/members", group["id"]);
-    Api::new(&base, &outsider).expect("GET", &path, None, 404);
+    let outside = Api::new(&base, &outsider);
+    outside.expect("GET", &path, None, 404);
     let members = api.get(&path);
     assert_eq!(members.as_array().unwrap().len(), 1);
     assert_eq!(members[0]["username"], "owner");
@@ -25,12 +26,18 @@ fn private_group_members_include_the_user_profile_url() {
         json!({"name":"Child","path":"child","parent_id":group["id"],"visibility":"private"}),
     );
     let reader = GitAccount::create(&db, root.path(), &base, "reader");
-    let id = Api::new(&base, &reader).get("/api/v4/user")["id"].clone();
-    api.post(&path, json!({"user_id":id,"access_level":20}));
+    let other = Api::new(&base, &reader);
+    let id = other.get("/api/v4/user")["id"].clone();
+    let direct = format!("{path}/{id}");
+    let grant = api.post(&path, json!({"user_id":id,"access_level":20}));
+    assert_eq!(grant["web_url"], format!("{base}/reader"));
+    outside.expect("GET", &direct, None, 404);
+    other.expect("PUT", &direct, Some(json!({"access_level":40})), 403);
+    assert_eq!(api.get(&direct), grant);
     let nested = format!("/api/v4/groups/{}/members", child["id"]);
     api.expect("GET", &format!("{nested}/{id}"), None, 404);
     for route in [format!("{nested}/all"), format!("{nested}/all/{id}")] {
-        Api::new(&base, &outsider).expect("GET", &route, None, 404);
+        outside.expect("GET", &route, None, 404);
     }
     for scope in [&path, &nested] {
         let list = api.get(&format!("{scope}/all?query=reader"));
@@ -40,10 +47,10 @@ fn private_group_members_include_the_user_profile_url() {
         assert_eq!(list[0]["web_url"], format!("{base}/reader"));
         assert_eq!(detail["web_url"], list[0]["web_url"]);
     }
-    assert_eq!(
-        api.get(&format!("{path}/{id}"))["web_url"],
-        format!("{base}/reader")
-    );
+    let updated = api.put(&direct, json!({"access_level":30}));
+    assert_eq!(updated["access_level"], 30);
+    assert_eq!(updated["web_url"], grant["web_url"]);
+    assert_eq!(api.get(&direct), updated);
     assert_eq!(members[0]["web_url"], format!("{base}/owner"));
 }
 
