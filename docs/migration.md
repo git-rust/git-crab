@@ -788,18 +788,24 @@ rehearsal, with separate read-only SQL snapshots
 for the account transitions and the issue histories. It does not attest
 to a production write freeze.
 
-The [source-only MR check](../deploy/ce_review_history.py) uses the existing
-Developer in the first project. It waits for the first version, pushes a
-replacement commit with the same parent using an explicit Git lease, then
-waits for the second version. The administrator closes the MR and removes
-the source branch. Both users must still see both versions. The check matches
-the [regular diff inventory](../tools/e8/forward-reviews.sql), SHA triples,
-commit identities and patch bytes with CE REST. It checks the closing user
-and timestamp against the MR metrics separately from the manual closure event.
-Anonymous and blocked reads must fail. The separate `ce.review_source_only`
-report lists `closed_mr_inline_history` under `not_imported`. Neither head
-of this rewritten proposal survives in a project branch or tag. The GitCrab
-import and restore checkpoints below exclude this MR.
+The [source-only MR check](../deploy/ce_review_history.py) compares two
+proposals with the same project-local IID and distinct global IDs. The
+Developer pushes the first proposal in the first project. For the second,
+the Developer forks the second private project and pushes to the fork.
+The check verifies its parent, default branch and tip before cloning.
+The MR belongs to the upstream project, where both readers inspect it.
+
+For each MR the Developer rewrites the proposal with a Git lease and the
+administrator closes it. After branch deletion, the default branch and
+tags must remain unchanged in both the upstream project and any fork.
+Compare the two versions with the [regular diff inventory](../tools/e8/forward-reviews.sql)
+and CE REST, including SHA triples, commit identities and patch bytes.
+Verify closure metrics independently of state events. Anonymous and
+blocked readers must lose access to all five endpoints per MR.
+
+The `ce.review_source_only` record lists both histories under
+`not_imported.closed_mr_inline_history`. Their rewritten commits have no
+surviving branch or tag. The GitCrab import and restore counts exclude them.
 
 The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`

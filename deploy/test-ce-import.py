@@ -265,6 +265,43 @@ class ImportEvidence(unittest.TestCase):
 
 
 class ReviewSource(unittest.TestCase):
+    def test_fork_is_created_once_and_must_match_the_private_parent_and_tip(self):
+        target = {"id": 11, "default_branch": "main", "path_with_namespace": "root/source-second"}
+        fork = {"id": 12, "default_branch": "main", "visibility": "private",
+                "forked_from_project": {"id": 11}, "path_with_namespace": "rollbackpeer/source-second",
+                "import_status": "finished", "empty_repo": False}
+        base = "a" * 40
+
+        def run(info=fork, head=base):
+            calls = []
+            replies = iter([{"id": 12}, fork | {"import_status": "started"}, info, {"commit": {"id": head}}])
+
+            def peer(path, method="GET", body=None, expected=200):
+                calls.append((path, method, body, expected))
+                return next(replies)
+
+            def wait_for(probe, _description):
+                self.assertIsNone(probe())
+                return probe()
+
+            result = reviews.fork_source(peer, target, base, wait_for)
+            self.assertEqual(calls, [
+                ("/projects/11/fork", "POST", {"visibility": "private"}, 201),
+                ("/projects/12", "GET", None, 200),
+                ("/projects/12", "GET", None, 200),
+                ("/projects/12/repository/branches/main", "GET", None, 200),
+            ])
+            return result
+
+        self.assertEqual(run(), fork)
+        for changed in ({"forked_from_project": {"id": 42}}, {"id": 11}, {"id": 15},
+                        {"visibility": "public"}, {"path_with_namespace": "other/source-second"},
+                        {"default_branch": "other"}, {"import_status": "failed"}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                run(fork | changed)
+        with self.assertRaises(ValueError):
+            run(head="b" * 40)
+
     def test_denial_covers_both_versions_and_their_parent(self):
         paths = ["mr", "events", "versions", "versions/80", "versions/81"]
         reviews.check_denied(paths, lambda _: 404)
@@ -387,6 +424,12 @@ class ReviewSource(unittest.TestCase):
             reviews.check_closure(row, info, review, events, [sql], 11, 6, 7)
 
         check()
+        fork = {"source_project_id": 12}
+        reviews.check_closure(row | fork, detail | fork, review | fork, [event], [saved], 11, 6, 7, source=12)
+        for source in (11, 42):
+            with self.assertRaises(ValueError):
+                reviews.check_closure(row | fork, detail | fork, review | fork, [event], [saved],
+                                      11, 6, 7, source=source)
         with self.assertRaises(ValueError):
             check(info=detail | {"closed_at": "2026-03-01T08:31:01.124Z"})
         with self.assertRaises(ValueError):

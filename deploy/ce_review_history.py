@@ -1,4 +1,4 @@
-"""Source-only checks for the disposable CE merge request with a rewritten branch."""
+"""Compare rewritten same-project and fork merge requests on disposable CE."""
 from datetime import datetime
 import json
 import os
@@ -94,12 +94,13 @@ def check_versions(row, versions, details, base, heads, author):
     require(versions[0]["patch_id_sha"] != versions[1]["patch_id_sha"])
 
 
-def check_closure(row, review, created, events, saved_events, project, actor, admin):
+def check_closure(row, review, created, events, saved_events, project, actor, admin, *, source=None):
     """The E8 export describes open MRs only. Verify a manual close separately."""
     for key in ("id", "iid", "source_project_id", "target_project_id", "source_branch", "target_branch", "title"):
         require(row[key] == review[key] == created[key])
     require(created["state"] == "opened" and review["state"] == "closed" and row["state_id"] == 2
-            and review["project_id"] == row["source_project_id"] == row["target_project_id"] == project
+            and created["project_id"] == review["project_id"] == row["target_project_id"] == project
+            and row["source_project_id"] == (project if source is None else source)
             and row["source_branch"] == SOURCE and row["source_branch"] != row["target_branch"]
             and created["author"]["id"] == review["author"]["id"] == row["author_id"] == actor
             and actor != admin and review["closed_by"]["id"] == admin)
@@ -128,7 +129,31 @@ def check_closure(row, review, created, events, saved_events, project, actor, ad
         require(saved[key] is None and event[key] is None)
 
 
-def capture(directory, private, owner, peer, sql, project, actor, admin):
+def fork_source(peer, parent, base, wait_for):
+    """Fork only once. Wait for CE to copy the default branch before cloning it."""
+    created = peer(f"/projects/{parent['id']}/fork", "POST", {"visibility": "private"}, 201)
+    require(type(created["id"]) is int and created["id"] > 0 and created["id"] != parent["id"])
+    scope = f"/projects/{created['id']}"
+
+    def ready():
+        project = peer(scope)
+        require(project["id"] == created["id"] and project["visibility"] == "private"
+                and project["path_with_namespace"] == "rollbackpeer/source-second")
+        if project["import_status"] in ("scheduled", "started", "created", "deferred"):
+            return None
+        require(project["import_status"] in ("finished", "none"))
+        if project["empty_repo"]:
+            return None
+        require(project["forked_from_project"]["id"] == parent["id"]
+                and project["default_branch"] == parent["default_branch"])
+        branch = peer(scope + "/repository/branches/" + quote(project["default_branch"], safe=""))
+        require(branch["commit"]["id"] == base)
+        return project
+
+    return wait_for(ready, "private fork of the second project")
+
+
+def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork=False):
     from ci_migration_drain import smoke, wait_for
 
     origin = private["FORGE_TEST_CE_URL"]
@@ -136,7 +161,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin):
     scope = f"/projects/{project}"
     project_info = owner(scope)
     require(project_info["id"] == project and project_info["visibility"] == "private"
-            and project_info["path_with_namespace"] == "root/source-first")
+            and project_info["path_with_namespace"] == ("root/source-second" if fork else "root/source-first"))
     target = project_info["default_branch"]
     branches = scope + "/repository/branches/"
     base = owner(branches + quote(target, safe=""))["commit"]["id"]
@@ -144,6 +169,9 @@ def capture(directory, private, owner, peer, sql, project, actor, admin):
     user = peer("/user")
     require(user["id"] == actor and user["username"] == "rollbackpeer")
     author = user["name"]
+    source = fork_source(peer, project_info, base, wait_for) if fork else project_info
+    source_path = f"/projects/{source['id']}"
+    source_branch = source_path + "/repository/branches/" + SOURCE
 
     with tempfile.TemporaryDirectory(dir=directory) as work:
         checkout = Path(work) / "clone"
@@ -157,12 +185,15 @@ def capture(directory, private, owner, peer, sql, project, actor, admin):
             return smoke.git(env, "-c", "http.followRedirects=false", *args, credentials=auth,
                              cwd=checkout if args[0] != "clone" else work).stdout.decode().strip()
 
-        git("clone", origin + "/" + project_info["path_with_namespace"] + ".git", checkout)
+        git("clone", origin + "/" + source["path_with_namespace"] + ".git", checkout)
         require(git("rev-parse", "HEAD") == base)
         first = push(git, checkout, base, 0)
-        created = peer(scope + "/merge_requests", "POST", {
-            "title": "Rewritten proposal", "source_branch": SOURCE, "target_branch": target,
-        }, 201)
+        proposal = {"title": "Rewritten proposal", "source_branch": SOURCE, "target_branch": target}
+        if fork:
+            proposal["target_project_id"] = project
+        created = peer(source_path + "/merge_requests", "POST", proposal, 201)
+        require(created["source_project_id"] == source["id"] and created["target_project_id"] == project
+                and created["project_id"] == project)
         path = scope + f"/merge_requests/{created['iid']}"
         versions = path + "/versions"
 
@@ -178,7 +209,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin):
         initial_detail = owner(versions + f"/{initial['id']}")
         last = push(git, checkout, base, 1, first)
         listing = wait_for(lambda: collected(2, last), "rewritten CE version")
-        require(listing[1] == initial and owner(branches + SOURCE)["commit"]["id"] == last)
+        require(listing[1] == initial and peer(source_branch)["commit"]["id"] == last)
         heads = [first, last]
         details = [owner(versions + f"/{item['id']}") for item in listing]
         require(details[1] == initial_detail)
@@ -189,8 +220,12 @@ def capture(directory, private, owner, peer, sql, project, actor, admin):
                     and milliseconds(commit["committed_date"]) == milliseconds(committed))
 
     require(owner(path, "PUT", {"state_event": "close"})["state"] == "closed")
-    owner(branches + SOURCE, "DELETE", expected=204)
-    owner(branches + SOURCE, expected=404, raw=True)
+    remove = peer if fork else owner
+    remove(source_branch, "DELETE", expected=204)
+    remove(source_branch, expected=404, raw=True)
+    if fork:
+        check_remaining_refs(peer(source_path + "/repository/branches?per_page=100"),
+                             peer(source_path + "/repository/tags?per_page=100"), target, base)
     require(owner(branches + quote(target, safe=""))["commit"]["id"] == base)
     check_remaining_refs(owner(scope + "/repository/branches?per_page=100"),
                          owner(scope + "/repository/tags?per_page=100"), target, base)
@@ -203,7 +238,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin):
     require(row["target_branch"] == target)
     endpoints = [versions + f"/{item['id']}" for item in listing]
     for api in (owner, peer):
-        check_closure(row, api(path), created, api(events), [event], project, actor, admin)
+        check_closure(row, api(path), created, api(events), [event], project, actor, admin, source=source["id"])
         require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
     check_versions(row, listing, details, base, heads, author)
-    return [path, events, versions, *endpoints]
+    return row["id"], row["iid"], [path, events, versions, *endpoints]
