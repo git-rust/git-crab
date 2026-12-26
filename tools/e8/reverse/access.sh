@@ -2,6 +2,7 @@
 source "$(dirname "$0")/env.sh"
 source "$(dirname "$0")/../revoke-record.sh"
 source "$(dirname "$0")/../callouts.sh"
+grants_filter=$(realpath "$(dirname "$0")/project-grants.jq")
 cd "$FBASE"
 restore_revoked ce target_sql revoked-pat
 restore_callouts ce target_sql callouts
@@ -19,7 +20,7 @@ while read -r uuid name level; do
 done < members
 source_sql -F $'\t' -c 'SELECT api_id,actor,greatest(direct_level,group_level) FROM project_membership ORDER BY api_id,actor COLLATE "C"' > source.grants
 jq -r '.projects | .[] | [.id,.api_id] | @tsv' "$MAP" | while read -r id api_id; do
-    api owner GET "projects/$id/members/all?per_page=100" | jq -r --arg id "$api_id" '.[]|[$id,.username,.access_level]|@tsv'
+    api owner GET "projects/$id/members/all?per_page=100" | jq -er --arg id "$api_id" -f "$grants_filter"
 done | LC_ALL=C sort > target.grants
 cmp source.grants target.grants >&2
 [[ $(wc -l <target.grants) == 8 ]]
