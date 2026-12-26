@@ -51,6 +51,8 @@ class Fixture:
             "issues.page.2": [{"id": 32, "iid": 2}],
             "issues.page.3": [],
         })
+        for case in ("projects.create", "projects.read", "projects.allowed", "projects.repeat"):
+            self.responses[case].update(builds_access_level="disabled", jobs_enabled=False)
         for key, title in (("issues", "Verify guide"), ("mr", "Review guide")):
             item = {"id": 31, "iid": 1, "title": title, "project_id": 6, "state": "opened",
                     "labels": [workload.LABEL], "source_branch": "topic", "target_branch": "main"}
@@ -207,6 +209,22 @@ class TestWorkload(unittest.TestCase):
         self.seed()
         self.git.assert_not_called()
         self.assertIn("git", self.client.skips)
+
+    def test_disabled_jobs_must_be_explicit_for_every_project_response(self):
+        for phase in ("seed", "replay"):
+            for case in ("projects.create", "projects.read", "projects.allowed", "projects.repeat"):
+                if case == "projects.create" and phase == "replay":
+                    continue
+                for value in ("absent", True, None, 0, "false"):
+                    with self.subTest(phase=phase, case=case, value=value):
+                        client = Fixture()
+                        if value == "absent":
+                            del client.responses[case]["jobs_enabled"]
+                        else:
+                            client.responses[case]["jobs_enabled"] = value
+                        ids = {"auth.owner": 1, "auth.reader": 2, "groups.id": 5, "projects.id": 6}
+                        self.assertIsNone(workload.project(client, ids, phase))
+                        self.assertFalse(client.checks["projects.ci.disabled"])
 
     def test_missing_topic_does_not_skip_issues(self):
         self.git.return_value = False

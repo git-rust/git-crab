@@ -58,6 +58,7 @@ struct Meta {
     packages_enabled: bool,
     package_registry_level: crate::package_policy::Level,
     container_expiration_policy: Option<Value>,
+    project_notification_level: Option<i32>,
     container_registry_access_level: super::ci_visibility::Level,
     pipeline_variable_role: crate::ci::OverrideRole,
     ci_allow_fork_pipelines_to_run_in_parent_project: bool,
@@ -159,6 +160,9 @@ pub(super) async fn page(
         p.issues_access_level,coalesce(p.lfs_enabled,n.lfs_enabled) AS lfs_enabled,
         CASE WHEN $2<>'' THEN forge_project_open_issues_count(p.id,$2) END AS open_issues_count,
         CASE WHEN NOT p.description_is_null THEN p.description END AS description,
+        CASE coalesce(notifications.level,'global')
+            WHEN 'disabled' THEN 0 WHEN 'participating' THEN 1 WHEN 'watch' THEN 2
+            WHEN 'global' THEN 3 WHEN 'mention' THEN 4 WHEN 'custom' THEN 5 END AS project_notification_level,
         (SELECT count(*) FROM project_stars s WHERE s.project_id=p.id) AS star_count,
         (SELECT count(*) FROM project_forks f JOIN forge_readable_projects($2) child ON child.id=f.project_id
          WHERE f.parent_id=p.id) AS forks_count,
@@ -167,6 +171,8 @@ pub(super) async fn page(
         p.keep_latest_artifact AND (SELECT keep_latest_artifact FROM ci_artifact_settings WHERE singleton) AS keep_latest_artifact,
         coalesce(reg.settings || jsonb_build_object('next_run_at',reg.next_run_at), receipt.container_expiration_policy) AS container_expiration_policy
         FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+        LEFT JOIN account_scoped_notification_settings notifications ON notifications.username=$2
+            AND notifications.project_id=p.id AND notifications.namespace_id IS NULL
         LEFT JOIN gitlab_project_policy_imports receipt ON receipt.target_project=p.id
         LEFT JOIN container_registry_expiration_policies reg ON reg.project_id=p.id
         WHERE p.id=ANY($1)")
@@ -209,6 +215,10 @@ pub(super) async fn page(
             row["snippets_access_level"] = json!(meta.snippets_level);
             if !viewer.is_empty() {
                 row["releases_access_level"] = json!(meta.releases_access_level);
+                if p.direct_level.is_some() {
+                    row["permissions"]["project_access"]["notification_level"] =
+                        json!(meta.project_notification_level);
+                }
             }
             if !viewer.is_empty()
                 && let Some(level) = meta.repository_access_level
@@ -221,6 +231,16 @@ pub(super) async fn page(
             {
                 row["public_jobs"] = json!(public_jobs);
                 row["builds_access_level"] = json!(builds_access_level);
+                // Feature availability is distinct from permission to read individual jobs.
+                let jobs_enabled = match builds_access_level {
+                    super::ci_visibility::Level::Disabled => false,
+                    super::ci_visibility::Level::Private => p
+                        .direct_level
+                        .max(p.group_level)
+                        .is_some_and(|level| level >= 10),
+                    super::ci_visibility::Level::Enabled => true,
+                };
+                row["jobs_enabled"] = json!(jobs_enabled);
             }
             if !viewer.is_empty()
                 && let Some(level) = meta.merge_requests_access_level

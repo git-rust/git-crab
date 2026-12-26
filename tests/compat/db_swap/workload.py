@@ -86,6 +86,10 @@ def accounts(client, ids, phase):
 
 
 def project(client, ids, phase):
+    def ci_disabled(row):
+        return row.get("builds_access_level") == "disabled" and row.get("jobs_enabled") is False
+
+    creation_ok = True
     if phase == "seed":
         created = record(client, "groups.create", "POST", "/groups", expect=(201,),
                          body={"name": GROUP, "path": GROUP, "visibility": "private"})
@@ -112,15 +116,17 @@ def project(client, ids, phase):
             "auto_devops_enabled": False, "builds_access_level": "disabled",
         })
         identity(client, ids, phase, "projects.id", created.get("id"))
+        creation_ok = ci_disabled(created)
     path = "/projects/" + quote(FULL_PATH, safe="")
     detail = record(client, "projects.read", "GET", path)
     pid = detail.get("id")
     valid = (positive(pid) and pid == ids.get("projects.id") and detail.get("visibility") == "private"
              and detail.get("path_with_namespace") == FULL_PATH)
     client.check("projects.private", valid)
-    client.check("projects.ci.disabled", detail.get("builds_access_level") == "disabled")
+    disabled = creation_ok and ci_disabled(detail)
     client.api("projects.anonymous", "GET", path, actor="guest", expect=(404,))
-    if not valid or detail.get("builds_access_level") != "disabled":
+    if not valid or not disabled:
+        client.check("projects.ci.disabled", disabled)
         return None
     root = f"/projects/{pid}"
     uid, owner = ids.get("auth.reader"), ids.get("auth.owner")
@@ -156,7 +162,9 @@ def project(client, ids, phase):
     repeated = record(client, "projects.repeat", "GET", root)
     client.check("projects.unchanged", repeated.get("id") == pid
                  and repeated.get("description") == detail.get("description") == DESCRIPTION)
-    return root
+    disabled = ci_disabled(reader) and ci_disabled(repeated)
+    client.check("projects.ci.disabled", disabled)
+    return root if disabled else None
 
 
 def notes(client, ids, phase, key, path):

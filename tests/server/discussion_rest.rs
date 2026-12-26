@@ -21,10 +21,86 @@ fn with_project(run: impl FnOnce(Api, Api, &str)) {
     );
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn native_merge_request_reports_origin_across_state_changes() {
+    with_project(|owner, reader, project| {
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let created = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let detail = format!("{list}/{}", created["iid"]);
+        let check = |row: &Value, state: &str| {
+            assert_eq!(row["iid"], created["iid"]);
+            assert_eq!(row["state"], state);
+            assert_eq!(row["imported"], false);
+            assert_eq!(row["imported_from"], "none");
+        };
+        check(&created, "opened");
+        reader.expect("GET", &detail, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&detail), "opened");
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            check(&owner.put(&detail, json!({"state_event":event})), state);
+            check(&reader.get(&detail), state);
+            check(&owner.get(&detail), state);
+            check(&owner.get(&list)[0], state);
+        }
+    });
+}
+
 fn issue(api: Api, project: &str) -> String {
     let issues = format!("{project}/issues");
     let issue = api.post(&issues, json!({"title":"Question"}));
     format!("{issues}/{}", issue["iid"])
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_error_is_present_in_new_and_edited_requests() {
+    with_project(|owner, _, project| {
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        let check = |row: &Value| {
+            assert_eq!(row.get("merge_error"), Some(&Value::Null));
+            assert!(row.get("rebase_in_progress").is_none());
+        };
+        check(&mr);
+        check(&owner.get(&path));
+        for event in ["close", "reopen"] {
+            check(&owner.put(&path, json!({"state_event":event})));
+            check(&owner.get(&path));
+        }
+        let merged = owner.put(&format!("{path}/merge"), json!({"sha":mr["sha"]}));
+        assert_eq!(merged["state"], "merged");
+        check(&merged);
+        check(&owner.get(&path));
+        let listed = owner.get(&format!("{list}?state=merged"));
+        assert_eq!(listed[0]["iid"], mr["iid"]);
+        assert!(listed[0].get("merge_error").is_none());
+    });
 }
 
 fn discussion(api: Api, parent: &str) -> String {
@@ -1078,6 +1154,41 @@ fn project_issue_checklist_fields_follow_ce_semantics() {
             check(&reader.get(&issue), status, count);
             let rows = api.get(&listing);
             check(&rows[0], status, count);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_issues_expose_a_null_move_destination_until_moved() {
+    with_project(|owner, reader, project| {
+        let listing = format!("{project}/issues");
+        let first = owner.post(&listing, json!({"title":"Verify guide"}));
+        let path = format!("{listing}/{}", first["iid"]);
+        let check = |row: &Value, original: &Value| {
+            assert_eq!(row["id"], original["id"]);
+            // Indexing a missing serde_json key also yields null.
+            assert_eq!(row.get("moved_to_id"), Some(&Value::Null));
+        };
+        check(&first, &first);
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&path), &first);
+        for event in ["close", "reopen"] {
+            let changed = owner.put(&path, json!({"state_event":event}));
+            check(&changed, &first);
+            check(&reader.get(&path), &first);
+        }
+        let second = owner.post(&listing, json!({"title":"Check permissions"}));
+        check(&second, &second);
+        for (page, original) in [(1, &first), (2, &second)] {
+            let rows = owner.get(&format!(
+                "{listing}?order_by=created_at&sort=asc&per_page=1&page={page}"
+            ));
+            check(&rows[0], original);
         }
     });
 }
