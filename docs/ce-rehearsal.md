@@ -27,6 +27,43 @@ The [direct exchange baseline](../tests/compat/db_swap/compat_report.md) tested 
 
 The [five-fix comparison](https://github.com/git-rust/git-crab/pull/259) recorded 93 of 127 matching observations on a separate integration build. Its fresh web latency samples exclude the database and auxiliary services from the process memory measurements. They cannot establish matched single-node capacity or post-conversion performance.
 
+## Isolated checks on separate builds
+
+These synthetic checks used different GitCrab builds and independent data. They cannot be combined into a two-way rehearsal for `eda33c9` or any later candidate.
+
+### Crash rollback to CE
+
+The [rollback workflow on `6d0cd35`](https://github.com/git-rust/git-crab/blob/6d0cd356056f20e4e79a0377d814df774adb596a/.github/workflows/rollback-ce.yml) ran one exact test per fresh CE 19.6.2 instance. Both jobs verified cleanup. The pre-write interval measures the return to CE before allowing writes on GitCrab. The freeze interval measures the return to verified CE after writes. The full scenario includes setup and cleanup.
+
+| [Run 51943328391](https://github.com/git-rust/git-crab/actions/runs/51943328391) | Passed | Failed | Skipped | Lost logical writes | Pre-write rollback (ms) | Freeze to verified CE (ms) | Full scenario (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Baseline](https://github.com/git-rust/git-crab/actions/runs/51943328391/job/160598651492) | 1 | 0 | 0 | 0 | 1038 | 6856 | 319564 |
+| [Two projects](https://github.com/git-rust/git-crab/actions/runs/51943328391/job/160598651763) | 1 | 0 | 0 | 0 | 960 | 8552 | 288635 |
+
+The [two-project replay](https://github.com/git-rust/git-crab/issues/38) reconciled 16 ordered effects. The second pass required zero writes. The timings apply only to these fixtures. Time to the first verified write in round B remains unmeasured.
+
+| Scenario | Rollback evidence SHA-256 |
+| --- | --- |
+| Baseline | `2f87f5b61bd6209c05e0f4108133bc21722bcfb337140b9996ffd0e4b0ded70c` |
+| Two projects | `ee30975922ea54b196f13a098306eaa9ea9549026409d7b5db83b956b6f4d163` |
+
+### Registry restore
+
+The [Registry job](https://github.com/git-rust/git-crab/actions/runs/51957416429/job/160642793538) on [`23ff282`](https://github.com/git-rust/git-crab/blob/23ff282aa06f5ac7caffa43f1cd52d5cd5307baf/.github/workflows/registry-restore.yml) used Skopeo and the pinned GitLab Registry v4.43.0-gitlab on loopback. Both the filesystem restore and the independent native restore passed from freeze `51957416429-1`. Checks covered TLS, token scope, pulls by tag and digest, layer contents, a Developer push and persistence of the first probe tag.
+
+All seven negative controls passed. They rejected enabled cleanup, the wrong blob store, a missing shared layer despite a successful tag list, a Reporter push and pulls by anonymous, outsider and revoked clients. Cleanup stayed paused. The [fixture](https://github.com/git-rust/git-crab/issues/35) used synthetic metadata and filesystem blobs. A production Registry database or external bucket still needs a matching snapshot and reconciliation.
+
+- GitCrab binary SHA-256 `1a93249ac95beac54ec2799bbd098194fbe2b7838c9f0c1da528cbce7ed1b840`
+- Registry capture SHA-256 `abfb371b689adbbf6a189f24ebf34e6d87f806f80ef069851644351d176b109e`
+
+### Paired Git LFS over HTTP
+
+The [`ce.paired_lfs` job](https://github.com/git-rust/git-crab/actions/runs/51948675924/job/160615388220) on [`60b96cc`](https://github.com/git-rust/git-crab/blob/60b96cc19909c5b8a53cdb28b79bb7ab19dc4c91/.github/workflows/paired-ce.yml) passed its only comparison stage. The lab verified cleanup and reported zero skipped stages. With `git-lfs/3.8.1`, the same seeded scenario passed once on CE 19.6.2 and once on GitCrab. The [client](https://github.com/git-rust/git-crab/blob/60b96cc19909c5b8a53cdb28b79bb7ab19dc4c91/tests/compat/paired_lfs.py) compared private object transfers, digest rejection, role changes, locks and revoked access. This result covers only that job. SSH authentication, replay after migration and the other matrix profiles are outside its scope.
+
+- GitCrab binary SHA-256 `7f45a927b86b1521f23b22e87b5c09be815a4f9719618c5855ff33f1fe96ebde`
+
 ## Evidence still required
+
+A single candidate still needs both workload rounds, verified conversion in both directions, rollback with the full workload and matched resource measurements.
 
 Keep each candidate summary separate. Link the exact input identity and redacted results for [contract coverage](https://github.com/git-rust/git-crab/issues/26), [storage](https://github.com/git-rust/git-crab/issues/34), [registry](https://github.com/git-rust/git-crab/issues/35), [freeze](https://github.com/git-rust/git-crab/issues/36), [delivery](https://github.com/git-rust/git-crab/issues/37), [rollback](https://github.com/git-rust/git-crab/issues/38), [effective access](https://github.com/git-rust/git-crab/issues/39), [Runner](https://github.com/git-rust/git-crab/issues/40), [QA](https://github.com/git-rust/git-crab/issues/43) and [capacity](https://github.com/git-rust/git-crab/issues/53). Record the resulting decision under [#55](https://github.com/git-rust/git-crab/issues/55). The [replacement tracker](https://github.com/git-rust/git-crab/issues/22) remains open while required evidence is missing.
