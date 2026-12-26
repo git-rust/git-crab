@@ -1,0 +1,272 @@
+"""Recompute E8 and assess a single measured workload plus bound recovery observations."""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+PROFILE_BYTES = Path(__file__).with_name("capacity-v1.json").read_bytes()
+PROFILE = json.loads(PROFILE_BYTES)
+PROFILE_SHA = hashlib.sha256(PROFILE_BYTES).hexdigest()
+CE = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
+IMAGE = "sha256:f0e3d703314267518b87f9b46d8065c51e4023d7769f255c1471d16a15922831"
+SIDES = ("ce", "forge")
+WINDOWS = ("idle", "load")
+DIRECTIONS = ("ce_to_forge", "forge_to_ce")
+COUNTERS = ("cpu_ms", "mean_pss_bytes", "peak_pss_bytes", "disk_read_bytes", "disk_write_bytes",
+            "tcp_rx_bytes", "tcp_tx_bytes")
+CGROUP = ("oom", "oom_kill", "cpu_throttled", "memory_high", "io_full_us", "lost_samples")
+DATABASE = ("max_connections", "peak_active", "blocked_samples", "temp_bytes", "deadlocks", "samples", "lost_samples")
+
+
+def template():
+    return {
+        "profile_sha256": PROFILE_SHA, "input_sha256": None,
+        "candidate": dict.fromkeys(("run_id", "revision", "binary_sha256")),
+        "host": dict.fromkeys(("cpu_model", "ram_bytes", "storage", "network")),
+        "target_ms": None, "initial_copy_ms": None, "rollback_ms": None,
+        "acknowledgments": {key: dict.fromkeys(("accepted", "recovered", "rolled_back")) for key in DIRECTIONS},
+        "rounds": {key: {window: {
+            "limits": {side: dict.fromkeys(("cpu_max", "memory_max", "cpus", "shared")) for side in SIDES},
+            "samples": None, "cgroup": dict.fromkeys(CGROUP), "first_ms": None,
+            "database": {side: dict.fromkeys(DATABASE) for side in SIDES},
+        } for window in WINDOWS} for key in "AB"},
+    }
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def number(value, *, minimum=0, integer=False):
+    require(type(value) in ((int,) if integer else (int, float))
+            and math.isfinite(value) and value >= minimum, "missing or invalid counter")
+    return value
+
+
+def counts(stage):
+    rule = PROFILE["environment"]["warmups" if stage == "warm" else "repetitions"]
+    return {op: rule.get(group, rule["other"]) for group, ops in PROFILE["operations"].items() for op in ops}
+
+
+def digest(value, length=64):
+    require(isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{length}}}", value), "invalid digest")
+    return value
+
+
+def text(value):
+    require(isinstance(value, str) and value.strip() and len(value) < 1024, "missing lab metadata")
+
+
+def check_identity(report, record, source_sha):
+    env = report["environment"]
+    candidate = record["candidate"]
+    require(record["profile_sha256"] == PROFILE_SHA and record["input_sha256"] == digest(source_sha),
+            "different input or profile")
+    require(report["error"] == "" and type(report["passed"]) is bool
+            and re.fullmatch("[a-z0-9]{1,48}", report["run_id"])
+            and candidate == {"run_id": report["run_id"], "revision": digest(env["forge"]["revision"], 40),
+                              "binary_sha256": digest(env["forge"]["sha256"])}
+            and env["forge"]["require_ce_assets"] is True, "candidate or driver mismatch")
+    require(env["ce"]["revision"] == CE and env["ce"]["image"] == IMAGE and env["ce"]["version"] == "19.6.2"
+            and report["transfer_modes"] == dict.fromkeys(DIRECTIONS, "converted"), "unverified transfer or CE")
+    clients = env["clients"]
+    require(clients["runner"] == "19.6.0" and clients["registry"] == "v4.43.0-gitlab"
+            and clients["qa"]["revision"] == CE and clients["qa"]["mode"] == "upstream_qa"
+            and clients["qa"]["seed"] == 20261, "client mismatch")
+    for field in ("git", "lfs", "node", "chromium", "playwright"):
+        text(clients[field])
+    for field in ("ruby", "bundler", "chromedriver"):
+        text(clients["qa"][field])
+    for key, expected in PROFILE["environment"].items():
+        require(env["profile"][key] == expected, "different workload")
+    for key in ("cpu_model", "storage", "network"):
+        text(record["host"][key])
+    number(record["host"]["ram_bytes"], minimum=1, integer=True)
+    limits = env["limits"]
+    require(set(limits) == {"cpu_max", "memory_max", "cpus", "shared"}
+            and limits["shared"] is True and re.fullmatch(r"(?:[1-9]\d*|max) [1-9]\d*", limits["cpu_max"])
+            and re.fullmatch(r"[1-9]\d*|max", limits["memory_max"])
+            and re.fullmatch(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*", limits["cpus"]), "invalid cgroup budget")
+    return limits
+
+
+def operations(data, label, misses):
+    for stage in ("warm", "load"):
+        expected = counts(stage)
+        for side in SIDES:
+            stats = data[stage][side]
+            require(set(stats) == set(expected), "missing or unknown operation")
+            for key, n in expected.items():
+                row = stats[key]
+                require(row.get("valid", True) is True and number(row["n"], integer=True) == n and number(row["errors"], integer=True) == 0
+                        and number(row["timeouts"], integer=True) == 0, f"{label}.{stage}.{key} incomplete")
+                require(0 < number(row["p50_ms"]) <= number(row["p95_ms"]) <= number(row["p99_ms"])
+                        and number(row["ops_per_second"]) > 0, "invalid operation measurements")
+                if key == "ci.pipeline":
+                    number(row["queue_ms"]["p95_ms"])
+    rows = []
+    for key in sorted(expected):
+        ce, forge = (data["load"][side][key] for side in SIDES)
+        if forge["p95_ms"] > ce["p95_ms"]:
+            misses.add(f"{label}.{key}.p95_ms")
+        if forge["ops_per_second"] < ce["ops_per_second"]:
+            misses.add(f"{label}.{key}.ops_per_second")
+        if key == "ci.pipeline" and forge["queue_ms"]["p95_ms"] > ce["queue_ms"]["p95_ms"]:
+            misses.add(f"{label}.ci.queue.p95_ms")
+        row = {"round": label, "operation": key}
+        for side, measured in zip(SIDES, (ce, forge)):
+            row[side] = {k: measured[k] for k in ("n", "errors", "timeouts", "p50_ms", "p95_ms", "p99_ms",
+                                                  "ops_per_second")}
+            if key == "ci.pipeline":
+                row[side]["queue_p95_ms"] = measured["queue_ms"]["p95_ms"]
+        rows.append(row)
+    return rows
+
+
+def resources(pair, obs, label, window, limits, misses):
+    prefix = f"{label}.{window}"
+    require(obs["limits"] == dict.fromkeys(SIDES, limits)
+            and all(obs["limits"][side]["shared"] is True for side in SIDES), f"{prefix} unmatched cgroups")
+    elapsed = [number(pair[side]["elapsed_ms"], minimum=60000) for side in SIDES]
+    require(abs(elapsed[0] - elapsed[1]) < 100, f"{prefix} mismatched windows")
+    number(obs["samples"], minimum=2, integer=True)
+    cg = {k: number(obs["cgroup"][k], integer=True) for k in CGROUP}
+    require(not cg["lost_samples"], f"{prefix} missing cgroup samples")
+    if cg["oom"] or cg["oom_kill"]:
+        misses.add(f"{prefix}.oom")
+    signals = {k for k in ("cpu_throttled", "memory_high", "io_full_us") if cg[k]}
+    result = {"round": label, "window": window, "cgroup": cg}
+    for side in SIDES:
+        numbers = {k: number(pair[side]["total"][k], integer=True) for k in COUNTERS}
+        require(0 < numbers["mean_pss_bytes"] <= numbers["peak_pss_bytes"], "invalid PSS")
+        number(pair[side]["samples"], minimum=2, integer=True)
+        db = {k: number(obs["database"][side][k], integer=True) for k in DATABASE}
+        require(db["samples"] >= 2 and not db["lost_samples"] and 0 < db["max_connections"]
+                and db["peak_active"] <= db["max_connections"], "invalid database sampling")
+        if db["peak_active"] == db["max_connections"]:
+            signals.add(f"{side}.db_full")
+        if db["deadlocks"]:
+            misses.add(f"{prefix}.{side}.deadlocks")
+        result[side] = {**numbers, "database": db, "elapsed_ms": pair[side]["elapsed_ms"]}
+    for key in ("cpu_ms", "mean_pss_bytes", "peak_pss_bytes"):
+        if result["forge"][key] > result["ce"][key]:
+            misses.add(f"{prefix}.{key}")
+    times = obs["first_ms"]
+    require(isinstance(times, dict) and set(times) == signals, "incomplete first saturation evidence")
+    for offset in times.values():
+        require(number(offset) <= max(elapsed), "signal outside observation window")
+    if times:
+        offset, signal = min((v, k) for k, v in times.items())
+        result["first_saturation"] = {"round": label, "window": window, "signal": signal, "offset_ms": offset}
+    return result
+
+
+def recovery(report, record, misses):
+    proof = report["recovery"]
+    interval = proof["interval"]
+    reads = number(interval["fence_to_reads_ms"], minimum=1, integer=True)
+    writes = number(interval["fence_to_writes_ms"], minimum=1, integer=True)
+    freeze = number(report["exchange"]["checkpoint"]["freeze_and_storage_ms"], minimum=1, integer=True)
+    require(freeze <= reads < writes, "inconsistent recovery times")
+    target = record.get("target_ms")
+    downtime = "open" if target is None else "met" if writes <= number(target, minimum=1, integer=True) else "missed"
+    if downtime == "missed":
+        misses.add("recovery.target_ms")
+    counts = {}
+    for direction in DIRECTIONS:
+        digest(proof["verified_manifest_sql_sha256"][direction])
+        acknowledgments = record["acknowledgments"][direction]
+        ids = {}
+        for phase in ("accepted", "recovered", "rolled_back"):
+            values = acknowledgments[phase]
+            require(isinstance(values, list) and values, "missing acknowledgment evidence")
+            ids[phase] = {digest(item) for item in values}
+            require(len(ids[phase]) == len(values), "duplicate acknowledgment")
+        require(ids["accepted"] == ids["recovered"] == ids["rolled_back"], "lost or unexpected acknowledgment")
+        counts[direction] = len(ids["accepted"])
+    return {"target_ms": target, "downtime": downtime, "verified_acknowledgments": counts,
+            "initial_copy_ms": number(record["initial_copy_ms"], minimum=1, integer=True),
+            "freeze_and_storage_ms": freeze, "fence_to_reads_ms": reads, "fence_to_writes_ms": writes,
+            "rollback_ms": number(record["rollback_ms"], minimum=1, integer=True)}
+
+
+def assess(report, record, source_sha):
+    misses, measured, windows = set(), [], []
+    try:
+        limits = check_identity(report, record, source_sha)
+        for label in "AB":
+            data = report["rounds"][label]
+            budget = report["budgets"][label]
+            require(data and budget.get("skipped") is not True, "missing round")
+            if budget["passed"] is not True or budget["misses"] != []:
+                misses.add(f"{label}.e8_budget")
+            measured.extend(operations(data, label, misses))
+            for window in WINDOWS:
+                windows.append(resources(data["resources"][window], record["rounds"][label][window],
+                                         label, window, limits, misses))
+        timing = recovery(report, record, misses)
+    except (KeyError, TypeError, AttributeError, OverflowError) as error:
+        raise ValueError("incomplete or invalid evidence") from error
+    return {"profile": PROFILE["name"], "profile_sha256": PROFILE_SHA, "input_sha256": source_sha,
+            "candidate": record["candidate"], "e8_passed": report["passed"], "limits": limits,
+            "status": "failed" if misses else "open" if timing["downtime"] == "open" else "within_profile",
+            "misses": sorted(misses), "concurrency_per_side": PROFILE["environment"]["concurrency"],
+            "first_saturation": next((w["first_saturation"] for w in windows if "first_saturation" in w), None),
+            "operations": measured, "resources": windows, "recovery": timing}
+
+
+def unique(items):
+    result = dict(items)
+    require(len(items) == len(result), "duplicate evidence key")
+    return result
+
+
+def evaluate(source, observations, evaluator):
+    raw = source.read_bytes()
+    record = json.loads(observations.read_bytes(), object_pairs_hook=unique)
+    source_sha = hashlib.sha256(raw).hexdigest()
+    require(record["input_sha256"] == source_sha, "input digest mismatch")
+    # Use E8's stage, state, resource and recovery checks on the exact bytes that were bound.
+    source_data = json.loads(raw, object_pairs_hook=unique)
+    with tempfile.TemporaryDirectory() as work:
+        snapshot = Path(work) / "input.json"
+        snapshot.write_bytes(raw)
+        result = subprocess.run([evaluator.resolve(strict=True), snapshot], capture_output=True, timeout=90)
+    report = json.loads(result.stdout, object_pairs_hook=unique)
+    require(report["run_id"] == source_data["run_id"] and report["environment"] == source_data["environment"],
+            "unrelated evaluator output")
+    require(result.returncode in (0, 1) and (result.returncode == 0) == (report["passed"] is True),
+            "inconsistent E8 exit status")
+    return assess(report, record, source_sha)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--template", action="store_true", help="Print blank supplemental observations")
+    parser.add_argument("--input", type=Path, help="Paired E8 input.json from round B")
+    parser.add_argument("--record", type=Path, help="Supplemental observations bound to the exact input bytes")
+    parser.add_argument("--evaluator", type=Path, help="Locally built, trusted E8 example executable")
+    args = parser.parse_args()
+    if args.template:
+        print(json.dumps(template(), indent=2))
+        return 0
+    if not (args.input and args.record and args.evaluator):
+        parser.error("Supply --input, --record and --evaluator")
+    try:
+        report = evaluate(args.input, args.record, args.evaluator)
+    except (ValueError, KeyError, TypeError, OSError, OverflowError, subprocess.SubprocessError):
+        print("Capacity evidence missing, inconsistent or invalid.", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2, allow_nan=False))
+    return int(report["status"] != "within_profile")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

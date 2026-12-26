@@ -87,7 +87,35 @@ def check_address_preferences(page, context, browser, base, outbox, alice_passwo
     assert delete_status == 204, delete_status
 
 
-def check_scoped_notifications(page, context, base):
+def check_project_notification_menu(page, peer, project, settings, origin):
+    assert peer.request.get(settings).status == 404
+    assert peer.request.put(settings, headers=origin, data={"level": "disabled"}).status == 404
+    button = page.get_by_test_id("notification-dropdown").get_by_role("combobox")
+    for viewport, current, title, level in (
+        ({"width": 390, "height": 844}, "Watch", "On mention", "mention"),
+        (page.viewport_size, "On mention", "Watch", "watch"),
+    ):
+        page.set_viewport_size(viewport)
+        assert page.goto(project["web_url"]).status == 200
+        expect(page.locator("body")).to_have_attribute("data-page", "projects:show")
+        expect(button).to_be_enabled()
+        expect(button).to_have_attribute("aria-label", "Notification setting - " + current)
+        expect(button).to_be_in_viewport()
+        button.focus()
+        button.press("Enter")
+        option = page.get_by_role("option").filter(has_text=title)
+        expect(option).to_be_in_viewport()
+        with page.expect_response(lambda r: r.request.method == "PUT" and r.url == settings) as changed:
+            option.click()
+        assert changed.value.status == 200
+        expect(button).to_have_attribute("aria-label", "Notification setting - " + title)
+        expect(button).to_be_focused()
+        assert page.request.get(settings).json()["level"] == level
+        page.reload()
+        expect(button).to_have_attribute("aria-label", "Notification setting - " + title)
+
+
+def check_scoped_notifications(page, context, peer, base):
     api = base + "/api/v4"
     origin = {"Origin": base}
 
@@ -97,9 +125,11 @@ def check_scoped_notifications(page, context, base):
         return response.json()
 
     groups = [create("/groups", name=f"Team {n:02d}", path=f"team-{n:02d}") for n in range(21)]
-    project = create("/projects", name="Inbox", path="inbox", namespace_id=groups[0]["id"])
+    project = create("/projects", name="Inbox", path="inbox", namespace_id=groups[0]["id"],
+                     visibility="private", initialize_with_readme=True)
     settings = api + f"/projects/{project['id']}/notification_settings"
     assert context.request.put(settings, headers=origin, data={"level": "watch"}).status == 200
+    check_project_notification_menu(page, peer, project, settings, origin)
     page.goto(base + "/-/profile/notifications")
     teams = page.locator("main #groups")
     projects = page.locator("main #projects")
@@ -264,7 +294,7 @@ def exercise(root, env):
 
                 check_active_sessions(page, second, peer, base)
                 check_address_preferences(page, alice, browser, base, outbox, alice_password)
-                check_scoped_notifications(page, alice, base)
+                check_scoped_notifications(page, alice, peer, base)
                 check_remember(page, browser, base, alice_password)
             assert not external, external
             browser.close()

@@ -60,6 +60,13 @@ def stock_navigation(ctx, base, project):
     try:
         page.goto(base + project, wait_until='domcontentloaded')
         page.get_by_test_id('user-menu-toggle').wait_for()
+        step = 'open project notification settings'
+        page.get_by_test_id('notification-dropdown').get_by_role('combobox').press('Enter')
+        mention = page.get_by_role('option').filter(has_text='On mention')
+        mention.wait_for()
+        step = 'close project notification settings'
+        page.keyboard.press('Escape')
+        mention.wait_for(state='hidden')
         step = 'open Code menu'
         toggle = page.get_by_test_id('super-sidebar-toggle-button')
         if toggle.is_visible():

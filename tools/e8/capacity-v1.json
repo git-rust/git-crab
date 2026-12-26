@@ -1,0 +1,33 @@
+{
+  "name": "e8-single-node-v1",
+  "topology": "One Linux host with shared cgroup v2 limits, two isolated service sets, loopback HTTPS and SSH, no unrelated load.",
+  "rounds": {"A": "before transfer", "B": "after verified two-way conversion"},
+  "environment": {
+    "projects": 4,
+    "git": {"commits": 64, "branches": 32, "file_bytes": 8192},
+    "payload_bytes": 65536,
+    "warmups": {"api": 8, "other": 2},
+    "repetitions": {"api": 80, "registry": 100, "other": 20},
+    "concurrency": {"api": [1, 4], "other": 1},
+    "cache": "warm services, browser HTTP cache disabled"
+  },
+  "fixture": {
+    "git_files": 64,
+    "git_initial_bytes": 524288,
+    "git_clients_per_side": 1,
+    "git_transports": ["https", "ssh"],
+    "lfs_new_bytes_per_round": 65536,
+    "generic_package_bytes": 65536,
+    "oci_layer_source_bytes": 65536,
+    "ci_payload_bytes": 65536,
+    "runner": {"version": "19.6.0", "executor": "shell", "projects_per_runner": 1, "in_flight_pipelines": 1, "jobs": ["producer", "consumer"]},
+    "background": "Normal application workers and CI polling. No unrelated clients or builds. Supplemental LFS, GitLab QA and webhook verification run outside the timed windows."
+  },
+  "operations": {
+    "git": ["git.https.clone", "git.https.push", "git.ssh.clone", "git.ssh.push"],
+    "api": ["api.history.c1", "api.history.c4"],
+    "registry": ["registry.generic.publish", "registry.generic.download", "registry.oci.pull", "registry.oci.push"],
+    "ui": ["ui.issue.denied", "ui.issue.open", "ui.issue.close", "ui.issue.reopen"],
+    "ci": ["ci.pipeline"]
+  }
+}

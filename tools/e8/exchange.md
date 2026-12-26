@@ -311,6 +311,10 @@ Exit status 2 means at least one route failed. The paired driver keeps these obs
 
 ## Read the recovery measurements
 
+For the versioned workload, database and cgroup observations, a rollback
+ledger and an explicit write downtime target, see the
+[single-node capacity profile](capacity.md).
+
 The paired driver measures elapsed time on the same Linux host using `/proc/uptime` at 10 ms resolution. Both intervals start just before stopping the first CI client in A. They include draining, storage copies, direct probes, conversions, restarts and waits. The steady-state measurements exclude this work.
 
 | Report field | End of the interval |

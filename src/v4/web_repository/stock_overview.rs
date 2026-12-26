@@ -63,8 +63,10 @@ pub(super) async fn build(
             (instructions.as_str(), [0; 3])
         }
     };
-    let starred: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM project_stars WHERE project_id=$1 AND username=$2)",
+    let (starred, notification_level): (bool, String) = sqlx::query_as(
+        "SELECT EXISTS(SELECT FROM project_stars WHERE project_id=$1 AND username=$2),
+            coalesce((SELECT level FROM account_scoped_notification_settings
+                WHERE project_id=$1 AND username=$2 AND namespace_id IS NULL),'global')",
     )
     .bind(project.id)
     .bind(actor)
@@ -252,10 +254,14 @@ pub(super) async fn build(
  data-request-access-path="" data-withdraw-access-request-path="" data-dashboard-path="/dashboard/projects"
  data-can-fork-project="{can_fork}" data-forks-count="{forks}" data-project-forks-url="{root}/-/forks"
  data-new-fork-url="{root}/-/forks/new"
- data-emails-disabled="true" data-notification-dropdown-items="[]" data-notification-level="global"
+ data-emails-disabled="{disabled}" data-notification-dropdown-items="{choices}" data-notification-level="{level}"
+ data-notification-help-page-path="/help/user/profile/notifications.md"
  data-starred="{starred}" data-star-count="{stars}" data-sign-in-path="/users/sign_in?redirect_to_referer=yes"></div></div>"#,
         full_path = escape(&full_path),
         root = escape(root.path()),
+        disabled = actor.is_empty(),
+        choices = crate::v4::notification_settings::dropdown_items(true),
+        level = escape(&notification_level),
         can_fork = crate::project_contribution::allowed(actor, can_read),
         stars = meta["star_count"].as_u64().unwrap_or_default(),
         forks = meta["forks_count"].as_u64().unwrap_or_default(),
