@@ -1,6 +1,7 @@
 """Offline negative controls for isolated CI history capture and replay."""
 from contextlib import nullcontext
 from copy import deepcopy
+import gzip
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -18,6 +19,17 @@ def fixture():
     job = {"id": 10, "status": "success", "tag": True, "ref": history.TAG, "artifacts": [archive]}
     return {"project_id": 8, "partition_id": 100, "id": 11, "iid": 2, "tag": True, "sha": "a" * 40,
             "ref": history.TAG, "status": "success", "jobs": [job]}
+
+
+def junit_fixture():
+    source = fixture()
+    archive, = source["jobs"][0]["artifacts"]
+    archive["expires_at"] = "2026-01-05T03:04:05.123456Z"
+    source["jobs"][0]["artifacts"].append({
+        "id": 15, "type": 4, "format": 3, "store": 1, "expires_at": "2026-01-05T03:04:06Z",
+        "size": len(history.JUNIT), "sha256": sha256(history.JUNIT).hexdigest(),
+    })
+    return source
 
 
 class Capture(unittest.TestCase):
@@ -58,6 +70,41 @@ class Capture(unittest.TestCase):
             self.assertEqual((folder / "15.bin").read_bytes(), history.TRACE)
             self.assertNotIn("unarchived_trace", job)
 
+    def test_junit_must_match_the_export_and_stay_separate_from_the_missing_archive(self):
+        def stage(source, folder, body=history.JUNIT):
+            return history.stage_files(source, folder, 8, "a" * 40, 10, b"sample", history.TRACE, junit=body)
+
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            self.assertEqual(stage(junit_fixture(), folder), 14)
+            self.assertFalse((folder / "14.bin").exists())
+            self.assertEqual((folder / "15.bin").read_bytes(), history.JUNIT)
+            self.assertIn(b'<testcase ', gzip.decompress(history.JUNIT))
+            with self.assertRaises(ValueError):
+                stage(fixture(), folder)
+            with self.assertRaises(ValueError):
+                stage(junit_fixture(), folder, history.JUNIT[:-1] + b"!")
+            for bad in ({"format": 2}, {"sha256": "0" * 64}, {"id": 14}, {"expires_at": None}):
+                source = junit_fixture()
+                source["jobs"][0]["artifacts"][1].update(bad)
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    stage(source, folder)
+
+    def test_coordinator_upload_keeps_the_archive_and_report_formats_distinct(self):
+        with patch.dict(sys.modules, smoke=SimpleNamespace()), \
+                patch.object(sys, "path", [str(history.ROOT / "tests"), *sys.path]):
+            from ci_job_protocol import upload_archive
+
+        for junit, payload, name, mime in (
+            (True, history.JUNIT, b'junit.xml.gz', b'application/gzip'),
+            (False, b'sample', b'artifacts.zip', b'application/zip'),
+        ):
+            with patch("urllib.request.urlopen", return_value=nullcontext(SimpleNamespace(status=201))) as send:
+                self.assertEqual(upload_archive("http://127.0.0.1:1", 10, "fixture", payload, junit=junit), 201)
+                request, = send.call_args.args
+                self.assertIn(b'filename="' + name + b'"\r\nContent-Type: ' + mime + b'\r\n\r\n' + payload,
+                              request.data)
+
     def test_missing_or_different_blocker_is_not_a_valid_control(self):
         failed = {"passed": False, "counts": {"jobs": 1, "pipelines": 1, "artifacts": 1},
                   "blockers": {"missing_artifact": 1}, "examples": [{"reason": "missing_artifact", "source_id": 14}]}
@@ -85,19 +132,28 @@ class Capture(unittest.TestCase):
     def exercise_target(self, fault=None):
         # The simulated importer can repair a damaged snapshot. A check only
         # after a matched receipt would miss each of these restore failures.
-        source = fixture()
+        source = junit_fixture()
         timestamp = "2026-01-02T03:04:05Z"
         source.update(created_at=timestamp, updated_at=timestamp, started_at=timestamp, finished_at=timestamp)
         job, = source["jobs"]
         job.update(name="proof", stage="test", created_at=timestamp, started_at=timestamp,
-                   finished_at=timestamp, artifacts_expire_at=None)
+                   finished_at=timestamp, artifacts_expire_at="2026-01-05T03:04:06Z")
         pipeline = {key: value for key, value in source.items() if key != "jobs"}
         phase = None
+        deleted = False
         self.events = []
 
         def cli(command, *args, **kwargs):
             nonlocal phase
             if command == "psql":
+                if "ci_job_artifacts" in args[-1]:
+                    rows = [[10, "archive", "2026-01-05T04:04:05.123456+01:00"],
+                            [10, "junit", "2026-01-05T03:04:06+00:00"]]
+                    if phase == "restored" and fault == "archive_expiry":
+                        rows[0][2] = "2026-01-05T03:04:05.123455Z"
+                    if phase == "restored" and fault == "junit_expiry":
+                        rows[1][2] = None
+                    return SimpleNamespace(stdout=json.dumps(rows))
                 if phase == "matched" and fault == "delivery":
                     return SimpleNamespace(stdout=b"1|1|1|0")
                 return SimpleNamespace(stdout=b"1|1|0|0" if phase else b"0|0|0|0")
@@ -112,9 +168,27 @@ class Capture(unittest.TestCase):
             return SimpleNamespace(stdout=b'{"snapshot_sha256":"fixture"}', returncode=0)
 
         def wire(base, token, path, **kwargs):
+            nonlocal deleted
+            if kwargs.get("method") == "DELETE":
+                self.assertTrue(path.endswith("/jobs/10/artifacts"))
+                self.assertEqual(kwargs.get("expected"), 204)
+                self.events.append("delete")
+                deleted = True
+                return None
+            if deleted and "/artifacts" in path:
+                self.assertEqual(kwargs.get("expected"), 404)
+                if fault == "resurrected" and self.events.count("matched") == 3 and path.endswith("junit"):
+                    raise ValueError("report reappeared")
+                self.events.append("gone-" + path.split("/")[-1])
+                return b""
+            if path.endswith("/artifacts?file_type=junit"):
+                return b"incorrect" if phase == "restored" and fault == "junit" else history.JUNIT
             if path.endswith("/artifacts"):
                 return b"corrupt" if phase == "restored" and fault == "archive" else b"sample"
             if path.endswith("/trace"):
+                if deleted:
+                    self.events.append("trace-retained")
+                    return b"" if fault == "lost_trace" else history.TRACE
                 return b"" if phase == "restored" and fault == "trace" else history.TRACE
             if path.endswith("/jobs"):
                 return [job | {"pipeline": pipeline}]
@@ -123,6 +197,7 @@ class Capture(unittest.TestCase):
 
         def api(base, path, auth, method="GET"):
             if phase == "restored" and ((method == "GET" and path.endswith("/jobs/10") and fault == "outsider")
+                                        or (path.endswith("file_type=junit") and fault == "outsider_junit")
                                         or (path.endswith("/play") and fault == "play")):
                 return 200, b"unexpected access"
             return (404, b"") if method == "GET" else (403, b"Imported CI history cannot be executed")
@@ -137,14 +212,20 @@ class Capture(unittest.TestCase):
 
     def test_inspect_before_replay_and_after_each_restart(self):
         self.exercise_target()
+        absent = ["gone-artifacts", "gone-artifacts?file_type=junit", "trace-retained"]
         self.assertEqual(self.events, ["imported", "read-imported", "matched", "read-matched",
-                                       "read-restored", "matched", "read-matched"])
-        for fault in ("identity", "archive", "trace", "outsider", "play"):
+                                       "read-restored", "matched", "read-matched", "delete", *absent, "matched", *absent])
+        for fault in ("identity", "archive", "trace", "outsider", "play", "junit", "outsider_junit",
+                      "archive_expiry", "junit_expiry"):
             with self.subTest(fault=fault):
                 with self.assertRaises(ValueError):
                     self.exercise_target(fault)
                 self.assertEqual(self.events[-1], "read-restored")
                 self.assertEqual(self.events.count("matched"), 1)
+        for fault in ("resurrected", "lost_trace"):
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                self.exercise_target(fault)
+            self.assertIn("delete", self.events)
 
     def test_matched_receipt_cannot_hide_an_additional_delivery(self):
         with self.assertRaises(ValueError):
