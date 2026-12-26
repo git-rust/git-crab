@@ -310,7 +310,10 @@ impl Source {
                     let pos = users
                         .binary_search_by_key(&owner, |entry| entry.0)
                         .map_err(|_| anyhow::anyhow!("missing personal namespace account"))?;
-                    let target = users[pos].1.as_deref().context("inactive namespace owner")?;
+                    let target = users[pos]
+                        .1
+                        .as_deref()
+                        .context("inactive namespace owner")?;
                     ensure!(
                         row.parent_id.is_none()
                             && owners.insert(owner)
