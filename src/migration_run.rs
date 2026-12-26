@@ -39,6 +39,9 @@ pub(crate) struct Options {
     /// Snapshot directory that contains the files listed in the manifest.
     #[arg(long)]
     snapshot: PathBuf,
+    /// Private frozen capture root for uploads prepared by prepare_migration_files.py.
+    #[arg(long)]
+    upload_metadata_root: Option<PathBuf>,
     /// Local account that owns imported top-level groups and applies their project imports.
     #[arg(long)]
     group_owner: Option<String>,
@@ -47,6 +50,9 @@ pub(crate) struct Options {
     /// Print the steps without opening the target.
     #[arg(long)]
     plan: bool,
+    /// Check namespace IDs when importing all accounts before groups on an empty target.
+    #[arg(long, requires = "plan")]
+    check_namespace_ids: bool,
     /// Recheck a finished run without creating any checkpoints or importing missing data.
     #[arg(long, conflicts_with = "plan")]
     pub(crate) verify_only: bool,
@@ -63,9 +69,34 @@ impl Options {
         self.plan
     }
 
+    pub(crate) fn print_plan(&self, source: &Source) -> Result<()> {
+        if self.check_namespace_ids {
+            let report = source.namespace_ids()?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            ensure!(report.compatible(), "namespace ID check did not pass");
+        } else {
+            println!("{}", serde_json::to_string_pretty(&steps::plan(source)?)?);
+        }
+        Ok(())
+    }
+
     /// Check everything that needs no database, so that a mistake leaves the target untouched.
     pub(crate) async fn approve(&self) -> Result<Source> {
         let source = Source::read(&self.manifest, &self.approved_sha256, &self.snapshot).await?;
+        if !self.plan && !self.verify_only {
+            for project in source.projects.values() {
+                let uploads = data::Data::Uploads;
+                if uploads.planned(&source, project) {
+                    let id = project.source_project;
+                    let file = source.file(&format!("projects/{id}/{}", uploads.required()))?;
+                    crate::v4::uploads::import::check_metadata(
+                        id,
+                        &file.path,
+                        self.upload_metadata_root.as_deref(),
+                    )?;
+                }
+            }
+        }
         // Only the target knows which users of the snapshot it keeps blocked.
         self.check_member_decisions(&source, |_| true)?;
         if let Some(report) = &self.report {
@@ -165,12 +196,6 @@ struct Report {
     findings: Vec<FindingReport>,
 }
 
-/// Print the order of work.
-pub(crate) fn plan(source: &Source) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(&steps::plan(source)?)?);
-    Ok(())
-}
-
 /// Run or resume the migration of a source that `Options::approve` returned.
 pub(crate) async fn run(db: &PgPool, options: Options, source: Source) -> Result<()> {
     let report_path = options
@@ -201,6 +226,7 @@ pub(crate) async fn run(db: &PgPool, options: Options, source: Source) -> Result
         storage,
         manifest,
         group_owner: options.group_owner.as_deref(),
+        upload_metadata_root: options.upload_metadata_root.as_deref(),
         accepted: &options.accepted,
         scratch,
         progress: steps::order(&source)
@@ -235,6 +261,7 @@ struct Run<'a> {
     storage: PathBuf,
     manifest: PathBuf,
     group_owner: Option<&'a str>,
+    upload_metadata_root: Option<&'a std::path::Path>,
     accepted: &'a [String],
     /// The approved manifest and identity maps generated from it.
     scratch: TempDir,

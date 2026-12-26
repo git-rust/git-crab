@@ -570,5 +570,107 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     verify(&base);
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl or a disposable local CE pair"]
+fn prepared_mr_reports_the_latest_diff_file_count_for_both_roles() {
+    use super::{deploy_keys::api, paired::with_project};
+
+    if let Ok(url) = std::env::var("FORGE_TEST_CE_URL") {
+        assert!(
+            url.trim_end_matches('/')
+                .strip_prefix("http://127.0.0.1:")
+                .and_then(|port| port.parse::<u16>().ok())
+                .is_some_and(|port| port > 0)
+        );
+    }
+    with_project(
+        json!({
+            "visibility":"private","default_branch":"main","initialize_with_readme":true,
+            "builds_access_level":"disabled","merge_requests_access_level":"enabled"
+        }),
+        |base, owner, peer, project| {
+            let root = format!("/api/v4/projects/{}", project["id"]);
+            let post = |suffix: &str, body| {
+                api(
+                    base,
+                    &format!("{root}/{suffix}"),
+                    owner,
+                    "POST",
+                    Some(body),
+                    201,
+                )
+            };
+            let first = post(
+                "repository/commits",
+                json!({
+                    "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                    "actions":[{"action":"create","file_path":"guide.txt","content":"one"}]
+                }),
+            );
+            let mr = post(
+                "merge_requests",
+                json!({"source_branch":"topic","target_branch":"main","title":"Review guide"}),
+            );
+            let path = format!("{root}/merge_requests/{}", mr["iid"]);
+            api(base, &path, peer, "GET", None, 404);
+            let reader = api(base, "/api/v4/user", peer, "GET", None, 200);
+            post("members", json!({"user_id":reader["id"],"access_level":20}));
+            let verify = |head: &Value, count: usize| {
+                let expected = count.to_string();
+                wait_for(30, "the new head and collected diff version", || {
+                    let row = api(base, &path, owner, "GET", None, 200);
+                    if row["diff_refs"]["head_sha"] != head["id"] || !row["prepared_at"].is_string()
+                    {
+                        return None;
+                    }
+                    let versions = api(base, &format!("{path}/versions"), owner, "GET", None, 200);
+                    (versions[0]["head_commit_sha"] == head["id"]
+                        && versions[0]["real_size"].as_str() == Some(expected.as_str()))
+                    .then_some(())
+                });
+                let diffs = api(base, &format!("{path}/diffs"), owner, "GET", None, 200);
+                assert_eq!(diffs.as_array().unwrap().len(), count);
+                for (actor, can_merge) in [(owner, true), (peer, false), (owner, true)] {
+                    let row = api(base, &path, actor, "GET", None, 200);
+                    assert_eq!(row["diff_refs"]["head_sha"], head["id"]);
+                    assert_eq!(row["changes_count"].as_str(), Some(expected.as_str()));
+                    assert_eq!(row["user"]["can_merge"], can_merge);
+                }
+            };
+            verify(&first, 1);
+            let second = post(
+                "repository/commits",
+                json!({
+                    "branch":"topic","commit_message":"Add second guide",
+                    "actions":[{"action":"create","file_path":"second.txt","content":"two"}]
+                }),
+            );
+            assert_ne!(first["id"], second["id"]);
+            verify(&second, 2);
+            let poll = format!("{path}?include_rebase_in_progress=true");
+            let polled = api(base, &poll, peer, "GET", None, 200);
+            assert_eq!(polled["rebase_in_progress"], false);
+            assert_eq!(polled["diff_refs"]["head_sha"], second["id"]);
+            assert_eq!(polled["changes_count"], "2");
+            // A previously authorized reader must not see the warm entry.
+            api(
+                base,
+                &format!("{root}/members/{}", reader["id"]),
+                owner,
+                "DELETE",
+                None,
+                204,
+            );
+            api(base, &path, peer, "GET", None, 404);
+            api(base, &poll, peer, "GET", None, 404);
+            let final_row = api(base, &path, owner, "GET", None, 200);
+            assert_eq!(final_row["changes_count"].as_str(), Some("2"));
+        },
+    );
+}
+
 #[path = "merge_request_versions/rebase.rs"]
 mod rebase;
+
+#[path = "merge_request_versions/closed.rs"]
+mod closed;

@@ -52,7 +52,7 @@ pub struct ReviewOptions {
     /// NDJSON manifest and sibling blobs for external diff versions from the same GitLab snapshot.
     #[arg(long)]
     external_diffs: Option<PathBuf>,
-    /// Require the complete inline diff history of each open, same-project review.
+    /// Require complete inline history for each open or closed same-project review.
     #[arg(long, conflicts_with = "external_diffs")]
     inline_diffs: bool,
     /// Optional TSV mapping old GitLab project IDs to current local namespace/project paths.
@@ -339,6 +339,25 @@ fn read(
         )?
         .into_iter()
         .partition(|(_, n)| n.diff.is_some());
+        // A shared address denotes a thread. Do not silently group individual notes.
+        let mut individual = BTreeSet::new();
+        for id in notes
+            .values()
+            .filter_map(|n| n.individual_discussion_id.as_deref())
+        {
+            ensure!(individual.insert(id), "duplicate individual discussion ID");
+        }
+        ensure!(
+            notes
+                .values()
+                .filter_map(|n| n.thread.as_ref())
+                .all(|t| !individual.contains(t.id.as_str()))
+                && diff_notes
+                    .values()
+                    .filter_map(|n| n.diff.as_ref())
+                    .all(|d| !individual.contains(d.discussion_id.as_str())),
+            "individual note conflicts with a source discussion"
+        );
         let threads = notes
             .iter_mut()
             .filter_map(|(number, note)| note.thread.take().map(|thread| (*number, thread)))
@@ -737,26 +756,28 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
                         pending.push(id);
                     }
                 }
-                if options.refresh_history
-                    && let Some(history) = &r.archive
-                    && archived_reviews::incomplete(&mut tx, id).await?
-                {
-                    lock_repositories(
-                        &mut tx,
-                        &archive_repo,
-                        &mut guard,
-                        &mut forks,
-                        foreign_repo.as_ref(),
-                    )
-                    .await?;
-                    if archived_reviews::backfill(
-                        &mut tx,
-                        &archive_repo,
-                        id,
-                        history,
-                        foreign_repo.as_ref(),
-                    )
-                    .await?
+                if let Some(history) = &r.archive {
+                    let refresh = options.refresh_history
+                        && archived_reviews::incomplete(&mut tx, id).await?;
+                    if refresh || diffs.as_ref().is_some_and(|m| m.has_inline(source_id)) {
+                        lock_repositories(
+                            &mut tx,
+                            &archive_repo,
+                            &mut guard,
+                            &mut forks,
+                            foreign_repo.as_ref(),
+                        )
+                        .await?;
+                    }
+                    if refresh
+                        && archived_reviews::backfill(
+                            &mut tx,
+                            &archive_repo,
+                            id,
+                            history,
+                            foreign_repo.as_ref(),
+                        )
+                        .await?
                     {
                         refreshed += 1;
                     }
@@ -766,7 +787,7 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
                 link_source_threads(&mut tx, project, source, source_id, id, &r.threads).await?;
                 if let Some(manifest) = &mut diffs {
                     versions_imported += manifest
-                        .store(&mut tx, source_id, id, &archive_repo)
+                        .store(&mut tx, source_id, id, &archive_repo, r.archive.is_some())
                         .await?;
                 }
             } else if let Some(manifest) = &diffs {
@@ -839,14 +860,15 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         .await?;
         for (number, note) in r.notes {
             let comment: i64 = sqlx::query_scalar(
-                "INSERT INTO review_comments(review_id,author,body,created_at,updated_at)
-                VALUES($1,$2,$3,$4,$5) RETURNING id",
+                "INSERT INTO review_comments(review_id,author,body,created_at,updated_at,imported_discussion_id)
+                VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
             )
             .bind(id)
             .bind(note.author.username)
             .bind(note.body)
             .bind(note.created_at)
             .bind(note.updated_at)
+            .bind(note.individual_discussion_id)
             .fetch_one(&mut *tx)
             .await?;
             sqlx::query("INSERT INTO gitlab_review_note_imports(target_project,source_project,source_review,source_note,comment_id)
@@ -863,7 +885,7 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         }
         if let Some(manifest) = &mut diffs {
             versions_imported += manifest
-                .store(&mut tx, source_id, id, &archive_repo)
+                .store(&mut tx, source_id, id, &archive_repo, r.archive.is_some())
                 .await?;
         }
         created += 1;

@@ -4,6 +4,215 @@ use serde_json::{Value, json};
 use std::{io::Write, process::Command};
 
 #[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn full_project_exposes_the_object_format_before_the_first_push() {
+    use super::{deploy_keys::api, paired::with_project};
+
+    with_project(
+        json!({
+            "visibility":"private","initialize_with_readme":false,
+            "auto_devops_enabled":false,"builds_access_level":"disabled"
+        }),
+        |base, owner, peer, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            assert_eq!(project["repository_object_format"], "sha1");
+            let guest = api(base, "/api/v4/user", peer, "GET", None, 200);
+            api(
+                base,
+                &format!("{path}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":guest["id"],"access_level":10})),
+                201,
+            );
+            for actor in [owner, peer] {
+                let item = api(base, &path, actor, "GET", None, 200);
+                assert_eq!(item["repository_object_format"], "sha1");
+                let list = format!(
+                    "/api/v4/projects?search={}",
+                    project["path"].as_str().unwrap()
+                );
+                for simple in [false, true] {
+                    let rows = api(
+                        base,
+                        &format!("{list}&simple={simple}"),
+                        actor,
+                        "GET",
+                        None,
+                        200,
+                    );
+                    let row = rows
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|r| r["id"] == project["id"])
+                        .unwrap();
+                    if simple {
+                        assert!(row.get("repository_object_format").is_none());
+                    } else {
+                        assert_eq!(row["repository_object_format"], "sha1");
+                    }
+                }
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_object_format_matches_storage_for_projects_and_forks() {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "formatowner");
+    let peer = auth_for(&db, "formatreader");
+    let mut command = db.forge();
+    command.env("GIT_DEFAULT_HASH", "sha256");
+    let (_app, base) = serve(command, root.path());
+    let verify = |row: &Value, actor| {
+        let id = row["id"].as_i64().unwrap();
+        let db_id = checked(Command::new("psql").args([
+            "-XAtqw",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            db.dsn.as_str(),
+            "-c",
+            &format!("SELECT id FROM projects WHERE ready AND api_id={id}"),
+        ]));
+        let uuid = uuid::Uuid::parse_str(std::str::from_utf8(&db_id).unwrap().trim()).unwrap();
+        let repo = root.path().join("repos").join(format!("{uuid}.git"));
+        let actual = checked(
+            Command::new("git")
+                .arg("--git-dir")
+                .arg(repo)
+                .args(["rev-parse", "--show-object-format"]),
+        );
+        let format = std::str::from_utf8(&actual).unwrap().trim();
+        assert_eq!(format, "sha1");
+        assert_eq!(row["repository_object_format"], format);
+        let saved = api(
+            &base,
+            &format!("/api/v4/projects/{id}"),
+            actor,
+            "GET",
+            None,
+            200,
+        );
+        assert_eq!(saved["repository_object_format"], format);
+    };
+    let create = |name, readme| {
+        api(
+            &base,
+            "/api/v4/projects",
+            &owner,
+            "POST",
+            Some(json!({
+                "name":name,"visibility":"public","default_branch":"main",
+                "initialize_with_readme":readme,"auto_devops_enabled":false,"builds_access_level":"disabled"
+            })),
+            201,
+        )
+    };
+    verify(&create("uninitialized", false), &owner);
+    let source = create("populated", true);
+    verify(&source, &owner);
+    let path = format!("/api/v4/projects/{}", source["id"]);
+    let (status, body) = request(&base, &path, &[]);
+    assert_eq!(status, 200);
+    let anonymous: Value = serde_json::from_str(&body).unwrap();
+    assert!(anonymous.get("repository_object_format").is_none());
+    for input in [
+        json!({"name":"Full","path":"all-branches"}),
+        json!({"name":"Main","path":"one-branch","branches":"main"}),
+    ] {
+        let fork = api(
+            &base,
+            &format!("{path}/fork"),
+            &peer,
+            "POST",
+            Some(input),
+            201,
+        );
+        verify(&fork, &peer);
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn full_project_reports_saved_update_time_after_description_and_visibility_changes() {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let reader = auth_for(&db, "reader");
+    let (_app, base) = serve(db.forge(), root.path());
+    let created = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"project-date","visibility":"public"})),
+        201,
+    );
+    let id = created["id"].as_i64().unwrap();
+    let path = format!("/api/v4/projects/{id}");
+    let read = |route: &str| api(&base, route, &owner, "GET", None, 200);
+    let check = |response: &Value| {
+        let sql = format!(
+            r#"SELECT to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                FROM projects WHERE api_id={id}"#
+        );
+        let saved = checked(Command::new("psql").args([
+            "-XAtqw",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            db.dsn.as_str(),
+            "-c",
+            &sql,
+        ]));
+        let stamp = std::str::from_utf8(&saved).unwrap().trim();
+        assert_eq!(stamp.len(), 24);
+        assert_eq!(response["updated_at"], stamp);
+        let detail = read(&path);
+        let list = read("/api/v4/projects?search=project-date");
+        assert_eq!(detail["updated_at"], stamp);
+        assert_eq!(list[0]["id"], id);
+        assert_eq!(list[0]["updated_at"], stamp);
+        let simple = read("/api/v4/projects?search=project-date&simple=true");
+        assert_eq!(simple[0]["id"], id);
+        assert!(simple[0].get("updated_at").is_none());
+        chrono::DateTime::parse_from_rfc3339(stamp).unwrap()
+    };
+    let initial = check(&created);
+    let (status, guest) = request(&base, &path, &[]);
+    assert_eq!(status, 200);
+    assert!(
+        serde_json::from_str::<Value>(&guest)
+            .unwrap()
+            .get("updated_at")
+            .is_none()
+    );
+
+    let edit = |body| api(&base, &path, &owner, "PUT", Some(body), 200);
+    let description = edit(json!({"description":"Updated description"}));
+    assert_eq!(description["description"], "Updated description");
+    let changed = check(&description);
+    assert!(changed > initial);
+    let public = api(&base, &path, &reader, "GET", None, 200);
+    assert_eq!(public["updated_at"], description["updated_at"]);
+
+    let visibility = edit(json!({"visibility":"private"}));
+    assert_eq!(visibility["visibility"], "private");
+    assert_eq!(visibility["description"], "Updated description");
+    assert!(check(&visibility) > changed);
+    assert_eq!(request(&base, &path, &[]).0, 404);
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn owner_updates_project_visibility_with_live_access_and_unchanged_refs() {
     let scratch = tempfile::tempdir().unwrap();

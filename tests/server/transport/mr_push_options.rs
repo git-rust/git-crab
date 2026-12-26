@@ -101,6 +101,7 @@ fn persists_merge_requests_created_and_modified_by_real_git_push_options() {
     let updated = api.get(&merge_requests);
     assert_eq!(updated[0]["iid"], mr["iid"]);
     assert_eq!(updated[0]["title"], "Updated over SSH");
+    assert_eq!(updated[0]["description"], "First\nSecond");
     assert_labels(&updated[0], ["Issue triage", "Ready"]);
 
     let third = commit("Request a missing target");
@@ -132,12 +133,13 @@ fn persists_merge_requests_created_and_modified_by_real_git_push_options() {
     );
     let rows = api.get(&merge_requests);
     let owner_review = by_title(&rows, "Owner review");
+    assert_eq!(owner_review.get("description"), Some(&Value::Null));
+    let path = format!("{merge_requests}/{}", owner_review["iid"]);
     commit("Developer push");
     push_ssh("HEAD:owner-topic", &["mr.title=Unauthorized edit"]);
-    assert_eq!(
-        api.get(&format!("{merge_requests}/{}", owner_review["iid"]))["title"],
-        "Owner review",
-    );
+    let unchanged = api.get(&path);
+    assert_eq!(unchanged["title"], "Owner review");
+    assert_eq!(unchanged.get("description"), Some(&Value::Null));
 
     // Replay a recorded push after shutdown to model a lost filesystem acknowledgement.
     let query = format!(
@@ -174,9 +176,15 @@ fn persists_merge_requests_created_and_modified_by_real_git_push_options() {
 
     let (_app, restarted_base) = serve(postgres.forge(), root);
     assert!(!pending.exists());
-    let rows = Api::new(&restarted_base, &owner).get(&merge_requests);
+    let api = Api::new(&restarted_base, &owner);
+    let rows = api.get(&merge_requests);
     assert_eq!(rows.as_array().unwrap().len(), 2);
     assert_eq!(by_title(&rows, "Updated over SSH")["iid"], mr["iid"]);
+    assert_eq!(api.get(&path).get("description"), Some(&Value::Null));
+    let edited = api.put(&path, json!({"description":""}));
+    assert_eq!(edited["description"], "");
+    let peer = Api::new(&restarted_base, &writer);
+    assert_eq!(peer.get(&path)["description"], "");
 }
 
 fn assert_labels(merge_request: &Value, expected: [&str; 2]) {

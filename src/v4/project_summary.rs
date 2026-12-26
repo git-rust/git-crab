@@ -58,6 +58,7 @@ struct Meta {
     packages_enabled: bool,
     package_registry_level: crate::package_policy::Level,
     container_expiration_policy: Option<Value>,
+    project_notification_level: Option<i32>,
     container_registry_access_level: super::ci_visibility::Level,
     pipeline_variable_role: crate::ci::OverrideRole,
     ci_allow_fork_pipelines_to_run_in_parent_project: bool,
@@ -74,6 +75,7 @@ struct Meta {
     id: Uuid,
     topics: Vec<String>,
     created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
     last_activity_at: DateTime<Utc>,
     star_count: i64,
     forks_count: i64,
@@ -154,10 +156,13 @@ pub(super) async fn page(
     simple: bool,
 ) -> WebResult<Vec<Value>> {
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
-    let metadata:Vec<Meta>=sqlx::query_as("SELECT p.id,p.wiki_access_level AS wiki_level,p.pages_access_level,p.snippets_access_level AS snippets_level,p.archived,(p.deletion_marked_at AT TIME ZONE 'UTC')::date deletion_date,p.topics,p.pipeline_variable_role,p.build_timeout,p.ci_separated_caches,p.public_jobs,p.builds_access_level,p.merge_requests_access_level,p.repository_access_level,p.releases_access_level,p.packages_enabled,p.package_registry_level,p.created_at,p.last_activity_at,
+    let metadata:Vec<Meta>=sqlx::query_as("SELECT p.id,p.wiki_access_level AS wiki_level,p.pages_access_level,p.snippets_access_level AS snippets_level,p.archived,(p.deletion_marked_at AT TIME ZONE 'UTC')::date deletion_date,p.topics,p.pipeline_variable_role,p.build_timeout,p.ci_separated_caches,p.public_jobs,p.builds_access_level,p.merge_requests_access_level,p.repository_access_level,p.releases_access_level,p.packages_enabled,p.package_registry_level,p.created_at,p.updated_at,p.last_activity_at,
         p.issues_access_level,coalesce(p.lfs_enabled,n.lfs_enabled) AS lfs_enabled,
         CASE WHEN $2<>'' THEN forge_project_open_issues_count(p.id,$2) END AS open_issues_count,
         CASE WHEN NOT p.description_is_null THEN p.description END AS description,
+        CASE coalesce(notifications.level,'global')
+            WHEN 'disabled' THEN 0 WHEN 'participating' THEN 1 WHEN 'watch' THEN 2
+            WHEN 'global' THEN 3 WHEN 'mention' THEN 4 WHEN 'custom' THEN 5 END AS project_notification_level,
         (SELECT count(*) FROM project_stars s WHERE s.project_id=p.id) AS star_count,
         (SELECT count(*) FROM project_forks f JOIN forge_readable_projects($2) child ON child.id=f.project_id
          WHERE f.parent_id=p.id) AS forks_count,
@@ -166,6 +171,8 @@ pub(super) async fn page(
         p.keep_latest_artifact AND (SELECT keep_latest_artifact FROM ci_artifact_settings WHERE singleton) AS keep_latest_artifact,
         coalesce(reg.settings || jsonb_build_object('next_run_at',reg.next_run_at), receipt.container_expiration_policy) AS container_expiration_policy
         FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+        LEFT JOIN account_scoped_notification_settings notifications ON notifications.username=$2
+            AND notifications.project_id=p.id AND notifications.namespace_id IS NULL
         LEFT JOIN gitlab_project_policy_imports receipt ON receipt.target_project=p.id
         LEFT JOIN container_registry_expiration_policies reg ON reg.project_id=p.id
         WHERE p.id=ANY($1)")
@@ -183,7 +190,11 @@ pub(super) async fn page(
         if !simple {
             if p.code_visible() {
                 let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
-                row["empty_repo"] = json!(!repo.has_visible_refs().await?);
+                let empty = !repo.has_visible_refs().await?;
+                row["empty_repo"] = json!(empty);
+                if empty {
+                    row["readme_url"] = Value::Null;
+                }
             }
             row["shared_with_groups"] = shares.remove(&p.id).unwrap_or_else(|| json!([]));
             row["lfs_enabled"] = json!(meta.lfs_enabled);
@@ -194,6 +205,12 @@ pub(super) async fn page(
             row["wiki_access_level"] = json!(meta.wiki_level);
             row["pages_access_level"] = json!(meta.pages_access_level);
             if !viewer.is_empty() {
+                // Project and fork initialization pin SHA-1, and repository imports require it.
+                row["repository_object_format"] = json!("sha1");
+                row["updated_at"] = Value::String(
+                    meta.updated_at
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                );
                 row["issues_access_level"] = json!(meta.issues_access_level);
                 row["issues_enabled"] = json!(meta.open_issues_count.is_some());
                 if let Some(count) = meta.open_issues_count {
@@ -204,6 +221,10 @@ pub(super) async fn page(
             row["snippets_access_level"] = json!(meta.snippets_level);
             if !viewer.is_empty() {
                 row["releases_access_level"] = json!(meta.releases_access_level);
+                if p.direct_level.is_some() {
+                    row["permissions"]["project_access"]["notification_level"] =
+                        json!(meta.project_notification_level);
+                }
             }
             if !viewer.is_empty()
                 && let Some(level) = meta.repository_access_level
@@ -216,15 +237,42 @@ pub(super) async fn page(
             {
                 row["public_jobs"] = json!(public_jobs);
                 row["builds_access_level"] = json!(builds_access_level);
+                // Feature availability is distinct from permission to read individual jobs.
+                let jobs_enabled = match builds_access_level {
+                    super::ci_visibility::Level::Disabled => false,
+                    super::ci_visibility::Level::Private => p
+                        .direct_level
+                        .max(p.group_level)
+                        .is_some_and(|level| level >= 10),
+                    super::ci_visibility::Level::Enabled => true,
+                };
+                row["jobs_enabled"] = json!(jobs_enabled);
             }
-            if !viewer.is_empty()
-                && let Some(level) = meta.merge_requests_access_level
-            {
-                row["merge_requests_access_level"] = json!(level);
-                row["merge_requests_enabled"] = json!(super::merge_request_access::permits(
-                    level,
-                    p.direct_level.max(p.group_level)
-                ));
+            if !viewer.is_empty() {
+                let api = format!("{}api/v4/projects/{}", app.origin, p.api_id);
+                // Only advertise project routes served by this REST API.
+                let mut links = json!({
+                    "self": api,
+                    "repo_branches": format!("{api}/repository/branches"),
+                    "labels": format!("{api}/labels"),
+                    "events": format!("{api}/events"),
+                    "members": format!("{api}/members"),
+                });
+                if meta.open_issues_count.is_some() {
+                    links["issues"] = json!(format!("{api}/issues"));
+                }
+                if let Some(level) = meta.merge_requests_access_level {
+                    let enabled = super::merge_request_access::permits(
+                        level,
+                        p.direct_level.max(p.group_level),
+                    );
+                    row["merge_requests_access_level"] = json!(level);
+                    row["merge_requests_enabled"] = json!(enabled);
+                    if enabled {
+                        links["merge_requests"] = json!(format!("{api}/merge_requests"));
+                    }
+                }
+                row["_links"] = links;
             }
         }
         if !simple && matches!(p.role.as_str(), "owner" | "maintainer") {
@@ -233,8 +281,6 @@ pub(super) async fn page(
             row["ci_forward_deployment_enabled"] = json!(meta.ci_forward_deployment_enabled);
             row["ci_forward_deployment_rollback_allowed"] =
                 json!(meta.ci_forward_deployment_rollback_allowed);
-            row["packages_enabled"] = json!(meta.packages_enabled);
-            row["package_registry_access_level"] = json!(meta.package_registry_level);
             row["ci_pipeline_variables_minimum_override_role"] = json!(meta.pipeline_variable_role);
             row["build_timeout"] =
                 json!(meta.build_timeout.unwrap_or(crate::ci::DEFAULT_JOB_TIMEOUT));
@@ -242,6 +288,8 @@ pub(super) async fn page(
             row["keep_latest_artifact"] = json!(meta.keep_latest_artifact);
         }
         if !simple && !viewer.is_empty() {
+            row["packages_enabled"] = json!(meta.packages_enabled);
+            row["package_registry_access_level"] = json!(meta.package_registry_level);
             if let Some(policy) = &meta.container_expiration_policy {
                 row["container_expiration_policy"] = policy.clone();
             } else if app.registry_signer.is_some() {
