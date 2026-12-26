@@ -232,7 +232,9 @@ impl Issue {
     }
 
     fn project_json(&self, app: &App, ctx: &Context) -> Value {
-        let mut body = self.json(app, ctx);
+        // API::Entities::Issue omits the client-specific user_permissions extension.
+        let path = format!("{}/{}", ctx.project.owner, ctx.project.name);
+        let mut body = self.entity(app, &path, ctx.project.api_id);
         body["task_completion_status"] = json!(
             super::graphql::TaskCompletionStatus::from_description(&self.description)
         );
