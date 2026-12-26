@@ -175,7 +175,7 @@ fn empty_project_readme_is_explicit_null_for_code_readers() {
             check(&api(base, &path, reader, "GET", None, 200));
             check(&api(base, &path, owner, "GET", None, 200));
 
-            // A Guest can still see the project, but not repository metadata.
+            // A Guest sees repository state on a full response, without a README URL.
             api(
                 base,
                 &format!("{path}/members/{}", peer["id"]),
@@ -186,6 +186,8 @@ fn empty_project_readme_is_explicit_null_for_code_readers() {
             );
             let guest = api(base, &path, reader, "GET", None, 200);
             assert!(guest.get("readme_url").is_none());
+            assert!(guest.get("default_branch").is_none());
+            assert_eq!(guest["empty_repo"], true);
         },
     );
 }
@@ -314,10 +316,13 @@ fn readme_cache_tracks_branch_changes_deletions_and_lost_code_access() {
         &format!("{scope}/members/{peer}"),
         json!({"access_level":10}),
     );
-    for row in rows() {
-        for field in ["readme_url", "default_branch", "empty_repo"] {
-            assert!(row.get(field).is_none());
-        }
+    let [detail, listed, simple] = rows();
+    for row in [&detail, &listed, &simple] {
+        assert!(row.get("readme_url").is_none());
+        assert!(row.get("default_branch").is_none());
     }
+    assert_eq!(detail["empty_repo"], false);
+    assert_eq!(listed["empty_repo"], false);
+    assert!(simple.get("empty_repo").is_none());
     assert!(owner.get(&scope)["readme_url"].is_string());
 }
