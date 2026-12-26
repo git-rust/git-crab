@@ -896,6 +896,45 @@ fn issue_resource_history_preserves_add_remove_and_restricts_confidential_items(
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_issue_checklist_fields_follow_ce_semantics() {
+    with_project(|api, reader, project| {
+        let listing = format!("{project}/issues");
+        let created = api.post(&listing, json!({"title":"Verify guide"}));
+        let issue = format!("{listing}/{}", created["iid"]);
+        let check = |row: &Value, status: Option<&str>, count: i32| {
+            assert_eq!(row["id"], created["id"]);
+            assert_eq!(row["has_tasks"].as_bool(), Some(count == 0));
+            assert_eq!(row.get("task_status"), status.map(|s| json!(s)).as_ref());
+            assert_eq!(row["task_completion_status"]["count"], count);
+        };
+        check(&created, Some(""), 0);
+        reader.expect("GET", &issue, None, 404);
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&issue), Some(""), 0);
+        for (description, status, count) in [
+            (
+                "No remaining checklist",
+                Some("0 of 0 checklist items completed"),
+                0,
+            ),
+            ("- [x] Build\n- [ ] Verify", None, 2),
+            ("- [x] Build\n- [x] Verify", None, 2),
+            ("", Some(""), 0),
+        ] {
+            let changed = api.put(&issue, json!({"description":description}));
+            check(&changed, status, count);
+            check(&reader.get(&issue), status, count);
+            let rows = api.get(&listing);
+            check(&rows[0], status, count);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_and_merge_request_progress_tracks_description_tasks() {
     with_project(|api, outsider, project| {
         let empty = json!({"count":0,"completed_count":0});
