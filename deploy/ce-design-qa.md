@@ -39,6 +39,15 @@ with a positive note count in a new design-list response. The separate API
 replay uses `testfile.png`. An absent project, even due to
 upstream cleanup, leaves this postcondition unverified and fails the job.
 
+For a failed RSpec example, `qa.failure_step` identifies the innermost
+frame from the pinned spec and `qa.failure_kind` classifies
+the exception. The group and project factories share a source line, so
+`group-or-project-setup` cannot distinguish them. An unknown location
+or exception class yields `unknown` in the corresponding field. These
+categories do not establish the cause. No paths, stack frames, exception
+text or class names are published. A failed example skips the separate
+annotation readback and leaves `annotated=false`.
+
 Accept only a zero exit with both side records showing `verified_uploads=2`,
 `qa.status=passed`, `annotated=true` and verified CE cleanup. Keep the
 candidate and fixture hashes, exact revisions, RSpec digests and counts.

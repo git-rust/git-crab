@@ -20,7 +20,8 @@ class DesignChecks(unittest.TestCase):
         def result(rows, summary=totals, console=started, code=0):
             return qa.verify_example(json.dumps({"examples": rows, "summary": summary}).encode(), console, code)
 
-        self.assertEqual(result([item])["status"], "passed")
+        passed = result([item])
+        self.assertEqual(passed["status"], "passed")
         for rows in ([], [item, item], [item | {"id": "wrong"}], [item | {"status": "pending"}]):
             with self.assertRaises(ValueError):
                 result(rows)
@@ -31,6 +32,52 @@ class DesignChecks(unittest.TestCase):
                 result([item], **kwargs)
         skipped = result([item | {"status": "pending"}], totals | {"pending_count": 1}, b"")
         self.assertEqual((skipped["status"], skipped["started"]), ("pending", 0))
+        for row in (passed, skipped):
+            self.assertFalse({"failure_step", "failure_kind"} & row.keys())
+
+    def failed_example(self, exception):
+        item = {"id": qa.EXAMPLE, "status": "failed", "full_description": "synthetic example",
+                "exception": exception}
+        totals = {"example_count": 1, "failure_count": 1, "pending_count": 0, "errors_outside_of_examples_count": 0}
+        raw = json.dumps({"examples": [item], "summary": totals}).encode()
+        return qa.verify_example(raw, b"Starting test: synthetic example\n", 1)
+
+    def test_failure_uses_innermost_pinned_frame_and_only_fixed_categories(self):
+        for line, step in ((7, "image-fixture"), (11, "issue-setup"), (13, "group-or-project-setup"),
+                           (18, "sign-in"), (22, "visit-issue"), (24, "load-work-item"),
+                           (25, "upload"), (26, "open-design"),
+                           (27, "add-annotation"), (29, "check-annotation")):
+            exception = {"class": "QA::Resource::Errors::ResourceFabricationFailedError",
+                         "message": "private-secret", "backtrace": [
+                             "/private/secret.rb:42", f"{qa.SPEC}:{line}:in 'private-secret'", f"{qa.SPEC}:22"]}
+            row = self.failed_example(exception)
+            self.assertEqual((row["failure_step"], row["failure_kind"]), (step, "resource-creation"))
+            self.assertNotIn("secret", json.dumps(row))
+            self.assertNotIn(qa.SPEC, json.dumps(row))
+            self.assertNotIn(exception["class"], json.dumps(row))
+
+    def test_known_failure_step_and_kind_are_independent(self):
+        row = self.failed_example({"class": "QA::Runtime::User::InvalidCredentialsError"})
+        self.assertEqual((row["failure_step"], row["failure_kind"]), ("unknown", "authentication"))
+        row = self.failed_example({"class": "secret", "backtrace": [f"{qa.SPEC}:29"]})
+        self.assertEqual((row["failure_step"], row["failure_kind"]), ("check-annotation", "unknown"))
+        self.assertNotIn("secret", json.dumps(row))
+
+    def test_failure_diagnostics_do_not_copy_untrusted_exception_data_or_change_result(self):
+        for exception in (None, ["secret"], {"class": [], "backtrace": {}},
+                          {"class": "Capybara::ElementNotFound-secret", "message": f"{qa.SPEC}:18",
+                           "backtrace": [None, f"/secret/{qa.SPEC}:13", f"{qa.SPEC}:18x"]},
+                          {"class": "secret", "backtrace": [f"{qa.SPEC}:999", f"{qa.SPEC}:22"]}):
+            row = self.failed_example(exception)
+            self.assertEqual((row["failure_step"], row["failure_kind"]), ("unknown", "unknown"))
+            with patch.object(qa, "replay", side_effect=[1, 2]), patch("builtins.print") as output, \
+                    patch.object(qa, "browser", return_value=({}, row)), patch.object(qa, "annotated") as annotated:
+                self.assertFalse(qa.measure("forge", None, {"list": ""}, b"", ("base", "x", "x", "x", "x")))
+                annotated.assert_not_called()
+                public = output.call_args.args[0]
+                self.assertNotIn("secret", public)
+                self.assertNotIn(qa.SPEC, public)
+                self.assertEqual(json.loads(public)["qa"]["status"], "failed")
 
     def test_exact_wire_parts_and_byte_identity(self):
         png = b"\x89PNG\r\n\x1a\n\x00\xff"
