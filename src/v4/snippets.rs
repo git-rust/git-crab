@@ -2,6 +2,7 @@ mod files;
 pub(super) mod graphql;
 pub(crate) mod import;
 mod notes;
+pub(super) use notes::award_target;
 mod project;
 pub(crate) mod receive;
 mod web;

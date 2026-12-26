@@ -239,27 +239,38 @@ pub(crate) async fn finish_initial_default(app: &App, repo: &Repo) -> Result<Opt
     Ok(Some(branch))
 }
 
+fn branch_exists(repo: &Path, branch: &str) -> Result<bool> {
+    let status = crate::projects::git()
+        .into_std()
+        .arg("--git-dir")
+        .arg(repo)
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            "--",
+            &format!("refs/heads/{branch}"),
+        ])
+        .status()?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => anyhow::bail!("could not inspect branch"),
+    }
+}
+
 fn initial_branch(repo: &Path) -> Result<Option<String>> {
     let head = std::fs::read_to_string(repo.join("HEAD"))?;
     let configured = head.trim_ascii_end().strip_prefix("ref: refs/heads/");
-    let git = || {
-        let mut command = crate::projects::git().into_std();
-        command.arg("--git-dir").arg(repo);
-        command
-    };
     for candidate in configured.into_iter().chain(["main", "master"]) {
-        let reference = format!("refs/heads/{candidate}");
-        match git()
-            .args(["show-ref", "--verify", "--quiet", &reference])
-            .status()?
-            .code()
-        {
-            Some(0) => return Ok(Some(candidate.to_owned())),
-            Some(1) => {}
-            _ => anyhow::bail!("could not inspect candidate default branch"),
+        if branch_exists(repo, candidate)? {
+            return Ok(Some(candidate.to_owned()));
         }
     }
-    let first = git()
+    let first = crate::projects::git()
+        .into_std()
+        .arg("--git-dir")
+        .arg(repo)
         .args([
             "for-each-ref",
             "--sort=refname",
@@ -446,6 +457,11 @@ pub enum DeployKeys {
 
 pub enum Change {
     Ensure,
+    LegacyProtect {
+        developers_can_push: Option<bool>,
+        developers_can_merge: Option<bool>,
+    },
+    LegacyUnprotect,
     Create(Access),
     Remove {
         require_existing: bool,
@@ -477,12 +493,41 @@ pub async fn change(repo: &Repo, pattern: String, change: Change) -> WebResult<O
     tokio::task::spawn_blocking(move || {
         let dir = File::open(&path).map_err(internal)?;
         dir.lock().map_err(internal)?;
+        // Unlike the rule API, the legacy routes target a real, literal branch.
+        // Check under the same lock that excludes ref deletion through receive-pack.
+        if matches!(
+            change,
+            Change::LegacyProtect { .. } | Change::LegacyUnprotect
+        ) && !branch_exists(&path, &pattern).map_err(internal)?
+        {
+            return Err(WebError(StatusCode::NOT_FOUND, "404 Branch Not Found"));
+        }
         let (mut rules, receipt) = load_with_receipt(&path).map_err(internal)?;
         let existing = rules.get(&pattern).cloned();
         let mut pattern = pattern;
         let value = match change {
             Change::Ensure if existing.is_some() => return Ok(existing),
             Change::Ensure => Some(Access::legacy()),
+            Change::LegacyProtect {
+                developers_can_push,
+                developers_can_merge,
+            } => {
+                let mut access = existing.unwrap_or_else(|| Access {
+                    push_access_level: 40,
+                    ..Access::legacy()
+                });
+                // CE replaces only the access levels named in the legacy request.
+                if let Some(allow) = developers_can_push {
+                    access.push_access_level = if allow { 30 } else { 40 };
+                    access.deploy_key_ids.clear();
+                }
+                if let Some(allow) = developers_can_merge {
+                    access.merge_access_level = if allow { 30 } else { 40 };
+                }
+                Some(access)
+            }
+            Change::LegacyUnprotect if existing.is_none() => return Ok(None),
+            Change::LegacyUnprotect => None,
             Change::Create(rule) => {
                 if existing.is_some() {
                     return Err(WebError(
