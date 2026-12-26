@@ -193,6 +193,17 @@ class ReviewSource(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     reviews.check_denied(paths, lambda path: status if path == affected else 403)
 
+    def test_rewritten_heads_have_no_surviving_project_ref(self):
+        branch = {"name": "main", "commit": {"id": "a" * 40}}
+        extra = {"name": "hidden-copy", "commit": {"id": "b" * 40}}
+        reviews.check_remaining_refs([branch], [], "main", "a" * 40)
+        for branches, tags in (
+            ([], []), ([branch, extra], []), ([branch], [extra]), ([extra], []),
+            ([branch | {"commit": extra["commit"]}], []),
+        ):
+            with self.assertRaises(ValueError):
+                reviews.check_remaining_refs(branches, tags, "main", "a" * 40)
+
     def test_force_push_is_a_rewrite_with_a_lease(self):
         with tempfile.TemporaryDirectory() as work:
             checkout = Path(work) / "work"
@@ -278,7 +289,8 @@ class ReviewSource(unittest.TestCase):
         detail = review | {"state": "closed", "closed_by": {"id": 7}, "closed_at": closed, "updated_at": closed,
                            "sha": "c" * 40, "diff_refs": refs}
         row = original | {"author_id": 6, "updated_at": closed, "inline_diffs": [
-            {"base_commit_sha": "a" * 40, "start_commit_sha": "a" * 40, "head_commit_sha": "c" * 40}]}
+            {"base_commit_sha": "a" * 40, "start_commit_sha": "a" * 40, "head_commit_sha": "c" * 40,
+             "created_at": "2026-03-01T08:31:00.998765Z"}]}
         common = {"id": 30, "state": "closed", "created_at": closed,
                   "source_commit": None, "source_merge_request_id": None}
         saved = common | {"merge_request_id": 41, "issue_id": None, "user_id": 7,
@@ -291,7 +303,8 @@ class ReviewSource(unittest.TestCase):
         check()
         for change in ({"author": {"id": 7}}, {"closed_by": {"id": 6}}, {"project_id": 12}, {"iid": 2},
                        {"diff_refs": refs | {"head_sha": "b" * 40}},
-                       {"target_branch": "other"}, {"state": "opened"}, {"updated_at": created}, {"sha": "b" * 40}):
+                       {"target_branch": "other"}, {"state": "opened"}, {"updated_at": created}, {"sha": "b" * 40},
+                       {"closed_at": created}):
             with self.assertRaises(ValueError):
                 check(info=detail | change)
         for change in ({"user_id": 6}, {"issue_id": 41}, {"merge_request_id": 42},
@@ -299,6 +312,8 @@ class ReviewSource(unittest.TestCase):
                        {"created_at": created}, {"source_commit": "a" * 40}, {"source_merge_request_id": 1}):
             with self.assertRaises(ValueError):
                 check(sql=saved | change)
+        with self.assertRaises(ValueError):
+            check(sql=saved | {"created_at": created}, events=[event | {"created_at": created}])
         for changed in ([], [event, event], [event | {"resource_type": "Issue"}], [event | {"id": 31}]):
             with self.assertRaises(ValueError):
                 check(events=changed)
