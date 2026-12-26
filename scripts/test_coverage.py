@@ -15,6 +15,30 @@ class CoverageTest(unittest.TestCase):
                 package = tomllib.loads((coverage.ROOT / manifest).read_text())["package"]
                 self.assertEqual(package["name"], name)
 
+    def test_manual_bridge_uses_local_server_once(self):
+        with patch.object(coverage.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b'{"revocation_checked": true, "target_pipelines": 2}'
+            result = coverage.run_manual_bridge()
+            run.assert_called_once_with(
+                [coverage.sys.executable, "-E", "tests/compat/ci_manual_bridge_access.py"],
+                capture_output=True,
+            )
+            self.assertIn("manual bridge", result)
+            self.assertIn("seconds", result)
+
+    def test_manual_bridge_failure_hides_the_fixture(self):
+        with patch.object(coverage.subprocess, "run") as run:
+            for status, output in [(1, b"private fixture data"), (0, b"private fixture data"),
+                                   (0, b"{}"), (0, b'{"target_pipelines": 2}')]:
+                with self.subTest(status=status, output=output):
+                    run.return_value.returncode = status
+                    run.return_value.stdout = output
+                    run.return_value.stderr = b"private stderr"
+                    with self.assertRaises(RuntimeError) as error:
+                        coverage.run_manual_bridge()
+                    self.assertNotIn("private", str(error.exception))
+
     def test_round_trip_shared_lines(self):
         records = [
             f"SF:{coverage.ROOT}/src/shared.rs", "DA:7,0", "DA:9,0",
