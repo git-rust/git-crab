@@ -31,6 +31,24 @@ python3 tests/compat/run.py . "$CE_CHECKOUT" --output "$OUT/forge-schemas"
 python3 tests/compat/run.py . "$CE_CHECKOUT" --base "$CE_URL" --label ce --output "$OUT/ce-schemas"
 ```
 
+## Project summary and README
+
+Run the API contract with the local PostgreSQL tools on `PATH`. It checks the empty project, stars, topics, README URL, Markdown precedence, plain text fallback, file contents and local activity timestamp. The Rust `project_summary_links_load_safe_markdown_and_plain_readme_viewers` regression in Quality follows the URL into the blob viewer and checks escaping.
+
+```sh
+python3 -B tests/compat/project_summary.py
+python3 -B tests/compat/project_summary.py --base "$CE_URL"
+```
+
+The [packaged browser tier](../../CONTRIBUTING.md#integration-and-browser-tests) needs Playwright and Chromium. Run it against the default embedded archive and repeat with `FORGE_STOCK_ASSETS_DIR` for an external repository asset package. For CE, supply the disposable project owner's `QA_USERNAME` and `QA_TOKEN` and a second ordinary account's `QA_PEER_USERNAME`, `QA_PEER_PASSWORD` and `QA_PEER_TOKEN` in the environment. The script creates a public project, adds the second account as Reporter, changes visibility to private, revokes the grant and schedules project deletion.
+
+```sh
+python3 -B tests/compat/project_summary.py --browser
+python3 -B tests/compat/project_summary.py --browser --base "$CE_URL"
+```
+
+The blob page loads its viewer after navigation. Compare the signed-out and Reporter results for the empty page, heading, body, file selection, navigation and script safety inside the viewer. Check private denial after removal separately. A pass of the API contract leaves the browser comparison open.
+
 ## REST routes
 
 Set `CE_CONTAINER` to the running CE container and `CE_CAPTURE` to the [Chromium capture](../visual/README.md#ce-page-contracts) at `contracts-ce/controls.json`. Export the Grape route registrations and match them to GitCrab handlers, upstream docs, request specs and browser traffic. Compare the raw and normalized registry checksums between runs.
@@ -123,20 +141,55 @@ node tests/compat/graphql_catalog.cjs --upstream "$CE_CHECKOUT" \
   --ce-browser-capture "$CE_CAPTURE" --output "$OUT/graphql-catalog.json"
 ```
 
-### Check permissions with browser operations
+### Compare schema signatures and validate documents
 
-Extract the queries from CE source and run the same tests locally and on CE. On CE, disable mail delivery and supply `QA_TOKEN` for the project owner and `QA_PEER_TOKEN` for a non-admin user with no initial project access. Each run creates a private project.
+Use the original CE introspection and catalog with the digests in the [pinned controls](../fixtures/ce-19.6.2/ce-graphql-19.6.2.json). Keep fresh captures separate. The root comparison reads the introspection JSON directly and checks every pinned root name. It preserves list and nullability wrappers, explicit null defaults, optional arguments and field deprecation reasons. The raw counts are 176 CE queries, 733 mutations and 44 subscriptions. Inspect missing and additional roots as well as signature changes.
 
 ```sh
-node tests/compat/graphql_catalog.cjs --browser-operations --upstream "$CE_CHECKOUT" \
-  --graphql-module "$CE_CHECKOUT/node_modules/graphql" --output "$OUT/page-operations.json"
-export FORGE_TEST_GRAPHQL_OPERATIONS="$OUT/page-operations.json"
-unset FORGE_TEST_CE_URL
-cargo test --locked --test server -- --ignored \
-  graphql_browser:: mr_work_item_relations:: work_item_widgets::widget_resources
-FORGE_TEST_CE_URL="$CE_URL" cargo test --locked --test server -- --ignored \
-  graphql_browser:: mr_work_item_relations:: work_item_widgets::widget_resources
+node --test tests/compat/graphql_catalog.test.cjs
+node tests/compat/graphql_catalog.cjs --compare-roots \
+  --ce-introspection "$CONTROL/ce-schema.json" --forge-introspection "$OUT/forge-schema.json" \
+  --output "$OUT/graphql-roots.json"
+node tests/compat/graphql_catalog.cjs --upstream "$CE_CHECKOUT" \
+  --graphql-module "$CE_CHECKOUT/node_modules/graphql" \
+  --ce-introspection "$CONTROL/ce-schema.json" --forge-introspection "$OUT/forge-schema.json" \
+  --validate-operations "$CONTROL/graphql-catalog.json" --output "$OUT/graphql-validation.json"
+jq '.totals' "$OUT/graphql-roots.json"
+jq '{catalog_documents, documents_validated, requests_executed, totals}' "$OUT/graphql-validation.json"
 ```
+
+The catalog lists 991 operations. Client-only and unresolved documents receive separate statuses and do not count as validated. Validation executes zero requests. GitCrab currently exposes only the reviewer update subscription through [the cable endpoint](../../src/v4/graphql/cable.rs). The browser HTTP replay below does not exercise streaming delivery or close the remaining subscription gaps.
+
+### Check permissions with browser operations
+
+For the fast local two-query check, leave `FORGE_TEST_CE_URL`, `FORGE_TEST_GRAPHQL_OPERATIONS`, `FORGE_TEST_GRAPHQL_RUN` and `FORGE_TEST_GRAPHQL_EVIDENCE` unset. Run `cargo test --locked --test server graphql_browser::browser_queries_on_private_project -- --ignored`.
+
+For paired evidence, use a clean candidate checkout and a fresh output directory outside Git. Disable CE mail delivery and supply `QA_TOKEN` for the project owner and `QA_PEER_TOKEN` for a non-admin user with no initial project access. Each side creates a private project. The local side starts its own server. The CE side checks the FOSS version and revision. Both record the candidate SHA and the digest of the candidate executable.
+
+```sh
+set -eu
+test -z "$(git status --porcelain)"
+export E8_FORGE_SHA=$(git rev-parse HEAD)
+export FORGE_TEST_GRAPHQL_RUN=$(node -p 'require("node:crypto").randomUUID()')
+export FORGE_TEST_GRAPHQL_OPERATIONS="$OUT/page-operations.json"
+node tests/compat/graphql_catalog.cjs --browser-operations --paired --upstream "$CE_CHECKOUT" \
+  --graphql-module "$CE_CHECKOUT/node_modules/graphql" --output "$FORGE_TEST_GRAPHQL_OPERATIONS"
+unset FORGE_TEST_CE_URL
+FORGE_TEST_GRAPHQL_EVIDENCE="$OUT/forge-responses.json" \
+  cargo test --locked --test server -- --ignored \
+    graphql_browser:: mr_work_item_relations:: work_item_widgets::widget_resources
+FORGE_TEST_GRAPHQL_EVIDENCE="$OUT/ce-responses.json" FORGE_TEST_CE_URL="$CE_URL" \
+  cargo test --locked --test server -- --ignored \
+    graphql_browser:: mr_work_item_relations:: work_item_widgets::widget_resources
+node tests/compat/graphql_catalog.cjs --compare-responses --upstream "$CE_CHECKOUT" \
+  --graphql-module "$CE_CHECKOUT/node_modules/graphql" \
+  --ce-responses "$OUT/ce-responses.json" --forge-responses "$OUT/forge-responses.json" \
+  --output "$OUT/browser-results.json"
+```
+
+Each side executes the 66 captured queries as the owner and again after revoking the peer. The additional `mergeRequestSetSubscription` sidebar mutation runs three times as a Reporter and once after removal. REST reads check the persisted preference and the owner's unchanged state. The total is 136 measured requests per side, excluding setup, readiness and independent verification. Evidence contains operation names, supplied variable types, root visibility, page sizes, page flags, cursor presence and expected errors. The known CE missing field in `projectGenerateDescriptionPermissions` receives its own status. Any unexpected GraphQL error fails even on HTTP 200.
+
+The comparison reconstructs the bundle from pinned source and rejects incomplete, duplicated or mismatched evidence. Keep the two endpoint reports private. A missing bundle, missing role, failed mutation, unexpected disclosure, pagination difference or skipped test prevents a successful paired result.
 
 ## Runner registration
 
