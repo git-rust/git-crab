@@ -134,6 +134,10 @@ on fresh data. All six reported the same GitCrab binary SHA-256,
 | [Diff](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253611) | Both sides passed diff readiness and the changed and unchanged blob checks once. |
 | [GraphQL](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253613) | Failed. Both sides completed 136 requests. In static validation, 66 of 67 documents passed against both live schemas. Only GitCrab accepted `workspaceAutocompleteUsersSearch`. Of 953 CE root signatures, 32 matched, 80 differed and 841 were missing. |
 
+The GraphQL response comparison found 133 matches and two known CE missing-field
+responses. The remaining pair differed for the owner's `workItemNotesByIid`
+request. The run did not establish the cause.
+
 The [REST client](https://github.com/git-rust/git-crab/blob/999b35422ac88e0462e58d0756767eac670c1443/tests/compat/route_observations.py)
 verified project and group Asana updates, a raw job artifact on a branch containing a slash
 and file HEAD with eight metadata headers. It checked denials and read back stored data.
