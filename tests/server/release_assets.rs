@@ -842,7 +842,10 @@ fn project_overview_links_visible_releases_and_available_environments() {
         );
         let result: Value = serde_json::from_str(&body).unwrap();
         let busy = result["message"] == "Repository is busy; retry";
-        assert_eq!(status, expected, "POST release {tag}, repository busy={busy}");
+        assert_eq!(
+            status, expected,
+            "POST release {tag}, repository busy={busy}"
+        );
         assert_eq!(busy, expected == 409);
     };
     let create =
