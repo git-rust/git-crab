@@ -1,5 +1,6 @@
 """Rehearse file conversion from a synthetic private project on disposable CE."""
 from base64 import b64encode
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from hashlib import sha1, sha256, sha512
 from http.client import HTTPConnection
@@ -352,7 +353,7 @@ def downloads(base, scope, meta, objects, registry, renamed):
     return paths
 
 
-def check_access(directory, phase, base, owner, peer, meta, objects):
+def check_access(directory, phase, base, owner, peer, meta, objects, *, read_only=False):
     scope = f"/api/v4/projects/{meta['project_id']}"
     reader = number(api(base, peer, USER)["id"])
     actor = number(api(base, owner, USER)["id"])
@@ -383,6 +384,12 @@ def check_access(directory, phase, base, owner, peer, meta, objects):
             require(request(base, token, path) == (200, data))
 
     blocked("outsider")
+    if read_only:
+        allowed(owner)
+        installs(directory, base, scope, owner)
+        stage(phase + ".owner", len(endpoints))
+        stage(phase + ".npm-installs", len(TAGS))
+        return
     membership = api(base, owner, scope + "/members", "POST", {"user_id": reader, "access_level": 40}, 201)
     require(membership["id"] == reader and membership["access_level"] == 40)
     allowed(peer)
@@ -422,6 +429,28 @@ def upload_inputs(directory, folder):
     # Only import-uploads and its replays need the original source metadata.
     return ["--source", folder / "uploads", "--metadata", folder / "uploads.ndjson",
             "--upload-metadata-root", directory / "frozen"]
+
+
+def check_project(base, owner, scope):
+    project = api(base, owner, scope)
+    require(project["path_with_namespace"] == "root/renamed" and project["visibility"] == "private")
+
+
+def restore_and_verify(directory, root, env, owner, peer, meta, objects):
+    from run import smoke
+
+    # A replay could repair missing data. Make the original input paths unavailable
+    # until both the restored server and a fresh npm client have read the backup.
+    with ExitStack() as cleanup:
+        for name in ("frozen", "prepared"):
+            original = directory / name
+            held = directory / ("withheld-" + name)
+            original.rename(held)
+            cleanup.callback(held.rename, original)
+        smoke.run(BINARY, "restore", "--source", directory / "backup", "--repos", root / "repos", env=env)
+        with smoke.application(root, env, binary=BINARY) as base:
+            check_project(base, owner, f"/api/v4/projects/{meta['project_id']}")
+            check_access(directory, "restored-before-replay", base, owner, peer, meta, objects, read_only=True)
 
 
 def target(directory, env, folder, meta, objects):
@@ -469,7 +498,7 @@ def target(directory, env, folder, meta, objects):
                 cli(*repo, "--expect-snapshot", plan["snapshot_sha256"])
                 load_files(first=True)
             else:
-                cli("restore", "--source", backup, "--repos", repos)
+                restore_and_verify(directory, root, env, owner, peer, meta, objects)
                 key = repos / ".forge-ci-variable-key"
                 held = root / "withheld"
                 key.rename(held)
@@ -486,8 +515,7 @@ def target(directory, env, folder, meta, objects):
                 if phase == "converted":
                     require(api(base, owner, scope)["path_with_namespace"] == "root/original")
                     api(base, owner, scope, "PUT", {"path": "renamed"})
-                project_info = api(base, owner, scope)
-                require(project_info["path_with_namespace"] == "root/renamed" and project_info["visibility"] == "private")
+                check_project(base, owner, scope)
                 check_access(directory, phase, base, owner, peer, meta, objects)
                 if phase == "restored":
                     deleted = [scope + f"/uploads/{meta['uploads'][0]['id']}",

@@ -798,8 +798,11 @@ After CE cleanup the workflow imports the prepared files under the
 original numeric project ID. The first npm import lacks its last staged
 tarball and must leave no npm records. A new process retries with the
 original bytes. The workflow repeats all imports, renames the project
-and restores a backup to a fresh cluster. Secure file replay must fail
-while the key is withheld. Package and file mappings must survive replay.
+and restores a backup to a fresh cluster. With the frozen and prepared
+inputs moved aside, the owner must read all files and install both npm
+versions while the former member remains denied. Only then can replay
+begin. Secure file replay must fail while the key is withheld. Package and
+file mappings must survive replay.
 
 The workflow checks a second account on CE, the renamed candidate and
 the restored copy. On each server the account must be denied before
