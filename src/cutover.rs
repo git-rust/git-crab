@@ -1,5 +1,6 @@
 //! An offline, single-node transition. The service and other CLI writers
 //! must release the maintenance lease before the fence can be installed.
+pub(crate) mod dispatch;
 mod validation;
 mod watermarks;
 

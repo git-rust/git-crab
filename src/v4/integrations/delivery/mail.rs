@@ -2,7 +2,10 @@ use super::{Delivery, Progress, message};
 use crate::{
     App,
     repository::Repo,
-    sessions::{recovery::send_mail, valid_email},
+    sessions::{
+        recovery::{MailResult, mail_attempt},
+        valid_email,
+    },
     v4::{input::WriteResult, integrations::catalog::invalid, review_changes},
 };
 use anyhow::{Result, ensure};
@@ -307,8 +310,32 @@ pub(super) async fn deliver(
         delivery.event_id
     );
     // Keep retries per recipient, so a failed mailbox cannot skip the rest.
-    let delivered = send_mail(&mail).await.is_ok();
-    Ok(delivery.progress(delivered.then_some(200), index + 1 < addresses.len()))
+    let source_id = delivery.event_id.to_string();
+    let attempt = crate::cutover::dispatch::Attempt {
+        destination: "integration_mail",
+        queue_id: delivery.id,
+        part: delivery.channel_index,
+        source_id: &source_id,
+        object_id: crate::cutover::dispatch::object_id(data),
+        object_kind: &delivery.event_type,
+    };
+    attempt.claim(&app.db, mail.as_bytes(), None).await?;
+    let result = mail_attempt(&mail).await;
+    let (state, receipt) = match result {
+        MailResult::Accepted => ("delivered", Some("sendmail".to_owned())),
+        MailResult::Rejected if delivery.attempts < 2 => ("retry", None),
+        MailResult::Rejected => ("failed", Some("rejected".to_owned())),
+        MailResult::Uncertain => ("uncertain", None),
+    };
+    attempt.record(db, state, receipt).await?;
+    if matches!(result, MailResult::Uncertain) {
+        // Leave this channel parked for reconciliation, including on the last attempt.
+        return Ok(Progress::Retry);
+    }
+    Ok(delivery.progress(
+        matches!(result, MailResult::Accepted).then_some(200),
+        index + 1 < addresses.len(),
+    ))
 }
 
 #[cfg(test)]
