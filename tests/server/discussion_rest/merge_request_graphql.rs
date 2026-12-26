@@ -181,3 +181,60 @@ fn notes_query_pages_through_rest_comments_and_replies() {
         assert!(invalid["errors"].is_array(), "{invalid}");
     });
 }
+
+const CREATE: &str = include_str!(
+    "../../../frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/create_note.mutation.graphql"
+);
+
+fn denied(api: Api<'_>, query: &str, input: Value) {
+    let result = graphql(api, query, json!({"input":input}));
+    assert!(
+        result["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty()),
+        "{result}"
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn create_note_uses_the_returned_merge_request_id_and_persists_in_rest() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let comments = format!("{mr}/notes");
+        let iid = api.get(&mr)["iid"].to_string();
+        let item = query_notes(api, &iid, json!({"first":10}));
+        let mut input = json!({"noteableId":item["id"],"body":"Gql note","internal":false});
+        denied(other, CREATE, input.clone());
+        denied(
+            api,
+            CREATE,
+            json!({"noteableId":item["id"],"body":"hidden","internal":true}),
+        );
+        denied(api, CREATE, json!({"noteableId":item["id"],"body":"  "}));
+        assert_eq!(api.get(&comments), json!([]));
+        let result = data(api, CREATE, json!({"input":input}));
+        assert_eq!(result["createNote"]["errors"], json!([]));
+        let saved = &result["createNote"]["note"];
+        let rows = api.get(&comments);
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(saved["id"], format!("gid://gitlab/Note/{}", rows[0]["id"]));
+        assert_eq!(saved["author"]["username"], "owner");
+        assert_eq!(saved["internal"], false);
+        assert_eq!(saved["body"], "Gql note");
+        assert_eq!(rows[0]["body"], saved["body"]);
+        let group = &saved["discussion"]["id"];
+        input["discussionId"] = group.clone();
+        input["body"] = json!("Reply");
+        let reply = data(api, CREATE, json!({"input":input}));
+        assert_eq!(&reply["createNote"]["note"]["discussion"]["id"], group);
+        let discussions = api.get(&format!("{mr}/discussions"));
+        assert_eq!(discussions.as_array().unwrap().len(), 1);
+        assert_eq!(discussions[0]["notes"][1]["body"], "Reply");
+
+        api.put(project, json!({"merge_requests_access_level":"disabled"}));
+        denied(api, CREATE, input);
+        api.put(project, json!({"merge_requests_access_level":"enabled"}));
+        assert_eq!(api.get(&comments).as_array().unwrap().len(), 2);
+    });
+}

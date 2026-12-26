@@ -2,11 +2,15 @@
 //! other noteables, with review-specific permissions, anchors and positions.
 use super::*;
 use crate::{
-    access::Permission,
-    v4::{Project, graphql::mr_list, integrations::tracker, lifecycle, merge_requests},
+    access::{Permission, WebResult, missing},
+    v4::{
+        Project, bad_request, discussions, graphql::mr_list, integrations::tracker, lifecycle,
+        merge_requests,
+    },
 };
 use chrono::{DateTime, Utc};
-use sqlx::types::Json;
+use sqlx::{Postgres, Transaction, types::Json};
+use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
 struct Comment {
@@ -181,5 +185,121 @@ pub(in crate::v4::graphql) async fn list(
         nodes: comments.into_iter().map(|row| review.note(row)).collect(),
         offset,
         total: Some(total),
+    })
+}
+
+struct Editor<'a> {
+    req: &'a ApiRequest,
+    ctx: issues::Context,
+    parent: discussions::Parent,
+    iid: i64,
+    tracker: Option<tracker::Tracker>,
+    tx: Transaction<'static, Postgres>,
+    _guard: std::fs::File,
+}
+
+impl<'a> Editor<'a> {
+    async fn open(req: &'a ApiRequest, id: i64) -> WebResult<Self> {
+        let (project_id, review_id, iid): (i64, Uuid, i64) = sqlx::query_as(
+            "SELECT p.api_id,r.id,r.iid FROM forge_readable_projects($1) p
+             JOIN reviews r ON r.project_id=p.id
+             WHERE r.api_id=$2 AND forge_repository_code_readable(p.id,$1)
+               AND forge_merge_requests_available(p.id,$1)",
+        )
+        .bind(&req.actor)
+        .bind(id)
+        .fetch_optional(&req.app.db)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+        let ctx = issues::Context::reader_for(&req.app, req.actor.clone(), &project_id.to_string())
+            .await?;
+        let tracker = tracker::load(&req.app, &ctx.project).await?;
+        let path = req.app.repos.join(format!("{}.git", ctx.project.id));
+        let guard = crate::discussion_policy::guard(&path, false).await?;
+        let mut tx =
+            discussions::editor(&req.app, &req.headers, &ctx.project, &req.actor, review_id)
+                .await?;
+        let parent = discussions::parent(&mut tx, &ctx, iid).await?;
+        if parent.id != review_id {
+            return Err(missing());
+        }
+        Ok(Self {
+            req,
+            ctx,
+            parent,
+            iid,
+            tracker,
+            tx,
+            _guard: guard,
+        })
+    }
+
+    fn review(&self) -> Review<'_> {
+        Review {
+            req: self.req,
+            ctx: &self.ctx,
+            author: &self.parent.author,
+            iid: self.iid,
+            writable: true,
+            tracker: self.tracker.as_ref(),
+        }
+    }
+
+    async fn saved(mut self, note: i64) -> WebResult<WorkItemNote> {
+        let row: Comment = sqlx::query_as(&format!("{SELECT} AND c.id=$2"))
+            .bind(self.parent.id)
+            .bind(note)
+            .fetch_optional(&mut *self.tx)
+            .await
+            .map_err(internal)?
+            .ok_or_else(missing)?;
+        let note = self.review().note(row);
+        self.tx.commit().await.map_err(internal)?;
+        Ok(note)
+    }
+}
+
+pub(super) async fn create(
+    req: &ApiRequest,
+    id: i64,
+    input: CreateNoteInput,
+) -> WebResult<CreateNotePayload> {
+    let mut editor = Editor::open(req, id).await?;
+    if input.internal == Some(true) {
+        return Err(bad_request("Internal merge request notes are unsupported"));
+    }
+    issue_notes::REVIEW.validate(&input.body)?;
+    let discussion_id = input
+        .discussion_id
+        .as_ref()
+        .map(|id| {
+            id.strip_prefix("gid://gitlab/Discussion/")
+                .ok_or_else(missing)
+        })
+        .transpose()?;
+    let (_, note) = discussions::publish_review_note(
+        &req.app,
+        &mut editor.tx,
+        &editor.ctx,
+        &editor.parent,
+        editor.iid,
+        discussions::ReviewNote {
+            body: &input.body,
+            position: None,
+            discussion_id,
+            new_thread: false,
+            resolve: None,
+        },
+    )
+    .await?;
+    let saved = editor
+        .saved(note["id"].as_i64().ok_or_else(missing)?)
+        .await?;
+    Ok(CreateNotePayload {
+        note: Some(saved),
+        quick_actions_status: None,
+        errors: vec![],
+        client_mutation_id: input.client_mutation_id,
     })
 }

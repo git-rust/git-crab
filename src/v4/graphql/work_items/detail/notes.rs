@@ -469,6 +469,7 @@ struct SystemNoteMetadata {
 #[derive(Clone, Copy)]
 pub(super) enum Target {
     Item(i64),
+    MergeRequest(i64),
     Wiki(i64),
     Note(i64),
 }
@@ -479,6 +480,7 @@ impl Target {
         let id = id.parse::<i64>().ok().filter(|id| *id > 0)?;
         match kind {
             "WorkItem" => Some(Self::Item(id)),
+            "MergeRequest" => Some(Self::MergeRequest(id)),
             "WikiPage::Meta" => Some(Self::Wiki(id)),
             "Note" => Some(Self::Note(id)),
             _ => None,
@@ -488,6 +490,7 @@ impl Target {
     pub(super) fn value(self) -> Value {
         let (kind, id) = match self {
             Self::Item(id) => ("WorkItem", id),
+            Self::MergeRequest(id) => ("MergeRequest", id),
             Self::Wiki(id) => ("WikiPage::Meta", id),
             Self::Note(id) => ("Note", id),
         };
@@ -544,6 +547,11 @@ pub(in crate::v4::graphql) async fn create(
     let request = ctx.data::<ApiRequest>()?;
     let id = match input.noteable_id.0 {
         Target::Item(id) => id,
+        Target::MergeRequest(id) => {
+            return merge_request::create(request, id, input)
+                .await
+                .map_err(graphql_error);
+        }
         Target::Wiki(page) => return wiki::create(request, page, input).await,
         Target::Note(_) => return Err(Error::new(DENIED)),
     };

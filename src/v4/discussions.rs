@@ -1,11 +1,11 @@
 use super::{
-    Page, Pagination, bad_request,
+    Page, Pagination, Project, bad_request, groups,
     issues::{self, Context},
-    notes, review_changes,
+    lifecycle, merge_request_access, notes, review_changes,
 };
 use crate::{
     App,
-    access::{Permission, WebError, WebResult, internal, missing},
+    access::{Permission, WebError, WebResult, authenticated_v4, internal, lock_token, missing},
     diff_position::Position,
     repository::{LIST_LIMIT, Repo},
     reviews,
@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 pub(super) fn routes() -> Router<App> {
@@ -33,6 +33,54 @@ pub(super) fn routes() -> Router<App> {
             "/{thread}/notes/{note}",
             get(one_note).put(update_note).delete(delete_note),
         )
+}
+
+// The CE drawer and GraphQL mutations share the same authorization and lock
+// order. Recheck project visibility and permissions under the membership lock.
+pub(super) async fn editor(
+    app: &App,
+    headers: &HeaderMap,
+    project: &Project,
+    expected_actor: &str,
+    review_id: Uuid,
+) -> WebResult<Transaction<'static, Postgres>> {
+    let (actor, token) = authenticated_v4(&app.db, headers).await?;
+    if actor != expected_actor {
+        return Err(missing());
+    }
+    let mut tx = app.db.begin().await.map_err(internal)?;
+    groups::lock_shared(&mut tx).await?;
+    lifecycle::writable(&mut tx, project.id).await?;
+    sqlx::query("SELECT FROM projects WHERE id=$1 AND ready FOR SHARE")
+        .bind(project.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+    let unchanged: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT FROM forge_readable_projects($1) p WHERE p.id=$2 AND p.role=$3
+            AND forge_repository_code_readable(p.id,$1)
+        )",
+    )
+    .bind(&actor)
+    .bind(project.id)
+    .bind(&project.role)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if !unchanged || !merge_request_access::existing_access(&mut tx, project.id, &actor).await? {
+        return Err(issues::forbidden());
+    }
+    sqlx::query("SELECT FROM reviews WHERE id=$1 AND project_id=$2 FOR UPDATE")
+        .bind(review_id)
+        .bind(project.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+    lock_token(&mut tx, &actor, &token).await?;
+    Ok(tx)
 }
 
 #[derive(sqlx::FromRow)]
