@@ -216,9 +216,11 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
     assert_eq!(main["merged"], false);
     for (name, target, message) in [
         ("v1", &annotated, json!("Release")),
-        ("light", &head, Value::Null),
+        ("light", &head, json!("")),
     ] {
-        let tag = get(&base, &format!("{repo}/tags/{name}"), &reader);
+        let path = format!("{repo}/tags/{name}");
+        assert_eq!(request(&base, &path, &outsider_auth).0, 404);
+        let tag = get(&base, &path, &reader);
         assert_eq!(tag["target"], target.as_str());
         assert_eq!(tag["commit"]["id"], head);
         assert_eq!(tag["created_at"].is_string(), name == "v1");
@@ -238,6 +240,8 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
             .collect::<Vec<_>>(),
         ["light", "v1"],
     );
+    assert_eq!(ordered[0]["message"], "");
+    assert_eq!(ordered[1]["message"], "Release");
 
     for reference in ["main", "v1", "qa/topic", &head] {
         let query = form_urlencoded::Serializer::new(String::new())
