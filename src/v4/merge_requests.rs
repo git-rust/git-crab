@@ -383,7 +383,18 @@ impl Row {
                 body["diff_refs"] = snapshot.clone();
             }
         }
-        body["should_remove_source_branch"] = json!(status.source_removed.is_some());
+        // The merge-time choice is optional and distinct from the creation preference.
+        // Before a native merge there is no removal receipt to report.
+        body["should_remove_source_branch"] = if self.native_opened
+            && status.archive.is_none()
+            && self.source_api_id.is_none_or(|id| id == project.api_id)
+            && !self.auto_merge_enabled()
+            && matches!(status.state, "open" | "closed")
+        {
+            json!(status.source_removed)
+        } else {
+            json!(status.source_removed.is_some())
+        };
         if let Some(head) = status.revisions.as_ref().map(|refs| &refs.head) {
             let projects = pipeline_projects(app, &repo.actor, project, self).await?;
             let pipeline = find_head_pipeline(app, &projects, self, head).await?;

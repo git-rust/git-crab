@@ -1462,6 +1462,50 @@ fn owner_can_delete_a_merge_request_without_deleting_the_branch() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn native_unmerged_mr_has_no_merge_time_branch_removal_choice() {
+    with_project(|owner, reader, project| {
+        let commit = owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Review guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        let check = |row: &Value, state: &str| {
+            assert_eq!(row["id"], mr["id"]);
+            assert_eq!(row["state"], state);
+            assert_eq!(row["merge_when_pipeline_succeeds"], false);
+            assert_eq!(row.get("should_remove_source_branch"), Some(&Value::Null));
+        };
+        check(&mr, "opened");
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&path), "opened");
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            check(&owner.put(&path, json!({"state_event":event})), state);
+            check(&reader.get(&path), state);
+            check(&owner.get(&path), state);
+        }
+        let preference = owner.put(&path, json!({"remove_source_branch":true}));
+        assert_eq!(preference["force_remove_source_branch"], true);
+        check(&preference, "opened");
+        check(&reader.get(&path), "opened");
+        let branch = owner.get(&format!("{project}/repository/branches/topic"));
+        assert_eq!(branch["commit"]["id"], commit["id"]);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn rejected_auto_merge_keeps_the_merge_request_unscheduled() {
     with_project(|api, other, project| {
         api.post(
