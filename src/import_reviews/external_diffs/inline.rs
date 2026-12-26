@@ -73,19 +73,27 @@ impl Manifest {
                     && history.merge_sha.is_none()
                     && history.squash_sha.is_none()
                     && history.metrics.merged_at.is_none()
-                    && history.metrics.latest_closed_at.is_some_and(|at| at >= latest.created_at)
+                    && history
+                        .metrics
+                        .latest_closed_at
+                        .is_some_and(|at| at >= latest.created_at)
                     && inline_diff_ids.is_some()
                     && history.refs.base_commit_sha.as_ref() == Some(&latest.base_commit_sha)
                     && history.refs.start_commit_sha.as_ref() == Some(&latest.start_commit_sha)
                     && history.refs.head_commit_sha.as_ref() == Some(&latest.head_commit_sha)
-                    && diff_head_sha.as_ref().is_none_or(|sha| sha == &latest.head_commit_sha)
-                    && (review.source_sha.is_empty() || review.source_sha == latest.head_commit_sha)
-                    && (review.target_sha.is_empty() || review.target_sha == latest.start_commit_sha),
+                    && diff_head_sha
+                        .as_ref()
+                        .is_none_or(|sha| sha == &latest.head_commit_sha)
+                    && (review.source_sha.is_empty()
+                        || review.source_sha == latest.head_commit_sha)
+                    && (review.target_sha.is_empty()
+                        || review.target_sha == latest.start_commit_sha),
                 "incomplete or conflicting closed merge request history"
             );
         } else {
             ensure!(
-                latest.start_commit_sha == review.target_sha && latest.head_commit_sha == review.source_sha,
+                latest.start_commit_sha == review.target_sha
+                    && latest.head_commit_sha == review.source_sha,
                 "latest inline diff does not match the open source merge request"
             );
         }

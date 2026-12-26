@@ -750,14 +750,15 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
                         )
                         .await?;
                     }
-                    if refresh && archived_reviews::backfill(
-                        &mut tx,
-                        &archive_repo,
-                        id,
-                        history,
-                        foreign_repo.as_ref(),
-                    )
-                    .await?
+                    if refresh
+                        && archived_reviews::backfill(
+                            &mut tx,
+                            &archive_repo,
+                            id,
+                            history,
+                            foreign_repo.as_ref(),
+                        )
+                        .await?
                     {
                         refreshed += 1;
                     }

@@ -13,7 +13,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .args(["-c", "user.name=Writer", "-c", "user.email=writer@example.invalid"])
+            .args([
+                "-c",
+                "user.name=Writer",
+                "-c",
+                "user.email=writer@example.invalid",
+            ])
             .args(args),
     );
     String::from_utf8(bytes).unwrap().trim().to_owned()
@@ -35,7 +40,13 @@ fn source(dir: &Path) -> Value {
     // preserve each revision after the source branch has gone.
     for (id, tag, change, date, start) in [
         (84, "first", "initial", OPENED, &first_start),
-        (87, "last", "replacement", "2026-03-01T08:45:01.246810Z", &base),
+        (
+            87,
+            "last",
+            "replacement",
+            "2026-03-01T08:45:01.246810Z",
+            &base,
+        ),
     ] {
         git(dir, &["switch", "-C", "removed", "main"]);
         fs::write(dir.join("proposal.txt"), format!("{change}\n")).unwrap();
@@ -58,7 +69,10 @@ fn source(dir: &Path) -> Value {
     }
     git(dir, &["switch", "main"]);
     git(dir, &["branch", "-D", "removed"]);
-    git(dir, &["bundle", "create", "source.bundle", "--branches", "--tags"]);
+    git(
+        dir,
+        &["bundle", "create", "source.bundle", "--branches", "--tags"],
+    );
     json!({
         "id":61,"iid":3,"target_project_id":8,"source_project_id":8,"state":"closed",
         "title":"Archived proposal","author_id":1,"created_at":OPENED,"updated_at":CLOSED,
@@ -77,19 +91,38 @@ fn audit(db: &Postgres, dir: &Path, row: &Value, problem: Option<&str>) {
     fs::write(
         &manifest,
         json!({"format_version":1,"projects":[{"source_project":8,
-            "relations":{"merge_requests":expected(&["61"])}}]}).to_string(),
+            "relations":{"merge_requests":expected(&["61"])}}]})
+        .to_string(),
     )
     .unwrap();
-    let result = db.forge().args([
-        "audit-project-export", "--owner", "owner", "--name", "archive", "--source-project", "8", "--users",
-    ]).arg(dir.join("users.tsv")).arg("--source").arg(tree).arg("--manifest").arg(manifest)
-        .output().unwrap();
+    let result = db
+        .forge()
+        .args([
+            "audit-project-export",
+            "--owner",
+            "owner",
+            "--name",
+            "archive",
+            "--source-project",
+            "8",
+            "--users",
+        ])
+        .arg(dir.join("users.tsv"))
+        .arg("--source")
+        .arg(tree)
+        .arg("--manifest")
+        .arg(manifest)
+        .output()
+        .unwrap();
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     let checks = &report["reconciliation"];
     assert_eq!(result.status.success(), problem.is_none(), "{checks}");
     assert_eq!(checks["passed"], problem.is_none());
     if let Some(reason) = problem {
-        assert_eq!(checks["relations"]["merge_requests"]["outcomes"]["changed"][reason], 1);
+        assert_eq!(
+            checks["relations"]["merge_requests"]["outcomes"]["changed"][reason],
+            1
+        );
     }
 }
 
@@ -102,11 +135,27 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     let db = Postgres::start(dir);
     let token = checked(db.forge().args(["create-user", "owner"]));
     let repos = dir.join("repos");
-    checked(db.forge().args([
-        "import-repository", "--owner", "owner", "--name", "archive", "--default-branch", "main", "--source",
-    ]).arg(dir.join("source.bundle")).arg("--repos").arg(&repos));
-    let repo = fs::read_dir(&repos).unwrap().map(|entry| entry.unwrap().path())
-        .find(|path| path.extension().is_some_and(|ext| ext == "git")).unwrap();
+    checked(
+        db.forge()
+            .args([
+                "import-repository",
+                "--owner",
+                "owner",
+                "--name",
+                "archive",
+                "--default-branch",
+                "main",
+                "--source",
+            ])
+            .arg(dir.join("source.bundle"))
+            .arg("--repos")
+            .arg(&repos),
+    );
+    let repo = fs::read_dir(&repos)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "git"))
+        .unwrap();
     let refs = git(&repo, &["show-ref"]);
     let users = dir.join("users.tsv");
     fs::write(&users, "1\towner\n").unwrap();
@@ -114,16 +163,32 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
         let input = dir.join("reviews.ndjson");
         fs::write(&input, format!("{record}\n")).unwrap();
         let mut command = db.forge();
-        command.args([
-            "import-merge-requests", "--owner", "owner", "--name", "archive", "--source-project", "8",
-            "--inline-diffs", "--users",
-        ]).arg(&users).arg("--source").arg(input).arg("--repos").arg(repos);
+        command
+            .args([
+                "import-merge-requests",
+                "--owner",
+                "owner",
+                "--name",
+                "archive",
+                "--source-project",
+                "8",
+                "--inline-diffs",
+                "--users",
+            ])
+            .arg(&users)
+            .arg("--source")
+            .arg(input)
+            .arg("--repos")
+            .arg(repos);
         command
     };
     let reject = |record: &Value, reason: &str| {
         let result = import(&db, &repos, record).output().unwrap();
         let error = String::from_utf8_lossy(&result.stderr);
-        assert!(!result.status.success() && error.contains(reason), "{error}");
+        assert!(
+            !result.status.success() && error.contains(reason),
+            "{error}"
+        );
     };
     for key in ["inline_diff_ids", "merge_request_diff", "metrics"] {
         let mut invalid = row.clone();
@@ -140,12 +205,18 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     reject(&invalid, "conflicting closed merge request history");
     let mut omitted = row.clone();
     omitted["inline_diffs"].as_array_mut().unwrap().remove(0);
-    reject(&omitted, "missing, duplicate or unordered inline diff versions");
+    reject(
+        &omitted,
+        "missing, duplicate or unordered inline diff versions",
+    );
     let private_only = |reference: &str, version: i64| {
         let sha = git(&repo, &["rev-parse", reference]);
         git(&repo, &["update-ref", "refs/forge/private", &sha]);
         git(&repo, &["update-ref", "-d", reference]);
-        reject(&row, &format!("version {version} is not reachable through project branches or tags"));
+        reject(
+            &row,
+            &format!("version {version} is not reachable through project branches or tags"),
+        );
         git(&repo, &["update-ref", reference, &sha]);
         git(&repo, &["update-ref", "-d", "refs/forge/private"]);
         assert_eq!(git(&repo, &["show-ref"]), refs);
@@ -155,13 +226,21 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     private_only("refs/tags/last", 87);
     checked(import(&db, &repos, &row).arg("--dry-run"));
     let (app, base) = serve(db.forge(), dir);
-    let owner = GitAccount::with_token(dir, &base, "owner", std::str::from_utf8(&token).unwrap().trim());
+    let owner = GitAccount::with_token(
+        dir,
+        &base,
+        "owner",
+        std::str::from_utf8(&token).unwrap().trim(),
+    );
     let reviewer = GitAccount::create(&db, dir, &base, "reviewer");
     let outsider = GitAccount::create(&db, dir, &base, "outsider");
     let api = Api::new(&base, &owner);
     assert_eq!(api.get(&format!("{PROJECT}/merge_requests")), json!([]));
     let reviewer_id = Api::new(&base, &reviewer).get("/api/v4/user")["id"].clone();
-    api.post(&format!("{PROJECT}/members"), json!({"user_id":reviewer_id,"access_level":30}));
+    api.post(
+        &format!("{PROJECT}/members"),
+        json!({"user_id":reviewer_id,"access_level":30}),
+    );
     let report = checked(&mut import(&db, &repos, &row));
     assert!(String::from_utf8_lossy(&report).contains("2 inline diff versions imported"));
     assert_eq!(git(&repo, &["show-ref"]), refs);
@@ -202,7 +281,10 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
             assert_eq!(mr["closed_at"], CLOSED);
             assert_eq!(mr["sha"], row["merge_request_diff"]["head_commit_sha"]);
             assert_eq!(client.get(&format!("{review}/commits"))[0]["id"], mr["sha"]);
-            assert_eq!(client.get(&format!("{review}/diffs")), row["inline_diffs"][1]["files"]);
+            assert_eq!(
+                client.get(&format!("{review}/diffs")),
+                row["inline_diffs"][1]["files"]
+            );
             let list = client.get(&versions);
             assert_eq!(list.as_array().unwrap().len(), 2);
             for (index, id) in [(0, 84), (1, 87)] {
@@ -213,15 +295,30 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
                 assert_eq!(actual["diffs"], expected["files"]);
                 assert_eq!(actual["commits"][0]["id"], expected["head_commit_sha"]);
                 assert_eq!(actual["commits"][0]["author_name"], "Writer");
-                for key in ["base_commit_sha", "start_commit_sha", "head_commit_sha", "patch_id_sha", "created_at"] {
+                for key in [
+                    "base_commit_sha",
+                    "start_commit_sha",
+                    "head_commit_sha",
+                    "patch_id_sha",
+                    "created_at",
+                ] {
                     assert_eq!(actual[key], expected[key]);
                 }
             }
         }
         let api = Api::new(base, &owner);
-        api.expect("GET", &format!("{PROJECT}/repository/branches/removed"), None, 404);
+        api.expect(
+            "GET",
+            &format!("{PROJECT}/repository/branches/removed"),
+            None,
+            404,
+        );
         api.expect("PUT", &review, Some(json!({"state_event":"reopen"})), 409);
-        for path in [&versions, &format!("{versions}/84"), &format!("{versions}/87")] {
+        for path in [
+            &versions,
+            &format!("{versions}/84"),
+            &format!("{versions}/87"),
+        ] {
             assert_eq!(request(base, path, &[]).0, 401);
             Api::new(base, &outsider).expect("GET", path, None, 404);
         }
@@ -229,17 +326,35 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     verify(&base);
     drop(app);
     let backup = dir.join("backup");
-    checked(db.forge().args(["backup", "--repos"]).arg(&repos).arg("--destination").arg(&backup));
+    checked(
+        db.forge()
+            .args(["backup", "--repos"])
+            .arg(&repos)
+            .arg("--destination")
+            .arg(&backup),
+    );
     let fresh = dir.join("fresh");
     fs::create_dir(&fresh).unwrap();
     let restored = Postgres::start(&fresh);
     let copy = fresh.join("repos");
-    checked(restored.forge().args(["restore", "--source"]).arg(backup).arg("--repos").arg(&copy));
+    checked(
+        restored
+            .forge()
+            .args(["restore", "--source"])
+            .arg(backup)
+            .arg("--repos")
+            .arg(&copy),
+    );
     let (_app, base) = serve(restored.forge(), &fresh);
     verify(&base);
     let replay = checked(&mut import(&restored, &copy, &row));
     assert!(String::from_utf8_lossy(&replay).contains("0 inline diff versions imported"));
     audit(&restored, dir, &row, None);
-    Api::new(&base, &owner).expect("DELETE", &format!("{PROJECT}/members/{reviewer_id}"), None, 204);
+    Api::new(&base, &owner).expect(
+        "DELETE",
+        &format!("{PROJECT}/members/{reviewer_id}"),
+        None,
+        204,
+    );
     Api::new(&base, &reviewer).expect("GET", &format!("{versions}/84"), None, 404);
 }
