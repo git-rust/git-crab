@@ -261,7 +261,18 @@ fn browser_queries_on_private_project() {
         json!({
             "visibility":"private","default_branch":"main","initialize_with_readme":true
         }),
-        |base, owner, peer, project| exercise(base, owner, peer, project, bundle, output),
+        |base, owner, peer, project| exercise(base, owner, peer, project, Some((bundle, output))),
+    );
+}
+
+// This independent contract stops after the changed and unchanged blob controls.
+// The browser operation test always constructs its required bundle before setup.
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn ready_diff_matches_changed_blob_only() {
+    with_project(
+        json!({"visibility":"private","default_branch":"main","initialize_with_readme":true}),
+        |base, owner, peer, project| exercise(base, owner, peer, project, None),
     );
 }
 
@@ -325,8 +336,7 @@ fn exercise(
     owner: &NamedTempFile,
     peer: &NamedTempFile,
     project: &Value,
-    bundle: Bundle,
-    output: Option<Evidence>,
+    replay: Option<(Bundle, Option<Evidence>)>,
 ) {
     let ce = env::var_os("FORGE_TEST_CE_URL").is_some();
     if ce {
@@ -393,7 +403,7 @@ fn exercise(
         )
         .unwrap_or_else(|message| panic!("{message} after {:?}", began.elapsed()));
     println!(
-        "REST merge request diff ready in {} ms",
+        "\nCE_CASE diff.ready\nREST merge request diff ready in {} ms",
         elapsed.as_millis()
     );
     let full_path = &project["path_with_namespace"];
@@ -421,6 +431,10 @@ fn exercise(
         assert!(reply.get("errors").is_none(), "{reply}");
         reply["data"]["project"]["mergeRequests"].clone()
     });
+    println!("\nCE_CASE diff.blobs");
+    let Some((bundle, output)) = replay else {
+        return;
+    };
     let invalid = project_query(
         base,
         owner,
@@ -499,7 +513,7 @@ fn exercise(
         }
     }
     println!(
-        "Checked {} page queries and {} GraphQL requests",
+        "\nChecked {} page queries and {} GraphQL requests",
         bundle.queries.len(),
         rows.len()
     );
@@ -516,6 +530,7 @@ fn exercise(
         failures.is_empty(),
         "browser operation failures {failures:?}"
     );
+    println!("\nCE_CASE graphql.operations");
 }
 
 // The sidebar action in tests/visual/ce_merge_request_subscription.py.

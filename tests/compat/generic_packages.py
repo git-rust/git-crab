@@ -11,10 +11,10 @@ from uuid import uuid4
 from run import api, disposable_server
 
 
-def registry_request(base, path, token=None, method="GET", data=None):
+def registry_request(base, path, token=None, method="GET", data=None, *, content_type="application/octet-stream"):
     headers = {"PRIVATE-TOKEN": token} if token is not None else {}
     if data is not None:
-        headers["Content-Type"] = "application/octet-stream"
+        headers["Content-Type"] = content_type
     req = request.Request(base + "/api/v4" + path, method=method, headers=headers, data=data)
     try:
         with request.urlopen(req, timeout=20) as response:

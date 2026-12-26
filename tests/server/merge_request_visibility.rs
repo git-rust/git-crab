@@ -203,11 +203,13 @@ fn anonymous_merge_request_detail_hides_the_private_project() {
     );
     let detail = format!("{collection}/{}", mr["iid"]);
     assert_eq!(reporter.get(&detail)["id"], mr["id"]);
-    let missing = reporter.expect("GET", &format!("{collection}/999"), None, 404);
-    assert_eq!(
-        serde_json::from_str::<Value>(&missing).unwrap(),
-        json!({"message":"Not found"})
-    );
+    for (actor, iid) in [(reporter, 999999), (owner, 999998)] {
+        let missing = actor.expect("GET", &format!("{collection}/{iid}"), None, 404);
+        assert_eq!(
+            serde_json::from_str::<Value>(&missing).unwrap(),
+            json!({"message":"404 Not found"})
+        );
+    }
     for path in [&scope, &detail] {
         let (status, body) = request(&base, path, &[]);
         assert_eq!(status, 404);

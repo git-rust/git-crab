@@ -1,0 +1,109 @@
+"""Offline controls for the synthetic paired REST client. No servers or credentials."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import route_inventory as inventory
+import route_observations as client
+
+
+def cases():
+    report = {}
+    for signature in (client.PROJECT, client.GROUP, client.ARTIFACT, client.HEAD):
+        headers = {"type": "application/json"}
+        body = dict.fromkeys(("slug", "active", "events", "properties", "redacted"), True)
+        persisted = body.copy()
+        if signature == client.ARTIFACT:
+            headers = {"type": "text/plain", "etag": "match"}
+            body, persisted = {"bytes": True}, {"archive": True}
+        if signature == client.HEAD:
+            headers = dict.fromkeys(client.FILE_HEADERS, "match")
+            body, persisted = {"empty": True}, {"unchanged": True}
+        report[signature] = {"status": 200, "response": body, "headers": headers,
+                             "denied": 404, "denial_redacted": True, "persisted": persisted | {"status": 200}}
+    report[client.PROJECT]["unknown_slug"] = {
+        "status": 404, "headers": {"type": "application/json"}, "denied": 401,
+        "response": {"redacted": True}, "persisted": {"lookup": 400, "unchanged": True},
+    }
+    return report
+
+
+class RouteObservations(unittest.TestCase):
+    def compare(self, current, expected):
+        with redirect_stdout(io.StringIO()):
+            return client.compare(current, expected, "a" * 40, "b" * 64)
+
+    def test_unknown_slug_is_a_control_not_an_extra_route(self):
+        rows = [{"method": method, "template": template} for method, template in cases()]
+        before = inventory.digest_routes(cases())
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "paired.json"
+            for change in (None, "body", "unknown", "header", "denied", "persisted"):
+                candidate = deepcopy(cases())
+                if change == "body":
+                    candidate[client.ARTIFACT]["response"]["bytes"] = False
+                if change == "unknown":
+                    candidate[client.PROJECT]["unknown_slug"]["status"] = 200
+                if change == "header":
+                    candidate[client.HEAD]["headers"]["file-path"] = "different"
+                if change == "denied":
+                    candidate[client.GROUP]["denied"] = 200
+                if change == "persisted":
+                    candidate[client.PROJECT]["persisted"]["status"] = 404
+                data, code = self.compare(candidate, cases())
+                self.assertEqual(code, int(bool(change)))
+                path.write_text(json.dumps(data))
+                observed = deepcopy(rows)
+                inventory.apply_observations(observed, path, "a" * 40, False)
+                self.assertEqual(sum(row["behavior"] == "verified" for row in observed), 3 if change else 4)
+                self.assertEqual(inventory.digest_routes([(r["method"], r["template"]) for r in observed]), before)
+                self.assertEqual(len(observed), 4)
+
+    def test_no_credit_for_local_run_or_broken_reference(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "local.json"
+            data, _ = self.compare(cases(), None)
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "clean revisions"):
+                inventory.apply_observations([], path, "a" * 40, False)
+        invalid = cases()
+        invalid[client.PROJECT]["unknown_slug"]["persisted"]["unchanged"] = False
+        with self.assertRaises(ValueError):
+            self.compare(invalid, invalid)
+
+    def test_never_copy_arbitrary_responses_headers_or_fixture_credentials(self):
+        sentinel = "PRIVATE-CONTROL"
+        good = {"slug": "asana", "active": True, "push_events": True, "title": sentinel,
+                "properties": {"restrict_to_branch": client.BRANCHES}}
+        raw = json.dumps(good).encode()
+        headers = {"X-Private": sentinel, "Content-Type": sentinel}
+        codes = [200, 401, 200, 404, 401, 400, 200]
+        with patch.object(client, "registry_request", side_effect=[(code, headers, raw) for code in codes]), \
+                patch.object(client.secrets, "token_hex", return_value=sentinel):
+            report = client.integration("http://127.0.0.1:1", sentinel, "/" + sentinel)
+        self.assertNotIn(sentinel, json.dumps(report))
+        self.assertFalse(report["response"]["redacted"])
+        self.assertFalse(report["denial_redacted"])
+        self.assertFalse(report["unknown_slug"]["response"]["redacted"])
+
+    def test_wrong_ce_origin_or_revision_cannot_reach_fixture_writes(self):
+        with patch.object(client, "observe") as write, patch.object(client, "checked") as read:
+            for origin in ("https://example.invalid", "http://127.0.0.1:1/other", "http://localhost:0"):
+                with self.assertRaises(ValueError):
+                    client.reference(origin, "test", "test")
+            read.assert_not_called()
+            for version, revision, edition in [("19.6.1", client.PIN, False), ("19.6.2", "", False),
+                                               ("19.6.2", client.PIN, True)]:
+                read.return_value = {"version": version, "revision": revision, "enterprise": edition}
+                with self.assertRaises(ValueError):
+                    client.reference("http://127.0.0.1:1", "test", "test")
+            write.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
