@@ -74,6 +74,7 @@ struct Meta {
     id: Uuid,
     topics: Vec<String>,
     created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
     last_activity_at: DateTime<Utc>,
     star_count: i64,
     forks_count: i64,
@@ -154,7 +155,7 @@ pub(super) async fn page(
     simple: bool,
 ) -> WebResult<Vec<Value>> {
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
-    let metadata:Vec<Meta>=sqlx::query_as("SELECT p.id,p.wiki_access_level AS wiki_level,p.pages_access_level,p.snippets_access_level AS snippets_level,p.archived,(p.deletion_marked_at AT TIME ZONE 'UTC')::date deletion_date,p.topics,p.pipeline_variable_role,p.build_timeout,p.ci_separated_caches,p.public_jobs,p.builds_access_level,p.merge_requests_access_level,p.repository_access_level,p.releases_access_level,p.packages_enabled,p.package_registry_level,p.created_at,p.last_activity_at,
+    let metadata:Vec<Meta>=sqlx::query_as("SELECT p.id,p.wiki_access_level AS wiki_level,p.pages_access_level,p.snippets_access_level AS snippets_level,p.archived,(p.deletion_marked_at AT TIME ZONE 'UTC')::date deletion_date,p.topics,p.pipeline_variable_role,p.build_timeout,p.ci_separated_caches,p.public_jobs,p.builds_access_level,p.merge_requests_access_level,p.repository_access_level,p.releases_access_level,p.packages_enabled,p.package_registry_level,p.created_at,p.updated_at,p.last_activity_at,
         p.issues_access_level,coalesce(p.lfs_enabled,n.lfs_enabled) AS lfs_enabled,
         CASE WHEN $2<>'' THEN forge_project_open_issues_count(p.id,$2) END AS open_issues_count,
         CASE WHEN NOT p.description_is_null THEN p.description END AS description,
@@ -194,6 +195,10 @@ pub(super) async fn page(
             row["wiki_access_level"] = json!(meta.wiki_level);
             row["pages_access_level"] = json!(meta.pages_access_level);
             if !viewer.is_empty() {
+                row["updated_at"] = Value::String(
+                    meta.updated_at
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                );
                 row["issues_access_level"] = json!(meta.issues_access_level);
                 row["issues_enabled"] = json!(meta.open_issues_count.is_some());
                 if let Some(count) = meta.open_issues_count {

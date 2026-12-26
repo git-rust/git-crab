@@ -5,6 +5,79 @@ use std::{io::Write, process::Command};
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn full_project_reports_saved_update_time_after_description_and_visibility_changes() {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let reader = auth_for(&db, "reader");
+    let (_app, base) = serve(db.forge(), root.path());
+    let created = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"project-date","visibility":"public"})),
+        201,
+    );
+    let id = created["id"].as_i64().unwrap();
+    let path = format!("/api/v4/projects/{id}");
+    let read = |route: &str| api(&base, route, &owner, "GET", None, 200);
+    let check = |response: &Value| {
+        let sql = format!(
+            r#"SELECT to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                FROM projects WHERE api_id={id}"#
+        );
+        let saved = checked(Command::new("psql").args([
+            "-XAtqw",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            db.dsn.as_str(),
+            "-c",
+            &sql,
+        ]));
+        let stamp = std::str::from_utf8(&saved).unwrap().trim();
+        assert_eq!(stamp.len(), 24);
+        assert_eq!(response["updated_at"], stamp);
+        let detail = read(&path);
+        let list = read("/api/v4/projects?search=project-date");
+        assert_eq!(detail["updated_at"], stamp);
+        assert_eq!(list[0]["id"], id);
+        assert_eq!(list[0]["updated_at"], stamp);
+        let simple = read("/api/v4/projects?search=project-date&simple=true");
+        assert_eq!(simple[0]["id"], id);
+        assert!(simple[0].get("updated_at").is_none());
+        chrono::DateTime::parse_from_rfc3339(stamp).unwrap()
+    };
+    let initial = check(&created);
+    let (status, guest) = request(&base, &path, &[]);
+    assert_eq!(status, 200);
+    assert!(
+        serde_json::from_str::<Value>(&guest)
+            .unwrap()
+            .get("updated_at")
+            .is_none()
+    );
+
+    let edit = |body| api(&base, &path, &owner, "PUT", Some(body), 200);
+    let description = edit(json!({"description":"Updated description"}));
+    assert_eq!(description["description"], "Updated description");
+    let changed = check(&description);
+    assert!(changed > initial);
+    let public = api(&base, &path, &reader, "GET", None, 200);
+    assert_eq!(public["updated_at"], description["updated_at"]);
+
+    let visibility = edit(json!({"visibility":"private"}));
+    assert_eq!(visibility["visibility"], "private");
+    assert_eq!(visibility["description"], "Updated description");
+    assert!(check(&visibility) > changed);
+    assert_eq!(request(&base, &path, &[]).0, 404);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn owner_updates_project_visibility_with_live_access_and_unchanged_refs() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
