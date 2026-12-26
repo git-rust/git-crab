@@ -9,6 +9,18 @@ from unittest.mock import patch
 import capacity as c
 
 
+def sampled_services(side):
+    names = ["runner", "proxy", "registry", "tcp"]
+    names.extend(["ce-postgresql", "ce-gitaly", "ce-puma", "ce-sidekiq", "ce-nginx",
+                  "ce-sshd", "omnibus", "ssh-forward"] if side == "ce" else ["forge", "postgres"])
+    size = 120 // len(names)
+    services = {name: dict.fromkeys(c.COUNTERS, size) for name in names}
+    for values in services.values():
+        values.update(mean_pss_bytes=size * 1024, peak_pss_bytes=size * 1024)
+    return {"elapsed_ms": 60010, "samples": 61, "clock_ticks_per_second": 100, "services": services,
+            "total": {key: sum(row[key] for row in services.values()) for key in c.COUNTERS}}
+
+
 def fixture():
     limits = {"cpu_max": "400000 100000", "memory_max": "8589934592", "cpus": "0-3", "shared": True}
     clients = dict.fromkeys(("git", "lfs", "node", "chromium", "playwright"), "fixture-1")
@@ -42,8 +54,7 @@ def fixture():
             for side in c.SIDES:
                 observation["database"][side] = dict.fromkeys(c.DATABASE, 0)
                 observation["database"][side].update(max_connections=40, peak_active=3, samples=60)
-                data["resources"][window][side] = {"elapsed_ms": 60010, "samples": 61,
-                                                    "total": dict.fromkeys(c.COUNTERS, 100)}
+                data["resources"][window][side] = sampled_services(side)
         for side in c.SIDES:
             for stage in ("warm", "load"):
                 stats = data[stage][side] = {}
@@ -105,12 +116,68 @@ class Capacity(unittest.TestCase):
         load["git.ssh.clone"]["p95_ms"] = 8
         load["ci.pipeline"]["queue_ms"]["p95_ms"] = 2.001
         load["api.history.c4"]["ops_per_second"] = 99.999
-        resources = self.report["rounds"]["A"]["resources"]["idle"]["forge"]["total"]
-        resources["cpu_ms"] += 1
+        resources = self.report["rounds"]["A"]["resources"]["idle"]["forge"]
+        resources["total"]["cpu_ms"] += 10
+        resources["services"]["forge"]["cpu_ms"] += 10
         result = self.evaluate()
         self.assertEqual(result["status"], "failed")
         self.assertEqual(set(result["misses"]), {"B.git.https.clone.p95_ms", "B.ci.queue.p95_ms",
                                                 "B.api.history.c4.ops_per_second", "A.idle.cpu_ms"})
+
+    def test_missing_processes_and_underreported_totals_are_invalid(self):
+        for side in c.SIDES:
+            pair = self.report["rounds"]["B"]["resources"]["load"]
+            for name in sampled_services(side)["services"]:
+                services = pair[side]["services"]
+                services["unrelated"] = services.pop(name)
+                with self.subTest(side=side, absent=name), self.assertRaises(ValueError):
+                    self.evaluate()
+                services[name] = services.pop("unrelated")
+            for key in c.COUNTERS:
+                pair[side]["total"][key] -= 1
+                with self.subTest(side=side, understated=key), self.assertRaises(ValueError):
+                    self.evaluate()
+                pair[side] = sampled_services(side)
+            pair[side]["services"]["runner"].update(mean_pss_bytes=0, peak_pss_bytes=0)
+            for key in ("mean_pss_bytes", "peak_pss_bytes"):
+                pair[side]["total"][key] -= sampled_services(side)["services"]["runner"][key]
+            with self.assertRaises(ValueError):
+                self.evaluate()
+            pair[side] = sampled_services(side)
+
+    def test_sampler_rounding_and_nonconcurrent_peaks(self):
+        pair = self.report["rounds"]["A"]["resources"]["idle"]
+        for side, row in pair.items():
+            # Each service used one tick, and two peaked on different snapshots.
+            row["clock_ticks_per_second"] = 128
+            for values in row["services"].values():
+                values["cpu_ms"] = 1000 // 128
+            row["total"]["cpu_ms"] = len(row["services"]) * 1000 // 128
+            for name in ("runner", "proxy"):
+                row["services"][name]["mean_pss_bytes"] += 1024 // row["samples"]
+                row["services"][name]["peak_pss_bytes"] += 1024
+            row["total"]["mean_pss_bytes"] += 2048 // row["samples"]
+            row["total"]["peak_pss_bytes"] += 1024
+        self.assertEqual(self.evaluate()["status"], "within_profile")
+        # The total must reflect the raw values even when the displayed service values were rounded.
+        for key, delta in (("cpu_ms", -1), ("mean_pss_bytes", -1), ("peak_pss_bytes", 2048)):
+            pair["forge"]["total"][key] += delta
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.evaluate()
+            pair["forge"]["total"][key] -= delta
+
+    def test_every_additional_service_contributes_to_the_total(self):
+        pair = self.report["rounds"]["B"]["resources"]["idle"]
+        row = pair["ce"]
+        row["services"]["ce-additional"] = row["services"]["runner"].copy()
+        with self.assertRaises(ValueError):
+            self.evaluate()
+        for key in c.COUNTERS:
+            row["total"][key] += row["services"]["ce-additional"][key]
+        self.assertEqual(self.evaluate()["status"], "within_profile")
+        row["clock_ticks_per_second"] *= 2
+        with self.assertRaisesRegex(ValueError, "clock frequency"):
+            self.evaluate()
 
     def test_oom_missing_counters_skips_and_unmatched_limits(self):
         for kind in ("oom", "gap", "skip", "limits", "counter", "profile", "samples", "timeout",

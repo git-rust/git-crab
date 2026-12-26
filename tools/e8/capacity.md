@@ -154,6 +154,18 @@ It validates [E7 operation budgets](../../examples/e7/report.rs) and
 It retains nearest-rank p50, p95 and p99, successful throughput, pipeline
 queue p95, CPU, mean and peak PSS, disk and TCP counters, and database
 pressure. The [resource guide](../e7/resources.md) defines the IO boundary.
+
+Both collection and evaluation check the E7 process breakdown for every
+window. Each side must include the runner, edge proxy, registry and TCP
+relay. CE must also include the Omnibus root, SSH forwarder, NGINX, SSH
+daemon, PostgreSQL, Gitaly, Puma and Sidekiq. GitCrab includes the server
+and PostgreSQL. All reported services count toward the totals, including
+additional Omnibus workers. Disk and TCP bytes must sum exactly. CPU time
+and mean PSS must agree with the integer clock ticks and KiB samples after
+E7 rounds down. The simultaneous PSS peak must be at least the largest
+service peak and at most the sum of service peaks. The summary cannot
+reconstruct the timing of short peaks between snapshots.
+
 There is no tolerance for a slower p95, lower throughput, higher queue p95
 or higher idle or load CPU or PSS.
 

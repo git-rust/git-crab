@@ -20,6 +20,11 @@ WINDOWS = ("idle", "load")
 DIRECTIONS = ("ce_to_forge", "forge_to_ce")
 COUNTERS = ("cpu_ms", "mean_pss_bytes", "peak_pss_bytes", "disk_read_bytes", "disk_write_bytes",
             "tcp_rx_bytes", "tcp_tx_bytes")
+# E7 host roots, the two namespace observers, and the mandatory Omnibus services.
+COMMON = {"runner", "proxy", "registry", "tcp"}
+SERVICES = {"ce": COMMON | {"omnibus", "ssh-forward", "ce-nginx", "ce-sshd", "ce-postgresql",
+                             "ce-gitaly", "ce-puma", "ce-sidekiq"},
+            "forge": COMMON | {"forge", "postgres"}}
 CGROUP = ("oom", "oom_kill", "cpu_throttled", "memory_high", "io_full_us", "lost_samples")
 DATABASE = ("max_connections", "peak_active", "blocked_samples", "temp_bytes", "deadlocks", "samples", "lost_samples")
 
@@ -130,12 +135,50 @@ def operations(data, label, misses):
     return rows
 
 
+def service_totals(row, side):
+    samples = number(row["samples"], minimum=2, integer=True)
+    hz = number(row["clock_ticks_per_second"], minimum=1, integer=True)
+    services = row["services"]
+    require(isinstance(services, dict) and SERVICES[side] <= services.keys(), "missing sampled service")
+    totals = {key: row["total"][key] for key in COUNTERS}
+    for service in [totals, *services.values()]:
+        for key in COUNTERS:
+            number(service[key], integer=True)
+        require(0 < service["mean_pss_bytes"] <= service["peak_pss_bytes"]
+                and service["peak_pss_bytes"] % 1024 == 0, "invalid service PSS")
+
+    def reconcile(key, scale=1, divisor=1):
+        # E7 floors each published value after summing raw ticks or KiB.
+        # Recover the possible integer range before comparing the sums.
+        def interval(value):
+            lower = (value * divisor + scale - 1) // scale
+            upper = ((value + 1) * divisor - 1) // scale
+            require(lower <= upper, f"invalid {key} granularity")
+            return lower, upper
+
+        bounds = [interval(service[key]) for service in services.values()]
+        low, high = interval(totals[key])
+        require(sum(a for a, _ in bounds) <= high and low <= sum(b for _, b in bounds),
+                f"{key} does not match sampled services")
+
+    reconcile("cpu_ms", 1000, hz)
+    reconcile("mean_pss_bytes", 1024, samples)
+    for key in ("disk_read_bytes", "disk_write_bytes", "tcp_rx_bytes", "tcp_tx_bytes"):
+        reconcile(key)
+    # The simultaneous peak can be smaller than the sum of individual peaks.
+    peaks = [service["peak_pss_bytes"] for service in services.values()]
+    require(max(peaks) <= totals["peak_pss_bytes"] <= sum(peaks), "inconsistent simultaneous PSS peak")
+    return totals
+
+
 def resources(pair, obs, label, window, limits, misses):
     prefix = f"{label}.{window}"
     require(obs["limits"] == dict.fromkeys(SIDES, limits)
             and all(obs["limits"][side]["shared"] is True for side in SIDES), f"{prefix} unmatched cgroups")
     elapsed = [number(pair[side]["elapsed_ms"], minimum=60000) for side in SIDES]
     require(abs(elapsed[0] - elapsed[1]) < 100, f"{prefix} mismatched windows")
+    require(pair["ce"]["clock_ticks_per_second"] == pair["forge"]["clock_ticks_per_second"],
+            f"{prefix} inconsistent clock frequency")
     number(obs["samples"], minimum=2, integer=True)
     cg = {k: number(obs["cgroup"][k], integer=True) for k in CGROUP}
     require(not cg["lost_samples"], f"{prefix} missing cgroup samples")
@@ -144,9 +187,7 @@ def resources(pair, obs, label, window, limits, misses):
     signals = {k for k in ("cpu_throttled", "memory_high", "io_full_us") if cg[k]}
     result = {"round": label, "window": window, "cgroup": cg}
     for side in SIDES:
-        numbers = {k: number(pair[side]["total"][k], integer=True) for k in COUNTERS}
-        require(0 < numbers["mean_pss_bytes"] <= numbers["peak_pss_bytes"], "invalid PSS")
-        number(pair[side]["samples"], minimum=2, integer=True)
+        numbers = service_totals(pair[side], side)
         db = {k: number(obs["database"][side][k], integer=True) for k in DATABASE}
         require(db["samples"] >= 2 and not db["lost_samples"] and 0 < db["max_connections"]
                 and db["peak_active"] <= db["max_connections"], "invalid database sampling")
