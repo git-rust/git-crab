@@ -276,6 +276,12 @@ fn work_information(user: &Value, language: Option<&str>) -> Value {
     }
 }
 
+fn local_time(timezone: Option<&str>, now: DateTime<Utc>) -> Option<String> {
+    let name = timezone.filter(|name| !name.trim().is_empty())?;
+    let zone = super::pipeline_schedules::parse_timezone(name).unwrap_or(chrono_tz::UTC);
+    Some(now.with_timezone(&zone).format("%-I:%M %p").to_string())
+}
+
 #[derive(FromRow)]
 struct CurrentAccount {
     api_id: i64,
@@ -335,29 +341,40 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     if let Some(email) = account.primary_email {
         user["email"] = Value::String(email);
     }
-    // Defaults belong to the current-user response. Keep missing values in
-    // stored profiles and in the public account representation untouched.
     let mut profile = account.profile_details.map(|p| p.0).unwrap_or_default();
-    profile.bio.get_or_insert_default();
-    profile.location.get_or_insert_default();
-    profile.website_url.get_or_insert_default();
-    profile.organization.get_or_insert_default();
-    profile.job_title.get_or_insert_default();
     profile.private_profile.get_or_insert(false);
     profile
         .preferred_language
         .get_or_insert_with(|| "en".into());
+    user["local_time"] = json!(local_time(profile.timezone.as_deref(), Utc::now()));
     profile.fill_entity(&mut user, true);
-    user["work_information"] = work_information(&user, profile.preferred_language.as_deref());
-    Ok(profile_response(user))
+    user["theme_id"] = json!(profile.appearance.unwrap_or_default().theme_id());
+    Ok(profile_response(
+        user,
+        profile.preferred_language.as_deref(),
+    ))
 }
 
-// CE user_details.github is non-null and defaults to an empty string.
-// Leave directory entries, admin writes and stored profile data unchanged.
-fn profile_response(mut user: Value) -> Json<Value> {
-    if user.get("github").is_none() {
-        user["github"] = json!("");
+// CE user_details defaults these fields to empty strings. A missing profile
+// omits keys and a partial profile can set them to null. Only full reads
+// apply the defaults, leaving stored data, directory entries and writes alone.
+fn profile_response(mut user: Value, viewer_language: Option<&str>) -> Json<Value> {
+    for field in [
+        "github",
+        "linkedin",
+        "twitter",
+        "discord",
+        "bio",
+        "location",
+        "website_url",
+        "organization",
+        "job_title",
+    ] {
+        if user[field].is_null() {
+            user[field] = json!("");
+        }
     }
+    user["work_information"] = work_information(&user, viewer_language);
     Json(user)
 }
 
@@ -381,6 +398,7 @@ struct ProfileRead {
     viewer_language: Option<String>,
     #[sqlx(flatten)]
     account: VisibleAccount,
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub(super) async fn get(
@@ -392,6 +410,10 @@ pub(super) async fn get(
     let profile: ProfileRead = sqlx::query_as(&format!(
         "SELECT me.profile_details->>'preferred_language' AS viewer_language,
          u.username,coalesce(u.display_name,u.username) AS name,
+         CASE WHEN me.instance_admin OR me.api_id=u.api_id OR (
+             u.primary_email IS NOT NULL AND u.primary_email_verified_at IS NOT NULL
+             AND NOT u.blocked AND NOT coalesce((u.profile_details->>'private_profile')::boolean,false)
+         ) THEN u.created_at END AS created_at,
          CASE WHEN me.instance_admin THEN u.primary_email END AS email,
          {PUBLIC_EMAIL} AS public_email,
          CASE WHEN me.instance_admin THEN u.instance_admin END AS admin,u.blocked,u.projects_limit,u.can_create_group,forge_personal_project_allowed(u.username) AS can_create_project,u.external,u.profile_details
@@ -404,8 +426,11 @@ pub(super) async fn get(
     .map_err(internal)?
     .ok_or_else(missing)?;
     let mut user = visible_account(&app, id, profile.account);
-    user["work_information"] = work_information(&user, profile.viewer_language.as_deref());
-    Ok(profile_response(user))
+    if let Some(created) = profile.created_at {
+        user["created_at"] =
+            Value::String(created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    }
+    Ok(profile_response(user, profile.viewer_language.as_deref()))
 }
 
 pub(super) async fn admin_account(
@@ -487,4 +512,28 @@ fn avatar_response(content_type: &str, body: impl IntoResponse) -> Response {
         body,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod local_time_tests {
+    use super::{DateTime, Utc, local_time};
+
+    #[test]
+    fn current_profile_time_uses_saved_zone_and_daylight_saving() {
+        let summer = "2021-07-20T22:30:45Z".parse::<DateTime<Utc>>().unwrap();
+        let winter = "2021-01-20T22:30:45Z".parse::<DateTime<Utc>>().unwrap();
+        for empty in [None, Some(""), Some(" ")] {
+            assert_eq!(local_time(empty, summer), None);
+        }
+        let check = |zone, at, expected| {
+            assert_eq!(local_time(Some(zone), at).as_deref(), Some(expected));
+        };
+        check("America/Los_Angeles", summer, "3:30 PM");
+        check("America/Los_Angeles", winter, "2:30 PM");
+        check("Pacific Time (US & Canada)", summer, "3:30 PM");
+        check("Asia/Kathmandu", summer, "4:15 AM");
+        check("Foo/Bar", summer, "10:30 PM");
+        check("UTC", "2021-07-21T00:05:00Z".parse().unwrap(), "12:05 AM");
+        check("UTC", "2021-07-21T12:05:00Z".parse().unwrap(), "12:05 PM");
+    }
 }
