@@ -1,5 +1,6 @@
 """Measure four registered routes and the project dispatcher's unknown-slug control."""
 import argparse
+from base64 import b64encode
 from contextlib import ExitStack
 import hashlib
 import io
@@ -163,13 +164,19 @@ def file_head(base, token, scope, commit):
     status, headers, body = registry_request(base, path, token, "HEAD")
     denied, denied_headers, _ = registry_request(base, path, None, "HEAD")
     read, after = api(base, token, path)
+    # A server can return the same incorrect blob in GET and HEAD. Derive the
+    # Git object ID independently from the bytes committed by setup_job.
+    blob = hashlib.sha1(f"blob {len(CONTENT)}\0".encode() + CONTENT, usedforsecurity=False).hexdigest()
+    unchanged = (isinstance(before, dict) and before == after and before.get("blob_id") == blob
+                 and before.get("encoding") == "base64" and isinstance(before.get("content"), str)
+                 and before["content"].rstrip("\r\n") == b64encode(CONTENT).decode("ascii"))
     expected = {"file-path": FILE, "file-name": FILE.split("/")[-1], "size": str(len(CONTENT)),
-                "commit-id": commit, "last-commit-id": commit, "blob-id": before["blob_id"],
+                "commit-id": commit, "last-commit-id": commit, "blob-id": blob,
                 "content-sha256": hashlib.sha256(CONTENT).hexdigest(), "ref": BRANCH}
     return {"status": status, "response": {"empty": not body}, "denied": denied,
             "denial_redacted": all("X-Gitlab-" + key not in denied_headers for key in expected),
             "headers": {key: match(headers.get("X-Gitlab-" + key), value) for key, value in expected.items()},
-            "persisted": {"status": read, "unchanged": before == after}}
+            "persisted": {"status": read, "unchanged": unchanged}}
 
 
 def observe(base, token, side):

@@ -162,6 +162,36 @@ class RouteObservations(unittest.TestCase):
             self.assertEqual([row["behavior"] for row in rows], ["divergent", "verified", "untested", "divergent"])
             self.assertEqual([row["evidence"] for row in rows], [f"paired.json#/cases/{i}" for i in range(4)])
 
+    def test_file_head_cannot_confirm_an_incorrect_but_stable_get(self):
+        # git hash-object --stdin for the exact route-probe fixture, including the newline.
+        blob = "b4430e5dc75d5cd75fd4ff2b2c34730741c29bfb"
+        commit = "c" * 40
+        saved = {"blob_id": blob, "encoding": "base64", "content": "cm91dGUtcHJvYmUK"}
+        for change, failed in (({}, []), ({"content": saved["content"] + "\n"}, []),
+                               ({"blob_id": "0" * 40}, ["headers", "persisted"]),
+                               ({"content": "UNCHANGED-WRONG-FILE"}, ["persisted"]),
+                               ({"encoding": "text"}, ["persisted"])):
+            row = saved | change
+            fields = {"file-path": client.FILE, "file-name": "value.txt", "size": "12", "ref": client.BRANCH,
+                      "blob-id": row["blob_id"], "commit-id": commit, "last-commit-id": commit,
+                      "content-sha256": hashlib.sha256(client.CONTENT).hexdigest()}
+            headers = {"X-Gitlab-" + key: value for key, value in fields.items()}
+            with patch.object(client, "api", return_value=(200, row)), \
+                    patch.object(client, "registry_request", side_effect=[(200, headers, b""), (404, {}, b"")]):
+                result = client.file_head("http://127.0.0.1:1", "FIXTURE", "/projects/5", commit)
+            candidate = cases()
+            candidate[client.HEAD] = result
+            report, code = self.compare(candidate, cases())
+            self.assertEqual(code, int(bool(failed)))
+            case = report["cases"][3]
+            self.assertEqual(case["probes"][0]["forge_failed"], failed)
+            self.assertEqual(inventory.behavior(case), "divergent" if failed else "verified")
+            self.assertNotIn("UNCHANGED-WRONG-FILE", json.dumps(report))
+            if failed:
+                report, code = self.compare(candidate, candidate)
+                self.assertEqual(code, 1)
+                self.assertEqual(inventory.behavior(report["cases"][3]), "untested")
+
     def test_never_copy_arbitrary_responses_headers_or_fixture_credentials(self):
         sentinel = "PRIVATE-CONTROL"
         good = {"slug": "asana", "active": True, "push_events": True, "title": sentinel,
