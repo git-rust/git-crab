@@ -14,6 +14,8 @@ Inspect the `project` row for each viewport. The log shows render and destinatio
 
 Read `ce_check` and `forge_check` to identify which side missed the expected content, returned an HTTP error or opened the wrong destination. A `deep-link-mismatch` means reopening the copied link changed the destination. For the Repository menu, `tree` and `tree-explicit-heads` distinguish a plain branch URL from one with `ref_type=heads`. Each form can reach the correct branch, but a difference between the two sides still fails the comparison.
 
+The work item list can open the issue in a drawer. The isolated run checks that the drawer identifies the fixture project and issue. It reads the instance ID independently from the authenticated project API and reconstructs the expected link. If both drawers open correctly, `same_issue_id` records whether their instance IDs agree. Different IDs still fail the exact URL comparison. The report omits both IDs and URLs.
+
 Screenshots, diffs, page text, server logs and credentials stay private to the disposable runner. No artifacts are uploaded. Run `python3 -B deploy/test-ce-visual.py` from the checkout for the offline evidence checks. For a private pixel-level investigation with dedicated test instances, use the commands below.
 
 ## Prepare a private local comparison

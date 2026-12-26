@@ -1,5 +1,6 @@
 """Measure the pinned CE browser contract, then repeat it without a running CE."""
 from contextlib import contextmanager
+import base64
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlencode
 
 from PIL import Image
 
@@ -76,6 +78,19 @@ def click_targets(metadata):
     }
 
 
+def issue_drawer(row, canonical):
+    # Build the pinned UI's payload from the fixture and independent REST read.
+    # Never treat the contents of the browser's show parameter as an expected ID.
+    issue_id = row.get("issue_api_id")
+    if type(issue_id) is not int or issue_id <= 0:
+        return False
+    project, iid = canonical.rsplit("/-/work_items/", 1)
+    values = {"iid": iid, "full_path": project.removeprefix("/"), "id": issue_id}
+    show = base64.b64encode(json.dumps(values, separators=(",", ":")).encode()).decode()
+    query = urlencode({"sort": "created_date", "state": "opened", "first_page_size": 20, "show": show})
+    return row.get("destination") == f"{project}/-/work_items?{query}"
+
+
 def journey_check(row, targets):
     if row["result"] != "passed":
         if row["result"] in ("http-error", "deep-link-http-error", "missing-link-or-content",
@@ -89,11 +104,14 @@ def journey_check(row, targets):
         return False, "unexpected-entry"
     if row.get("clicks") != FLOWS[row["flow"]]:
         return False, "unexpected-clicks"
+    check = "passed"
     if row.get("destination") not in destinations:
-        return False, "unexpected-destination"
+        if row["flow"] != "open-issue" or not issue_drawer(row, destinations[1]):
+            return False, "unexpected-destination"
+        check = "issue-drawer"
     if row.get("deep_link_destination") != row["destination"]:
         return False, "deep-link-mismatch"
-    return True, "passed"
+    return True, check
 
 
 def evidence(root, revision, digest):
@@ -144,8 +162,11 @@ def evidence(root, revision, digest):
             forge_ok, forge_check = journey_check(forge, targets["forge"])
             key = "repository_destination" if name == "stock-navigation" else "destination"
             same = ce_ok and forge_ok and ce[key] == forge[key]
-            yield {"viewport": size, "flow": name, "ce_passed": ce_ok, "forge_passed": forge_ok,
-                   "ce_check": ce_check, "forge_check": forge_check, "same_navigation": same, "passed": same}
+            journey = {"viewport": size, "flow": name, "ce_passed": ce_ok, "forge_passed": forge_ok,
+                       "ce_check": ce_check, "forge_check": forge_check, "same_navigation": same, "passed": same}
+            if ce_check == forge_check == "issue-drawer":
+                journey["same_issue_id"] = ce["issue_api_id"] == forge["issue_api_id"]
+            yield journey
 
 
 def browser(script, args, env, config=None):
