@@ -42,6 +42,12 @@ older relations receipt lacks modification times, start a fresh disposable
 target from the original checkpoint. The [SQL regression](../test-issue-times.sql)
 exercises recovery and retry on temporary tables.
 
+After restart, compare the recovered merge request with the original review
+and saved mapping, including both merge preferences. Once a mapping exists,
+retry and restart must keep the same project, IID and target ID. A missing
+or changed review stops recovery. Run `bash tools/e8/test-review-options.sh`
+to exercise creation, retry and restart against local fixtures.
+
 [Repository checks](repository-state.sql) supplement the fixed counts. A
 completed measurement or a pending refresh must cover each populated repository.
 CE recomputes all three. The original 79 pushes grow to 81 when the revocation
