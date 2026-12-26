@@ -157,6 +157,16 @@ Repeat the account import from the final snapshot. It blocks each local account 
 
 Several source instances can share one local account through `--existing`. If one of them restricts the account, it receives no new memberships, SSH keys or deploy keys from any of them. Its imported records keep their author.
 
+A local block also prevents new group and project memberships, imported SSH or deploy keys, and ownership of a group or a personal repository. The account mapping remains available to attribute historical merge requests and notes. A source rename keeps the same target username. An email collision stops provisioning, including a match with another user's verified secondary address. Resolve the collision by reviewing the source instance, source user ID and target account before explicitly mapping them.
+
+For a local rehearsal with synthetic identities, select the built server in `FORGE_BIN` and run the following commands. The tests create temporary PostgreSQL instances and use disposable credentials. The account and SSH checks repeat after restoring to fresh storage.
+
+```sh
+python3 tests/import_accounts.py --synthetic
+python3 tests/import_ssh_keys.py --synthetic
+cargo test --locked --test server -- --ignored restricted_accounts::
+```
+
 ### Accounts and credentials
 
 Passwords, second factors and tokens stay on the source. Go through this list for the rehearsal and repeat it after the cutover and after each restore. Record names, counts and results only.

@@ -83,6 +83,18 @@ def exercise(root, source_file, expected_profile=None):
         assert sql('SELECT count(*) FROM accounts') == '2'
         assert sql('SELECT count(*) FROM gitlab_account_imports') == '0'
 
+        # A verified address collision is a transactional failure, never an identity match.
+        write_snapshot(snapshot, [*normal,
+                                  row(next_id + 7, 'first-address', 'Shared Name',
+                                      verified_primary_email='shared@example.invalid'),
+                                  row(next_id + 8, 'second-address', 'Shared Name',
+                                      verified_primary_email='Shared@example.invalid')])
+        collision = import_accounts(check=False)
+        assert collision.returncode and not collision.stdout
+        assert b'example.invalid' not in collision.stderr
+        assert sql('SELECT count(*) FROM accounts') == '2'
+        assert sql('SELECT count(*) FROM gitlab_account_imports') == '0'
+
         if expected_profile is not None:
             invalid = row(next_id + 6, 'invalid-profile', 'Invalid website',
                           profile={'website_url': 'javascript:invalid_fixture'})
@@ -103,7 +115,7 @@ def exercise(root, source_file, expected_profile=None):
         assert sql("SELECT external IS TRUE FROM accounts WHERE username='external-user'") == 't'
         assert sql('SELECT count(*) FROM accounts WHERE password_hash IS NOT NULL OR instance_admin') == '0'
         mapping.write_bytes(expected)
-        changed = {**source, 'name': 'Later source name'}
+        changed = {**source, 'username': 'renamed-at-cutover', 'name': 'Later source name'}
         if expected_profile is not None:
             changed['profile'] = {**source['profile'], 'bio': 'Later profile text'}
         write_snapshot(snapshot, [changed, *normal[1:]])
@@ -149,10 +161,15 @@ def exercise(root, source_file, expected_profile=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--ce-snapshot', required=True, type=Path, help='One active lab account exported from GitLab CE')
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--synthetic', action='store_true', help='Use a disposable local account fixture')
+    source.add_argument('--ce-snapshot', type=Path, help='One active lab account exported from GitLab CE')
     parser.add_argument('--expected-profile', type=Path, help='Selected self and reader API fields from that CE profile')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='forge-import-accounts-') as directory:
         expected = json.loads(args.expected_profile.read_text()) if args.expected_profile else None
+        if args.synthetic:
+            args.ce_snapshot = Path(directory) / 'synthetic.ndjson'
+            write_snapshot(args.ce_snapshot, [row(7, 'test-member', 'Test Member')])
         exercise(Path(directory), args.ce_snapshot, expected)
-    print('PASS: CE profile import, collision rollback, concurrent replay, explicit identity claim, membership and restored Git')
+    print('PASS: Account import, username and email collision rollback, concurrent replay, explicit identity claim, membership and restored Git')
