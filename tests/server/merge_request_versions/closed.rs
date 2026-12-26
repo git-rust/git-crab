@@ -25,12 +25,17 @@ fn source(dir: &Path) -> Value {
     git(dir, &["add", "proposal.txt"]);
     git(dir, &["commit", "-m", "Original"]);
     let base = git(dir, &["rev-parse", "HEAD"]);
+    // The earlier target tip is independent of both heads and current main.
+    // Its reachability must be checked even when both patches are unchanged.
+    git(dir, &["switch", "-c", "first-target"]);
+    git(dir, &["commit", "--allow-empty", "-m", "First target tip"]);
+    let first_start = git(dir, &["rev-parse", "HEAD"]);
     let mut versions = Vec::new();
     // Two sibling commits from a rewritten branch. Existing project tags
     // preserve each revision after the source branch has gone.
-    for (id, tag, change, date) in [
-        (84, "first", "initial", OPENED),
-        (87, "last", "replacement", "2026-03-01T08:45:01.246810Z"),
+    for (id, tag, change, date, start) in [
+        (84, "first", "initial", OPENED, &first_start),
+        (87, "last", "replacement", "2026-03-01T08:45:01.246810Z", &base),
     ] {
         git(dir, &["switch", "-C", "removed", "main"]);
         fs::write(dir.join("proposal.txt"), format!("{change}\n")).unwrap();
@@ -43,7 +48,7 @@ fn source(dir: &Path) -> Value {
         versions.push(json!({
             "id":id,"project_id":8,"merge_request_id":61,"diff_type":1,"stored_externally":false,
             "created_at":date,"state":"collected","real_size":"1","base_commit_sha":base,
-            "start_commit_sha":base,"head_commit_sha":head,"patch_id_sha":format!("{patch:x}"),
+            "start_commit_sha":start,"head_commit_sha":head,"patch_id_sha":format!("{patch:x}"),
             "files_count":1,"commits_count":1,"commits":[head],"files":[{
                 "old_path":"proposal.txt","new_path":"proposal.txt","a_mode":"100644","b_mode":"100644",
                 "new_file":false,"deleted_file":false,"renamed_file":false,"generated_file":false,
@@ -136,14 +141,18 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     let mut omitted = row.clone();
     omitted["inline_diffs"].as_array_mut().unwrap().remove(0);
     reject(&omitted, "missing, duplicate or unordered inline diff versions");
-    for (version, tag) in [(0, "refs/tags/first"), (1, "refs/tags/last")] {
-        let sha = row["inline_diffs"][version]["head_commit_sha"].as_str().unwrap();
-        git(&repo, &["update-ref", "refs/forge/private", sha]);
-        git(&repo, &["update-ref", "-d", tag]);
-        reject(&row, "not reachable through project branches or tags");
-        git(&repo, &["update-ref", tag, sha]);
+    let private_only = |reference: &str, version: i64| {
+        let sha = git(&repo, &["rev-parse", reference]);
+        git(&repo, &["update-ref", "refs/forge/private", &sha]);
+        git(&repo, &["update-ref", "-d", reference]);
+        reject(&row, &format!("version {version} is not reachable through project branches or tags"));
+        git(&repo, &["update-ref", reference, &sha]);
         git(&repo, &["update-ref", "-d", "refs/forge/private"]);
-    }
+        assert_eq!(git(&repo, &["show-ref"]), refs);
+    };
+    private_only("refs/heads/first-target", 84);
+    private_only("refs/tags/first", 84);
+    private_only("refs/tags/last", 87);
     checked(import(&db, &repos, &row).arg("--dry-run"));
     let (app, base) = serve(db.forge(), dir);
     let owner = GitAccount::with_token(dir, &base, "owner", std::str::from_utf8(&token).unwrap().trim());
@@ -156,6 +165,14 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     let report = checked(&mut import(&db, &repos, &row));
     assert!(String::from_utf8_lossy(&report).contains("2 inline diff versions imported"));
     assert_eq!(git(&repo, &["show-ref"]), refs);
+    // Receipts cannot authorize replay after refs change or while a writer
+    // holds the repository lock. These failures must leave both versions intact.
+    private_only("refs/heads/first-target", 84);
+    private_only("refs/tags/first", 84);
+    let writer = fs::File::open(&repo).unwrap();
+    writer.try_lock().unwrap();
+    reject(&row, "repository is busy");
+    drop(writer);
     audit(&db, dir, &row, None);
     audit(&db, dir, &omitted, Some("invalid_inline_diff_history"));
     omitted["inline_diff_ids"] = json!([87]);
