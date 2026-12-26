@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { existsSync, readFileSync } = require('node:fs');
+const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 const [checkout, dump] = process.argv.slice(2);
 const revision = '1d622aeef067af01274e9569ac3760c8c15c7e1d';
@@ -17,19 +17,13 @@ const routes = new Set(lines(readFileSync(dump, 'utf8')).map(([path, controller,
   return pattern + ' ' + controller + '/' + action;
 }));
 
-const [keys, ...rows] = lines(read('tests/fixtures/ce-19.6.2/ce-web-routes.tsv'));
-const states = new Set();
-const categories = { upstream: 0, component: 0, local: 0, missing: 0 };
+const { rows, states, categories } = require('./web_inventory.cjs').inventory(root);
 const aliases = [];
 const catalogue = JSON.parse(read('tests/fixtures/ce-19.6.2/ce-page-entries.json'));
 assert.equal(catalogue.ce_revision, revision);
 const entries = new Set();
 const matched = new Set();
-for (const row of rows) {
-  const key = row.slice(0, 2).join(' ');
-  assert.ok(!states.has(key) && row.length === keys.length && row.every(Boolean), key);
-  states.add(key);
-  const item = Object.fromEntries(keys.map((name, i) => [name, row[i]]));
+for (const item of rows) {
   const route = item.path + ' ' + item.action;
   assert.ok(routes.has(route), 'Unregistered CE route ' + route);
   matched.add(route);
@@ -42,22 +36,6 @@ for (const row of rows) {
     assert.ok(catalogue.entries.includes(chunk), chunk);
     entries.add(chunk);
   }
-  assert.ok(Object.hasOwn(categories, item.kind), key);
-  categories[item.kind]++;
-  for (const handler of item.handler.split(' ')) {
-    if (handler === '-') {
-      assert.equal(item.kind, 'missing');
-      continue;
-    }
-    const [file, name] = handler.split('#');
-    assert.ok(read(file).includes((file.endsWith('.rs') ? 'fn ' : 'function ') + name + '('), handler);
-  }
-  if (item.test !== '-') {
-    const paths = ['tests/' + item.test];
-    // #210 moves root Python scenarios to tests/server/<name>.rs.
-    if (/^\w+\.py$/.test(item.test)) paths.push('tests/server/' + item.test.replace(/\.py$/, '.rs'));
-    assert.ok(paths.some(file => existsSync(resolve(root, file))), item.test);
-  } else assert.notEqual(item.kind, 'upstream');
   for (const alias of item.aliases.split(' ')) {
     if (alias.includes('?')) aliases.push(new URLSearchParams(alias.split('?')[1]));
   }
@@ -74,7 +52,7 @@ for (const key of ['review', 'job', 'pipeline', 'package', 'ref']) {
 }
 console.log(JSON.stringify({
   revision, registered_get_actions: routes.size, matched_get_actions: matched.size,
-  source_entries: catalogue.entries.length, matched_entries: entries.size, states: states.size, categories,
+  source_entries: catalogue.entries.length, matched_entries: entries.size, states, categories,
   unclassified_get_actions: [...routes].filter(route => !matched.has(route)),
   unclassified_entries: catalogue.entries.filter(entry => !entries.has(entry)),
 }, null, 2));
