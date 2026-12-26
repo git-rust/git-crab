@@ -210,12 +210,20 @@ e8_paired_reads() {
 # Read the retained group from A, even when B has also created a new team-b.
 # All four private projects belong to the same personal namespace.
 e8_namespace_ids() {
-    local owner name current personal= witness=
+    local owner name project current personal= witness=
     owner=$(jq -er '.owner.username | select(test("^[a-zA-Z0-9_-]+$"))' "$E7_CREDS") || return 1
     for name in git registry ci ui; do
+        # Replay stores local IDs, which may have changed during conversion.
+        case $name in
+            git) project=$(<"$E7_ROOT/git/id") || return 1 ;;
+            registry|ci) project=$(<"$E7_ROOT/$name/project") || return 1 ;;
+            ui) project=$(jq -er .id "$E7_ROOT/ui.json") || return 1 ;;
+        esac
+        [[ $project =~ ^[1-9][0-9]*$ ]] || return 1
         e8_api 200 owner GET "$owner%2F$E7_LABEL-$name" || return 1
-        current=$(jq -er --arg path "$owner/$E7_LABEL-$name" --arg owner "$owner" '
-            select(.path_with_namespace==$path and .visibility=="private" and
+        current=$(jq -ser --arg path "$owner/$E7_LABEL-$name" --arg owner "$owner" --argjson project "$project" '
+            select(length==1) | .[0] |
+            select(.id==$project and .path_with_namespace==$path and .visibility=="private" and
                    .namespace.kind=="user" and .namespace.full_path==$owner)
             | .namespace.id | select(type=="number" and .>0 and .==floor)' "$E7_ROOT/response") || return 1
         [[ -z $personal || $current == "$personal" ]] || return 1
