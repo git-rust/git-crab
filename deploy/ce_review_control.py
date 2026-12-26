@@ -2,6 +2,8 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+from pathlib import Path
+import tempfile
 
 from ce_lab import require
 
@@ -44,6 +46,21 @@ def prepare(row, event, thread):
 def inventory(ids):
     lines = "".join(f"{key}\n" for key in sorted(map(str, ids)))
     return {"records": len(ids), "identities_sha256": sha256(lines.encode()).hexdigest()}
+
+
+def check_receipts(row, observed, receipts):
+    """Bind the REST IDs to the original CE identities, including the vote's parent."""
+    review, notes = observed
+    require(all(type(identifier) is int and identifier > 0 for identifier in (review, *notes)))
+    parent = {"id": str(review), "iid": row["iid"]}
+    vote = f"{row['id']}:user:{row['approvals'][0]['user_id']}"
+    expected = {("merge_requests", str(row["id"])): parent, ("merge_request_approvals", vote): parent}
+    for saved, actual in zip(row["notes"], notes, strict=True):
+        expected["merge_request_notes", str(saved["id"])] = {"id": str(actual)}
+    require(len(receipts) == len(expected) == 4)
+    for receipt in receipts:
+        target = expected.pop((receipt.get("object"), receipt.get("source_id")), None)
+        require(target is not None and receipt.get("action") == "verified" and receipt.get("target") == target)
 
 
 def reader_ids(base, owner, peer, outsider):
@@ -138,11 +155,16 @@ def target(directory, env, binary):
     def audit(omit=False):
         data = row | {"inline_diffs": row["inline_diffs"][1:]} if omit else row
         (tree / "merge_requests.ndjson").write_text(json.dumps(data) + "\n")
-        result = cli("audit-project-export", *args, "--source", tree, "--manifest", manifest, check=False)
-        report = json.loads(result.stdout)["reconciliation"]
-        require((result.returncode != 0) == omit and report["passed"] is (not omit))
-        if omit:
-            require(report["relations"]["merge_requests"]["outcomes"]["changed"]["invalid_inline_diff_history"] == 1)
+        with tempfile.TemporaryDirectory(dir=directory) as work:
+            details = Path(work) / "details.ndjson"
+            result = cli("audit-project-export", *args, "--source", tree, "--manifest", manifest,
+                         "--details", details, check=False)
+            report = json.loads(result.stdout)["reconciliation"]
+            require((result.returncode != 0) == omit and report["passed"] is (not omit))
+            if omit:
+                require(report["relations"]["merge_requests"]["outcomes"]["changed"]["invalid_inline_diff_history"] == 1)
+                return
+            return [json.loads(line) for line in details.read_text().splitlines()]
 
     expected = None
     backup = directory / "review-backup"
@@ -172,11 +194,12 @@ def target(directory, env, binary):
             for replay in (False, True):
                 if replay:
                     cli(*load)
-                audit()
+                receipts = audit()
                 with smoke.application(root, env, binary=binary) as base:
                     require(reader_ids(base, owner, peer, outsider) == readers)
                     for token in (owner, peer):
                         ids, paths = observe(base, token, scope, row, readers[0], reviewer=token == owner)
+                        check_receipts(row, ids, receipts)
                         if expected is None:
                             expected = ids
                         require(ids == expected)

@@ -473,6 +473,32 @@ class ReviewSource(unittest.TestCase):
                 with self.subTest(index=index, change=change), self.assertRaises(ValueError):
                     check(altered)
 
+    def test_tagged_review_and_ordered_notes_must_match_private_receipts(self):
+        from ce_review_control import check_receipts
+
+        row = dict(id=41, iid=7, notes=[{"id": 31}, {"id": 32}], approvals=[{"user_id": 8}])
+        target = dict(id="14", iid=7)
+        receipts = [dict(object=kind, source_id=source, action="verified", target=actual)
+                    for kind, source, actual in (
+                        ("merge_requests", "41", target),
+                        ("merge_request_notes", "32", {"id": "10"}),
+                        ("merge_request_notes", "31", {"id": "11"}),
+                        ("merge_request_approvals", "41:user:8", target))]
+        observed = (14, [11, 10])
+        check_receipts(row, observed, receipts)
+        for change in ((15, [11, 10]), (14, [10, 11]), (14, ["11", 10])):
+            with self.assertRaises(ValueError):
+                check_receipts(row, change, receipts)
+        with self.assertRaises(ValueError):
+            check_receipts(row, observed, receipts[:-1])
+        for index, patch_row in [(0, {"target": target | {"iid": 8}}), (1, receipts[2]),
+                                 (2, {"action": "changed"}), (3, {"source_id": "41:user:9"}),
+                                 (3, {"target": target | {"id": "15"}})]:
+            changed = deepcopy(receipts)
+            changed[index].update(patch_row)
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                check_receipts(row, observed, changed)
+
     def test_tagged_target_checks_mapped_patch_and_thread_after_restore(self):
         from ce_review_control import observe
 
