@@ -42,6 +42,19 @@ const ADAPTATIONS: &[Adaptation] = &[
             ),
         ],
     },
+    // The wiki sidebar renders the table of contents mount only once its page
+    // list has arrived. An article that renders first finds no mount. Keep it
+    // outside the loading condition, keyed so Vue reuses the filled element.
+    Adaptation {
+        source: "3126.110ece26.chunk.js",
+        output: "3126.ba87d9ab.chunk.js",
+        source_digest: "696e1b1c9aaa51c926b0ea182c145d9039512fde58a176e01739e8acda46fdde",
+        output_digest: "ba87d9abbfa060bcc163978791fa78e1243625210bf051f7c7da48d426c6d9a8",
+        edits: &[(
+            r#",a._v(" "),a.editing?a._e():b("div",{staticClass:"js-wiki-toc"})]],2)"#,
+            r#"],a._v(" "),a.editing?a._e():b("div",{key:"toc",staticClass:"js-wiki-toc"})],2)"#,
+        )],
+    },
 ];
 
 pub(super) fn filename(file: &str) -> &str {

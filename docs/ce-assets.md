@@ -18,6 +18,10 @@ Track individual pages in the [route inventory](../tests/fixtures/ce-19.6.2/ce-w
 
 The original 19.6.2 wizard can omit installation and build steps when it reuses a mutated YAML document. In [the component adapter](../src/stock_ce_assets/page_adaptations.rs), Vue’s `markRaw` keeps YAML nodes outside its reactive proxies. Passing a fresh document clone to the stock Monaco watcher makes the preview and committed file include each step. The server verifies both SHA-256 digests and serves the adapted chunk at a separate immutable URL. The original bundle remains in `web/ce.zip`. [The browser test](../tests/pages_browser.py) submits the wizard, claims the job, uploads a site through the runner API and manages deployments.
 
+### Wiki table of contents
+
+The original 19.6.2 sidebar creates the table of contents mount only after its page list arrives. An article that renders first finds no mount, and its table of contents stays empty. In [the component adapter](../src/stock_ce_assets/page_adaptations.rs), the mount moves out of the list's loading condition and gets a key, so Vue keeps the same element while the list loads. [The browser test](../tests/wiki_upstream_ui.py) holds back each of the two responses in turn.
+
 ## Verify or refresh the embedded distribution
 
 Run `python3 scripts/package-ce.py` to check every path, byte count and SHA-256 digest. The package uses the manifests in `scripts/ce-19.6.2-*-assets.json` and the [pinned catalog](../src/stock_ce_assets/ce-19.6.2.json). It includes English and Russian, the two locales selected by the server, plus original Rspack and Sprockets manifests and redistribution notices. The extraction step checks the image ID and does not execute the GitLab application.
