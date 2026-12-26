@@ -1,5 +1,6 @@
 """Rehearse file conversion from a synthetic private project on disposable CE."""
 from base64 import b64encode
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from hashlib import sha1, sha256, sha512
 from http.client import HTTPConnection
@@ -126,12 +127,15 @@ def prepare(directory, meta, objects, start, end, actor):
     # This read window belongs only to the six files created by the lab.
     project = number(meta["project_id"])
     prefix = f"project-files/{project}"
+    require(directory.resolve(strict=True) == directory)
+    frozen = directory / "frozen"
+    frozen.mkdir(mode=0o700)
     stores = {}
 
     def put(kind, path, data):
-        file = directory / path
+        file = frozen / path
         file.parent.mkdir(parents=True, exist_ok=True)
-        with file.open("xb") as output:
+        with open(file, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as output:
             output.write(data)
         store = stores.setdefault(kind, {"kind": kind, "location": "ce-local-" + kind, "state": "captured",
                                           "captured_at": end, "files": []})
@@ -149,7 +153,7 @@ def prepare(directory, meta, objects, start, end, actor):
     put("postgresql", prefix + "/metadata.json", json.dumps(meta).encode())
     capture = {"format_version": 1, "source_instance": INSTANCE, "edition": "ce", "version": VERSION[0],
                "freeze": {"started_at": start, "ended_at": end}, "stores": list(stores.values())}
-    source = directory / "capture.json"
+    source = frozen / "capture.json"
     source.write_text(json.dumps(capture))
     expected = sha256(source.read_bytes()).hexdigest()
     prepared = directory / "prepared"
@@ -349,7 +353,7 @@ def downloads(base, scope, meta, objects, registry, renamed):
     return paths
 
 
-def check_access(directory, phase, base, owner, peer, meta, objects):
+def check_access(directory, phase, base, owner, peer, meta, objects, *, read_only=False):
     scope = f"/api/v4/projects/{meta['project_id']}"
     reader = number(api(base, peer, USER)["id"])
     actor = number(api(base, owner, USER)["id"])
@@ -380,6 +384,12 @@ def check_access(directory, phase, base, owner, peer, meta, objects):
             require(request(base, token, path) == (200, data))
 
     blocked("outsider")
+    if read_only:
+        allowed(owner)
+        installs(directory, base, scope, owner)
+        stage(phase + ".owner", len(endpoints))
+        stage(phase + ".npm-installs", len(TAGS))
+        return
     membership = api(base, owner, scope + "/members", "POST", {"user_id": reader, "access_level": 40}, 201)
     require(membership["id"] == reader and membership["access_level"] == 40)
     allowed(peer)
@@ -415,6 +425,34 @@ def missing_tarball(command, rows, folder, env):
     stage("converted.missing-tarball", 1)
 
 
+def upload_inputs(directory, folder):
+    # Only import-uploads and its replays need the original source metadata.
+    return ["--source", folder / "uploads", "--metadata", folder / "uploads.ndjson",
+            "--upload-metadata-root", directory / "frozen"]
+
+
+def check_project(base, owner, scope):
+    project = api(base, owner, scope)
+    require(project["path_with_namespace"] == "root/renamed" and project["visibility"] == "private")
+
+
+def restore_and_verify(directory, root, env, owner, peer, meta, objects):
+    from run import smoke
+
+    # A replay could repair missing data. Make the original input paths unavailable
+    # until both the restored server and a fresh npm client have read the backup.
+    with ExitStack() as cleanup:
+        for name in ("frozen", "prepared"):
+            original = directory / name
+            held = directory / ("withheld-" + name)
+            original.rename(held)
+            cleanup.callback(held.rename, original)
+        smoke.run(BINARY, "restore", "--source", directory / "backup", "--repos", root / "repos", env=env)
+        with smoke.application(root, env, binary=BINARY) as base:
+            check_project(base, owner, f"/api/v4/projects/{meta['project_id']}")
+            check_access(directory, "restored-before-replay", base, owner, peer, meta, objects, read_only=True)
+
+
 def target(directory, env, folder, meta, objects):
     from run import smoke
 
@@ -433,8 +471,7 @@ def target(directory, env, folder, meta, objects):
         name = ["--owner", "root", "--name", "original" if phase == "converted" else "renamed"]
         common = [*name, "--source-project", project]
         storage = [*common, "--source-instance", INSTANCE, "--repos", repos]
-        uploads = ["import-uploads", *common, "--source", folder / "uploads", "--metadata",
-                   folder / "uploads.ndjson", "--users", users]
+        uploads = ["import-uploads", *common, *upload_inputs(directory, folder), "--users", users]
         secure = ["import-secure-files", *storage, "--source", folder / "secure-files.json",
                   "--files", folder / "secure"]
 
@@ -461,7 +498,7 @@ def target(directory, env, folder, meta, objects):
                 cli(*repo, "--expect-snapshot", plan["snapshot_sha256"])
                 load_files(first=True)
             else:
-                cli("restore", "--source", backup, "--repos", repos)
+                restore_and_verify(directory, root, env, owner, peer, meta, objects)
                 key = repos / ".forge-ci-variable-key"
                 held = root / "withheld"
                 key.rename(held)
@@ -478,8 +515,7 @@ def target(directory, env, folder, meta, objects):
                 if phase == "converted":
                     require(api(base, owner, scope)["path_with_namespace"] == "root/original")
                     api(base, owner, scope, "PUT", {"path": "renamed"})
-                project_info = api(base, owner, scope)
-                require(project_info["path_with_namespace"] == "root/renamed" and project_info["visibility"] == "private")
+                check_project(base, owner, scope)
                 check_access(directory, phase, base, owner, peer, meta, objects)
                 if phase == "restored":
                     deleted = [scope + f"/uploads/{meta['uploads'][0]['id']}",
