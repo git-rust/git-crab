@@ -145,8 +145,12 @@ def run_child(row, work, seed, timeout):
     args = [str(ROOT / arg) if arg.startswith("tests/") else arg.format(**params) for arg in command(row)]
     # Only counts and exit codes leave this private temporary log.
     with tempfile.TemporaryFile(dir=work) as log:
+        # unittest writes its summary to stderr. A tested CLI may flush its own
+        # report paths to stdout on exit, after the test runner has finished.
+        unit = "-m" in args
         proc = subprocess.Popen([sys.executable, *args], cwd=work, env=environment(row, work),
-                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                                stdout=subprocess.DEVNULL if unit else log, stderr=log,
+                                start_new_session=True)
         try:
             status = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -154,7 +158,7 @@ def run_child(row, work, seed, timeout):
             proc.wait()
             return 124, 0
         log.seek(0)
-        if "-m" in args:
+        if unit:
             summary = log.read()
             ran = re.search(rb"^Ran (\d+) tests? in ", summary, re.M)
             count = int(ran[1]) if ran and summary.rstrip().endswith(b"\nOK") else 0

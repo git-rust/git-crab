@@ -4,7 +4,6 @@ Run commands from the GitCrab root. Use a clean checkout of [GitLab FOSS CE 19.6
 
 For clean instances, bidirectional PostgreSQL and Git storage exchange, and a per-case report, see the [direct database benchmark](db_swap/README.md).
 
-
 ## Compatibility test matrix
 
 The [scenario inventory](../scenarios.tsv) covers Python entry points and imported helpers under `tests/`. Names are stable selectors. The list prints name, tier, coverage area, expected count, prerequisites, data lifecycle, caller and command. The inventory check compares with `git ls-files` and also reports untracked, non-ignored Python files. Add a row for each new helper or entry point. Keep new product behavior tests in Rust or upstream QA.
@@ -19,7 +18,7 @@ python3 -B scripts/compat.py run --tier pr
 
 | Tier | Scope | How to run |
 | --- | --- | --- |
-| `pr` | Repository files, confidential issue visibility, project lifecycle, project summary, the local half of paired Git LFS and two helper contracts | Quality runs these after the existing smoke step with the default server binary and Git LFS installed |
+| `pr` | Repository files, confidential issue visibility, project lifecycle, project summary, the local half of paired Git LFS and offline tests for helpers and database exchange | Quality runs these after the existing smoke step with the default server binary and Git LFS installed |
 | `existing` | Existing Git, PostgreSQL, SSH, API, permission and recovery smoke | Quality keeps its original invocation. The selector `smoke` repeats it locally |
 | `packaged` | Chromium plus python-gitlab smoke and the [README DOM checks](#project-summary-and-readme) | Use the embedded assets or set `FORGE_STOCK_ASSETS_DIR` to an external package. Run `python3 -B scripts/compat.py run --tier packaged --timeout 600` |
 | `isolated` | Disposable CE writes, paired Git LFS and the official Runner | Select a name with `--allow-external` on an isolated machine. No CI credentials are required by the PR tier |
