@@ -94,10 +94,15 @@ fn reconcile(db: &Postgres, dir: &Path, row: &Value) -> Value {
     fs::create_dir_all(&tree).unwrap();
     fs::write(tree.join("merge_requests.ndjson"), format!("{row}\n")).unwrap();
     let manifest = dir.join("manifest.json");
+    let event_id = if row["resource_state_events"][0].get("id").is_some() {
+        "93"
+    } else {
+        "null"
+    };
     fs::write(
         &manifest,
         json!({"format_version":1,"projects":[{"source_project":8,
-            "relations":{"merge_requests":expected(&["61"]),"merge_request_state_events":expected(&["93"])}}]})
+            "relations":{"merge_requests":expected(&["61"]),"merge_request_state_events":expected(&[event_id])}}]})
         .to_string(),
     )
     .unwrap();
@@ -315,12 +320,44 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     assert!(String::from_utf8_lossy(&report).contains("2 inline diff versions imported"));
     let review = format!("{PROJECT}/merge_requests/3");
     let events = format!("{review}/resource_state_events");
+    // The stock CE export includes the closer metric but lacks the event
+    // and parent IDs. Keep the MR without claiming an event was verified.
+    let mut stock = row.clone();
+    for key in [
+        "id",
+        "issue_id",
+        "merge_request_id",
+        "source_merge_request_id",
+    ] {
+        stock["resource_state_events"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+    }
+    let output = checked(&mut import(&db, &repos, &stock));
+    assert!(String::from_utf8_lossy(&output).contains("1 merge request state events skipped"));
+    let report = reconcile(&db, dir, &stock);
+    assert_eq!(report["passed"], false);
+    assert_eq!(
+        report["relations"]["merge_request_state_events"]["outcomes"]["unsupported"]["incomplete_provenance"],
+        1
+    );
+    let mut partial = stock.clone();
+    partial["resource_state_events"][0]["id"] = json!(93);
+    reject(&partial, "manual closure");
+    let mut mixed = stock.clone();
+    mixed["resource_state_events"]
+        .as_array_mut()
+        .unwrap()
+        .push(row["resource_state_events"][0].clone());
+    reject(&mixed, "single manual closure event");
     assert!(api.get(&review).get("closed_by").is_none());
     assert_eq!(api.get(&events), json!([]));
     checked(import(&db, &repos, &row).arg("--dry-run"));
     assert_eq!(api.get(&events), json!([]));
     checked(&mut import(&db, &repos, &row));
     reject(&legacy, "previously imported manual closure omitted");
+    reject(&stock, "previously imported manual closure omitted");
     let mut changed = row.clone();
     changed["resource_state_events"][0]["created_at"] = json!(CLOSED);
     reject(&changed, "source manual closure or mapped actor changed");

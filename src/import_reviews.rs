@@ -285,7 +285,14 @@ fn read(
             row.id > 0 && (foreign.is_some() || row.source_branch != row.target_branch),
             "invalid merge request ID or branches"
         );
-        let closure = closure::read(&row, &status, source, users, &mut event_ids)?;
+        let closure = closure::read(
+            &row,
+            &status,
+            source,
+            users,
+            &mut event_ids,
+            &mut batch.skips,
+        )?;
         let description = row.description.unwrap_or_default();
         records::valid_text(&row.title, 256, true)?;
         records::valid_text(&description, 65536, false)?;
@@ -938,6 +945,10 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         batch.skips.count(Object::MergeRequestLinks),
         batch.skips.count(Object::MergeRequestApprovals)
     );
+    let incomplete = batch.skips.count(Object::MergeRequestStateEvents);
+    if incomplete != 0 {
+        println!("{incomplete} merge request state events skipped for incomplete provenance");
+    }
     if importing_inline {
         println!("{versions_imported} inline diff versions imported");
     } else if diffs.is_some() {

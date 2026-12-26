@@ -78,6 +78,10 @@ fn verifies_imported_historical_reviews_after_deletion_gc_and_restore() {
     merged_record["state"] = json!("merged");
     merged_record["merge_commit_sha"] = json!(merged_tip);
     merged_record["metrics"] = json!({"merged_at": time});
+    merged_record["resource_state_events"] = json!([{
+        "user_id": 4, "state": "merged", "created_at": time, "source_commit": null,
+        "close_after_error_tracking_resolve": false, "close_auto_resolve_prometheus_alert": false
+    }]);
     merged_record["squash"] = json!(true);
     let mut closed_record = standard.clone();
     closed_record["id"] = json!(51);
@@ -148,6 +152,10 @@ fn verifies_imported_historical_reviews_after_deletion_gc_and_restore() {
         let path = format!("{scope}/merge_requests");
         let one = api.get(&format!("{path}/6"));
         assert_eq!(one["state"], json!("merged"));
+        assert_eq!(
+            api.get(&format!("{path}/6/resource_state_events")),
+            json!([])
+        );
         assert_eq!(one["merge_commit_sha"], json!(merged_tip));
         assert!(one["merged_at"].as_str().unwrap().starts_with("2023-01-02"));
         assert_eq!(one["sha"], json!(head));
@@ -263,6 +271,10 @@ fn verifies_imported_historical_reviews_after_deletion_gc_and_restore() {
     );
     let report = run();
     assert!(report.contains("3 merge requests imported"), "{report}");
+    assert!(
+        report.contains("1 merge request state events skipped"),
+        "{report}"
+    );
     assert!(
         report.contains("1 historical requests with unavailable"),
         "{report}"

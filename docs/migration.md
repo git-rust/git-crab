@@ -544,7 +544,7 @@ jq -r .id tree/project/issues.ndjson | LC_ALL=C sort | sha256sum
 | `issue_notes`, `merge_request_notes`, `issue_state_events` | Source ID, or `null` if the export omits it |
 | `issue_links`, `merge_request_links` | `ISSUE:label:LABEL` or `ISSUE:milestone:MILESTONE` with source IDs |
 | `merge_request_approvals` | `MERGE_REQUEST:user:USER` with source IDs |
-| `merge_request_state_events` | Source event ID for a verified manual close |
+| `merge_request_state_events` | Source event ID, or `null` for the standard CE export |
 | `releases` | Tag |
 | `release_links` | `TAG:asset:NAME` or `TAG:milestone:MILESTONE` |
 | `project_policies` | Field name in the project API |
@@ -871,7 +871,14 @@ the manual closure event. Both readers compare the closing account,
 event list and event detail against the private audit identity map.
 The event time and the closure metric keep their original timestamps.
 
-For a closed same-project MR, supply one `resource_state_events` entry
+The CE 19.6.2 project export omits the state event ID, parent IDs and
+source MR ID. GitCrab keeps the MR and reports each such event as
+`unsupported` with reason `incomplete_provenance`. The metric alone
+cannot identify a verified event. A strict audit requires an explicit
+exception for the exact number of omitted events.
+
+To preserve one manual close of a same-project MR, supply a
+`resource_state_events` entry
 from the same snapshot as `metrics.latest_closed_by_id` and
 `metrics.latest_closed_at`. Keep the original `id`, `merge_request_id`,
 `user_id`, `created_at` and `state` (`closed`). The actor must match the

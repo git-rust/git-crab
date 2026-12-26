@@ -4,6 +4,7 @@ use crate::import_export::{
     fingerprint,
     records::{self, Actor},
 };
+use crate::import_outcomes::{Object, Skips};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -20,17 +21,45 @@ pub(super) struct Closure {
     closed_at: DateTime<Utc>,
 }
 
+// CE 19.6.2 project/import_export.yml omits the event ID, parent and
+// source MR. Never downgrade a partial or malformed enriched record.
+fn project_export(event: &Value) -> bool {
+    event.as_object().is_some_and(|fields| fields.len() == 6)
+        && event
+            .get("user_id")
+            .is_some_and(|user| user.is_null() || user.is_i64())
+        && event["created_at"].is_string()
+        && event["state"].is_string()
+        && event
+            .get("source_commit")
+            .is_some_and(|sha| sha.is_null() || sha.is_string())
+        && event["close_after_error_tracking_resolve"].is_boolean()
+        && event["close_auto_resolve_prometheus_alert"].is_boolean()
+}
+
 pub(super) fn read(
     row: &Exported,
     status: &Status,
     project: i64,
     users: &BTreeMap<i64, String>,
     ids: &mut BTreeSet<i64>,
+    skips: &mut Skips,
 ) -> Result<Option<Closure>> {
     let metrics = row.metrics.as_ref();
     if metrics.is_none_or(|m| m.latest_closed_by_id.is_none())
         && row.resource_state_events.is_empty()
     {
+        return Ok(None);
+    }
+    if !row.resource_state_events.is_empty() && row.resource_state_events.iter().all(project_export)
+    {
+        for _ in &row.resource_state_events {
+            skips.unsupported(
+                Object::MergeRequestStateEvents,
+                None,
+                "incomplete_provenance",
+            );
+        }
         return Ok(None);
     }
     let [event] = row.resource_state_events.as_slice() else {
