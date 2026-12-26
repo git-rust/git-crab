@@ -27,6 +27,8 @@ ROUTE_FIELDS = {"status", "response", "headers", "denied", "denial_redacted", "p
 ROUTE_HEADERS = {"type", "etag", "file-name", "file-path", "size", "ref", "commit-id",
                  "last-commit-id", "blob-id", "content-sha256"}
 DIFF = ("diff.ready", "diff.blobs")
+QUERY_FAILURES = {"wrong_missing_field_response", "wrong_denial", "unexpected_graphql_errors", "missing_data",
+                  "wrong_selection", "wrong_visibility", "pagination_contract"}
 CASES = {
     "summary": ("summary.empty", "summary.stars-topics", "summary.plain", "summary.markdown", "summary.fallback"),
     "dom": ("dom.empty", "dom.markdown-anonymous", "dom.markdown-reporter",
@@ -43,6 +45,50 @@ PROFILES = {"readme": ("summary", "dom"), "rebase": ("rebase",), "diff": ("diff"
 
 def stage(name, side, expected):
     print(json.dumps({"stage": name, "side": side, "expected": expected}), flush=True)
+
+
+def graphql_cases():
+    inventory = json.loads((ROOT / "tests/fixtures/ce-19.6.2/ce-graphql-19.6.2.json").read_bytes())
+    expected = [("mergeRequestSetSubscription", role) for role in ("reporter", "reporter", "reporter", "revoked")]
+    expected += [(op["name"], role) for op in inventory["browser"]["observed_operations"]
+                 for role in ("owner", "revoked")]
+    require(len(expected) == 136)
+    return expected
+
+
+def graphql_progress(output, row):
+    # Keep one side diagnosable if the other never writes its private JSON.
+    # Names and roles come only from the pinned inventory, never the response.
+    operations = graphql_cases()
+    row.update(rejected=[], captures=[])
+    index = 0
+    for event in re.findall(r"^GQL_([^\r\n]*)$", output, re.M):
+        if index < len(operations) and event == f"PROBE {index + 1}":
+            operation, role = operations[index]
+            index += 1
+            row["last_started"] = {"index": index, "operation": operation, "role": role}
+        elif event.startswith("REJECT "):
+            prefix = f"REJECT {index} "
+            reason = event.removeprefix(prefix)
+            # The first four probes are mutation assertions. Only the remaining
+            # read-only probes can record an error and continue the loop.
+            if (index <= 4 or row["captures"] or reason not in QUERY_FAILURES
+                    or (row["rejected"] and row["rejected"][-1]["index"] == index)):
+                return "graphql.trace"
+            row["rejected"].append({**row["last_started"], "reason": reason})
+        elif index == len(operations) and not row["captures"] and event == "CAPTURE responses":
+            row["captures"].append("responses")
+        elif row["captures"] == ["responses"] and event == "CAPTURE schema":
+            row["captures"].append("schema")
+        else:
+            return "graphql.trace"
+    if index != len(operations) or row["queries"] != 66 or row["requests"] != 136:
+        return "graphql.operations"
+    if not row["captures"]:
+        return "graphql.write"
+    if len(row["captures"]) != 2:
+        return "graphql.introspection"
+    return "graphql.responses" if row["rejected"] else None
 
 
 def evidence(name, side, output, code):
@@ -63,17 +109,38 @@ def evidence(name, side, output, code):
     # Never include arbitrary text from a command, assertion, HTTP response or environment.
     row = {"stage": name, "side": side, "expected": len(expected), "observed": len(seen),
            "confirmed": confirmed, "passed": code == 0 and valid}
+    delete_failed = False
+    if name in RUST:
+        # Keep project deletion out of the contract denominator. Each fixture
+        # owns one project, including each of the two separate rebase cases.
+        events = re.findall(r"^CE_(CASE|PROJECT_DELETE)(?: ([^\r\n]*))?$", output, re.M)
+        deletes = [value if re.fullmatch(r"[1-5][0-9]{2}|timeout|transport", value) else "invalid"
+                   for event, value in events if event == "PROJECT_DELETE"]
+        row["project_deletes"] = deletes
+        required = ["CASE"] * len(expected) + ["PROJECT_DELETE"]
+        if name == "rebase":
+            required.insert(2, "PROJECT_DELETE")
+        deletes_ok = [key for key, _ in events] == required and all(value == "202" for value in deletes)
+        row["passed"] &= deletes_ok
+        delete_failed = ((confirmed == len(expected) and not deletes_ok)
+                         or (name == "rebase" and confirmed == 2 and deletes != ["202"]))
     if name in ("diff", "graphql"):
         times = re.findall(r"^REST merge request diff ready in ([0-9]{1,5}) ms$", output, re.M)
         row["ready_ms"] = int(times[0]) if len(times) == 1 else None
         row["passed"] &= row["ready_ms"] is not None and row["ready_ms"] < 45_000
+    graphql_failure = None
     if name == "graphql":
         counts = re.findall(r"^Checked ([0-9]{1,4}) page queries and ([0-9]{1,4}) GraphQL requests$", output, re.M)
         row["queries"], row["requests"] = map(int, counts[0]) if len(counts) == 1 else (None, None)
         row.update(expected_queries=66, expected_requests=136)
-        row["passed"] &= row["queries"] == 66 and row["requests"] == 136
+        graphql_failure = graphql_progress(output, row)
+        row["passed"] &= graphql_failure is None
     if not row["passed"]:
         row["failed_at"] = expected[confirmed] if confirmed < len(expected) else "completion"
+        if delete_failed:
+            row["failed_at"] = "project_delete"
+        elif graphql_failure and confirmed >= len(DIFF):
+            row["failed_at"] = graphql_failure
     return row
 
 
@@ -293,8 +360,8 @@ def graphql_control(root, revision):
     require(not bundle.exists())
     run(*documents(root), "--browser-operations", "--paired", "--output", bundle, env=env)
     queries = json.loads(bundle.read_bytes())
-    require(len(queries) == 67 and len({row["name"] for row in queries}) == 67
-            and queries[-1]["name"] == "mergeRequestSetSubscription")
+    names = [name for name, role in graphql_cases() if role == "owner"] + ["mergeRequestSetSubscription"]
+    require(len(queries) == 67 and len(set(names)) == 67 and [row["name"] for row in queries] == names)
     return env | {"FORGE_TEST_GRAPHQL_OPERATIONS": str(bundle)}
 
 
@@ -305,32 +372,103 @@ def comparison(report, env, digest):
     require(report["page_queries"] == 66 and report["mutations"] == 1
             and report["requests_executed"] == {"ce": 136, "forge": 136} and len(report["rows"]) == 136)
     rows = report["rows"]
-    inventory = json.loads((ROOT / "tests/fixtures/ce-19.6.2/ce-graphql-19.6.2.json").read_bytes())
-    expected = [("mergeRequestSetSubscription", role) for role in ("reporter", "reporter", "reporter", "revoked")]
-    expected += [(op["name"], role) for op in inventory["browser"]["observed_operations"]
-                 for role in ("owner", "revoked")]
+    expected = graphql_cases()
     require([(r["name"], r["role"]) for r in rows] == expected)
+    failures = QUERY_FAILURES | {"response_contract", "mutation_contract"}
+    outcomes = []
+    for index, (row, (name, role)) in enumerate(zip(rows, expected, strict=True), 1):
+        status = row["status"]
+        baseline = "known_ce_missing_field" if name == "projectGenerateDescriptionPermissions" else "match"
+        require(status in (baseline, "different"))
+        item = {"index": index, "operation": name, "role": role, "status": status}
+        for side in ("ce", "forge"):
+            reason = row.get(side, {}).get("failure")
+            if reason is not None:
+                require(status == "different" and reason in failures)
+                item[side] = reason
+        outcomes.append(item)
     known = [row for row in rows if row["status"] == "known_ce_missing_field"]
-    require(len(known) == 2 and {row["role"] for row in known} == {"owner", "revoked"}
-            and all(row["name"] == "projectGenerateDescriptionPermissions" for row in known))
     matches = sum(row["status"] == "match" for row in rows)
     differences = sum(row["status"] == "different" for row in rows)
     require(matches + differences + len(known) == len(rows) and differences == report["differences"])
     return {"stage": "graphql.compare", "measured_per_side": len(rows), "expected_per_side": 136,
             "known_ce_missing_field": len(known), "matched": matches, "differences": differences,
-            "bundle_sha256": report["bundle_sha256"]}
+            "bundle_sha256": report["bundle_sha256"], "outcomes": outcomes}
 
 
 def compare(root, env, digest):
     output = root / "comparison.json"
     require(not output.exists())
     stage("graphql.compare", "both", 136)
+    missing = [side for side in ("forge", "ce") if not (root / f"{side}.json").is_file()
+               or not (root / f"{side}.json").stat().st_size]
+    if missing:
+        print(json.dumps({"stage": "graphql.compare", "missing": missing, "passed": False}), flush=True)
+        return False
     result = subprocess.run([*documents(root), "--compare-responses", "--ce-responses", root / "ce.json",
                              "--forge-responses", root / "forge.json", "--output", output],
                             capture_output=True, env=env, timeout=120)
+    if not output.is_file():
+        print(json.dumps({"stage": "graphql.compare", "invalid_evidence": True, "passed": False}), flush=True)
+        return False
     report = comparison(json.loads(output.read_bytes()), env, digest)
+    for outcome in report.pop("outcomes"):
+        print(json.dumps({"stage": "graphql.operation", **outcome}), flush=True)
     print(json.dumps(report), flush=True)
-    return result.returncode == 0 and not report["differences"]
+    return result.returncode == 0 and not report["differences"] and report["known_ce_missing_field"] == 2
+
+
+def schema_evidence(report, root):
+    require(report["upstream"] == UPSTREAM and report["requests_executed"] == 0
+            and report["documents_validated"] == {"ce": 67, "forge": 67})
+    for key, file in (("ce", "ce-schema.json"), ("forge", "forge-schema.json"), ("bundle", "operations.json")):
+        require(report[key + "_sha256"] == hashlib.sha256((root / file).read_bytes()).hexdigest())
+    roots = report["roots"]
+    pinned = json.loads((ROOT / "tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json").read_bytes())["graphql_roots"]
+    require(sorted(name for name, row in roots["rows"].items() if row["ce"] is not None) == pinned)
+    counts = {}
+    for kind, size in (("Query", 176), ("Mutation", 733), ("Subscription", 44)):
+        values = dict.fromkeys(("match", "changed", "missing", "additional"), 0)
+        for name, row in roots["rows"].items():
+            if name.startswith(kind + "."):
+                state = row["status"]
+                require(state in values and (row["ce"] is None) == (state == "additional")
+                        and (row["forge"] is None) == (state == "missing"))
+                values[state] += 1
+        total = sum(values.values())
+        require(size == total - values["additional"])
+        actual = total - values["missing"]
+        require(roots["totals"][kind.lower()] == {"ce": size, "forge": actual, "matched": values["match"]})
+        counts[kind.lower()] = {"ce": size, "forge": actual, **values}
+    require(sum(v["ce"] + v["additional"] for v in counts.values()) == len(roots["rows"]))
+    names = [name for name, role in graphql_cases() if role == "owner"] + ["mergeRequestSetSubscription"]
+    require([row["name"] for row in report["operations"]] == names)
+    outcomes = []
+    for name, row in zip(names, report["operations"], strict=True):
+        known = row["ce"] == "known_ce_missing_field" and name == "projectGenerateDescriptionPermissions"
+        require((known or row["ce"] in ("valid", "invalid")) and row["forge"] in ("valid", "invalid"))
+        outcomes.append({"operation": name, "ce": row["ce"], "forge": row["forge"]})
+    return {"stage": "graphql.schemas", "roots": counts, "documents_validated_per_side": len(outcomes),
+            "introspection_requests_per_side": 1, "validation_requests": 0, "outcomes": outcomes,
+            "root_signatures_equal": all(v["ce"] == v["forge"] == v["match"] for v in counts.values()),
+            "documents_valid": all("invalid" not in (row["ce"], row["forge"]) for row in outcomes)}
+
+
+def schemas(root, env):
+    output = root / "schema-comparison.json"
+    require(not output.exists())
+    stage("graphql.schemas", "both", 67)
+    result = subprocess.run([*documents(root), "--compare-live-schemas", "--ce-introspection", root / "ce-schema.json",
+                             "--forge-introspection", root / "forge-schema.json", "--output", output],
+                            capture_output=True, env=env, timeout=120)
+    if not output.is_file():
+        print(json.dumps({"stage": "graphql.schemas", "invalid_evidence": True, "passed": False}), flush=True)
+        return False
+    report = schema_evidence(json.loads(output.read_bytes()), root)
+    for outcome in report.pop("outcomes"):
+        print(json.dumps({"stage": "graphql.document", **outcome}), flush=True)
+    print(json.dumps(report), flush=True)
+    return result.returncode == 0 and report["documents_valid"]
 
 
 def exercise(profile):
@@ -370,11 +508,15 @@ def exercise(profile):
                 if name in RUST:
                     env["FORGE_TEST_PAIRED_BINARY"] = str(binary)
                 if profile == "graphql":
-                    env.update(control, FORGE_TEST_GRAPHQL_EVIDENCE=str(root / f"{side}.json"))
+                    env.update(control, FORGE_TEST_GRAPHQL_EVIDENCE=str(root / f"{side}.json"),
+                               FORGE_TEST_GRAPHQL_SCHEMA=str(root / f"{side}-schema.json"))
                 results.append(check(name, side, env, executable))
-    if profile == "graphql" and all(results):
+    if profile == "graphql":
+        # Unexpected GraphQL errors fail the Rust test after it writes a complete
+        # report. Compare that evidence too, without overriding either failed side.
         results.append(compare(root, control, digest))
-    expected = 2 if profile == ROUTES else len(PROFILES[profile]) * 2 + int(profile in {"graphql", LFS})
+        results.append(schemas(root, control))
+    expected = {ROUTES: 2, "graphql": 4, LFS: 1}.get(profile, len(PROFILES[profile]) * 2)
     print(json.dumps({"profile": profile, "candidate": revision, "binary_sha256": digest,
                       "ce": VERSION[0], "revision": VERSION[1], "completed_stages": sum(results),
                       "expected_stages": expected, "skipped": expected - len(results)}))
