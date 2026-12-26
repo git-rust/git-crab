@@ -65,11 +65,10 @@ fn direct_group_members_show_the_original_grant_date() {
     assert_eq!(updated["created_at"], expected);
     assert_eq!(updated["expires_at"], "2099-01-01");
     assert_eq!(api.get(&path), updated);
-    assert!(
-        api.get(&format!("{members}/all/{id}"))
-            .get("created_at")
-            .is_none()
-    );
+    let effective = api.get(&format!("{members}/all/{id}"));
+    for field in ["id", "access_level", "expires_at"] {
+        assert_eq!(effective[field], updated[field]);
+    }
 }
 
 #[test]
