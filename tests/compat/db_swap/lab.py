@@ -64,6 +64,7 @@ class Lab:
                     if r.status == 200 and isinstance(json.load(r), list):
                         break
             except (OSError, ValueError):
+                # During bootstrap the proxy may return HTML before Rails is ready.
                 pass
             time.sleep(4)
         else:

@@ -224,6 +224,7 @@ def restart_ce(lab, request):
             if code not in (0, 502, 503, 504):
                 break
         except OSError:
-            pass
+            # The restarted web server may not be listening yet.
+            code = 0
         time.sleep(3)
     return code

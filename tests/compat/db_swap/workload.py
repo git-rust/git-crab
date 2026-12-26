@@ -91,7 +91,7 @@ def project(client, ids, phase):
                          body={"name": GROUP, "path": GROUP, "visibility": "private"})
         if not positive(created.get("id")):
             client.skip("projects.create", "Private group creation failed")
-            return
+            return None
         identity(client, ids, phase, "groups.id", created["id"])
     group = record(client, "groups.read", "GET", f"/groups/{GROUP}")
     gid = group.get("id")
@@ -105,7 +105,7 @@ def project(client, ids, phase):
         client.api("groups.outsider", "GET", f"/groups/{GROUP}", actor="reader", expect=(404,))
         if not expected_group:
             client.skip("projects.create", "Private group identity unverified")
-            return
+            return None
         created = record(client, "projects.create", "POST", "/projects", expect=(201,), body={
             "name": PROJECT, "path": PROJECT, "namespace_id": gid, "description": DESCRIPTION,
             "visibility": "private", "default_branch": "main", "initialize_with_readme": False,
@@ -121,7 +121,7 @@ def project(client, ids, phase):
     client.check("projects.ci.disabled", detail.get("builds_access_level") == "disabled")
     client.api("projects.anonymous", "GET", path, actor="guest", expect=(404,))
     if not valid or detail.get("builds_access_level") != "disabled":
-        return
+        return None
     root = f"/projects/{pid}"
     uid = ids.get("auth.reader")
     if phase == "seed":

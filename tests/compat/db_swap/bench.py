@@ -251,6 +251,7 @@ def main():
         parser.error("set FORGE_BIN to the GitCrab binary from this checkout")
     data = evidence(args.out)
     stage = "CE startup"
+    result = None
     try:
         with lab.Lab().clean() as ce:
             stage = "CE admin bootstrap"
@@ -258,11 +259,10 @@ def main():
             admin = ce.admin()
             stage = "exchange"
             result = run(ce, args.out, admin, args.samples, data)
-            stage = "CE cleanup"
     except Exception as exc:
         if stage == "CE startup":
             data["runs"]["ce"]["started"] = False
-        error(data["runs"]["ce"], stage, exc)
+        error(data["runs"]["ce"], "CE cleanup" if result is not None else stage, exc)
         save(data, args.out)
         print(args.out/"compat_report.md")
         return 2
