@@ -142,10 +142,10 @@ compat.db_swap.git_ops	tests/compat/db_swap/git_ops.py	helper	0	database-exchang
 compat.db_swap.lab	tests/compat/db_swap/lab.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.regression	tests/compat/db_swap/regression.py	manual	1	database-exchange	files	python	-	<before> <after>
 compat.db_swap.test_bench	tests/compat/db_swap/test_bench.py	pr	12	database-exchange	fixture	git,python	-	-
-compat.db_swap.test_compare	tests/compat/db_swap/test_compare.py	pr	15	database-exchange	fixture	git,python	-	-
+compat.db_swap.test_compare	tests/compat/db_swap/test_compare.py	pr	17	database-exchange	fixture	git,python	-	-
 compat.db_swap.test_contracts	tests/compat/db_swap/test_contracts.py	pr	5	database-exchange	fixture	git,python	-	-
 compat.db_swap.test_git_ops	tests/compat/db_swap/test_git_ops.py	pr	6	database-exchange	fixture	git,python	-	-
-compat.db_swap.test_workload	tests/compat/db_swap/test_workload.py	pr	7	database-exchange	fixture	git,python	-	-
+compat.db_swap.test_workload	tests/compat/db_swap/test_workload.py	pr	8	database-exchange	fixture	git,python	-	-
 compat.db_swap.upstream	tests/compat/db_swap/upstream.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.workload	tests/compat/db_swap/workload.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.export_wiki	tests/compat/export_wiki.py	manual	1	export-wiki	external	ce,git	-	--base <base> --output <output>

@@ -62,7 +62,7 @@ def normalize(value, base):
                 if date.fromisoformat(item).isoformat() == item:
                     return item
             except ValueError:
-                pass
+                return "<dynamic>"
         if private or VOLATILE.search(field):
             if isinstance(item, str):
                 return "<redacted>" if private else "<dynamic>"
