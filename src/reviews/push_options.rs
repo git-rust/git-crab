@@ -251,7 +251,7 @@ impl Options {
             }
             let new = NewReview {
                 title,
-                description: self.description.clone().unwrap_or_default(),
+                description: self.description.clone(),
                 source_branch: branch.into(),
                 target_branch: target.to_owned(),
                 target_project_id: None,

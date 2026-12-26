@@ -157,6 +157,11 @@ fn verifies_imported_historical_reviews_after_deletion_gc_and_restore() {
         assert_eq!(two["state"], json!("closed"));
         assert!(two["closed_at"].as_str().unwrap().starts_with("2023-01-02"));
         assert_eq!(two.get("merge_commit_sha"), Some(&Value::Null));
+        // The snapshot records a merge time, but no accepting user.
+        for row in [&one, &two] {
+            assert!(row.get("merge_user").is_none());
+            assert!(row.get("merged_by").is_none());
+        }
         let mut closed: Vec<i64> = api
             .get(&format!("{path}?state=closed"))
             .as_array()

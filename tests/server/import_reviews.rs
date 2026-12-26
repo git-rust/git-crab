@@ -498,6 +498,8 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     assert!(mr.get("head_pipeline").is_none());
     assert_eq!(mr["title"], json!("Draft: Fix regression"));
     assert_eq!(mr["author"]["username"], json!("bob"));
+    assert!(mr.get("merge_user").is_none());
+    assert!(mr.get("merged_by").is_none());
     assert_eq!(mr["assignee"]["username"], json!("bob"));
     assert_eq!(mr["labels"], json!(["fix"]));
     assert_eq!(mr["milestone"]["iid"], json!(3));
@@ -601,6 +603,8 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     assert!(mr.get("head_pipeline").is_none());
     assert_eq!(mr["labels"], json!(["fix"]));
     assert_eq!(mr["milestone"]["iid"], json!(3));
+    assert!(mr.get("merge_user").is_none());
+    assert!(mr.get("merged_by").is_none());
     assert!(
         restored_api
             .get(&format!("{scope}/merge_requests/15/notes"))
@@ -628,6 +632,23 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
             .unwrap()
             .contains("0 merge requests imported, 1 previously imported")
     );
+
+    // Only a successful local acceptance supplies an actor for the imported review.
+    let path = format!("{scope}/merge_requests/15");
+    let current = restored_api.get(&path);
+    assert!(current.get("merge_user").is_none());
+    assert!(current.get("merged_by").is_none());
+    let actor = restored_api.get("/api/v4/user");
+    let head = current["sha"].as_str().unwrap();
+    let merged = restored_api.put(&format!("{path}/merge"), json!({"sha":head}));
+    for row in [merged, restored_api.get(&path)] {
+        assert_eq!(row["state"], "merged");
+        assert_eq!(row["author"]["username"], "bob");
+        assert_eq!(row["merge_user"]["id"], actor["id"]);
+        assert_eq!(row["merge_user"]["username"], "alice");
+        assert_eq!(row["merged_by"], row["merge_user"]);
+        assert!(row["merged_at"].is_string());
+    }
 }
 
 #[test]
