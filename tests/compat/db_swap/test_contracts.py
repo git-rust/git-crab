@@ -65,6 +65,21 @@ class TestContracts(unittest.TestCase):
             self.assertTrue(contracts.validate("auth.invalid", 401, value))
         self.assertTrue(contracts.validate("projects.read", 0, None))
 
+    def test_full_project_ci_policy_requires_boolean_jobs_enabled(self):
+        project = {
+            "id": 6, "name": "sample", "path": "sample", "path_with_namespace": "lab/sample",
+            "visibility": "private", "description": None, "default_branch": None, "web_url": "/",
+            "namespace": {"id": 5, "path": "lab", "full_path": "lab", "kind": "group"},
+            "builds_access_level": "disabled",
+        }
+        for case in ("projects.create", "projects.read", "projects.allowed", "projects.repeat"):
+            status = 201 if case == "projects.create" else 200
+            with self.subTest(case=case):
+                self.assertEqual(contracts.validate(case, status, project), ["$.jobs_enabled missing"])
+                self.assertEqual(contracts.validate(case, status, project | {"jobs_enabled": False}), [])
+                self.assertEqual(contracts.validate(case, status, project | {"jobs_enabled": 0}),
+                                 ["$.jobs_enabled expected boolean"])
+
     def test_diagnostics_never_include_input_keys_or_values(self):
         private = "private-synthetic-value"
         for case, status, value in (

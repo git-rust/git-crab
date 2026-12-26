@@ -28,6 +28,7 @@ GROUP = {
 PROJECT = {
     "id": int, "name": str, "path": str, "path_with_namespace": str, "visibility": str,
     "description": TEXT_OR_NULL, "default_branch": TEXT_OR_NULL, "web_url": str,
+    "builds_access_level": str, "jobs_enabled": bool,
     "namespace": {"id": int, "path": str, "full_path": str, "kind": str},
 }
 LABEL = {"id": int, "name": str, "color": str, "description": TEXT_OR_NULL}
@@ -60,7 +61,7 @@ RESPONSES = {
     "auth.revoked.read": TOKEN,
     "users.owner": [DIRECTORY], "users.reader": [DIRECTORY], "users.missing": [DIRECTORY],
     "groups.create": GROUP, "groups.read": GROUP, "groups.members": [MEMBER],
-    "projects.create": PROJECT, "projects.read": PROJECT | {"builds_access_level": str},
+    "projects.create": PROJECT, "projects.read": PROJECT,
     "projects.allowed": PROJECT, "projects.repeat": PROJECT,
     "projects.grant": MEMBER, "projects.members": [MEMBER],
     "labels.create": LABEL, "labels.read": LABEL, "issues.next": ISSUE,
