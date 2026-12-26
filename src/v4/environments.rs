@@ -16,7 +16,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware,
     response::Response,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use chrono::{DateTime, Months, NaiveDate, NaiveTime, SecondsFormat, TimeDelta, Utc};
 use serde::Deserialize;
@@ -25,6 +25,7 @@ use sqlx::{PgConnection, Postgres, QueryBuilder};
 use url::Url;
 use uuid::Uuid;
 
+mod review_apps;
 mod stop_jobs;
 pub(super) use stop_jobs::allowed as can_stop;
 pub(super) use stop_jobs::expire;
@@ -34,6 +35,10 @@ pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/projects/{id}/environments", get(list).post(create))
         .route("/projects/{id}/environments/stop_stale", post(stop_stale))
+        .route(
+            "/projects/{id}/environments/review_apps",
+            delete(review_apps::preview),
+        )
         .route(
             "/projects/{id}/environments/{environment}",
             get(detail).put(update).delete(remove),
@@ -81,9 +86,9 @@ pub(super) struct Changes {
 impl Changes {
     fn validate_parameters(&self) -> WriteResult<()> {
         if self.slug.is_some() {
-            return Err(parameter_error(
-                "slug is automatically generated and cannot be changed",
-            ).into());
+            return Err(
+                parameter_error("slug is automatically generated and cannot be changed").into(),
+            );
         }
         if self.tier.as_deref().is_some_and(|tier| {
             !matches!(

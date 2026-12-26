@@ -437,13 +437,20 @@ fn environment_parameters_and_duplicate_names_use_distinct_error_shapes() {
         let detail = format!("{list}/{}", created["id"]);
         let original = owner.get(&detail);
         assert_eq!(original["description"], "River");
-        assert_eq!(reader.get(&format!("{list}?search=riv"))[0]["id"], created["id"]);
+        assert_eq!(
+            reader.get(&format!("{list}?search=riv"))[0]["id"],
+            created["id"]
+        );
         let invalid = |method, path: &str, body| {
             serde_json::from_str::<Value>(&owner.expect(method, path, body, 400)).unwrap()
         };
         let slug_error = json!({"error":"slug is automatically generated and cannot be changed"});
         assert_eq!(
-            invalid("GET", &format!("{list}?name=review%2Friver&search=riv"), None),
+            invalid(
+                "GET",
+                &format!("{list}?name=review%2Friver&search=riv"),
+                None
+            ),
             json!({"error":"name and search cannot be used together"})
         );
         assert_eq!(
@@ -451,14 +458,25 @@ fn environment_parameters_and_duplicate_names_use_distinct_error_shapes() {
             json!({"error":"states does not have a valid value"})
         );
         assert_eq!(
-            invalid("POST", &list, Some(json!({"name":"qa-typo","tier":"demo-tier"}))),
+            invalid(
+                "POST",
+                &list,
+                Some(json!({"name":"qa-typo","tier":"demo-tier"}))
+            ),
             json!({"error":"tier does not have a valid value"})
         );
         assert_eq!(
-            invalid("POST", &list, Some(json!({"name":"qa-other","slug":"qa-other"}))),
+            invalid(
+                "POST",
+                &list,
+                Some(json!({"name":"qa-other","slug":"qa-other"}))
+            ),
             slug_error
         );
-        assert_eq!(invalid("PUT", &detail, Some(json!({"slug":"sample"}))), slug_error);
+        assert_eq!(
+            invalid("PUT", &detail, Some(json!({"slug":"sample"}))),
+            slug_error
+        );
         for _ in 0..2 {
             assert_eq!(
                 invalid("POST", &list, Some(json!({"name":"review/river"}))),
@@ -469,5 +487,75 @@ fn environment_parameters_and_duplicate_names_use_distinct_error_shapes() {
         let rows = owner.get(&list);
         assert_eq!(rows.as_array().unwrap().len(), 1);
         assert_eq!(rows[0]["slug"], created["slug"]);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn environment_review_app_preview_is_scoped_repeatable_and_read_only() {
+    project("", |owner, reader, p| {
+        let collection = format!("{p}/environments");
+        let preview = format!("{collection}/review_apps");
+        let stopped = |list: &str, name: &str| {
+            let row = owner.post(list, json!({"name":name}));
+            let path = format!("{list}/{}", row["id"]);
+            owner.expect(
+                "POST",
+                &format!("{path}/stop"),
+                Some(json!({"force":true})),
+                200,
+            );
+            let detail = owner.get(&path);
+            assert_eq!(detail["state"], "stopped");
+            detail
+        };
+        let other = owner.post("/api/v4/projects", json!({"name":"neighbor"}));
+        stopped(
+            &format!("/api/v4/projects/{}/environments", other["id"]),
+            "review/other",
+        );
+        stopped(&collection, "staging");
+        owner.post(&collection, json!({"name":"review/active"}));
+        let river = stopped(&collection, "review/river");
+        let before = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let url = format!("{preview}?before={before}&dry_run=true");
+        let ridge = stopped(&collection, "review/ridge");
+        let basic = |row: &Value| {
+            json!({
+                "id":row["id"], "name":row["name"], "slug":row["slug"],
+                "external_url":row["external_url"], "created_at":row["created_at"],
+                "updated_at":row["updated_at"]
+            })
+        };
+        let expected = json!({"scheduled_entries":[basic(&river)],"unprocessable_entries":[]});
+        reader.expect("DELETE", &url, None, 401);
+        let no_match = owner.expect("DELETE", &preview, None, 400);
+        let no_match: Value = serde_json::from_str(&no_match).unwrap();
+        assert_eq!(no_match["message"]["scheduled_entries"], json!([]));
+        for query in [
+            "before=oops",
+            "limit=0",
+            "limit=1001",
+            "dry_run=maybe",
+            "dry_run=false",
+        ] {
+            owner.expect("DELETE", &format!("{preview}?{query}"), None, 400);
+        }
+        let check = |path: &str, body| {
+            serde_json::from_str::<Value>(&owner.expect("DELETE", path, body, 200)).unwrap()
+        };
+        for _ in 0..2 {
+            assert_eq!(check(&url, None), expected);
+            assert_eq!(owner.get(&format!("{collection}/{}", river["id"])), river);
+        }
+        let end = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        assert_eq!(
+            check(&preview, Some(json!({"before":end,"limit":1}))),
+            expected
+        );
+        assert_eq!(
+            check(&format!("{preview}?before={end}"), None)["scheduled_entries"],
+            json!([basic(&river), basic(&ridge)])
+        );
     });
 }
