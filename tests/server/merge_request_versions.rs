@@ -569,3 +569,6 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     let (_app, base) = serve(restored.forge(), &fresh);
     verify(&base);
 }
+
+#[path = "merge_request_versions/rebase.rs"]
+mod rebase;

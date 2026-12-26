@@ -28,7 +28,11 @@ label=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.imag
 [[ $label == "$revision" ]] || { echo 'Incorrect image revision' >&2; exit 1; }
 printf 'GITCRAB_REVISION=%s\nGITCRAB_DIGEST=%s\n' "$revision" "${ref#*@}" > revision.env
 compose=(docker compose --env-file "$config" --env-file revision.env -p gitcrab -f compose.host.yaml)
-if [[ -f /etc/gitcrab/public-trial ]]; then
+if [[ -f /etc/gitcrab/git-ssh ]]; then
+    [[ ! -f /etc/gitcrab/public-trial ]] || { echo 'Trial already configures Git SSH' >&2; exit 1; }
+    compose+=(-f compose.host-ssh.yaml)
+    "${compose[@]}" config --environment | awk -f deploy/check-ssh-ports.awk
+elif [[ -f /etc/gitcrab/public-trial ]]; then
     compose+=(-f compose.host-trial.yaml)
 fi
 if [[ -d /opt/gitcrab/ce-web ]]; then

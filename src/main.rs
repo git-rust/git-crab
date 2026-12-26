@@ -681,6 +681,7 @@ async fn run() -> Result<()> {
             let delayed_jobs = ci::delayed::worker(state.clone());
             push_events::recover(&state).await?;
             let pushes = push_events::worker(state.clone());
+            let rebases = v4::rebase::worker(state.clone());
             let housekeeping = v4::housekeeping::worker(state.clone());
             let exports = v4::portable::worker(state.clone());
             let removals = v4::lifecycle::worker(state.clone());
@@ -964,6 +965,7 @@ async fn run() -> Result<()> {
                 result=ssh=>result?,
                 result=pages=>result?,
                 ()=pushes=>unreachable!(),
+                ()=rebases=>unreachable!(),
                 ()=housekeeping=>unreachable!(),
                 ()=exports=>unreachable!(),
                 ()=removals=>unreachable!(),

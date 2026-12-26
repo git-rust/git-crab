@@ -1093,6 +1093,13 @@ fn evaluate(input: &Value) -> Value {
 
 fn main() -> Result<ExitCode> {
     let mut args = env::args_os().skip(1).peekable();
+    if args.next_if(|a| a == "--inventory").is_some() {
+        ensure!(args.next().is_none(), "inventory does not accept a report");
+        // Use the exact same mappings as the evaluator, without any observations.
+        let catalog = coverage(&Value::Null, &mut Vec::new());
+        println!("{}", json!({"kind":"inventory", "coverage":catalog}));
+        return Ok(ExitCode::SUCCESS);
+    }
     let reads = args.next_if(|a| a == "--reads").is_some();
     let gate = !reads && args.next_if(|a| a == "--preflight").is_some();
     let path = args

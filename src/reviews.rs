@@ -45,7 +45,7 @@ pub struct Review {
     pub(crate) description: String,
     pub(crate) title: String,
     pub(crate) author: String,
-    source_branch: String,
+    pub(crate) source_branch: String,
     pub(crate) target_branch: String,
 }
 #[derive(Serialize, sqlx::FromRow)]

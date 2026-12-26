@@ -47,6 +47,9 @@ pub(super) struct Row {
     pub(super) author: String,
     pub(super) author_id: i64,
     author_bot: bool,
+    user_notes_count: i64,
+    upvotes: i64,
+    downvotes: i64,
     pub(super) source_api_id: Option<i64>,
     pub(super) source_branch: String,
     pub(super) target_branch: String,
@@ -62,6 +65,9 @@ const FROM: &str = "FROM review_details r JOIN reviews timestamps ON timestamps.
 const COLUMNS: &str = "EXISTS(SELECT FROM gitlab_review_approvals a WHERE a.review_id=r.id) AS has_imported_approvals,(SELECT p.api_id FROM review_sources s JOIN projects p ON p.id=s.source_project_id WHERE s.review_id=r.id) AS source_api_id, h.review_id IS NOT NULL AS historical,
     h.squash_sha AS historical_squash_sha,h.merge_sha AS historical_merge_sha,h.head_sha AS historical_head,h.merged_at AS historical_merged_at,timestamps.retarget_diff_refs,r.remove_source_branch,r.squash,forge_ready_title(r.title)<>r.title AS draft,r.id,r.api_id,r.iid,r.title,r.description,r.author,r.author_id,r.source_branch,r.target_branch,r.created_at,timestamps.updated_at,r.milestone,r.labels,r.assignee_id,r.assignee_name,assignee_user.display_name AS assignee_display_name,
     (SELECT resource_bot FROM accounts WHERE api_id=r.author_id) AS author_bot,
+    (SELECT count(*) FROM review_comments WHERE review_id=r.id) AS user_notes_count,
+    (SELECT count(*) FROM review_awards WHERE review_id=r.api_id AND name='thumbsup') AS upvotes,
+    (SELECT count(*) FROM review_awards WHERE review_id=r.api_id AND name='thumbsdown') AS downvotes,
     reviewer_user.username AS reviewer_name,reviewer_user.api_id AS reviewer_id,r.project_id";
 impl Row {
     pub(super) fn default_merge_commit_message(
@@ -78,6 +84,12 @@ impl Row {
             "Merge branch '{}' into '{}'\n\n{}\n\n{description}See merge request {path}!{}",
             self.source_branch, self.target_branch, self.title, self.iid,
         )
+    }
+
+    // No auto-merge strategy is enabled. Scheduling requests are rejected and
+    // the importer skips open merge requests that already have a scheduled merge.
+    pub(super) fn auto_merge_enabled(&self) -> bool {
+        false
     }
 
     pub(super) fn json(&self, app: &App, project: &Project, state: &str) -> Value {
@@ -97,9 +109,12 @@ impl Row {
             .reviewer_id
             .zip(self.reviewer_name.as_ref())
             .map(|(id, name)| super::profiles::basic(app, id, name));
-        json!({"reviewers":reviewers.iter().collect::<Vec<_>>(),"squash":self.squash,"squash_on_merge":project.squash_option.effective(self.squash),"force_remove_source_branch":self.remove_source_branch,"draft":self.draft,"work_in_progress":self.draft,"labels":self.labels,"assignee":assignee,"assignees":assignee.iter().collect::<Vec<_>>(),"id":self.api_id,"iid":self.iid,"project_id":project.api_id,"source_project_id":self.source_api_id.unwrap_or(project.api_id),
+        json!({
+            "user_notes_count":self.user_notes_count,"upvotes":self.upvotes,"downvotes":self.downvotes,
+            "reviewers":reviewers.iter().collect::<Vec<_>>(),"squash":self.squash,"squash_on_merge":project.squash_option.effective(self.squash),"force_remove_source_branch":self.remove_source_branch,"draft":self.draft,"work_in_progress":self.draft,"labels":self.labels,"assignee":assignee,"assignees":assignee.iter().collect::<Vec<_>>(),"id":self.api_id,"iid":self.iid,"project_id":project.api_id,"source_project_id":self.source_api_id.unwrap_or(project.api_id),
             "target_project_id":project.api_id,"milestone":self.milestone.clone().map(|m|super::milestones::body(app,project,m)),"title":self.title,"description":self.description,
             "source_branch":self.source_branch,"target_branch":self.target_branch,"created_at":self.created_at,"updated_at":self.updated_at,
+            "merge_when_pipeline_succeeds":self.auto_merge_enabled(),
             "author":super::profiles::basic(app,self.author_id,&self.author),"state":state,"web_url":url})
     }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {
@@ -246,10 +261,17 @@ pub(super) async fn revision_context_for_project(
     Ok((repo, row.id, status))
 }
 
+#[derive(Default, Deserialize)]
+pub(super) struct DetailOptions {
+    #[serde(default, deserialize_with = "super::boolean")]
+    include_rebase_in_progress: bool,
+}
+
 pub(super) async fn detail(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, iid)): Path<(String, i64)>,
+    Query(query): Query<DetailOptions>,
 ) -> WebResult<Json<Value>> {
     let actor = super::viewer(&app, &headers).await?;
     let project = match super::readable_project(&app, &actor, &id, true).await {
@@ -257,10 +279,16 @@ pub(super) async fn detail(
         result => result?,
     };
     let (project, repo) = super::open_repository(&app, actor, project)?;
-    find_row(&app, project.id, iid)
-        .await?
-        .detail(&app, &project, &repo)
-        .await
+    let row = find_row(&app, project.id, iid).await?;
+    // Read the rebase state before the diff so a completed poll sees the
+    // version recorded by the push worker.
+    let (pending, failed) = super::rebase::status(&app, row.id).await?;
+    let Json(mut body) = row.detail(&app, &project, &repo).await?;
+    if query.include_rebase_in_progress {
+        body["rebase_in_progress"] = json!(pending);
+    }
+    body["merge_error"] = json!(failed.then_some("Rebase failed. Please rebase locally."));
+    Ok(Json(body))
 }
 
 pub(super) async fn locked_review(

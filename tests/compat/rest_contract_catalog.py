@@ -17,6 +17,10 @@ SPEC_REFERENCE = re.compile(rf"\b(?:describe|context)\s+['\"](?:{HTTP_METHODS}) 
 # A probe names the client actually exercised and the exact CE routes it calls.
 # These are source references, not pass results for an arbitrary Forge revision.
 PROBES = (
+    ("tests/server/merge_request_versions/rebase.rs", "Rust paired same-project rebase", "rebase", (
+        "PUT /projects/:/merge_requests/:/rebase", "GET /projects/:/merge_requests/:",
+        "GET /projects/:/merge_requests/:/versions", "GET /projects/:/repository/commits/:",
+    )),
     ("tests/server/integration_trackers.rs", "Rust issue tracker links and permissions", "integrations", (
         "POST /markdown", "PUT /groups/:/integrations/redmine", "DELETE /groups/:/integrations/:",
         "PUT /projects/:/integrations/bugzilla", "PUT /projects/:/integrations/clickup",
