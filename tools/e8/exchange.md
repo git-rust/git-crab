@@ -409,7 +409,8 @@ Every catalog ID is required for a full replacement. An unassigned ID has no map
 | `blocking_issues` | Optional list of unique positive issue numbers in the public git-rust/git-crab repository |
 | `input_sha256` | Canonical JSON digest of the sealed round B `results/final.json` |
 | `effective_access.candidate` | Run, revisions, binary, client and fixture identity recorded independently with the access evidence. Must match the complete `candidate` object. |
-| `effective_access.source`, `effective_access.converted`, `effective_access.restored` | Three private [access comparison documents](../../docs/migration.md#compare-effective-access) from this run |
+| `effective_access.source`, `effective_access.converted`, `effective_access.restored` | Three private [access comparison documents](../../docs/migration.md#compare-effective-access) from this run when supplying observations inline |
+| `effective_access.log_sha256` | SHA-256 of the approved comparison step output when supplying observations via `--access-log` |
 | `recovery.target_ms`, `recovery.initial_copy_ms` | Approved maximum fence-to-write time and measured initial storage copy duration |
 | `recovery.before_writes`, `recovery.after_writes` | Independent rollback trials, each with `rollback_ms` and `acknowledgments` |
 
@@ -431,6 +432,28 @@ The evaluator replays [the access comparator](../../scripts/compare-effective-ac
 on all 276 observations. A missing phase, a mismatched identity, a lost
 grant or a revoked credential regaining access forces NO-GO. A local
 two-phase check or an aggregate pass flag cannot satisfy this requirement.
+
+To use the isolated CE access job, verify the successful run on the approved
+commit and save just the comparison step output privately as `access.log`.
+Use the raw text or the downloaded step log with UTC timestamps. Include the
+276 observations and the final JSON summary. Do not copy individual rows.
+Record the file digest from `sha256sum "$E8_LAB/access.log"` in
+`effective_access.log_sha256` and omit the three inline documents. Keep the
+independently approved `effective_access.candidate` in both input modes.
+
+```bash
+python3 -B tools/e8/contract-report.py --candidate "$E8_LAB/receipt.json" \
+  --access-log "$E8_LAB/access.log" --evaluator "$E8_EXE" \
+  "$E8_LAB/b/results/final.json" > "$E8_LAB/summary.json"
+```
+
+The job reports the full GitCrab commit and binary digest, plus the 11-character
+revision from the pinned CE 19.6.2 API. These must match the approved binary,
+commit and exact prefix of the full CE revision checked by E8. The evaluator
+reconstructs all three documents and compares the recomputed counts with the
+job summary. The access job cannot establish the E8 run ID, clients or fixture
+digests. The operator must verify that association independently before approving
+the file. Keep different builds and unrelated access runs separate.
 
 The public `effective_access` summary separates authorization failures
 from status and representation differences. Review both kinds of drift

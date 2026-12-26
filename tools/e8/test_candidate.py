@@ -1,5 +1,6 @@
 """Small synthetic contracts exercise the decision without a live exchange."""
 from copy import deepcopy
+import hashlib
 import json
 import runpy
 import subprocess
@@ -150,7 +151,7 @@ class Evidence(unittest.TestCase):
             self.report["budgets"]["A"] = {"passed": True, "misses": [], **change}
             self.assertEqual(self.verdict()["verdict"], "NO-GO")
 
-    def evaluate_receipt(self, times=(3, 3)):
+    def evaluate_receipt(self, times=(3, 3), access_log=None):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "final.json"
             source.write_text(json.dumps(self.raw, indent=2) + "\n")
@@ -164,7 +165,8 @@ class Evidence(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, json.dumps(self.report))
 
             with patch("candidate.time.time", side_effect=times), patch("candidate.subprocess.run", side_effect=run):
-                return candidate.evaluate(source, receipt, Path(__file__), lambda *_: self.rows, {"rest": ["GET /"]})
+                return candidate.evaluate(source, receipt, Path(__file__), lambda *_: self.rows, {"rest": ["GET /"]},
+                                          access_log=access_log)
 
     def test_evaluator_receives_exact_bytes_and_cannot_replace_a_run(self):
         result = self.evaluate_receipt()
@@ -177,6 +179,53 @@ class Evidence(unittest.TestCase):
     def test_decision_rechecks_expiry_after_the_evaluator_returns(self):
         with self.assertRaisesRegex(ValueError, "expired"):
             self.evaluate_receipt(times=(3, 4))
+
+    def workflow(self, change=None, mutate=None, timestamp=""):
+        docs = access_evidence(self.bound)
+        phases = ("source", "converted", "restored")
+        rows = [row for phase in phases for row in docs[phase]["observations"]]
+        result = candidate.effective_access(self.bound, docs)
+        result.update(phases=result.pop("phase_count"), ce="19.6.2", ce_revision=candidate.CE[:11],
+                      missing_per_phase=dict.fromkeys(phases, 0), candidate=self.bound["revision"],
+                      binary_sha256=self.bound["binary_sha256"])
+        if mutate:
+            mutate(rows)
+        lines = [{"stage": "source", "confirmed": 92}, *rows, result | (change or {})]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "step.txt"
+        path.write_text("Isolated CE cleanup verified\n" + "".join(timestamp + json.dumps(row) + "\n" for row in lines))
+        self.receipt["effective_access"] = {"candidate": deepcopy(self.bound),
+                                            "log_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        return path
+
+    def test_access_log_accepts_the_pinned_driver_output_only(self):
+        path = self.workflow(timestamp="2026-12-26T21:24:00.1234567Z ")
+        verdict = self.evaluate_receipt(access_log=path)
+        self.assertEqual(verdict["verdict"], "GO")
+        self.assertNotIn("revoked_token", json.dumps(verdict))
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        path.write_bytes(path.read_bytes() + b"\n")
+        with self.assertRaises(ValueError):
+            self.evaluate_receipt(access_log=path)
+        for field, value in (("ce_revision", candidate.CE[:10]), ("ce_revision", "a" * 11),
+                             ("candidate", "d" * 40), ("binary_sha256", "d" * 64),
+                             ("status_differences", 1), ("representation_differences", True)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.evaluate_receipt(access_log=self.workflow({field: value}))
+
+    def test_access_log_cannot_override_a_revocation_or_fill_missing_rows(self):
+        def regrant(rows):
+            row = next(r for r in rows if r["phase"] == "restored" and r["action"] == "revoked_token")
+            row.update(actual="allow", status=200, representation="object", effect="visible")
+
+        for corrupt in (regrant, lambda rows: rows.pop(), lambda rows: rows.append(rows[0])):
+            with self.subTest(corrupt=corrupt), self.assertRaises(ValueError):
+                self.evaluate_receipt(access_log=self.workflow(mutate=corrupt))
+        path = self.workflow()
+        self.receipt["effective_access"]["candidate"]["run_id"] = "other"
+        with self.assertRaises(ValueError):
+            self.evaluate_receipt(access_log=path)
 
     def test_requires_access_from_all_three_phases_on_the_same_candidate(self):
         complete = self.receipt.pop("effective_access")

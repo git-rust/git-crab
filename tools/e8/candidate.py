@@ -163,7 +163,36 @@ def summary(report, bound, planned, measured, rollback=None, access=None):
             "verdict": "GO" if passed else "NO-GO"}
 
 
-def evaluate(source, record, evaluator, rows, ids):
+def access_from_log(path, bound, evidence):
+    """Read the approved output of one ce-access.yml comparison step, never a saved verdict alone."""
+    data = path.read_bytes()
+    if (not isinstance(evidence, dict) or set(evidence) != {"candidate", "log_sha256"}
+            or evidence["candidate"] != bound or evidence["log_sha256"] != hashlib.sha256(data).hexdigest()):
+        raise ValueError("unbound access job output")
+    docs = {phase: {"provider": "gitlab-foss-19.6.2" if phase == "source" else "gitcrab", "observations": []}
+            for phase in ("source", "converted", "restored")}
+    capture = None
+    for line in data.decode("utf-8-sig").splitlines():
+        line = re.sub(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ", "", line)
+        if not line.startswith("{"):
+            continue
+        item = json.loads(line, object_pairs_hook=unique)
+        if capture is not None:
+            raise ValueError("multiple access reports")
+        if "phase" in item:
+            docs[item["phase"]]["observations"].append(item)
+        elif set(item) != {"stage", "confirmed"}:
+            capture = item
+    # The pinned CE image reports exactly eleven characters via /version.
+    # check_identity has already verified the full CE revision independently.
+    if (not capture or capture["ce"] != "19.6.2" or capture["ce_revision"] != CE[:11]
+            or capture["candidate"] != bound["revision"] or capture["binary_sha256"] != bound["binary_sha256"]
+            or capture["candidate_passed"] is not True):
+        raise ValueError("wrong or incomplete access job")
+    return {"candidate": evidence["candidate"], **docs}, capture
+
+
+def evaluate(source, record, evaluator, rows, ids, *, access_log=None):
     data = source.read_bytes()
     raw = json.loads(data, object_pairs_hook=unique)
     receipt = json.loads(record.read_bytes(), object_pairs_hook=unique)
@@ -189,8 +218,17 @@ def evaluate(source, record, evaluator, rows, ids):
         group = report["coverage"]["inventory"][family]
         if set(group["contracts"]) != set(keys):
             raise ValueError("incomplete evaluator output")
+    access = receipt.get("effective_access")
+    if access_log is not None:
+        access, capture = access_from_log(access_log, bound, access)
     verdict = summary(report, bound, list(rows(planned["coverage"], ids)),
-                      list(rows(report["coverage"], ids)), receipt.get("recovery"), receipt.get("effective_access"))
+                      list(rows(report["coverage"], ids)), receipt.get("recovery"), access)
+    if access_log is not None:
+        totals = verdict["effective_access"].copy()
+        totals["phases"] = totals.pop("phase_count")
+        totals["missing_per_phase"] = dict.fromkeys(("source", "converted", "restored"), 0)
+        if digest(totals) != digest({key: capture[key] for key in totals}):
+            raise ValueError("access job totals disagree with observations")
     # The inventory and evaluation processes can outlive the receipt.
     if not receipt["finished"] <= time.time() < receipt["expires"]:
         raise ValueError("candidate evidence expired during evaluation")
