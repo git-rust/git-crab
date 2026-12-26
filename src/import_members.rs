@@ -486,7 +486,7 @@ pub(crate) async fn reconcile(
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT x.source_member,x.source_user,x.username,x.access_level,x.expires_at,x.source_created_at,
                 a.api_id AS account,m.created_at,m.expires_at AS live_expires_at,
-                CASE m.role WHEN 'reader' THEN 20 WHEN 'writer' THEN 30 WHEN 'maintainer' THEN 40 END level
+                forge_project_member_level(m.role) level
          FROM gitlab_member_imports x JOIN accounts a ON a.username=x.username
          LEFT JOIN members m ON m.project_id=x.project_id AND m.username=x.username
          WHERE x.project_id=$1 AND x.source_container=$2",

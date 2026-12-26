@@ -440,14 +440,23 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
         &export.db,
         "UPDATE issue_notes SET body='A comment' WHERE body='edited'",
     );
-    sql(
-        &export.db,
-        "UPDATE members SET role='maintainer' WHERE username='bob'",
-    );
-    assert_eq!(
-        export.problems(),
-        ["project_members/unexplained_outcome/changed/live_content_differs"]
-    );
+    for role in ["maintainer", "guest", "planner"] {
+        sql(
+            &export.db,
+            &format!("UPDATE members SET role='{role}' WHERE username='bob'"),
+        );
+        let output = export.audit(None, &[]);
+        assert!(output.status.success());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let reasons = &report["relations"]["project_members"]["reasons"];
+        assert_eq!(reasons["target_access_differs"], 1, "{role}");
+        assert!(reasons.get("imported_target_deleted").is_none());
+        assert_eq!(
+            export.problems(),
+            ["project_members/unexplained_outcome/changed/live_content_differs"],
+            "{role}"
+        );
+    }
     sql(
         &export.db,
         "UPDATE members SET role='writer' WHERE username='bob'",
@@ -479,6 +488,18 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
             format!("issue_links/{deleted}"),
             format!("merge_request_links/{deleted}"),
         ]
+    );
+    sql(&export.db, "DELETE FROM members WHERE username='bob'");
+    let output = export.audit(None, &[]);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let reasons = &report["relations"]["project_members"]["reasons"];
+    assert_eq!(reasons["imported_target_deleted"], 1);
+    assert!(reasons.get("target_access_differs").is_none());
+    assert!(
+        export
+            .problems()
+            .contains(&format!("project_members/{deleted}"))
     );
 }
 

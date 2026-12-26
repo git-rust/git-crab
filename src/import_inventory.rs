@@ -164,7 +164,7 @@ async fn audit_members(
         .fetch_one(&mut *db)
         .await?;
     let receipts:Vec<Receipt>=sqlx::query_as("SELECT x.source_member,x.source_user,m.expires_at,m.created_at,x.source_created_at,
-        CASE m.role WHEN 'reader' THEN 20 WHEN 'writer' THEN 30 WHEN 'maintainer' THEN 40 END level
+        forge_project_member_level(m.role) level
         FROM gitlab_member_imports x LEFT JOIN members m ON m.project_id=x.project_id AND m.username=x.username
         WHERE x.project_id=$1 AND x.source_container=$2").bind(project).bind(source_project).fetch_all(db).await?;
     let receipts: BTreeMap<_, _> = receipts.into_iter().map(|r| (r.source_member, r)).collect();
