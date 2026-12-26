@@ -342,7 +342,8 @@ pub(super) struct Edit {
     label_id: Option<i64>,
     new_name: Option<String>,
     color: Option<String>,
-    description: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    description: Option<Option<String>>,
     archived: Option<bool>,
     #[serde(default, deserialize_with = "super::present")]
     priority: Option<Option<i32>>,
@@ -365,18 +366,31 @@ async fn change(
     {
         return Err(bad_request("No label attributes were supplied"));
     }
-    if let Some(text) = &input.description {
+    if let Some(Some(text)) = &input.description {
         validate_text(text, 4096, false)?;
     }
+    // Omission preserves both columns. JSON null clears the text and its presence bit.
+    let provided = input.description.as_ref().map(Option::is_some);
+    let description = input.description.map(Option::unwrap_or_default);
     let mut tx = app.db.begin().await.map_err(internal)?;
     lock(&mut tx, ctx.project.id).await?;
     let current = lookup(&mut tx, ctx.project.id, key, None, None).await?;
-    sqlx::query("UPDATE project_labels SET name=coalesce($2,name),color=coalesce($3,color),
-        description=coalesce($4,description),description_provided=description_provided OR $4 IS NOT NULL,
-        archived=coalesce($5,archived),priority=CASE WHEN $6 THEN $7 ELSE priority END WHERE id=$1")
-        .bind(current.id).bind(input.new_name.as_deref().map(name).transpose()?)
-        .bind(input.color.as_deref().map(color).transpose()?).bind(input.description).bind(input.archived)
-        .bind(input.priority.is_some()).bind(input.priority.flatten()).execute(&mut *tx).await.map_err(db_error)?;
+    sqlx::query(
+        "UPDATE project_labels SET name=coalesce($2,name),color=coalesce($3,color),
+        description=coalesce($4,description),description_provided=coalesce($8,description_provided),
+        archived=coalesce($5,archived),priority=CASE WHEN $6 THEN $7 ELSE priority END WHERE id=$1",
+    )
+    .bind(current.id)
+    .bind(input.new_name.as_deref().map(name).transpose()?)
+    .bind(input.color.as_deref().map(color).transpose()?)
+    .bind(description)
+    .bind(input.archived)
+    .bind(input.priority.is_some())
+    .bind(input.priority.flatten())
+    .bind(provided)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
     let result = lookup(
         &mut tx,
         ctx.project.id,
@@ -420,7 +434,7 @@ pub(super) async fn save_form(
         let edit = Edit {
             new_name: Some(name),
             color: Some(color),
-            description: Some(description),
+            description: Some(Some(description)),
             name: None,
             label_id: None,
             archived: None,

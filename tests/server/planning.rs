@@ -493,6 +493,38 @@ fn project_labels_distinguish_omitted_and_empty_descriptions() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_label_description_can_be_cleared_to_null() {
+    fixture(|api, outsider, _, project| {
+        let labels = format!("{project}/labels");
+        let created = api.post(
+            &labels,
+            json!({"name":"Ink","color":"#336699","description":"Example"}),
+        );
+        let path = format!("{labels}/{}", created["id"]);
+        let clear = json!({"description":null});
+        outsider.expect("PUT", &path, Some(clear.clone()), 404);
+        assert_eq!(api.get(&path)["description"], "Example");
+        for item in [
+            api.put(&path, clear.clone()),
+            api.get(&path),
+            api.put(&path, json!({"color":"#234567"})),
+            api.put(&path, clear),
+        ] {
+            assert_eq!(item.get("description"), Some(&serde_json::Value::Null));
+            assert_eq!(item["description_html"], "");
+        }
+        api.put(&path, json!({"description":""}));
+        assert_eq!(api.get(&path)["description"], "");
+        api.put(&labels, json!({"name":"Ink","description":null}));
+        assert_eq!(
+            api.get(&path).get("description"),
+            Some(&serde_json::Value::Null)
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_label_responses_render_the_description_and_subscription() {
     fixture(|api, _, _, project| {
         let created = label(api, project, "Ink");
