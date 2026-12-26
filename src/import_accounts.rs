@@ -23,6 +23,15 @@ pub struct Options {
     /// Explicit source-ID to existing local-username TSV for known accounts.
     #[arg(long)]
     existing: Option<PathBuf>,
+    /// Require exact public user IDs on a dedicated offline target.
+    #[arg(long)]
+    preserve_source_user_ids: bool,
+}
+
+impl Options {
+    pub(crate) fn preserves_ids(&self) -> bool {
+        self.preserve_source_user_ids
+    }
 }
 
 #[derive(Deserialize)]
@@ -226,7 +235,12 @@ impl ExportedAccount {
     }
 
     /// Create the local account without credentials. A restricted account keeps only its name.
-    async fn provision(&self, connection: &mut PgConnection, username: &str) -> Result<()> {
+    async fn provision(
+        &self,
+        connection: &mut PgConnection,
+        username: &str,
+        preserve_ids: bool,
+    ) -> Result<()> {
         let restricted = !self.active_human();
         let name = self
             .name
@@ -258,21 +272,30 @@ impl ExportedAccount {
         }
         .map_err(|error| anyhow::anyhow!(error.1))?;
         let (_, digest) = access::random_credential("unissued_");
-        let inserted = sqlx::query(
+        let insert = if preserve_ids {
+            "INSERT INTO accounts(username, display_name, primary_email, token_digest, profile_details, external, blocked, api_id, color_scheme_id)
+             OVERRIDING SYSTEM VALUE SELECT $1,$2,$3,$4,$5,$6,$7,$8,NULL"
+        } else {
             "INSERT INTO accounts(username, display_name, primary_email, token_digest, profile_details, external, blocked, color_scheme_id)
-             SELECT $1,$2,$3,$4,$5,$6,$7,NULL WHERE NOT EXISTS (
+             SELECT $1,$2,$3,$4,$5,$6,$7,NULL"
+        };
+        let statement = format!(
+            "{insert} WHERE NOT EXISTS (
                 SELECT FROM account_registrations WHERE username=$1 OR lower(email)=lower($3)
-             ) ON CONFLICT DO NOTHING",
-        )
-        .bind(username)
-        .bind(name)
-        .bind(email)
-        .bind(digest.as_slice())
-        .bind(profile.map(Json))
-        .bind(self.external)
-        .bind(restricted)
-        .execute(connection)
-        .await?;
+             ) ON CONFLICT DO NOTHING"
+        );
+        let mut query = sqlx::query(&statement)
+            .bind(username)
+            .bind(name)
+            .bind(email)
+            .bind(digest.as_slice())
+            .bind(profile.map(Json))
+            .bind(self.external)
+            .bind(restricted);
+        if preserve_ids {
+            query = query.bind(self.id);
+        }
+        let inserted = query.execute(connection).await?;
         ensure!(
             inserted.rows_affected() == 1,
             "source account {} conflicts with a local account or registration",
@@ -287,6 +310,7 @@ impl ExportedAccount {
         connection: &mut PgConnection,
         username: &str,
         requested: bool,
+        preserve_ids: bool,
     ) -> Result<()> {
         let local = if requested {
             blocked(connection, username).await?
@@ -300,7 +324,7 @@ impl ExportedAccount {
             self.id
         );
         if local.is_none() {
-            self.provision(connection, username).await?;
+            self.provision(connection, username, preserve_ids).await?;
         }
         Ok(())
     }
@@ -457,6 +481,17 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
     );
     let mut tx = db.begin().await?;
     lock(&mut tx).await?;
+    let preserve = options.preserve_source_user_ids;
+    if preserve {
+        ensure!(
+            !rows.contains_key(&i64::MAX),
+            "source user ID exhausts the public ID sequence"
+        );
+        // Fence ordinary account creation through the transactional sequence restart.
+        sqlx::query("LOCK TABLE accounts IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await?;
+    }
     let mut output = Vec::new();
     let mut unnamed = Vec::new();
     let (mut created, mut associated, mut previous, mut restricted) = (0, 0, 0, 0);
@@ -473,6 +508,8 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
         .fetch_optional(&mut *tx)
         .await?;
         let requested = mappings.get(&id);
+        // Fresh accounts get their ID directly from INSERT ... OVERRIDING SYSTEM VALUE.
+        let verify_mapping = preserve && (prior.is_some() || requested.is_some());
         let username = if let Some((prior, was_restricted)) = prior {
             ensure!(
                 requested.is_none_or(|name| *name == prior),
@@ -498,6 +535,10 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
             // CE has system accounts whose names GitCrab does not accept. Most of them wrote nothing.
             if !active && requested.is_none() && !name.is_some_and(|name| access::valid_name(name))
             {
+                ensure!(
+                    !preserve,
+                    "source account {id} needs an explicit username mapping to preserve its ID"
+                );
                 unnamed.push(id.to_string());
                 continue;
             }
@@ -508,13 +549,13 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
             );
             if !active {
                 account
-                    .attribute(&mut tx, target, requested.is_some())
+                    .attribute(&mut tx, target, requested.is_some(), preserve)
                     .await?;
             } else if requested.is_some() {
                 account.require_matching_external(&mut tx, target).await?;
                 associated += 1;
             } else {
-                account.provision(&mut tx, target).await?;
+                account.provision(&mut tx, target, preserve).await?;
                 created += 1;
             }
             sqlx::query(
@@ -530,6 +571,16 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
             .with_context(|| format!("record mapping for source account {id}"))?;
             target.to_owned()
         };
+        if verify_mapping {
+            let actual: i64 = sqlx::query_scalar("SELECT api_id FROM accounts WHERE username=$1")
+                .bind(&username)
+                .fetch_one(&mut *tx)
+                .await?;
+            ensure!(
+                actual == id,
+                "source account {id} maps to a different public user ID"
+            );
+        }
         // The export contains only IDs and validated account names, including
         // mappings read back from an earlier import.
         ensure!(
@@ -537,6 +588,13 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
             "invalid mapped username for account {id}"
         );
         writeln!(&mut output, "{id}\t{username}")?;
+    }
+    if preserve && !output.is_empty() {
+        let highest: i64 = sqlx::query_scalar("SELECT max(api_id) FROM accounts")
+            .fetch_one(&mut *tx)
+            .await?;
+        import_export::records::advance_identity_sequence(&mut tx, "accounts_api_id_seq", highest)
+            .await?;
     }
     tx.commit().await?;
     std::io::stdout().lock().write_all(&output)?;
