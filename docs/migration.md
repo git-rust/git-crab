@@ -142,7 +142,7 @@ By default `import-groups` assigns local namespace IDs. To keep every source gro
 
 Rehearse on a clean target after importing accounts. Personal namespaces and groups share the same ID space. An occupied ID, a prior import of a source ID or an ID that leaves no room for the next allocation stops the entire tree. Do not renumber a personal namespace or overwrite a remapped import. Use the normal mapping mode if the ranges overlap.
 
-A retry verifies the tree receipt, owner access, paths and IDs, even without `--users`. The source label is included in the fingerprint. The receipt is removed if the group is deleted, so it cannot reserve a deleted ID. Keep the target offline through verification and use a clean target after deletion or conflicting receipts.
+A retry verifies the tree receipt, owner access, paths and IDs, even without `--users`. The fingerprint includes the source label and the destination parent ID for a nested import. If that parent was renamed, pass its current path to `--parent`. Moving the tree to another parent invalidates the receipt. A successful retry also advances a lagging namespace sequence past the highest occupied ID. The receipt is removed if the group is deleted, so it cannot reserve a deleted ID. Keep the target offline through verification and use a clean target after deletion or conflicting receipts.
 
 ### Restricted accounts
 

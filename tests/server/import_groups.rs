@@ -376,6 +376,10 @@ fn preserves_sparse_group_ids_and_rejects_personal_collisions() {
     let saved = snapshot();
     replay();
     assert_eq!(snapshot(), saved);
+    // A restored sequence can lag the rows even when all receipts survived.
+    sql("ALTER SEQUENCE namespaces_id_seq RESTART WITH 101");
+    replay();
+    assert_eq!(snapshot(), saved);
     reject(
         "free",
         101,
@@ -389,6 +393,24 @@ fn preserves_sparse_group_ids_and_rejects_personal_collisions() {
     reject("free", 101, 4_294_967_301, &[]);
     reject("overlap", 111, 4_294_967_301, &strict);
     assert!(import("lower", 19, 43, &strict).status.success());
+    let nested = |path: &'static str| [strict[0], strict[1], strict[2], "--parent", path];
+    assert!(import("tree", 501, 502, &nested("lower")).status.success());
+    // Renaming the same destination keeps the attachment valid.
+    sql("UPDATE namespaces SET path=CASE WHEN id=19 THEN 'renamed' ELSE path END,
+         full_path=regexp_replace(full_path,'^lower','renamed') WHERE 19=ANY(traversal_ids)");
+    let renamed = snapshot();
+    assert!(import("tree", 501, 502, &nested("renamed")).status.success());
+    assert_eq!(snapshot(), renamed);
+    // Move the complete imported subtree to another group owned by the same user.
+    sql("UPDATE namespaces SET parent_id=CASE WHEN id=501 THEN 101 ELSE parent_id END,
+         full_path=regexp_replace(full_path,'^renamed/','free/'),
+         traversal_ids=array_replace(traversal_ids,19::bigint,101::bigint)
+         WHERE 501=ANY(traversal_ids)");
+    assert_eq!(
+        sql("SELECT full_path,traversal_ids FROM namespaces WHERE id=502"),
+        "free/tree/leaf|{101,501,502}"
+    );
+    reject("tree", 501, 502, &nested("free"));
     create("after");
     assert_eq!(
         sql("SELECT id FROM namespaces WHERE personal_owner='after'"),
@@ -399,6 +421,9 @@ fn preserves_sparse_group_ids_and_rejects_personal_collisions() {
         personal.to_string()
     );
     assert!(import("legacy", 77, 88, &[]).status.success());
+    let mapped = snapshot();
+    assert!(import("legacy", 77, 88, &[]).status.success());
+    assert_eq!(snapshot(), mapped);
     reject("legacy", 77, 88, &strict);
     reject("another", 77, 88, &strict);
     sql("DELETE FROM gitlab_group_nodes WHERE root_namespace_id=101 AND source_group=4294967301");

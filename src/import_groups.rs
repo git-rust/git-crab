@@ -276,6 +276,13 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
     } else {
         None
     };
+    // The export contains only source parent IDs. A destination may be renamed,
+    // but a moved subtree must not satisfy its previous strict import receipt.
+    let digest = if let (true, Some(parent_id)) = (preserve, parent) {
+        import_export::fingerprint(&("source-group-parent-v1", parent_id, &digest))?
+    } else {
+        digest
+    };
     let previous: Option<(i64,i64,Vec<u8>)> = sqlx::query_as(
         "SELECT i.namespace_id,i.source_root,i.fingerprint FROM gitlab_group_imports i JOIN namespaces n ON n.id=i.namespace_id WHERE n.full_path=$1")
         .bind(&target).fetch_optional(&mut *tx).await?;
@@ -412,7 +419,7 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
             .await?;
         }
     }
-    if preserve && previous_root.is_none() {
+    if preserve {
         let largest: i64 = sqlx::query_scalar("SELECT max(id) FROM namespaces")
             .fetch_one(&mut *tx)
             .await?;
