@@ -271,6 +271,7 @@ struct CurrentAccount {
     public_email: Option<String>,
     instance_admin: bool,
     resource_bot: bool,
+    imported: bool,
     projects_limit: i32,
     can_create_group: bool,
     can_create_project: bool,
@@ -288,7 +289,8 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
         "SELECT api_id,created_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
-                {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details
+                {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details,
+                EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1) AS imported
          FROM accounts u WHERE username=$1"
     ))
     .bind(&actor)
@@ -303,6 +305,11 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     );
     if account.instance_admin {
         user["is_admin"] = Value::Bool(true);
+    }
+    // Native accounts have no linked login providers. CE exports omit these
+    // associations, so leave their status unknown for every imported mapping.
+    if !account.imported && !account.resource_bot {
+        user["identities"] = json!([]);
     }
     user["bot"] = Value::Bool(account.resource_bot);
     user["projects_limit"] = json!(account.projects_limit);
