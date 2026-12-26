@@ -750,7 +750,8 @@ replacement commit with the same parent using an explicit Git lease, then
 waits for the second version. The administrator closes the MR and removes
 the source branch. Both users must still see both versions. The check matches
 the [regular diff inventory](../tools/e8/forward-reviews.sql), SHA triples,
-commit identities, patch bytes and the manual closure event with CE REST.
+commit identities and patch bytes with CE REST. It checks the closing user
+and timestamp against the MR metrics separately from the manual closure event.
 Anonymous and blocked reads must fail. The separate `ce.review_source_only`
 report lists `closed_mr_inline_history` under `not_imported`. Neither head
 of this rewritten proposal survives in a project branch or tag. The GitCrab

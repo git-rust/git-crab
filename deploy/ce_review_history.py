@@ -17,10 +17,14 @@ CLOSURE = b"""
 SELECT json_build_object(
     'id',e.id,'merge_request_id',e.merge_request_id,'issue_id',e.issue_id,'user_id',e.user_id,
     'created_at',e.created_at::timestamptz,'state',CASE WHEN e.state=2 THEN 'closed' END,
+    'metrics_project_id',m.target_project_id,'latest_closed_by_id',m.latest_closed_by_id,
+    'latest_closed_at',m.latest_closed_at::timestamptz,'merged_at',m.merged_at::timestamptz,
     'source_commit',e.source_commit,'source_merge_request_id',e.source_merge_request_id,
     'close_after_error_tracking_resolve',e.close_after_error_tracking_resolve,
     'close_auto_resolve_prometheus_alert',e.close_auto_resolve_prometheus_alert)
-FROM resource_state_events e WHERE e.merge_request_id=:'review_id'::bigint ORDER BY e.id;
+FROM resource_state_events e
+LEFT JOIN merge_request_metrics m ON m.merge_request_id=e.merge_request_id
+WHERE e.merge_request_id=:'review_id'::bigint ORDER BY e.id;
 """
 
 
@@ -94,7 +98,7 @@ def check_closure(row, review, created, events, saved_events, project, actor, ad
     """The E8 export describes open MRs only. Verify a manual close separately."""
     for key in ("id", "iid", "source_project_id", "target_project_id", "source_branch", "target_branch", "title"):
         require(row[key] == review[key] == created[key])
-    require(created["state"] == "opened" and review["state"] == "closed"
+    require(created["state"] == "opened" and review["state"] == "closed" and row["state_id"] == 2
             and review["project_id"] == row["source_project_id"] == row["target_project_id"] == project
             and row["source_branch"] == SOURCE and row["source_branch"] != row["target_branch"]
             and created["author"]["id"] == review["author"]["id"] == row["author_id"] == actor
@@ -110,6 +114,10 @@ def check_closure(row, review, created, events, saved_events, project, actor, ad
         require(review["diff_refs"][ref + "_sha"] == latest[ref + "_commit_sha"])
     event, = events
     saved, = saved_events
+    # MergeRequestBasic reads the latest closure from metrics, not the state event.
+    require(saved["metrics_project_id"] == project and saved["merged_at"] is None
+            and saved["latest_closed_by_id"] == admin
+            and milliseconds(saved["latest_closed_at"]) == milliseconds(review["closed_at"]))
     require(saved["merge_request_id"] == event["resource_id"] == row["id"] and saved["issue_id"] is None
             and event["resource_type"] == "MergeRequest" and saved["state"] == event["state"] == "closed"
             and saved["user_id"] == event["user"]["id"] == admin and saved["id"] == event["id"] > 0

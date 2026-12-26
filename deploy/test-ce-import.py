@@ -288,12 +288,15 @@ class ReviewSource(unittest.TestCase):
         refs = {"base_sha": "a" * 40, "head_sha": "c" * 40, "start_sha": "a" * 40}
         detail = review | {"state": "closed", "closed_by": {"id": 7}, "closed_at": closed, "updated_at": closed,
                            "sha": "c" * 40, "diff_refs": refs}
-        row = original | {"author_id": 6, "updated_at": closed, "inline_diffs": [
+        row = original | {"author_id": 6, "state_id": 2, "updated_at": closed, "inline_diffs": [
             {"base_commit_sha": "a" * 40, "start_commit_sha": "a" * 40, "head_commit_sha": "c" * 40,
              "created_at": "2026-03-01T08:31:00.998765Z"}]}
-        common = {"id": 30, "state": "closed", "created_at": closed,
+        # CE records the event and the MR metric separately, with independent timestamps.
+        common = {"id": 30, "state": "closed", "created_at": "2026-03-01T08:31:01.134Z",
                   "source_commit": None, "source_merge_request_id": None}
         saved = common | {"merge_request_id": 41, "issue_id": None, "user_id": 7,
+                          "metrics_project_id": 11, "latest_closed_by_id": 7,
+                          "latest_closed_at": "2026-03-01T08:31:01.123987Z", "merged_at": None,
                           "close_after_error_tracking_resolve": False, "close_auto_resolve_prometheus_alert": False}
         event = common | {"resource_id": 41, "resource_type": "MergeRequest", "user": {"id": 7}}
 
@@ -301,6 +304,10 @@ class ReviewSource(unittest.TestCase):
             reviews.check_closure(row, info, review, events, [sql], 11, 6, 7)
 
         check()
+        with self.assertRaises(ValueError):
+            check(info=detail | {"closed_at": "2026-03-01T08:31:01.124Z"})
+        with self.assertRaises(ValueError):
+            reviews.check_closure(row | {"state_id": 1}, detail, review, [event], [saved], 11, 6, 7)
         for change in ({"author": {"id": 7}}, {"closed_by": {"id": 6}}, {"project_id": 12}, {"iid": 2},
                        {"diff_refs": refs | {"head_sha": "b" * 40}},
                        {"target_branch": "other"}, {"state": "opened"}, {"updated_at": created}, {"sha": "b" * 40},
@@ -308,6 +315,8 @@ class ReviewSource(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(info=detail | change)
         for change in ({"user_id": 6}, {"issue_id": 41}, {"merge_request_id": 42},
+                       {"metrics_project_id": 12}, {"latest_closed_by_id": 6},
+                       {"latest_closed_at": None}, {"merged_at": closed},
                        {"close_after_error_tracking_resolve": True}, {"close_auto_resolve_prometheus_alert": True},
                        {"created_at": created}, {"source_commit": "a" * 40}, {"source_merge_request_id": 1}):
             with self.assertRaises(ValueError):
