@@ -382,6 +382,8 @@ Check `container_expiration_policy.status` before removing `--dry-run`. Only `en
 
 Restore the external Registry's blobs and metadata database separately. GitCrab issues authorization tokens for the Registry. Verify the signing certificate, repository and tag lists and download manifests, configurations and layers by both tag and digest. Test an owner, a read-only Reporter, an outsider and an anonymous client. A matching tag list alone cannot prove blob availability.
 
+Use the [nested Registry restore rehearsal](../tools/e8/registry-checkpoint.md) to check a moved tag, shared layers and a deleted manifest. Keep cleanup paused until the storage check and both isolated OCI client phases pass. The offline storage verdict alone leaves client verification outstanding.
+
 ## Import project records
 
 ### Webhooks
