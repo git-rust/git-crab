@@ -473,6 +473,7 @@ async fn retry(
         &destination,
         found.event_id,
         &found.request_data,
+        None,
     )
     .await
     .map_err(internal)?;

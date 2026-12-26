@@ -24,6 +24,75 @@ fn private_group_members_include_the_user_profile_url() {
 }
 
 #[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_member_dates_follow_direct_and_inherited_grants() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let api = Api::new(&base, &owner);
+    let other = Api::new(&base, &reader);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Private group","path":"private-group","visibility":"private"}),
+    );
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private"}),
+    );
+    let members = format!("/api/v4/projects/{}/members", project["id"]);
+    let id = other.get("/api/v4/user")["id"].clone();
+    let direct = format!("{members}/{id}");
+    let inherited = format!("{members}/all/{id}");
+    other.expect("GET", &format!("{members}/all"), None, 404);
+    let grant = api.post(&members, json!({"user_id":id,"access_level":20}));
+    let sql = |statement: &str| {
+        checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            statement,
+        ]))
+    };
+    let stored = String::from_utf8(sql(
+        r#"SELECT to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+           FROM members WHERE username='reader'"#,
+    ))
+    .unwrap();
+    assert_eq!(grant["created_at"], stored.trim());
+    assert_eq!(api.get(&members)[0]["created_at"], grant["created_at"]);
+    assert_eq!(api.get(&direct)["created_at"], grant["created_at"]);
+    let changed = api.put(&direct, json!({"access_level":30}));
+    assert_eq!(changed["created_at"], grant["created_at"]);
+
+    api.post(
+        &format!("/api/v4/groups/{}/members", group["id"]),
+        json!({"user_id":id,"access_level":40}),
+    );
+    sql(
+        "UPDATE group_members SET created_at='2022-01-02T03:04:05.123Z' WHERE username='owner';
+         UPDATE group_members SET created_at='2023-02-03T04:05:06.456Z' WHERE username='reader'",
+    );
+    let owner = api.get(&format!("{members}/all?query=owner"));
+    assert_eq!(owner[0]["access_level"], 50);
+    assert_eq!(owner[0]["created_at"], "2022-01-02T03:04:05.123Z");
+    // Effective access can be higher than the direct membership's role.
+    let combined = api.get(&inherited);
+    assert_eq!(combined["access_level"], 40);
+    assert_eq!(combined["created_at"], grant["created_at"]);
+
+    sql("UPDATE members SET expires_at=CURRENT_DATE-1 WHERE username='reader'");
+    api.expect("GET", &direct, None, 404);
+    assert_eq!(
+        api.get(&inherited)["created_at"],
+        "2023-02-03T04:05:06.456Z"
+    );
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
 fn deleting_group_membership_cascades_unless_subresources_are_skipped() {
     let root = tempfile::Builder::new()

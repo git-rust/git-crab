@@ -1,4 +1,5 @@
 pub(in crate::v4::graphql) mod upload;
+mod version;
 use super::{
     ApiRequest, PipelineUser, Time, TodoConnection, TodoState, WidgetType, graphql_error, internal,
     resources::page,
@@ -9,6 +10,7 @@ use async_graphql::{
     SimpleObject, Value,
     connection::{Connection, OpaqueCursor},
 };
+pub(in crate::v4::graphql) use version::DesignManagement;
 
 #[derive(Clone, Copy)]
 pub(super) struct WorkItemWidgetDesigns {
@@ -73,9 +75,9 @@ struct DesignVersion {
 
 #[derive(SimpleObject)]
 pub(super) struct DiffRefs {
-    base_sha: Option<String>,
-    head_sha: String,
-    start_sha: String,
+    pub(super) base_sha: Option<String>,
+    pub(super) head_sha: String,
+    pub(super) start_sha: String,
 }
 
 #[derive(SimpleObject)]
@@ -84,7 +86,7 @@ pub(in crate::v4::graphql) struct Design {
     #[graphql(skip)]
     scope: WorkItemWidgetDesigns,
     #[graphql(skip)]
-    design_id: i64,
+    pub(super) design_id: i64,
     imported: bool,
     id: ID,
     event: DesignVersionEvent,
@@ -96,7 +98,7 @@ pub(in crate::v4::graphql) struct Design {
     description: Option<String>,
     description_html: Option<String>,
     full_path: ID,
-    diff_refs: DiffRefs,
+    pub(super) diff_refs: DiffRefs,
 }
 
 #[async_graphql::ComplexObject]
@@ -109,8 +111,9 @@ impl Design {
         super::read_global(ctx, self.scope.issue).await
     }
 
-    async fn discussions(&self) -> super::notes::DiscussionConnection {
-        super::notes::DiscussionConnection::empty()
+    #[graphql(complexity = "10 + child_complexity")]
+    async fn discussions(&self, ctx: &Context<'_>) -> Result<super::notes::DiscussionConnection> {
+        super::notes::design::discussions(ctx.data::<ApiRequest>()?, self).await
     }
 
     async fn versions(
@@ -147,6 +150,7 @@ struct DesignCollection(WorkItemWidgetDesigns);
 
 #[derive(sqlx::FromRow)]
 struct DesignRow {
+    notes_count: i64,
     design_id: i64,
     filename: String,
     iid: i64,
@@ -229,7 +233,10 @@ impl WorkItemWidgetDesigns {
         ids: Option<&[i64]>,
     ) -> Result<Vec<Design>> {
         let rows: Vec<DesignRow> = sqlx::query_as(
-            "SELECT d.*,original.imported,p.owner||'/'||p.name AS path
+            "SELECT d.*,original.imported,p.owner||'/'||p.name AS path,
+              (SELECT count(*) FROM issue_design_discussions t JOIN issue_design_notes n
+                ON n.discussion_id=t.id WHERE t.design_id=d.design_id
+                  AND ($4::bigint IS NULL OR t.version_id <= $4)) AS notes_count
             FROM forge_issue_designs($1,$2,$3,$4) d JOIN projects p ON p.id=$2
             JOIN issue_designs original ON original.id=d.design_id
             WHERE ($5::bigint[] IS NULL OR d.design_id=ANY($5))
@@ -266,7 +273,7 @@ impl WorkItemWidgetDesigns {
                     row.path, row.design_id, row.sha
                 ),
                 filename: row.filename,
-                notes_count: 0,
+                notes_count: super::count(row.notes_count),
                 image_v432x230: None,
                 description: None,
                 description_html: None,
@@ -293,15 +300,7 @@ impl WorkItemWidgetDesigns {
             ORDER BY v.id DESC")
             .bind(&request.actor).bind(self.project).bind(self.issue).bind(design)
             .fetch_all(&request.app.db).await.map_err(internal).map_err(graphql_error)?;
-        let versions = rows
-            .into_iter()
-            .map(|row| DesignVersion {
-                id: ID(format!("gid://gitlab/DesignManagement::Version/{}", row.id)),
-                sha: ID(row.sha),
-                created_at: Time(row.created_at, chrono::SecondsFormat::Secs),
-                author: PipelineUser::account(&request.app, row.api_id, row.username, row.name),
-            })
-            .collect();
+        let versions = rows.into_iter().map(|row| row.version(request)).collect();
         page(versions, pagination)
     }
 }
