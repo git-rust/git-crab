@@ -23,6 +23,50 @@ fn with_project(run: impl FnOnce(Api, Api, &str)) {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn native_mr_creation_distinguishes_null_from_an_empty_string() {
+    with_project(|owner, reader, project| {
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let list = format!("{project}/merge_requests");
+        for (branch, description) in [
+            ("null-description", Value::Null),
+            ("empty-description", json!("")),
+        ] {
+            owner.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":branch,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":"work","content":branch}]
+                }),
+            );
+            let mr = owner.post(
+                &list,
+                json!({
+                    "title":"Review","description":description,
+                    "source_branch":branch,"target_branch":"main"
+                }),
+            );
+            assert_eq!(mr.get("description"), Some(&description));
+            let path = format!("{list}/{}", mr["iid"]);
+            for api in [reader, owner] {
+                assert_eq!(api.get(&path).get("description"), Some(&description));
+            }
+            let rows = reader.get(&format!("{list}?scope=all&state=all"));
+            let hit = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == mr["id"])
+                .unwrap();
+            assert_eq!(hit.get("description"), Some(&description));
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn native_mr_preserves_an_omitted_description_until_text_is_supplied() {
     with_project(|owner, reader, project| {
         owner.post(

@@ -79,6 +79,24 @@ fn provided_description<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
 }
+
+// Only v4 JSON accepts an explicit null during creation. Keep the existing
+// NewReview decoder for the native JSON route and for URL-encoded forms.
+#[derive(Deserialize)]
+pub(crate) struct V4ReviewJson {
+    description: Option<String>,
+    #[serde(flatten)]
+    input: NewReview,
+}
+impl V4ReviewJson {
+    pub(crate) fn into_review(self) -> NewReview {
+        NewReview {
+            description: self.description,
+            ..self.input
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct NewComment {
     body: String,
@@ -2170,4 +2188,41 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
     }
     tx.commit().await.map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod review_json_tests {
+    use super::{NewReview, V4ReviewJson};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn only_v4_json_accepts_null_when_creating_a_review() {
+        let mut input = json!({
+            "title":"Review","source_branch":"topic","target_branch":"main",
+            "squash":true,"target_project_id":7,"labels":"sample"
+        });
+        let decode = |row: &Value| {
+            serde_json::from_value::<V4ReviewJson>(row.clone()).map(V4ReviewJson::into_review)
+        };
+        let native = |row: &Value| serde_json::from_value::<NewReview>(row.clone());
+        assert_eq!(native(&input).unwrap().description, None);
+        assert_eq!(decode(&input).unwrap().description, None);
+        input["description"] = Value::Null;
+        assert!(native(&input).is_err());
+        let review = decode(&input).unwrap();
+        assert_eq!(review.description, None);
+        assert_eq!(review.squash, Some(true));
+        assert_eq!(review.target_project_id, Some(7));
+        assert!(review.metadata.requested());
+        for text in ["", "Review text"] {
+            input["description"] = json!(text);
+            assert_eq!(native(&input).unwrap().description.as_deref(), Some(text));
+            assert_eq!(decode(&input).unwrap().description.as_deref(), Some(text));
+        }
+        for invalid in [json!(false), json!(17), json!([]), json!({})] {
+            input["description"] = invalid;
+            assert!(native(&input).is_err());
+            assert!(decode(&input).is_err());
+        }
+    }
 }
