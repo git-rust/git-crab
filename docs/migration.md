@@ -202,6 +202,18 @@ Passwords, second factors and tokens stay on the source. Go through this list fo
 - Register a new OAuth client, update the integration's client ID and secret and repeat consent. Check callback `state`, PKCE S256, single-use codes, restricted scopes, refresh and revocation.
 - Drain active CI jobs or let the job tokens expire. Create a new runner with `POST /api/v4/user/runners` and register it in a separate configuration. Match tags, project scope and `run_untagged`. Test `POST /api/v4/runners/verify` with old, new and revoked credentials. Confirm the official Runner checks out the expected commit and produces the expected trace.
 
+### Preserve public user IDs on an offline target
+
+For a dedicated target that needs the same numeric user URLs, run
+`gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson --preserve-source-user-ids`.
+Use the same option on every retry. By default GitCrab allocates local numbers and records a source mapping.
+
+Stop GitCrab and its workers before using this option. It requires the exclusive maintenance lease and blocks account writes during the transaction. It preserves the source number for new users and restricted authors. Every prior or explicit mapping must already have the requested number.
+Choose a valid local name with `--existing` for restricted authors without a usable name.
+A collision, a mismatched mapping or an exhausted sequence stops the entire import before it emits a mapping.
+Existing accounts keep their numbers. The next local allocation stays above the highest stored user ID.
+This option affects the standalone account conversion command only. Direct database exchange still requires compatible schemas.
+
 ## Preview without changing the target
 
 Commands with `--dry-run` or `--verify-target`, `audit-project-export` and `check-lfs` never create or upgrade the target schema. They require a database at exactly the schema version of the GitCrab build you run and stop with an explanation otherwise.
@@ -217,6 +229,14 @@ A preview leaves rows, ID sequences, Git refs and the repository storage unchang
 A merge request preview locks the review and comment tables until it finishes, so comments on a running server wait for it. Preview large imports with GitCrab offline.
 
 For `import-repository --dry-run`, grant the preview role `SELECT` on `namespaces`, `projects` and `_sqlx_migrations`. To preserve project IDs with `--preserve-source-instance` and `--preserve-source-project-id`, also grant `SELECT` on `gitlab_repository_import_projects`. The preview checks this table for existing ID reservations.
+
+## Preserve group IDs during a direct import
+
+By default `import-groups` assigns local namespace IDs. To keep every source group ID, stop GitCrab and add `--preserve-source-group-ids --source-instance ce-lab` to the direct import. Use a stable label for the frozen source and retry with the same options. Record the source label and the ID map separately. This option does not change `run-migration` or assign personal namespace IDs.
+
+Rehearse on a clean target after importing accounts. Personal namespaces and groups share the same ID space. An occupied ID, a prior import of a source ID or an ID that leaves no room for the next allocation stops the entire tree. Do not renumber a personal namespace or overwrite a remapped import. Use the normal mapping mode if the ranges overlap.
+
+A retry verifies the tree receipt, owner access, paths and IDs, even without `--users`. The fingerprint includes the source label and the destination parent ID for a nested import. If that parent was renamed, pass its current path to `--parent`. Moving the tree to another parent invalidates the receipt. A successful retry also advances a lagging namespace sequence past the highest occupied ID. The receipt is removed if the group is deleted, so it cannot reserve a deleted ID. Keep the target offline through verification and use a clean target after deletion or conflicting receipts.
 
 ## Import a repository
 
@@ -416,6 +436,12 @@ Use the [nested Registry restore rehearsal](../tools/e8/registry-checkpoint.md) 
 
 ## Import project records
 
+### Direct project grant dates
+
+For an eligible, mapped project member, supply an optional RFC 3339 `created_at` with an explicit time zone and up to microsecond precision. A new grant or a replacement for an expired grant keeps that instant. An undated grant uses the database statement time. REST reports milliseconds. Existing active access and its original creator and date remain unchanged.
+
+The membership receipt records the supplied instant, including whether it was absent. Replay accepts equivalent time zones and leaves local edits and revocations in place. A changed, added or removed source date requires review. Receipts from before migration 0365 have no recorded date. Replay those with the original undated input. If the source contains an explicit date that was never recorded, compare the live grant and the frozen input before proceeding. Use a clean target to rebuild the original history. Strict audit reports any mismatch with a supplied date.
+
 ### Webhooks
 
 Save one `GET /api/v4/projects/:id/hooks/:hook_id` response per NDJSON line. Prepare a private JSON array of `id`, `source_url`, `target_url` and any applicable `token` and `signing_token`. Obtain the secrets separately from the REST snapshot, which only records their presence. Use test receivers and keep delivery disabled during the import.
@@ -445,6 +471,10 @@ Pass `--design-archive` to `import-issues` with the extracted project export dir
 GitCrab validates image [DiffNotes](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/import_export/project/import_export.yml#L35-42) nested under `designs[].notes` against the design path, revision, Git parent and visible file. Check both the current and original positions after re-export. Replies must share the same two positions and resolution. Equal creation times within a thread require original note IDs. The target allocates local note and discussion IDs.
 
 Import stops on internal or system notes, nested activity events, fractional coordinates, changed revisions or inconsistent replies. Keep these records for separate review. Export of annotated issues requires the design LFS objects, unlocked discussions, recorded original coordinates and a verified Git parent. Pins created before migration 0362 remain readable. Their original coordinates were never recorded, so they block portable export.
+
+### Merge request discussion addresses
+
+`import-merge-requests` preserves an individual note's 40-digit hexadecimal `discussion_id` through the first reply. Notes without a source ID keep their generated address. Within one merge request, each individual address must be unique and separate from any thread. Older databases keep their existing URLs. If an earlier receipt omitted a supplied discussion ID, replay with that ID fails the receipt check. Use a fresh target to preserve those source addresses.
 
 ### External merge request diffs
 
@@ -583,6 +613,17 @@ migrate --verify-only --report verification.json
 For the prepared example above, use `--snapshot ./prepared` in the function and run `migrate --upload-metadata-root "$(realpath frozen)" --report run-1.json` for the import step.
 
 `--plan` prints the ordered steps with target paths and prerequisites without opening the database. After an interruption repeat the import with a new report name. The coordinator verifies the build, storage path, approved files, mappings, refs, aliases, grants, receipts and completed imports before starting the next step. It checks bytes as well as metadata. A change to a completed step requires investigation. Never delete checkpoints to force a retry.
+
+To check whether personal namespaces would occupy source group IDs, use the digest from your reviewed manifest. This optional check reads the approved account export and namespace inventory before opening the target.
+
+```sh
+gitcrab run-migration --manifest migration-manifest.json --approved-sha256 "$approved" \
+  --snapshot ./snapshot --plan --check-namespace-ids
+```
+
+The check models a pristine target where GitCrab provisions all accounts in source user ID order before importing any groups. Restricted authors take a namespace ID but cannot own a personal namespace in the inventory. Existing account mappings require a separate check on a copy of the target.
+
+The command prints only counts. `group_collisions` counts group IDs occupied by a generated personal namespace. `personal_id_changes` counts declared personal namespaces that would receive a different ID. `unlisted_accounts` counts accounts with no personal namespace in the inventory. Any positive count produces a nonzero exit. Zero counts cover only these ID checks. The command never reserves IDs or changes the import policy.
 
 The report lists decisions from the manifest, for example webhooks that require new secrets or a fork whose parent is outside the plan. It also identifies skipped direct group memberships by source group and membership ID. For `unmapped_group_member`, review the account: its mapping may be missing, or the target keeps it blocked although the snapshot calls it active. For `restricted_group_member`, review the role or eligibility. Accepting a loss grants no access. Repeat every accepted decision on each invocation.
 

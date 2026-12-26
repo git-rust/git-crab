@@ -122,6 +122,15 @@ fn imports_bundles_with_explicit_default_branch_and_excludes_private_objects() {
     );
     let uuid = sql("SELECT id FROM projects WHERE name='copied'");
     let repo = storage.join(format!("{uuid}.git"));
+    let stored_format = String::from_utf8(checked(
+        alice
+            .git(root)
+            .arg("--git-dir")
+            .arg(&repo)
+            .args(["rev-parse", "--show-object-format"]),
+    ))
+    .unwrap();
+    assert_eq!(project["repository_object_format"], stored_format.trim());
     let missing = alice
         .git(root)
         .arg("--git-dir")

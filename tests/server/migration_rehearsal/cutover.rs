@@ -34,10 +34,9 @@ fn validation_listener(db: &Postgres, root: &Path, id: &str) -> (TestProcess, St
             "{}",
             fs::read_to_string(&log).unwrap()
         );
-        fs::read_to_string(&log).unwrap().lines().find_map(|line| {
-            line.strip_prefix("Listening on ")
-                .map(|address| format!("http://{address}"))
-        })
+        let text = fs::read_to_string(&log).unwrap();
+        let address = crate::listener_address(&text, "Listening on ")?;
+        Some(format!("http://{address}"))
     });
     (listener, base)
 }

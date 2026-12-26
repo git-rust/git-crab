@@ -346,7 +346,7 @@ const REVIEWS:&str="SELECT r.id,r.source_branch,r.target_branch,jsonb_build_obje
     'merge_params',jsonb_build_object('force_remove_source_branch',r.remove_source_branch),'assignee_id',r.assignee_id,
     'notes',ARRAY(SELECT jsonb_build_object('id',n.id,'project_id',p.api_id,'noteable_type','MergeRequest',
         'noteable_id',r.api_id,'author_id',a.api_id,'created_at',n.created_at,'updated_at',n.updated_at,
-        'system',false,'note',n.body,'discussion_id',n.thread_id,'position',n.position,
+        'system',false,'note',n.body,'discussion_id',coalesce(n.thread_id,n.imported_discussion_id),'position',n.position,
         'type',CASE WHEN n.position IS NOT NULL THEN 'DiffNote' WHEN n.thread_id IS NOT NULL THEN 'DiscussionNote' END)
         FROM review_comments n JOIN accounts a ON a.username=n.author WHERE n.review_id=r.id ORDER BY n.id))
     FROM review_details r JOIN projects p ON p.id=r.project_id JOIN reviews x ON x.id=r.id

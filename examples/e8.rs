@@ -1211,7 +1211,8 @@ mod tests {
             }
             for (phase, n) in [("warm", warm), ("load", load)] {
                 for &op in ops {
-                    let sample = json!({"op":op,"ok":true,"ms":10,"wall_ms":500,"bytes":65536,
+                    let clients = if op == "api.history.c4" { 4 } else { 1 };
+                    let sample = json!({"op":op,"ok":true,"ms":10,"wall_ms":10*n/clients,"bytes":65536,
                         "start_us":100,"queue_ms":3,"submit_ms":1,"producer_queue_ms":1,"consumer_queue_ms":2});
                     rows[phase].as_array_mut().unwrap().extend(vec![sample; n]);
                 }
@@ -1458,6 +1459,26 @@ mod tests {
             bad["rounds"]["B"]["state"]["ce"][key] = value;
             assert_eq!(evaluate(&bad)["budgets"]["B"]["skipped"], true, "{key}");
         }
+    }
+
+    #[test]
+    fn reject_an_impossible_api_speedup_after_exchange() {
+        let mut input = fixture();
+        let op = "api.history.c1";
+        for sample in input["rounds"]["B"]["raw"]["forge"]["load"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if sample["op"] == op {
+                sample["wall_ms"] = json!(500);
+            }
+        }
+        let result = evaluate(&input);
+        assert_eq!(result["budgets"]["A"]["passed"], true);
+        assert_eq!(result["budgets"]["B"]["passed"], false);
+        let row = &result["rounds"]["B"]["load"]["forge"][op];
+        assert_eq!(row["valid"], false);
+        assert!(row.get("ops_per_second").is_none());
     }
 
     #[test]

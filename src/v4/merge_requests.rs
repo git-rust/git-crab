@@ -14,11 +14,13 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
+
+mod changes_count;
 
 #[derive(Clone, sqlx::FromRow)]
 pub(super) struct Row {
@@ -133,7 +135,9 @@ impl Row {
     }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {
         let status = self.status(app, repo).await?;
-        let Json(mut body) = self.detail_at(app, project, repo, &status).await?;
+        let Json(mut body) = self
+            .render_detail(app, project, repo, &status, true)
+            .await?;
         // This is the access of the viewer to the target branch, even for a closed MR.
         let can_merge = !repo.actor.is_empty()
             && !self.historical
@@ -149,7 +153,39 @@ impl Row {
             .fetch_one(&app.db)
             .await
             .map_err(internal)?;
+        if status.archive.is_none() {
+            // The merge endpoint loads its row before publishing. Read the accepted
+            // event after settlement, as for the GraphQL mergedAt field.
+            let merged_at = if status.state == "merged" {
+                sqlx::query_scalar::<_, DateTime<Utc>>(
+                    "SELECT created_at FROM review_activity WHERE review_id=$1 AND action='accepted'",
+                )
+                .bind(self.id)
+                .fetch_optional(&app.db)
+                .await
+                .map_err(internal)?
+            } else {
+                None
+            };
+            let stamp = merged_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true));
+            body["merged_at"] = json!(stamp);
+        }
         body["user"] = json!({"can_merge":can_merge});
+        // Reporter and higher can read pipeline metadata even when internal CI
+        // is disabled. A missing pipeline must not change who can read an object.
+        if body.get("head_pipeline").is_none()
+            && self.native_opened
+            && !self.historical
+            && self.source_api_id.is_none_or(|id| id == project.api_id)
+            && !repo.actor.is_empty()
+            && project.code_visible()
+            && project
+                .direct_level
+                .max(project.group_level)
+                .is_some_and(|level| level >= 20)
+        {
+            body["head_pipeline"] = Value::Null;
+        }
         Ok(Json(body))
     }
     pub(super) async fn status(&self, app: &App, repo: &Repo) -> WebResult<reviews::Status> {
@@ -194,6 +230,16 @@ impl Row {
         project: &Project,
         repo: &Repo,
         status: &reviews::Status,
+    ) -> WebResult<Json<Value>> {
+        self.render_detail(app, project, repo, status, false).await
+    }
+    async fn render_detail(
+        &self,
+        app: &App,
+        project: &Project,
+        repo: &Repo,
+        status: &reviews::Status,
+        include_count: bool,
     ) -> WebResult<Json<Value>> {
         let mut body = self.json(
             app,
@@ -262,7 +308,14 @@ impl Row {
                 json!({"base_sha":h.base_sha,"head_sha":h.head_sha,"start_sha":h.start_sha});
         } else {
             body["closed_at"] = json!(status.closed_at(repo).await?);
+            // Fallback refs can refer to an unprepared push. Count only a saved version.
+            if include_count {
+                body["changes_count"] = Value::Null;
+            }
             if let Some(snapshot) = reviews::versions::current(&app.db, self.id, status).await? {
+                if include_count {
+                    body["changes_count"] = json!(changes_count::get(repo, &snapshot).await);
+                }
                 body["sha"] = json!(snapshot.head_sha);
                 body["diff_refs"] = json!(snapshot);
             } else if let Some(snapshot) = self
@@ -356,7 +409,7 @@ pub(super) async fn detail(
         result => result?,
     };
     let (project, repo) = super::open_repository(&app, actor, project)?;
-    full_detail(&app, &project, &repo, iid, query.include_rebase_in_progress).await
+    full_detail(&app, &project, &repo, iid, Some(query)).await
 }
 
 // Sample the rebase before resolving the diff, so a completed poll sees the
@@ -368,7 +421,7 @@ async fn full_detail(
     project: &Project,
     repo: &Repo,
     iid: i64,
-    include_rebase_in_progress: bool,
+    query: Option<DetailOptions>,
 ) -> WebResult<Json<Value>> {
     #[derive(sqlx::FromRow)]
     struct Detail {
@@ -376,6 +429,7 @@ async fn full_detail(
         row: Row,
         rebase_pending: bool,
         rebase_failed: bool,
+        first_contribution: Option<bool>,
     }
 
     let detail: Detail = sqlx::query_as(&format!(
@@ -384,18 +438,32 @@ async fn full_detail(
             CASE WHEN b.failed THEN NOT EXISTS(
                 SELECT FROM resource_events e WHERE e.review_id=r.api_id AND e.kind='state'
                 AND e.action IN ('closed','merged') AND e.created_at>=b.queued_at
-            ) ELSE false END AS rebase_failed
+            ) ELSE false END AS rebase_failed,
+            CASE WHEN $3 THEN NOT EXISTS (
+                SELECT FROM reviews prior
+                WHERE prior.project_id=r.project_id AND prior.author=r.author AND prior.id<>r.id
+                  AND (prior.imported_state='merged' OR EXISTS (
+                      SELECT FROM review_activity accepted
+                      WHERE accepted.review_id=prior.id AND accepted.action='accepted'))
+            ) END AS first_contribution
          {FROM} LEFT JOIN review_rebases b ON b.review_id=r.id
          WHERE r.project_id=$1 AND r.iid=$2"
     ))
     .bind(project.id)
     .bind(iid)
+    .bind(query.is_some())
     .fetch_optional(&app.db)
     .await
     .map_err(internal)?
     .ok_or_else(super::issues::item_missing)?;
     let Json(mut body) = detail.row.detail(app, project, repo).await?;
-    if include_rebase_in_progress {
+    // Only detail GETs request this field. Merged requests use a frozen metric in CE.
+    if let Some(first) = detail.first_contribution
+        && matches!(body["state"].as_str(), Some("opened" | "closed"))
+    {
+        body["first_contribution"] = json!(first);
+    }
+    if query.is_some_and(|options| options.include_rebase_in_progress) {
         body["rebase_in_progress"] = json!(detail.rebase_pending);
     }
     let failed = detail.rebase_failed && body["state"] == "opened";
@@ -678,7 +746,7 @@ pub(super) async fn create(
     let (project, target_repo) = readable_repository(&app, &headers, &target.to_string()).await?;
     Ok((
         StatusCode::CREATED,
-        full_detail(&app, &project, &target_repo, review.iid, false).await?,
+        full_detail(&app, &project, &target_repo, review.iid, None).await?,
     ))
 }
 #[derive(Deserialize)]
@@ -947,7 +1015,7 @@ pub(super) async fn edit(
             return Err(bad_request("Supply a state change or metadata changes separately").into());
         }
     }
-    Ok(full_detail(&app, &project, &repo, iid, false).await?)
+    Ok(full_detail(&app, &project, &repo, iid, None).await?)
 }
 
 #[derive(Default, Deserialize)]

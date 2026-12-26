@@ -197,6 +197,10 @@ The periodic phase must cover at least 60 seconds at idle. Under load the
 driver waits for both clients after each family. The evaluator sums the
 slower side's elapsed work for each family as a lower bound on that phase.
 It counts API group wall time once per concurrency level.
+The [API client](../../examples/e7/api.rs) writes each worker's requests together.
+Preserve row order. Within each group of one or four workers, the time
+spent on serial requests by any one worker must fit the shared wall time.
+An impossible interval invalidates that operation's throughput.
 
 Both collection and evaluation check the E7 process breakdown for every
 window. Each side must include the runner, edge proxy, registry and TCP
@@ -216,6 +220,12 @@ or higher idle or load CPU or PSS.
 python3 tools/e8/capacity.py --input "$E8_LAB/b/results/final.json" \
   --record "$PRIVATE/capacity.json" --evaluator "$E8_EXE" > "$PRIVATE/capacity-result.json"
 ```
+
+The evaluator must return the same exchange record as the sealed input.
+The capacity check requires a completed round B, matching fence and
+resume attempt IDs, and the verified source dump digest for each direction.
+It compares the reported recovery intervals to the original fence, read
+and write timestamps.
 
 Exit 2 means invalid evidence. Exit 1 means a failed measurement or open
 downtime decision. Exit 0 applies only to this measured profile and selected
