@@ -90,6 +90,27 @@ class Comparison(unittest.TestCase):
         self.assertIn("application PSS", self.markdown)
         self.assertIn("8.60", self.markdown)
 
+    def test_explicit_pat_expiry_survives_recording_and_comparison(self):
+        for side, expiry in (("ce", "2028-02-29"), ("rust", "2028-03-01")):
+            body = {"expires_at": expiry, "created_at": side, "last_used_at": side}
+            self.runs[side]["cases"]["auth.owner.self"] = {
+                "kind": "rest", "ok": True, "status": 200, "body": normalize(body, ""),
+            }
+        result = self.evaluate()
+        self.assertFalse(result["passed"])
+        self.assertEqual([(d["case"], d["path"], d["left"]["value"], d["right"]["value"])
+                          for d in result["differences"]],
+                         [("auth.owner.self", "/body/expires_at", "2028-02-29", "2028-03-01")])
+        self.assertIn("2028-02-29", self.markdown)
+
+    def test_only_canonical_nonprivate_expiry_dates_are_retained(self):
+        for value in ("2027-02-29", "2028-W01-1", "20280301", "2028-03-01T10:00:00Z",
+                      "2028-03-01\n", "2028-03-01 private-value"):
+            self.assertEqual(normalize({"expires_at": value}, "")["expires_at"], "<dynamic>")
+        self.assertIsNone(normalize({"expires_at": None}, "")["expires_at"])
+        private = normalize({"token": {"expires_at": "2028-03-01"}}, "")
+        self.assertEqual(private["token"]["expires_at"], "<redacted>")
+
     def test_differences_by_pointer_and_failure_by_case(self):
         a = self.runs["ce"]["cases"]["projects.create"]
         a["body"]["a/~b"] = True

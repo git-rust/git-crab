@@ -1,4 +1,5 @@
 """Offline comparison of disposable DB swap observations. No network access."""
+from datetime import date
 import json
 from pathlib import Path
 import re
@@ -54,6 +55,14 @@ def normalize(value, base):
             return [visit(child, field, private) for child in item]
         if item is None:
             return None
+        # A requested expiry is a calendar date, unlike generated timestamps.
+        # Only retain the canonical date, never arbitrary response text.
+        if not private and field == "expires_at" and isinstance(item, str):
+            try:
+                if date.fromisoformat(item).isoformat() == item:
+                    return item
+            except ValueError:
+                return "<dynamic>"
         if private or VOLATILE.search(field):
             if isinstance(item, str):
                 return "<redacted>" if private else "<dynamic>"

@@ -75,14 +75,14 @@ def exercise(target, base, credentials, ssh, work, samples, memory):
         session.skip("perf.success", "No authenticated private fixture")
 
 
-def rust_run(target, root, env, fixtures, samples, admin=None, credentials=None):
+def rust_run(target, root, env, fixtures, samples, admin=None, credentials=None, *, expiry=None):
     target["started"] = False
     try:
         with smoke.application(root, env, with_process=True) as (base, proc):
             target["started"] = True
             ssh = int((root/"app.log").read_text().split("SSH listening on 127.0.0.1:")[1].split()[0])
             if admin:
-                credentials = client.token_set(base, admin)
+                credentials = client.token_set(base, admin, expiry=expiry)
             exercise(target, base, credentials, ssh, fixtures, samples,
                      lambda: pss(Path(f"/proc/{proc.pid}/smaps_rollup").read_bytes()))
     finally:
@@ -167,10 +167,12 @@ def run(ce, out, admin, samples, data):
         for path in (native, clone, ce_work, rust_work):
             path.mkdir(mode=0o700)
         env = native_environment()
+        # Sequential provisioning can straddle UTC midnight.
+        expiry = client.token_expiry()
         try:
             print("A / CE", flush=True)
             runs["ce"]["started"] = True
-            ce_keys = client.token_set(ce.url, admin)
+            ce_keys = client.token_set(ce.url, admin, expiry=expiry)
             exercise(runs["ce"], ce.url, ce_keys, ce.ssh, ce_work, samples, puma(ce))
         except Exception as exc:
             error(runs["ce"], "CE seed", exc)
@@ -182,7 +184,7 @@ def run(ce, out, admin, samples, data):
             env["DATABASE_URL"] = dsn
             token = smoke.run(smoke.BINARY, "create-user", "swapadmin", env=env).stdout.decode().strip()
             smoke.run(smoke.BINARY, "grant-instance-admin", "swapadmin", env=env)
-            rust_keys = rust_run(runs["rust"], native, env, rust_work, samples, admin=token)
+            rust_keys = rust_run(runs["rust"], native, env, rust_work, samples, admin=token, expiry=expiry)
         except Exception as exc:
             error(runs["rust"], "GitCrab seed", exc)
         save(data, out)
