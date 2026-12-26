@@ -1,43 +1,23 @@
 # Paired issue design QA
 
-Run [#213](https://github.com/git-rust/git-crab/issues/213) as a separate
-manual job in the isolated CE compatibility workflow after integrating
-`deploy/ce_lab.py`. Use a fresh Linux runner, `contents: read`, trusted
-`main`, `workflow_dispatch` and checkout without persisted credentials.
-Use the same locked candidate build and PostgreSQL path as the other
-profiles. No endpoint, account or token input is needed.
+The [native CE QA workflow](../.github/workflows/native-ce.yml) runs
+[#213](https://github.com/git-rust/git-crab/issues/213) on a fresh runner
+in the independent `design` job. Dispatch it against a reviewed commit on
+`main` with the [native QA command](native-qa.md).
 
-## Prepare dependencies before starting either server
+The job builds the candidate from the checkout. Before starting either
+server it runs `bash deploy/prepare-ce-qa.sh design`, prepares the pinned
+CE image and selects the matching Ruby, Bundler, GraphQL.js, Chrome and
+ChromeDriver. The CE container has an internal network with no published
+ports. The driver accepts no endpoint, account or token input. Fixture
+accounts are disposable and live only for this run.
 
-Use the GitLab FOSS CE revision below, Node, Chromium with the matching
-ChromeDriver, and the Ruby and Bundler versions required by the pinned
-`qa/Gemfile.lock`. Put `ruby`, `bundle`, Chrome and `chromedriver` on
-`PATH`. Use a runner with enough space for a second local checkout. The
-source needs all blobs for the QA checkout and GraphQL fragments.
+For a local check of the evidence parser and the document loader syntax,
+run these commands without starting either server.
 
 ```sh
-set -eu
-umask 077
-work="$RUNNER_TEMP/paired-design"
-pin=1d622aeef067af01274e9569ac3760c8c15c7e1d
-mkdir "$work"
-git init -q "$work/source"
-git -C "$work/source" fetch --no-tags --depth=1 https://gitlab.com/gitlab-org/gitlab-foss.git "$pin"
-git -C "$work/source" checkout --detach "$pin"
-test "$(git -C "$work/source" rev-parse HEAD)" = "$pin"
-npm install --prefix "$work" --ignore-scripts --no-audit --no-fund --save-exact graphql@16.11.0
-(cd "$work/source/qa" && BUNDLE_PATH="$work/gems" BUNDLE_FROZEN=true bundle install)
 python3 -B deploy/test-ce-design-qa.py
 node --check deploy/ce_design_documents.cjs
-```
-
-Preload the CE image pinned in `deploy/ce_lab.py`. Run the following step
-with loopback and the internal CE bridge available and external egress
-blocked. Retain only the redacted workflow output.
-
-```sh
-export PATH="/usr/lib/postgresql/16/bin:$PATH"
-python3 -B deploy/ce_design_qa.py
 ```
 
 ## Read the evidence
