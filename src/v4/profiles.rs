@@ -421,14 +421,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     if let Some(email) = account.primary_email {
         user["email"] = Value::String(email);
     }
-    // Defaults belong to the current-user response. Keep missing values in
-    // stored profiles and in the public account representation untouched.
     let mut profile = account.profile_details.map(|p| p.0).unwrap_or_default();
-    profile.bio.get_or_insert_default();
-    profile.location.get_or_insert_default();
-    profile.website_url.get_or_insert_default();
-    profile.organization.get_or_insert_default();
-    profile.job_title.get_or_insert_default();
     profile.private_profile.get_or_insert(false);
     profile
         .preferred_language
@@ -439,12 +432,23 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     Ok(profile_response(user))
 }
 
-// These CE user_details handles default to empty strings on both full reads.
-// Leave directory entries, admin writes and stored profile data unchanged.
+// CE user_details defaults these fields to empty strings. A missing profile
+// omits keys and a partial profile can set them to null. Only full reads
+// apply the defaults, leaving stored data, directory entries and writes alone.
 fn profile_response(mut user: Value) -> Json<Value> {
-    for handle in ["github", "linkedin", "twitter", "discord"] {
-        if user.get(handle).is_none() {
-            user[handle] = json!("");
+    for field in [
+        "github",
+        "linkedin",
+        "twitter",
+        "discord",
+        "bio",
+        "location",
+        "website_url",
+        "organization",
+        "job_title",
+    ] {
+        if user[field].is_null() {
+            user[field] = json!("");
         }
     }
     Json(user)
