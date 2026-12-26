@@ -170,6 +170,7 @@ def record_execution(rows, reports):
     for row in rows.values():
         by_description[row["description"]].append(row)
     evidence = []
+    credited = set()
     for target, path in reports:
         path = Path(path)
         report, digest = read(path)
@@ -194,8 +195,10 @@ def record_execution(rows, reports):
                          and int(summary[2]) == 0 and int(summary[3] or 0) == 0)
         specs = [spec.partition(":")[0].removeprefix("./") for spec in report["specs"]]
         observed, unresolved = [], []
-        # Prefer exact RSpec IDs. Older native.py reports only have descriptions.
+        # Legacy names and counts can locate observations but never establish a pass.
         results = report.get("results")
+        if not results:
+            asserted_pass = False
         if results is not None:
             ids = [row["id"] for row in results]
             if (len(set(ids)) != len(results)
@@ -213,6 +216,10 @@ def record_execution(rows, reports):
             row = candidates[0]
             observed.append(row["id"])
             if asserted_pass and mode == "upstream_qa":
+                credit = (target, row["id"])
+                if credit in credited:
+                    raise ValueError(f"Duplicate QA credit for {target} {row['id']}")
+                credited.add(credit)
                 row["execution"][target] = "passed"
         evidence.append({
             "target": target, "report_target_label": report.get("target"), "report_sha256": digest,

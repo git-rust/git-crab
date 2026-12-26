@@ -10,14 +10,15 @@ from secrets import token_urlsafe
 import subprocess
 import sys
 
+import qa_report
 from run import HERE, PIN, api, ce_tools, disposable_server, git, smoke
 
 
 ROOT = HERE.parents[1]
 SUITES = {
     "schemas": "E01.02.02-01",
-    "qa_native_api": "E01.02.02-01",
-    "qa_native_browser": "E02.01.01-01",
+    **{f"qa_native_{name}": "E01.02.02-01" if name == "api" else "E02.01.01-01"
+       for name in qa_report.SELECTION},
     "performance": "E07.02.02-01",
     "paired_fixture": "E01.02.01-01",
 }
@@ -67,7 +68,7 @@ def qa_target(args, ce, env):
 def read_json(path):
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
     return value if isinstance(value, dict) else {}
 
@@ -79,8 +80,16 @@ def check(results, name, target, passed, evidence, reason=None, **details):
     print(f"{target} {name}: {status}", flush=True)
 
 
-def target_checks(args, target, env, results, secrets):
-    launcher = ce_tools.require("qa/run-gitlab-qa")
+def record(args, results, name, target, cases, file, log, code):
+    path = file if file.is_file() else log
+    check(results, name, target, bool(cases) and all(status == "passed" for status in cases.values()),
+          str(path.relative_to(args.output)), command_exit=code, expected=len(cases),
+          evidence_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+          cases=[{"id": key, "status": cases[key]} for key in sorted(cases)])
+
+
+def target_checks(args, target, env, report, secrets):
+    results = report["results"]
     upstream, root = args.upstream, args.output / target
     ce = target == "ce"
     remote = ["--base", args.ce_base] if ce else []
@@ -89,27 +98,24 @@ def target_checks(args, target, env, results, secrets):
     contract_log = contracts / "command.log"
     code = execute([sys.executable, HERE / "run.py", ROOT, upstream, "--label", target,
                     "--output", contracts, *remote], contract_log, env, secrets)
-    evidence = str((contract_file if contract_file.is_file() else contract_log).relative_to(args.output))
-    contract = read_json(contract_file)
-    schemas = contract.get("checks", [])
-    check(results, "schemas", target, code == 0 and len(schemas) == 14 and all(not row["errors"] for row in schemas),
-          evidence, command_exit=code, cases=[{"id": row["schema"], "status": "failed" if row["errors"] else "passed"}
-                                              for row in schemas])
-    for suite in ("api", "browser"):
+    schemas = qa_report.schema_cases(read_json(contract_file), target, report["candidate"], code)
+    record(args, results, "schemas", target, schemas, contract_file, contract_log, code)
+    examples = {}
+    for suite, ids in report["qa_plan"]["suites"].items():
         directory = root / f"native-{suite}"
         native_file, native_log = directory / "report.json", directory / "command.log"
         try:
             with qa_target(args, ce, env) as (base, qa_env, qa_secrets):
-                code = execute([launcher, upstream, base, target, suite, native_file.parent],
-                               native_log, qa_env, [*secrets, *qa_secrets])
+                code = execute([sys.executable, HERE / "native.py", upstream, "--base", base, "--label", target,
+                                "--group", args.ce_qa_group, "--group-visibility", args.ce_qa_group_visibility,
+                                "--suite", suite, "--output", directory], native_log, qa_env, [*secrets, *qa_secrets])
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             code = 1
-            write_log(native_log, f"{error}\n", secrets)
-        native = read_json(native_file)
-        passed = code == 0 and native.get("exit") == 0 and native.get("mode") == "upstream_qa"
-        check(results, f"qa_native_{suite}", target, passed,
-              str((native_file if native_file.is_file() else native_log).relative_to(args.output)), command_exit=code,
-              examples=native.get("examples", []))
+            write_log(native_log, f"QA setup failed ({type(error).__name__})\n", secrets)
+        cases = qa_report.native_cases(read_json(native_file), target, suite,
+                                       report["qa_plan"]["declarations"], ids, code)
+        record(args, results, f"qa_native_{suite}", target, cases, native_file, native_log, code)
+        examples.update(cases)
 
     if args.performance:
         log = root / "performance.json"
@@ -120,6 +126,8 @@ def target_checks(args, target, env, results, secrets):
     else:
         check(results, "performance", target, None, None, "Enable with --performance using the same CPU and topology.")
 
+    return examples, schemas
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -129,19 +137,34 @@ def main():
     parser.add_argument("--ce-qa-group-visibility", choices=("public", "private"), default="public")
     parser.add_argument("--upstream", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path, help="New directory outside the source tree")
+    parser.add_argument("--declarations", required=True, type=Path, help="Pinned QA metadata and dry-run directory")
+    parser.add_argument("--round", required=True, choices=("A", "B"))
+    parser.add_argument("--run-id", required=True, help="Candidate lab run ID")
     parser.add_argument("--performance", action="store_true")
     args = parser.parse_args()
     args.output, args.upstream, args.ce_actors = (path.resolve() for path in (args.output, args.upstream, args.ce_actors))
     args.ce_base = args.ce_base.rstrip("/")
     if git(args.upstream, "rev-parse", "HEAD") != PIN:
         parser.error("Expected the pinned FOSS checkout")
+    if not re.fullmatch("[a-z0-9]{1,48}", args.run_id):
+        parser.error("Expected a candidate run ID of 1 to 48 lowercase letters or digits")
+    if args.output.is_relative_to(ROOT) or args.output.is_relative_to(args.upstream):
+        parser.error("Keep evidence outside both source checkouts")
+    if git(args.upstream, "status", "--porcelain", "--untracked-files=no", "--", "qa"):
+        parser.error("Expected the clean pinned FOSS QA source")
+    ce_tools.require(ce_tools.SCHEMA_VALIDATOR)
+    try:
+        declarations, sources = qa_report.declarations(args.declarations, args.upstream)
+        plan = qa_report.selection(declarations)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        parser.error(f"Cannot prepare the pinned QA selection ({type(error).__name__})")
     owner = read_json(args.ce_actors / "auth.json")
     if not all(owner.get(key) for key in ("username", "token", "password")):
         parser.error("auth.json requires a test username, token and password")
     status, version = api(args.ce_base, owner["token"], "/version")
     revision = version.get("revision", "") if status == 200 else ""
-    if (status != 200 or version.get("version") != "19.6.2" or version.get("enterprise")
-            or len(revision) < 7 or not PIN.startswith(revision)):
+    if (status != 200 or version.get("version") != "19.6.2" or version.get("enterprise") is not False
+            or not re.fullmatch("[0-9a-f]{7,40}", revision) or not PIN.startswith(revision)):
         parser.error("CE /api/v4/version does not identify the pinned FOSS 19.6.2 build")
     with open(smoke.BINARY, "rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
@@ -151,6 +174,12 @@ def main():
                         "source_dirty": bool(git(ROOT, "status", "--porcelain", "--untracked-files=no"))},
               "ce": {"source_revision": PIN, "api_revision": version["revision"], "version": version["version"]},
               "results": []}
+    if report["forge"]["source_dirty"]:
+        parser.error("Record paired evidence from a clean GitCrab checkout")
+    report.update(candidate={"run_id": args.run_id, "revision": report["forge"]["revision"],
+                             "binary_sha256": digest, "ce_revision": PIN},
+                  round=args.round, qa_plan={"declaration_sources": sources, "suites": plan,
+                                             "declarations": declarations})
     env = os.environ.copy()
     env["FORGE_BIN"] = smoke.BINARY
     secrets = [value for file in args.ce_actors.glob("*.json")
@@ -170,8 +199,17 @@ def main():
     pair = read_json(fixture)
     check(results, "paired_fixture", "both", code == 0 and bool(pair), fixture.name,
           command_exit=code, differences=pair.get("differences", []))
-    target_checks(args, "ce", ce_env, results, secrets)
-    target_checks(args, "forge", env, results, secrets)
+    examples, schemas = {}, {}
+    for target, settings in (("ce", ce_env), ("forge", env)):
+        examples[target], schemas[target] = target_checks(args, target, settings, report, secrets)
+    with open(smoke.BINARY, "rb") as binary:
+        if (hashlib.file_digest(binary, "sha256").hexdigest() != digest
+                or git(ROOT, "rev-parse", "HEAD") != report["candidate"]["revision"]
+                or git(ROOT, "status", "--porcelain", "--untracked-files=no")):
+            parser.error("Candidate changed during the paired run")
+    report["contracts"] = qa_report.join(declarations, plan, examples, schemas)
+    for key, row in declarations.items():
+        row["execution"] = {side: report["contracts"]["qa"][key][side] for side in qa_report.TARGETS}
     report["counts"] = {state: sum(row["status"] == state for row in results)
                         for state in ("passed", "failed", "skipped")}
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

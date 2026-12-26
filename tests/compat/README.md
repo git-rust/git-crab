@@ -133,7 +133,7 @@ To use a disposable CE server, add `--base "$CE_URL" --label ce --group "$QA_GRO
 
 ### Run a named suite against an existing disposable server
 
-The paired report calls `tools/ce/qa/run-gitlab-qa` with selections from
+The standalone helper `tools/ce/qa/run-gitlab-qa` uses selections from
 `tools/ce/qa/qa-suites.tsv`. To repeat a suite, export the owner credentials above
 and set `GITLAB_SANDBOX_NAME` to the group path. Use a fresh output directory for each run.
 Set `QA_GROUP_VISIBILITY=private` for a private group.
@@ -177,6 +177,50 @@ python3 tests/compat/qa_catalog.py --upstream "$CE_CHECKOUT" --declarations "$QA
 ```
 
 Append `--native-report ce PATH` or `--native-report forge PATH` to the catalog command for each report from `tools/ce/qa/run-gitlab-qa` or `native.py`. Check the declaration count and digests against the [pinned QA data](../fixtures/ce-19.6.2/ce-qa-19.6.2.json).
+
+### Collect one paired candidate round
+
+Use the dry-run directory above and a fresh output directory for each round.
+The paired command reads a disposable CE owner's `auth.json` with
+`username`, `password` and `token` from the directory of
+[fixture actors](paired_fixture.py). Set `QA_GROUP` to a test group that
+owner controls. Supply the candidate's lab run ID. Use `--round B` for the
+second collection with the same candidate and a fresh output directory.
+
+```sh
+python3 tests/compat/replacement_report.py --upstream "$CE_CHECKOUT" \
+  --ce-base "$CE_URL" --ce-actors "$CE_ACTORS" --ce-qa-group "$QA_GROUP" \
+  --declarations "$QA_OUT" --run-id "$LAB_RUN_ID" --round A --output "$OUT/round-a"
+```
+
+The driver runs [native.py](native.py) with seed 20261 on CE and a disposable
+local server. Both sides select the same nine examples across six suites.
+The `api` suite has two examples, `browser` one sign-in example,
+`issue-create` one, `issue-edit-close` two, `repository-clone` two and
+`mr-create` one. Git, Ruby, Bundler, Chromium and ChromeDriver must be
+available to the test account. The 14 REST schema checks also require the
+pinned Ruby validator. The report binds this slice to the run ID, round,
+GitCrab revision and binary hash, CE revision and per-suite evidence hashes.
+Each run creates new local projects. A round label alone cannot establish
+that an instance was restored or that a full E8 exchange passed.
+
+In `report.json`, `qa_plan` retains the pinned declaration IDs, ordinary
+dry-run selection, exclusions, pending reasons, services and environment
+requirements. Unavailable services and unsupported environments need their
+own lab before they can receive credit. The stock service descriptions
+document the baseline. This command does not probe service availability.
+The driver checks per-example RSpec JSON against the selected IDs, counts
+and start messages. It retains IDs and outcomes and discards raw exception
+objects, which can include credentials. Summary-only logs confer no credit.
+Each side of `contracts.qa` and `contracts.schemas` keeps its own result.
+Missing or inconsistent reports produce `setup_error`. Failed, pending and
+explicitly skipped examples remain distinct. A case is covered only when
+both sides pass. `contracts.remaining_qa` lists all other IDs in sorted order,
+including unselected examples. Do not copy these results into another round.
+
+Run the parser and paired-driver controls without CE or credentials using
+`python3 -B tests/compat/test_qa_report.py`. Those controls use synthetic
+results and cannot establish compatibility.
 
 ## GraphQL
 
