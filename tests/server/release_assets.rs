@@ -822,9 +822,8 @@ fn project_overview_links_visible_releases_and_available_environments() {
             json!({"tag_name":tag,"ref":project["default_branch"],"name":tag}),
         );
     };
-    let create = |name: &str| {
-        post(&format!("{scope}/environments"), json!({"name":name}))["id"].clone()
-    };
+    let create =
+        |name: &str| post(&format!("{scope}/environments"), json!({"name":name}))["id"].clone();
     publish("v1");
     let first = create("production");
     let one = sidebar(&reader);
@@ -864,7 +863,9 @@ fn project_overview_links_visible_releases_and_available_environments() {
         &scope,
         &owner,
         "PUT",
-        Some(json!({"releases_access_level":"disabled","builds_access_level":"disabled","public_jobs":false})),
+        Some(
+            json!({"releases_access_level":"disabled","builds_access_level":"disabled","public_jobs":false}),
+        ),
         200,
     );
     for account in [&owner, &reader] {
