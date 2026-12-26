@@ -1,0 +1,190 @@
+"""Offline checks for the disposable Runner. No network, images, Git or processes."""
+from copy import deepcopy
+from io import BytesIO
+import json
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import ce_runner as lab
+import runner_box as box
+import runner_gate as gate
+import runner_receiver as receiver
+
+BASE = "http://127.0.0.1:12345"
+SHA = "a" * 40
+
+
+def assignment():
+    return {"id": 13, "token": "synthetic",
+            "git_info": {"sha": SHA, "ref": "main", "repo_url": "http://gitlab-ci-token:synthetic@127.0.0.1:12345/root/proof.git"},
+            "job_info": {"project_id": 8, "pipeline_id": 11, "name": "producer"},
+            "variables": [{"key": "LAB_MASK", "masked": True, "value": "example-mask"},
+                          {"key": "CI_COMMIT_REF_PROTECTED", "value": "true"}],
+            "steps": [{"name": "script", "script": list(gate.SCRIPTS["producer"])}],
+            "artifacts": [{"paths": ["proof.txt"]}], "dependencies": []}
+
+
+def fixture(job="producer"):
+    return gate.Policy(BASE, SHA, 8, 11, {"producer": 13, "consumer": 14}, job, "example-mask")
+
+
+class Gate(unittest.TestCase):
+    def test_requires_hosted_main_and_one_native_regression(self):
+        valid = {"GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                 "LAB_ENVIRONMENT": "github-hosted", "GITHUB_SHA": SHA, "GITHUB_WORKSPACE": str(lab.ROOT)}
+        for change in ({"GITHUB_REF": "refs/heads/demo"}, {"GITHUB_EVENT_NAME": "push"}, {"GITHUB_SHA": "b" * 40},
+                       {"LAB_ENVIRONMENT": "self-hosted"}, {"GITHUB_WORKSPACE": "/tmp"}, {}):
+            with patch.dict(lab.os.environ, valid | change), patch.object(lab.os, "chdir"), \
+                    patch.object(lab, "run", side_effect=[SHA, "dirty checkout"]), \
+                    patch.object(lab, "baseline") as baseline, patch.object(gate, "image") as image:
+                with self.assertRaises(ValueError):
+                    lab.exercise()
+                baseline.assert_not_called()
+                image.assert_not_called()
+        summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
+        with patch.object(lab, "run", return_value=summary), patch("builtins.print"):
+            lab.baseline()
+        for bad in ("", summary * 2, summary.replace("1 passed", "0 passed"), summary.replace("0 ignored", "1 ignored")):
+            with patch.object(lab, "run", return_value=bad), self.assertRaises(ValueError):
+                lab.baseline()
+
+    def test_only_authenticated_fixture_push_delivery(self):
+        headers = {"X-Gitlab-Event": "Push Hook", "X-Gitlab-Token": "proof"}
+        data = {"object_kind": "push", "project_id": 8, "after": SHA, "ref": "refs/heads/main", "ref_protected": True}
+        self.assertTrue(receiver.valid(headers, data, 8, SHA, "proof"))
+        for change in ({"after": "b" * 40}, {"project_id": 9}, {"ref_protected": False}, {"ref": "refs/heads/other"}):
+            self.assertFalse(receiver.valid(headers, data | change, 8, SHA, "proof"))
+        self.assertFalse(receiver.valid(headers, data, 8, SHA, "other"))
+
+    def test_relay_requires_unmodified_assignments_and_no_redirects(self):
+        with patch.object(gate, "HTTPConnection") as connector:
+            reply = connector.return_value.getresponse.return_value
+            reply.getheader.return_value = None
+            reply.getheaders.return_value = []
+            reply.status = 201
+            policy = fixture()
+            reply.read.return_value = json.dumps(assignment() | {"steps": []}).encode()
+            with self.assertRaises(ValueError):
+                policy.forward("POST", gate.ASSIGN, {}, b"{}")
+            self.assertFalse(policy.observed)
+            reply.read.return_value = json.dumps(assignment()).encode()
+            reply.status = 302
+            with self.assertRaises(ValueError):
+                policy.forward("POST", gate.ASSIGN, {}, b"{}")
+            self.assertFalse(policy.observed)
+            for verb, path, status, data in (
+                    ("POST", gate.VERIFY, 200, b"{}"), ("POST", gate.ASSIGN, 201, json.dumps(assignment()).encode()),
+                    ("POST", gate.PACK, 200, b"pack"), ("PATCH", "/api/v4/jobs/13/trace", 202, b""),
+                    ("POST", "/api/v4/jobs/13/artifacts", 201, b""), ("PUT", "/api/v4/jobs/13", 200, b"")):
+                reply.status = status
+                reply.read.return_value = data
+                policy.forward(verb, path, {}, b'{"state":"success"}')
+                connector.assert_called_with("127.0.0.1", 12345, timeout=70)
+            policy.complete()
+            for verb, path in (("GET", "/api/v4/jobs/13/artifacts"), ("PATCH", "/api/v4/jobs/14/trace"),
+                               ("POST", gate.ASSIGN)):
+                with self.assertRaises(ValueError):
+                    policy.forward(verb, path, {}, b"")
+
+    def test_only_exact_scripts_and_scopes(self):
+        fixture().assignment(assignment())
+        for field in ("hooks", "run", "secrets", "cache", "services", "image"):
+            with self.assertRaises(ValueError):
+                fixture().assignment(assignment() | {field: ["other"]})
+        for key, update in (("job_info", {"project_id": 9}), ("job_info", {"pipeline_id": 10}),
+                            ("job_info", {"name": "consumer"}), ("git_info", {"ref": "other"}),
+                            ("git_info", {"sha": "1" * 40}), ("git_info", {"repo_url": "https://example.invalid"})):
+            bad = assignment()
+            bad[key].update(update)
+            with self.assertRaises(ValueError):
+                fixture().assignment(bad)
+        for key, extra in (("steps", {"name": "after_script", "script": ["unexpected"]}),
+                           ("variables", {"key": "BASH_ENV", "value": "other"}),
+                           ("variables", {"key": "CI_COMMIT_REF_PROTECTED", "value": "false"}),
+                           ("dependencies", {"id": 9}), ("artifacts", {"paths": ["/tmp/config.toml"]})):
+            bad = assignment()
+            bad[key].append(extra)
+            with self.assertRaises(ValueError):
+                fixture().assignment(bad)
+        bad = assignment()
+        bad["steps"][0]["script"].append("other")
+        with self.assertRaises(ValueError):
+            fixture().assignment(bad)
+
+    def test_consumer_requires_the_right_dependency(self):
+        data = assignment()
+        data["id"] = 14
+        data["job_info"]["name"] = "consumer"
+        data["artifacts"] = []
+        data["steps"][0]["script"] = gate.SCRIPTS["consumer"]
+        with self.assertRaises(ValueError):
+            fixture("consumer").assignment(data)
+        data["dependencies"] = [{"id": 13, "token": data["token"]}]
+        fixture("consumer").assignment(data)
+        data["dependencies"][0]["id"] = 16
+        with self.assertRaises(ValueError):
+            fixture("consumer").assignment(data)
+
+    def test_no_arbitrary_destinations_headers_or_cross_job_tokens(self):
+        gatekeeper = fixture()
+        with patch.object(gate, "HTTPConnection") as connector:
+            for path in ("/api/v4/projects", "https://example.invalid/", "/root/other.git/git-upload-pack",
+                         "/api/v4/jobs/13/trace", "/api/v4/jobs/14/artifacts", "/api/v4/jobs/request/../projects"):
+                with self.assertRaises(ValueError):
+                    gatekeeper.forward("POST", path, {}, b"")
+            with self.assertRaises(ValueError):
+                gatekeeper.forward("POST", "/api/v4/jobs/request", {"host": "other"}, b"")
+            connector.assert_not_called()
+        for bad in ("http://127.0.0.2:90", "https://example.invalid", BASE + "/admin", BASE + "@example.invalid"):
+            with self.assertRaises(ValueError):
+                gate.Policy(bad, SHA, 8, 11, {}, "producer", "example-mask")
+
+    def test_container_requires_network_none_unprivileged_and_read_only(self):
+        args = gate.create_args("image", "label")
+        for value in ("--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                      "--user=10001:10001", "--log-driver=none"):
+            self.assertIn(value, args)
+        self.assertFalse(any(flag.startswith(("--volume", "--mount", "--privileged", "--device", "--env")) for flag in args))
+        details = {"Image": "test", "Config": {"User": "10001:10001"},
+                   "Mounts": [], "HostConfig": {"NetworkMode": "none", "ReadonlyRootfs": True, "Privileged": False,
+                   "Binds": [], "CapAdd": [], "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges"],
+                   "Tmpfs": {"/tmp": gate.TMPFS}}}
+        gate.isolated(details, "test")
+        for change in ({"NetworkMode": "bridge"}, {"ReadonlyRootfs": False}, {"Privileged": True},
+                       {"Binds": ["/var/run/docker.sock"]}, {"SecurityOpt": []}, {"CapAdd": ["NET_ADMIN"]}):
+            bad = deepcopy(details)
+            bad["HostConfig"].update(change)
+            with self.assertRaises(ValueError):
+                gate.isolated(bad, "test")
+
+    def test_chunked_reader_requires_complete_bounded_requests(self):
+        self.assertEqual(box.chunks(BytesIO(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n")), b"abcde")
+        for data in (b"3\r\nab", b"50000000\r\n", b"-1\r\n", b"0\r\nX: value\r\n\r\n"):
+            with self.assertRaises(ValueError):
+                box.chunks(BytesIO(data))
+
+    def test_real_runner_needs_checkout_and_downstream_evidence(self):
+        with self.assertRaises(ValueError):
+            fixture().complete()
+        job = fixture("consumer")
+        job.observed = {"verified", "assigned", "checkout", "trace", "success"}
+        with self.assertRaises(ValueError):
+            job.complete()
+        job.observed.add("download")
+        job.complete()
+
+    def test_archive_requires_only_the_expected_sha(self):
+        def archive(name, body):
+            stream = BytesIO()
+            with ZipFile(stream, "w") as data:
+                data.writestr(name, body)
+            return stream.getvalue()
+        lab.proof(archive("proof.txt", SHA + "\n"), SHA)
+        for path, body in (("../proof.txt", SHA + "\n"), ("proof.txt", "other")):
+            with self.assertRaises(ValueError):
+                lab.proof(archive(path, body), SHA)
+
+
+if __name__ == "__main__":
+    unittest.main()

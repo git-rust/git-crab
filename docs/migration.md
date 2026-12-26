@@ -704,3 +704,43 @@ Run `python3 -B deploy/test-ce-package-import.py` and
 `python3 -B scripts/test_prepare_migration_files.py` for offline failure
 controls. Only the manual job can supply the paired evidence. It prints
 counts and revision information, and keeps no raw file artifacts.
+
+### Private project Runner rehearsal
+
+Run [Isolated CE project Runner](../.github/workflows/ce-runner.yml)
+manually on `main` on a GitHub-hosted Linux worker. It accepts no inputs.
+The [driver](../deploy/ce_runner.py) requires exactly one native
+`run_migration::stores::push::one_push_after_import_survives_restart_without_delivery_or_job_replay`
+pass. That regression checks interrupted trace upload and unretried
+imported history using the coordinator protocol.
+
+The independent client check builds an image containing the official
+Linux amd64 Runner 19.6.0, revision `9e4c6b50`. The [gate](../deploy/runner_gate.py)
+pins the binary SHA-256 and Python image. Each shell execution gets a
+fresh unprivileged container with no network, host mounts or Docker socket.
+The filesystem is read-only except for temporary storage. A loopback
+[adapter](../deploy/runner_box.py) forwards framed requests over the
+container's standard streams. The host allows only the lab coordinator,
+the fixed project's Git reads and the expected job and artifact routes.
+It checks the assigned project, pipeline, commit, job, protected branch,
+masked variable and literal commands before passing a job to the Runner.
+Any mismatch blocks the run. Never supply another repository or runner.
+
+A fresh pinned CE creates a private README repository. The driver takes
+a bundle before adding the fixed CI configuration. It pushes the same
+commit once on CE and once after importing this bundle into GitCrab.
+Each side drains and revokes an idle project runner, checks the wrong
+project cannot claim work and registers a replacement. A producer checks
+out the pushed SHA and publishes it as an artifact. Its dependent consumer
+must download the same ZIP in a separate container. The driver compares
+the payload and traces, checks masking and outsider denial, and cancels
+the untagged job. Each isolated loopback receiver must see one authenticated
+push. Only the disposable CE instance permits local webhooks for this run.
+After a GitCrab restart the driver checks the same job IDs, statuses, trace
+digests and artifact digest without pushing again.
+
+Use `python3 -B deploy/test-ce-runner.py` for offline controls. They
+cannot establish that the real executor or webhook worked. A successful
+manual run covers the fixed repository conversion and client sequence.
+It leaves interruption of the real Runner and migration of a working
+installation's existing Runner configuration unverified.
