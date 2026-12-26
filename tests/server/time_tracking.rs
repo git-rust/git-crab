@@ -72,6 +72,7 @@ fn issue_and_merge_request_time_tracking_matches_the_sidebar() {
         let read = || api("", &format!("{path}/time_stats"), None, 200);
         let check_mr = |expected: &Value| {
             if kind == "merge_requests" {
+                assert_eq!(&read(), expected);
                 let detail = api(&reporter, &path, None, 200);
                 assert_eq!(&detail["time_stats"], expected);
                 let list = api(&owner, &format!("{scope}/merge_requests"), None, 200);
@@ -127,20 +128,24 @@ fn issue_and_merge_request_time_tracking_matches_the_sidebar() {
             if kind == "issues" { 200 } else { 403 },
         );
         write(&owner, "time_estimate", json!({"duration":"-1h"}), 400);
+        check_mr(&empty);
         let estimate = write(&dev, "time_estimate", json!({"duration":"1w2d3h4m5s"}), 200);
         assert_eq!(estimate["time_estimate"], 212645);
         assert_eq!(estimate["human_time_estimate"], "1w 2d 3h 4m 5s");
+        check_mr(&estimate);
         for invalid in ["bad", "0", "-1h", "5y"] {
             write(&owner, "add_spent_time", json!({"duration":invalid}), 400);
         }
-        write(
+        let spent = write(
             &owner,
             "add_spent_time",
             json!({"duration":"1h30m","summary":"Review"}),
             201,
         );
-        write(&dev, "add_spent_time", json!({"duration":"-15m"}), 201);
-        let actual = read();
+        assert_eq!(spent["total_time_spent"], 5400);
+        check_mr(&spent);
+        let actual = write(&dev, "add_spent_time", json!({"duration":"-15m"}), 201);
+        assert_eq!(read(), actual);
         assert_eq!(actual["human_total_time_spent"], "1h 15m");
         assert_eq!(actual["total_time_spent"], 4500);
         assert_eq!(actual["time_estimate"], 212645);
@@ -184,7 +189,9 @@ fn issue_and_merge_request_time_tracking_matches_the_sidebar() {
             graphql(&owner)["timelogs"]["nodes"][0]["userPermissions"]["deleteTimelog"],
             true
         );
-        write(&owner, "reset_spent_time", json!({}), 200);
+        let cleared = write(&owner, "reset_spent_time", json!({}), 200);
+        assert_eq!(cleared, estimate);
+        check_mr(&cleared);
         write(&owner, "reset_time_estimate", json!({}), 200);
         assert_eq!(read(), empty);
         check_mr(&empty);
