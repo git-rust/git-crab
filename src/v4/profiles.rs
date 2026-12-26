@@ -260,6 +260,22 @@ pub(super) async fn list(
     page.response(&app.origin, &uri, users, total as u64)
 }
 
+fn work_information(user: &Value, language: Option<&str>) -> Value {
+    let present = |field: &str| user[field].as_str().filter(|v| !v.trim().is_empty());
+    match (present("job_title"), present("organization")) {
+        (Some(title), Some(company)) => {
+            let joiner = if language == Some("ru") {
+                " в "
+            } else {
+                " at "
+            };
+            Value::String(format!("{title}{joiner}{company}"))
+        }
+        (Some(text), None) | (None, Some(text)) => Value::String(text.to_owned()),
+        (None, None) => Value::Null,
+    }
+}
+
 #[derive(FromRow)]
 struct CurrentAccount {
     api_id: i64,
@@ -332,6 +348,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         .preferred_language
         .get_or_insert_with(|| "en".into());
     profile.fill_entity(&mut user, true);
+    user["work_information"] = work_information(&user, profile.preferred_language.as_deref());
     Ok(profile_response(user))
 }
 
@@ -359,14 +376,22 @@ struct VisibleAccount {
     profile_details: Option<SqlJson<Profile>>,
 }
 
+#[derive(FromRow)]
+struct ProfileRead {
+    viewer_language: Option<String>,
+    #[sqlx(flatten)]
+    account: VisibleAccount,
+}
+
 pub(super) async fn get(
     State(app): State<App>,
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> WebResult<Json<Value>> {
     let viewer = identify_v4(&app.db, &headers).await?;
-    let account: VisibleAccount = sqlx::query_as(&format!(
-        "SELECT u.username,coalesce(u.display_name,u.username) AS name,
+    let profile: ProfileRead = sqlx::query_as(&format!(
+        "SELECT me.profile_details->>'preferred_language' AS viewer_language,
+         u.username,coalesce(u.display_name,u.username) AS name,
          CASE WHEN me.instance_admin THEN u.primary_email END AS email,
          {PUBLIC_EMAIL} AS public_email,
          CASE WHEN me.instance_admin THEN u.instance_admin END AS admin,u.blocked,u.projects_limit,u.can_create_group,forge_personal_project_allowed(u.username) AS can_create_project,u.external,u.profile_details
@@ -378,7 +403,9 @@ pub(super) async fn get(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    Ok(profile_response(visible_account(&app, id, account)))
+    let mut user = visible_account(&app, id, profile.account);
+    user["work_information"] = work_information(&user, profile.viewer_language.as_deref());
+    Ok(profile_response(user))
 }
 
 pub(super) async fn admin_account(
