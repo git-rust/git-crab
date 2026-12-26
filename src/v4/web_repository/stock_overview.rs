@@ -104,19 +104,7 @@ pub(super) async fn build(
 {read_more}</span></button></div></div></div>"#
         );
     }
-    let mut topics = String::new();
-    if let Some(items) = meta["topics"].as_array().filter(|items| !items.is_empty()) {
-        topics.push_str(r#"<div class="gl-mb-5"><ul class="gl-flex gl-flex-wrap gl-gap-2 gl-list-none gl-p-0">"#);
-        for topic in items.iter().filter_map(|item| item.as_str()) {
-            write!(
-                topics,
-                r#"<li class="gl-badge badge badge-pill badge-muted">{}</li>"#,
-                escape(topic)
-            )
-            .expect("writing HTML to a String");
-        }
-        topics.push_str("</ul></div>");
-    }
+    let topics = crate::v4::topics::web::links(&meta["topics"], lang);
     let branches = format!("{}/-/branches", root.path());
     let tags = format!("{}/-/tags", root.path());
     let history = with_path(

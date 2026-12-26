@@ -164,3 +164,93 @@ fn project_users_follow_live_membership_and_account_visibility() {
     assert_eq!(status, 200);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), expected);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn directory_created_order_uses_public_ids_across_page_boundaries() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let reader = auth_for(&db, "chronoz");
+    let _second = auth_for(&db, "chronoy");
+    let _third = auth_for(&db, "chronox");
+    // The first two share a timestamp and the highest ID has the earliest timestamp.
+    checked(Command::new("psql").args([
+        "-Xq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        "UPDATE accounts SET created_at=CASE WHEN username='chronox'
+             THEN TIMESTAMPTZ '2022-01-02 00:00:00+00'
+             ELSE TIMESTAMPTZ '2022-01-03 00:00:00+00' END
+         WHERE username IN ('chronox','chronoy','chronoz')",
+    ]));
+    let (_app, base) = serve(db.forge(), root.path());
+    let list = |query: &str| {
+        api(
+            &base,
+            &format!("/api/v4/users?{query}"),
+            &reader,
+            "GET",
+            None,
+            200,
+        )
+    };
+    let ascending = list("search=chrono&order_by=id&sort=asc");
+    assert_eq!(ascending.as_array().unwrap().len(), 3);
+    for (i, name) in ["chronoz", "chronoy", "chronox"].iter().enumerate() {
+        assert_eq!(ascending[i]["username"], *name);
+    }
+    for (direction, positions) in [("asc", [0usize, 1, 2]), ("desc", [2, 1, 0])] {
+        let path =
+            format!("/api/v4/users?search=chrono&order_by=created_at&sort={direction}&per_page=1");
+        for (index, position) in positions.into_iter().enumerate() {
+            let page = index + 1;
+            let (status, response) = request(
+                &base,
+                &format!("{path}&page={page}"),
+                &[
+                    "--include",
+                    "--header",
+                    &format!("@{}", reader.path().display()),
+                ],
+            );
+            assert_eq!(status, 200);
+            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+            let header = |name: &str| {
+                headers
+                    .lines()
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case(name).then(|| value.trim())
+                    })
+                    .unwrap()
+            };
+            assert_eq!(header("x-total"), "3");
+            assert_eq!(header("x-total-pages"), "3");
+            assert_eq!(header("x-per-page"), "1");
+            assert_eq!(header("x-page"), page.to_string());
+            assert_eq!(header("x-prev-page"), ["", "1", "2"][index]);
+            assert_eq!(header("x-next-page"), ["2", "3", ""][index]);
+            let rows = serde_json::from_str::<Value>(body).unwrap();
+            assert_eq!(rows, json!([ascending[position]]));
+        }
+    }
+    assert_eq!(
+        list("search=chrono&order_by=created_at"),
+        list("search=chrono&order_by=id&sort=desc")
+    );
+    assert_eq!(
+        list("username=CHRONOY&order_by=created_at"),
+        json!([ascending[1]])
+    );
+    assert_eq!(
+        request(
+            &base,
+            "/api/v4/users?username=chronoy&order_by=magic",
+            &["--header", &format!("@{}", reader.path().display())]
+        )
+        .0,
+        400
+    );
+}

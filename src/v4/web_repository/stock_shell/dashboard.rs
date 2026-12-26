@@ -722,6 +722,11 @@ pub(in crate::v4) async fn application_with_profile(
         }
         id = format!("{active}:new");
         breadcrumbs.push(json!({"text":title,"href":path,"avatarPath":null}));
+    } else if path.starts_with("/explore/projects/topics/") {
+        id = "explore:projects:topic".into();
+        content.assets = PROJECTS.to_owned();
+        breadcrumbs.push(json!({"text":text("Topics", "Темы"),"href":null,"avatarPath":null}));
+        breadcrumbs.push(json!({"text":content.title,"href":path,"avatarPath":null}));
     } else if let Some((section, entry)) = section {
         entries.push(entry);
         content.assets = if section == "projects" {

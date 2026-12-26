@@ -46,13 +46,17 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
         Some(json!({"signup_enabled":false})),
         403,
     );
-    let owner_id = api(&base, "/api/v4/user", &owner, "GET", None, 200)["id"].clone();
+    let self_view = api(&base, "/api/v4/user", &owner, "GET", None, 200);
+    assert!(self_view.get("is_admin").is_none());
+    let owner_id = &self_view["id"];
     let own = format!("{USERS}/{owner_id}");
     for actor in [&owner, &admin] {
         api(&base, &own, actor, "PUT", Some(json!({"admin":true})), 403);
     }
     assert_eq!(get(&own)["is_admin"], false);
-    let admin_id = get("/api/v4/user")["id"].clone();
+    let operator = get("/api/v4/user");
+    assert_eq!(operator["is_admin"], true);
+    let admin_id = &operator["id"];
     api(
         &base,
         &format!("{USERS}/{admin_id}/block"),
@@ -102,6 +106,7 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
     api(&base, USERS, &admin, "POST", Some(payload.clone()), 403);
     payload["admin"] = json!(false);
     let account = api(&base, USERS, &admin, "POST", Some(payload), 201);
+    assert_eq!(account["is_admin"], false);
     assert_eq!(account["projects_limit"], 0);
     assert_eq!(account["can_create_group"], false);
     let path = format!("{USERS}/{}", account["id"]);
@@ -176,6 +181,24 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
     api(&base, &block, &admin, "POST", None, 201);
     assert_eq!(get(&path)["state"], "blocked");
     assert_eq!(get("/api/v4/users?username=learner&active=true"), json!([]));
+    let by_name = |exclude: bool, total: &str| {
+        let path =
+            format!("/api/v4/users?username=learner&exclude_active={exclude}&per_page=1&page=1");
+        let (status, headers, body) = super::request_with_headers(
+            &base,
+            &path,
+            &["--header", &format!("@{}", owner.path().display())],
+            &root.join("directory.headers"),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(super::header_value(&headers, "x-total"), Some(total));
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()
+    };
+    let blocked = by_name(true, "1");
+    assert_eq!(blocked.as_array().unwrap().len(), 1);
+    assert_eq!(blocked[0]["id"], account["id"]);
+    assert_eq!(blocked[0]["state"], "blocked");
+    assert_eq!(by_name(false, "1"), blocked);
     assert_eq!(
         get("/api/v4/users?username=learner&blocked=true")[0]["state"],
         "blocked"
@@ -189,6 +212,11 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
     let unblock = format!("{path}/unblock");
     assert_eq!(api(&base, &unblock, &admin, "POST", None, 201), true);
     assert_eq!(api(&base, &unblock, &admin, "POST", None, 201), false);
+    let active = by_name(false, "1");
+    assert_eq!(active.as_array().unwrap().len(), 1);
+    assert_eq!(active[0]["id"], account["id"]);
+    assert_eq!(active[0]["state"], "active");
+    assert_eq!(by_name(true, "0"), json!([]));
     assert_eq!(
         api(&base, "/api/v4/user", &learner, "GET", None, 200)["state"],
         "active"
