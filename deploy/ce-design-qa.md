@@ -1,0 +1,46 @@
+# Paired issue design QA
+
+The [native CE QA workflow](../.github/workflows/native-ce.yml) runs
+[#213](https://github.com/git-rust/git-crab/issues/213) on a fresh runner
+in the independent `design` job. Dispatch it against a reviewed commit on
+`main` with the [native QA command](native-qa.md).
+
+The job builds the candidate from the checkout. Before starting either
+server it runs `bash deploy/prepare-ce-qa.sh design`, prepares the pinned
+CE image and selects the matching Ruby, Bundler, GraphQL.js, Chrome and
+ChromeDriver. The CE container has an internal network with no published
+ports. The driver accepts no endpoint, account or token input. Fixture
+accounts are disposable and live only for this run.
+
+For a local check of the evidence parser and the document loader syntax,
+run these commands without starting either server.
+
+```sh
+python3 -B deploy/test-ce-design-qa.py
+node --check deploy/ce_design_documents.cjs
+```
+
+## Read the evidence
+
+Each side needs two distinct private README projects. For each new issue
+the original list operation must return zero files before upload. The
+multipart mutation uses the 36,978-byte upstream PNG and the original
+document with its fragments. A fresh query must return the same design
+ID and filename immediately and again after one second. The API runs
+use the disposable GitCrab owner and CE's built-in owner.
+
+Separately, each side runs the unmodified
+[upstream annotation example](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/qa/qa/specs/features/browser_ui/2_plan/design_management/add_design_content_spec.rb#L20-30)
+through `bin/qa Test::Instance::All`. A regular account owns a fresh private
+QA group. Require one started and passed RSpec example with the pinned ID,
+zero failures, skips, pending examples and errors outside examples. After
+QA, the group's project must still expose the example's `banana_sample.gif`
+with a positive note count in a new design-list response. The separate API
+replay uses `testfile.png`. An absent project, even due to
+upstream cleanup, leaves this postcondition unverified and fails the job.
+
+Accept only a zero exit with both side records showing `verified_uploads=2`,
+`qa.status=passed`, `annotated=true` and verified CE cleanup. Keep the
+candidate and fixture hashes, exact revisions, RSpec digests and counts.
+Missing evidence, including a failed dependency setup, blocks a parity
+claim. Discard the ephemeral runner, including all QA artifacts.

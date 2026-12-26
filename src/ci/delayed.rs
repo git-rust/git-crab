@@ -212,16 +212,22 @@ async fn due(app: &App) -> sqlx::Result<Vec<DuePipeline>> {
 
 pub(crate) async fn worker(app: App) {
     loop {
+        let mut healthy = true;
         match due(&app).await {
             Ok(pipelines) => {
                 for pipeline in pipelines {
                     if let Err(error) = enqueue(&app, pipeline).await {
+                        healthy = false;
                         eprintln!("CI delayed job scheduling failed: {error}");
                     }
                 }
             }
-            Err(error) => eprintln!("CI delayed job search failed: {error}"),
+            Err(error) => {
+                healthy = false;
+                eprintln!("CI delayed job search failed: {error}");
+            }
         }
+        app.probe.workers.ci_delayed.record(healthy);
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }

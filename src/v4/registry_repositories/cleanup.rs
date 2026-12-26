@@ -433,12 +433,16 @@ pub(crate) async fn worker(app: App) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
+        let mut healthy = true;
         if let Err(error) = schedule(&app).await {
+            healthy = false;
             eprintln!("Registry cleanup scheduler: {}", error.1);
         }
         if let Err(error) = work(&app).await {
+            healthy = false;
             eprintln!("Registry cleanup worker: {}", error.1);
         }
+        app.probe.workers.registry_cleanup.record(healthy);
     }
 }
 
