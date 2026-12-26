@@ -10,6 +10,7 @@ use crate::{
 };
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 /// A note receipt with the live note behind it. `id` is empty when the note was deleted.
@@ -22,7 +23,19 @@ pub(crate) struct NoteRow {
     author: Option<String>,
     body: Option<String>,
     created_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
     internal: Option<bool>,
+    thread_id: Option<String>,
+    // Issues have thread membership only. A resolved source discussion
+    // must not compare equal if the target has no resolution.
+    #[sqlx(default)]
+    resolved_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    resolved_by: Option<String>,
+    #[sqlx(default)]
+    position: Option<Value>,
+    #[sqlx(default)]
+    original_position: Option<Value>,
 }
 
 /// The labels and the milestone that a live record carries now, by source ID.
@@ -53,6 +66,28 @@ pub(crate) fn note(
     note: &Note,
     row: Option<NoteRow>,
 ) -> Result<()> {
+    let (thread, resolved_at, resolver, position, original) = if let Some(diff) = &note.diff {
+        (
+            Some(&diff.discussion_id),
+            diff.resolved_at,
+            diff.resolved_by.as_ref(),
+            Some(diff.position.clone().into_json()?),
+            diff.original_position
+                .clone()
+                .map(crate::diff_position::Position::into_json)
+                .transpose()?,
+        )
+    } else if let Some(thread) = &note.thread {
+        (
+            Some(&thread.id),
+            thread.resolved_at,
+            thread.resolved_by.as_ref(),
+            None,
+            None,
+        )
+    } else {
+        (None, None, None, None, None)
+    };
     let receipt = row.map(|row| Receipt {
         source_matches: row.source_parent == parent,
         live: row.id.map(|id| {
@@ -60,6 +95,12 @@ pub(crate) fn note(
                 && row.author.as_ref() == Some(&note.author.username)
                 && row.body.as_ref() == Some(&note.body)
                 && row.created_at == Some(note.created_at)
+                && row.updated_at == Some(note.updated_at)
+                && row.thread_id.as_ref() == thread
+                && row.resolved_at == resolved_at
+                && row.resolved_by.as_ref() == resolver.map(|actor| &actor.username)
+                && row.position == position
+                && row.original_position == original
                 && row.internal == Some(note.internal);
             (Target::new(id, None), matches)
         }),

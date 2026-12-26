@@ -210,3 +210,158 @@ fn internal_issue_notes_are_visible_only_with_current_project_access() {
     assert_eq!(public["internal"], false);
     assert_eq!(get("", &activity).as_array().unwrap().len(), 2);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore() {
+    use super::{Api, GitAccount};
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let db = Postgres::start(dir);
+    let (app, base) = serve(db.forge(), dir);
+    let owner = GitAccount::create(&db, dir, &base, "owner");
+    let reviewer = GitAccount::create(&db, dir, &base, "reviewer");
+    let outsider = GitAccount::create(&db, dir, &base, "outsider");
+    let api = Api::new(&base, &owner);
+    let reviewer_id = Api::new(&base, &reviewer).get("/api/v4/user")["id"].clone();
+    let users = dir.join("users.tsv");
+    fs::write(&users, "1\towner\n2\treviewer\n").unwrap();
+    let date = "2026-01-01T04:05:06Z";
+    let import = |db: &Postgres, name: &str, project: i64, data: &Value| {
+        let path = dir.join(format!("{name}.ndjson"));
+        fs::write(&path, format!("{data}\n")).unwrap();
+        checked(
+            db.forge()
+                .args([
+                    "import-issues",
+                    "--owner",
+                    "owner",
+                    "--name",
+                    name,
+                    "--source-project",
+                    &project.to_string(),
+                    "--include-confidential",
+                    "--users",
+                ])
+                .arg(&users)
+                .arg("--source")
+                .arg(path),
+        )
+    };
+    let mut fixtures = Vec::new();
+    for (name, project) in [("alpha", 41), ("beta", 42)] {
+        let repo = api.post(
+            "/api/v4/projects",
+            json!({"name":name,"visibility":"public","initialize_with_readme":true}),
+        );
+        let scope = format!("/api/v4/projects/{}", repo["id"]);
+        api.post(
+            &format!("{scope}/members"),
+            json!({"user_id":reviewer_id,"access_level":20}),
+        );
+        let sha = api.get(&format!("{scope}/repository/branches/main"))["commit"]["id"].clone();
+        assert_eq!(sha.as_str().unwrap().len(), 40);
+        let id = project * 100;
+        let event = |offset: i64, user: i64, state: &str, commit: Value| {
+            json!({
+                "id":id+offset, "issue_id":id, "user_id":user, "state":state, "created_at":date,
+                "source_commit":commit,"source_merge_request_id":null,
+                "close_after_error_tracking_resolve":false,"close_auto_resolve_prometheus_alert":false
+            })
+        };
+        let data = json!({
+            "id":id,"iid":7,"project_id":project,"title":name,"author_id":1,"state":"closed",
+            "confidential":true,"created_at":date,"updated_at":date,"closed_at":date,"closed_by_id":2,
+            "notes":[{"id":id+4,"project_id":project,"author_id":2,"noteable_id":id,"noteable_type":"Issue",
+                "system":false,"internal":true,"created_at":date,"updated_at":date,"note":format!("{name} internal")}],
+            "resource_state_events":[event(3,2,"closed",sha.clone()),event(1,1,"closed",Value::Null),
+                event(2,2,"reopened",Value::Null),event(5,2,"closed",json!("ambiguous"))]
+        });
+        // Upgrade the manual-only receipt without duplicating either earlier event.
+        let mut manual = data.clone();
+        manual["resource_state_events"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        import(&db, name, project, &manual);
+        let result = String::from_utf8(import(&db, name, project, &data)).unwrap();
+        assert!(
+            result.contains("1 state events imported, 1 unverified"),
+            "{result}"
+        );
+        import(&db, name, project, &data);
+        fixtures.push((name, project, data, format!("{scope}/issues/7"), sha));
+    }
+    let verify = |base: &str| {
+        for (name, _, _, issue, sha) in &fixtures {
+            for user in [&owner, &reviewer] {
+                let api = Api::new(base, user);
+                let row = api.get(issue);
+                assert_eq!(row["title"], *name);
+                assert_eq!(row["confidential"], true);
+                assert_eq!(row["iid"], 7);
+                let notes = api.get(&format!("{issue}/notes"));
+                assert_eq!(notes.as_array().unwrap().len(), 1);
+                assert_eq!(notes[0]["body"], format!("{name} internal"));
+                assert_eq!(notes[0]["internal"], true);
+                assert_eq!(notes[0]["author"]["username"], "reviewer");
+                let path = format!("{issue}/resource_state_events");
+                let history = api.get(&path);
+                assert_eq!(history.as_array().unwrap().len(), 3);
+                for (i, (user, state)) in [
+                    ("owner", "closed"),
+                    ("reviewer", "reopened"),
+                    ("reviewer", "closed"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let event = &history[i];
+                    assert_eq!(event["user"]["username"], user);
+                    assert_eq!(event["state"], state);
+                    assert_eq!(event["created_at"], date);
+                    assert_eq!(event["resource_id"], row["id"]);
+                    assert_eq!(
+                        event["source_commit"],
+                        if i == 2 { sha.clone() } else { Value::Null }
+                    );
+                    assert_eq!(&api.get(&format!("{path}/{}", event["id"])), event);
+                }
+            }
+            for suffix in ["", "/notes", "/resource_state_events"] {
+                Api::new(base, &outsider).expect("GET", &format!("{issue}{suffix}"), None, 404);
+            }
+        }
+    };
+    verify(&base);
+    drop(app);
+    let backup = dir.join("backup");
+    checked(
+        db.forge()
+            .args(["backup", "--repos"])
+            .arg(dir.join("repos"))
+            .arg("--destination")
+            .arg(&backup),
+    );
+    let fresh = dir.join("fresh");
+    fs::create_dir(&fresh).unwrap();
+    let restored = Postgres::start(&fresh);
+    checked(
+        restored
+            .forge()
+            .args(["restore", "--source"])
+            .arg(backup)
+            .arg("--repos")
+            .arg(fresh.join("repos")),
+    );
+    let (_app, base) = serve(restored.forge(), &fresh);
+    verify(&base);
+    let (name, project, data, issue, _) = &fixtures[0];
+    let api = Api::new(&base, &owner);
+    let notes = format!("{issue}/notes");
+    let id = api.get(&notes)[0]["id"].clone();
+    api.expect("DELETE", &format!("{notes}/{id}"), None, 204);
+    import(&restored, name, *project, data);
+    assert_eq!(api.get(&notes), json!([]));
+}

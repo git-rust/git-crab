@@ -43,6 +43,7 @@ struct Row {
     source_branch: Option<String>,
     target_branch: Option<String>,
     created_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
     #[sqlx(flatten)]
     links: LiveLinks,
 }
@@ -72,6 +73,7 @@ impl Row {
             && self.source_branch.as_ref() == Some(&review.source_branch)
             && self.target_branch.as_ref() == Some(&review.target_branch)
             && self.created_at == Some(review.created_at)
+            && self.updated_at == Some(review.updated_at)
             && self.links.only(&review.labels, review.milestone)
     }
 
@@ -132,7 +134,8 @@ pub(crate) async fn reconcile(
         let texts = std::mem::take(&mut review.notes)
             .into_iter()
             .chain(std::mem::take(&mut review.diff_notes));
-        for (note_id, note) in texts {
+        for (note_id, mut note) in texts {
+            note.thread = review.threads.remove(&note_id);
             let live = notes.remove(&note_id);
             reconcile::note(ledger, Object::MergeRequestNotes, id, note_id, &note, live)?;
         }
@@ -187,7 +190,7 @@ async fn reviews(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BT
                 (SELECT p.owner||'/'||p.name FROM review_sources s
                  JOIN projects p ON p.id=s.source_project_id
                  WHERE s.review_id=r.id AND NOT s.detached) AS fork,
-                r.description,r.author,r.source_branch,r.target_branch,r.created_at,
+                r.description,r.author,r.source_branch,r.target_branch,r.created_at,r.updated_at,
                 r.milestone_id IS NOT NULL AS has_milestone,
                 ARRAY(SELECT x.source_label FROM review_labels l
                       LEFT JOIN gitlab_label_imports x ON x.label_id=l.label_id
@@ -216,11 +219,13 @@ async fn notes(
     project: i64,
 ) -> Result<BTreeMap<i64, NoteRow>> {
     let rows: Vec<NoteRow> = sqlx::query_as(
-        "SELECT i.source_note,i.source_review AS source_parent,c.id,c.author,c.body,c.created_at,false AS internal,
-                c.review_id IS NOT DISTINCT FROM r.review_id AS parent_matches
+        "SELECT i.source_note,i.source_review AS source_parent,c.id,c.author,c.body,c.created_at,c.updated_at,false AS internal,
+                c.thread_id,c.position,c.original_position,t.resolved_at,t.resolved_by,
+                c.review_id IS NOT DISTINCT FROM r.review_id AND (c.thread_id IS NULL OR t.imported IS TRUE) AS parent_matches
          FROM gitlab_review_note_imports i
          JOIN gitlab_review_imports r USING (target_project,source_project,source_review)
          LEFT JOIN review_comments c ON c.id=i.comment_id
+         LEFT JOIN review_threads t ON t.review_id=c.review_id AND t.id=c.thread_id
          WHERE i.target_project=$1 AND i.source_project=$2",
     )
     .bind(target)

@@ -37,6 +37,7 @@ struct Row {
     closed_by: Option<String>,
     confidential: Option<bool>,
     created_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
     due_date: Option<NaiveDate>,
     #[sqlx(flatten)]
     links: LiveLinks,
@@ -53,6 +54,7 @@ impl Row {
             && self.closed_by.as_ref() == issue.closed_by.as_ref().map(|actor| &actor.username)
             && self.confidential == Some(issue.confidential)
             && self.created_at == Some(issue.created_at)
+            && self.updated_at == Some(issue.updated_at)
             && self.due_date == issue.due_date
             && self.links.only(&issue.labels, issue.milestone)
     }
@@ -66,6 +68,7 @@ impl Row {
 struct EventRow {
     source_issue: i64,
     source_event: i64,
+    source_commit: Option<String>,
     id: i64,
     author: String,
     state: String,
@@ -132,6 +135,7 @@ fn record_event(
     let receipt = row.map(|row| {
         let matches = row.author == event.author.username
             && row.state == event.state
+            && row.source_commit == event.source_commit
             && row.created_at == event.created_at;
         Receipt {
             source_matches: true,
@@ -147,7 +151,7 @@ async fn issues(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BTr
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT r.source_issue,r.fingerprint,i.id,i.iid,i.title,i.description,i.author,i.is_closed,
                 i.closed_at,i.closed_by,
-                i.confidential,i.created_at,i.due_date,
+                i.confidential,i.created_at,i.updated_at,i.due_date,
                 i.milestone_id IS NOT NULL AS has_milestone,
                 ARRAY(SELECT x.source_label FROM issue_labels l
                       LEFT JOIN gitlab_label_imports x ON x.label_id=l.label_id
@@ -176,7 +180,7 @@ async fn notes(
     project: i64,
 ) -> Result<BTreeMap<i64, NoteRow>> {
     let rows: Vec<NoteRow> = sqlx::query_as(
-        "SELECT r.source_note,r.source_issue AS source_parent,n.id,n.author,n.body,n.created_at,n.internal,
+        "SELECT r.source_note,r.source_issue AS source_parent,n.id,n.author,n.body,n.created_at,n.updated_at,n.thread_id,n.internal,
                 n.issue_id IS NOT DISTINCT FROM i.issue_id AS parent_matches
          FROM gitlab_issue_note_imports r
          JOIN gitlab_issue_imports i USING (target_project,source_project,source_issue)
@@ -196,7 +200,7 @@ async fn events(
     project: i64,
 ) -> Result<BTreeMap<(i64, i64), EventRow>> {
     let rows: Vec<EventRow> = sqlx::query_as(
-        "SELECT r.source_issue,e.gitlab_source_id AS source_event,e.id,e.author,e.state,e.created_at
+        "SELECT r.source_issue,e.gitlab_source_id AS source_event,e.source_commit,e.id,e.author,e.state,e.created_at
          FROM gitlab_issue_imports r
          JOIN issue_state_events e ON e.issue_id=r.issue_id AND e.gitlab_source_id IS NOT NULL
          WHERE r.target_project=$1 AND r.source_project=$2",
