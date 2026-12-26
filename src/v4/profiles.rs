@@ -391,7 +391,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
 // These CE user_details handles default to empty strings on both full reads.
 // Leave directory entries, admin writes and stored profile data unchanged.
 fn profile_response(mut user: Value) -> Json<Value> {
-    for handle in ["github", "linkedin", "twitter"] {
+    for handle in ["github", "linkedin", "twitter", "discord"] {
         if user.get(handle).is_none() {
             user[handle] = json!("");
         }
