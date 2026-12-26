@@ -378,7 +378,20 @@ pub(super) async fn get(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    Ok(profile_response(visible_account(&app, id, account)))
+    let mut user = visible_account(&app, id, account);
+    // CE gives these public text fields empty defaults. Partial profiles can also emit null.
+    for key in [
+        "bio",
+        "location",
+        "website_url",
+        "organization",
+        "job_title",
+    ] {
+        if user[key].is_null() {
+            user[key] = json!("");
+        }
+    }
+    Ok(profile_response(user))
 }
 
 pub(super) async fn admin_account(

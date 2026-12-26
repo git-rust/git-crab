@@ -230,3 +230,100 @@ fn published_email_requires_browser_opt_in_and_clears_on_address_change() {
     assert_eq!(json_get(&user_path, &peer)["public_email"], "");
     assert_eq!(json_get(&directory, &peer), json!([]));
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn profile_detail_renders_only_unset_public_text_as_empty() {
+    use super::{
+        deploy_keys::{api, auth_for},
+        integration_commands::login,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let peer = auth_for(&db, "peer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let who = api(&base, "/api/v4/user", &owner, "GET", None, 200);
+    let path = format!("/api/v4/users/{}", who["id"]);
+    let keys = [
+        "bio",
+        "location",
+        "website_url",
+        "organization",
+        "job_title",
+    ];
+    let verify = |values: [&str; 5]| {
+        let detail = api(&base, &path, &peer, "GET", None, 200);
+        let list = api(
+            &base,
+            "/api/v4/users?username=owner",
+            &peer,
+            "GET",
+            None,
+            200,
+        );
+        assert_eq!(detail["id"], who["id"]);
+        assert_eq!(list[0]["id"], who["id"]);
+        for key in ["email", "private_profile", "preferred_language"] {
+            assert!(detail.get(key).is_none());
+        }
+        for (key, value) in keys.into_iter().zip(values) {
+            assert_eq!(detail[key].as_str(), Some(value), "{key}");
+            assert!(list[0].get(key).is_none());
+        }
+    };
+    verify([""; 5]);
+
+    let jar = root.path().join("profile.cookies");
+    let jar = jar.to_str().unwrap();
+    login(&db, &base, "owner", jar);
+    let save = |changes: &[(&str, &str)]| {
+        let mut form = url::form_urlencoded::Serializer::new(String::new());
+        form.append_pair("_method", "put");
+        for (field, value) in changes {
+            form.append_pair(&format!("user[{field}]"), value);
+        }
+        let (status, body) = request(
+            &base,
+            PROFILE,
+            &[
+                "--cookie",
+                jar,
+                "--header",
+                &format!("Origin: {base}"),
+                "--header",
+                "Accept: application/json",
+                "--data",
+                &form.finish(),
+            ],
+        );
+        assert_eq!(status, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["message"],
+            "Profile was successfully updated"
+        );
+    };
+    save(&[("bio", "Short profile")]);
+    verify(["Short profile", "", "", "", ""]);
+    let url = "https://profile.example.invalid/team";
+    save(&[
+        ("location", "North"),
+        ("website_url", url),
+        ("company", "Lab"),
+        ("job_title", "Tester"),
+    ]);
+    let saved = ["Short profile", "North", url, "Lab", "Tester"];
+    verify(saved);
+    save(&[("pronouns", "they")]);
+    verify(saved);
+    save(&[("website_url", "")]);
+    verify(["Short profile", "North", "", "Lab", "Tester"]);
+    save(&[
+        ("bio", ""),
+        ("location", ""),
+        ("company", ""),
+        ("job_title", ""),
+    ]);
+    verify([""; 5]);
+}
