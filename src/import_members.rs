@@ -4,7 +4,7 @@ use crate::{
     import_outcomes::{self, Action, Ledger, OUTSIDE_PROJECT, Object, Receipt, UNMAPPED_USER},
 };
 use anyhow::{Context, Result, bail, ensure};
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -74,6 +74,7 @@ pub(crate) struct Export {
     access_level: Option<i32>,
     state: Option<Value>,
     requested_at: Option<Value>,
+    created_at: Option<Value>,
     expires_at: Option<Value>,
     invite_token: Option<Value>,
     invite_email: Option<Value>,
@@ -121,6 +122,7 @@ enum Candidate {
         source_user: i64,
         username: String,
         level: i32,
+        created_at: Option<Value>,
         expires_at: Option<NaiveDate>,
     },
 }
@@ -185,6 +187,7 @@ impl Batch {
                         source_user,
                         username: user.clone(),
                         level,
+                        created_at: member.created_at,
                         expires_at: member
                             .expires_at
                             .map(serde_json::from_value)
@@ -229,6 +232,7 @@ impl Batch {
                     username,
                     level,
                     expires_at,
+                    ..
                 } => Some((
                     id,
                     Grant {
@@ -315,7 +319,7 @@ pub async fn apply(
     }
     report.foreign += batch.foreign.len();
     for (member, candidate) in batch.entries {
-        let (user, name, level, expires_at) = match candidate {
+        let (user, name, level, expires_at, created_at) = match candidate {
             Candidate::Restricted { .. } => {
                 ensure!(
                     !previous.contains_key(&member),
@@ -333,7 +337,8 @@ pub async fn apply(
                 username,
                 level,
                 expires_at,
-            } => (source_user, username, level, expires_at),
+                created_at,
+            } => (source_user, username, level, expires_at, created_at),
         };
         if let Some(old) = previous.get(&member) {
             ensure!(
@@ -359,11 +364,17 @@ pub async fn apply(
                 .bind(id).bind(&name).bind(level).bind(expires_at).execute(&mut *conn).await?,
             Target::Project(id)=>{
                 let role=match level {20=>"reader",30=>"writer",40=>"maintainer",_=>bail!("unsupported project level")};
-                sqlx::query("INSERT INTO members(project_id,username,role,expires_at) SELECT $1,$2,$3,$4
+                // Receipts do not store creation time. Keep local dates on retries and conflicts.
+                let created_at = created_at
+                    .map(serde_json::from_value::<DateTime<Utc>>)
+                    .transpose()
+                    .context("expected a GitLab project membership creation timestamp")?;
+                sqlx::query("INSERT INTO members(project_id,username,role,expires_at,created_at)
+                    SELECT $1,$2,$3,$4,coalesce($5,statement_timestamp())
                     WHERE NOT EXISTS(SELECT FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1 AND n.personal_owner=$2)
                     ON CONFLICT(project_id,username) DO UPDATE SET role=excluded.role,expires_at=excluded.expires_at,created_by_id=NULL
                     WHERE NOT forge_membership_active(members.expires_at)")
-                    .bind(id).bind(&name).bind(role).bind(expires_at).execute(&mut *conn).await?
+                    .bind(id).bind(&name).bind(role).bind(expires_at).bind(created_at).execute(&mut *conn).await?
             }
         };
         sqlx::query("INSERT INTO gitlab_member_imports(namespace_id,project_id,source_container,source_member,source_user,username,access_level,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
@@ -492,6 +503,7 @@ pub(crate) async fn reconcile(
                 username,
                 level,
                 expires_at,
+                ..
             } => {
                 let receipt = rows.remove(&id).map(|row| Receipt {
                     source_matches: (row.source_user, &row.username) == (source_user, &username),

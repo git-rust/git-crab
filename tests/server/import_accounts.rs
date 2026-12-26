@@ -225,7 +225,7 @@ fn imports_account_snapshot_membership_and_restored_git_access() {
             );
         }
     };
-    alias_api.get("/api/v4/user");
+    let alias_id = alias_api.get("/api/v4/user")["id"].clone();
     verify_profile(source_api, owner_api);
     let project = owner_api.post(
         "/api/v4/projects",
@@ -242,12 +242,19 @@ fn imports_account_snapshot_membership_and_restored_git_access() {
             .status
             .success()
     );
+    let grants = format!("/api/v4/projects/{}/members", project["id"]);
+    let local = owner_api.post(&grants, json!({"user_id": alias_id, "access_level": 30}));
+    let existing = format!("{grants}/{alias_id}");
     fs::write(
         &members,
         format!(
-            "{}\n",
+            "{}\n{}\n",
+            json!({"id": 483, "source_type": "Project", "source_id": 20,
+                   "user_id": 1008, "access_level": 20,
+                   "created_at": "2021-01-02T03:04:05.123Z"}),
             json!({"id": 482, "source_type": "Project", "source_id": 20,
-                   "user_id": account_id, "access_level": 20})
+                   "user_id": account_id, "access_level": 20,
+                   "created_at": "2022-01-02T03:04:05.123Z"})
         ),
     )
     .unwrap();
@@ -263,7 +270,20 @@ fn imports_account_snapshot_membership_and_restored_git_access() {
         "--source",
     ]);
     import_members.arg(&members).args(["--users"]).arg(&mapping);
+    let member = format!("{grants}/{}", source_api.get("/api/v4/user")["id"]);
+    let verify_grant = |api: Api<'_>| {
+        let grant = api.get(&member);
+        assert_eq!(grant["username"], username);
+        assert_eq!(grant["access_level"], 20);
+        assert_eq!(grant["created_at"], "2022-01-02T03:04:05.123Z");
+        let kept = api.get(&existing);
+        assert_eq!(kept["access_level"], 30);
+        assert_eq!(kept["created_at"], local["created_at"]);
+    };
     checked(&mut import_members);
+    verify_grant(owner_api);
+    checked(&mut import_members);
+    verify_grant(owner_api);
     let tip = String::from_utf8(checked(source_account.git(root).args([
         "ls-remote",
         origin.as_str(),
@@ -298,6 +318,7 @@ fn imports_account_snapshot_membership_and_restored_git_access() {
     let restored_source = GitAccount::with_token(&restored, &base2, username, &token);
     let restored_api = Api::new(&base2, &restored_source);
     verify_profile(restored_api, Api::new(&base2, &owner));
+    verify_grant(Api::new(&base2, &owner));
     let recovered_origin = format!("{base2}/owner/identity-test.git");
     let recovered = String::from_utf8(checked(restored_source.git(&restored).args([
         "ls-remote",
