@@ -4,6 +4,57 @@ use std::{fs, process::Command};
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
+fn group_members_expose_only_the_selected_public_email() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let api = Api::new(&base, &owner);
+    let peer = Api::new(&base, &reader);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Team","path":"team","visibility":"private"}),
+    );
+    let members = format!("/api/v4/groups/{}/members", group["id"]);
+    assert_eq!(api.get(&members)[0].get("public_email"), Some(&Value::Null));
+    peer.expect("GET", &members, None, 404);
+    let id = peer.get("/api/v4/user")["id"].clone();
+    let direct = format!("{members}/{id}");
+    let effective = format!("{members}/all/{id}");
+    let set = |stmt: &str| {
+        checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            stmt,
+        ]));
+    };
+    set("UPDATE accounts SET primary_email='reader@example.invalid' WHERE username='reader'");
+    let grant = api.post(&members, json!({"user_id":id,"access_level":20}));
+    assert_eq!(grant.get("public_email"), Some(&Value::Null));
+    assert!(grant.get("email").is_none());
+    set("UPDATE accounts SET public_email=primary_email WHERE username='reader'");
+    let updated = api.put(&direct, json!({"access_level":30}));
+    assert_eq!(updated["public_email"], "reader@example.invalid");
+    for path in [&members, &format!("{members}/all")] {
+        let list = api.get(&format!("{path}?query=reader"));
+        assert_eq!(list[0]["public_email"], updated["public_email"]);
+        assert_eq!(
+            api.get(&format!("{path}/{id}"))["public_email"],
+            updated["public_email"]
+        );
+    }
+    set("UPDATE accounts SET public_email='unconfirmed@example.invalid' WHERE username='reader'");
+    assert_eq!(api.get(&effective).get("public_email"), Some(&Value::Null));
+    set("UPDATE accounts SET public_email='' WHERE username='reader'");
+    assert_eq!(api.get(&direct)["public_email"], "");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
 fn private_group_members_include_the_user_profile_url() {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());

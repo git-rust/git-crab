@@ -824,11 +824,21 @@ pub(super) struct Member {
     id: i64,
     username: String,
     name: String,
+    public_email: Option<String>,
     access_level: i32,
     state: String,
     expires_at: Option<chrono::NaiveDate>,
 }
-const MEMBER: &str = "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u.username) AS name,g.access_level,'active'::text AS state";
+fn member_select() -> &'static str {
+    static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u.username) AS name,
+             CASE WHEN NOT u.resource_bot THEN {} END AS public_email,g.access_level,'active'::text AS state",
+            super::profiles::PUBLIC_EMAIL
+        )
+    });
+    QUERY.as_str()
+}
 fn member_expiry(all: bool) -> &'static str {
     if all {
         "(SELECT until_date FROM forge_group_member_term(g.namespace_id,u.username))"
@@ -838,7 +848,8 @@ fn member_expiry(all: bool) -> &'static str {
 }
 async fn member_row(db: &mut PgConnection, group: i64, user: i64, all: bool) -> WebResult<Member> {
     sqlx::query_as(&format!(
-        "{MEMBER}, {} AS expires_at {} AND u.api_id=$2",
+        "{}, {} AS expires_at {} AND u.api_id=$2",
+        member_select(),
         member_expiry(all),
         member_from(all)
     ))
@@ -916,7 +927,8 @@ async fn members(
         .await
         .map_err(internal)?;
     let rows: Vec<Member> = sqlx::query_as(&format!(
-        "{MEMBER}, {} AS expires_at {filter} ORDER BY u.username LIMIT $3 OFFSET $4",
+        "{}, {} AS expires_at {filter} ORDER BY u.username LIMIT $3 OFFSET $4",
+        member_select(),
         member_expiry(all)
     ))
     .bind(ns.id)
@@ -1137,8 +1149,9 @@ pub(super) async fn change_membership(
         None
     } else {
         let row = sqlx::query_as(&format!(
-            "{MEMBER},g.expires_at FROM group_members g JOIN accounts u ON u.username=g.username
+            "{},g.expires_at FROM group_members g JOIN accounts u ON u.username=g.username
              WHERE g.namespace_id=$1 AND u.api_id=$2",
+            member_select(),
         ))
         .bind(ns.id)
         .bind(user)
