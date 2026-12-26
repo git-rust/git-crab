@@ -151,4 +151,70 @@ fn global_notifications_keep_owner_levels_and_custom_events() {
     assert_eq!(status, 200);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), scoped);
     assert_eq!(read(&owner), updated);
+
+    // ProjectAccess carries the viewer's project preference, never a delivery address
+    // or a level resolved from the account, group, or another user.
+    let project_url = format!("/api/v4/projects/{}", project["id"]);
+    let get = |actor: &str, url: &str| {
+        let (status, body) = request(&base, url, &["--header", actor]);
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let other_id = get(&other, "/api/v4/user")["id"].clone();
+    assert_eq!(
+        request(
+            &base,
+            &format!("{project_url}/members"),
+            &[
+                "--header",
+                &owner,
+                "--json",
+                &json!({"user_id":other_id,"access_level":20}).to_string()
+            ]
+        )
+        .0,
+        201
+    );
+    let check = |level: i32| {
+        let detail = get(&other, &project_url);
+        let list = get(&other, "/api/v4/projects?search=inbox");
+        assert_eq!(list[0]["id"], project["id"]);
+        for row in [&detail, &list[0]] {
+            assert_eq!(
+                row["permissions"]["project_access"],
+                json!({"access_level":20, "notification_level":level})
+            );
+            assert_eq!(row["permissions"]["group_access"], Value::Null);
+        }
+        let inherited = get(&owner, &project_url);
+        assert!(inherited["permissions"]["project_access"].is_null());
+    };
+    check(3);
+    for (name, value) in [
+        ("watch", 2),
+        ("disabled", 0),
+        ("participating", 1),
+        ("mention", 4),
+        ("custom", 5),
+        ("global", 3),
+    ] {
+        let (status, _) = request(
+            &base,
+            &project_path,
+            &[
+                "--header",
+                &other,
+                "-X",
+                "PUT",
+                "--data",
+                &format!("level={name}"),
+            ],
+        );
+        assert_eq!(status, 200);
+        assert_eq!(get(&other, &project_path)["level"], name);
+        check(value);
+    }
+    let simple = get(&other, "/api/v4/projects?search=inbox&simple=true");
+    assert_eq!(simple[0]["id"], project["id"]);
+    assert!(simple[0].get("permissions").is_none());
 }
