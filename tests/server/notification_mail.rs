@@ -639,3 +639,88 @@ mv "$FORGE_TEST_MAIL/$$.tmp" "$FORGE_TEST_MAIL/$$.eml"
     api(&base, &target, &peer, "GET", None, 404);
     assert_eq!(sql("SELECT count(*) FROM incoming_note_messages"), "3\n");
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn lost_sendmail_acknowledgement_is_parked_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let owner = auth_for(&db, "owner");
+    let peer = auth_for(&db, "peer");
+    checked(
+        db.forge()
+            .args(["set-primary-email", "peer", "peer@example.invalid"]),
+    );
+    let out = root.join("out");
+    let transport = root.join("transport");
+    fs::create_dir(&out).unwrap();
+    fs::write(
+        &transport,
+        r#"#!/bin/sh
+set -eu
+cat > "$FORGE_TEST_MAIL/$$.eml"
+kill -TERM "$$"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&transport, fs::Permissions::from_mode(0o700)).unwrap();
+    let start = || {
+        let mut command = db.forge();
+        command
+            .env("FORGE_SENDMAIL", &transport)
+            .env("FORGE_TEST_MAIL", &out);
+        serve(command, root)
+    };
+    let (app, base) = start();
+    let guest = api(&base, "/api/v4/user", &peer, "GET", None, 200);
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"hold","initialize_with_readme":true})),
+        201,
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    api(
+        &base,
+        &format!("{path}/members"),
+        &owner,
+        "POST",
+        Some(json!({"user_id":guest["id"],"access_level":30})),
+        201,
+    );
+    let post = |base: &str, title: &str| {
+        api(
+            base,
+            &format!("{path}/issues"),
+            &owner,
+            "POST",
+            Some(json!({"title":title,"description":"Hello @peer"})),
+            201,
+        )
+    };
+    let ready = |count: usize| {
+        wait_for(15, "the uncertain mail claim", || {
+            let raw=checked(Command::new("psql").args(["-XAtq",db.dsn.as_str(),"-c",
+              "SELECT encode(e.payload_sha256,'hex') FROM delivery_effects e JOIN notification_deliveries d ON d.id=e.queue_id
+               WHERE e.destination='mail' AND e.state='uncertain' AND d.attempts=1 AND d.next_attempt IS NULL ORDER BY d.id"]));
+            let hashes = String::from_utf8(raw).unwrap();
+            (hashes.lines().count() == count).then_some(hashes)
+        })
+    };
+    post(&base, "Accepted by sink");
+    let receipt = ready(1);
+    let file = fs::read_dir(&out).unwrap().next().unwrap().unwrap().path();
+    use sha2::Digest;
+    assert_eq!(
+        format!("{:x}", sha2::Sha256::digest(fs::read(file).unwrap())),
+        receipt.trim()
+    );
+    drop(app);
+    let (_app, base) = start();
+    post(&base, "A different mail");
+    assert!(ready(2).starts_with(&receipt));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
+}

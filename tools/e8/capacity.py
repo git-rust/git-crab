@@ -250,7 +250,7 @@ def evaluate(source, observations, evaluator):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--template", action="store_true", help="Print blank supplemental observations")
-    parser.add_argument("--input", type=Path, help="Paired E8 input.json from round B")
+    parser.add_argument("--input", type=Path, help="Paired E8 final.json from round B")
     parser.add_argument("--record", type=Path, help="Supplemental observations bound to the exact input bytes")
     parser.add_argument("--evaluator", type=Path, help="Locally built, trusted E8 example executable")
     args = parser.parse_args()

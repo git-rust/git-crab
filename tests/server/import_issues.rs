@@ -497,6 +497,10 @@ fn imports_issues_with_preserved_numbering_and_restored_history() {
     assert_eq!(two["closed_by"]["username"], json!("bob"));
     assert!(two["closed_at"].as_str().unwrap().starts_with("2020-01-02"));
     let notes = api.get(&format!("{scope}/issues/18/notes"));
+    for imported in notes.as_array().unwrap() {
+        assert_ne!(imported["imported"], false);
+        assert_ne!(imported["imported_from"], "none");
+    }
     let mut internal: Vec<&str> = notes
         .as_array()
         .unwrap()

@@ -20,9 +20,11 @@ in B.
 
 ```sh
 python3 -B tools/e8/test_capacity.py
+python3 -B tools/e8/test_capacity_sample.py
 ```
 
-These tests use generated input and substitute an in-memory E8 result. A
+These tests use generated input, synthetic sampler channels and an in-memory E8 result.
+The shell barrier check needs Bash and jq. No database or container is contacted. A
 slower HTTPS clone in B must fail even when the SSH clone improves. The tests
 also exercise queue drift, idle CPU drift, incomplete counters, a missing
 round, changed candidate, changed input, missing acknowledgments and an
@@ -44,13 +46,58 @@ is no approved objective. Create a fresh record with restricted permissions.
 
 ```sh
 umask 077
-python3 tools/e8/capacity.py --template > "$PRIVATE/capacity.json"
+python3 tools/e8/capacity.py --template > "$PRIVATE/capacity-manual.json"
 ```
 
-Run the [paired driver](exchange.md) with its normal clients and samplers.
-The companion reads observations supplied by the lab. It does not configure
-cgroups, open database sessions, perform conversions or initiate rollback.
-Collect the following additional measurements during that same run.
+### Optional automated window measurements
+
+Set `E8_CAPACITY=1` for the whole [paired run](exchange.md), including both
+rounds. The default E7 and E8 commands retain the original two samplers.
+The [additional observer](capacity_sample.py) runs only in the disposable
+E8 lab. It reads the shared host cgroup and compares the limits inside the
+pinned CE container and on the host before and after each window. It needs
+readable cgroup v2 pressure counters, the local Docker socket at
+`/var/run/docker.sock` and working PostgreSQL statistics on both sides.
+
+```sh
+E8_CAPACITY=1 bash tools/e8/paired.sh
+```
+
+The observer opens one read-only psql session per instance before the E7
+start barrier. CE uses its internal PostgreSQL socket. Forge uses its local
+lab PostgreSQL listener on loopback port 18452. The queries count active clients
+and samples with at least one blocked client. Each observer connection
+occupies a slot, contributes to `peak_active` and adds work to its server. The database
+byte and deadlock deltas cover only `gitlabhq_production` and `postgres`
+respectively on CE and Forge. The two sides receive each request together.
+The shared boundary timestamps and monotonic clock determine the offsets.
+
+Each window writes a private `capacity-WINDOW.partial.json` under that
+round's `results` directory. Only a completed window with both E7 resource
+files gets the ordinary filename. A lost time slot, failed query, changed
+database statistics epoch, counter decrease or missing field blocks
+collection. Inspect `failed_at`, incomplete fields and `lost_samples` in
+private diagnostics. An interrupted workload retains partial observations
+even when the probes themselves succeeded.
+
+After filling the host and recovery sections of `capacity-manual.json`,
+assemble the record from all four windows. Keep its candidate, input digest
+and round fields blank for the collector. It checks each window against the
+candidate and exact CE and Forge resource files and binds the result to the
+completed round B `final.json`. The intermediate `input.json` predates the
+B measurements. The collector does not evaluate the exchange.
+
+```sh
+python3 -B tools/e8/capacity_sample.py --collect "$E8_LAB" \
+  --record "$PRIVATE/capacity-manual.json" > "$PRIVATE/capacity.json"
+```
+
+### Measurement definitions
+
+Record host details, recovery intervals and the acknowledgment ledger
+manually. With the optional observer disabled, also collect the window
+fields and input identity below and save the complete record as
+`$PRIVATE/capacity.json`.
 
 - In `host`, record the CPU model, installed RAM in bytes, storage type and
   filesystem, and network path and link speed where applicable. Use classes
@@ -93,7 +140,7 @@ Collect the following additional measurements during that same run.
   lowercase hex digests. Empty, duplicate or differing sets fail. Retain
   the raw ledger for review. The comparator cannot detect an operation
   omitted from all three records.
-- Set `input_sha256` to the SHA-256 of the completed round B `input.json`
+- Set `input_sha256` to the SHA-256 of the completed round B `final.json`
   bytes. Copy its `run_id`, `environment.forge.revision` and
   `environment.forge.sha256` into `candidate` as `run_id`, `revision`
   and `binary_sha256`. Keep the template's profile digest unchanged.
@@ -111,7 +158,7 @@ There is no tolerance for a slower p95, lower throughput, higher queue p95
 or higher idle or load CPU or PSS.
 
 ```sh
-python3 tools/e8/capacity.py --input "$E8_LAB/b/results/input.json" \
+python3 tools/e8/capacity.py --input "$E8_LAB/b/results/final.json" \
   --record "$PRIVATE/capacity.json" --evaluator "$E8_EXE" > "$PRIVATE/capacity-result.json"
 ```
 
