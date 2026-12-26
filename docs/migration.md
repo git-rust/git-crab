@@ -877,8 +877,10 @@ is an independent manual workflow on `main`. Its
 [driver](../deploy/ce_ci_history.py) first requires the native CI history
 regression to pass. It creates a private branch and tag with the same name
 on different commits in a fresh pinned CE lab. The coordinator client
-claims one job and uploads a known trace and ZIP. No external runner,
-shell executor or user-supplied script runs. The job compares the API
+claims one job and uploads a known trace, ZIP archive and gzip JUnit
+report. The archive expires after three days and the report after four.
+Their distinct timestamps make swapped or collapsed expiry dates visible. No external
+runner, shell executor or user-supplied script runs. The job compares the API
 payloads with the SQL snapshot, captures the Git bundle and records
 the installed artifact lock codes. An unarchived trace is reported to
 the importer as a staged log with its own digest.
@@ -886,15 +888,23 @@ the importer as a staged log with its own digest.
 The target must reject the missing ZIP in read-only preflight, accept
 the complete capture and leave job and delivery counts unchanged in
 both checks. The workflow verifies one imported job, the original
-project, pipeline and job URLs, tag SHA, trace and ZIP bytes, outsider
-denial and rejection of retries and manual execution. The job must refer
+project, pipeline and job URLs, tag SHA, trace, ZIP and JUnit bytes,
+outsider denial and rejection of retries and manual execution. On both
+servers, a signed-in non-member must be able to read their own profile and
+receive 404 for the private pipeline, job, ZIP, report and trace. Anonymous
+reads of those five resources must return 401, 403 or 404. The driver compares
+each file's expiry with the original SQL snapshot. The job must refer
 to the correct pipeline and retain its status, stage, timestamps and
 artifact expiry. The driver reads the imported state before replay, then
 restarts the server to repeat the checks after replay. It performs both
 checks again on a fresh restore so reimport cannot hide lost data. The
 summary counts skipped index records separately.
-A result covers this single tag pipeline. It leaves bridges, JUnit,
-variable snapshots and production retention policies for separate runs.
+
+After capture on CE and after restore on GitCrab, the owner deletes the
+job artifacts. The ZIP and JUnit report must both return 404 while the
+trace remains readable. A final replay on GitCrab must preserve this
+deletion. These checks cover one synthetic tag pipeline. Bridges,
+variable snapshots and automatic cleanup at expiry need separate runs.
 Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
 
 ### Private uploads, secure files and packages
