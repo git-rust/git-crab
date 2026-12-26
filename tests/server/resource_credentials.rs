@@ -415,7 +415,12 @@ fn oauth_exchange_checks_redirect_and_revokes_refresh_with_access() {
     let access = response["access_token"].as_str().unwrap();
     let refresh = response["refresh_token"].as_str().unwrap();
     let bearer = header(&format!("Authorization: Bearer {access}"));
-    api(&base, "/api/v4/user", &bearer, "GET", None, 200);
+    let profile = api(&base, "/api/v4/user", &bearer, "GET", None, 200);
+    let preferences = "/api/v4/user/preferences";
+    assert_eq!(
+        api(&base, preferences, &bearer, "GET", None, 200)["user_id"],
+        profile["id"]
+    );
     api(&base, "/api/v4/projects", &bearer, "GET", None, 403);
     assert_eq!(
         form(
@@ -430,6 +435,7 @@ fn oauth_exchange_checks_redirect_and_revokes_refresh_with_access() {
         200
     );
     api(&base, "/api/v4/user", &bearer, "GET", None, 401);
+    api(&base, preferences, &bearer, "GET", None, 401);
     assert_eq!(
         form(
             "/oauth/token",

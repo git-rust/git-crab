@@ -295,6 +295,8 @@ mod run_migration;
 mod snippets;
 #[path = "server/time_tracking.rs"]
 mod time_tracking;
+#[path = "server/user_preferences.rs"]
+mod user_preferences;
 #[path = "server/webhook_queue.rs"]
 mod webhook_queue;
 
