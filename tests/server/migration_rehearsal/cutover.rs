@@ -1,11 +1,20 @@
 use super::{
-    Postgres, TestProcess, account, checked, expect_failure, fs, json, post, request, serve, sql,
+    Postgres, TestProcess, checked, expect_failure, fs, json, post, request, serve, sql,
     wait_for,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use std::{path::Path, process::Command};
 
 const ORIGIN: &str = "https://rehearsal.example.invalid";
+
+fn account(db: &Postgres, root: &Path, username: &str) -> String {
+    let token = String::from_utf8(checked(db.forge().args(["create-user", username]))).unwrap();
+    let basic = STANDARD.encode(format!("{username}:{}", token.trim()));
+    let header = root.join(username);
+    fs::write(&header, format!("Authorization: Basic {basic}\n")).unwrap();
+    format!("@{}", header.display())
+}
 
 fn cutover(db: &Postgres, root: &Path) -> Command {
     let mut command = db.forge();
