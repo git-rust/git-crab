@@ -1,10 +1,56 @@
 use super::{
     Postgres,
     deploy_keys::{api, auth_for},
-    request, serve,
+    header_value, request, request_with_headers, serve,
 };
 use serde_json::{Value, json};
 use std::net::TcpListener;
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
+fn project_issues_omit_previous_link_beyond_the_last_page() {
+    super::paired::with_project(
+        json!({"visibility":"private"}),
+        |base, owner, outsider, project| {
+            let issues = format!("/api/v4/projects/{}/issues", project["id"]);
+            for title in ["first", "second"] {
+                api(
+                    base,
+                    &issues,
+                    owner,
+                    "POST",
+                    Some(json!({"title":title})),
+                    201,
+                );
+            }
+            let page =
+                |number| format!("{issues}?order_by=created_at&sort=asc&per_page=1&page={number}");
+            api(base, &page(3), outsider, "GET", None, 404);
+            let file = tempfile::NamedTempFile::new().unwrap();
+            for (number, previous) in [(2, "1"), (3, "")] {
+                let (status, headers, body) = request_with_headers(
+                    base,
+                    &page(number),
+                    &["-H", &format!("@{}", owner.path().display())],
+                    file.path(),
+                );
+                assert_eq!(status, 200);
+                let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+                if number == 2 {
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0]["title"], "second");
+                } else {
+                    assert!(rows.is_empty());
+                }
+                assert_eq!(header_value(&headers, "X-Total-Pages"), Some("2"));
+                assert_eq!(header_value(&headers, "X-Prev-Page"), Some(previous));
+                let links = header_value(&headers, "Link").unwrap();
+                assert!(links.contains("rel=\"first\"") && links.contains("rel=\"last\""));
+                assert_eq!(links.contains("rel=\"prev\""), number == 2);
+            }
+        },
+    );
+}
 
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
