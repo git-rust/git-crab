@@ -183,8 +183,13 @@ class Gate(unittest.TestCase):
         with ZipFile(archive, "w") as data:
             data.writestr("proof.txt", SHA + "\n")
         jobs = {"producer": 13, "consumer": 14, "untagged": 15}
-        rows = [{"id": number, "name": name, "status": "canceled" if number == 15 else "success"}
+        rows = [{"id": number, "name": name, "status": "canceled" if number == 15 else "success",
+                 "pipeline": {"id": 11, "project_id": 8, "sha": SHA}, "stage": lab.JOBS[name]["stage"],
+                 "tag_list": lab.JOBS[name].get("tags", [])}
                 for name, number in jobs.items()]
+        rows[2].update(runner=None, runner_manager=None, started_at=None)
+        details = {str(row["id"]): deepcopy(row) | {"commit": {"id": SHA}, "runner": {"id": 9},
+                   "runner_manager": {"version": "19.6.0", "system_id": "test"}} for row in rows[:2]}
         traces = {"producer": ("produced-" + SHA + "\ntest-value=[MASKED]\n").encode(),
                   "consumer": ("consumed-" + SHA + "\n").encode()}
         report = {name: sha256(trace).hexdigest() for name, trace in traces.items()}
@@ -198,8 +203,7 @@ class Gate(unittest.TestCase):
                 return [live]
             if "/pipelines/11/jobs" in path:
                 return rows
-            return {"commit": {"id": SHA}, "runner": {"id": 9},
-                    "runner_manager": {"version": "19.6.0", "system_id": "test"}}
+            return details[path.rsplit("/", 1)[1]]
 
         def request(base, token, path):
             if token == "outsider":
@@ -213,6 +217,15 @@ class Gate(unittest.TestCase):
             result = lab.evidence(BASE, "owner", "outsider", state)
             self.assertEqual(result["job_ids"], jobs)
             self.assertEqual(result["artifact"], sha256(archive.getvalue()).hexdigest())
+            for row, field, changed in (
+                    (details["13"], "id", 14), (details["14"], "name", "producer"),
+                    (details["14"], "status", "running"), (details["13"]["pipeline"], "id", 12),
+                    (rows[0]["pipeline"], "sha", "f" * 40), (rows[0]["pipeline"], "project_id", 7),
+                    (rows[1], "stage", "build"),
+                    (rows[2], "tag_list", [lab.TAG]), (rows[2], "runner", {"id": 9}),
+                    (rows[2], "runner_manager", {"system_id": "test"}), (rows[2], "started_at", "started")):
+                with self.subTest(field=field), patch.dict(row, {field: changed}), self.assertRaises(ValueError):
+                    lab.evidence(BASE, "owner", "outsider", state)
             live["status"] = "running"
             with self.assertRaises(ValueError):
                 lab.evidence(BASE, "owner", "outsider", state)

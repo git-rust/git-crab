@@ -183,12 +183,25 @@ def evidence(base, owner, peer, state):
     path = scope + f"/pipelines/{pipeline}/jobs?include_retried=true"
     rows = api(base, owner, path)
     statuses = {job["name"]: job["status"] for job in rows}
-    require(len(rows) == len(STATUSES) and {job["name"]: job["id"] for job in rows} == jobs and statuses == STATUSES)
+    require(len(rows) == len(STATUSES) and statuses == STATUSES and set(jobs) == set(STATUSES))
+
+    def check_job(row, name):
+        # Producer and consumer share a commit and Runner, but are different jobs.
+        require(row["name"] == name and row["id"] == jobs[name] and row["status"] == STATUSES[name]
+                and f"/api/v4/projects/{row['pipeline']['project_id']}" == scope
+                and row["pipeline"]["id"] == pipeline and row["pipeline"]["sha"] == sha
+                and row["stage"] == JOBS[name]["stage"] and row["tag_list"] == JOBS[name].get("tags", []))
+        if name == "untagged":
+            require(row["runner"] is None and row["runner_manager"] is None and row["started_at"] is None)
+
+    for row in rows:
+        check_job(row, row["name"])
     require(request(base, peer, path)[0] == 404)
     result = {"pipeline_id": pipeline, "job_ids": jobs, "statuses": statuses}
     for job, marker in (("producer", "produced-"), ("consumer", "consumed-")):
         path = scope + f"/jobs/{jobs[job]}"
         detail = api(base, owner, path)
+        check_job(detail, job)
         manager = detail["runner_manager"]
         require(detail["commit"]["id"] == sha and detail["runner"]["id"] == runner["id"]
                 and manager["version"] == "19.6.0" and manager["system_id"])

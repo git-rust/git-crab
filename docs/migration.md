@@ -883,7 +883,9 @@ history import and the replay after the live push. It subscribes only to
 pushes during the live run. The server stops before each import. The
 driver checks that the queues stay empty, the archived job cannot retry,
 and the revoked CE runner token fails on GitCrab. After restart the job
-IDs, statuses, trace digests and artifact digests must match. The
+IDs, statuses, project and pipeline IDs, stages, tags, trace digests and
+artifact digests must match. The canceled untagged job must have no
+start time, Runner or Runner manager. The
 `archived_tag` report covers the single historical job. The top-level
 pipeline, job, delivery and trace recovery counts cover only the two new
 pushes. The converted inventory includes both pipelines and all four jobs.
