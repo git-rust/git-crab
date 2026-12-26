@@ -101,6 +101,14 @@ fn registry_repositories_follow_push_grants_and_project_visibility() {
             .unwrap();
         let token: Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+        assert_eq!(token["iss"], "forge-test-registry");
+        assert_eq!(token["aud"], "container_registry");
+        let grants = token["access"].as_array().unwrap();
+        assert!(grants.len() <= 1);
+        for grant in grants {
+            assert_eq!(grant["type"], "repository");
+            assert_eq!(grant["name"], path);
+        }
         token["access"][0]["actions"].clone()
     };
 
@@ -295,6 +303,27 @@ fn registry_repositories_follow_push_grants_and_project_visibility() {
         200,
     );
     assert_eq!(second, json!([entries[1]]));
+
+    let nested = "owner/demo/tools/cache";
+    assert_eq!(
+        registry_actions(nested, &reporter_registry),
+        json!(["pull"])
+    );
+    assert_eq!(registry_actions(nested, &outsider_registry), Value::Null);
+    assert_eq!(registry_actions(nested, ""), Value::Null);
+    let id = call("/user", &["--header", &reporter], 200)["id"].clone();
+    assert_eq!(
+        request(
+            &base,
+            &format!("/api/v4{path}/members/{id}"),
+            &["--header", &owner, "-X", "DELETE"]
+        )
+        .0,
+        204
+    );
+    assert_eq!(registry_actions(nested, &reporter_registry), Value::Null);
+    call(&list, &["--header", &reporter], 404);
+    assert_eq!(call(&list, &["--header", &owner], 200), entries);
 
     call(
         &format!("{path}/archive"),

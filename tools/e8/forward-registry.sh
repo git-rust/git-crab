@@ -2,6 +2,13 @@
 # Restore generic packages and OCI from the same fenced CE database and storage.
 set -euo pipefail
 umask 077
+case ${1:-} in
+    checkpoint-verify|checkpoint-restore|checkpoint-client)
+        action=${1#checkpoint-}
+        shift
+        exec python3 "$(dirname "$0")/registry_checkpoint.py" "$action" "$@"
+        ;;
+esac
 source "$(dirname "$0")/registry-conversion.sh"
 registry_target forge "${E8_FORGE_REGISTRY_PORT:-18568}" "$E8_URL" "$E8_OUTPUT/registries"
 case "$1" in

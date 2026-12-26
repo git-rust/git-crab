@@ -530,3 +530,6 @@ fn restored_files_follow_renames_and_revocation_and_upload_replay_checks_chunks(
     assert_eq!(report["locally_deleted"], 1);
     assert_eq!(read(&owner, numeric).0, 404);
 }
+
+#[path = "stores/push.rs"]
+mod push;

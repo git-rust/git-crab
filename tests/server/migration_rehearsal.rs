@@ -1,5 +1,7 @@
 #[path = "migration_rehearsal/companions.rs"]
 mod companions;
+#[path = "migration_rehearsal/pooled_fork.rs"]
+mod pooled_fork;
 #[path = "migration_rehearsal/rollback.rs"]
 mod rollback;
 
