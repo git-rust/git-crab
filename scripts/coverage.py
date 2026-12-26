@@ -93,6 +93,23 @@ def objects(command, package):
     return artifacts
 
 
+def run_manual_bridge():
+    start = time.monotonic()
+    # Inherit FORGE_BIN and LLVM_PROFILE_FILE, and keep assertions enabled
+    # even if the user's environment sets PYTHONOPTIMIZE.
+    result = subprocess.run([sys.executable, "-E", "tests/compat/ci_manual_bridge_access.py"],
+                            capture_output=True)
+    try:
+        report = json.loads(result.stdout) if not result.returncode else None
+    except ValueError:
+        report = None
+    if (not isinstance(report, dict) or report.get("revocation_checked") is not True
+            or report.get("target_pipelines") != 2):
+        raise RuntimeError("Cross-project manual bridge scenario failed or incomplete")
+    return ("- Cross-project manual bridge role matrix, revocation and two downstream links "
+            f"passed in {time.monotonic() - start:.1f} seconds")
+
+
 def run_tests(label, command):
     print(f"Testing {label}", flush=True)
     # Keep test output and disposable fixture data out of public logs.
@@ -162,6 +179,7 @@ def measure(temp, output):
     summary.append(run_tests("PostgreSQL", ["cargo", "test", "--locked", "-p", "forge-server", "--test", "server",
                                             "--", "--ignored", "--skip", PAIRED]))
     os.environ["FORGE_BIN"] = str(target / "debug/forge-server")
+    summary.append(run_manual_bridge())
     if subprocess.run([sys.executable, "tests/smoke.py"], capture_output=True).returncode:
         raise RuntimeError("Git and PostgreSQL smoke failed")
     gateway = target / "debug/forge-ce-web"

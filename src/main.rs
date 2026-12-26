@@ -741,6 +741,7 @@ async fn run() -> Result<()> {
                     "/{owner}/{project}/-/artifacts",
                     get(v4::web_repository::stock_artifacts::page),
                 )
+                .merge(v4::web_repository::commit_action_routes())
                 .merge(v4::web_repository::stock_merge_request::routes())
                 .nest("/{owner}/{repo}/info/lfs", lfs::routes())
                 .route("/api/account", get(ssh_keys::account))

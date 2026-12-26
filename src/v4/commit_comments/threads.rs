@@ -1,10 +1,11 @@
 use super::{Comment, Create, Thread, resolve, save};
 use crate::{
     App,
-    access::{WebError, WebResult, internal, missing},
+    access::{WebError, WebResult, authenticated_v4, internal, lock_token, missing},
     repository::{LIST_LIMIT, Repo},
     v4::{
-        Pagination, discussions::Discussion, input::Input, issues, lifecycle, readable_repository,
+        Pagination, discussions::Discussion, groups, input::Input, issues, lifecycle,
+        readable_repository,
     },
 };
 use axum::{
@@ -16,7 +17,7 @@ use axum::{
 use futures_util::TryStreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 
 impl Comment {
     fn note(&self, app: &App, project: i64, sha: &str) -> Value {
@@ -171,6 +172,97 @@ pub(in crate::v4) async fn reply(
     Ok((StatusCode::CREATED, Json(row.note(&app, project, &sha))))
 }
 
+pub(in crate::v4) async fn notes(
+    app: State<App>,
+    headers: HeaderMap,
+    path: Path<(String, String, String)>,
+) -> WebResult<Json<Vec<Value>>> {
+    let Json(thread) = get(app, headers, path).await?;
+    Ok(Json(thread.notes))
+}
+
+pub(in crate::v4) async fn note(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, reference, thread, note)): Path<(String, String, String, i64)>,
+) -> WebResult<Json<Value>> {
+    let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let sha = resolve(&repo, &reference).await?;
+    let row: Comment = sqlx::query_as(
+        "SELECT n.*,a.api_id AS author_id FROM commit_comment_details n
+         JOIN accounts a ON a.username=n.author
+         WHERE n.project_id=$1 AND n.commit_sha=$2 AND n.discussion_id=$3 AND n.id=$4",
+    )
+    .bind(repo.id)
+    .bind(&sha)
+    .bind(thread)
+    .bind(note)
+    .fetch_optional(&app.db)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    Ok(Json(row.note(&app, project.api_id, &sha)))
+}
+
+async fn editable(
+    app: &App,
+    headers: &HeaderMap,
+    repo: &Repo,
+    sha: &str,
+    thread: &str,
+    note: i64,
+) -> WebResult<(Transaction<'static, Postgres>, Comment)> {
+    let (actor, token) = authenticated_v4(&app.db, headers).await?;
+    if actor != repo.actor {
+        return Err(missing());
+    }
+    let mut tx = app.db.begin().await.map_err(internal)?;
+    groups::lock_shared(&mut tx).await?;
+    lifecycle::writable(&mut tx, repo.id).await?;
+    sqlx::query("SELECT FROM projects WHERE id=$1 AND ready FOR SHARE")
+        .bind(repo.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+    let row: Comment = sqlx::query_as(
+        "SELECT n.*,a.api_id AS author_id FROM commit_comment_details n
+         JOIN accounts a ON a.username=n.author JOIN forge_readable_projects($5) p ON p.id=n.project_id
+         WHERE n.project_id=$1 AND n.commit_sha=$2 AND n.discussion_id=$3 AND n.id=$4
+           AND forge_repository_code_readable(p.id,$5) FOR UPDATE OF n",
+    )
+    .bind(repo.id)
+    .bind(sha)
+    .bind(thread)
+    .bind(note)
+    .bind(&actor)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    if row.author != actor {
+        return Err(issues::forbidden());
+    }
+    lock_token(&mut tx, &actor, &token).await?;
+    Ok((tx, row))
+}
+
+pub(in crate::v4) async fn remove(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, reference, thread, note)): Path<(String, String, String, i64)>,
+) -> WebResult<StatusCode> {
+    let (_, repo, sha) = context(&app, &headers, &id, &reference).await?;
+    let (mut tx, row) = editable(&app, &headers, &repo, &sha, &thread, note).await?;
+    sqlx::query("DELETE FROM commit_comments WHERE id=$1")
+        .bind(row.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub(in crate::v4) async fn edit(
     State(app): State<App>,
     headers: HeaderMap,
@@ -179,17 +271,7 @@ pub(in crate::v4) async fn edit(
 ) -> WebResult<Json<Value>> {
     let (project, repo, sha) = context(&app, &headers, &id, &reference).await?;
     issues::validate_text(&input.body, 1024 * 1024, true)?;
-    let mut tx = app.db.begin().await.map_err(internal)?;
-    lifecycle::writable(&mut tx, repo.id).await?;
-    let mut row: Comment = sqlx::query_as(
-        "SELECT n.*,a.api_id AS author_id FROM commit_comment_details n
-         JOIN accounts a ON a.username=n.author JOIN forge_readable_projects($5) p ON p.id=n.project_id
-         WHERE n.project_id=$1 AND n.commit_sha=$2 AND n.thread_id=$3 AND n.id=$4 FOR UPDATE OF n",
-    ).bind(repo.id).bind(&sha).bind(&thread).bind(note).bind(&repo.actor)
-      .fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
-    if row.author != repo.actor {
-        return Err(issues::forbidden());
-    }
+    let (mut tx, mut row) = editable(&app, &headers, &repo, &sha, &thread, note).await?;
     if row.body != input.body {
         row.updated_at = Some(sqlx::query_scalar(
             "UPDATE commit_comments SET body=$2,updated_at=now() WHERE id=$1 RETURNING updated_at",

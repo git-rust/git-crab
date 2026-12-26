@@ -1,0 +1,82 @@
+"""Offline v4 projection checks with synthetic values only."""
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import contracts
+import git_ops
+from test_workload import Fixture
+import workload
+
+
+class TestContracts(unittest.TestCase):
+    def test_seed_and_replay_coverage(self):
+        names = {"git.ssh.register", "git.ssh.revoke"}
+        with tempfile.TemporaryDirectory() as root, patch.object(workload, "exercise", return_value=True):
+            for phase in ("seed", "replay"):
+                fixture = Fixture()
+                workload.run(fixture, Path(root), phase)
+                git_ops._api(fixture, workload.FULL_PATH, "main-id", "topic-id")
+                names.update(fixture.calls)
+        self.assertEqual(names, contracts.RESPONSES.keys() | contracts.NO_CONTENT | contracts.DENIALS)
+        for case in contracts.RESPONSES:
+            with self.subTest(case=case):
+                self.assertTrue(contracts.validate(case, 200, None))
+        self.assertTrue(contracts.validate("unknown", 200, {}))
+
+    def test_explicit_null_and_missing_are_distinct(self):
+        token = {
+            "id": 8, "user_id": 1, "name": "temporary", "active": True, "revoked": False,
+            "created_at": "2025-01-01", "expires_at": None, "last_used_at": None,
+            "scopes": ["api"], "extra": {"allowed": True},
+        }
+        self.assertEqual(contracts.validate("auth.owner.self", 200, token), [])
+        del token["last_used_at"]
+        token["id"] = True
+        token["active"] = 1
+        token["scopes"].append(42)
+        self.assertCountEqual(contracts.validate("auth.owner.self", 200, token), [
+            "$.id expected integer", "$.active expected boolean", "$.last_used_at missing",
+            "$.scopes[1] expected string",
+        ])
+
+    def test_nested_arrays_and_actors(self):
+        note = {
+            "id": 1, "project_id": 4, "system": False, "created_at": "2025-01-01",
+            "body": "sample", "noteable_id": 17, "noteable_iid": 7, "noteable_type": "Issue",
+            "author": {"id": 1, "name": "owner", "username": "owner", "state": "active", "web_url": "/"},
+        }
+        self.assertEqual(contracts.validate("issues.note.add", 201, note), [])
+        invalid = note | {"author": note["author"] | {"username": None}}
+        self.assertEqual(contracts.validate("mr.note.list", 200, [note, invalid]),
+                         ["$[1].author.username expected string"])
+        self.assertEqual(contracts.validate("issues.page.4", 200, []), [])
+        self.assertEqual(contracts.validate("issues.page.1", 200, {}), ["$ expected array"])
+
+    def test_empty_delete_and_error_envelopes(self):
+        self.assertEqual(contracts.validate("auth.revoke", 204, None), [])
+        self.assertTrue(contracts.validate("git.ssh.revoke", 204, {}))
+        self.assertTrue(contracts.validate("projects.denied", 200, {}))
+        for value in ({"message": "Denied"}, {"error": "Invalid"}, {"message": {"title": ["Missing"]}}):
+            self.assertEqual(contracts.validate("issues.invalid", 400, value), [])
+        for value in (None, {}, {"message": 0}, {"error": []}, {"message": {"title": [None]}}):
+            self.assertTrue(contracts.validate("auth.invalid", 401, value))
+        self.assertTrue(contracts.validate("projects.read", 0, None))
+
+    def test_diagnostics_never_include_input_keys_or_values(self):
+        private = "private-synthetic-value"
+        for case, status, value in (
+            ("git.api.topic", 200, {"commit": {"id": [private]}, private: 17}),
+            ("projects.read", 404, {"message": {private: False}}),
+            (private, 200, {private: private}),
+        ):
+            errors = contracts.validate(case, status, value)
+            self.assertTrue(errors)
+            self.assertNotIn(private, str(errors))
+        self.assertEqual(len(contracts.validate("mr.note.list", 200, [None] * 100)), 16)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -158,12 +158,16 @@ impl Row {
             }
             body["squash_commit_sha"] = json!(status.squash_sha);
         }
-        body["detailed_merge_status"] = json!(
-            reviews::mergeability_for(app, repo, self.id)
-                .await?
-                .0
-                .detailed_status()
-        );
+        let detailed = reviews::mergeability_for(app, repo, self.id)
+            .await?
+            .0
+            .detailed_status();
+        body["detailed_merge_status"] = json!(detailed);
+        body["merge_status"] = json!(match detailed {
+            "mergeable" => "can_be_merged",
+            "unchecked" => "unchecked",
+            _ => "cannot_be_merged",
+        });
         body["blocking_discussions_resolved"] =
             json!(!crate::discussion_policy::blocked(&app.db, self.id).await?);
         if let Some(h) = &status.archive {

@@ -83,3 +83,97 @@ fn workspace_autocomplete_limits_results_to_current_memberships() {
     );
     assert_eq!(list("aut"), json!({"group":null,"project":null}));
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn basic_search_branch_options_are_recent_scoped_and_agree_with_review_counts() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let other = auth_for(&db, "outsider");
+    let (_app, base) = serve(db.forge(), root.path());
+    let create = |path: &str, data| api(&base, path, &owner, "POST", Some(data), 201);
+    let project = create(
+        "/api/v4/projects",
+        json!({
+            "name":"branch-search","visibility":"private","default_branch":"main","initialize_with_readme":true
+        }),
+    );
+    let id = &project["id"];
+    let scope = format!("/api/v4/projects/{id}");
+    for branch in ["alpha", "zulu/docs+v2"] {
+        create(
+            &format!("{scope}/repository/commits"),
+            json!({
+                "branch":branch,"start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide.txt","content":branch}]
+            }),
+        );
+        create(
+            &format!("{scope}/merge_requests"),
+            json!({
+                "title":format!("Review {branch}"),"source_branch":branch,"target_branch":"main"
+            }),
+        );
+    }
+    let get = |url: &str| api(&base, url, &owner, "GET", None, 200);
+    let endpoint = |side: &str| format!("/-/autocomplete/merge_request_{side}_branches.json");
+    for side in ["source", "target"] {
+        let path = endpoint(side);
+        api(&base, &path, &owner, "GET", None, 400);
+        let scoped = format!("{path}?project_id={id}");
+        assert_eq!(api(&base, &scoped, &other, "GET", None, 200), json!([]));
+        assert_eq!(get(&format!("{scoped}&search=unknown")), json!([]));
+    }
+    let source = format!("{}?project_id={id}", endpoint("source"));
+    let target = format!("{}?project_id={id}", endpoint("target"));
+    assert_eq!(
+        get(&source),
+        json!([{"title":"zulu/docs+v2"},{"title":"alpha"}])
+    );
+    assert_eq!(
+        get(&format!("{source}&search=DOCS%2Bv2")),
+        json!([{"title":"zulu/docs+v2"}])
+    );
+    assert_eq!(get(&target), json!([{"title":"main"}]));
+    let header = format!("@{}", owner.path().display());
+    let query = format!("project_id={id}&scope=merge_requests&state=opened&search=Review");
+    for (filter, count) in [
+        ("source_branch=zulu%2Fdocs%2Bv2", 1),
+        ("target_branch=main", 2),
+    ] {
+        let rest = get(&format!("{scope}/merge_requests?{filter}"));
+        let reviews = rest.as_array().unwrap();
+        assert_eq!(reviews.len(), count);
+        let url = format!("/search?{query}&{filter}");
+        let sidebar = format!("/search/count?{query}&{filter}");
+        assert_eq!(get(&sidebar)["count"], count.to_string());
+        api(&base, &sidebar, &other, "GET", None, 404);
+        for _ in 0..2 {
+            let (code, html) = request(&base, &url, &["-H", &header]);
+            assert_eq!(code, 200);
+            assert!(html.contains(filter));
+            assert_eq!(html.matches("class=\"search-result-row ").count(), count);
+            for row in reviews {
+                assert!(html.contains(&format!(
+                    "href=\"/owner/branch-search/-/merge_requests/{}\"",
+                    row["iid"]
+                )));
+            }
+        }
+    }
+    api(
+        &base,
+        &scope,
+        &owner,
+        "PUT",
+        Some(json!({"merge_requests_access_level":"disabled"})),
+        200,
+    );
+    assert_eq!(get(&source), json!([]));
+    assert_eq!(get(&target), json!([]));
+    assert_eq!(
+        get(&format!("/search/count?{query}&target_branch=main"))["count"],
+        "0"
+    );
+}

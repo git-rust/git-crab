@@ -190,7 +190,7 @@ async fn render(
             number: 1,
             size: 1000,
         };
-        let (files, total) = review_changes::diff_page(&bytes, &page, q.unidiff)?;
+        let (files, total) = review_changes::repository_diff_page(&bytes, &page, q.unidiff)?;
         response.compare_timeout = total > u64::from(page.size);
         response.diffs = files;
         match response.response() {

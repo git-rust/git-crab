@@ -710,3 +710,244 @@ fn freeze_periods_validate_and_persist_project_schedules() {
         assert_eq!(owner.get(&list), json!([]));
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn topic_search_and_detail_use_stable_ids_and_visible_project_counts() {
+    project("", |owner, reporter, p| {
+        let term = "qaclover42";
+        let project = owner.post(
+            "/api/v4/projects",
+            json!({
+                "name":"clover-example","visibility":"private","initialize_with_readme":true,
+                "default_branch":"main","topics":[term]
+            }),
+        );
+        assert_eq!(project["topics"], json!([term]));
+        let search = format!("/api/v4/topics?search={term}");
+        let hits = owner.get(&search);
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        assert_eq!(hits[0]["name"], term);
+        assert_eq!(hits[0]["title"], term);
+        assert_eq!(hits[0]["total_projects_count"], 1);
+        let id = hits[0]["id"].as_i64().unwrap();
+        let topic = format!("/api/v4/topics/{id}");
+        assert_eq!(owner.get(&format!("{search}absent")), json!([]));
+        assert_eq!(owner.get(&search), hits);
+        assert_eq!(owner.get(&topic), hits[0]);
+        owner.expect("GET", "/api/v4/topics?per_page=0", None, 400);
+        assert_eq!(reporter.get(&search), json!([]));
+        reporter.expect("GET", &topic, None, 404);
+        let query = json!({
+            "query":"query CheckTopic($search:String){topics(search:$search){nodes{id name title avatarUrl}}}",
+            "variables":{"search":term}
+        });
+        let result: Value =
+            serde_json::from_str(&owner.expect("POST", "/api/graphql", Some(query), 200)).unwrap();
+        assert_eq!(
+            result["data"]["topics"]["nodes"][0]["name"],
+            hits[0]["name"]
+        );
+        owner.put(p, json!({"topics":["aaa",term]}));
+        assert_eq!(owner.get(&topic)["total_projects_count"], 2);
+        assert_eq!(reporter.get(&topic), hits[0]);
+        assert_eq!(reporter.get("/api/v4/topics?search=CLOVER"), hits);
+        owner.put(p, json!({"topics":[]}));
+        reporter.expect("GET", &topic, None, 404);
+        assert_eq!(owner.get(&topic), hits[0]);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn feature_flags_settings_enforce_current_role_and_privileged_changes() {
+    project("", |owner, member, p| {
+        let path = format!("{p}/feature_flags_settings");
+        let membership = format!("{p}/members/{}", member.get("/api/v4/user")["id"]);
+        let role = |name: &str| json!({"minimum_role":name});
+        member.expect("GET", &path, None, 403);
+        assert_eq!(owner.get(&path), role("developer"));
+        owner.put(&membership, json!({"access_level":30}));
+        assert_eq!(member.get(&path), role("developer"));
+        member.expect("PUT", &path, Some(role("maintainer")), 403);
+        assert_eq!(owner.put(&path, role("maintainer")), role("maintainer"));
+        for invalid in [json!({}), role("guest"), role("bogus")] {
+            owner.expect("PUT", &path, Some(invalid), 400);
+        }
+        assert_eq!(member.get(&path), role("maintainer"));
+        owner.put(&membership, json!({"access_level":40}));
+        assert_eq!(member.put(&path, role("developer")), role("developer"));
+        for privileged in ["owner", "no_one_allowed"] {
+            owner.put(&path, role(privileged));
+            member.expect("PUT", &path, Some(role("developer")), 403);
+            assert_eq!(owner.get(&path), role(privileged));
+        }
+        assert_eq!(owner.put(&path, role("developer")), role("developer"));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn feature_flags_user_lists_are_project_scoped_and_follow_management_permissions() {
+    project("", |owner, member, p| {
+        let list = format!("{p}/feature_flags_user_lists");
+        let body = json!({"name":"testers","user_xids":"blue,red"});
+        member.expect("GET", &list, None, 403);
+        assert_eq!(owner.get(&list), json!([]));
+        owner.put(
+            &format!("{p}/members/{}", member.get("/api/v4/user")["id"]),
+            json!({"access_level":30}),
+        );
+        let created = member.post(&list, body.clone());
+        assert_eq!(created["iid"], 1);
+        assert_eq!(created["project_id"], owner.get(p)["id"]);
+        assert_eq!(created["user_xids"], "blue,red");
+        assert_eq!(
+            owner.get(&format!("{list}?search=testers")),
+            json!([created])
+        );
+        assert_eq!(owner.get(&format!("{list}?search=missing")), json!([]));
+        owner.expect("POST", &list, Some(body.clone()), 400);
+        let item = format!("{list}/{}", created["iid"]);
+        for invalid in ["duplicate,duplicate", "one,,two", "one, two"] {
+            owner.expect("PUT", &item, Some(json!({"user_xids":invalid})), 400);
+        }
+        let other = owner.post("/api/v4/projects", json!({"name":"other"}));
+        let other_list = format!("/api/v4/projects/{}/feature_flags_user_lists", other["id"]);
+        owner.expect("GET", &format!("{other_list}/1"), None, 404);
+        let independent = owner.post(&other_list, body.clone());
+        assert_eq!(independent["iid"], 1);
+        assert_ne!(independent["id"], created["id"]);
+        let edit = json!({"user_xids":"blue,green"});
+        let setting = format!("{p}/feature_flags_settings");
+        owner.put(&setting, json!({"minimum_role":"maintainer"}));
+        member.expect("GET", &item, None, 403);
+        member.expect("PUT", &item, Some(edit.clone()), 403);
+        member.expect("DELETE", &item, None, 403);
+        assert_eq!(owner.get(&item), created);
+        let saved = owner.put(&item, edit.clone());
+        assert_eq!(saved["user_xids"], "blue,green");
+        assert_eq!(owner.get(&item), saved);
+        assert_eq!(owner.put(&item, edit), saved);
+        owner.expect("DELETE", &item, None, 204);
+        owner.expect("GET", &item, None, 404);
+        assert_eq!(owner.post(&list, body)["iid"], 2);
+        assert_eq!(owner.get(&format!("{other_list}/1")), independent);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn feature_flags_persist_strategy_scopes_and_filter_on_enabled_state() {
+    project("", |owner, member, p| {
+        let list = format!("{p}/feature_flags");
+        let body = json!({"name":"blue_bar","description":"Blue bar","version":"new_version_flag",
+            "strategies":[{"name":"default","parameters":{},"scopes":[{"environment_scope":"*"}]}]});
+        assert_eq!(owner.get(&list), json!([]));
+        member.expect("GET", &list, None, 403);
+        member.expect("POST", &list, Some(body.clone()), 403);
+        owner.put(
+            &format!("{p}/members/{}", member.get("/api/v4/user")["id"]),
+            json!({"access_level":30}),
+        );
+        let created = member.post(&list, body.clone());
+        assert_eq!(created["name"], "blue_bar");
+        assert_eq!(created["active"], true);
+        assert_eq!(created["strategies"][0]["parameters"], json!({}));
+        assert_eq!(
+            created["strategies"][0]["scopes"][0]["environment_scope"],
+            "*"
+        );
+        let item = format!("{list}/blue_bar");
+        assert_eq!(owner.get(&item), created);
+        let enabled = format!("{list}?scope=enabled");
+        let disabled = format!("{list}?scope=disabled");
+        assert_eq!(owner.get(&enabled), json!([created]));
+        assert_eq!(owner.get(&disabled), json!([]));
+        owner.expect("GET", &format!("{list}?scope=all"), None, 400);
+        for invalid in [
+            body,
+            json!({"name":"BAD_NAME"}),
+            json!({"name":"next","version":"legacy"}),
+            json!({"name":"next","strategies":[{"name":"other"}]}),
+        ] {
+            owner.expect("POST", &list, Some(invalid), 400);
+        }
+        let toggle = json!({"active":false});
+        let settings = format!("{p}/feature_flags_settings");
+        owner.put(&settings, json!({"minimum_role":"maintainer"}));
+        member.expect("PUT", &item, Some(toggle.clone()), 403);
+        member.expect("DELETE", &item, None, 403);
+        assert_eq!(member.get(&item), created);
+        let changed = owner.put(&item, toggle.clone());
+        assert_eq!(changed["active"], false);
+        assert_eq!(changed["strategies"], created["strategies"]);
+        assert_eq!(owner.put(&item, toggle), changed);
+        assert_eq!(owner.get(&item), changed);
+        assert_eq!(owner.get(&enabled), json!([]));
+        assert_eq!(owner.get(&disabled), json!([changed]));
+        owner.put(&settings, json!({"minimum_role":"no_one_allowed"}));
+        owner.expect("DELETE", &item, None, 403);
+        owner.put(&settings, json!({"minimum_role":"owner"}));
+        let removed: Value =
+            serde_json::from_str(&owner.expect("DELETE", &item, None, 200)).unwrap();
+        assert_eq!(removed, changed);
+        owner.expect("GET", &item, None, 404);
+        assert_eq!(owner.get(&list), json!([]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn feature_flags_restrict_audience_links_and_rollback_invalid_edits() {
+    project("", |owner, _, p| {
+        let other = owner.post("/api/v4/projects", json!({"name":"other"}));
+        let audience = json!({"name":"testers","user_xids":"red,blue"});
+        let foreign = owner.post(
+            &format!("/api/v4/projects/{}/feature_flags_user_lists", other["id"]),
+            audience.clone(),
+        );
+        let lists = format!("{p}/feature_flags_user_lists");
+        let list = owner.post(&lists, audience);
+        let flags = format!("{p}/feature_flags");
+        let input = |id: &Value| {
+            json!({"name":"targeted","strategies":[
+            {"name":"gitlabUserList","user_list_id":id,"scopes":[{"environment_scope":"review/*"}]}]})
+        };
+        owner.expect("POST", &flags, Some(input(&foreign["id"])), 404);
+        assert_eq!(owner.get(&flags), json!([]));
+        let created = owner.post(&flags, input(&list["id"]));
+        let item = format!("{flags}/targeted");
+        let strategy = &created["strategies"][0];
+        let scope = &strategy["scopes"][0];
+        assert_eq!(strategy["user_list"]["id"], list["id"]);
+        let users = format!("{lists}/{}", list["iid"]);
+        owner.expect("DELETE", &users, None, 409);
+        let edit = json!({"strategies":[{"id":strategy["id"],"scopes":[{"id":scope["id"],"environment_scope":"production"}]}]});
+        let updated = owner.put(&item, edit);
+        assert_eq!(
+            updated["strategies"][0]["scopes"][0]["environment_scope"],
+            "production"
+        );
+        owner.expect("PUT",&item,Some(json!({"active":false,"strategies":[
+            {"id":strategy["id"],"_destroy":true},
+            {"name":"flexibleRollout","parameters":{"groupId":"test","rollout":"101","stickiness":"default"}}
+        ]})),400);
+        assert_eq!(owner.get(&item), updated);
+        owner.put(&users, json!({"user_xids":"green"}));
+        assert_eq!(
+            owner.get(&item)["strategies"][0]["user_list"]["user_xids"],
+            "green"
+        );
+        let saved = owner.put(
+            &item,
+            json!({"strategies":[
+                {"id":strategy["id"],"_destroy":true},
+                {"name":"gradualRolloutUserId","parameters":{"groupId":"test","percentage":"50"}}
+            ]}),
+        );
+        assert_eq!(saved["strategies"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["strategies"][0]["name"], "gradualRolloutUserId");
+        owner.expect("DELETE", &users, None, 204);
+    });
+}

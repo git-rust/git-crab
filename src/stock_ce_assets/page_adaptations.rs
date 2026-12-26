@@ -55,6 +55,19 @@ const ADAPTATIONS: &[Adaptation] = &[
             r#"],a._v(" "),a.editing?a._e():b("div",{key:"toc",staticClass:"js-wiki-toc"})],2)"#,
         )],
     },
+    // Basic Search's FilterDropdown sets searchResults after a debounce.
+    // Declare it as reactive data, and rerun a pending search when the
+    // branch list finishes loading after the user starts typing.
+    Adaptation {
+        source: "pages.search.show.66aa60e4.chunk.js",
+        output: "pages.search.show.8e802516.chunk.js",
+        source_digest: "6699866f545e5379283ee52e9384dd321ec898906cf0867214eb0c27447e60f1",
+        output_digest: "8e802516496bec69e594727367fb9be62713649d5a34a21c01e871a09482cac0",
+        edits: &[(
+            r#"data:()=>({query:""}),computed:{isSearching()"#,
+            r#"data:()=>({query:"",searchResults:[]}),watch:{listData(){this.query&&this.debouncedSearch()}},computed:{isSearching()"#,
+        )],
+    },
 ];
 
 pub(super) fn filename(file: &str) -> &str {

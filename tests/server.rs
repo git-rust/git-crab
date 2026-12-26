@@ -20,8 +20,12 @@ use std::{
 mod autocomplete;
 #[path = "server/backup.rs"]
 mod backup;
+#[path = "server/badges.rs"]
+mod badges;
 #[path = "server/ci_api.rs"]
 mod ci_api;
+#[path = "server/ci_child_forward.rs"]
+mod ci_child_forward;
 #[path = "server/ci_dotenv_artifacts.rs"]
 mod ci_dotenv_artifacts;
 #[path = "server/ci_environment_stop.rs"]
@@ -72,6 +76,8 @@ mod graphql_projects;
 mod group_lifecycle;
 #[path = "server/group_membership.rs"]
 mod group_membership;
+#[path = "server/group_uploads.rs"]
+mod group_uploads;
 #[path = "server/guest_membership.rs"]
 mod guest_membership;
 #[path = "server/import_accounts.rs"]
@@ -273,6 +279,8 @@ mod work_items_native;
 
 #[path = "server/project_boards.rs"]
 mod project_boards;
+#[path = "server/reactions.rs"]
+mod reactions;
 #[path = "server/release_assets.rs"]
 mod release_assets;
 #[path = "server/run_migration.rs"]
