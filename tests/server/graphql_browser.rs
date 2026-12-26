@@ -254,6 +254,121 @@ fn exercise(base: &str, owner: &NamedTempFile, peer: &NamedTempFile, project: &V
     println!("Checked {} page queries", seen.len());
 }
 
+// The sidebar action in tests/visual/ce_merge_request_subscription.py.
+// The peer is a Reporter. They can change their own notification setting
+// without being able to edit the merge request.
+const SUBSCRIPTION: &str = r#"
+mutation mergeRequestSetSubscription($fullPath: ID!, $iid: String!, $subscribedState: Boolean!) {
+  updateIssuableSubscription: mergeRequestSetSubscription(input: {
+    projectPath: $fullPath, iid: $iid, subscribedState: $subscribedState
+  }) { errors issuable: mergeRequest { id subscribed } }
+}
+"#;
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn reporter_subscription_is_personal_and_rechecks_private_access() {
+    with_project(
+        json!({"visibility":"private","default_branch":"main","initialize_with_readme":true}),
+        |base, owner, peer, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            api(
+                base,
+                &format!("{path}/repository/commits"),
+                owner,
+                "POST",
+                Some(json!({
+                    "branch":"topic","start_branch":"main","commit_message":"Fixture",
+                    "actions":[{"action":"create","file_path":"sample","content":"Test"}]
+                })),
+                201,
+            );
+            let mr = api(
+                base,
+                &format!("{path}/merge_requests"),
+                owner,
+                "POST",
+                Some(json!({
+                    "title":"Notifications","source_branch":"topic","target_branch":"main"
+                })),
+                201,
+            );
+            check_subscription(base, owner, peer, project, &mr, SUBSCRIPTION);
+        },
+    );
+}
+
+fn check_subscription(
+    base: &str,
+    owner: &NamedTempFile,
+    peer: &NamedTempFile,
+    project: &Value,
+    mr: &Value,
+    query: &str,
+) {
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let detail = format!("{path}/merge_requests/{}", mr["iid"]);
+    let peer_id = &api(base, "/api/v4/user", peer, "GET", None, 200)["id"];
+    let add = || {
+        api(
+            base,
+            &format!("{path}/members"),
+            owner,
+            "POST",
+            Some(json!({"user_id":peer_id,"access_level":20})),
+            201,
+        )
+    };
+    let read = |actor| {
+        api(base, &detail, actor, "GET", None, 200)["subscribed"]
+            .as_bool()
+            .unwrap()
+    };
+    let toggle = |desired: bool| {
+        api(
+            base,
+            "/api/graphql",
+            peer,
+            "POST",
+            Some(json!({
+                "query":query,"operationName":"mergeRequestSetSubscription",
+                "variables":{"fullPath":project["path_with_namespace"],
+                "iid":mr["iid"].to_string(),"subscribedState":desired}
+            })),
+            200,
+        )
+    };
+    let initial = read(owner);
+    add();
+    assert!(!read(peer));
+    for want in [true, false, true] {
+        let reply = toggle(want);
+        assert!(reply.get("errors").is_none());
+        let data = &reply["data"]["updateIssuableSubscription"];
+        assert_eq!(data["errors"], json!([]));
+        assert_eq!(data["issuable"]["subscribed"], want);
+        assert_eq!(read(peer), want);
+        assert_eq!(read(owner), initial);
+    }
+    api(
+        base,
+        &format!("{path}/members/{peer_id}"),
+        owner,
+        "DELETE",
+        None,
+        204,
+    );
+    let denied = toggle(false);
+    let errors = denied["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0]["path"], json!(["updateIssuableSubscription"]));
+    assert!(denied["data"]["updateIssuableSubscription"].is_null());
+    api(base, &detail, peer, "GET", None, 404);
+    add();
+    assert!(read(peer));
+    assert_eq!(read(owner), initial);
+}
+
 fn project_query(base: &str, owner: &NamedTempFile, project: &Value, selection: &str) -> Value {
     api(
         base,
