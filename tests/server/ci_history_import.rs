@@ -345,6 +345,30 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     }
     refused(&mut import(&blocked));
     assert_eq!(before_import(), untouched);
+    // The export LEFT JOIN produces a null stage when the job has no
+    // matching stage in its own pipeline. Other source checks still apply.
+    let mut unlinked = push.clone();
+    unlinked["jobs"][0]["stage"] = Value::Null;
+    for (project, foreign) in [(93, false), (94, true)] {
+        unlinked["project_id"] = json!(project);
+        fs::write(&blocked, format!("{unlinked}\n")).unwrap();
+        let report = preview(&mut import(&blocked), false);
+        assert_eq!(report["blockers"]["invalid_pipeline_record"], 1);
+        assert_eq!(report["blockers"]["missing_job_stage"], 1);
+        assert_eq!(
+            report["blockers"]["wrong_source_project"].as_u64(),
+            foreign.then_some(1)
+        );
+        assert!(
+            report["examples"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| { entry["reason"] == "missing_job_stage" && entry["source_id"] == 9 })
+        );
+        refused(&mut import(&blocked));
+        assert_eq!(before_import(), untouched);
+    }
     // A null digest from CE must not hide the other reasons an archive cannot migrate.
     broken["jobs"][0]["artifacts"][0]["sha256"] = Value::Null;
     fs::write(&blocked, format!("{broken}\n")).unwrap();

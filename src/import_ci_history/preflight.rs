@@ -279,13 +279,16 @@ impl Check {
 
     // CE can supply null completion times or unfamiliar job shapes. The row
     // remains blocked, but its source, jobs and artifacts can still be classified.
-    fn malformed(&mut self, line: &[u8], directory: Option<&File>) {
+    fn malformed(&mut self, line: &[u8], directory: Option<&File>, project: i64) {
         let Ok(raw) = serde_json::from_slice::<Value>(line) else {
             self.block("invalid_pipeline_json", None);
             return;
         };
         let id = raw["id"].as_i64();
         self.block("invalid_pipeline_record", id);
+        if raw["project_id"].as_i64().is_some_and(|p| p != project) {
+            self.block("wrong_source_project", id);
+        }
         self.origin(
             id,
             raw["source"].as_i64(),
@@ -301,6 +304,9 @@ impl Check {
         }
         for job in raw["jobs"].as_array().into_iter().flatten() {
             self.count("jobs");
+            if job.get("stage") == Some(&Value::Null) {
+                self.block("missing_job_stage", job["id"].as_i64());
+            }
             if let Some(kind) = job["type"].as_str() {
                 self.job_kind(job["id"].as_i64(), kind, !job["trigger"].is_null());
             }
@@ -700,7 +706,11 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
     import_export::read_rows(&options.target.source, |line, _| {
         check.count("pipelines");
         let Ok(pipeline) = serde_json::from_slice::<Pipeline>(line) else {
-            check.malformed(line, batch.directory.as_ref());
+            check.malformed(
+                line,
+                batch.directory.as_ref(),
+                options.target.source_project,
+            );
             return Ok(());
         };
         check.pipeline(&pipeline, options.target.source_project);
@@ -760,7 +770,7 @@ fn malformed_artifacts_keep_independent_numeric_blockers_without_exposing_source
         {"id":12,"type":99,"store":"private store","size":null,"accessibility":0}
     ]}]});
     let mut check = Check::default();
-    check.malformed(&serde_json::to_vec(&raw).unwrap(), None);
+    check.malformed(&serde_json::to_vec(&raw).unwrap(), None, 93);
     assert_eq!(check.counts["artifacts"], 2);
     assert_eq!(check.blockers["invalid_artifact_record"], 2);
     for code in [
@@ -875,7 +885,7 @@ fn incomplete_pipelines_keep_job_kind_and_relationship_blockers() {
         json!({"id":5,"source":4,"status":"success","finished_at":null,"jobs":[]}),
     ];
     for record in records {
-        check.malformed(&serde_json::to_vec(&record).unwrap(), None);
+        check.malformed(&serde_json::to_vec(&record).unwrap(), None, 93);
     }
     assert_eq!(check.counts["jobs"], 2);
     assert_eq!(check.counts["bridges"], 1);
