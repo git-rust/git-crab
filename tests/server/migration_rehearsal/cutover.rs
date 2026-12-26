@@ -182,7 +182,18 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         resume("outsider").arg("--source-isolated"),
         "active instance administrator",
     );
-    checked(resume("owner").arg("--source-isolated"));
+    expect_failure(
+        resume("owner").arg("--source-isolated"),
+        "require --receipts",
+    );
+    let report = effects(&target, restored.path(), id);
+    let receipts = root.join("receipts.json");
+    fs::write(&receipts, serde_json::to_vec(&report).unwrap()).unwrap();
+    checked(
+        resume("owner")
+            .args(["--source-isolated", "--receipts"])
+            .arg(receipts),
+    );
     expect_failure(
         resume("owner").arg("--source-isolated"),
         "no frozen checkpoint",
@@ -197,4 +208,190 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         "0"
     );
     checked(&mut verify());
+}
+
+fn effects(db: &Postgres, root: &Path, id: &str) -> Value {
+    let output = checked(cutover(db, root).args(["effects", "--checkpoint", id]));
+    let mut report: Value = serde_json::from_slice(&output).unwrap();
+    for effect in report["effects"].as_array_mut().unwrap() {
+        let outcome = match effect["state"].as_str().unwrap() {
+            "scheduled" | "retry" => "release",
+            "in_flight" => "accounted",
+            "uncertain" => "accepted",
+            "delivered" | "failed" => continue,
+            unknown => panic!("unexpected state {unknown}"),
+        };
+        effect["receiver"] = serde_json::json!({
+            "source_id":effect["source_id"],"queue_id":effect["queue_id"],"destination":effect["destination"],
+            "part":effect["part"],"payload_sha256":effect["payload_sha256"],"outcome":outcome,
+        });
+    }
+    report
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
+    use super::super::webhook_queue::{Receipt, queue_state};
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = Postgres::start(root);
+    let owner = account(&db, root, "owner");
+    checked(db.forge().args(["grant-instance-admin", "owner"]));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let local = format!("http://{}", listener.local_addr().unwrap());
+    let start = || {
+        let mut command = db.forge();
+        command
+            .env("FORGE_WEBHOOK_LOCAL_ORIGINS", &local)
+            .env("FORGE_PUBLIC_URL", ORIGIN)
+            .env("FORGE_SENDMAIL", "/bin/false");
+        serve(command, root)
+    };
+    let (app, base) = start();
+    let project = post(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        json!({"name":"hold","initialize_with_readme":true}),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    post(
+        &base,
+        &format!("{path}/hooks"),
+        &owner,
+        json!({
+            "url":format!("{local}/hooks"),"issues_events":true,"push_events":false,
+        }),
+    );
+    let send = |base: &str, title: &str| {
+        post(
+            base,
+            &format!("{path}/issues"),
+            &owner,
+            json!({"title":title}),
+        );
+        Receipt::receive(&listener)
+    };
+    let mut failed = send(&base, "First private title");
+    failed.respond("503 Service Unavailable");
+    wait_for(15, "the rejected effect", || {
+        (queue_state(&db) == "0|1").then_some(())
+    });
+    let accepted = send(&base, "Second private title");
+    let key = accepted.headers["webhook-id"].clone();
+    let digest = format!("{:x}", Sha256::digest(&accepted.body));
+    drop(app);
+    drop(accepted);
+    assert_eq!(queue_state(&db), "1|1");
+    let pending=sql(&db,"INSERT INTO pipeline_webhook_deliveries(hook_id,event_id,payload,event_type)
+       SELECT hook_id,gen_random_uuid(),jsonb_set(payload,'{object_attributes,title}','\"Pending private title\"'),event_type
+       FROM pipeline_webhook_deliveries RETURNING event_id");
+    sql(&db,"INSERT INTO notification_deliveries(project_id,issue_iid,author,username,event,revision,next_attempt)
+       SELECT id,1,'owner','owner','new_issue',now(),now()+interval '1 day' FROM projects WHERE name='hold'");
+    let freeze = || {
+        let result = checked(cutover(&db, root).args([
+            "freeze",
+            "--public-url",
+            ORIGIN,
+            "--external-fences-confirmed",
+        ]));
+        serde_json::from_slice::<Value>(&result).unwrap()["checkpoint"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let file = root.join("receipts.json");
+    let resume = |id: &str, report: &Value, denied: bool| {
+        fs::write(&file, serde_json::to_vec(report).unwrap()).unwrap();
+        let mut command = cutover(&db, root);
+        command
+            .args([
+                "resume",
+                "--checkpoint",
+                id,
+                "--owner",
+                "owner",
+                "--public-url",
+                ORIGIN,
+                "--source-isolated",
+                "--edge-verified",
+                "--receipts",
+            ])
+            .arg(&file);
+        if denied {
+            expect_failure(&mut command, "receiver receipt identity or digest mismatch");
+        } else {
+            checked(&mut command);
+        }
+    };
+    let id = freeze();
+    let report = effects(&db, root, &id);
+    let raw = report.to_string();
+    for private in [&local[..], "private title", "owner", "/hooks"] {
+        assert!(!raw.contains(private));
+    }
+    let records = report["effects"].as_array().unwrap();
+    let index = |event: &str| {
+        records
+            .iter()
+            .position(|e| e["source_id"] == event)
+            .unwrap()
+    };
+    let a = index(&key);
+    let b = index(&pending);
+    assert_eq!(records[a]["state"], "uncertain");
+    assert_eq!(records[a]["payload_sha256"], digest);
+    assert_eq!(records[b]["state"], "scheduled");
+    assert!(
+        records
+            .iter()
+            .any(|e| e["state"] == "failed" && e["receipt"] == "503")
+    );
+    assert!(
+        records
+            .iter()
+            .any(|e| e["destination"] == "mail" && e["state"] == "scheduled")
+    );
+    let mut swapped = report.clone();
+    swapped["effects"][a]["receiver"]["payload_sha256"] = records[b]["payload_sha256"].clone();
+    swapped["effects"][b]["receiver"]["payload_sha256"] = records[a]["payload_sha256"].clone();
+    resume(&id, &swapped, true);
+    assert_eq!(queue_state(&db), "2|1");
+    resume(&id, &report, false);
+    assert_eq!(queue_state(&db), "1|1");
+    let (app, _) = start();
+    let mut sent = Receipt::receive(&listener);
+    assert_eq!(sent.headers["webhook-id"], pending);
+    assert!(String::from_utf8_lossy(&sent.body).contains("Pending private title"));
+    sent.respond("200 OK");
+    wait_for(15, "the remaining accepted effect", || {
+        (queue_state(&db) == "0|2").then_some(())
+    });
+    drop(app);
+    let id = freeze();
+    let report = effects(&db, root, &id);
+    let delivered = report["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["state"] == "delivered")
+        .collect::<Vec<_>>();
+    assert_eq!(delivered.len(), 2);
+    assert!(delivered.iter().any(|e| e["source_id"] == pending
+        && e["payload_sha256"] == format!("{:x}", Sha256::digest(&sent.body))));
+    assert!(
+        delivered
+            .iter()
+            .any(|e| e["source_id"] == key && e["receipt"] == "accepted")
+    );
+    resume(&id, &report, false);
+    let (_app, base) = start();
+    let mut fresh = send(&base, "A new request");
+    assert_ne!(fresh.headers["webhook-id"], key);
+    assert_ne!(fresh.headers["webhook-id"], pending);
+    assert!(String::from_utf8_lossy(&fresh.body).contains("A new request"));
+    fresh.respond("200 OK");
 }

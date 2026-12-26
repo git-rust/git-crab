@@ -75,6 +75,8 @@ pub(super) async fn sample(conn: &mut PgConnection, repos: &Path) -> Result<Valu
                 | "public.pipeline_webhook_deliveries"
                 | "public.system_webhook_deliveries"
                 | "public.notification_deliveries"
+                | "public.integration_deliveries"
+                | "public.delivery_effects"
                 | "public.push_events"
                 | "public.review_rebases"
         ) {

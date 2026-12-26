@@ -31,8 +31,8 @@ impl Attempt<'_> {
                state='uncertain',receipt=NULL,updated_at=clock_timestamp(),
                payload_sha256=excluded.payload_sha256,reply_digest=excluded.reply_digest,
                unsubscribe_digest=excluded.unsubscribe_digest
-             WHERE e.source_id=excluded.source_id AND (e.state='retry' OR
-                (e.state='uncertain' AND e.destination IN ('project_hook','system_hook')
+             WHERE e.source_id=excluded.source_id AND ((e.state='retry' AND e.destination IN ('mail','integration_mail')) OR
+                (e.state IN ('uncertain','retry') AND e.destination IN ('project_hook','system_hook')
                  AND e.payload_sha256=excluded.payload_sha256))",
         )
         .bind(self.destination)

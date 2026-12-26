@@ -597,14 +597,42 @@ gitcrab cutover --repos "$FORGE_REPOS" validate --checkpoint "$CHECKPOINT" --lis
 
 Only authenticated GET and HEAD requests to `/api/v4/user` and `/api/v4/projects/:numeric_id` are available. Check a current credential, a revoked credential and a user without private project access. Check the returned project and Git URLs. This listener has no browser sessions, Git transports, GraphQL, LFS, uploads, package, registry, Runner or worker routes. At the isolated edge check the planned DNS answers, TLS certificate chain, redirects, callback and Registry origins against the approved manifest. Match the reported SSH host fingerprint to the pinned identity if SSH is enabled. Keep the real listeners isolated during these checks.
 
-4. Stop the validation process and run `verify` again. Reconcile all external effects. Record which active administrator owns the decision and the single target authorized to accept writes. On that target only, with the old source isolated, run
+4. Stop the validation process and run `verify` again. Reconcile all external effects using the procedure below. Record which active administrator owns the decision and the single target authorized to accept writes. On that target only, with the old source isolated, run
 
 ```sh
 gitcrab cutover --repos "$FORGE_REPOS" resume --checkpoint "$CHECKPOINT" \
-  --public-url "$FORGE_PUBLIC_URL" --owner "$CUTOVER_OWNER" --source-isolated --edge-verified
+  --public-url "$FORGE_PUBLIC_URL" --owner "$CUTOVER_OWNER" --source-isolated --edge-verified \
+  --receipts "$PRIVATE_DIR/receipts.json"
 ```
 
 The flags attest to checks performed outside GitCrab. A changed origin or checkpoint, inactive owner, missing guard or drift blocks this operation. Resume removes the database hold atomically. It does not start a service or change routing. Start the selected target with the same public origin and run the authorized probes below. Keep the old source and any other restored copies fenced.
+
+### Reconcile jobs and deliveries
+
+Keep the service stopped and the external fences in place. Capture the pending work and receipt history on each side under its own checkpoint. Use a private working directory outside the repositories.
+
+```sh
+umask 077
+gitcrab cutover --repos "$FORGE_REPOS" effects --checkpoint "$CHECKPOINT" > "$PRIVATE_DIR/effects.json"
+cp "$PRIVATE_DIR/effects.json" "$PRIVATE_DIR/receipts.json"
+```
+
+The report orders records by destination class, queue ID and part. `source_id` is the event UUID for hooks, the message or job ID for notifications and jobs, or the schedule ID and occurrence. The part identifies a recipient within an integration event. Compare this identity, object, state and digest to the corresponding source record and private sink logs. A `wire` SHA-256 covers the exact outbound body. A `queue` digest covers the stored work before rendering. Keep these separate. Before this feature was installed, the server did not retain the exact bytes for previously attempted webhooks and mail. Use the original private journals and receiver records for that history.
+
+In `receipts.json` preserve each record and its order. Replace its `receiver` value according to the table. Use independent evidence from the isolated receiver or Runner. Record the evidence and operator approval alongside the report. The CLI checks identity and digest correspondence. It cannot authenticate a receiver's logs.
+
+| State | Required evidence and action |
+| --- | --- |
+| `scheduled`, `retry` | Use `release` after confirming the work has not run elsewhere. Compare the due time and job ID with the source. |
+| `in_flight` | Use `accounted` after stopping the old Runner and accounting for its output. The original job remains in place. |
+| `uncertain` | Use `accepted` only for an exact match of ID and outbound digest. This suppresses the matching queue item or recipient. Use `not_received` only for a confirmed negative. Remaining queue rows become eligible again. A hook whose queue row is already gone is recorded as failed and requires an explicit manual resend from its journal. |
+| `delivered`, `failed` | Verify the recorded acknowledgement or rejection. Leave `receiver` null. |
+
+Each non-null `receiver` is an object containing `destination`, `queue_id`, `part`, `source_id`, `payload_sha256` and `outcome`. The first five fields must match the effect. Do not copy a receipt between events. If any identity, content or outcome is unknown, keep both sides fenced. On a rollback to an older checkpoint, compare against all later acknowledgements before approving any release. Reconcile already executed jobs and scheduled work on an isolated authoritative copy before resuming. Never clear a queue or overwrite the checkpoint to force a match.
+
+The command requires the complete receipts file if any work is pending or uncertain. It compares all entries before applying decisions in the same transaction that removes the hold. It never contacts an external recipient. A rejected file leaves the checkpoint intact. Re-run the export, compare the rejected evidence and repeat resume with the corrected file.
+
+Queued project and system hooks retain their idempotency key and wire digest across an interrupted handoff. A receiver must deduplicate by that key. Thread and integration mail use a separate durable claim before invoking sendmail. A positive handoff records delivery and an explicit rejection follows the bounded retry policy. A timeout, signal or interrupted commit parks that message until reconciliation. Password resets and other synchronous mail have no replay queue. Fence their transports independently. Keep external chat and issue-tracker services isolated until their own receiver histories have been checked.
 
 ## Rehearse cutover and rollback
 

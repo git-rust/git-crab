@@ -1,6 +1,7 @@
 //! An offline, single-node transition. The service and other CLI writers
 //! must release the maintenance lease before the fence can be installed.
 pub(crate) mod dispatch;
+mod effects;
 mod validation;
 mod watermarks;
 
@@ -33,6 +34,11 @@ enum Action {
         #[arg(long)]
         checkpoint: Uuid,
     },
+    /// Export the redacted effect list for comparison with receiver records.
+    Effects {
+        #[arg(long)]
+        checkpoint: Uuid,
+    },
     /// Serve only authenticated account and project reads on loopback.
     Validate {
         #[arg(long)]
@@ -52,6 +58,9 @@ enum Action {
         source_isolated: bool,
         #[arg(long)]
         edge_verified: bool,
+        /// A copy of the effects report with receiver evidence for every pending effect.
+        #[arg(long)]
+        receipts: Option<PathBuf>,
     },
 }
 
@@ -95,6 +104,7 @@ pub(crate) async fn run(db: &PgPool, lease: &mut PgConnection, options: Options)
             (Uuid::new_v4(), public_url.as_str().to_owned(), None)
         }
         Action::Verify { checkpoint }
+        | Action::Effects { checkpoint }
         | Action::Validate { checkpoint, .. }
         | Action::Resume { checkpoint, .. } => {
             let (id, origin, expected) = saved.context("no frozen checkpoint")?;
@@ -134,10 +144,17 @@ pub(crate) async fn run(db: &PgPool, lease: &mut PgConnection, options: Options)
             return validation::listen(db, lease, listen, origin).await;
         }
         Action::Verify { .. } => "frozen",
+        Action::Effects { .. } => {
+            let report = effects::Report::load(&mut tx, checkpoint).await?;
+            tx.rollback().await?;
+            serde_json::to_writer(std::io::stdout().lock(), &report)?;
+            return Ok(());
+        }
         Action::Resume {
             owner,
             source_isolated,
             edge_verified,
+            receipts,
             public_url,
             ..
         } => {
@@ -155,7 +172,13 @@ pub(crate) async fn run(db: &PgPool, lease: &mut PgConnection, options: Options)
                 admin,
                 "cutover owner must be an active instance administrator"
             );
+            let decisions = effects::Report::load(&mut tx, checkpoint)
+                .await?
+                .reconcile(receipts.as_deref())?;
             watermarks::guards(&mut tx, false).await?;
+            for decision in decisions {
+                decision.resolve(&mut tx).await?;
+            }
             sqlx::query("DELETE FROM public.forge_cutover WHERE checkpoint=$1")
                 .bind(checkpoint)
                 .execute(&mut *tx)
