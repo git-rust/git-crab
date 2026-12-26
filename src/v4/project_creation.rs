@@ -380,11 +380,20 @@ pub(super) async fn create(
     } else {
         actor.clone()
     };
-    let row = find(&app, &actor, &format!("{owner}/{}", settings.path)).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(super::project_summary::full(&app, &actor, &row).await?),
-    ))
+    let row = super::find_with_catalog(
+        &app,
+        &actor,
+        &format!("{owner}/{}", settings.path),
+        super::PROJECT_FROM,
+    )
+    .await?;
+    let mut detail = super::project_summary::full(&app, &actor, &row.project).await?;
+    detail["cicd_catalog_enabled"] = row.cicd_catalog_enabled.into();
+    // CE omits viewer permissions on project creation.
+    if let Some(fields) = detail.as_object_mut() {
+        fields.remove("permissions");
+    }
+    Ok((StatusCode::CREATED, Json(detail)))
 }
 
 #[derive(Deserialize)]

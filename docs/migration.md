@@ -136,13 +136,21 @@ Maintain one mapping per `(source_instance, source_type, source_id)`. Record the
 3. Use [export-project-identities.sql](../scripts/export-project-identities.sql) and `prepare-export-relation` to recover IDs missing from portable exports of labels, milestones, issues and merge requests. Require an unambiguous match from the same snapshot. Import dependencies before references. Use `audit-project-export` to compare counts with surviving import records. List missing and unsupported objects separately. Before switching, run the [strict check](#check-that-nothing-was-lost).
 4. Verify old and new URLs and Git refs after any transfer through `PUT /api/v4/projects/:id/transfer`. Check group redirects separately. Numeric IDs can already belong to unrelated target projects. Update clients to use the map unless you preserve the source IDs.
 
-### Preserve group IDs during a direct import
+### Account profile example
 
-By default `import-groups` assigns local namespace IDs. To keep every source group ID, stop GitCrab and add `--preserve-source-group-ids --source-instance ce-lab` to the direct import. Use a stable label for the frozen source and retry with the same options. Record the source label and the ID map separately. This option does not change `run-migration` or assign personal namespace IDs.
+Start with the active synthetic account `profile-a` on GitLab FOSS CE 19.6.2 and a fresh GitCrab target. Configure the libpq service `ce_snapshot` for the source and `DATABASE_URL` for the separate target. In a private working directory, set `SCRIPTS` to the absolute path of the checkout’s `scripts` directory. Run the import twice and compare the mappings.
 
-Rehearse on a clean target after importing accounts. Personal namespaces and groups share the same ID space. An occupied ID, a prior import of a source ID or an ID that leaves no room for the next allocation stops the entire tree. Do not renumber a personal namespace or overwrite a remapped import. Use the normal mapping mode if the ranges overlap.
+```sh
+set -eu
+umask 077
+psql service=ce_snapshot -XAtq -v username=profile-a -f "$SCRIPTS/export-accounts.sql" > accounts.ndjson
+test -s accounts.ndjson
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > users.tsv
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > replay.tsv
+cmp users.tsv replay.tsv
+```
 
-A retry verifies the tree receipt, owner access, paths and IDs, even without `--users`. The fingerprint includes the source label and the destination parent ID for a nested import. If that parent was renamed, pass its current path to `--parent`. Moving the tree to another parent invalidates the receipt. A successful retry also advances a lagging namespace sequence past the highest occupied ID. The receipt is removed if the group is deleted, so it cannot reserve a deleted ID. Keep the target offline through verification and use a clean target after deletion or conflicting receipts.
+Profile data can identify users. Protect the snapshot and mapping files. The exporter includes saved pronunciation, LinkedIn, Twitter, Discord, Bluesky, Mastodon, GitHub and ORCID values and omits these optional keys when empty. The importer validates these values when provisioning active accounts. Replaying a previous mapping preserves local edits, so repeating an old import cannot recover fields omitted from the original snapshot.
 
 ### Restricted accounts
 
@@ -209,6 +217,14 @@ A preview leaves rows, ID sequences, Git refs and the repository storage unchang
 A merge request preview locks the review and comment tables until it finishes, so comments on a running server wait for it. Preview large imports with GitCrab offline.
 
 For `import-repository --dry-run`, grant the preview role `SELECT` on `namespaces`, `projects` and `_sqlx_migrations`. To preserve project IDs with `--preserve-source-instance` and `--preserve-source-project-id`, also grant `SELECT` on `gitlab_repository_import_projects`. The preview checks this table for existing ID reservations.
+
+## Preserve group IDs during a direct import
+
+By default `import-groups` assigns local namespace IDs. To keep every source group ID, stop GitCrab and add `--preserve-source-group-ids --source-instance ce-lab` to the direct import. Use a stable label for the frozen source and retry with the same options. Record the source label and the ID map separately. This option does not change `run-migration` or assign personal namespace IDs.
+
+Rehearse on a clean target after importing accounts. Personal namespaces and groups share the same ID space. An occupied ID, a prior import of a source ID or an ID that leaves no room for the next allocation stops the entire tree. Do not renumber a personal namespace or overwrite a remapped import. Use the normal mapping mode if the ranges overlap.
+
+A retry verifies the tree receipt, owner access, paths and IDs, even without `--users`. The fingerprint includes the source label and the destination parent ID for a nested import. If that parent was renamed, pass its current path to `--parent`. Moving the tree to another parent invalidates the receipt. A successful retry also advances a lagging namespace sequence past the highest occupied ID. The receipt is removed if the group is deleted, so it cannot reserve a deleted ID. Keep the target offline through verification and use a clean target after deletion or conflicting receipts.
 
 ## Import a repository
 
@@ -318,11 +334,23 @@ gitcrab plan-migration --capture prepared/capture.json --inventory prepared/inve
 
 Preparation verifies the captured bytes and writes a new private directory only on success. Each `file-inventory.json` binds source project, record ID, type, visibility, owner when available, size, digest and storage location to that checkpoint. The report lists counts and bytes per package family. Installed Maven, NuGet, PyPI, Helm, Terraform and unrecognized families block preparation. The original snapshot stays unchanged. Resolve each blocker before retrying with a new report name.
 
+For uploads, keep the frozen source directory private (0700) and each original `project-files/ID/metadata.json` private (0600). The helper writes attachment bytes to `projects/ID/uploads/UPLOAD_ID/filename` and puts the SHA-256 of that project's frozen metadata in each `uploads.ndjson` row as `source_metadata_sha256`. This keeps the URL secret out of the generated upload paths and metadata. Treat the entire snapshot as confidential. Other exported content such as issue text can still contain links.
+
+When importing or resuming a prepared snapshot with uploads, add `--upload-metadata-root "$(realpath frozen)"` to `run-migration`. Use a resolved absolute path to the read-only frozen source, separate from the prepared snapshot. The coordinator checks the metadata digest before opening the target database. The importer rechecks it and matches the project, upload IDs and filenames to recover the original links in memory. Missing, linked or changed metadata blocks the import. Keep the source available for reimports. Planning, `--verify-only`, backup and restore do not need that directory.
+
 Use `prepared` as the coordinator snapshot. After import, run `--verify-only` with the approved manifest and each accepted finding. Recheck old numeric upload links, both project paths after a rename, secure downloads, Generic file IDs and npm versions and tags using the protocol clients. Remove a member in the disposable rehearsal and confirm those reads fail for that member. Keep credentials, raw snapshots, reports and file inventories out of version control.
 
 ### Uploads and secure files
 
-For `import-uploads`, supply the extracted `uploads/` directory with paths `<secret from original URL>/<filename>`. To preserve upload IDs, add `--source-project 42 --metadata uploads.ndjson --users users.tsv`. Record `project_id`, `id`, `secret`, `filename`, `sha256`, `created_at` and `uploaded_by`. Use `GET /api/v4/projects/:id/uploads` and the original bytes. Stop on ID collisions. Check the original `/-/project/<id>/uploads/…` URLs as well as path-based URLs. Original numeric links also depend on the project ID.
+To import prepared uploads directly, pass both the generated upload metadata and the frozen root.
+
+```sh
+gitcrab import-uploads --owner alice --name demo --source-project 42 \
+  --source prepared/projects/42/uploads --metadata prepared/projects/42/uploads.ndjson \
+  --upload-metadata-root "$(realpath frozen)" --users users.tsv
+```
+
+For a legacy CE export, omit `--upload-metadata-root` and supply the extracted `uploads/` directory with paths `<secret from original URL>/<filename>`. To preserve upload IDs, add `--source-project 42 --metadata uploads.ndjson --users users.tsv`. Record `project_id`, `id`, `secret`, `filename`, `sha256`, `created_at` and `uploaded_by`. Use `GET /api/v4/projects/:id/uploads` and the original bytes. Stop on ID collisions. Check the original `/-/project/<id>/uploads/…` URLs as well as path-based URLs. Original numeric links also depend on the project ID.
 
 For secure files, put the array from `GET /api/v4/projects/:id/secure_files` in the `secure_files` field of a JSON manifest with `source_instance` and `project_id`. Save each authenticated download as `<id>.bin` in a private directory.
 
@@ -409,6 +437,8 @@ gitcrab import-project-webhooks \
 GitCrab checks destination URLs against its network policy. Unsupported active settings stop the batch. Confirm that replay respects target edits and deletions.
 
 ### Issues and state changes
+
+For individual issue notes, `import-issues` preserves an exported 40-digit hexadecimal `discussion_id` through the first reply. Notes without a source ID retain the local address. Older databases keep their existing URLs. If an earlier import omitted a supplied discussion ID from its receipt, replaying the source with that ID fails the receipt check. Use a fresh target to preserve those source addresses.
 
 Use `import-issues` with NDJSON containing original issue IDs and `--users` for the author map. Review confidential issues separately before opting in with `--include-confidential`. CE exports can omit state event IDs and the originating merge request. Match each event to the same snapshot by issue, actor, state and timestamp. Supply an explicit ID map for ambiguous matches.
 
@@ -519,7 +549,7 @@ List the inputs in `capture.json` before running `plan-migration`. Include the i
 | `project.json` | Optional project API response for `project_policies`. Include it when the export lacks complete policy fields. The final strict audit uses the same file. |
 | `deploy-keys.ndjson`, `protected-branches.ndjson` | Role-only branch rules and deploy keys. Supply `protected-tags.ndjson` for tag rules. When keys have branch exceptions include `protected-branches-full.ndjson` as well. |
 | `lfs/` | Project-local Git LFS client layout. Include only the objects for this repository. |
-| `uploads.ndjson` and `uploads/` | Original attachment IDs, owners and files in the exported directory structure. |
+| `uploads.ndjson` and `uploads/` | Original attachment IDs, owners and files. [Prepared uploads](#prepare-a-checkpoint-of-project-files) use ID directories and require the frozen metadata during import. |
 | `secure-files.json` and `secure/` | Secure-file inventory and authenticated downloads. |
 | `generic.ndjson` and `generic-files/`, `npm.ndjson` and `npm-files/` | Package metadata and payloads named by source file ID. |
 | `project.wiki.bundle` | Wiki with its original `tree/project_feature.ndjson`. |
@@ -547,6 +577,8 @@ migrate --plan
 migrate --report run-1.json
 migrate --verify-only --report verification.json
 ```
+
+For the prepared example above, use `--snapshot ./prepared` in the function and run `migrate --upload-metadata-root "$(realpath frozen)" --report run-1.json` for the import step.
 
 `--plan` prints the ordered steps with target paths and prerequisites without opening the database. After an interruption repeat the import with a new report name. The coordinator verifies the build, storage path, approved files, mappings, refs, aliases, grants, receipts and completed imports before starting the next step. It checks bytes as well as metadata. A change to a completed step requires investigation. Never delete checkpoints to force a retry.
 
@@ -809,8 +841,11 @@ After CE cleanup the workflow imports the prepared files under the
 original numeric project ID. The first npm import lacks its last staged
 tarball and must leave no npm records. A new process retries with the
 original bytes. The workflow repeats all imports, renames the project
-and restores a backup to a fresh cluster. Secure file replay must fail
-while the key is withheld. Package and file mappings must survive replay.
+and restores a backup to a fresh cluster. With the frozen and prepared
+inputs moved aside, the owner must read all files and install both npm
+versions while the former member remains denied. Only then can replay
+begin. Secure file replay must fail while the key is withheld. Package and
+file mappings must survive replay.
 
 The workflow checks a second account on CE, the renamed candidate and
 the restored copy. On each server the account must be denied before
