@@ -409,7 +409,7 @@ async fn process(app: &App) -> anyhow::Result<bool> {
 
 pub(crate) async fn worker(app: App) {
     loop {
-        match process(&app).await {
+        match app.probe.workers.export.observe(process(&app).await) {
             Ok(true) => continue,
             Ok(false) => {}
             Err(error) => eprintln!("Project export queue unavailable: {error}"),

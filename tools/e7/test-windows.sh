@@ -43,9 +43,16 @@ for side in ce forge; do
     jq -e '.cpu_ms==42' "$e8_results/$side-load.partial.json" >/dev/null
     [[ ! -e $e8_results/$side-load.json ]]
 done
+if [[ ${E8_CAPACITY:-0} == 1 ]]; then
+    [[ -s $e8_results/capacity-idle.json && -s $e8_results/capacity-load.partial.json ]]
+    [[ ! -e $e8_results/capacity-load.json ]]
+fi
 e8_collect | jq -e '.resources.idle.ce.cpu_ms==42 and .resources.idle.forge.cpu_ms==42 and
     .resources.load==null and .raw.ce.load[0].ok==false and .raw.forge.load[0].ok==false'
 measure load 0
 kill -USR1 "${monitors[@]}"
 finish_window load
 e8_collect | jq -e '.resources.load.ce.cpu_ms==42 and .resources.load.forge.cpu_ms==42'
+if [[ ${E8_CAPACITY:-0} == 1 ]]; then
+    [[ -s $e8_results/capacity-load.json && ! -e $e8_results/capacity-load.partial.json ]]
+fi

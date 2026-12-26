@@ -1151,7 +1151,9 @@ pub(crate) async fn worker(app: App) {
                 }
                 next_expiry = Instant::now() + Duration::from_secs(60);
             }
-            match system::next(&app).await {
+            let delivery = system::next(&app).await;
+            app.probe.workers.system_webhook.record(delivery.is_ok());
+            match delivery {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(_) => eprintln!("system webhook queue could not be processed"),
@@ -1203,7 +1205,9 @@ async fn project_worker(app: &App) {
                 eprintln!("expired webhook resend limits could not be removed");
             }
         }
-        match next(app).await {
+        let delivery = next(app).await;
+        app.probe.workers.webhook.record(delivery.is_ok());
+        match delivery {
             Ok(true) => continue,
             Ok(false) => {}
             Err(_) => eprintln!("project webhook queue could not be processed"),

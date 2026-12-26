@@ -62,6 +62,11 @@ measure() {
         "$E7_MONITOR" measure "$seconds" > "$E7_RUN/results/$side-$window.partial.json" &
         monitors+=("$!")
     done
+    if [[ ${E8_CAPACITY:-0} == 1 ]]; then
+        rm -f "$E7_RUN/capacity.ready"
+        python3 -B tools/e8/capacity_sample.py --window "$window" > "$E7_RUN/results/capacity-$window.partial.json" &
+        monitors+=("$!")
+    fi
     resource_barrier ready start
     echo "$(date -u +%T) $window"
     sleep 1
@@ -71,7 +76,8 @@ resource_barrier() {
     local ready=$1 stamp=$2 pid
     for _ in {1..1200}; do
         for pid in "${monitors[@]}"; do kill -0 "$pid" || return 1; done
-        if [[ -s $E7_RUN/ce/resources.$ready && -s $E7_RUN/forge/resources.$ready ]]; then
+        if [[ -s $E7_RUN/ce/resources.$ready && -s $E7_RUN/forge/resources.$ready &&
+              ( $ready != ready || ${E8_CAPACITY:-0} != 1 || -s $E7_RUN/capacity.ready ) ]]; then
             echo "$(($(date +%s%3N)+500))" > "$E7_RUN/resources.$stamp"
             return
         fi
@@ -92,6 +98,9 @@ finish_window() {
     for side in ce forge; do
         mv "$E7_RUN/results/$side-$window.partial.json" "$E7_RUN/results/$side-$window.json"
     done
+    if [[ ${E8_CAPACITY:-0} == 1 ]]; then
+        mv "$E7_RUN/results/capacity-$window.partial.json" "$E7_RUN/results/capacity-$window.json"
+    fi
 }
 
 paired() {
