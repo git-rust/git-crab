@@ -138,14 +138,35 @@ def environment(row, work):
     return env
 
 
-def run_child(row, work, seed, timeout, output=None):
+def route_progress(log, status, details):
+    """Count failed probes as executed without granting a pass or relaying raw log text."""
+    expected = [b"project", b"unknown_slug", b"group", b"artifact", b"file_head"]
+    steps = set(b"startup identity group_create project_create commit runner pipeline jobs claim upload finish "
+                b"completion runner_cleanup cleanup compare report".split()) | set(expected)
+    observed = []
+    matched = 0
+    for line in log:
+        fields = line.split()
+        if (len(fields) == 3 and fields[0] == b"ROUTE_STEP" and fields[1] in (b"ce", b"forge", b"both")
+                and fields[2] in steps):
+            details["last_step"] = ".".join(field.decode("ascii") for field in fields[1:])
+        if len(fields) == 2 and fields[0] in (b"PASS", b"FAIL"):
+            observed.append(fields[1])
+            matched += fields[0] == b"PASS"
+    details["matched"] = matched
+    if observed != expected or matched != len(expected):
+        status = status or 1
+    return status, len(observed)
+
+
+def run_child(row, work, seed, timeout, output=None, *, progress=None):
     params = dict(seed=seed, work=str(work), ce=os.getenv("CE_URL", "").rstrip("/"),
                   owner=str(Path(os.getenv("CE_LFS_OWNER", "")).resolve()),
                   peer=str(Path(os.getenv("CE_LFS_PEER", "")).resolve()))
     if row["name"] in ("compat.route_observations", "ce.route_observations"):
         params["observations"] = str((output or work).resolve() / (row["name"] + ".json"))
     args = [str(ROOT / arg) if arg.startswith("tests/") else arg.format(**params) for arg in command(row)]
-    # Only counts and exit codes leave this private temporary log.
+    # Only counts, fixed step names and exit codes leave this private temporary log.
     with tempfile.TemporaryFile(dir=work) as log:
         # unittest writes its summary to stderr. A tested CLI may flush its own
         # report paths to stdout on exit, after the test runner has finished.
@@ -158,8 +179,12 @@ def run_child(row, work, seed, timeout, output=None):
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
-            return 124, 0
+            if progress is None:
+                return 124, 0
+            status = 124
         log.seek(0)
+        if progress is not None:
+            return route_progress(log, status if status >= 0 else 128 - status, progress)
         if unit:
             summary = log.read()
             ran = re.search(rb"^Ran (\d+) tests? in ", summary, re.M)
@@ -184,7 +209,10 @@ def execute(row, timeout, output=None):
             result["sides"] = {}
             runs.append(inventory()["compat.paired_lfs"])
         for side in runs:
-            code, count = run_child(side, work, seed, max(0, timeout - (time.monotonic() - start)), output)
+            kwargs = {}
+            if side["name"] in ("compat.route_observations", "ce.route_observations"):
+                kwargs["progress"] = result
+            code, count = run_child(side, work, seed, max(0, timeout - (time.monotonic() - start)), output, **kwargs)
             result["executed"] += count
             if paired:
                 label = "ce" if side is row else "forge"

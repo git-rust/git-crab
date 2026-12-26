@@ -171,7 +171,9 @@ class Paired(unittest.TestCase):
             case = {"method": method, "template": path}
             rows.append(case | {"behavior": "verified", "evidence": f"ce.route_observations.json#/cases/{i}"})
             result = {"unknown_slug": {"status": 404}} if i == 0 else {}
-            cases.append(case | {"ce": result, "forge": result})
+            probes = [{"name": name, "ce_failed": [], "forge_failed": [], "different": [], "passed": True}
+                      for name in profiles.ROUTE_PROBES[i]]
+            cases.append(case | {"ce": result, "forge": result, "probes": probes})
         rows.extend({"behavior": "untested"} for _ in range(1540))
         totals = {"ce_routes": 1544, "matching_signatures": 650,
                   "behavior": {"verified": 4, "divergent": 0, "unsupported": 0, "untested": 1540}}
@@ -199,6 +201,42 @@ class Paired(unittest.TestCase):
         comparison = verify(report, catalog)
         self.assertFalse(comparison["passed"])
         self.assertEqual(comparison["behavior"]["divergent"], 1)
+
+    def test_route_progress_counts_attempts_separately_and_does_not_forward_logs(self):
+        def progress(log, exit_code=0):
+            summary = {"name": profiles.ROUTES, "expected": 5}
+            code, count = matrix.route_progress(log.splitlines(), exit_code, summary)
+            summary.update(executed=count, status="failed" if code else "passed", exit=code)
+            return profiles.route_summary(summary, code)
+
+        log = (b"ROUTE_STEP ce claim\nPASS project\nPASS unknown_slug\nPASS group\n"
+               b"PASS artifact\nPASS file_head\nROUTE_STEP both report\n")
+        self.assertTrue(progress(log)["passed"])
+        self.assertFalse(progress(log, 1)["passed"])
+        self.assertFalse(progress(log.replace(b"PASS group", b"PASS artifact"))["passed"])
+        mismatch = progress(log.replace(b"PASS artifact", b"FAIL artifact"))
+        self.assertEqual((mismatch["observed"], mismatch["matched"], mismatch["passed"]), (5, 4, False))
+        failure = progress(b"ROUTE_STEP ce upload\nROUTE_STEP ce PRIVATE_TOKEN\nprivate body\n", 124)
+        self.assertEqual((failure["last_step"], failure["observed"], failure["passed"]), ("ce.upload", 0, False))
+        self.assertNotIn("private", json.dumps(failure).lower())
+        self.assertEqual(profiles.route_summary({"last_step": "ce.PRIVATE_TOKEN"}, 1)["last_step"], "unconfirmed")
+
+    def test_route_probes_allowlist_failure_fields_and_header_names(self):
+        cases = [{"probes": [{"name": name, "ce_failed": [], "forge_failed": [], "different": [], "passed": True}
+                             for name in names]} for names in profiles.ROUTE_PROBES]
+        artifact = cases[2]["probes"][0]
+        artifact.update(ce_failed=["headers"], different=["headers"], different_headers=["etag"],
+                        private="PRIVATE_TOKEN", passed=False)
+        rows = profiles.route_probes(cases)
+        self.assertEqual(len(rows), 5)
+        self.assertFalse(rows[3]["passed"])
+        self.assertEqual(rows[3]["different_headers"], ["etag"])
+        self.assertNotIn("PRIVATE_TOKEN", json.dumps(rows))
+        for field in ("ce_failed", "forge_failed", "different", "different_headers"):
+            with patch.dict(artifact, {field: ["PRIVATE_TOKEN"]}), self.assertRaises(ValueError):
+                profiles.route_probes(cases)
+        with patch.dict(artifact, passed=True), self.assertRaises(ValueError):
+            profiles.route_probes(cases)
 
     def test_route_fixture_rejects_dirty_checkout_and_missing_or_short_observations(self):
         with tempfile.TemporaryDirectory() as work:

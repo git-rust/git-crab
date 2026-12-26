@@ -206,7 +206,7 @@ compat.tag_pipelines	tests/compat/tag_pipelines.py	manual	1	tag-pipelines	temp	l
 compat.test_ci_manual_bridge	tests/compat/test_ci_manual_bridge.py	pr	3	test-ci-manual-bridge	fixture	python	-	-
 compat.test_qa_report	tests/compat/test_qa_report.py	pr	13	upstream/qa	fixture	python	-	-
 compat.test_route_inventory	tests/compat/test_route_inventory.py	manual	5	rest/routes	fixture	python	-	-
-compat.test_route_observations	tests/compat/test_route_observations.py	pr	4	rest/routes	fixture	python	-	-
+compat.test_route_observations	tests/compat/test_route_observations.py	pr	5	rest/routes	fixture	python	-	-
 compat.test_tracking	tests/compat/test_tracking.py	manual	4	public-issue-references	fixture	python	-	-
 compat.user_directory	tests/compat/user_directory.py	manual	1	user-directory	temp	local	-	-
 compat.wiki_attachments	tests/compat/wiki_attachments.py	manual	1	wiki-attachments	temp	local	-	-
