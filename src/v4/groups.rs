@@ -814,7 +814,17 @@ async fn projects(
 }
 fn member_from(all: bool) -> &'static str {
     if all {
-        "FROM namespace_membership g JOIN accounts u ON u.username=g.actor WHERE g.namespace_id=$1"
+        // CE selects one grant for the entire response. Prefer a direct grant
+        // on equal access, even if an inherited grant has a longer term.
+        "FROM namespace_membership g JOIN accounts u ON u.username=g.actor
+         LEFT JOIN LATERAL (
+            SELECT m.created_at,m.expires_at
+            FROM namespaces n JOIN group_members m ON m.namespace_id=ANY(n.traversal_ids)
+            WHERE n.id=g.namespace_id AND n.kind='group' AND m.username=u.username
+              AND m.access_level=g.access_level AND forge_membership_active(m.expires_at)
+            ORDER BY (m.namespace_id=n.id) DESC,m.expires_at DESC NULLS FIRST,m.created_at
+            LIMIT 1
+         ) selected ON true WHERE g.namespace_id=$1"
     } else {
         "FROM group_members g JOIN accounts u ON u.username=g.username WHERE g.namespace_id=$1 AND forge_membership_active(g.expires_at)"
     }
@@ -834,8 +844,11 @@ const MEMBER: &str = "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u
 const DIRECT_DATES: &str = r#"to_char(g.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,g.expires_at"#;
 fn member_dates(all: bool) -> &'static str {
     if all {
-        // The effective membership view does not identify the original grant.
-        "NULL::text AS created_at,(SELECT until_date FROM forge_group_member_term(g.namespace_id,u.username)) AS expires_at"
+        // A share-only grant has a term but no membership in the hierarchy.
+        r#"to_char(selected.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+           CASE WHEN selected.created_at IS NOT NULL THEN selected.expires_at
+                ELSE (SELECT until_date FROM forge_group_member_term(g.namespace_id,u.username))
+           END AS expires_at"#
     } else {
         DIRECT_DATES
     }
@@ -852,6 +865,20 @@ async fn member_row(db: &mut PgConnection, group: i64, user: i64, all: bool) -> 
     .await
     .map_err(internal)?
     .ok_or_else(missing)
+}
+#[derive(serde::Serialize)]
+struct ListedMember {
+    #[serde(flatten)]
+    member: Member,
+    web_url: String,
+}
+impl Member {
+    fn with_profile(self, app: &App) -> ListedMember {
+        ListedMember {
+            web_url: format!("{}{}", app.origin, self.username),
+            member: self,
+        }
+    }
 }
 #[derive(Deserialize)]
 struct MemberFilter {
@@ -915,21 +942,9 @@ async fn members(
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    if all {
-        return page.response(&app.origin, &uri, rows, total as u64);
-    }
-    #[derive(serde::Serialize)]
-    struct DirectMember<'a> {
-        #[serde(flatten)]
-        member: &'a Member,
-        web_url: String,
-    }
     let members = rows
-        .iter()
-        .map(|member| DirectMember {
-            member,
-            web_url: format!("{}{}", app.origin, member.username),
-        })
+        .into_iter()
+        .map(|member| member.with_profile(&app))
         .collect();
     page.response(&app.origin, &uri, members, total as u64)
 }
@@ -938,11 +953,12 @@ async fn member(
     Extension(AllMembers(all)): Extension<AllMembers>,
     headers: HeaderMap,
     Path((id, user)): Path<(String, i64)>,
-) -> WebResult<Json<Member>> {
+) -> WebResult<Json<ListedMember>> {
     let actor = identify_v4(&app.db, &headers).await?;
     let mut tx = issues::snapshot(&app.db).await?;
     let ns = visible_members_group(&mut tx, &actor, &id).await?;
-    Ok(Json(member_row(&mut tx, ns.id, user, all).await?))
+    let member = member_row(&mut tx, ns.id, user, all).await?;
+    Ok(Json(member.with_profile(&app)))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -972,13 +988,13 @@ async fn membership(
     user: i64,
     change: Change,
     expires_at: crate::membership::Expiry,
-) -> WebResult<Option<Member>> {
+) -> WebResult<Option<ListedMember>> {
     let actor = identify_v4(&app.db, &headers).await?;
     let mut tx = app.db.begin().await.map_err(internal)?;
     lock(&mut tx).await?;
     let row = change_membership(&mut tx, &actor, &id, user, change, expires_at).await?;
     tx.commit().await.map_err(internal)?;
-    Ok(row)
+    Ok(row.map(|member| member.with_profile(app)))
 }
 
 pub(super) async fn invitation_group(
@@ -1153,7 +1169,7 @@ async fn add_member(
     headers: HeaderMap,
     Path(id): Path<String>,
     crate::v4::input::Input(input): crate::v4::input::Input<NewMember>,
-) -> WebResult<(StatusCode, Json<Member>)> {
+) -> WebResult<(StatusCode, Json<ListedMember>)> {
     let user_id = match (input.user_id, input.username.as_deref()) {
         (Some(id), None) => id,
         (None, Some(name)) => {
@@ -1190,7 +1206,7 @@ async fn change_member(
     headers: HeaderMap,
     Path((id, user)): Path<(String, i64)>,
     Json(input): Json<Level>,
-) -> WebResult<Json<Member>> {
+) -> WebResult<Json<ListedMember>> {
     Ok(Json(
         membership(
             &app,

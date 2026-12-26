@@ -1,9 +1,9 @@
 use super::user_lists::valid_xids;
 use crate::{
     access::{WebError, WebResult, internal},
-    v4::{bad_request, issues},
+    v4::{bad_request, input::json_object, issues},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -27,35 +27,64 @@ struct Scope {
     destroy: bool,
 }
 
-fn valid_parameters(name: &str, params: &Value) -> bool {
-    let Some(fields) = params.as_object() else {
-        return false;
-    };
-    let text = |key| fields.get(key).and_then(Value::as_str);
-    let group = || {
-        text("groupId").is_some_and(|id| {
-            (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase())
-        })
-    };
-    let percent = |key| {
-        text(key).is_some_and(|n| {
-            n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u8>().is_ok_and(|n| n <= 100)
-        })
-    };
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Users {
+    user_ids: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Gradual {
+    group_id: String,
+    percentage: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Flexible {
+    group_id: String,
+    rollout: String,
+    stickiness: String,
+}
+
+// Clients send an object or a JSON-encoded object. Select the flat schema
+// before decoding the string, including when a partial edit uses the stored name.
+fn parameters(name: &str, input: Value) -> Option<Value> {
+    fn decode<T: DeserializeOwned + Serialize>(
+        input: Value,
+        valid: impl FnOnce(&T) -> bool,
+    ) -> Option<Value> {
+        let fields: T = match input {
+            Value::String(raw) => json_object(raw.as_bytes())?,
+            Value::Object(_) => T::deserialize(input).ok()?,
+            _ => return None,
+        };
+        valid(&fields).then(|| json!(fields))
+    }
+    let group =
+        |id: &str| (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase());
+    let percent =
+        |n: &str| n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u8>().is_ok_and(|n| n <= 100);
     match name {
-        "default" | "gitlabUserList" => fields.is_empty(),
-        "userWithId" => fields.len() == 1 && text("userIds").is_some_and(valid_xids),
-        "gradualRolloutUserId" => fields.len() == 2 && group() && percent("percentage"),
-        "flexibleRollout" => {
-            fields.len() == 3
-                && group()
-                && percent("rollout")
+        "default" | "gitlabUserList" => decode(input, |_: &Empty| true),
+        "userWithId" => decode(input, |p: &Users| valid_xids(&p.user_ids)),
+        "gradualRolloutUserId" => decode(input, |p: &Gradual| {
+            group(&p.group_id) && percent(&p.percentage)
+        }),
+        "flexibleRollout" => decode(input, |p: &Flexible| {
+            group(&p.group_id)
+                && percent(&p.rollout)
                 && matches!(
-                    text("stickiness"),
-                    Some("default" | "sessionId" | "userId" | "random")
+                    p.stickiness.as_str(),
+                    "default" | "sessionId" | "userId" | "random"
                 )
-        }
-        _ => false,
+        }),
+        _ => None,
     }
 }
 
@@ -119,14 +148,8 @@ impl Strategy {
             }
             None
         };
-        let params = match self.parameters.unwrap_or(old_params) {
-            Value::String(raw) => serde_json::from_str(&raw)
-                .map_err(|_| bad_request("Invalid strategy parameters"))?,
-            value => value,
-        };
-        if !valid_parameters(&name, &params) {
-            return Err(bad_request("Invalid strategy or parameters"));
-        }
+        let params = parameters(&name, self.parameters.unwrap_or(old_params))
+            .ok_or_else(|| bad_request("Invalid strategy or parameters"))?;
         let id = if let Some(id) = self.id {
             sqlx::query(
                 "UPDATE feature_flag_strategies SET name=$3,parameters=$4,user_list_id=$5
@@ -211,5 +234,67 @@ impl Scope {
             .map_err(save_error)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strategy_parameters_preserve_object_and_encoded_values() {
+        for (name, value) in [
+            ("default", json!({})),
+            ("gitlabUserList", json!({})),
+            ("userWithId", json!({"userIds":"red,blue"})),
+            (
+                "gradualRolloutUserId",
+                json!({"groupId":"beta","percentage":"0"}),
+            ),
+            (
+                "flexibleRollout",
+                json!({"groupId":"beta","rollout":"100","stickiness":"sessionId"}),
+            ),
+        ] {
+            for input in [value.clone(), json!(value.to_string())] {
+                assert_eq!(parameters(name, input).as_ref(), Some(&value));
+            }
+        }
+    }
+
+    #[test]
+    fn strategy_parameters_reject_unexpected_shapes_and_invalid_values() {
+        for (name, value) in [
+            ("other", json!({})),
+            ("default", json!([])),
+            ("gitlabUserList", json!({"userIds":null})),
+            ("userWithId", json!(["red"])),
+            ("userWithId", json!({"userIds":{"red":true}})),
+            ("userWithId", json!({"userIds":"red","extra":false})),
+            (
+                "gradualRolloutUserId",
+                json!({"groupId":"beta","percentage":50}),
+            ),
+            (
+                "gradualRolloutUserId",
+                json!({"groupId":"Beta","percentage":"50"}),
+            ),
+            (
+                "flexibleRollout",
+                json!({"groupId":"beta","rollout":"10","stickiness":"other"}),
+            ),
+        ] {
+            for input in [value.clone(), json!(value.to_string())] {
+                assert!(parameters(name, input).is_none());
+            }
+        }
+        let oversized = format!(r#"{{"userIds":"red"}}{}"#, " ".repeat(2 * 1024 * 1024));
+        for raw in [
+            r#"{"userIds":"red","userIds":"blue"}"#,
+            r#"{"userIds":"red"} {}"#,
+            &oversized,
+        ] {
+            assert!(parameters("userWithId", json!(raw)).is_none());
+        }
     }
 }
