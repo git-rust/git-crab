@@ -155,8 +155,10 @@ fn project_members_retain_the_granting_user_after_a_role_change() {
             statement,
         ]));
     };
-    sql("UPDATE accounts SET primary_email='lead@example.test',public_email='lead@example.test',
-         login_locked_until=statement_timestamp()+INTERVAL '1 hour' WHERE username='lead'");
+    sql(
+        "UPDATE accounts SET primary_email='lead@example.test',public_email='lead@example.test',
+         login_locked_until=statement_timestamp()+INTERVAL '1 hour' WHERE username='lead'",
+    );
     let creator = &peer.get(&effective)["created_by"];
     assert_eq!(creator["public_email"], "lead@example.test");
     assert_eq!(creator["locked"], true);
@@ -282,8 +284,10 @@ fn project_member_creator_follows_grants_not_readers_or_editors() {
         readded["created_by"]["id"],
         editor.get("/api/v4/user")["id"]
     );
-    sql("UPDATE members SET expires_at='2000-01-01',created_at='1999-01-01T00:00:00Z'
-         WHERE username='reader'");
+    sql(
+        "UPDATE members SET expires_at='2000-01-01',created_at='1999-01-01T00:00:00Z'
+         WHERE username='reader'",
+    );
     owner.expect("GET", &direct, None, 404);
     owner.expect("PUT", old_api, Some(level), 204);
     let renewed = reader.get(&direct);
