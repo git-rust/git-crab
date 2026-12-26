@@ -8,6 +8,92 @@ use std::process::Command;
 
 #[test]
 #[ignore = "requires local PostgreSQL, Git and curl"]
+fn project_catalog_setting_persists_on_authenticated_detail_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Postgres::start(dir.path());
+    let owner = auth_for(&db, "owner");
+    let reader = auth_for(&db, "reader");
+    let (_app, base) = serve(db.forge(), dir.path());
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"catalog-check","visibility":"public","description":"Example catalog"})),
+        201,
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let user = api(&base, "/api/v4/user", &reader, "GET", None, 200);
+    api(
+        &base,
+        &format!("{path}/members"),
+        &owner,
+        "POST",
+        Some(json!({"user_id":user["id"],"access_level":20})),
+        201,
+    );
+    let check = |expected: bool| {
+        let by_name = api(
+            &base,
+            "/api/v4/projects/owner%2Fcatalog-check",
+            &owner,
+            "GET",
+            None,
+            200,
+        );
+        assert_eq!(by_name["cicd_catalog_enabled"], expected);
+        let row = api(&base, &path, &reader, "GET", None, 200);
+        assert_eq!(row["cicd_catalog_enabled"], expected);
+        let list = api(
+            &base,
+            "/api/v4/projects?search=catalog-check",
+            &owner,
+            "GET",
+            None,
+            200,
+        );
+        assert_eq!(list[0]["id"], project["id"]);
+        assert!(list[0].get("cicd_catalog_enabled").is_none());
+        let (status, body) = super::request(&base, &path, &[]);
+        assert_eq!(status, 200);
+        let guest: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(guest.get("cicd_catalog_enabled").is_none());
+    };
+    assert_eq!(project["cicd_catalog_enabled"], false);
+    check(false);
+    for enabled in [true, false] {
+        let response = api(
+            &base,
+            &path,
+            &owner,
+            "PUT",
+            Some(json!({"cicd_catalog_enabled":enabled})),
+            200,
+        );
+        assert_eq!(response["cicd_catalog_enabled"], enabled);
+        api(
+            &base,
+            &path,
+            &reader,
+            "PUT",
+            Some(json!({"cicd_catalog_enabled":!enabled})),
+            403,
+        );
+        check(enabled);
+    }
+    api(
+        &base,
+        &path,
+        &owner,
+        "PUT",
+        Some(json!({"visibility":"private"})),
+        200,
+    );
+    assert_eq!(super::request(&base, &path, &[]).0, 404);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL, Git and curl"]
 fn purge_preserves_reclaimed_routes_and_rechecks_ownership_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
