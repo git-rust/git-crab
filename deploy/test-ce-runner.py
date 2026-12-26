@@ -91,7 +91,7 @@ class Gate(unittest.TestCase):
                   patch.object(lab, "push", side_effect=[(state, {}, "/runners/8", True),
                                                          (target, {}, "/runners/11", True)]),
                   patch.object(lab, "coordinator", side_effect=coordinator),
-                  patch.multiple(lab, stage=Mock(), api=Mock(), inventory=Mock(), archive_evidence=Mock(),
+                  patch.multiple(lab, stage=Mock(), api=Mock(), inventory=Mock(return_value=({}, None)), archive_evidence=Mock(),
                                  seed=Mock(return_value=SHA), allow_receiver=Mock(), subscribe=Mock(), idle=Mock(),
                                  evidence=Mock(return_value={}))):
                 if accepted:
@@ -396,16 +396,33 @@ class Gate(unittest.TestCase):
                     inspect()
 
     def test_inventory_rejects_retried_jobs_or_extra_deliveries_in_every_phase(self):
-        for pushed in (False, True):
-            count = int(pushed)
+        def read(counts, records, hook):
+            data = json.dumps(counts | {"records": records})
+            with patch.object(lab, "run", return_value=data):
+                return lab.inventory({"DATABASE_URL": "local"}, hook_id=hook)
+
+        for hook in (None, 7):
+            count = int(hook is not None)
             totals = {"imported": 1, "live": count, "jobs": 1 + 3 * count, "pushes": count,
                       "events": count, "accepted": count, "queued": 0}
-            with patch.object(lab, "run", return_value=json.dumps(totals)):
-                self.assertEqual(lab.inventory({"DATABASE_URL": "local"}, pushed=pushed), totals)
+            records = [23, 7, 31] if hook else None
+            self.assertEqual(read(totals, records, hook), (totals, records))
             for key, value in totals.items():
-                with patch.object(lab, "run", return_value=json.dumps(totals | {key: value + 1})), \
-                        self.assertRaises(ValueError):
-                    lab.inventory({"DATABASE_URL": "local"}, pushed=pushed)
+                with self.subTest(key=key, hook=hook), self.assertRaises(ValueError):
+                    read(totals | {key: value + 1}, records, hook)
+            with self.assertRaises(ValueError):
+                read(totals | {"events": bool(count)}, records, hook)
+            if hook is None:
+                with self.assertRaises(ValueError):
+                    read(totals, [23, 7, 31], hook)
+                continue
+            with self.assertRaises(ValueError):
+                read(totals, [23, 1, 31], True)
+            for invalid in (None, [23, 8, 31], [True, 7, 31], [23, 7], [23, 7, 0]):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    read(totals, invalid, hook)
+            for changed in ([24, 7, 31], [23, 7, 32]):
+                self.assertNotEqual(read(totals, changed, hook), (totals, records))
 
     def test_only_completed_receiver_and_recovered_live_phases_count(self):
         for result in ([], [False], [True, True], [1], True):

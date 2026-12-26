@@ -334,9 +334,11 @@ def archive_evidence(base, owner, peer, source, archive, *, converted, live=None
     return result
 
 
-def inventory(env, *, pushed):
+def inventory(env, *, hook_id=None):
     # This database has one imported project and one unrelated empty runner scope.
     # Inspect the queues while the server is stopped, before changing subscriptions.
+    # Equal counts can hide a replaced push or webhook delivery. Keep their IDs
+    # private and bind the persisted event to the pipeline's actual push receipt.
     sql = """SELECT json_build_object(
         'imported', (SELECT count(*) FROM ci_pipelines WHERE imported_history),
         'live', (SELECT count(*) FROM ci_pipelines WHERE NOT imported_history),
@@ -346,15 +348,30 @@ def inventory(env, *, pushed):
         'accepted', (SELECT count(*) FROM project_webhook_events
             WHERE response_status='200' AND request_data->>'object_kind'='push'
               AND request_data->>'after'=(SELECT sha FROM ci_pipelines WHERE NOT imported_history)),
+        'records', (SELECT json_build_array(p.id,h.id,e.id)
+            FROM push_events p JOIN ci_pipelines c ON c.push_receipt=p.receipt AND c.project_id=p.project_id
+            JOIN project_webhooks h ON h.project_id=p.project_id
+            JOIN project_webhook_events e ON e.hook_id=h.id
+            WHERE NOT c.imported_history AND p.branch='main' AND c.branch=p.branch
+              AND p.old_oid=c.before_sha AND p.new_oid=c.sha
+              AND e.request_data->>'before'=p.old_oid AND e.request_data->>'after'=p.new_oid
+              AND e.request_data->>'ref'='refs/heads/main'),
         'queued', (SELECT count(*) FROM pipeline_webhook_deliveries) +
                   (SELECT count(*) FROM system_webhook_deliveries) +
                   (SELECT count(*) FROM integration_deliveries)
     )"""
     totals = json.loads(run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1", "-c", sql, env=env))
-    count = int(pushed)
+    records = totals.pop("records")
+    count = int(hook_id is not None)
     require(totals == {"imported": 1, "live": count, "jobs": 1 + count * len(STATUSES),
-                       "pushes": count, "events": count, "accepted": count, "queued": 0})
-    return totals
+                       "pushes": count, "events": count, "accepted": count, "queued": 0}
+            and all(type(value) is int for value in totals.values()))
+    if hook_id is None:
+        require(records is None)
+    else:
+        require(type(hook_id) is int and isinstance(records, list) and len(records) == 3 and records[1] == hook_id
+                and all(type(value) is int and value > 0 for value in records))
+    return totals, records
 
 
 def converted(directory, env, identity, source, archive, sha, archived, ce_runners):
@@ -384,7 +401,7 @@ def converted(directory, env, identity, source, archive, sha, archived, ce_runne
         with smoke.application(root, env, binary=BINARY) as base:
             hook_id = subscribe(base, owner, project, hook, include_history=True)
         history.receipt(source, json.loads(cli(*command)), "imported")
-        inventory(env, pushed=False)
+        inventory(env)
         stage("converted.history", 1)
         with smoke.application(root, env, binary=BINARY) as base:
             for runner in ce_runners:
@@ -394,9 +411,9 @@ def converted(directory, env, identity, source, archive, sha, archived, ce_runne
             state, before, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "converted")
             subscribe(base, owner, project, hook, include_history=True, existing=hook_id)
             require(archive_evidence(base, owner, peer, source, archive, converted=True, live=before) == archived)
-        totals = inventory(env, pushed=True)
+        snapshot = inventory(env, hook_id=hook_id)
         history.receipt(source, json.loads(cli(*command)), "matched")
-        require(inventory(env, pushed=True) == totals)
+        require(inventory(env, hook_id=hook_id) == snapshot)
         stage("converted.history-replay", 1)
         with smoke.application(root, env, binary=BINARY) as base:
             for runner in ce_runners:
@@ -406,8 +423,8 @@ def converted(directory, env, identity, source, archive, sha, archived, ce_runne
             idle(base, state[4])
             api(base, owner, route, "DELETE", expected=204)
             stage("restarted.verified-jobs", len(state[3]))
-        require(inventory(env, pushed=True) == totals)
-    return before | {"deliveries": hook.deliveries, "trace_recovered": recovered}, totals
+        require(inventory(env, hook_id=hook_id) == snapshot)
+    return before | {"deliveries": hook.deliveries, "trace_recovered": recovered}, snapshot[0]
 
 
 def live_totals(ce, target):

@@ -940,7 +940,10 @@ pushes during the live run. The server stops before each import. The
 driver checks that the queues stay empty, the archived job cannot retry,
 and CE rejects both the drained registration and the worker registration
 when revoked. GitCrab must reject both registrations after import and
-again after restart. The restart must also preserve the job IDs, statuses,
+again after restart. The same push, hook and delivery records must survive
+replay and restart. The driver matches the pipeline's push receipt, project,
+branch and commit range to the stored delivery and reports only counts.
+The restart must also preserve the job IDs, statuses,
 project and pipeline IDs, stages, tags, trace digests and artifact digests.
 On CE, after conversion and after restart, both the job list and the owner's
 job detail must show the untagged job as canceled with no start time,
