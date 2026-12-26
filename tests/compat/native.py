@@ -70,17 +70,33 @@ SUITES = {
 }
 
 
-def rspec_json(raw):
+def rspec_json(raw, pending):
     """Keep IDs, per-example outcomes and counts. Exceptions can contain private request data."""
     data = json.loads(raw)
+    flags = json.loads(pending)
+    if not isinstance(flags, list):
+        raise ValueError("Invalid pending example list")
+    skipped = {}
+    for event in flags:
+        if (not isinstance(event, dict) or set(event) != {"id", "skipped"}
+                or not isinstance(event["id"], str) or type(event["skipped"]) is not bool
+                or event["id"] in skipped):
+            raise ValueError("Invalid pending example")
+        skipped[event["id"]] = event["skipped"]
     results = []
     for row in data["examples"]:
         status = row["status"]
-        if status == "pending" and re.match(r"(?:Temporarily skipped|skip(?:ped)?\b)", row.get("pending_message") or "", re.I):
-            status = "skipped"
-        if not all(isinstance(row[k], str) for k in ("id", "full_description", "status")):
+        if not all(isinstance(row[k], str) for k in ("id", "full_description")) or status not in (
+                "passed", "failed", "pending"):
             raise ValueError("Invalid RSpec result")
+        if status == "pending":
+            if row["id"] not in skipped:
+                raise ValueError("Missing pending example")
+            if skipped.pop(row["id"]):
+                status = "skipped"
         results.append({"id": row["id"], "full_description": row["full_description"], "status": status})
+    if skipped:
+        raise ValueError("Unexpected pending example")
     counts = ("example_count", "failure_count", "pending_count", "errors_outside_of_examples_count")
     return {"results": results, "summary": {k: data["summary"].get(k) for k in counts},
             "rspec_json_sha256": hashlib.sha256(raw).hexdigest()}
@@ -141,9 +157,11 @@ def main(args):
         with (tmp/".forge-qa.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             evidence = root / "rspec.json"
+            pending = root / "pending.json"
             command = [ruby, bundle, "exec", "ruby", "bin/qa", "Test::Instance::All", base, "--",
                        *initialization, "--seed", "20261", "--format", "progress", "--format", "json",
-                       "--out", str(evidence), *specs]
+                       "--out", str(evidence), "--require", str(Path(__file__).with_name("qa_pending.rb").resolve()),
+                       "--format", "GitCrabQAPending", "--out", str(pending), *specs]
             result = subprocess.run(command, cwd=qa, env=env, text=True, errors="replace",
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
         log = result.stdout
@@ -159,7 +177,7 @@ def main(args):
                   "specs": specs, "group_visibility":args.group_visibility, "exit": result.returncode, "rspec": summary}
         report["mode"] = "upstream_qa_with_preload" if args.preload_user else "upstream_qa"
         try:
-            report.update(rspec_json(evidence.read_bytes()))
+            report.update(rspec_json(evidence.read_bytes(), pending.read_bytes()))
         except (OSError, KeyError, TypeError, ValueError, AttributeError):
             report["evidence_error"] = "Missing or malformed RSpec JSON"
         if args.preload_user:
