@@ -73,6 +73,8 @@ The separate crash replay writes to an isolated GitLab CE 19.6.2 instance and sc
 cargo test --locked --test server -- --ignored --exact migration_rehearsal::rollback::replay_confirmed_writes_after_a_crash
 ```
 
+For a fresh, isolated CE lab on Linux, run `python3 deploy/test-ce-rollback.py baseline` with Docker Compose and the same PostgreSQL and Rust prerequisites. The manual **Isolated CE rollback rehearsal** workflow runs only on main. Each job uses the pinned reference image, fresh volumes, an internal Docker network and a private loopback relay. It creates its own disposable credentials, checks the CE revision, requires one passing case with zero skipped tests, and checks container, volume and network cleanup. It publishes only aggregate evidence and never uploads raw test output. A missing lab or failed cleanup fails the job.
+
 GitCrab keeps the `forge-server` Cargo target and `FORGE_BIN` variable for compatibility with existing scripts. To use the installed command name in a local build, link the debug binary as `gitcrab`.
 
 ```sh
