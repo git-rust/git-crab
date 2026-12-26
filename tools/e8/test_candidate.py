@@ -99,8 +99,11 @@ class Evidence(unittest.TestCase):
         self.assertNotIn(candidate.digest(["forge_to_ce", 0]), json.dumps(result))
 
     def test_no_credit_for_legacy_receipt_or_unmeasured_target(self):
-        self.assertEqual(candidate.summary(self.report, self.bound, self.rows, self.rows,
-                                           access=self.receipt["effective_access"])["verdict"], "NO-GO")
+        self.assertEqual(self.verdict()["verdict"], "GO")
+        legacy = candidate.summary(self.report, self.bound, self.rows, self.rows,
+                                   access=self.receipt["effective_access"], capacity_status="within_profile")
+        self.assertFalse(legacy["checks"]["recovery"])
+        self.assertEqual(legacy["verdict"], "NO-GO")
         for target, expected in ((None, "open"), (9, "missed")):
             self.recovery["target_ms"] = target
             result = self.verdict()
@@ -403,22 +406,33 @@ class Evidence(unittest.TestCase):
             self.evaluate_receipt(access_log=path)
 
     def test_requires_access_from_all_three_phases_on_the_same_candidate(self):
+        self.attach_capacity()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+
+        def check_rejection():
+            result = self.evaluate_receipt()
+            self.assertEqual(result["capacity"], "within_profile")
+            self.assertFalse(result["checks"]["effective_access"])
+            self.assertEqual(result["verdict"], "NO-GO")
+
         complete = self.receipt.pop("effective_access")
-        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        with self.subTest(missing="effective_access"):
+            check_rejection()
         for key in ("run_id", "revision", "binary_sha256", "fixtures_sha256", "clients_sha256", "ce_revision"):
             with self.subTest(key=key):
                 evidence = deepcopy(complete)
                 self.receipt["effective_access"] = evidence
                 evidence["candidate"][key] = "other"
-                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+                check_rejection()
         for phase in ("source", "converted", "restored"):
-            with self.subTest(phase=phase):
-                evidence = deepcopy(complete)
-                self.receipt["effective_access"] = evidence
-                evidence[phase]["observations"].pop()
-                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
-                del evidence[phase]
-                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+            evidence = deepcopy(complete)
+            self.receipt["effective_access"] = evidence
+            evidence[phase]["observations"].pop()
+            with self.subTest(phase=phase, missing="observation"):
+                check_rejection()
+            del evidence[phase]
+            with self.subTest(phase=phase, missing="phase"):
+                check_rejection()
 
     def test_recomputes_revocation_without_publishing_private_observations(self):
         self.attach_capacity()
@@ -437,6 +451,8 @@ class Evidence(unittest.TestCase):
         self.assertNotIn("private-note", json.dumps(result))
 
     def test_access_drift_is_counted_separately_from_a_changed_grant(self):
+        self.attach_capacity()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
         rows = self.receipt["effective_access"]["converted"]["observations"]
         outsider = next(r for r in rows if r["actor"] == "outsider" and r["transport"] == "graphql")
         outsider.update(status=200, representation="masked")
@@ -449,6 +465,7 @@ class Evidence(unittest.TestCase):
         member = next(r for r in rows if r["role"] == "inherited_reporter")
         member.update(actual="deny", status=403, representation="denied", effect="hidden")
         result = self.evaluate_receipt()
+        self.assertFalse(result["checks"]["effective_access"])
         self.assertEqual(result["verdict"], "NO-GO")
         self.assertEqual(result["effective_access"]["lost_permissions"], 1)
 
