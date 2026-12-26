@@ -151,10 +151,11 @@ class Capacity(unittest.TestCase):
             if kind == "wrong_install":
                 self.record["profile_sha256"] = "0" * 64
             with self.subTest(kind=kind):
-                try:
+                if kind in ("oom", "budget"):
                     self.assertEqual(self.evaluate()["status"], "failed")
-                except ValueError:
-                    pass
+                else:
+                    with self.assertRaises(ValueError):
+                        self.evaluate()
 
     def test_signals_are_ordered_by_measurement_and_require_offsets(self):
         obs = self.record["rounds"]["A"]["load"]
