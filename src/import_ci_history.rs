@@ -109,6 +109,34 @@ struct Job {
     artifacts: Vec<Artifact>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trigger: Option<SourceTrigger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unarchived_trace: Option<UnarchivedTrace>,
+}
+
+/// A completed job can still have a live trace in the CE builds store.
+/// Its filename is derived from the verified job, never supplied by a row.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UnarchivedTrace {
+    project_id: i64,
+    partition_id: i64,
+    pipeline_id: i64,
+    job_id: i64,
+    size: usize,
+    sha256: String,
+}
+
+impl UnarchivedTrace {
+    fn bytes(&self, directory: &File) -> Result<Vec<u8>> {
+        ensure!(self.size <= TRACE_LIMIT, "unarchived CI trace is too large");
+        staged_bytes(
+            directory,
+            format!("{}.log", self.job_id),
+            self.size,
+            &self.sha256,
+        )
+        .with_context(|| format!("verify unarchived trace for job {}", self.job_id))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -262,6 +290,28 @@ impl Pipeline {
     }
 }
 
+fn staged_bytes(directory: &File, filename: String, size: usize, sha256: &str) -> Result<Vec<u8>> {
+    let fd = openat(
+        directory,
+        filename,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?;
+    let file = File::from(fd);
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() == size as u64 && size <= ZIP_LIMIT,
+        "expected regular file with declared size"
+    );
+    let mut data = Vec::new();
+    file.take(size as u64 + 1).read_to_end(&mut data)?;
+    ensure!(
+        data.len() == size && format!("{:x}", Sha256::digest(&data)) == sha256,
+        "staged CI payload differs from declared size or SHA-256"
+    );
+    Ok(data)
+}
+
 impl Artifact {
     fn file_type(&self) -> Option<&'static str> {
         match self.kind {
@@ -272,27 +322,13 @@ impl Artifact {
     }
 
     fn bytes(&self, directory: &File) -> Result<Vec<u8>> {
-        let fd = openat(
+        let data = staged_bytes(
             directory,
             format!("{}.bin", self.id),
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-            Mode::empty(),
+            self.size,
+            &self.sha256,
         )
-        .with_context(|| format!("open bytes for source CI artifact {}", self.id))?;
-        let file = File::from(fd);
-        let meta = file.metadata()?;
-        ensure!(
-            meta.is_file() && meta.len() == self.size as u64,
-            "source artifact {} must be regular and have its declared size",
-            self.id
-        );
-        let mut data = Vec::new();
-        file.take(self.size as u64 + 1).read_to_end(&mut data)?;
-        ensure!(
-            data.len() == self.size && format!("{:x}", Sha256::digest(&data)) == self.sha256,
-            "source artifact {} differs from its declared size or SHA-256",
-            self.id
-        );
+        .with_context(|| format!("verify source CI artifact {}", self.id))?;
         if self.kind == 1 {
             let zip = zip::ZipArchive::new(Cursor::new(&data))
                 .with_context(|| format!("source artifact {} is not a ZIP archive", self.id))?;
@@ -323,13 +359,16 @@ async fn insert_job(
         .as_ref()
         .map(|trigger| crate::ci::historical_child_include(&trigger.include.local))
         .transpose()?;
-    let trace = job
-        .artifacts
-        .iter()
-        .find(|file| file.kind == 3)
-        .map(|file| file.bytes(directory))
-        .transpose()?
-        .unwrap_or_default();
+    let trace = if let Some(trace) = &job.unarchived_trace {
+        trace.bytes(directory)?
+    } else {
+        job.artifacts
+            .iter()
+            .find(|file| file.kind == 3)
+            .map(|file| file.bytes(directory))
+            .transpose()?
+            .unwrap_or_default()
+    };
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO ci_jobs
          (id,pipeline_id,name,stage,stage_index,script,after_script,tags,status,created_at,
@@ -431,6 +470,13 @@ async fn import_pipeline(
                         .all(|(source, target)| source == target),
                 "existing CI import uses different IDs; repeat without --preserve-source-ids"
             );
+        }
+        for trace in pipeline
+            .jobs
+            .iter()
+            .filter_map(|job| job.unarchived_trace.as_ref())
+        {
+            trace.bytes(directory)?;
         }
         for file in pipeline
             .jobs

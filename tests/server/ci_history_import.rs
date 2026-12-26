@@ -227,6 +227,13 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     scheduled["pipeline_schedule_id"] = json!(55);
     scheduled["jobs"][0]["id"] = json!(10);
     scheduled["jobs"][0]["artifacts"] = json!([]);
+    let live_trace = b"private pending CE trace\n";
+    let live_path = files.join("10.log");
+    scheduled["jobs"][0]["unarchived_trace"] = json!({
+        "project_id":93,"partition_id":100,"pipeline_id":9,"job_id":10,
+        "size":live_trace.len(),"sha256":format!("{:x}",Sha256::digest(live_trace))
+    });
+    fs::write(&live_path, live_trace).unwrap();
     let source = root.join("history.ndjson");
     let import = |source: &Path| {
         let mut command = db.forge();
@@ -264,6 +271,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
                 "HISTORY_TEST",
                 "secret filename",
                 "secret stage",
+                "private pending CE trace",
             ] {
                 assert!(!text.contains(hidden));
             }
@@ -375,7 +383,50 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let schedule_id = schedule_report["schedules"][0]["schedule_id"]
         .as_i64()
         .unwrap();
+    // A successful build without an archived trace needs evidence of
+    // pending log bytes. Never synthesize an empty trace or attach another job.
+    let bad_trace = |run: &Value, reason: &str| {
+        fs::write(&blocked, format!("{pipeline}\n{run}\n")).unwrap();
+        assert_eq!(preview(&mut import(&blocked), false)["blockers"][reason], 1);
+        refused(&mut import(&blocked));
+        assert_eq!(before_import(), untouched);
+    };
+    let mut missing = scheduled.clone();
+    missing["jobs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("unarchived_trace");
+    bad_trace(&missing, "missing_job_trace");
+    for key in ["project_id", "partition_id", "pipeline_id", "job_id"] {
+        let mut wrong = scheduled.clone();
+        wrong["jobs"][0]["unarchived_trace"][key] = json!(711);
+        bad_trace(&wrong, "unarchived_trace_mismatch");
+    }
+    let mut oversized = scheduled.clone();
+    oversized["jobs"][0]["unarchived_trace"]["size"] = json!(8 * 1024 * 1024 + 1);
+    bad_trace(&oversized, "unarchived_trace_too_large");
+    let mut both = scheduled.clone();
+    both["jobs"][0]["artifacts"] = json!([asset(16, 3, None, "job.log", trace)]);
+    bad_trace(&both, "unexpected_unarchived_trace");
+    fs::remove_file(&live_path).unwrap();
+    bad_trace(&scheduled, "missing_unarchived_trace");
+    let elsewhere = root.join("other.log");
+    fs::write(&elsewhere, live_trace).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &live_path).unwrap();
+    bad_trace(&scheduled, "invalid_unarchived_trace_bytes");
+    fs::remove_file(&live_path).unwrap();
+    fs::write(&live_path, live_trace).unwrap();
+    // Never-started jobs legitimately have no log file.
+    missing["jobs"][0]["status"] = json!("skipped");
+    missing["jobs"][0]["started_at"] = Value::Null;
+    fs::write(&blocked, format!("{missing}\n")).unwrap();
+    assert_eq!(
+        preview(&mut import(&blocked), true)["counts"]["never_started_without_trace"],
+        1
+    );
     let ready = preview(&mut import(&source), true);
+    assert_eq!(ready["counts"]["archived_traces"], 2);
+    assert_eq!(ready["counts"]["unarchived_traces"], 1);
     assert_eq!(ready["counts"]["new_pipelines"], 3);
     assert_eq!(before_import(), untouched);
     let report: Value = serde_json::from_slice(&checked(&mut import(&source))).unwrap();
@@ -390,6 +441,25 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let push_id = report["pipelines"][1]["target_id"].as_i64().unwrap();
     assert_eq!(report["pipelines"][2]["action"], "imported");
     let scheduled_id = report["pipelines"][2]["target_id"].as_i64().unwrap();
+    let scheduled_job = report["pipelines"][2]["jobs"]["10"].as_i64().unwrap();
+    let mut modified_trace = live_trace.to_vec();
+    modified_trace[0] ^= 1;
+    fs::write(&live_path, &modified_trace).unwrap();
+    assert_eq!(
+        preview(&mut import(&source), false)["blockers"]["invalid_unarchived_trace_bytes"],
+        1
+    );
+    refused(&mut import(&source));
+    let mut changed = scheduled.clone();
+    changed["jobs"][0]["unarchived_trace"]["sha256"] =
+        json!(format!("{:x}", Sha256::digest(&modified_trace)));
+    fs::write(&blocked, format!("{changed}\n")).unwrap();
+    assert_eq!(
+        preview(&mut import(&blocked), false)["blockers"]["source_pipeline_changed"],
+        1
+    );
+    refused(&mut import(&blocked));
+    fs::write(&live_path, live_trace).unwrap();
     fs::write(&archive_file, &modified).unwrap();
     refused(&mut import(&source));
     fs::write(&archive_file, &archive).unwrap();
@@ -866,6 +936,10 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     point_tag(original.trim());
     checked(&mut preserve());
     let observe = |base: &str| {
+        let url = format!("{project}/jobs/{scheduled_job}/trace");
+        let downloaded = download(base, &url, &reporter_auth, 200);
+        assert!(downloaded == live_trace);
+        download(base, &url, &outsider, 404);
         let path = format!("{project}/pipelines/81");
         let run = json_get(base, &path, &reporter_auth);
         assert_eq!(run["iid"], 41);

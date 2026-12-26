@@ -24,7 +24,10 @@ SQL
     owner=$(jq -er .owner.username "$E7_CE_CREDS")
     local import=("$FORGE_BIN" import-ci-history --owner "$owner" --name "$E7_LABEL-ci"
         --source-instance "$E7_LABEL" --source-project "$project" --preserve-source-ids
-        --source "$work/pipelines" --files "$work/files")
+        --source "$work/import.ndjson" --files "$work/files")
+    "${import[@]}" --preflight > "$work/preflight"
+    jq -e --slurpfile m "$work/manifest" '
+      .passed and ((.counts.unarchived_traces // 0)==$m[0].unarchived)' "$work/preflight" >/dev/null
     "${import[@]}" > "$work/first"
     "${import[@]}" > "$work/retry"
     jq -e --slurpfile m "$work/manifest" '
@@ -33,35 +36,12 @@ SQL
       all(.pipelines[]; .source_id==.target_id and .action=="matched" and
           (.jobs|length)==2 and all(.jobs|to_entries[]; (.key|tonumber)==.value))' "$work/retry" >/dev/null
 
-    # CE queues the transition from a live log to a trace artifact after completion.
-    # Fill only those empty traces. A different existing value fails reconciliation.
-    {
-        cat <<'SQL'
-BEGIN;
-CREATE TEMP TABLE live (job_id bigint PRIMARY KEY, bytes text) ON COMMIT DROP;
-COPY live FROM STDIN;
-SQL
-        while read -r job; do
-            printf '%s\t' "$job"
-            base64 -w0 "$work/files/$job.log"
-            printf '\n'
-        done < <(jq -r '.jobs[]|select(.pending)|.id' "$work/manifest")
-        cat <<'SQL'
-\.
-UPDATE ci_jobs j SET trace=decode(live.bytes,'base64')
-FROM live,ci_pipelines p JOIN projects project ON project.id=p.project_id
-WHERE j.pipeline_id=p.id AND p.imported_history AND project.api_id=:'project'::bigint
-  AND j.id=live.job_id AND octet_length(j.trace)=0;
-COMMIT;
-SQL
-    } | db -v project="$project"
-
     # Preserve CE's verified index in private recovery storage. Forge serves the ZIP itself.
     mkdir "$work/metadata"
     while read -r id; do
         mv "$work/files/$id.bin" "$work/metadata/$id.gz"
     done < <(jq -r '.jobs[].metadata.id // empty' "$work/manifest")
-    (cd "$work" && sha256sum manifest pipelines metadata/* queues/* queue.json > SHA256SUMS)
+    (cd "$work" && sha256sum manifest pipelines import.ndjson metadata/* queues/* queue.json > SHA256SUMS)
 }
 
 verify_rows() {

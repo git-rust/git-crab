@@ -510,7 +510,7 @@ PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 -v pipeline_id=5 \
   -f scripts/export-project-ci-history.sql > ci-history.ndjson
 ```
 
-Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. A trace can reside in `builds.tar.gz` before archival. Use an archived trace from `artifacts.tar.gz` for import. Stage each file as `<artifact ID>.bin`. Supported payloads include ZIP archives and gzip JUnit reports up to 16 MiB each, plus archived traces up to 8 MiB. Check the report for skipped metadata and unsupported files.
+Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage each archived file from `artifacts.tar.gz` as `<artifact ID>.bin`. Supported payloads include ZIP archives and gzip JUnit reports up to 16 MiB each, plus traces up to 8 MiB. Check the report for skipped metadata and unsupported files.
 
 - Select completed branch or tag pipelines from `api`, `push` or `schedule` and finished jobs. Require the commit to be reachable from the imported branch. A tag must resolve to that exact commit, including on replay. A branch of the same name cannot substitute for a tag.
 - For scheduled history, import the schedule first with `import-ci-schedules`, the same source instance and project, and the user map. Use full branch or tag refs and `raw=false` for schedule variables. GitCrab creates disabled schedules. A missing or deleted schedule mapping blocks the initial history import.
@@ -526,7 +526,9 @@ gitcrab import-ci-history \
 
 Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
 
-Only local storage with default artifact access is supported. Preserve restricted access by treating other access levels as blockers. Metadata sidecars are counted as skipped. An export that lacks any trace record cannot establish whether a live log still needs archival. Verify that separately before importing.
+Only local storage with default artifact access is supported. Preserve restricted access by treating other access levels as blockers. Metadata sidecars are counted as skipped. A completed build needs its archived trace (artifact type 3) or an independently verified pending trace. Bridges and unstarted skipped or canceled jobs without an assigned runner need no trace.
+
+When CE has completed a job but has yet to archive the log, verify the bytes in `builds.tar.gz` against the job trace read at the same frozen checkpoint. Save them as `<job ID>.log` beside the staged artifacts. In a separate copy of the pipeline export, add `unarchived_trace` to that job with numeric `project_id`, `partition_id`, `pipeline_id`, `job_id`, byte `size` and lowercase hex `sha256`. Keep the original export and source checksums. Missing or duplicate logs, ambiguous job IDs, changed bytes, and supplying both trace forms block import. Never substitute an empty file for a missing log. The verified trace is written in the same transaction as the job. On replay GitCrab rechecks the supplied bytes without overwriting local changes.
 
 Compare source and target IDs and IIDs, trigger type, owner, SHA, job results, parent links, reports, traces and retention. Verify that users can read permitted history and cannot retry imported jobs. A replay must respect local deletions and avoid new jobs or webhook deliveries. Check unauthenticated downloads explicitly, since CE and GitCrab can return different denial codes.
 

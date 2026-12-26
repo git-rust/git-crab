@@ -100,6 +100,52 @@ impl Check {
         }
     }
 
+    fn trace(&mut self, pipeline: &Pipeline, job: &Job, directory: Option<&File>) {
+        let archived = job.artifacts.iter().any(|file| file.kind == 3);
+        let id = Some(job.id);
+        let Some(trace) = &job.unarchived_trace else {
+            if archived {
+                self.count("archived_traces");
+            } else if job.kind == "Ci::Build" {
+                if matches!(job.status.as_str(), "skipped" | "canceled")
+                    && job.started_at.is_none()
+                    && job.runner_id.is_none()
+                {
+                    self.count("never_started_without_trace");
+                } else {
+                    self.block("missing_job_trace", id);
+                }
+            }
+            return;
+        };
+        self.count("unarchived_traces");
+        if archived || job.kind != "Ci::Build" {
+            self.block("unexpected_unarchived_trace", id);
+        } else if trace.project_id != pipeline.project_id
+            || trace.partition_id != pipeline.partition_id
+            || trace.pipeline_id != pipeline.id
+            || trace.job_id != job.id
+            || !lower_hex(&trace.sha256, 64)
+        {
+            self.block("unarchived_trace_mismatch", id);
+        } else if trace.size > TRACE_LIMIT {
+            self.block("unarchived_trace_too_large", id);
+        } else if let Some(directory) = directory {
+            if let Err(error) = trace.bytes(directory) {
+                let reason = if error.downcast_ref::<rustix::io::Errno>()
+                    == Some(&rustix::io::Errno::NOENT)
+                {
+                    "missing_unarchived_trace"
+                } else {
+                    "invalid_unarchived_trace_bytes"
+                };
+                self.block(reason, id);
+            }
+        } else {
+            self.block("missing_unarchived_trace", id);
+        }
+    }
+
     fn jobs(&mut self, pipeline: &Pipeline, batch: &mut Batch, preserve: bool) {
         let mut names = BTreeSet::new();
         let mut job_ids = BTreeSet::new();
@@ -155,6 +201,7 @@ impl Check {
             {
                 self.block("invalid_job_dates", id);
             }
+            self.trace(pipeline, job, batch.directory.as_ref());
             let mut types = BTreeSet::new();
             for file in &job.artifacts {
                 if file.id <= 0 || !types.insert(file.kind) {
@@ -283,8 +330,12 @@ impl Check {
         }
         let mut jobs = BTreeSet::new();
         let mut files = BTreeSet::new();
+        let mut logs = BTreeSet::new();
         for pipeline in batch.pipelines.values() {
             for job in &pipeline.jobs {
+                if job.unarchived_trace.is_some() && !logs.insert(job.id) {
+                    self.block("duplicate_staged_trace", Some(job.id));
+                }
                 if !jobs.insert((pipeline.partition_id, job.id)) {
                     self.block("duplicate_partition_job", Some(job.id));
                 }
@@ -618,6 +669,14 @@ fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
         zip.write_all(&vec![0; size]).unwrap();
         zip.finish().unwrap().into_inner()
     }
+    fn junit_bytes(extra: usize) -> Vec<u8> {
+        let mut gzip = flate2::GzBuilder::new()
+            .extra(vec![0; extra])
+            .write(Vec::new(), flate2::Compression::none());
+        gzip.write_all(b"<testsuite/>").unwrap();
+        gzip.write_all(&vec![b' '; ZIP_LIMIT - 32768]).unwrap();
+        gzip.finish().unwrap()
+    }
     let dir = tempfile::tempdir().unwrap();
     let folder = File::open(dir.path()).unwrap();
     for (kind, format, limit, mut data) in [
@@ -628,6 +687,12 @@ fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
             zip_bytes(ZIP_LIMIT - zip_bytes(0).len()),
         ),
         (3, None, TRACE_LIMIT, vec![0; TRACE_LIMIT]),
+        (
+            4,
+            Some(3),
+            ZIP_LIMIT,
+            junit_bytes(1 + ZIP_LIMIT - junit_bytes(1).len()),
+        ),
     ] {
         for extra in 0..=1 {
             if extra == 1 {
@@ -643,6 +708,18 @@ fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
             .unwrap();
             let mut check = Check::default();
             check.artifact(&artifact, Some(&folder));
+            if kind == 3 {
+                fs::write(dir.path().join("7.log"), &data).unwrap();
+                let trace = UnarchivedTrace {
+                    project_id: 93,
+                    partition_id: 100,
+                    pipeline_id: 5,
+                    job_id: 7,
+                    size: data.len(),
+                    sha256: artifact.sha256.clone(),
+                };
+                assert_eq!(trace.bytes(&folder).is_ok(), extra == 0);
+            }
             assert_eq!(check.blockers.len(), extra);
             assert_eq!(
                 check
