@@ -136,6 +136,18 @@ Maintain one mapping per `(source_instance, source_type, source_id)`. Record the
 3. Use [export-project-identities.sql](../scripts/export-project-identities.sql) and `prepare-export-relation` to recover IDs missing from portable exports of labels, milestones, issues and merge requests. Require an unambiguous match from the same snapshot. Import dependencies before references. Use `audit-project-export` to compare counts with surviving import records. List missing and unsupported objects separately. Before switching, run the [strict check](#check-that-nothing-was-lost).
 4. Verify old and new URLs and Git refs after any transfer through `PUT /api/v4/projects/:id/transfer`. Check group redirects separately. Numeric IDs can already belong to unrelated target projects. Update clients to use the map unless you preserve the source IDs.
 
+### Preserve public user IDs on an offline target
+
+For a dedicated target that needs the same numeric user URLs, run
+`gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson --preserve-source-user-ids`.
+Use the same option on every retry. By default GitCrab allocates local numbers and records a source mapping.
+
+The option locks out account writes during the transaction. It preserves the source number for new users and restricted authors. Every prior or explicit mapping must already have the requested number.
+Choose a valid local name with `--existing` for restricted authors without a usable name.
+A collision, a mismatched mapping or an exhausted sequence stops the entire import before it emits a mapping.
+Existing accounts keep their numbers. The next local allocation stays above the highest stored user ID.
+This option affects the standalone account conversion command only. Direct database exchange still requires compatible schemas.
+
 ### Restricted accounts
 
 `import-accounts` keeps the authors of old issues, comments and pipelines without giving them access.
