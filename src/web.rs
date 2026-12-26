@@ -934,7 +934,28 @@ pub async fn revision(
     }
     if matches!(kind.as_str(), "issues" | "work_items") && reference != "new" {
         let actor = crate::v4::viewer(&app, &headers).await?;
-        let iid = reference
+        // A refresh in CE's design viewer requests the nested Vue route
+        // directly. Keep issue aliases and other subpaths unchanged.
+        let (number, design, version) = match (kind.as_str(), reference.split_once("/designs/")) {
+            ("work_items", Some((number, file))) => {
+                if file.is_empty()
+                    || file.contains(['/', '\\'])
+                    || file.chars().any(char::is_control)
+                {
+                    return Err(missing());
+                }
+                #[derive(serde::Deserialize)]
+                struct DesignQuery {
+                    version: Option<i64>,
+                }
+                let axum::extract::Query(query) =
+                    axum::extract::Query::<DesignQuery>::try_from_uri(&uri)
+                        .map_err(|_| missing())?;
+                (number, Some(file), query.version)
+            }
+            _ => (reference.as_str(), None, None),
+        };
+        let iid = number
             .parse::<i64>()
             .ok()
             .filter(|id| *id > 0)
@@ -945,12 +966,16 @@ pub async fn revision(
              JOIN LATERAL forge_readable_issues($1,p.id) i ON i.iid=$4
              WHERE p.id=forge_project_for_route($2,$3)
                AND (p.direct_level IS NOT NULL OR p.group_level IS NOT NULL
-                    OR (p.visibility='public' AND NOT i.confidential))",
+                    OR (p.visibility='public' AND NOT i.confidential))
+               AND ($5::text IS NULL OR EXISTS(
+                    SELECT FROM forge_issue_designs($1,p.id,i.id,$6) d WHERE d.filename=$5))",
         )
         .bind(&actor)
         .bind(&owner)
         .bind(&name)
         .bind(iid)
+        .bind(design)
+        .bind(version)
         .fetch_optional(&app.db)
         .await
         .map_err(internal)?;
@@ -966,12 +991,16 @@ pub async fn revision(
             .await;
         };
         if kind == "issues" || current != owner {
-            return Ok(work_item_redirect(
-                &current,
-                &name,
-                &format!("/{iid}"),
-                uri.query(),
-            ));
+            let suffix = match design {
+                Some(file) => crate::v4::web_repository::stock_shell::with_path(
+                    &app.origin,
+                    [iid.to_string().as_str(), "designs", file],
+                )?
+                .path()
+                .to_owned(),
+                None => format!("/{iid}"),
+            };
+            return Ok(work_item_redirect(&current, &name, &suffix, uri.query()));
         }
         return crate::v4::web_repository::stock_lists::work_items(
             &app,
