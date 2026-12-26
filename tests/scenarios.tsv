@@ -179,9 +179,10 @@ compat.project_summary.browser	tests/compat/project_summary.py	packaged	3	readme
 compat.public_projects	tests/compat/public_projects.py	manual	1	public-projects	temp	local,ssh	-	-
 compat.public_tracking	tests/compat/public_tracking.py	manual	1	public-issue-references	files	python	-	-
 compat.qa_catalog	tests/compat/qa_catalog.py	manual	1	qa-catalog	files	python	-	--declarations <declarations> --output <output>
+compat.qa_report	tests/compat/qa_report.py	helper	0	upstream/qa	files	python	compat.replacement_report	-
 compat.registry_auth	tests/compat/registry_auth.py	manual	1	registry-auth	external	local	-	--registry <registry>
 compat.registry_visibility	tests/compat/registry_visibility.py	manual	1	registry-visibility	temp	local	-	-
-compat.replacement_report	tests/compat/replacement_report.py	manual	1	replacement-report	external	ce-source,ce-tools,local	-	--ce-base <ce-base> --ce-actors <ce-actors> --ce-qa-group <ce-qa-group> --upstream <upstream> --output <output>
+compat.replacement_report	tests/compat/replacement_report.py	manual	1	replacement-report	external	ce-source,ce-tools,local	-	--ce-base <ce-base> --ce-actors <ce-actors> --ce-qa-group <ce-qa-group> --upstream <upstream> --output <output> --declarations <declarations> --round <A-or-B> --run-id <run-id>
 compat.rest_contract_catalog	tests/compat/rest_contract_catalog.py	helper	0	rest-contract-catalog	caller	python	import	-
 compat.retry_jobs	tests/compat/retry_jobs.py	manual	1	retry-jobs	runner	local,runner	-	-
 compat.route_inventory	tests/compat/route_inventory.py	manual	1	rest/routes	files	python	-	<ce>
@@ -201,6 +202,7 @@ compat.runner_trace_resume	tests/compat/runner_trace_resume.py	manual	1	runner/t
 compat.source_load	tests/compat/source_load.py	manual	1	source-load	external	ce-source	-	--upstream <upstream>
 compat.tag_pipelines	tests/compat/tag_pipelines.py	manual	1	tag-pipelines	temp	local	-	-
 compat.test_ci_manual_bridge	tests/compat/test_ci_manual_bridge.py	pr	3	test-ci-manual-bridge	fixture	python	-	-
+compat.test_qa_report	tests/compat/test_qa_report.py	pr	13	upstream/qa	fixture	python	-	-
 compat.test_route_inventory	tests/compat/test_route_inventory.py	manual	5	rest/routes	fixture	python	-	-
 compat.test_tracking	tests/compat/test_tracking.py	manual	4	public-issue-references	fixture	python	-	-
 compat.user_directory	tests/compat/user_directory.py	manual	1	user-directory	temp	local	-	-
