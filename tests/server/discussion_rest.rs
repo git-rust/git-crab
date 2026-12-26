@@ -154,6 +154,43 @@ fn issue_note_type_and_resolution_match_through_both_paths() {
     });
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_request_simple_view_has_only_the_ce_fields() {
+    with_project(|api, outsider, project| {
+        let mr = merge_request(api, project, "Review the guide");
+        let list = format!("{project}/merge_requests");
+        let simple = format!("{list}?view=simple");
+        outsider.expect("GET", &simple, None, 404);
+        let full = api.get(&list);
+        assert_eq!(full[0]["id"], api.get(&mr)["id"]);
+        assert!(full[0].get("author").is_some());
+        let keys = [
+            "id",
+            "iid",
+            "project_id",
+            "title",
+            "description",
+            "state",
+            "created_at",
+            "updated_at",
+            "web_url",
+        ];
+        for _ in 0..2 {
+            let rows = api.get(&simple);
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            let item = rows[0].as_object().unwrap();
+            assert_eq!(item.len(), keys.len());
+            for key in keys {
+                assert_eq!(item.get(key).unwrap(), &full[0][key], "{key}");
+            }
+        }
+        let restored = api.get(&list);
+        assert_eq!(restored[0]["id"], full[0]["id"]);
+        assert_eq!(restored[0]["author"], full[0]["author"]);
+    });
+}
+
 fn merge_request(api: Api, project: &str, description: &str) -> String {
     api.post(
         &format!("{project}/repository/commits"),
