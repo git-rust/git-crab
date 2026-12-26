@@ -136,6 +136,14 @@ Maintain one mapping per `(source_instance, source_type, source_id)`. Record the
 3. Use [export-project-identities.sql](../scripts/export-project-identities.sql) and `prepare-export-relation` to recover IDs missing from portable exports of labels, milestones, issues and merge requests. Require an unambiguous match from the same snapshot. Import dependencies before references. Use `audit-project-export` to compare counts with surviving import records. List missing and unsupported objects separately. Before switching, run the [strict check](#check-that-nothing-was-lost).
 4. Verify old and new URLs and Git refs after any transfer through `PUT /api/v4/projects/:id/transfer`. Check group redirects separately. Numeric IDs can already belong to unrelated target projects. Update clients to use the map unless you preserve the source IDs.
 
+### Preserve group IDs during a direct import
+
+By default `import-groups` assigns local namespace IDs. To keep every source group ID, stop GitCrab and add `--preserve-source-group-ids --source-instance ce-lab` to the direct import. Use a stable label for the frozen source and retry with the same options. Record the source label and the ID map separately. This option does not change `run-migration` or assign personal namespace IDs.
+
+Rehearse on a clean target after importing accounts. Personal namespaces and groups share the same ID space. An occupied ID, a prior import of a source ID or an ID that leaves no room for the next allocation stops the entire tree. Do not renumber a personal namespace or overwrite a remapped import. Use the normal mapping mode if the ranges overlap.
+
+A retry verifies the tree receipt, owner access, paths and IDs, even without `--users`. The source label is included in the fingerprint. The receipt is removed if the group is deleted, so it cannot reserve a deleted ID. Keep the target offline through verification and use a clean target after deletion or conflicting receipts.
+
 ### Restricted accounts
 
 `import-accounts` keeps the authors of old issues, comments and pipelines without giving them access.

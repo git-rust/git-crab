@@ -29,6 +29,18 @@ pub struct Options {
     /// Optional destination group owned by the local account.
     #[arg(long)]
     parent: Option<String>,
+    /// Require the original namespace IDs for the entire tree. Stop the server first.
+    #[arg(long, requires = "source_instance")]
+    preserve_source_group_ids: bool,
+    /// Stable source label for retries that preserve group IDs.
+    #[arg(long, requires = "preserve_source_group_ids")]
+    source_instance: Option<String>,
+}
+
+impl Options {
+    pub(crate) fn preserves_ids(&self) -> bool {
+        self.preserve_source_group_ids
+    }
 }
 
 #[derive(Deserialize)]
@@ -228,13 +240,30 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
         order.push((depth, id));
     }
     order.sort_unstable();
-    let digest = import_export::fingerprint(&(&options.owner, &groups))?;
+    let preserve = options.preserves_ids();
+    let digest = if let Some(instance) = &options.source_instance {
+        import_export::validate_source_instance(instance)?;
+        ensure!(
+            !groups.contains_key(&i64::MAX),
+            "source group ID exhausts the namespace ID sequence"
+        );
+        // A remapped import has no source label and cannot prove identity on replay.
+        import_export::fingerprint(&("source-group-ids-v1", instance, &options.owner, &groups))?
+    } else {
+        import_export::fingerprint(&(&options.owner, &groups))?
+    };
     let mut report = import_members::Report::default();
     let mut tx = db.begin().await?;
     groups::lock(&mut tx)
         .await
         .map_err(|err| anyhow::anyhow!(err.1))?;
     import_accounts::lock(&mut tx).await?;
+    if preserve {
+        // Personal and group namespaces allocate from the same sequence.
+        sqlx::query("LOCK TABLE namespaces IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await?;
+    }
     ensure!(
         !import_accounts::grants_forbidden(&mut tx, &options.owner).await?,
         "account {} exists only as the author of imported records and cannot own a group",
@@ -253,7 +282,8 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
     let previous_root = if let Some((root_id, source, digest_before)) = previous {
         // Imports predating group MFA recorded neither policy field. Such imports
         // could accept a disabled group's customized delay, but never an active policy.
-        let legacy_match = if digest_before != digest
+        let legacy_match = if !preserve
+            && digest_before != digest
             && groups
                 .values()
                 .all(|group| group.require_two_factor_authentication.is_none())
@@ -267,10 +297,12 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
             false
         };
         ensure!(
-            source == options.source_root && (digest_before == digest || legacy_match),
+            source == options.source_root
+                && (!preserve || root_id == source)
+                && (digest_before == digest || legacy_match),
             "existing import differs from requested source or owner"
         );
-        if options.users.is_none() {
+        if !preserve && options.users.is_none() {
             println!("{} previously imported groups under {target}", groups.len());
             return Ok(());
         }
@@ -284,6 +316,18 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
     } else {
         None
     };
+    if preserve && previous_root.is_none() {
+        // Older receipts carry no source label. Do not silently duplicate a remapped tree.
+        let occupied: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM namespaces WHERE id=ANY($1)
+                UNION ALL SELECT FROM gitlab_group_nodes WHERE source_group=ANY($1)
+                UNION ALL SELECT FROM gitlab_group_imports WHERE source_root=ANY($1))",
+        )
+        .bind(groups.keys().copied().collect::<Vec<_>>())
+        .fetch_one(&mut *tx)
+        .await?;
+        ensure!(!occupied, "source group ID already occupied or imported");
+    }
     let mut local = BTreeMap::new();
     for (_, id) in order {
         let group = &groups[&id];
@@ -293,7 +337,21 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
             Some(local[&group.parent.context("missing group parent")?])
         };
         let local_id = if let Some(root_id) = previous_root {
-            if id == options.source_root {
+            if preserve {
+                let matches: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM gitlab_group_nodes k JOIN namespaces n ON n.id=k.namespace_id
+                     WHERE k.root_namespace_id=$1 AND k.source_group=$2 AND n.id=$2
+                     AND n.kind='group' AND n.parent_id IS NOT DISTINCT FROM $3 AND n.path=$4)",
+                )
+                .bind(root_id)
+                .bind(id)
+                .bind(local_parent)
+                .bind(&group.path)
+                .fetch_one(&mut *tx)
+                .await?;
+                ensure!(matches, "source group {id} no longer matches its receipt");
+                id
+            } else if id == options.source_root {
                 root_id
             } else {
                 // Existing schema-33 receipts attest to the full tree digest. Locate a legacy
@@ -312,10 +370,25 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
                     .await
                     .map_err(|error| anyhow::anyhow!("group {id}: {}", error.1))?;
             }
-            let new_id:i64=sqlx::query_scalar("INSERT INTO namespaces(kind,path,name,parent_id,project_creation_level,subgroup_creation_level,require_two_factor_authentication,two_factor_grace_period,lfs_enabled) VALUES('group',$1,$2,$3,$4,$5,coalesce($6,false),coalesce($7,48),coalesce($8,true)) RETURNING id")
-                .bind(&group.path).bind(&group.name).bind(local_parent).bind(group.projects).bind(group.subgroups)
-                .bind(group.require_two_factor_authentication).bind(group.two_factor_grace_period).bind(group.lfs_enabled)
-                .fetch_one(&mut *tx).await.with_context(||format!("create namespace for group {id}"))?;
+            let insert = if preserve {
+                sqlx::query_scalar("INSERT INTO namespaces(id,kind,path,name,parent_id,project_creation_level,subgroup_creation_level,require_two_factor_authentication,two_factor_grace_period,lfs_enabled) OVERRIDING SYSTEM VALUE VALUES($1,'group',$2,$3,$4,$5,$6,coalesce($7,false),coalesce($8,48),coalesce($9,true)) RETURNING id").bind(id)
+            } else {
+                sqlx::query_scalar(
+                    "INSERT INTO namespaces(kind,path,name,parent_id,project_creation_level,subgroup_creation_level,require_two_factor_authentication,two_factor_grace_period,lfs_enabled) VALUES('group',$1,$2,$3,$4,$5,coalesce($6,false),coalesce($7,48),coalesce($8,true)) RETURNING id",
+                )
+            };
+            let new_id: i64 = insert
+                .bind(&group.path)
+                .bind(&group.name)
+                .bind(local_parent)
+                .bind(group.projects)
+                .bind(group.subgroups)
+                .bind(group.require_two_factor_authentication)
+                .bind(group.two_factor_grace_period)
+                .bind(group.lfs_enabled)
+                .fetch_one(&mut *tx)
+                .await
+                .with_context(|| format!("create namespace for group {id}"))?;
             if id == options.source_root {
                 sqlx::query("INSERT INTO group_members(namespace_id,username,access_level) VALUES($1,$2,50)")
                     .bind(new_id).bind(&options.owner).execute(&mut *tx).await.context("assign existing local root owner")?;
@@ -338,6 +411,13 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
             )
             .await?;
         }
+    }
+    if preserve && previous_root.is_none() {
+        let largest: i64 = sqlx::query_scalar("SELECT max(id) FROM namespaces")
+            .fetch_one(&mut *tx)
+            .await?;
+        import_export::records::advance_identity_sequence(&mut tx, "namespaces_id_seq", largest)
+            .await?;
     }
     tx.commit().await?;
     if previous_root.is_some() {

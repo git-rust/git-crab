@@ -515,6 +515,7 @@ async fn run() -> Result<()> {
     );
     let offline_import = matches!(&args.command, Command::ImportRepository(options) if options.preserves_id())
         || matches!(&args.command, Command::ImportCiSchedules(options) if options.preserves_ids())
+        || matches!(&args.command, Command::ImportGroups(options) if options.preserves_ids())
         || matches!(&args.command, Command::ImportCiHistory(options) if !options.preflight)
         || matches!(
             &args.command,
