@@ -79,7 +79,6 @@ impl Scope {
             internal: row.internal,
             imported: false,
             resolved: row.resolved_at.is_some(),
-            position: None,
             system_note_icon_name: None,
             created_at: Some(Time::millis(row.created_at)),
             updated_at: Some(Time::millis(row.updated_at)),
