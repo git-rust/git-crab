@@ -237,23 +237,27 @@ fn partial_diff_preference_validation_and_scopes_do_not_create_rows() {
     let (status, _) = request(&base, PATH, &["-X", "PUT", "--json", &valid.to_string()]);
     assert_eq!(status, 401);
 
-    let issued = api(
-        &base,
-        &format!("/api/v4/users/{id}/personal_access_tokens"),
-        &admin,
-        "POST",
-        Some(json!({"name":"diff-reader","scopes":["read_api"]})),
-        201,
-    );
-    let mut reader = tempfile::NamedTempFile::new().unwrap();
-    writeln!(
-        reader,
-        "PRIVATE-TOKEN: {}",
-        issued["token"].as_str().unwrap()
-    )
-    .unwrap();
+    let issue = |scope: &str| {
+        let issued = api(
+            &base,
+            &format!("/api/v4/users/{id}/personal_access_tokens"),
+            &admin,
+            "POST",
+            Some(json!({"name":format!("diff-{scope}"),"scopes":[scope]})),
+            201,
+        );
+        let mut header = tempfile::NamedTempFile::new().unwrap();
+        writeln!(
+            header,
+            "PRIVATE-TOKEN: {}",
+            issued["token"].as_str().unwrap()
+        )
+        .unwrap();
+        header
+    };
+    let reader = issue("read_api");
     assert_eq!(api(&base, PATH, &reader, "GET", None, 200), settings);
-    api(&base, PATH, &reader, "PUT", Some(valid), 403);
+    api(&base, PATH, &reader, "PUT", Some(valid.clone()), 403);
     for invalid in [
         json!({}),
         json!({"view_diffs_file_by_file": null}),
@@ -264,4 +268,12 @@ fn partial_diff_preference_validation_and_scopes_do_not_create_rows() {
         api(&base, PATH, &user, "PUT", Some(invalid), 400);
         assert_eq!(api(&base, PATH, &user, "GET", None, 200), settings);
     }
+    let writer = issue("api");
+    let saved = api(&base, PATH, &writer, "PUT", Some(valid), 200);
+    assert_eq!(saved["show_whitespace_in_diffs"], false);
+    let revoke = "/api/v4/personal_access_tokens/self";
+    api(&base, revoke, &writer, "DELETE", None, 204);
+    let undo = json!({"show_whitespace_in_diffs":true});
+    api(&base, PATH, &writer, "PUT", Some(undo), 401);
+    assert_eq!(api(&base, PATH, &user, "GET", None, 200), saved);
 }

@@ -1,7 +1,7 @@
 use super::input::{Input, WriteResult};
 use crate::{
     App,
-    access::{WebResult, identify_v4, internal, missing, profile_actor},
+    access::{WebResult, authenticated_v4, internal, lock_token, missing, profile_actor},
 };
 use axum::{
     Json,
@@ -21,7 +21,7 @@ pub(super) async fn update(
     headers: HeaderMap,
     Input(mut params): Input<Map<String, Value>>,
 ) -> WriteResult<Json<Value>> {
-    let actor = identify_v4(&app.db, &headers).await?;
+    let (actor, digest) = authenticated_v4(&app.db, &headers).await?;
     let mut flag = |name: &str| {
         params
             .remove(name)
@@ -56,6 +56,7 @@ pub(super) async fn update(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
+    lock_token(&mut tx, &actor, &digest).await?;
     // Only the INSERT branch allocates a preference id. Updates keep
     // omitted fields and repeated values leave the row unchanged.
     sqlx::query(
