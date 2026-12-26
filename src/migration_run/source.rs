@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io,
     path::{Path, PathBuf},
@@ -95,6 +95,7 @@ pub(crate) struct Source {
     pub manifest: Vec<u8>,
     pub instance: String,
     pub manifest_sha256: String,
+    namespace_count: usize,
     pub namespaces: BTreeMap<i64, Namespace>,
     pub projects: BTreeMap<i64, Project>,
     pub findings: Vec<Finding>,
@@ -106,6 +107,19 @@ pub(crate) struct Source {
 pub(crate) struct Input {
     pub path: PathBuf,
     pub sha256: String,
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct NamespaceIds {
+    group_collisions: usize,
+    personal_id_changes: usize,
+    unlisted_accounts: usize,
+}
+
+impl NamespaceIds {
+    pub(super) fn compatible(&self) -> bool {
+        self.group_collisions == 0 && self.personal_id_changes == 0 && self.unlisted_accounts == 0
+    }
 }
 
 impl Source {
@@ -126,6 +140,7 @@ impl Source {
             manifest: content,
             instance: document.source.source_instance,
             manifest_sha256,
+            namespace_count: document.namespaces.len(),
             namespaces: document
                 .namespaces
                 .into_iter()
@@ -261,6 +276,56 @@ impl Source {
             "{kind} count differs from the approved manifest"
         );
         Ok(())
+    }
+
+    /// A source user ID can equal a group ID. Only the generated personal
+    /// namespace ID competes with that group in the namespaces table.
+    pub(super) fn namespace_ids(&self) -> Result<NamespaceIds> {
+        ensure!(
+            self.namespace_count == self.namespaces.len(),
+            "duplicate namespace ID"
+        );
+        if self.has(EXISTING_ACCOUNTS) {
+            let file = self.file(EXISTING_ACCOUNTS)?;
+            ensure!(
+                std::fs::metadata(&file.path)?.len() == 0,
+                "existing accounts require a target-specific namespace check"
+            );
+        }
+        let file = self.file(ACCOUNTS)?;
+        let users = crate::import_accounts::fresh_namespace_owners(&file.path)
+            .map_err(|_| anyhow::anyhow!("need valid accounts without explicit mappings"))?;
+        ensure!(!users.is_empty(), "empty source account inventory");
+        let mut report = NamespaceIds::default();
+        let mut owners = BTreeSet::new();
+        for row in self.namespaces.values() {
+            ensure!(row.id > 0 && row.id < i64::MAX, "invalid namespace ID");
+            match row.kind {
+                NamespaceType::Group => {
+                    ensure!(row.owner_id.is_none(), "unexpected group owner ID");
+                    report.group_collisions += usize::from(row.id <= users.len() as i64);
+                }
+                NamespaceType::User => {
+                    let owner = row.owner_id.context("missing personal namespace owner")?;
+                    let pos = users
+                        .binary_search_by_key(&owner, |entry| entry.0)
+                        .map_err(|_| anyhow::anyhow!("missing personal namespace account"))?;
+                    let target = users[pos]
+                        .1
+                        .as_deref()
+                        .context("inactive namespace owner")?;
+                    ensure!(
+                        row.parent_id.is_none()
+                            && owners.insert(owner)
+                            && row.target_path.as_deref() == Some(target),
+                        "ambiguous personal namespace mapping"
+                    );
+                    report.personal_id_changes += usize::from(row.id != pos as i64 + 1);
+                }
+            }
+        }
+        report.unlisted_accounts = users.len() - owners.len();
+        Ok(report)
     }
 
     /// Verify the account export together with the optional mapping to existing accounts.

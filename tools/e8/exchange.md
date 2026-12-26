@@ -118,6 +118,11 @@ Keep credentials, requests, logs, dumps, screenshots, service configurations and
 6. **Converted interchange.** After the schema probes, restore the frozen databases again on private sockets. [Convert CE to Forge](forward.md) and [convert Forge to CE](reverse/README.md) in parallel. Both conversions start with clean targets and separate credentials. Record both original SQL digests. Keep the first subset diagnostic separate from the converted results. The paired driver rejects a partial proof, a different database size or live trace recovery from another checkpoint.
 7. **Round B.** [Start new client connections](resume.sh) and require two opposite markers, both conversion reports, the original role denials and the inherited object reads. Only then issue keys and enroll runners. Update a marker and delete a snippet created by the other stack. Work on fresh branches and package versions, keep the inherited histories, and check that the issue timeline grows from 44 to 88 transitions. After restarting both applications, verify the changes, old and new deletions and exactly one new webhook response.
 
+For a direct swap, the evaluator compares the four project IDs, work item IID,
+marker ID and IID, and the deleted issue IID with the opposite source in A.
+A change invalidates the round B measurements. A converter can remap global
+IDs using its own verified links.
+
 For a separate two-version merge request rehearsal with a target branch update and a post-restore push, follow [the history check](review-history.md). It uses fresh copies so the measured Git workloads keep their original refs.
 
 ## Check write revocation
@@ -406,14 +411,72 @@ Every catalog ID is required for a full replacement. An unassigned ID has no map
 | `candidate.clients_sha256` | Digest of the expected `environment.clients` object including versions |
 | `candidate.fixtures_sha256` | Digest of the initial manifest containing `ce` and `forge`, each restricted to `origin`, `projects` and `marker` from round A |
 | `started`, `finished`, `expires` | Integer UTC epoch seconds from the operator clock and the approved evidence window |
-| `input_sha256` | Digest of the original complete E8 input recorded when the lab seals the run |
+| `blocking_issues` | Optional list of unique positive issue numbers in the public git-rust/git-crab repository |
+| `input_sha256` | Canonical JSON digest of the sealed round B `results/final.json` |
+| `effective_access.candidate` | Run, revisions, binary, client and fixture identity recorded independently with the access evidence. Must match the complete `candidate` object. |
+| `effective_access.source`, `effective_access.converted`, `effective_access.restored` | Three private [access comparison documents](../../docs/migration.md#compare-effective-access) from this run |
+| `recovery.target_ms`, `recovery.initial_copy_ms` | Approved maximum fence-to-write time and measured initial storage copy duration |
+| `recovery.before_writes`, `recovery.after_writes` | Independent rollback trials, each with `rollback_ms` and `acknowledgments` |
 
 Compute JSON digests with [candidate.digest](candidate.py), which hashes sorted, compact, ASCII-escaped JSON encoded as UTF-8. Keep the receipt outside the collector's writable directory. Reconstructing it from an untrusted report defeats the identity check. The receipt is a trusted input, without any signature verification.
 
 ```bash
 python3 -B tools/e8/contract-report.py --candidate "$E8_LAB/receipt.json" \
-  --evaluator "$E8_EXE" "$E8_LAB/b/results/input.json" > "$E8_LAB/summary.json"
+  --evaluator "$E8_EXE" "$E8_LAB/b/results/final.json" > "$E8_LAB/summary.json"
 ```
+
+Use `final.json` because [resume.sh](resume.sh) adds the second round and verified read and write times during cleanup. The separate [capacity report](capacity.md) hashes the original file bytes. Keep that digest separate from the canonical JSON digest above.
+
+For the same approved build and lab run, collect the 92 access decisions on
+CE, on the converted copy and on an independent restore. Keep each complete
+document with its `provider` and `observations` in the matching field above.
+Capture the identity with those observations and leave earlier evidence
+attached to its original run. The trusted operator verifies provenance.
+The evaluator replays [the access comparator](../../scripts/compare-effective-access.py)
+on all 276 observations. A missing phase, a mismatched identity, a lost
+grant or a revoked credential regaining access forces NO-GO. A local
+two-phase check or an aggregate pass flag cannot satisfy this requirement.
+
+The public `effective_access` summary separates authorization failures
+from status and representation differences. Review both kinds of drift
+and list unresolved differences in `blocking_issues`. Keep observation rows,
+sessions and raw responses out of the public record.
+
+Run each rollback on an independent copy of the fenced stores. Keep the
+[acknowledgment ledgers](capacity.md) for `ce_to_forge` and `forge_to_ce`
+under each trial's `acknowledgments`. Record the hashes of each logical
+write in `accepted`, then reconstruct them independently in `recovered`
+and `rolled_back`. The first trial covers the frozen checkpoint. The second
+must include every earlier acknowledgment and at least one new verified
+write per direction. An operation missing from all three ledgers requires
+a separate check against the client's original log.
+
+Operation IDs must be unique within each direction. A ledger entry can
+include the direction, but the comparator uses the containing direction
+key. For example, both clients can independently record
+`{"id":"issue-1-title","value":"Ready"}`. Their canonical digests can
+match. Each direction still needs its own readbacks. A restored value of
+`"Draft"` on one side fails that direction, even if the other side
+restored `"Ready"`. Keep the original entry format across both trials.
+
+Check each source SQL digest against the verified manifest for that same
+direction. Swapping the two different source digests fails this check.
+The comparison cannot establish independent collection from digest values
+alone. Retain both dumps and both original client logs in the private lab.
+
+The version 1 summary reports counts for both rounds, the two overlapping
+recovery intervals, rollback durations and verified write counts. An absent
+trial, a missing acknowledgment or a legacy receipt without recovery data
+keeps the decision at NO-GO. Leave an unapproved `target_ms` null. The
+summary reports an open downtime objective until one is approved and met.
+
+Read `families` for the covered, failed, skipped and missing counts in each
+round of each contract family. Check `qa` separately from REST and GraphQL.
+The receipt must remain valid through the end of evaluation. Any issue in
+`blocking_issues` forces NO-GO even when all measurements pass. The summary
+links those numbers to the public repository without copying notes or URLs
+from the receipt. The evaluator runs offline. It cannot discover additional
+issues or verify their current status.
 
 The command recomputes the original paired input with the trusted evaluator. It checks all rows against a second, static export. It returns 2 for invalid evidence, 1 for a measured NO-GO and 0 only for full direct replacement. A successful conversion has a separate flag and cannot approve a direct swap. A limited pilot requires its own approved scope and decision outside this command. Publish only the redacted summary with reviewed run IDs. Keep all raw data private.
 

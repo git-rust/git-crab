@@ -1,5 +1,6 @@
 """Offline controls. Neither an exchange nor a measured server result."""
 import hashlib
+from itertools import product
 import json
 from pathlib import Path
 import tempfile
@@ -17,6 +18,7 @@ def sampled_services(side):
     services = {name: dict.fromkeys(c.COUNTERS, size) for name in names}
     for values in services.values():
         values.update(mean_pss_bytes=size * 1024, peak_pss_bytes=size * 1024)
+    services["proxy"].update(tcp_rx_bytes=100 * 65536, tcp_tx_bytes=100 * 65536)
     return {"elapsed_ms": 60010, "samples": 61, "clock_ticks_per_second": 100, "services": services,
             "periodic_ms": 60000, "periodic_offsets_ms": list(range(0, 60000, 1000)),
             "total": {key: sum(row[key] for row in services.values()) for key in c.COUNTERS}}
@@ -35,7 +37,11 @@ def fixture():
               "transfer_modes": dict.fromkeys(c.DIRECTIONS, "converted"),
               "recovery": {"interval": {"fence_to_reads_ms": 1000, "fence_to_writes_ms": 1200},
                            "verified_manifest_sql_sha256": {k: str(i) * 64 for i, k in enumerate(c.DIRECTIONS, 1)}},
-              "exchange": {"checkpoint": {"freeze_and_storage_ms": 300}}, "rounds": {}, "budgets": {}}
+              "exchange": {"checkpoint": {"freeze_and_storage_ms": 300, "fence_start_ms": 3100, "attempt": "a" * 32},
+                           "resume": {"reads_verified_ms": 4100, "writes_verified_ms": 4300, "attempt": "a" * 32},
+                           "round_b": "completed"}, "rounds": {}, "budgets": {}}
+    for name, sha in report["recovery"]["verified_manifest_sql_sha256"].items():
+        report["exchange"][name] = {"direct": {"source_sha256": sha}}
     record = c.template()
     record.update(input_sha256="e" * 64, candidate=candidate, target_ms=1200)
     record["host"].update(cpu_model="synthetic", ram_bytes=16 * 1024**3, storage="synthetic NVMe", network="loopback")
@@ -69,9 +75,8 @@ def fixture():
 
 
 def ci_input(report):
-    # Only the pipeline rows are interpreted here. The paired E8 executable
-    # (mocked in these controls) validates the full workload independently.
-    source = {key: report[key] for key in ("run_id", "environment")}
+    # The paired E8 executable (mocked here) checks the full operation list.
+    source = {key: report[key] for key in ("run_id", "environment", "exchange", "error")}
     source["rounds"] = {}
     pipeline = {"op": "ci.pipeline", "ms": 8, "submit_ms": 1, "ok": True, "bytes": 65536,
                 "producer_queue_ms": 0.999, "consumer_queue_ms": 1.001, "queue_ms": 2}
@@ -83,6 +88,16 @@ def ci_input(report):
                 stage: [{"op": "git.https.clone"}] + [pipeline.copy() for _ in range(c.counts(stage)["ci.pipeline"])]
                 for stage in ("warm", "load")
             }
+    return source
+
+
+def client_input(report):
+    source = ci_input(report)
+    for label, side, stage in product("AB", c.SIDES, ("warm", "load")):
+        rows = source["rounds"][label]["raw"][side][stage]
+        count = 2 if stage == "warm" else 100
+        rows[:0] = [{"op": op, "bytes": 65536} for _ in range(count)
+                    for op in ("registry.generic.publish", "registry.generic.download")]
     return source
 
 
@@ -100,7 +115,7 @@ class Capacity(unittest.TestCase):
             source, observations = root / "input.json", root / "supplemental.json"
             executable = root / "trusted-e8"
             executable.touch()
-            raw = json.dumps(ci_input(self.report)).encode()
+            raw = json.dumps(client_input(self.report)).encode()
             source.write_bytes(raw)
             self.record["input_sha256"] = hashlib.sha256(raw).hexdigest()
             observations.write_text(json.dumps(self.record))
@@ -114,11 +129,14 @@ class Capacity(unittest.TestCase):
                 c.evaluate(source, observations, executable)
             runner.assert_called_once()
             source.write_bytes(raw)
-            runner.return_value.stdout = json.dumps(self.report | {"run_id": "unrelated"})
-            with self.assertRaisesRegex(ValueError, "unrelated"):
-                c.evaluate(source, observations, executable)
+            exchange = self.report["exchange"]
+            for changed in ({"run_id": "unrelated"}, {"error": "interrupted"},
+                            {"exchange": exchange | {"round_b": "interrupted"}}):
+                runner.return_value.stdout = json.dumps(self.report | changed)
+                with self.subTest(field=next(iter(changed))), self.assertRaisesRegex(ValueError, "unrelated"):
+                    c.evaluate(source, observations, executable)
 
-            data = ci_input(self.report)
+            data = client_input(self.report)
             data["rounds"]["B"]["raw"]["forge"]["load"][-1]["queue_ms"] = 0
             raw = json.dumps(data).encode()
             source.write_bytes(raw)
@@ -127,6 +145,42 @@ class Capacity(unittest.TestCase):
             runner.return_value.stdout = json.dumps(self.report)
             with self.assertRaisesRegex(ValueError, "inconsistent CI queue"):
                 c.evaluate(source, observations, executable)
+
+            data = client_input(self.report)
+            # Matching undersized requests on both sides still violate the profile.
+            for side in c.SIDES:
+                data["rounds"]["B"]["raw"][side]["load"][0]["bytes"] -= 1
+            raw = json.dumps(data).encode()
+            source.write_bytes(raw)
+            self.record["input_sha256"] = hashlib.sha256(raw).hexdigest()
+            observations.write_text(json.dumps(self.record))
+            with self.assertRaisesRegex(ValueError, "generic package"):
+                c.evaluate(source, observations, executable)
+
+    def test_recovery_must_match_the_completed_checkpoint_and_resume(self):
+        exchange = self.report["exchange"]
+        resume = exchange["resume"]
+        for change in ({"round_b": "interrupted"},
+                       {"ce_to_forge": exchange["forge_to_ce"], "forge_to_ce": exchange["ce_to_forge"]},
+                       {"resume": resume | {"attempt": "b" * 32}},
+                       {"resume": resume | {"reads_verified_ms": 4101}},
+                       {"resume": resume | {"writes_verified_ms": 10_000}}):
+            self.report["exchange"] = exchange | change
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.evaluate()
+
+    def test_each_generic_package_has_the_profile_payload(self):
+        data = client_input(self.report)
+        for label, side, stage in product("AB", c.SIDES, ("warm", "load")):
+            rows = data["rounds"][label]["raw"][side][stage]
+            for row in rows[:2]:
+                for size in (65535, 65537, 65536.0, None):
+                    row["bytes"] = size
+                    with self.subTest(label=label, side=side, stage=stage, op=row["op"], size=size):
+                        with self.assertRaisesRegex(ValueError, "generic package"):
+                            c.check_generic_packages(data)
+                row["bytes"] = 65536
+        c.check_generic_packages(data)
 
     def test_raw_ci_samples_must_include_both_queue_times(self):
         for label in "AB":
@@ -233,6 +287,21 @@ class Capacity(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.evaluate()
             pair[side] = sampled_services(side)
+
+    def test_load_proxy_must_cover_published_and_downloaded_packages(self):
+        minimum = 100 * 65536
+        for label, side, window, key in product("AB", c.SIDES, c.WINDOWS, ("tcp_rx_bytes", "tcp_tx_bytes")):
+            row = self.report["rounds"][label]["resources"][window][side]
+            proxy = row["services"]["proxy"]
+            for count in (0, minimum - 1, minimum):
+                row["total"][key] += count - proxy[key]
+                proxy[key] = count
+                with self.subTest(label=label, side=side, key=key, window=window, count=count):
+                    if window == "load" and count < minimum:
+                        with self.assertRaisesRegex(ValueError, "proxy"):
+                            self.evaluate()
+                    else:
+                        self.assertEqual(self.evaluate()["status"], "within_profile")
 
     def test_sampler_rounding_and_nonconcurrent_peaks(self):
         pair = self.report["rounds"]["A"]["resources"]["idle"]

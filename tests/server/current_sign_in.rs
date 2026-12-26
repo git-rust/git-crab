@@ -10,6 +10,18 @@ use std::process::Command;
 const KEY: &str = "current_sign_in_at";
 const PREVIOUS: &str = "last_sign_in_at";
 
+fn sql(db: &Postgres, query: &str) -> Vec<u8> {
+    checked(Command::new("psql").args([
+        "-XAtqw",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-d",
+        db.dsn.as_str(),
+        "-c",
+        query,
+    ]))
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
 fn current_sign_in_tracks_successful_logins_only_on_the_current_user() {
@@ -28,17 +40,6 @@ fn current_sign_in_tracks_successful_logins_only_on_the_current_user() {
     assert_eq!(current(&owner).get(KEY), Some(&Value::Null));
     assert_eq!(current(&peer).get(KEY), Some(&Value::Null));
 
-    let sql = |query: &str| {
-        checked(Command::new("psql").args([
-            "-XAtqw",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-d",
-            db.dsn.as_str(),
-            "-c",
-            query,
-        ]))
-    };
     let now_recorded = || {
         let user = current(&owner);
         let at = user
@@ -54,6 +55,7 @@ fn current_sign_in_tracks_successful_logins_only_on_the_current_user() {
         );
         assert_eq!(
             sql(
+                &db,
                 "SELECT to_char(current_sign_in_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') FROM accounts WHERE username='owner'"
             ),
             format!("{at}\n").as_bytes()
@@ -75,6 +77,7 @@ fn current_sign_in_tracks_successful_logins_only_on_the_current_user() {
         );
         assert_eq!(
             sql(
+                &db,
                 "SELECT to_char(last_sign_in_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') FROM accounts WHERE username='owner'"
             ),
             format!("{at}\n").as_bytes()
@@ -98,7 +101,10 @@ fn current_sign_in_tracks_successful_logins_only_on_the_current_user() {
         );
         assert_eq!(status, 303);
         assert_eq!(
-            sql("SELECT count(*) FROM browser_sessions WHERE username='owner'"),
+            sql(
+                &db,
+                "SELECT count(*) FROM browser_sessions WHERE username='owner'"
+            ),
             b"0\n"
         );
     };
@@ -127,6 +133,7 @@ fn current_sign_in_tracks_successful_logins_only_on_the_current_user() {
 
     // Age just this fixture's stored observation instead of sleeping for an hour.
     sql(
+        &db,
         "UPDATE accounts SET current_sign_in_at=statement_timestamp()-interval '30 minutes' WHERE username='owner'",
     );
     let recent = now_recorded();
@@ -136,6 +143,7 @@ fn current_sign_in_tracks_successful_logins_only_on_the_current_user() {
     assert_eq!(previous(), first);
     logout();
     sql(
+        &db,
         "UPDATE accounts SET current_sign_in_at=statement_timestamp()-interval '61 minutes' WHERE username='owner'",
     );
     let old = now_recorded();
@@ -150,7 +158,7 @@ fn current_sign_in_tracks_successful_logins_only_on_the_current_user() {
 }
 
 #[test]
-#[ignore = "requires local PostgreSQL executables and curl"]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn imported_history_stays_unknown_until_a_local_sign_in() {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
@@ -159,19 +167,68 @@ fn imported_history_stays_unknown_until_a_local_sign_in() {
     let existing = root.path().join("existing.tsv");
     std::fs::write(&snapshot,"{\"id\":42,\"username\":\"remote-user\",\"name\":\"Fixture\",\"state\":\"active\",\"external\":false}\n").unwrap();
     std::fs::write(&existing, "42\tmapped\n").unwrap();
-    let mut import = db.forge();
-    import
-        .args(["import-accounts", "--source-instance", "ce-lab", "--source"])
-        .arg(&snapshot)
-        .arg("--existing")
-        .arg(&existing);
-    assert_eq!(checked(&mut import), b"42\tmapped\n");
-    let (_app, base) = serve(db.forge(), root.path());
-    let me = || api(&base, "/api/v4/user", &mapped, "GET", None, 200);
-    assert!(me().get(KEY).is_none());
-    assert!(me().get(PREVIOUS).is_none());
+    let import = |db: &Postgres| {
+        let mut command = db.forge();
+        command
+            .args(["import-accounts", "--source-instance", "ce-lab", "--source"])
+            .arg(&snapshot)
+            .arg("--existing")
+            .arg(&existing);
+        assert_eq!(checked(&mut command), b"42\tmapped\n");
+    };
+    import(&db);
+    let (app, base) = serve(db.forge(), root.path());
+    let me = |origin: &str| api(origin, "/api/v4/user", &mapped, "GET", None, 200);
+    let unknown = me(&base);
+    assert!(unknown.get(KEY).is_none());
+    assert!(unknown.get(PREVIOUS).is_none());
     let jar = root.path().join("import.cookies");
     login(&db, &base, "mapped", jar.to_str().unwrap());
-    assert!(me().get(KEY).is_some_and(Value::is_string));
-    assert!(me().get(PREVIOUS).is_none());
+    let first = me(&base);
+    assert!(first.get(KEY).is_some_and(Value::is_string));
+    assert!(first.get(PREVIOUS).is_none());
+
+    // Keep the first local observation across restore without restoring a browser session.
+    let sessions = "SELECT count(*) FROM browser_sessions WHERE username='mapped'";
+    assert_eq!(sql(&db, sessions), b"1\n");
+    sql(
+        &db,
+        "UPDATE accounts SET current_sign_in_at=current_sign_in_at-interval '61 minutes' WHERE username='mapped'",
+    );
+    let prior = me(&base)[KEY].clone();
+    assert!(prior.is_string());
+    drop(app);
+    let backup = root.path().join("backup");
+    checked(
+        db.forge()
+            .args(["backup", "--repos"])
+            .arg(root.path().join("repos"))
+            .arg("--destination")
+            .arg(&backup),
+    );
+    let fresh = root.path().join("fresh");
+    std::fs::create_dir(&fresh).unwrap();
+    let restored = Postgres::start(&fresh);
+    checked(
+        restored
+            .forge()
+            .args(["restore", "--source"])
+            .arg(backup)
+            .arg("--repos")
+            .arg(fresh.join("repos")),
+    );
+    assert_eq!(sql(&restored, sessions), b"0\n");
+    import(&restored);
+    let (_app, base) = serve(restored.forge(), &fresh);
+    let replay = me(&base);
+    assert_eq!(replay[KEY], prior);
+    assert!(replay.get(PREVIOUS).is_none());
+    assert!(replay.get("confirmed_at").is_none());
+    let jar = fresh.join("signin.cookies");
+    login(&restored, &base, "mapped", jar.to_str().unwrap());
+    let next = me(&base);
+    assert_eq!(next[PREVIOUS], prior);
+    assert!(next.get(KEY).is_some_and(Value::is_string));
+    assert_ne!(next[KEY], prior);
+    assert!(next.get("confirmed_at").is_none());
 }

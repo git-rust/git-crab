@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 NAME = 'interface-parity'
@@ -18,11 +18,17 @@ WIKI = 'Project handbook'
 DESCRIPTION = 'A small project for comparing the repository interface.'
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
 def api(config, path, method='GET', data=None):
     request = Request(config['base'].rstrip('/') + '/api/v4' + path, method=method,
                       headers={'PRIVATE-TOKEN': config['token'], 'Content-Type': 'application/json'},
                       data=json.dumps(data).encode() if data is not None else None)
-    with urlopen(request, timeout=30) as response:
+    send = build_opener(NoRedirect).open if config.get('no_redirects') else urlopen
+    with send(request, timeout=30) as response:
         return json.load(response)
 
 
@@ -66,7 +72,9 @@ def seed(root, config):
     if any(expected.get(branch['name']) != branch['commit']['id'] for branch in branches):
         raise RuntimeError('existing branch history differs from the fixture')
     git(root, 'push', remote, 'main:refs/heads/main', 'docs-update:refs/heads/docs-update', env={
-        'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'http.extraHeader',
+        'GIT_CONFIG_COUNT': '2' if config.get('no_redirects') else '1',
+        'GIT_CONFIG_KEY_1': 'http.followRedirects', 'GIT_CONFIG_VALUE_1': 'false',
+        'GIT_CONFIG_KEY_0': 'http.extraHeader',
         'GIT_CONFIG_VALUE_0': 'Authorization: Basic ' + auth, 'GIT_TERMINAL_PROMPT': '0'})
 
     def single(path, fields):
