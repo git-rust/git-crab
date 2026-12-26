@@ -304,7 +304,9 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
         import(&db, name, project, &data);
         let issue = format!("{scope}/issues/7");
         let issue_id = api.get(&issue)["id"].as_i64().unwrap();
-        let note_id = api.get(&format!("{issue}/notes"))[0]["id"].as_i64().unwrap();
+        let note_id = api.get(&format!("{issue}/notes"))[0]["id"]
+            .as_i64()
+            .unwrap();
         let events = api.get(&format!("{issue}/resource_state_events"));
         assert_eq!(events.as_array().unwrap().len(), 3);
         let event_ids = [0usize, 1, 2].map(|i| events[i]["id"].as_i64().unwrap());
@@ -419,7 +421,12 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
     let (_app, base) = serve(restored.forge(), &fresh);
     verify(&base, true);
     for fixture in &fixtures {
-        import(&restored, fixture.name, fixture.source_project, &fixture.data);
+        import(
+            &restored,
+            fixture.name,
+            fixture.source_project,
+            &fixture.data,
+        );
     }
     verify(&base, true);
     let api = Api::new(&base, &owner);
