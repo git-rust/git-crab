@@ -42,7 +42,11 @@ all project deletions were accepted.
   sidebar mutation four times. The comparison reports matches, differences
   and the two known CE missing-field responses separately. Missing files,
   fallback queries, wrong identities, skipped roles or extra responses fail
-  the job. Each endpoint also answers one named introspection request.
+  the job. Each side lists rejected queries by index, operation, role and
+  fixed failure category even if the other side cannot finish. The `captures`
+  list records which private files were written. A completed write still
+  requires independent validation. Each endpoint also answers one named
+  introspection request.
   The job checks all pinned CE root names, reports field signature totals
   by root type and validates the 67 documents against both live schemas.
   Unexpected validation errors fail the job. Other missing schema fields
