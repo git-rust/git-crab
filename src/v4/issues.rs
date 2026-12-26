@@ -269,6 +269,7 @@ impl Issue {
         json!({"id":self.id,"iid":self.iid,"project_id":project_id,"title":self.title,
             "imported":self.imported_from!="none","imported_from":self.imported_from,
             "discussion_locked":self.discussion_locked,
+            "type":self.issue_type.to_uppercase(),
             "description":(!self.description_is_null).then_some(&self.description),"issue_type":self.issue_type,"confidential":self.confidential,"upvotes":self.upvotes,"downvotes":self.downvotes,"state":if self.is_closed {"closed"} else {"opened"},
             "author":super::profiles::basic(app,self.author_id,&self.author),"created_at":self.created_at,"updated_at":self.updated_at,
             "start_date":self.start_date,"due_date":self.due_date,"closed_at":self.closed_at,"closed_by":self.closer_id.zip(self.closed_by.as_ref()).map(|(id,name)|super::profiles::basic(app,id,name)),

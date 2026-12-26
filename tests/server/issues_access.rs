@@ -490,3 +490,42 @@ fn project_search_filters_before_pagination_even_without_repository_access() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
+fn project_issue_type_tracks_the_stored_kind_after_edit() {
+    super::paired::with_project(
+        json!({"visibility":"private"}),
+        |base, owner, outsider, project| {
+            let issues = format!("/api/v4/projects/{}/issues", project["id"]);
+            let created = api(
+                base,
+                &issues,
+                owner,
+                "POST",
+                Some(json!({"title":"Investigate outage"})),
+                201,
+            );
+            let issue = format!("{issues}/{}", created["iid"]);
+            api(base, &issue, outsider, "GET", None, 404);
+            assert_eq!(created["issue_type"], "issue");
+            assert_eq!(created["type"], "ISSUE");
+
+            let edited = api(
+                base,
+                &issue,
+                owner,
+                "PUT",
+                Some(json!({"issue_type":"incident"})),
+                200,
+            );
+            let saved = api(base, &issue, owner, "GET", None, 200);
+            let listed = api(base, &issues, owner, "GET", None, 200);
+            for row in [&edited, &saved, &listed[0]] {
+                assert_eq!(row["id"], created["id"]);
+                assert_eq!(row["issue_type"], "incident");
+                assert_eq!(row["type"], "INCIDENT");
+            }
+        },
+    );
+}
