@@ -191,16 +191,23 @@ impl Schedule {
     }
 }
 
-fn next_run(cron: &str, timezone: &str, after: DateTime<Utc>) -> WebResult<DateTime<Utc>> {
+pub(super) fn parse_cron(cron: &str) -> WebResult<Cron> {
     if cron.len() > 200 || cron.split_whitespace().count() != 5 {
         return Err(bad_request("Cron must have five fields"));
     }
-    let location: Tz = timezone::iana_name(timezone)
+    cron.parse()
+        .map_err(|_| bad_request("Invalid cron schedule"))
+}
+
+pub(super) fn parse_timezone(timezone: &str) -> WebResult<Tz> {
+    timezone::iana_name(timezone)
         .parse()
-        .map_err(|_| bad_request("Invalid cron timezone"))?;
-    let cron: Cron = cron
-        .parse()
-        .map_err(|_| bad_request("Invalid cron schedule"))?;
+        .map_err(|_| bad_request("Invalid cron timezone"))
+}
+
+fn next_run(cron: &str, timezone: &str, after: DateTime<Utc>) -> WebResult<DateTime<Utc>> {
+    let cron = parse_cron(cron)?;
+    let location = parse_timezone(timezone)?;
     let mut cursor = after.with_timezone(&location);
     let invalid = || bad_request("Schedule has no future occurrence");
     // Croner moves fixed-time jobs out of a DST gap. CE skips that wall-clock time.

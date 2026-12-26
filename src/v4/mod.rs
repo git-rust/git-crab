@@ -35,6 +35,7 @@ pub(crate) use environments::stop_for_deleted_branch;
 mod events;
 pub(crate) mod files;
 pub(crate) mod forks;
+mod freeze_periods;
 pub(crate) mod graphql;
 mod group_planning;
 pub(crate) mod groups;
@@ -178,6 +179,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(runners::routes())
         .merge(coordinator::routes())
         .merge(environments::routes())
+        .merge(freeze_periods::routes())
         .merge(deploy_keys::routes())
         .merge(resource_credentials::routes())
         .merge(crate::oauth::applications::routes())

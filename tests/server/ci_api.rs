@@ -662,3 +662,51 @@ fn deleted_resources_return_scoped_rest_messages() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn freeze_periods_validate_and_persist_project_schedules() {
+    project("", |owner, reporter, p| {
+        let list = format!("{p}/freeze_periods");
+        assert_eq!(reporter.get(&list), json!([]));
+        let schedule =
+            json!({"freeze_start":"0 23 * * 5","freeze_end":"0 8 * * 1","cron_timezone":"UTC"});
+        reporter.expect("POST", &list, Some(schedule.clone()), 403);
+        owner.expect(
+            "POST",
+            &list,
+            Some(json!({"freeze_start":"0 23 * * 5"})),
+            400,
+        );
+        let created = owner.post(&list, schedule);
+        let item = format!("{list}/{}", created["id"]);
+        assert_eq!(created["cron_timezone"], "UTC");
+        assert_eq!(owner.get(&list), json!([created]));
+        assert_eq!(reporter.get(&item), created);
+        for bad in [
+            json!({"freeze_start":"0 0 0 * *"}),
+            json!({"cron_timezone":"not-a-zone"}),
+        ] {
+            owner.expect("PUT", &item, Some(bad), 400);
+        }
+        let change = json!({"freeze_end":"0 9 * * 1"});
+        reporter.expect("PUT", &item, Some(change.clone()), 403);
+        reporter.expect("DELETE", &item, None, 403);
+        assert_eq!(owner.get(&item), created);
+        let saved = owner.put(&item, change.clone());
+        assert_eq!(saved["freeze_start"], created["freeze_start"]);
+        assert_eq!(saved["freeze_end"], "0 9 * * 1");
+        assert_eq!(owner.put(&item, change), saved);
+        assert_eq!(owner.get(&item), saved);
+        let other = owner.post("/api/v4/projects", json!({"name":"elsewhere"}));
+        let cross_project = format!(
+            "/api/v4/projects/{}/freeze_periods/{}",
+            other["id"], created["id"]
+        );
+        owner.expect("GET", &cross_project, None, 404);
+        owner.expect("DELETE", &cross_project, None, 404);
+        owner.expect("DELETE", &item, None, 204);
+        owner.expect("DELETE", &item, None, 404);
+        assert_eq!(owner.get(&list), json!([]));
+    });
+}
