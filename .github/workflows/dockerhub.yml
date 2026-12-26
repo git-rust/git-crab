@@ -14,7 +14,8 @@ on:
       - scripts/package-ce.py
       - scripts/ce-19.6.2-*-assets.json
       - tests/fixtures/ce-19.6.2/ce-web-routes.tsv
-      - compose.hub.yaml
+      - compose.hub*.yaml
+      - compose.host-ssh.yaml
       - deploy/**
       - docs/linux.md
       - docs/releasing.md
@@ -91,7 +92,7 @@ jobs:
           docker build --target native --provenance=false --tag "$GITCRAB_IMAGE" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$VERSION" .
-      - name: Verify readiness, HTTP push and persistence after container replacement
+      - name: Verify HTTP and SSH remotes, host keys, container replacement and restore
         run: bash deploy/test-image.sh
       - name: Rehearse upgrade from alpha.1 and recovery on independent volumes
         timeout-minutes: 10

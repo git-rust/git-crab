@@ -38,7 +38,7 @@ umask 077
 host=code.example.org
 port=2223
 pin=$(mktemp)
-ssh-keyscan -T 5 -p "$port" -t ed25519 "$host" > "$pin"
+ssh-keyscan -T 5 -p "$port" -t ed25519 "$host" | grep -vE '^(#|$)' > "$pin"
 test "$(wc -l < "$pin")" -eq 1
 test "$(ssh-keygen -lf "$pin" -E sha256 | awk '{print $2}')" = "$expected"
 export GIT_SSH_COMMAND="ssh -F /dev/null -i $identity -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$pin"
