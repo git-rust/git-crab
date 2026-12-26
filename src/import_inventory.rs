@@ -66,6 +66,7 @@ struct Source {
 struct MemberAccess {
     user_id: i64,
     access_level: i32,
+    created_at: Option<Value>,
     expires_at: Option<chrono::NaiveDate>,
 }
 
@@ -155,17 +156,20 @@ async fn audit_members(
         source_member: i64,
         source_user: i64,
         level: Option<i32>,
+        created_at: Option<chrono::DateTime<chrono::Utc>>,
+        source_created_at: Option<chrono::DateTime<chrono::Utc>>,
         expires_at: Option<chrono::NaiveDate>,
     }
     let today: chrono::NaiveDate = sqlx::query_scalar("SELECT (now() AT TIME ZONE 'UTC')::date")
         .fetch_one(&mut *db)
         .await?;
-    let receipts:Vec<Receipt>=sqlx::query_as("SELECT x.source_member,x.source_user,m.expires_at,
+    let receipts:Vec<Receipt>=sqlx::query_as("SELECT x.source_member,x.source_user,m.expires_at,m.created_at,x.source_created_at,
         CASE m.role WHEN 'reader' THEN 20 WHEN 'writer' THEN 30 WHEN 'maintainer' THEN 40 END level
         FROM gitlab_member_imports x LEFT JOIN members m ON m.project_id=x.project_id AND m.username=x.username
         WHERE x.project_id=$1 AND x.source_container=$2").bind(project).bind(source_project).fetch_all(db).await?;
     let receipts: BTreeMap<_, _> = receipts.into_iter().map(|r| (r.source_member, r)).collect();
     for (id, expected) in &source.members {
+        let created_at = crate::import_members::project_created_at(expected.created_at.as_ref())?;
         if expected.expires_at.is_some_and(|day| day <= today) {
             let active = receipts
                 .get(id)
@@ -185,6 +189,12 @@ async fn audit_members(
                         || r.expires_at != expected.expires_at =>
                 {
                     source.counts.reason("target_access_differs")
+                }
+                Some(r) if r.source_created_at != created_at => {
+                    source.counts.reason("source_creation_time_differs")
+                }
+                Some(r) if created_at.is_some() && r.created_at != created_at => {
+                    source.counts.reason("target_creation_time_differs")
                 }
                 Some(_) => source.counts.imported_present += 1,
             }

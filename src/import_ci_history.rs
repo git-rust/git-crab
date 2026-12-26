@@ -212,8 +212,8 @@ fn label(input: &str) -> bool {
 }
 
 impl Pipeline {
-    fn source_name(&self) -> Result<&'static str> {
-        match self.source {
+    fn source_name(source: i64) -> Result<&'static str> {
+        match source {
             1 => Ok("push"),
             4 => Ok("schedule"),
             5 => Ok("api"),
@@ -557,7 +557,7 @@ async fn import_pipeline(
     .bind(pipeline.iid)
     .bind(project)
     .bind(Uuid::new_v4())
-    .bind(pipeline.source_name()?)
+    .bind(Pipeline::source_name(pipeline.source)?)
     .bind(&pipeline.sha)
     .bind(&pipeline.before_sha)
     .bind(&pipeline.reference)

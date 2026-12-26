@@ -137,6 +137,36 @@ fn pagination(value: &Value, out: &mut Vec<Value>) -> Result<(), &'static str> {
     Ok(())
 }
 
+// Match the two namespace errors and personal defaults checked by E8's
+// project-queries.cjs. Field resolvers may finish in either order.
+fn preferences_result(reply: &Value, actor_id: i64, revoked: bool) -> Result<Value, &'static str> {
+    if revoked {
+        let errors = reply["errors"].as_array().ok_or("wrong_denial")?;
+        let fields = ["workItemPreferences", "workItemPreferencesWithType"];
+        if errors.len() != fields.len()
+            || !fields.iter().all(|field| {
+                errors.iter().any(|error| {
+                    error["message"] == DENIED && error["path"] == json!(["currentUser", field])
+                })
+            })
+        {
+            return Err("wrong_denial");
+        }
+    } else if reply.get("errors").is_some() {
+        return Err("unexpected_graphql_errors");
+    }
+    let expected = json!({"currentUser":{
+        "id":format!("gid://gitlab/User/{actor_id}"), "userPreferences":{"workItemsDisplaySettings":{}},
+        "workItemPreferences":null, "workItemPreferencesWithType":null
+    }});
+    if reply["data"] != expected {
+        return Err("wrong_visibility");
+    }
+    Ok(
+        json!({"data":{"currentUser":"present"},"error":revoked.then_some("preferences_denied"),"pagination":[]}),
+    )
+}
+
 fn query_result(
     name: &str,
     reply: &Value,
@@ -203,6 +233,54 @@ fn paired_browser_runs_reject_absent_and_short_bundles() {
     assert_eq!(Bundle::load(None, false).queries.len(), 2);
     assert!(std::panic::catch_unwind(|| Bundle::load(None, true)).is_err());
     assert!(std::panic::catch_unwind(|| Bundle::load(Some(b"[]".to_vec()), true)).is_err());
+}
+
+#[test]
+fn browser_preferences_require_both_denials_and_the_actors_own_defaults() {
+    let mut reply = json!({"data":{"currentUser":{
+        "id":"gid://gitlab/User/17", "userPreferences":{"workItemsDisplaySettings":{}},
+        "workItemPreferences":null, "workItemPreferencesWithType":null
+    }}});
+    let owner = preferences_result(&reply, 17, false).unwrap();
+    assert_eq!(owner["error"], Value::Null);
+    assert!(preferences_result(&reply, 17, true).is_err());
+    reply["errors"] = json!([
+        {"message":DENIED,"path":["currentUser","workItemPreferencesWithType"]},
+        {"message":DENIED,"path":["currentUser","workItemPreferences"]}
+    ]);
+    let report = preferences_result(&reply, 17, true).unwrap();
+    assert_eq!(
+        report,
+        json!({"data":{"currentUser":"present"},"error":"preferences_denied","pagination":[]})
+    );
+    assert!(preferences_result(&reply, 17, false).is_err());
+    assert!(preferences_result(&reply, 18, true).is_err());
+    let mut one = reply.clone();
+    one["errors"].as_array_mut().unwrap().pop();
+    assert!(preferences_result(&one, 17, true).is_err());
+    let mut extra = reply.clone();
+    extra["errors"]
+        .as_array_mut()
+        .unwrap()
+        .push(reply["errors"][0].clone());
+    assert!(preferences_result(&extra, 17, true).is_err());
+    for (path, value) in [
+        ("/errors/0/path", reply["errors"][1]["path"].clone()),
+        ("/errors/1/message", json!("other")),
+        (
+            "/data/currentUser/workItemPreferences",
+            json!({"displaySettings":{}}),
+        ),
+        (
+            "/data/currentUser/workItemPreferencesWithType",
+            json!({"sort":"PRIVATE"}),
+        ),
+        ("/data/currentUser/userPreferences", Value::Null),
+    ] {
+        let mut invalid = reply.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(preferences_result(&invalid, 17, true).is_err());
+    }
 }
 
 #[test]
@@ -601,14 +679,22 @@ fn exercise(
                 Some(json!({"query":op["query"],"variables":variables,"operationName":name})),
                 200,
             );
-            let result = query_result(name, &reply, &baseline, role == "revoked", ce)
-                .unwrap_or_else(|error| {
-                    // Report the index and a fixed query_result category even if
-                    // one of the private captures later fails to complete.
-                    println!("\nGQL_REJECT {} {error}", rows.len() + 1);
-                    failures.push((name, role, error));
-                    json!({"error":error})
-                });
+            let revoked = role == "revoked";
+            let result = if name == "getUserWorkItemsPreferences" {
+                let actor_id = api(base, "/api/v4/user", actor, "GET", None, 200)["id"]
+                    .as_i64()
+                    .expect("missing actor id");
+                preferences_result(&reply, actor_id, revoked)
+            } else {
+                query_result(name, &reply, &baseline, revoked, ce)
+            }
+            .unwrap_or_else(|error| {
+                // Report the index and a fixed query_result category even if
+                // one of the private captures later fails to complete.
+                println!("\nGQL_REJECT {} {error}", rows.len() + 1);
+                failures.push((name, role, error));
+                json!({"error":error})
+            });
             rows.push(json!({"name":name,"role":role,"variables":shape,"result":result}));
         }
     }

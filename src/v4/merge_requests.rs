@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+mod changes_count;
+
 #[derive(Clone, sqlx::FromRow)]
 pub(super) struct Row {
     native_opened: bool,
@@ -133,7 +135,9 @@ impl Row {
     }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {
         let status = self.status(app, repo).await?;
-        let Json(mut body) = self.detail_at(app, project, repo, &status).await?;
+        let Json(mut body) = self
+            .render_detail(app, project, repo, &status, true)
+            .await?;
         // This is the access of the viewer to the target branch, even for a closed MR.
         let can_merge = !repo.actor.is_empty()
             && !self.historical
@@ -167,6 +171,21 @@ impl Row {
             body["merged_at"] = json!(stamp);
         }
         body["user"] = json!({"can_merge":can_merge});
+        // Reporter and higher can read pipeline metadata even when internal CI
+        // is disabled. A missing pipeline must not change who can read an object.
+        if body.get("head_pipeline").is_none()
+            && self.native_opened
+            && !self.historical
+            && self.source_api_id.is_none_or(|id| id == project.api_id)
+            && !repo.actor.is_empty()
+            && project.code_visible()
+            && project
+                .direct_level
+                .max(project.group_level)
+                .is_some_and(|level| level >= 20)
+        {
+            body["head_pipeline"] = Value::Null;
+        }
         Ok(Json(body))
     }
     pub(super) async fn status(&self, app: &App, repo: &Repo) -> WebResult<reviews::Status> {
@@ -211,6 +230,16 @@ impl Row {
         project: &Project,
         repo: &Repo,
         status: &reviews::Status,
+    ) -> WebResult<Json<Value>> {
+        self.render_detail(app, project, repo, status, false).await
+    }
+    async fn render_detail(
+        &self,
+        app: &App,
+        project: &Project,
+        repo: &Repo,
+        status: &reviews::Status,
+        include_count: bool,
     ) -> WebResult<Json<Value>> {
         let mut body = self.json(
             app,
@@ -279,7 +308,14 @@ impl Row {
                 json!({"base_sha":h.base_sha,"head_sha":h.head_sha,"start_sha":h.start_sha});
         } else {
             body["closed_at"] = json!(status.closed_at(repo).await?);
+            // Fallback refs can refer to an unprepared push. Count only a saved version.
+            if include_count {
+                body["changes_count"] = Value::Null;
+            }
             if let Some(snapshot) = reviews::versions::current(&app.db, self.id, status).await? {
+                if include_count {
+                    body["changes_count"] = json!(changes_count::get(repo, &snapshot).await);
+                }
                 body["sha"] = json!(snapshot.head_sha);
                 body["diff_refs"] = json!(snapshot);
             } else if let Some(snapshot) = self

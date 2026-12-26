@@ -180,7 +180,7 @@ impl Source {
         let member = |project: i64, id: i64, user: i64, level: i64| {
             json!({
                 "id": id, "source_id": project, "source_type": "Project", "user_id": user,
-                "access_level": level,
+                "access_level": level, "created_at": TIME,
             })
         };
         write(
@@ -612,6 +612,22 @@ fn refuses_to_resume_on_changed_inputs_or_targets() {
         &target.db,
         "UPDATE members SET role='writer' WHERE username='bob'",
     );
+    for (table, field) in [
+        ("members", "created_at"),
+        ("gitlab_member_imports", "source_created_at"),
+    ] {
+        let update = |value: &str| {
+            sql(
+                &target.db,
+                &format!(
+                    "UPDATE {table} SET {field}={value} WHERE username='bob' AND project_id IS NOT NULL"
+                ),
+            );
+        };
+        update(&format!("{field}+INTERVAL '1 microsecond'"));
+        refuses("ProjectMembers records of project 42 are Changed");
+        update(&format!("'{TIME}'"));
+    }
     sql(&target.db, "UPDATE issues SET title='edited'");
     refuses("Issues records of project 42 are Changed");
     sql(

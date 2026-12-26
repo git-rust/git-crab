@@ -514,6 +514,7 @@ async fn run() -> Result<()> {
         Command::Backup { .. } | Command::Restore { .. } | Command::Cutover(_)
     );
     let offline_import = matches!(&args.command, Command::ImportRepository(options) if options.preserves_id())
+        || matches!(&args.command, Command::ImportAccounts(options) if options.preserves_ids())
         || matches!(&args.command, Command::ImportCiSchedules(options) if options.preserves_ids())
         || matches!(&args.command, Command::ImportCiHistory(options) if !options.preflight)
         || matches!(
