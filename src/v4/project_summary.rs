@@ -201,6 +201,8 @@ pub(super) async fn page(
             row["wiki_access_level"] = json!(meta.wiki_level);
             row["pages_access_level"] = json!(meta.pages_access_level);
             if !viewer.is_empty() {
+                // Project and fork initialization pin SHA-1, and repository imports require it.
+                row["repository_object_format"] = json!("sha1");
                 row["updated_at"] = Value::String(
                     meta.updated_at
                         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
