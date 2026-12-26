@@ -127,7 +127,7 @@ def run_tests(label, command):
 
 # Inspect production objects before merging in unit-test hits.
 CHILD_PROBES = {
-    "src/health.rs": "let mut cache = app.probe.0.lock()",
+    "src/health.rs": "let mut cache = app.probe.checks.lock()",
     "interop/ce-web/src/main.rs": "let listener = tokio::net::TcpListener::bind(options.listen)",
     "interop/ce-web/src/pipeline_inputs.rs": 'id.split_once("/jobs/")',
     "interop/ce-web/src/pipeline_inputs/job.rs": "fetch_archive(gateway, self.job_archive_request(id)?)",

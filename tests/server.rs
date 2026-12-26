@@ -208,6 +208,8 @@ mod login_language;
 mod login_locks;
 #[path = "server/membership_invitations.rs"]
 mod membership_invitations;
+#[path = "server/merge_request_bulk.rs"]
+mod merge_request_bulk;
 #[path = "server/merge_request_versions.rs"]
 mod merge_request_versions;
 #[path = "server/merge_request_visibility.rs"]

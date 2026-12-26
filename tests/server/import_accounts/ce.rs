@@ -13,6 +13,123 @@ fn date(value: &Value) -> i64 {
         .timestamp_millis()
 }
 
+fn check_planning(owner: Api<'_>, scope: &str, saved: &Value, source: &Value) -> Value {
+    let labels = owner.get(&format!("{scope}/labels"));
+    let [label] = labels.as_array().unwrap().as_slice() else {
+        panic!("expected exactly one project label")
+    };
+    let expected = &source["label_links"][0]["label"];
+    assert_eq!(saved["labels"], json!([expected["title"]]));
+    assert_eq!(label["name"], expected["title"]);
+    assert_eq!(label["is_project_label"], true);
+    for field in ["color", "description", "archived"] {
+        assert_eq!(label[field], expected[field]);
+    }
+    let milestone = &saved["milestone"];
+    assert_eq!(milestone["project_id"], saved["project_id"]);
+    assert_eq!(
+        owner.get(&format!("{scope}/milestones/{}", milestone["id"])),
+        *milestone
+    );
+    for field in [
+        "iid",
+        "title",
+        "description",
+        "state",
+        "start_date",
+        "due_date",
+    ] {
+        assert_eq!(milestone[field], source["milestone"][field]);
+    }
+    for field in ["created_at", "updated_at"] {
+        assert_eq!(date(&milestone[field]), date(&source["milestone"][field]));
+    }
+    label.clone()
+}
+
+// Database IDs can change. Match each API resource to the original CE record
+// through the private audit details, including after replay and restore.
+fn verify_receipts(
+    db: &Postgres,
+    users: &Path,
+    name: &str,
+    tree: &Path,
+    source: &Value,
+    observed: [&Value; 5],
+) {
+    let rows = [
+        ("issues", &source["id"]),
+        ("issue_notes", &source["notes"][0]["id"]),
+        (
+            "issue_state_events",
+            &source["resource_state_events"][0]["id"],
+        ),
+        ("labels", &source["label_links"][0]["label_id"]),
+        ("milestones", &source["milestone_id"]),
+    ];
+    let mut relations = json!({});
+    for (kind, id) in rows {
+        relations[kind] = crate::import_reconciliation::expected(&[&id.to_string()]);
+    }
+    let label = format!(
+        "{}:label:{}",
+        source["id"], source["label_links"][0]["label_id"]
+    );
+    let milestone = format!("{}:milestone:{}", source["id"], source["milestone_id"]);
+    relations["issue_links"] = crate::import_reconciliation::expected(&[&label, &milestone]);
+    let temp = tempfile::tempdir().unwrap();
+    let manifest = temp.path().join("manifest.json");
+    let details = temp.path().join("details.ndjson");
+    let project = json!({"source_project": source["project_id"], "relations": relations});
+    fs::write(
+        &manifest,
+        json!({"format_version": 1, "projects": [project]}).to_string(),
+    )
+    .unwrap();
+    let report: Value = serde_json::from_slice(&checked(
+        db.forge()
+            .args([
+                "audit-project-export",
+                "--owner",
+                "owner",
+                "--name",
+                name,
+                "--source-project",
+                &source["project_id"].to_string(),
+                "--users",
+            ])
+            .arg(users)
+            .arg("--source")
+            .arg(tree)
+            .arg("--manifest")
+            .arg(manifest)
+            .arg("--details")
+            .arg(&details),
+    ))
+    .unwrap();
+    assert_eq!(report["reconciliation"]["passed"], true);
+    let receipts: Vec<Value> = fs::read_to_string(details)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(receipts.len(), rows.len() + 2);
+    let check = |kind: &str, id: &str, actual: &Value| {
+        let receipt = receipts
+            .iter()
+            .find(|row| row["object"] == kind && row["source_id"] == id)
+            .unwrap();
+        assert_eq!(receipt["action"], "verified");
+        assert_eq!(receipt["target"]["id"], actual["id"].to_string());
+    };
+    for ((kind, id), actual) in rows.into_iter().zip(observed) {
+        check(kind, &id.to_string(), actual);
+    }
+    // Both link receipts must refer to the issue just read in this project.
+    check("issue_links", &label, observed[0]);
+    check("issue_links", &milestone, observed[0]);
+}
+
 pub(super) fn verify(source: &Path) {
     assert_eq!(
         Path::new(env!("CARGO_BIN_EXE_forge-server")),
@@ -44,6 +161,19 @@ pub(super) fn verify(source: &Path) {
         let path = source.join(format!("{label}.ndjson"));
         let issue: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let name = format!("moved-{label}");
+        let tree = dir.join(&name);
+        fs::create_dir(&tree).unwrap();
+        fs::copy(path, tree.join("issues.ndjson")).unwrap();
+        for (relation, record) in [
+            ("labels", &issue["label_links"][0]["label"]),
+            ("milestones", &issue["milestone"]),
+        ] {
+            fs::write(
+                tree.join(format!("{relation}.ndjson")),
+                format!("{record}\n"),
+            )
+            .unwrap();
+        }
         let project = api.post(
             "/api/v4/projects",
             json!({"name":name, "visibility":"private"}),
@@ -53,28 +183,26 @@ pub(super) fn verify(source: &Path) {
             &format!("{scope}/members"),
             json!({"user_id":peer_id,"access_level":30}),
         );
-        (name, scope, path, issue)
+        (name, scope, tree, issue)
     });
     drop(app);
     let import = |db: &Postgres, root: &Path, negative: bool| {
-        for (name, _, path, issue) in &fixtures {
-            checked(
-                db.forge()
-                    .args([
-                        "import-issues",
-                        "--owner",
-                        "owner",
-                        "--name",
-                        name,
-                        "--include-confidential",
-                        "--source-project",
-                        &issue["project_id"].to_string(),
-                        "--users",
-                    ])
-                    .arg(&users)
+        for (name, _, tree, issue) in &fixtures {
+            for relation in ["labels", "milestones", "issues"] {
+                let mut command = db.forge();
+                command
+                    .arg(format!("import-{relation}"))
+                    .args(["--owner", "owner", "--name", name, "--source-project"])
+                    .arg(issue["project_id"].to_string())
                     .arg("--source")
-                    .arg(path),
-            );
+                    .arg(tree.join(format!("{relation}.ndjson")));
+                if relation == "issues" {
+                    command
+                        .args(["--include-confidential", "--users"])
+                        .arg(&users);
+                }
+                checked(&mut command);
+            }
         }
         let (name, _, _, issue) = &fixtures[0];
         let package = |folder: &Path| {
@@ -116,14 +244,17 @@ pub(super) fn verify(source: &Path) {
         let actor = Api::new(&base, &peer);
         let outside = Api::new(&base, &outsider);
         actor.expect("GET", "/api/v4/user", None, if blocked { 403 } else { 200 });
-        for (_, scope, _, expected) in &fixtures {
+        for (name, scope, tree, expected) in &fixtures {
             let issue = format!("{scope}/issues/{}", expected["iid"]);
             let saved = owner.get(&issue);
             for field in ["title", "confidential", "iid", "state"] {
                 assert_eq!(saved[field], expected[field]);
             }
             assert_eq!(saved["author"]["username"], PEER);
-            assert_eq!(date(&saved["created_at"]), date(&expected["created_at"]));
+            assert_eq!(saved["closed_by"]["username"], PEER);
+            for field in ["created_at", "updated_at", "closed_at"] {
+                assert_eq!(date(&saved[field]), date(&expected[field]));
+            }
             let notes = owner.get(&format!("{issue}/notes"));
             let [note] = notes.as_array().unwrap().as_slice() else {
                 panic!("expected exactly one internal note")
@@ -131,18 +262,29 @@ pub(super) fn verify(source: &Path) {
             assert_eq!(note["internal"], true);
             assert_eq!(note["body"], expected["notes"][0]["note"]);
             assert_eq!(note["author"]["username"], PEER);
-            assert_eq!(
-                date(&note["created_at"]),
-                date(&expected["notes"][0]["created_at"])
-            );
+            assert_eq!(note["noteable_id"], saved["id"]);
+            for field in ["created_at", "updated_at"] {
+                assert_eq!(date(&note[field]), date(&expected["notes"][0][field]));
+            }
             let events = owner.get(&format!("{issue}/resource_state_events"));
             assert_eq!(events.as_array().unwrap().len(), 1);
             assert_eq!(events[0]["state"], "closed");
             assert_eq!(events[0]["user"]["username"], PEER);
             assert_eq!(events[0]["resource_id"], saved["id"]);
+            assert_eq!(events[0].get("source_commit"), Some(&Value::Null));
+            assert_eq!(events[0].get("source_merge_request_id"), Some(&Value::Null));
             assert_eq!(
                 date(&events[0]["created_at"]),
                 date(&expected["resource_state_events"][0]["created_at"])
+            );
+            let label = check_planning(owner, scope, &saved, expected);
+            verify_receipts(
+                db,
+                &users,
+                name,
+                tree,
+                expected,
+                [&saved, note, &events[0], &label, &saved["milestone"]],
             );
             for suffix in ["", "/notes", "/resource_state_events"] {
                 let url = format!("{issue}{suffix}");
@@ -195,8 +337,12 @@ pub(super) fn verify(source: &Path) {
             .arg("--repos")
             .arg(root.join("repos")),
     );
+    // A replay could otherwise conceal missing records in the backup.
+    observe(&restored, root, true);
+    println!("\nCE_IMPORT restored");
+    println!("\nCE_IMPORT issue-planning");
     assert_eq!(account(&restored, "active"), mapping);
     import(&restored, root, false);
     observe(&restored, root, true);
-    println!("\nCE_IMPORT restored");
+    println!("\nCE_IMPORT restored-replay");
 }
