@@ -48,7 +48,8 @@ if __name__ == '__main__':
             subprocess.run([binary, 'set-password', username], input=password + '\n', env=env,
                            text=True, stdout=subprocess.DEVNULL, check=True)
             with smoke.application(root, env, with_process=True) as (base, app):
-                config = {'base': base, 'username': username, 'password': password, 'token': token}
+                config = {'base': base, 'username': username, 'password': password, 'token': token,
+                          'no_redirects': args.local_origin_only}
                 if is_empty:
                     metadata = empty_profile(config)
                 else:
@@ -68,20 +69,25 @@ if __name__ == '__main__':
                 with binary.open('rb') as image:
                     if hashlib.file_digest(image, 'sha256').hexdigest() != sha:
                         raise RuntimeError('server is running a different executable')
-                subprocess.run([sys.executable, here / 'capture.py', '--side', 'forge', '--revision', args.revision,
+                capture = subprocess.run([sys.executable, here / 'capture.py', '--side', 'forge', '--revision', args.revision,
                                 '--config', '/dev/stdin', '--fixture', fixture_file, '--output', args.output, '--suite', args.suite,
                                 '--locale', args.locale,
                                 *(['--controls-only'] if args.controls_only else []),
                                 *(['--local-origin-only', '--require-pass'] if args.local_origin_only else []),
                                 *(['--stock-project'] if args.stock_project else []),
                                 *(['--stock-shell'] if args.stock_shell else []),
-                                *(['--pages', *args.pages] if args.pages else [])], input=credentials, env=env, check=True)
+                                *(['--pages', *args.pages] if args.pages else [])], input=credentials, env=env)
+                # Record the running binary and measure requested journeys even when a page
+                # comparison fails. A missing manifest or blocked origin stops further browsing.
+                manifest_file = args.output / ('controls.json' if args.controls_only else 'capture.json')
+                report = json.loads(manifest_file.read_text())
+                report['executable_sha256'] = sha
+                manifest_file.write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n')
+                if report.get('blocked_origins'):
+                    raise RuntimeError('Chromium requested another origin')
                 if args.with_journeys:
                     subprocess.run([sys.executable, here / 'journeys.py', '--side', 'forge', '--config', '/dev/stdin',
                                     '--fixture', fixture_file, '--output', args.output / 'journeys.json',
                                     *(['--stock-shell'] if args.stock_shell else []),
                                     *(['--local-origin-only', '--require-pass'] if args.local_origin_only else [])], input=credentials, env=env, check=True)
-                manifest_file = args.output / ('controls.json' if args.controls_only else 'capture.json')
-                report = json.loads(manifest_file.read_text())
-                report['executable_sha256'] = sha
-                manifest_file.write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n')
+                capture.check_returncode()

@@ -1,0 +1,38 @@
+name: Isolated CE desktop and mobile comparison
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare one Chromium build for both sides
+        run: |
+          python3 -m venv "$RUNNER_TEMP/visual"
+          "$RUNNER_TEMP/visual/bin/python" -m pip install playwright==1.56.0 Pillow==13.0.0 numpy==2.3.5
+          "$RUNNER_TEMP/visual/bin/python" -m playwright install --with-deps chromium
+          echo "$RUNNER_TEMP/visual/bin" >> "$GITHUB_PATH"
+      - name: Verify the comparison and its failure controls
+        run: |
+          python3 -B tests/visual/test_compare.py
+          python3 -B tests/visual/test_journeys.py
+          python3 -B deploy/test-ce-visual.py
+      - name: Build this checkout's locked candidate
+        run: cargo build --locked --package forge-server --bin forge-server
+      - name: Compare disposable CE and standalone GitCrab
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          python3 -B deploy/ce_visual.py
