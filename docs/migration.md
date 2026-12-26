@@ -930,7 +930,9 @@ after the coordinator accepts the first nonempty trace upload. The
 Runner must retry the same bytes. An overlapping retry must resume
 from the coordinator's stored cursor. The driver checks the SHA-256
 of each accepted trace against the raw job log, including after restart.
-Each isolated loopback receiver must see one authenticated push.
+Each isolated loopback receiver must see one authenticated push to
+protected `main`, from the archived SHA to the new SHA. The checkout SHA
+and the only commit in the payload must both match the new SHA.
 
 On GitCrab a hook subscribes to job and pipeline events for the initial
 history import and the replay after the live push. It subscribes only to

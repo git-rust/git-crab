@@ -16,6 +16,7 @@ import runner_gate as gate
 import runner_receiver as receiver
 
 BASE = "http://127.0.0.1:12345"
+BEFORE = "b" * 40
 SHA = "a" * 40
 
 
@@ -44,7 +45,7 @@ class Gate(unittest.TestCase):
                   "ce.receiver-listening", "ce.receiver-allowed", "ce.push-subscribed")
         for index, last in enumerate(stages):
             with self.subTest(last=last), patch.object(lab, "disposable") as disposable, \
-                    patch.object(lab.history, "capture", return_value=({"project_id": 8}, 3, b"archive")) as capture, \
+                    patch.object(lab.history, "capture", return_value=({"project_id": 8, "sha": BEFORE}, 3, b"archive")) as capture, \
                     patch.object(lab, "archive_evidence") as archive, patch.object(lab, "seed", return_value=SHA) as seed, \
                     patch.object(lab, "receiver") as receiver, patch.object(lab, "allow_receiver") as allow, \
                     patch.object(lab, "subscribe") as subscribe, patch.object(lab, "push") as push, \
@@ -85,13 +86,13 @@ class Gate(unittest.TestCase):
 
             with (self.subTest(accepted=accepted), patch.dict("sys.modules", {"run": Mock(smoke=smoke)}),
                   patch.object(lab, "disposable", return_value=nullcontext((private, "ce-container"))),
-                  patch.object(lab.history, "capture", return_value=({"project_id": 8, "user_id": 7}, 3, b"archive")),
-                  patch.object(lab.history, "receipt"), patch.object(lab, "receiver", MagicMock()),
+                  patch.object(lab.history, "capture", return_value=({"project_id": 8, "user_id": 7, "sha": BEFORE}, 3, b"archive")),
+                  patch.object(lab.history, "receipt"), patch.object(lab, "receiver", MagicMock()) as hooks,
                   patch.object(lab, "push", side_effect=[(state, {}, "/runners/8", True),
                                                          (target, {}, "/runners/11", True)]),
                   patch.object(lab, "coordinator", side_effect=coordinator),
                   patch.multiple(lab, stage=Mock(), api=Mock(), inventory=Mock(), archive_evidence=Mock(),
-                                 seed=Mock(), allow_receiver=Mock(), subscribe=Mock(), idle=Mock(),
+                                 seed=Mock(return_value=SHA), allow_receiver=Mock(), subscribe=Mock(), idle=Mock(),
                                  evidence=Mock(return_value={}))):
                 if accepted:
                     with self.assertRaises(ValueError):
@@ -99,6 +100,8 @@ class Gate(unittest.TestCase):
                     self.assertEqual(probes[-1], accepted)
                 else:
                     lab.paired(MagicMock(), "image")
+                    self.assertEqual(hooks.call_args_list, [call(8, BEFORE, SHA, "image", "ce-container"),
+                                                           call(8, BEFORE, SHA, "image")])
                     self.assertEqual(probes, [("ce", "worker"), ("target", "worker"),
                                               ("target", "drained"), ("restart", "worker"),
                                               ("restart", "drained")])
@@ -138,11 +141,18 @@ class Gate(unittest.TestCase):
 
     def test_only_authenticated_fixture_push_delivery(self):
         headers = {"X-Gitlab-Event": "Push Hook", "X-Gitlab-Token": "proof"}
-        data = {"object_kind": "push", "project_id": 8, "after": SHA, "ref": "refs/heads/main", "ref_protected": True}
-        self.assertTrue(receiver.valid(headers, data, 8, SHA, "proof"))
-        for change in ({"after": "b" * 40}, {"project_id": 9}, {"ref_protected": False}, {"ref": "refs/heads/other"}):
-            self.assertFalse(receiver.valid(headers, data | change, 8, SHA, "proof"))
-        self.assertFalse(receiver.valid(headers, data, 8, SHA, "other"))
+        data = {"object_kind": "push", "event_name": "push", "project_id": 8, "before": BEFORE, "after": SHA,
+                "ref": "refs/heads/main", "ref_protected": True, "checkout_sha": SHA,
+                "commits": [{"id": SHA, "title": "Runner lab"}], "total_commits_count": 1}
+        self.assertTrue(receiver.valid(headers, data, 8, BEFORE, SHA, "proof"))
+        for change in ({"after": BEFORE}, {"project_id": 9}, {"ref_protected": False}, {"ref": "refs/heads/other"},
+                       {"event_name": "tag_push"}, {"before": "0" * 40}, {"checkout_sha": BEFORE},
+                       {"commits": []}, {"commits": [{"id": BEFORE}]}, {"commits": data["commits"] * 2},
+                       {"commits": [None]}, {"commits": None}, {"total_commits_count": 2},
+                       {"total_commits_count": True}, {"total_commits_count": 1.0}, {"project_id": 8.0}):
+            with self.subTest(change=change):
+                self.assertFalse(receiver.valid(headers, data | change, 8, BEFORE, SHA, "proof"))
+        self.assertFalse(receiver.valid(headers, data, 8, BEFORE, SHA, "other"))
 
     def test_relay_requires_unmodified_assignments_and_no_redirects(self):
         with patch.object(gate, "HTTPConnection") as connector:

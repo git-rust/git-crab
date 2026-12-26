@@ -65,7 +65,7 @@ class Hook:
 
 
 @contextmanager
-def receiver(project, sha, identity, ce=None):
+def receiver(project, before, sha, identity, ce=None):
     token = secrets.token_hex(24)
     if ce:
         require(re.fullmatch("[a-f0-9]{64}", ce))
@@ -80,7 +80,7 @@ def receiver(project, sha, identity, ce=None):
         with subprocess.Popen(command, env=None if ce else {"PATH": os.environ["PATH"]},
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
             try:
-                child.stdin.write(json.dumps([project, sha, token]).encode() + b"\n")
+                child.stdin.write(json.dumps([project, before, sha, token]).encode() + b"\n")
                 child.stdin.flush()
                 require(select([child.stdout], [], [], 30)[0])
                 port = int(child.stdout.readline(10))
@@ -361,7 +361,7 @@ def converted(directory, env, identity, source, archive, sha, archived, ce_runne
     def cli(*args):
         return smoke.run(BINARY, *args, env=env).stdout
 
-    with smoke.cluster(root, env) as dsn, receiver(project, sha, identity) as hook:
+    with smoke.cluster(root, env) as dsn, receiver(project, source["sha"], sha, identity) as hook:
         env.update(DATABASE_URL=dsn, FORGE_WEBHOOK_LOCAL_ORIGINS=hook.origin)
         owner, peer = [cli("create-user", name).decode().strip() for name in ("root", "reader")]
         mapping = directory / "runner.tsv"
@@ -483,7 +483,7 @@ def paired(directory, identity):
         stage("ce.archive-verified", 1)
         sha = seed(directory, env, base, owner, source)
         stage("ce.commit-prepared", 1)
-        with receiver(project, sha, identity, cid) as hook:
+        with receiver(project, source["sha"], sha, identity, cid) as hook:
             stage("ce.receiver-listening", 1)
             allow_receiver(cid, hook.origin)
             stage("ce.receiver-allowed", 1)
