@@ -217,6 +217,12 @@ python3 tools/e8/capacity.py --input "$E8_LAB/b/results/final.json" \
   --record "$PRIVATE/capacity.json" --evaluator "$E8_EXE" > "$PRIVATE/capacity-result.json"
 ```
 
+The evaluator must return the same exchange record as the sealed input.
+The capacity check requires a completed round B, matching fence and
+resume attempt IDs, and the verified source dump digest for each direction.
+It compares the reported recovery intervals to the original fence, read
+and write timestamps.
+
 Exit 2 means invalid evidence. Exit 1 means a failed measurement or open
 downtime decision. Exit 0 applies only to this measured profile and selected
 target. The separate `e8_passed` field preserves the full exchange verdict.

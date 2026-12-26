@@ -286,6 +286,22 @@ def resources(pair, obs, label, window, limits, misses):
     return result
 
 
+def check_checkpoint(report):
+    """Bind the evaluator's recovery summary to the same frozen pair as the measurements."""
+    exchange = report["exchange"]
+    fence, resume = exchange["checkpoint"], exchange["resume"]
+    require(exchange["round_b"] == "completed" and digest(fence["attempt"], 32) == resume["attempt"],
+            "incomplete or mismatched recovery attempt")
+    proof = report["recovery"]
+    manifests = {key: exchange[key]["direct"]["source_sha256"] for key in DIRECTIONS}
+    require(proof["verified_manifest_sql_sha256"] == manifests, "different source checkpoints")
+    start = number(fence["fence_start_ms"], minimum=1, integer=True)
+    for operation in ("reads", "writes"):
+        verified = number(resume[f"{operation}_verified_ms"], minimum=1, integer=True)
+        require(proof["interval"][f"fence_to_{operation}_ms"] == verified - start,
+                "recovery interval differs from observed timestamps")
+
+
 def recovery(report, record, misses):
     proof = report["recovery"]
     interval = proof["interval"]
@@ -319,6 +335,7 @@ def assess(report, record, source_sha):
     misses, measured, windows = set(), [], []
     try:
         limits = check_identity(report, record, source_sha)
+        check_checkpoint(report)
         for label in "AB":
             data = report["rounds"][label]
             budget = report["budgets"][label]
@@ -370,7 +387,8 @@ def evaluate(source, observations, evaluator):
         snapshot.write_bytes(raw)
         result = subprocess.run([evaluator.resolve(strict=True), snapshot], capture_output=True, timeout=90)
     report = json.loads(result.stdout, object_pairs_hook=unique)
-    require(report["run_id"] == source_data["run_id"] and report["environment"] == source_data["environment"],
+    require(all(key in source_data and report.get(key) == source_data[key]
+                for key in ("run_id", "environment", "exchange", "error")),
             "unrelated evaluator output")
     require(result.returncode in (0, 1) and (result.returncode == 0) == (report["passed"] is True),
             "inconsistent E8 exit status")
