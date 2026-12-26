@@ -723,10 +723,16 @@ are removed before the candidate starts. A cleanup failure stops the run.
 The [fixture](../deploy/ce_import.py) exports one ordinary account with
 `scripts/export-accounts.sql` before and after the administrator blocks it.
 Two private projects have distinct confidential issues with the same IID,
-each with a manual closure and an internal note by that account. The first
-project also supplies a Generic package with a known payload. All records
-come from this disposable source. The capture excludes primary email and
-credentials. It is a scoped rehearsal, with separate read-only SQL snapshots
+each with a manual closure and an internal note by that account. Each issue
+has a project label and a project milestone. The milestones share an IID
+but have distinct titles and IDs. The first project also supplies a Generic
+package with a known payload. All records come from this disposable source.
+Before import, the job matches the SQL
+issue, note and closure event to the administrator's CE REST reads by ID.
+It checks the authors, parent links, visibility, closure origin and dates
+at REST millisecond precision. The import uses the original SQL timestamps.
+The capture excludes primary email and credentials. It is a scoped
+rehearsal, with separate read-only SQL snapshots
 for the account transitions and the issue histories. It does not attest
 to a production write freeze.
 
@@ -734,17 +740,24 @@ The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
 test. The [additional checks](../tests/server/import_accounts/ce.rs) run
 only with the private fixture directory supplied by this workflow. The
-workflow requires all five checkpoints including a missing package file,
-active access, blocked access, stale inventory replay and fresh restore.
-It checks issue and note attribution, dates, outsider denial and package
-bytes by numeric project ID and renamed project path. Source and target
-issue database IDs can differ. The report exposes counts, revisions and a
+workflow requires seven checkpoints covering a missing package file,
+active access, blocked access, stale inventory replay, independent restore,
+restored issue assignments and replay on the restored copy. Before any replay can replace records,
+it checks the restored data directly. At each read, a strict
+`audit-project-export` compares the source issue, internal note, manual
+closure, label, milestone and both links to their live records. The REST
+checks include label name and color, milestone IID, state and dates, and
+the current assignments on the issue. The test matches the private identity map
+to the REST IDs and checks authors, closure origin, dates, outsider denial
+and package bytes by numeric project ID and renamed project path. Source
+and target issue database IDs can differ. The report exposes counts, revisions and a
 binary digest. The runner retains no raw fixture or credential artifacts.
 
 Run `python3 -B deploy/test-ce-import.py` for offline guard tests. These
-controls alone provide no CE evidence. This scenario does not cover fork
-reviews, commit-triggered closure, SSH rotation, upload and secure-file
-extraction, npm, or an installation-wide access matrix.
+controls alone provide no CE evidence. This scenario does not cover past
+label or milestone changes, group metadata, fork reviews, commit-triggered
+closure, SSH rotation, upload and secure-file extraction, npm, or an
+installation-wide access matrix.
 
 ### Tag pipeline and archived output
 
@@ -763,7 +776,9 @@ The target must reject the missing ZIP in read-only preflight, accept
 the complete capture and leave job and delivery counts unchanged in
 both checks. The workflow verifies one imported job, the original
 project, pipeline and job URLs, tag SHA, trace and ZIP bytes, outsider
-denial and rejection of retries. It repeats these checks after restoring
+denial and rejection of retries. The job must refer to the correct
+pipeline and retain its status, stage, timestamps and artifact expiry.
+The workflow repeats these checks after restoring
 into a new cluster. The summary counts skipped index records separately.
 A result covers this single tag pipeline. It leaves bridges, JUnit,
 variable snapshots and production retention policies for separate runs.

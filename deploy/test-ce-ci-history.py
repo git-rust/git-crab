@@ -78,6 +78,31 @@ class Capture(unittest.TestCase):
             with self.assertRaises(ValueError):
                 history.receipt(source, edited, "matched")
 
+    def test_api_must_preserve_job_parent_dates_and_expiry(self):
+        created = "2026-01-02T03:04:05.123456+00:00"
+        finished = "2026-01-02T03:04:07Z"
+        source = fixture() | {"created_at": created, "updated_at": finished, "started_at": None,
+                              "finished_at": finished}
+        job, = source["jobs"]
+        job.update(name="proof", stage="test", created_at=created, started_at=created,
+                   finished_at=finished, artifacts_expire_at="2026-02-01T03:04:07Z")
+        pipeline = {key: value for key, value in source.items() if key != "jobs"}
+        saved = deepcopy(job) | {"pipeline": deepcopy(pipeline)}
+        pipeline["created_at"] = "2026-01-02T04:04:05.123456+01:00"
+        history.check_history(source, pipeline, saved)
+        for field, value in (("iid", 3), ("project_id", 9), ("tag", 1), ("started_at", created),
+                             ("created_at", "2026-01-02T03:04:05.123455Z"), ("updated_at", created)):
+            with self.assertRaises(ValueError):
+                history.check_history(source, pipeline | {field: value}, saved)
+        for field, value in (("status", "running"), ("started_at", None), ("artifacts_expire_at", None),
+                             ("finished_at", "2026-01-02T03:04:07"), ("pipeline", pipeline | {"id": 13})):
+            with self.assertRaises(ValueError):
+                history.check_history(source, pipeline, saved | {field: value})
+        job["artifacts_expire_at"] = None
+        history.check_history(source, pipeline, saved | {"artifacts_expire_at": None})
+        with self.assertRaises(ValueError):
+            history.check_history(source, pipeline, saved)
+
 
 if __name__ == "__main__":
     unittest.main()
