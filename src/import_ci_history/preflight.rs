@@ -149,6 +149,18 @@ impl Check {
         }
     }
 
+    fn job_kind(&mut self, id: Option<i64>, kind: &str, trigger: bool) {
+        if !matches!(kind, "Ci::Build" | "Ci::Bridge") {
+            self.block("unsupported_job_type", id);
+        }
+        if kind == "Ci::Bridge" {
+            self.count("bridges");
+        }
+        if (kind == "Ci::Bridge") != trigger {
+            self.block("missing_or_unexpected_bridge_definition", id);
+        }
+    }
+
     fn jobs(&mut self, pipeline: &Pipeline, batch: &mut Batch, preserve: bool) {
         let mut names = BTreeSet::new();
         let mut job_ids = BTreeSet::new();
@@ -165,15 +177,7 @@ impl Check {
             {
                 self.block("invalid_or_duplicate_job", id);
             }
-            if !matches!(job.kind.as_str(), "Ci::Build" | "Ci::Bridge") {
-                self.block("unsupported_job_type", id);
-            }
-            if job.kind == "Ci::Bridge" {
-                self.count("bridges");
-            }
-            if (job.kind == "Ci::Bridge") != job.trigger.is_some() {
-                self.block("missing_or_unexpected_bridge_definition", id);
-            }
+            self.job_kind(id, &job.kind, job.trigger.is_some());
             if let Some(trigger) = &job.trigger
                 && (pipeline.parent.is_some()
                     || job.runner_id.is_some()
@@ -215,18 +219,52 @@ impl Check {
         }
     }
 
+    fn origin(
+        &mut self,
+        id: Option<i64>,
+        source: Option<i64>,
+        has_mr_or_trigger: bool,
+        has_parent: bool,
+        schedule: Option<i64>,
+    ) {
+        if has_mr_or_trigger || source.is_some_and(|s| Pipeline::source_name(s).is_err()) {
+            self.block("unsupported_pipeline_source", id);
+        }
+        let Some(source) = source else { return };
+        if has_parent != (source == 12) {
+            self.block("missing_or_unexpected_parent", id);
+        }
+        if schedule.is_some() != (source == 4) || schedule.is_some_and(|id| id <= 0) {
+            self.block("missing_or_unexpected_schedule", id);
+        }
+    }
+
     // CE can supply null completion times or unfamiliar job shapes. The row
-    // remains blocked, but still inspect every independently readable artifact.
+    // remains blocked, but its source, jobs and artifacts can still be classified.
     fn malformed(&mut self, line: &[u8], directory: Option<&File>) {
         let Ok(raw) = serde_json::from_slice::<Value>(line) else {
             self.block("invalid_pipeline_json", None);
             return;
         };
-        self.block("invalid_pipeline_record", raw["id"].as_i64());
+        let id = raw["id"].as_i64();
+        self.block("invalid_pipeline_record", id);
+        self.origin(
+            id,
+            raw["source"].as_i64(),
+            !raw["merge_request_id"].is_null() || !raw["trigger_id"].is_null(),
+            !raw["parent"].is_null(),
+            raw["pipeline_schedule_id"].as_i64(),
+        );
+        if raw["status"].as_str().is_some_and(|s| !terminal(s)) {
+            self.block("nonterminal_pipeline", id);
+        }
+        if raw["jobs"].as_array().is_some_and(Vec::is_empty) {
+            self.block("missing_jobs", id);
+        }
         for job in raw["jobs"].as_array().into_iter().flatten() {
             self.count("jobs");
-            if job["type"] == "Ci::Bridge" {
-                self.count("bridges");
+            if let Some(kind) = job["type"].as_str() {
+                self.job_kind(job["id"].as_i64(), kind, !job["trigger"].is_null());
             }
             if !job["status"].as_str().is_some_and(terminal) || job["finished_at"].is_null() {
                 self.block("unsupported_job_state", job["id"].as_i64());
@@ -254,20 +292,15 @@ impl Check {
         {
             self.block("invalid_pipeline_identity", id);
         }
-        if row.source_name().is_err() || row.merge_request_id.is_some() || row.trigger_id.is_some()
-        {
-            self.block("unsupported_pipeline_source", id);
-        }
+        self.origin(
+            id,
+            Some(row.source),
+            row.merge_request_id.is_some() || row.trigger_id.is_some(),
+            row.parent.is_some(),
+            row.pipeline_schedule_id,
+        );
         if !terminal(&row.status) {
             self.block("nonterminal_pipeline", id);
-        }
-        if row.parent.is_some() != (row.source == 12) {
-            self.block("missing_or_unexpected_parent", id);
-        }
-        if row.pipeline_schedule_id.is_some() != (row.source == 4)
-            || row.pipeline_schedule_id.is_some_and(|id| id <= 0)
-        {
-            self.block("missing_or_unexpected_schedule", id);
         }
         if !label(&row.reference)
             || !matches!(row.sha.len(), 40 | 64)
@@ -745,4 +778,41 @@ fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
             );
         }
     }
+}
+
+#[test]
+fn incomplete_pipelines_keep_job_kind_and_relationship_blockers() {
+    let mut check = Check::default();
+    let records = [
+        json!({"id":1,"source":10,"merge_request_id":14,"status":"running","finished_at":null,
+               "jobs":[{"id":2,"type":"Ci::Bridge","status":"running","finished_at":null},
+                       {"id":3,"type":"private job type","status":"scheduled","finished_at":null}]}),
+        json!({"id":4,"source":12,"status":"success","finished_at":null,"jobs":[]}),
+        json!({"id":5,"source":4,"status":"success","finished_at":null,"jobs":[]}),
+    ];
+    for record in records {
+        check.malformed(&serde_json::to_vec(&record).unwrap(), None);
+    }
+    assert_eq!(check.counts["jobs"], 2);
+    assert_eq!(check.counts["bridges"], 1);
+    assert_eq!(check.blockers["invalid_pipeline_record"], 3);
+    assert_eq!(check.blockers["unsupported_job_state"], 2);
+    assert_eq!(check.blockers["missing_jobs"], 2);
+    for (code, id) in [
+        ("nonterminal_pipeline", 1),
+        ("unsupported_pipeline_source", 1),
+        ("missing_or_unexpected_bridge_definition", 2),
+        ("unsupported_job_type", 3),
+        ("missing_or_unexpected_parent", 4),
+        ("missing_or_unexpected_schedule", 5),
+    ] {
+        assert_eq!(check.blockers.get(code), Some(&1), "{code}");
+        assert!(
+            check
+                .examples
+                .iter()
+                .any(|item| item["reason"] == code && item["source_id"] == id)
+        );
+    }
+    assert!(!serde_json::to_string(&check).unwrap().contains("private"));
 }
