@@ -702,9 +702,17 @@ fn checks_public_history_and_project_local_lfs_before_opening_a_target() {
 
     snapshot.check_stage_selection(&manifest, "lfs_objects");
     manifest["repositories"][0]["default_branch"] = json!("main");
-    assert!(snapshot.reject_edited(&manifest).contains("repository graph"));
+    assert!(
+        snapshot
+            .reject_edited(&manifest)
+            .contains("repository graph")
+    );
     manifest["repositories"] = json!([]);
-    assert!(snapshot.reject_edited(&manifest).contains("repository graph"));
+    assert!(
+        snapshot
+            .reject_edited(&manifest)
+            .contains("repository graph")
+    );
 
     fs::write(root.join(&object), b"wrong bytes").unwrap();
     snapshot.record("lfs", &object);
