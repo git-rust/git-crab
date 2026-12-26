@@ -2,6 +2,8 @@
 
 Run commands from the GitCrab root. Use a clean checkout of [GitLab FOSS CE 19.6.2](../../docs/upstream.md) and disposable accounts on separate servers. These tests write projects and change permissions. Keep credentials and results outside the checkout. The scripts use `forge` for the GitCrab side of a comparison.
 
+For clean instances, bidirectional PostgreSQL and Git storage exchange, and a per-case report, see the [direct database benchmark](db_swap/README.md).
+
 ## Set up the CE helpers
 
 GitCrab builds and runs without Ruby. REST schema checks, Rails exports, the named QA launcher, Gitaly labs and exchange rehearsals use [git-crab-compat](https://github.com/git-rust/git-crab-compat). Fetch the pinned revision before running them and repeat after switching GitCrab revisions.
