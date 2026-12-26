@@ -430,7 +430,7 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
     assert_eq!(queue_state(&db), "2|1");
     resume(&id, &report, false);
     assert_eq!(queue_state(&db), "1|1");
-    let (app, _) = start();
+    let (app, base) = start();
     let mut sent = Receipt::receive(&listener);
     assert_eq!(sent.headers["webhook-id"], pending);
     assert!(String::from_utf8_lossy(&sent.body).contains("Pending private title"));
@@ -438,6 +438,16 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
     wait_for(15, "the remaining accepted effect", || {
         (queue_state(&db) == "0|2").then_some(())
     });
+    let (code, body) = request(&base, "/api/v4/admin/worker_status", &["-H", &owner]);
+    assert_eq!(code, 200);
+    let status: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(status["workers_paused"], false);
+    assert_eq!(status["queues"]["webhook"]["uncertain"], 0);
+    assert_eq!(status["queues"]["webhook"]["depth"], 0);
+    assert_eq!(status["queues"]["webhook"]["terminal_failures"], 1);
+    assert_eq!(status["queues"]["mail"]["depth"], 1);
+    assert_eq!(status["queues"]["mail"]["uncertain"], 0);
+    assert!(!body.contains("private title") && !body.contains(&key) && !body.contains(&pending));
     drop(app);
     let id = freeze();
     let report = effects(&db, root, &id);

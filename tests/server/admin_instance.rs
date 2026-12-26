@@ -546,6 +546,28 @@ fn worker_status_separates_lag_from_readiness_and_recovers_after_lease_loss() {
             && queues["webhook"]["terminal_failures"] == 1)
             .then_some(())
     });
+    // Keep an authenticated, read-only Git transfer in progress with only
+    // half a flush packet. Cancel the client and observe the slot release.
+    let address = base.strip_prefix("http://").unwrap();
+    let mut transfer = std::net::TcpStream::connect(address).unwrap();
+    let header = fs::read_to_string(owner.path()).unwrap();
+    write!(
+        transfer,
+        "POST /ordinary/ops-private.git/git-upload-pack HTTP/1.1\r\n\
+         Host: {address}\r\n{}\r\nContent-Type: application/x-git-upload-pack-request\r\n\
+         Content-Length: 4\r\nConnection: close\r\n\r\n00",
+        header.trim()
+    )
+    .unwrap();
+    wait_for(12, "a live Git transfer", || {
+        let sample = status();
+        let active = sample["active_transfers"].as_u64().unwrap();
+        (active > 0 && active <= sample["transfer_limit"].as_u64().unwrap()).then_some(())
+    });
+    drop(transfer);
+    wait_for(12, "the canceled Git slot to return", || {
+        (status()["active_transfers"] == 0).then_some(())
+    });
     let terminated = sql(
         &db,
         "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory'
@@ -592,6 +614,11 @@ fn worker_status_bounds_unconfirmed_mail_and_recovers_from_a_sampling_timeout() 
     assert!(mail["oldest_uncertain_age_seconds"].as_i64().unwrap() >= 600);
     assert!(!sample.to_string().contains("private-"));
     api(&base, STATUS, &ordinary, "GET", None, 403);
+    // Cached data must never bypass the current caller's authorization.
+    checked(db.forge().args(["revoke-instance-admin", "operator"]));
+    api(&base, STATUS, &admin, "GET", None, 403);
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    assert_eq!(status()["queues"]["mail"]["state"], "reconcile");
 
     // Block the monitoring query itself. Readiness must remain independent.
     let blocker = super::TestProcess::start(
