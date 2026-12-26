@@ -162,6 +162,7 @@ compat.project_lifecycle	tests/compat/project_lifecycle.py	pr	1	project-lifecycl
 compat.project_summary	tests/compat/project_summary.py	pr	1	project-summary	temp	local	-	-
 compat.project_summary.browser	tests/compat/project_summary.py	packaged	3	readme/dom	temp	local,browser	-	--browser
 compat.public_projects	tests/compat/public_projects.py	manual	1	public-projects	temp	local,ssh	-	-
+compat.public_tracking	tests/compat/public_tracking.py	manual	1	public-issue-references	files	python	-	-
 compat.qa_catalog	tests/compat/qa_catalog.py	manual	1	qa-catalog	files	python	-	--declarations <declarations> --output <output>
 compat.registry_auth	tests/compat/registry_auth.py	manual	1	registry-auth	external	local	-	--registry <registry>
 compat.registry_visibility	tests/compat/registry_visibility.py	manual	1	registry-visibility	temp	local	-	-
@@ -185,6 +186,8 @@ compat.runner_trace_resume	tests/compat/runner_trace_resume.py	manual	1	runner/t
 compat.source_load	tests/compat/source_load.py	manual	1	source-load	external	ce-source	-	--upstream <upstream>
 compat.tag_pipelines	tests/compat/tag_pipelines.py	manual	1	tag-pipelines	temp	local	-	-
 compat.test_ci_manual_bridge	tests/compat/test_ci_manual_bridge.py	pr	3	test-ci-manual-bridge	fixture	python	-	-
+compat.test_route_inventory	tests/compat/test_route_inventory.py	manual	1	rest/routes	fixture	python	-	-
+compat.test_tracking	tests/compat/test_tracking.py	manual	4	public-issue-references	fixture	python	-	-
 compat.user_directory	tests/compat/user_directory.py	manual	1	user-directory	temp	local	-	-
 compat.wiki_attachments	tests/compat/wiki_attachments.py	manual	1	wiki-attachments	temp	local	-	-
 compat.wiki_pages	tests/compat/wiki_pages.py	manual	1	wiki-pages	temp	local	-	-
