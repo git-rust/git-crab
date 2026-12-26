@@ -159,7 +159,9 @@ fn empty_project_readme_is_explicit_null_for_code_readers() {
                 assert_eq!(row.get("readme_url"), Some(&json!(null)));
             };
             check(project);
-            check(&api(base, &path, owner, "GET", None, 200));
+            let full_path = project["path_with_namespace"].as_str().unwrap();
+            let by_name = format!("/api/v4/projects/{}", full_path.replace('/', "%2F"));
+            check(&api(base, &by_name, owner, "GET", None, 200));
             api(base, &path, reader, "GET", None, 404);
             let peer = api(base, "/api/v4/user", reader, "GET", None, 200);
             api(
@@ -172,6 +174,18 @@ fn empty_project_readme_is_explicit_null_for_code_readers() {
             );
             check(&api(base, &path, reader, "GET", None, 200));
             check(&api(base, &path, owner, "GET", None, 200));
+
+            // A Guest can still see the project, but not repository metadata.
+            api(
+                base,
+                &format!("{path}/members/{}", peer["id"]),
+                owner,
+                "PUT",
+                Some(json!({"access_level":10})),
+                200,
+            );
+            let guest = api(base, &path, reader, "GET", None, 200);
+            assert!(guest.get("readme_url").is_none());
         },
     );
 }
@@ -239,4 +253,68 @@ fn populated_project_readme_agrees_by_id_path_and_list() {
             }
         },
     );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
+fn readme_cache_tracks_branch_changes_deletions_and_lost_code_access() {
+    use super::{Api, GitAccount};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let owner = Api::new(&base, &owner);
+    let reader = Api::new(&base, &reader);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"guide","visibility":"private","initialize_with_readme":true,"default_branch":"main"}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let peer = reader.get("/api/v4/user")["id"].clone();
+    owner.post(
+        &format!("{scope}/members"),
+        json!({"user_id":peer,"access_level":20}),
+    );
+    let rows = || {
+        let listed = |suffix: &str| {
+            let list = reader.get(&format!("/api/v4/projects?search=guide{suffix}"));
+            assert_eq!(list[0]["id"], project["id"]);
+            list[0].clone()
+        };
+        [reader.get(&scope), listed(""), listed("&simple=true")]
+    };
+    let check = |branch: &str| {
+        let expected = format!("{base}/owner/guide/-/blob/{branch}/README.md");
+        for row in rows() {
+            assert_eq!(row["readme_url"], expected);
+        }
+    };
+    check("main");
+    // Same commit, different branch. Only the file name can be reused.
+    owner.post(
+        &format!("{scope}/repository/branches"),
+        json!({"branch":"docs","ref":"main"}),
+    );
+    owner.put(&scope, json!({"default_branch":"docs"}));
+    check("docs");
+    owner.expect(
+        "DELETE",
+        &format!("{scope}/repository/files/README.md"),
+        Some(json!({"branch":"docs","commit_message":"Remove guide"})),
+        204,
+    );
+    for row in rows() {
+        assert_eq!(row.get("readme_url"), Some(&json!(null)));
+    }
+    owner.put(&scope, json!({"default_branch":"main"}));
+    check("main");
+    owner.put(&format!("{scope}/members/{peer}"), json!({"access_level":10}));
+    for row in rows() {
+        for field in ["readme_url", "default_branch", "empty_repo"] {
+            assert!(row.get(field).is_none());
+        }
+    }
+    assert!(owner.get(&scope)["readme_url"].is_string());
 }
