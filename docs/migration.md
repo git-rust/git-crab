@@ -136,11 +136,21 @@ Maintain one mapping per `(source_instance, source_type, source_id)`. Record the
 3. Use [export-project-identities.sql](../scripts/export-project-identities.sql) and `prepare-export-relation` to recover IDs missing from portable exports of labels, milestones, issues and merge requests. Require an unambiguous match from the same snapshot. Import dependencies before references. Use `audit-project-export` to compare counts with surviving import records. List missing and unsupported objects separately. Before switching, run the [strict check](#check-that-nothing-was-lost).
 4. Verify old and new URLs and Git refs after any transfer through `PUT /api/v4/projects/:id/transfer`. Check group redirects separately. Numeric IDs can already belong to unrelated target projects. Update clients to use the map unless you preserve the source IDs.
 
-### Direct project grant dates
+### Account profile example
 
-For an eligible, mapped project member, supply an optional RFC 3339 `created_at` with an explicit time zone and up to microsecond precision. A new grant or a replacement for an expired grant keeps that instant. An undated grant uses the database statement time. REST reports milliseconds. Existing active access and its original creator and date remain unchanged.
+Start with the active synthetic account `profile-a` on GitLab FOSS CE 19.6.2 and a fresh GitCrab target. Configure the libpq service `ce_snapshot` for the source and `DATABASE_URL` for the separate target. In a private working directory, set `SCRIPTS` to the absolute path of the checkout’s `scripts` directory. Run the import twice and compare the mappings.
 
-The membership receipt records the supplied instant, including whether it was absent. Replay accepts equivalent time zones and leaves local edits and revocations in place. A changed, added or removed source date requires review. Receipts from before migration 0365 have no recorded date. Replay those with the original undated input. If the source contains an explicit date that was never recorded, compare the live grant and the frozen input before proceeding. Use a clean target to rebuild the original history. Strict audit reports any mismatch with a supplied date.
+```sh
+set -eu
+umask 077
+psql service=ce_snapshot -XAtq -v username=profile-a -f "$SCRIPTS/export-accounts.sql" > accounts.ndjson
+test -s accounts.ndjson
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > users.tsv
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > replay.tsv
+cmp users.tsv replay.tsv
+```
+
+Profile data can identify users. Protect the snapshot and mapping files. The exporter includes saved pronunciation, LinkedIn, Twitter, Discord, Bluesky, Mastodon, GitHub and ORCID values and omits these optional keys when empty. The importer validates these values when provisioning active accounts. Replaying a previous mapping preserves local edits, so repeating an old import cannot recover fields omitted from the original snapshot.
 
 ### Restricted accounts
 
@@ -406,6 +416,12 @@ Use the [nested Registry restore rehearsal](../tools/e8/registry-checkpoint.md) 
 
 ## Import project records
 
+### Direct project grant dates
+
+For an eligible, mapped project member, supply an optional RFC 3339 `created_at` with an explicit time zone and up to microsecond precision. A new grant or a replacement for an expired grant keeps that instant. An undated grant uses the database statement time. REST reports milliseconds. Existing active access and its original creator and date remain unchanged.
+
+The membership receipt records the supplied instant, including whether it was absent. Replay accepts equivalent time zones and leaves local edits and revocations in place. A changed, added or removed source date requires review. Receipts from before migration 0365 have no recorded date. Replay those with the original undated input. If the source contains an explicit date that was never recorded, compare the live grant and the frozen input before proceeding. Use a clean target to rebuild the original history. Strict audit reports any mismatch with a supplied date.
+
 ### Webhooks
 
 Save one `GET /api/v4/projects/:id/hooks/:hook_id` response per NDJSON line. Prepare a private JSON array of `id`, `source_url`, `target_url` and any applicable `token` and `signing_token`. Obtain the secrets separately from the REST snapshot, which only records their presence. Use test receivers and keep delivery disabled during the import.
@@ -419,6 +435,8 @@ gitcrab import-project-webhooks \
 GitCrab checks destination URLs against its network policy. Unsupported active settings stop the batch. Confirm that replay respects target edits and deletions.
 
 ### Issues and state changes
+
+For individual issue notes, `import-issues` preserves an exported 40-digit hexadecimal `discussion_id` through the first reply. Notes without a source ID retain the local address. Older databases keep their existing URLs. If an earlier import omitted a supplied discussion ID from its receipt, replaying the source with that ID fails the receipt check. Use a fresh target to preserve those source addresses.
 
 Use `import-issues` with NDJSON containing original issue IDs and `--users` for the author map. Review confidential issues separately before opting in with `--include-confidential`. CE exports can omit state event IDs and the originating merge request. Match each event to the same snapshot by issue, actor, state and timestamp. Supply an explicit ID map for ambiguous matches.
 
