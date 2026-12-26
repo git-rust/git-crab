@@ -4,6 +4,12 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 
+# The offline checkpoint fixture does not need the paired benchmark or credentials.
+if [[ ${1:-} == checkpoint-fixture ]]; then
+    shift
+    exec python3 "$(dirname "$0")/../e8/registry_checkpoint.py" fixture "$@"
+fi
+
 die() { echo "registry: $*" >&2; exit 1; }
 [[ $E7_BASE =~ ^https?://127\.0\.0\.1:[0-9]+$ ]] || die 'expected loopback origin'
 [[ $E7_LABEL =~ ^e7[a-f0-9]{8}$ ]] || die 'bad run label'

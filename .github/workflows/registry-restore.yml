@@ -1,0 +1,58 @@
+name: Isolated Registry restore
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  restore:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify offline checkpoint guards
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          python3 -B tools/e8/test_registry_checkpoint.py
+          python3 -B tools/e8/test_registry_lab.py
+      - name: Build this checkout's candidate
+        run: cargo build --locked --package forge-server --bin forge-server
+      - name: Extract the E7 Registry and TLS proxy without starting services
+        run: |
+          set -euo pipefail
+          umask 077
+          tools=$RUNNER_TEMP/registry-lab
+          mkdir "$tools"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+          (cd "$tools" && apt-get download nginx && dpkg-deb -x nginx_*.deb .)
+          "$tools/usr/sbin/nginx" -v
+          skopeo --version
+          image=gitlab/gitlab-ce:19.6.2-ce.0@sha256:926ff73d53698c1e3724e65a8be5cc980bd18104f87db6d8d461c6f7a84d7bba
+          container=$(docker create --network none "$image")
+          trap 'docker rm --volumes "$container" >/dev/null' EXIT
+          docker cp "$container:/opt/gitlab/embedded/bin/registry" "$tools/registry"
+          source tools/e7/registry-service.sh
+          E7_REGISTRY_BIN=$tools/registry
+          registry_check_binary
+      - name: Rehearse a frozen Registry and independent native restore on loopback only
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain) ]]
+          sudo unshare --net -- sh -euc '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+              env -i PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin LANG=C.UTF-8 \
+              python3 -B tools/e8/registry_lab.py "$3" "$4" "$5"
+          ' lab "$(id -u)" "$(id -g)" "$RUNNER_TEMP/registry-lab" "$GITHUB_SHA" "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
