@@ -108,11 +108,11 @@ puts "LAB_TOKEN=#{token.token}"
         env.update(QA_PEER_USERNAME=peer["username"], QA_PEER_PASSWORD=password)
         env["QA_PEER_TOKEN"] = api(f"users/{peer['id']}/personal_access_tokens",
                                    {"name": "Disposable peer", "scopes": ["api"]})["token"]
-    return env
+    return env, cid
 
 
 @contextmanager
-def disposable(peer=False, project_runner=False):
+def disposable(peer=False, project_runner=False, with_container=False):
     os.umask(0o077)
     os.chdir(Path(__file__).resolve().parents[1])
     project = "rollback-" + secrets.token_hex(12)
@@ -142,10 +142,10 @@ def disposable(peer=False, project_runner=False):
             run(*compose, "up", "-d", "--wait", "--wait-timeout", "900", "--no-build",
                 "gitlab", timeout=1200)
             print("Checking CE image, network, version and disposable identities", flush=True)
-            private = setup(compose, relay, peer, project_runner)
+            private, cid = setup(compose, relay, peer, project_runner)
             env = dict(os.environ, FORGE_TEST_CE_URL=origin, NO_PROXY="*", no_proxy="*",
                        TMPDIR=work, **private)
-            yield env
+            yield (env, cid) if with_container else env
         finally:
             run(*compose, "down", "-v", "--timeout", "30", timeout=180)
             require(empty(project))

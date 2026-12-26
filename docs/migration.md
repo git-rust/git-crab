@@ -612,3 +612,38 @@ Run both [isolated CE jobs](../CONTRIBUTING.md#integration-and-browser-tests) on
 Before changing the archived destination, the replay checks every observed object against its checkpoint and confirmed state. It applies only missing operations, refuses divergent records and never generates a second external delivery. A second comparison must produce an empty plan. The test verifies a fresh authenticated write and read at the same client endpoint and reports elapsed milliseconds to verified recovery.
 
 This replay supports only its named synthetic operations. It is not a general reverse converter. A missing operation, stale journal, uncertain identity, unverified receiver receipt, divergent edit, failed cleanup or nonzero lost acknowledgement count blocks release. Outside this lab, require independent source and target checkpoint IDs, exact version and access mappings, reconciled receiver histories, proof of exclusive write ownership, a verified external storage inventory, and client probes through the real isolated edge including DNS, TLS and SSH. Compare the measured recovery time to the approved downtime budget. Preserve these records privately. Publish only test counts, digests and timings.
+
+## Disposable CE account and history import
+
+Run [Isolated CE import and restore](../.github/workflows/ce-import.yml)
+manually on `main`. There are no endpoint, account or credential inputs.
+The [lab](../deploy/ce_lab.py) verifies the pinned CE 19.6.2 image and
+revision, creates two test accounts including the initial administrator,
+and publishes no container ports. The source server, volumes and network
+are removed before the candidate starts. A cleanup failure stops the run.
+
+The [fixture](../deploy/ce_import.py) exports one ordinary account with
+`scripts/export-accounts.sql` before and after the administrator blocks it.
+Two private projects have distinct confidential issues with the same IID,
+each with a manual closure and an internal note by that account. The first
+project also supplies a Generic package with a known payload. All records
+come from this disposable source. The capture excludes primary email and
+credentials. It is a scoped rehearsal, with separate read-only SQL snapshots
+for the account transitions and the issue histories. It does not attest
+to a production write freeze.
+
+The job runs `tests/import_accounts.py --ce-snapshot` before the exact
+`import_accounts::imports_account_snapshot_membership_and_restored_git_access`
+test. The [additional checks](../tests/server/import_accounts/ce.rs) run
+only with the private fixture directory supplied by this workflow. The
+workflow requires all five checkpoints including a missing package file,
+active access, blocked access, stale inventory replay and fresh restore.
+It checks issue and note attribution, dates, outsider denial and package
+bytes by numeric project ID and renamed project path. Source and target
+issue database IDs can differ. The report exposes counts, revisions and a
+binary digest. The runner retains no raw fixture or credential artifacts.
+
+Run `python3 -B deploy/test-ce-import.py` for offline guard tests. These
+controls alone provide no CE evidence. This scenario does not cover fork
+reviews, commit-triggered closure, SSH rotation, upload and secure-file
+extraction, npm, or an installation-wide access matrix.
