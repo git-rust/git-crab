@@ -4,6 +4,50 @@ mod merge_request_graphql;
 use super::{Api, GitAccount, Postgres, serve};
 use serde_json::{Value, json};
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merged_at_is_explicit_and_survives_repeated_reads() {
+    with_project(|owner, reader, project| {
+        let commit = owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        let unmerged = |row: &Value, state: &str| {
+            assert_eq!(row["state"], state);
+            assert_eq!(row.get("merged_at"), Some(&Value::Null));
+        };
+        unmerged(&mr, "opened");
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        unmerged(&reader.get(&path), "opened");
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            unmerged(&owner.put(&path, json!({"state_event":event})), state);
+            unmerged(&owner.get(&path), state);
+        }
+        let merged = owner.put(&format!("{path}/merge"), json!({"sha":commit["id"]}));
+        assert_eq!(merged["state"], "merged");
+        let parse =
+            |value: &Value| chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap()).unwrap();
+        assert!(parse(&merged["merged_at"]) >= parse(&mr["created_at"]));
+        for row in [owner.get(&path), reader.get(&path), owner.get(&path)] {
+            assert_eq!(row["state"], "merged");
+            assert_eq!(row["merged_at"], merged["merged_at"]);
+        }
+    });
+}
+
 fn with_project(run: impl FnOnce(Api, Api, &str)) {
     let dir = tempfile::tempdir().unwrap();
     let db = Postgres::start(dir.path());

@@ -149,6 +149,22 @@ impl Row {
             .fetch_one(&app.db)
             .await
             .map_err(internal)?;
+        if status.archive.is_none() {
+            // The merge endpoint loads its row before publishing. Read the accepted
+            // event after settlement, as for the GraphQL mergedAt field.
+            let merged_at = if status.state == "merged" {
+                sqlx::query_scalar::<_, DateTime<Utc>>(
+                    "SELECT created_at FROM review_activity WHERE review_id=$1 AND action='accepted'",
+                )
+                .bind(self.id)
+                .fetch_optional(&app.db)
+                .await
+                .map_err(internal)?
+            } else {
+                None
+            };
+            body["merged_at"] = json!(merged_at);
+        }
         body["user"] = json!({"can_merge":can_merge});
         Ok(Json(body))
     }
