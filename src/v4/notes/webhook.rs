@@ -245,6 +245,7 @@ pub(in crate::v4) async fn commit(
     sha: &str,
     id: i64,
     diff: Option<LegacyDiff>,
+    editor: Option<&str>,
 ) -> WebResult<()> {
     if !webhooks::subscribed(db, repo.id, "note")
         .await
@@ -255,12 +256,11 @@ pub(in crate::v4) async fn commit(
     let project = payload::project(app, db, repo.id).await?;
     let parent = payload::commit(repo, &project, sha).await?;
     let mut note: Note = sqlx::query_as(
-        "SELECT n.id,n.author,a.api_id AS author_id,n.body,n.created_at,n.created_at AS updated_at,
-                left(encode(sha256(int8send(n.id)||uuid_send(n.project_id)),'hex'),40) AS discussion_id,
-                false AS internal,NULL::text AS thread_id,NULL::jsonb AS position,
+        "SELECT n.id,n.author,a.api_id AS author_id,n.body,n.created_at,coalesce(n.updated_at,n.created_at) AS updated_at,
+                n.discussion_id,false AS internal,n.thread_id,NULL::jsonb AS position,
                 NULL::jsonb AS original_position,NULL::timestamptz AS resolved_at,
                 NULL::bigint AS resolved_by_id
-         FROM commit_comments n JOIN accounts a ON a.username=n.author
+         FROM commit_comment_details n JOIN accounts a ON a.username=n.author
          WHERE n.id=$1 AND n.project_id=$2",
     )
     .bind(id)
@@ -283,7 +283,7 @@ pub(in crate::v4) async fn commit(
             parent,
         },
         note,
-        None,
+        editor,
     )
     .await
 }

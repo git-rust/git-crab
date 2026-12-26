@@ -101,4 +101,27 @@ For a page change, update its [route inventory](tests/fixtures/ce-19.6.2/ce-web-
 - Use a full clone and Gitleaks 8.30.1 to scan the Git history with `./scripts/check-secrets`.
 - Preserve [source attribution and license notices](docs/upstream.md) when updating third-party files.
 
-The [quality workflow](.github/workflows/quality.yml) runs the documentation check and history scan on every PR. It selects other checks by changed path. The **Quality gate** reports a failure if a selected check fails, gets cancelled or unexpectedly skips. A push to `main` runs the full set.
+The [quality workflow](.github/workflows/quality.yml) runs the documentation check, history scan and dependency review on every PR. New dependency advisories of moderate severity or higher fail the review. It selects other checks by changed path. The **Quality gate** reports a failure if a selected check fails, gets cancelled or unexpectedly skips. A push to `main` runs the full set.
+
+## CodeQL and Rust coverage
+
+GitHub default setup scans Rust, Python, JavaScript/TypeScript and Actions for security issues. Keep that setup enabled. The [standard quality checks](.github/workflows/codeql-quality.yml) run the Python and JavaScript quality suites on relevant PRs, weekly and on demand. They annotate the check and do not upload another security analysis. To reproduce them in a clean checkout, put the Linux CodeQL bundle version pinned in the workflow on your PATH and run both commands.
+
+```sh
+./scripts/check-code-quality python
+./scripts/check-code-quality javascript
+```
+
+[Workflows → Rust coverage](.github/workflows/coverage.yml) measures pushes to `main` and PRs that change coverage tooling. For other branches, select **Run workflow** to collect an artifact on demand. This keeps the normal PR checks from repeating the full integration suite. To reproduce the measurement on Linux, first check the server prerequisites, then run
+
+```sh
+./scripts/doctor server
+rustup component add llvm-tools-preview
+python3 scripts/test_coverage.py
+report=$(mktemp -d)
+python3 scripts/coverage.py "$report"
+```
+
+The `rust-coverage` artifact contains the tested SHA, test counts, elapsed time, LCOV and Cobertura. The uploader sends Cobertura to GitHub Code Quality for pushes to `main` and same-repository PRs. Forks, Dependabot PRs and manual measurements keep their artifacts without a write token. GitHub needs a completed default-branch report for comparisons.
+
+Line totals use unique production file and line pairs from the server and three adapters. The test binaries add hits without adding test-only lines. Continuous LLVM profiles preserve hits in servers stopped by the harness. A missing readiness hit, absent package or failed test fails collection. The paired CE crash replay, official Runner and browser exercises need separate fixtures.

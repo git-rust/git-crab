@@ -2,6 +2,7 @@ use super::super::input::Input;
 use crate::{
     App,
     access::{WebResult, identify_v4, internal, missing},
+    v4::wiki::web::article_suffix,
 };
 use axum::{
     Json,
@@ -11,6 +12,9 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+// The path before the slug in the suffix that forge_recent_item returns for a wiki page.
+const WIKI: &str = "/-/wikis/";
 
 #[derive(Deserialize, Serialize, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
@@ -125,7 +129,7 @@ pub(in crate::v4) struct RecentItem {
 }
 
 pub(in crate::v4) async fn items(app: &App, actor: &str) -> WebResult<Vec<RecentItem>> {
-    sqlx::query_as("WITH recent AS (
+    let mut items: Vec<RecentItem> = sqlx::query_as("WITH recent AS (
             SELECT x.*,max(viewed_at) OVER(PARTITION BY kind) AS last_visit
             FROM recently_viewed_items x WHERE x.username=$1)
         SELECT r.kind,r.viewed_at,r.target_number,x.title,x.project_path,x.suffix
@@ -134,7 +138,13 @@ pub(in crate::v4) async fn items(app: &App, actor: &str) -> WebResult<Vec<Recent
             AND (r.kind<>'issue' OR forge_issues_available(r.project_id,$1))
             AND (r.kind<>'review' OR forge_merge_requests_available(r.project_id,$1))
         ORDER BY r.viewed_at DESC,r.kind,r.project_id,r.target_number LIMIT 10")
-        .bind(actor).fetch_all(&app.db).await.map_err(internal)
+        .bind(actor).fetch_all(&app.db).await.map_err(internal)?;
+    for item in items.iter_mut().filter(|i| matches!(i.kind, Kind::Wiki)) {
+        if let Some(slug) = item.suffix.strip_prefix(WIKI) {
+            item.suffix = article_suffix(app, slug)?;
+        }
+    }
+    Ok(items)
 }
 
 pub(super) async fn list(

@@ -1,8 +1,8 @@
-use crate::{import_export, import_members, namespaces, v4::groups};
+use crate::{import_accounts, import_export, import_members, namespaces, v4::groups};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::{
     collections::BTreeMap,
     fs,
@@ -161,7 +161,8 @@ fn read_group(file: &Path) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn member_batches(
+async fn member_batches(
+    conn: &mut PgConnection,
     options: &Options,
     groups: &BTreeMap<i64, Group>,
 ) -> Result<BTreeMap<i64, import_members::Batch>> {
@@ -169,7 +170,7 @@ fn member_batches(
     let Some(path) = &options.users else {
         return Ok(batches);
     };
-    let users = import_members::mapping(path)?;
+    let users = import_members::access_mapping(conn, path).await?;
     let mut budget = import_members::Budget::default();
     for &id in groups.keys() {
         let dir = options.source.join(id.to_string());
@@ -228,12 +229,18 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
     }
     order.sort_unstable();
     let digest = import_export::fingerprint(&(&options.owner, &groups))?;
-    let mut batches = member_batches(&options, &groups)?;
     let mut report = import_members::Report::default();
     let mut tx = db.begin().await?;
     groups::lock(&mut tx)
         .await
         .map_err(|err| anyhow::anyhow!(err.1))?;
+    import_accounts::lock(&mut tx).await?;
+    ensure!(
+        !import_accounts::attribution_only(&mut tx, &options.owner).await?,
+        "account {} exists only as the author of imported records and cannot own a group",
+        options.owner
+    );
+    let mut batches = member_batches(&mut tx, &options, &groups).await?;
     let parent: Option<i64> = if let Some(path) = &options.parent {
         Some(sqlx::query_scalar("SELECT n.id FROM namespaces n JOIN namespace_access a ON a.namespace_id=n.id WHERE n.full_path=$1 AND n.kind='group' AND a.actor=$2 AND a.access_level=50")
             .bind(path).bind(&options.owner).fetch_optional(&mut *tx).await?.context("destination parent requires group Owner access")?)

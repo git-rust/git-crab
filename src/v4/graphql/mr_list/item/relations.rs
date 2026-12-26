@@ -4,9 +4,6 @@ use async_graphql::{
     ComplexObject, Context, Enum, ID, Result, SimpleObject,
     connection::{Connection, Edge, OpaqueCursor},
 };
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-use regex::Regex;
-use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Eq, PartialEq, Enum)]
 pub(super) enum MergeRequestWorkItemLinkType {
@@ -34,30 +31,6 @@ impl MergeRequestWorkItemRelation {
 
 pub(super) type Relations = Connection<OpaqueCursor<i64>, MergeRequestWorkItemRelation>;
 
-fn mentioned(markdown: &str) -> Vec<i64> {
-    // Match local references only. In particular, do not resolve another/project#N
-    // as issue N in the target project.
-    static LOCAL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?:^|[^\w./-])#([1-9][0-9]*)\b").unwrap());
-    let mut ids = Vec::new();
-    let mut code = false;
-    for event in Parser::new(markdown) {
-        match event {
-            Event::Start(Tag::CodeBlock(_)) => code = true,
-            Event::End(TagEnd::CodeBlock) => code = false,
-            Event::Text(text) if !code => {
-                ids.extend(
-                    LOCAL
-                        .captures_iter(&text)
-                        .filter_map(|m| m[1].parse::<i64>().ok()),
-                );
-            }
-            _ => {}
-        }
-    }
-    ids
-}
-
 pub(super) async fn list(
     ctx: &Context<'_>,
     mr: &MergeRequestObject,
@@ -83,7 +56,7 @@ pub(super) async fn list(
         .map_err(graphql_error)?;
         (
             closing,
-            mentioned(&format!("{}\n\n{}", row.title, row.description)),
+            issue_closures::mentioned(&format!("{}\n\n{}", row.title, row.description)),
         )
     } else {
         (Vec::new(), Vec::new())
@@ -139,7 +112,7 @@ pub(super) async fn list(
 #[test]
 fn local_mentions_skip_code_and_other_projects() {
     assert_eq!(
-        mentioned("See #3 and #4, group/project#5, #6x, `#7`.\n\n~~~\n#8\n~~~"),
+        issue_closures::mentioned("See #3 and #4, group/project#5, #6x, `#7`.\n\n~~~\n#8\n~~~"),
         [3, 4]
     );
 }

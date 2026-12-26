@@ -43,6 +43,8 @@ struct Store {
 #[derive(Clone, Deserialize)]
 pub(crate) struct Project {
     pub source_project: i64,
+    pub path: String,
+    pub records: BTreeMap<String, u64>,
     pub target_path: String,
     pub namespace_id: i64,
     pub forked_from: Option<i64>,
@@ -63,7 +65,10 @@ impl Finding {
         let (code, action) = match unmapped {
             Some(user) => (
                 "unmapped_group_member",
-                format!("Review the missing account mapping for source user {user}"),
+                format!(
+                    "Source user {user} has no active account on the target. Review the account \
+                     before accepting the loss of this membership"
+                ),
             ),
             None => (
                 "restricted_group_member",
@@ -144,6 +149,14 @@ impl Source {
         })
     }
 
+    pub fn has_directory(&self, path: &str) -> bool {
+        let prefix = format!("{path}/");
+        self.files
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|(key, _)| key.starts_with(&prefix))
+    }
+
     pub fn has(&self, path: &str) -> bool {
         self.files.contains_key(path)
     }
@@ -159,6 +172,31 @@ impl Source {
             path: self.root.join(path),
             sha256: file.sha256.clone(),
         })
+    }
+
+    /// Count project-local export rows before any of the importers can skip
+    /// a record from a different project or accept an incomplete export.
+    pub fn check_rows(&self, project: &Project, kind: &str, path: &Path) -> Result<()> {
+        let mut count = 0;
+        crate::import_export::read_rows(path, |line, _| {
+            #[derive(Deserialize)]
+            struct Scope {
+                project_id: i64,
+            }
+            let scope: Scope = serde_json::from_slice(line)
+                .map_err(|_| anyhow::anyhow!("invalid project scope in {kind}"))?;
+            ensure!(
+                scope.project_id == project.source_project,
+                "foreign project in {kind}"
+            );
+            count += 1;
+            Ok(())
+        })?;
+        ensure!(
+            project.records.get(kind) == Some(&count),
+            "{kind} count differs from the approved manifest"
+        );
+        Ok(())
     }
 
     /// Verify the account export together with the optional mapping to existing accounts.
@@ -186,8 +224,8 @@ impl Source {
         let prefix = format!("{path}/");
         let mut listed: BTreeMap<&str, &StoredFile> = self
             .files
-            .iter()
-            .filter(|(name, _)| name.starts_with(&prefix))
+            .range(prefix.clone()..)
+            .take_while(|(name, _)| name.starts_with(&prefix))
             .map(|(name, file)| (name.as_str(), file))
             .collect();
         ensure!(
@@ -220,11 +258,18 @@ impl Source {
     fn verify(&self, file: &StoredFile) -> Result<()> {
         let path = self.root.join(&file.path);
         ensure!(
-            path.canonicalize().is_ok_and(|real| real == path),
+            path.starts_with(&self.root)
+                && path.canonicalize().is_ok_and(|real| real == path)
+                && path.is_file(),
             "{} is missing or a link",
             file.path
         );
         let mut input = File::open(&path)?;
+        ensure!(
+            input.metadata()?.len() == file.size,
+            "{} changed since the manifest was approved",
+            file.path
+        );
         let mut hash = Sha256::new();
         io::copy(&mut input, &mut hash)?;
         ensure!(

@@ -10,9 +10,9 @@ from capture import SIZES, authenticate, context, relative, restrict_network
 from fixture import ISSUE, MERGE_REQUEST
 
 
-def flow(ctx, base, project, name, path, labels, expected):
+def flow(ctx, base, project, name, path, labels, expected, *, timeout=30000):
     page = ctx.new_page()
-    page.set_default_timeout(30000)
+    page.set_default_timeout(timeout)
     row = {'flow': name, 'entry': project + path, 'clicks': [], 'result': 'passed'}
     step = 'open-entry'
     try:
@@ -27,7 +27,7 @@ def flow(ctx, base, project, name, path, labels, expected):
             link.click()
             row['clicks'].append(label)
         step = 'read destination content'
-        page.wait_for_function('(text) => document.body.innerText.includes(text)', arg=expected)
+        page.wait_for_function('(text) => document.body?.innerText.includes(text)', arg=expected)
         row['destination'] = relative(page.url)
         # A deep link copied from this view must work in a fresh tab with the same session.
         step = 'reopen copied URL'
@@ -37,7 +37,7 @@ def flow(ctx, base, project, name, path, labels, expected):
             if navigated.status >= 400:
                 row.update(result='deep-link-http-error', status=navigated.status)
             else:
-                target.wait_for_function('(text) => document.body.innerText.includes(text)', arg=expected, timeout=30000)
+                target.wait_for_function('(text) => document.body?.innerText.includes(text)', arg=expected, timeout=timeout)
                 row['deep_link_destination'] = relative(target.url)
         finally:
             target.close()

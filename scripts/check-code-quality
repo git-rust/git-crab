@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Run the standard quality queries without uploading a second security analysis.
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+language=${1:?expected python or javascript}
+case "$language" in
+    python|javascript) ;;
+    *) echo "Unsupported language" >&2; exit 2 ;;
+esac
+bundle="$(dirname "$(realpath "$(command -v codeql)")")"
+suite=("$bundle/qlpacks/codeql/$language-queries/"*/codeql-suites/"$language-code-quality.qls")
+if (( ${#suite[@]} != 1 )) || [[ ! -f ${suite[0]} ]]; then
+    echo "Expected the CodeQL bundle with one standard $language quality suite" >&2
+    exit 1
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+codeql database create "$work/db" --language="$language" --threads=2 --ram=4096
+codeql database analyze "$work/db" "${suite[0]}" --threads=2 --ram=4096 \
+    --format=sarifv2.1.0 --output="$work/report.sarif"
+python3 - "$work/report.sarif" <<'PY'
+import json
+from pathlib import Path
+import sys
+from urllib.parse import unquote
+
+run, = json.loads(Path(sys.argv[1]).read_text())["runs"]
+for result in run["results"]:
+    loc = result["locations"][0]["physicalLocation"]
+    artifact = loc["artifactLocation"]
+    uri = artifact.get("uri") or run["artifacts"][artifact["index"]]["location"]["uri"]
+    name = unquote(uri).replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
+    name = name.replace(":", "%3A").replace(",", "%2C")
+    line = loc.get("region", {}).get("startLine", 1)
+    print(f"::error file={name},line={line}::{result['ruleId']}")
+print(f"CodeQL reported {len(run['results'])} standard quality findings")
+sys.exit(bool(run["results"]))
+PY

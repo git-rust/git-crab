@@ -243,7 +243,7 @@ async fn batch(
             "A batch supports up to 100 objects",
         ));
     }
-    let mut results = Vec::with_capacity(input.objects.len());
+    let mut results = Vec::new();
     for item in input.objects {
         let mut row = json!({"oid":item.oid,"size":item.size});
         if !valid_oid(&item.oid) || item.size > MAX_SIZE {

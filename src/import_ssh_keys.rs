@@ -83,7 +83,7 @@ impl ExportedKey {
 }
 
 pub async fn run(db: &PgPool, options: Options) -> Result<()> {
-    import_accounts::validate_source_instance(&options.source_instance)?;
+    import_export::validate_source_instance(&options.source_instance)?;
     ensure!(
         fs::symlink_metadata(&options.source)?.is_file(),
         "expected a regular SSH key snapshot"
@@ -133,11 +133,10 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
             }
             continue;
         }
-        let username: Option<String> = sqlx::query_scalar(
-            "SELECT username FROM gitlab_account_imports WHERE source_instance=$1 AND source_user=$2 FOR KEY SHARE"
-        ).bind(&options.source_instance).bind(key.user_id).fetch_optional(&mut *tx).await?;
-        let username = username
-            .with_context(|| format!("import account {} before its SSH keys", key.user_id))?;
+        let username =
+            import_accounts::credential_owner(&mut tx, &options.source_instance, key.user_id)
+                .await?
+                .with_context(|| format!("import account {} before its SSH keys", key.user_id))?;
         let id = Uuid::new_v4();
         let created = sqlx::query(
             "INSERT INTO ssh_keys(id,username,title,fingerprint,public_key,created_at,last_used_at,expires_at,usage_type)

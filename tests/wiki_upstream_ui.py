@@ -102,6 +102,28 @@ def discussions(page, base, project, owner, outsider):
     assert len(graphql(owner, query, variables)["wikiPage"]["discussions"]["nodes"]) == 1
 
 
+def headings(page, base, wiki, api, auth):
+    content = "\n\n".join((
+        "# Handbook", "## Setup", "Paragraph\n\n" * 60, "### [Linked](home)", "## \U0001f680", "## Setup",
+    ))
+    article = {"title": "Handbook", "content": content}
+    assert smoke.api(base, api, auth, "POST", article)[0] == 201
+    page.goto(wiki + "/Handbook")
+    entries = page.locator(".js-wiki-toc a")
+    for _ in range(2):
+        expect(entries).to_have_text(["Handbook", "Setup", "Linked", "\U0001f680", "Setup"])
+        assert entries.evaluate_all("(links) => links.map(link => link.getAttribute('href'))") == [
+            "#handbook", "#setup", "#linked", "#heading", "#setup-1",
+        ]
+        entries.filter(has_text="Linked").click()
+        expect(page).to_have_url(wiki + "/Handbook#linked")
+        heading = page.get_by_test_id("wiki-page-content").locator("#user-content-linked")
+        expect(heading).to_be_in_viewport()
+        expect(heading.get_by_role("link", name="Linked", exact=True)).to_have_attribute("href", "home")
+        page.reload()
+    assert smoke.api(base, api + "/Handbook", auth, "DELETE")[0] == 204
+
+
 def history(browser, page, base, wiki, api, auth, outsider_password):
     current = wiki + "/Quick-start"
     table = page.get_by_test_id("wiki-history-table")
@@ -225,6 +247,7 @@ def exercise(root, env):
             smoke.git(env, "clone", clone_url, root / "wiki-clone", credentials=owner_auth)
             assert "A real wiki home." in next((root / "wiki-clone").glob("*.md")).read_text()
 
+            headings(page, base, wiki, api, owner_auth)
             sign_in(page, base, "editor", secret)
             page.goto(wiki)
             discussions(page, base, project, owner_token, outsider_token)
@@ -279,4 +302,4 @@ def exercise(root, env):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="forge-wiki-ui-") as scratch:
         exercise(Path(scratch), os.environ.copy())
-    print("PASS: upstream CE wiki browse, create, edit, diff, restore, threaded notes, reactions, real Git clone, authorization, deletion and Confluence")
+    print("PASS: upstream CE wiki browse, table of contents, create, edit, diff, restore, threaded notes, reactions, real Git clone, authorization, deletion and Confluence")

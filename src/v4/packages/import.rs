@@ -1,8 +1,7 @@
 use super::{Address, LIMIT, legacy_sha1, npm, stored_name};
 use crate::{
     backup,
-    import_export::{self, fingerprint, records},
-    v4::ci_variables::import::validate_source_instance,
+    import_export::{self, fingerprint, records, validate_source_instance},
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};

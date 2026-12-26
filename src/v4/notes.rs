@@ -20,38 +20,15 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-#[derive(Clone, Copy)]
-pub(super) struct Thread {
-    parent: &'static str,
-    public_id: &'static str,
-    table: &'static str,
-    foreign_key: &'static str,
-    kind: &'static str,
-    limit: usize,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Thread {
+    Issue,
+    Discussion,
+    Activity,
+    Review,
 }
-pub(super) const ISSUE: Thread = Thread {
-    parent: "issues",
-    public_id: "id",
-    table: "issue_notes",
-    foreign_key: "issue_id",
-    kind: "Issue",
-    limit: 16384,
-};
-pub(super) const ISSUE_DISCUSSION: Thread = Thread {
-    table: "issue_discussion_notes",
-    ..ISSUE
-};
-pub(super) const ISSUE_ACTIVITY: Thread = Thread {
-    table: "issue_activity",
-    ..ISSUE
-};
-pub(super) const REVIEW: Thread = Thread {
-    parent: "reviews",
-    public_id: "api_id",
-    table: "review_comments",
-    foreign_key: "review_id",
-    kind: "MergeRequest",
-    limit: 4096,
+pub(super) use Thread::{
+    Activity as ISSUE_ACTIVITY, Discussion as ISSUE_DISCUSSION, Issue as ISSUE, Review as REVIEW,
 };
 
 pub(crate) mod webhook;
@@ -63,17 +40,42 @@ pub(super) fn routes(thread: Thread) -> Router<App> {
         .layer(Extension(thread))
 }
 
+pub(super) fn issue_reply() -> axum::routing::MethodRouter<App> {
+    get(one).put(edit).delete(remove).layer(Extension(ISSUE))
+}
+
 pub(super) fn issue_activity() -> axum::routing::MethodRouter<App> {
     get(list).layer(Extension(ISSUE_ACTIVITY))
 }
 
 impl Thread {
     fn is_issue(self) -> bool {
-        self.kind == ISSUE.kind
+        self != REVIEW
+    }
+
+    fn table(self) -> &'static str {
+        match self {
+            ISSUE => "issue_notes",
+            ISSUE_DISCUSSION => "issue_discussion_notes",
+            ISSUE_ACTIVITY => "issue_activity",
+            REVIEW => "review_comments",
+        }
+    }
+
+    fn parent(self) -> &'static str {
+        if self.is_issue() { "issues" } else { "reviews" }
+    }
+
+    fn foreign_key(self) -> &'static str {
+        if self.is_issue() {
+            "issue_id"
+        } else {
+            "review_id"
+        }
     }
 
     async fn reader(self, app: &App, headers: &HeaderMap, id: &str) -> WebResult<Context> {
-        if self.table == ISSUE_ACTIVITY.table {
+        if self == ISSUE_ACTIVITY {
             let actor = super::viewer(app, headers).await?;
             Context::issue_reader_for(app, actor, id).await
         } else if self.is_issue() {
@@ -179,22 +181,29 @@ impl Thread {
     pub(super) fn from(self, show_internal: bool) -> String {
         format!(
             "FROM {} n JOIN {} p ON p.id=n.{} JOIN accounts a ON a.username=n.author WHERE p.project_id=$1 AND p.iid=$2{}",
-            self.table,
-            self.parent,
-            self.foreign_key,
+            self.table(),
+            self.parent(),
+            self.foreign_key(),
             self.visibility_filter(show_internal)
         )
     }
     pub(super) fn columns(self) -> String {
-        let extra = match self.table {
-            "review_comments" => {
+        let extra = match self {
+            REVIEW => {
                 "(SELECT c.attributes FROM review_comment_details c WHERE c.id=n.id)"
             }
-            "issue_activity" => {
+            ISSUE_ACTIVITY => {
                 "jsonb_build_object('system',n.system,'internal',n.internal,'confidential',n.internal,
                     'discussion_id',n.discussion_id,'discussion_root_id',n.discussion_root_id)"
             }
             _ => "jsonb_build_object('internal',n.internal,'confidential',n.internal)",
+        };
+        let extra = if self.is_issue() {
+            format!(
+                "{extra} || coalesce((SELECT r.attributes FROM issue_note_resolution r WHERE r.id=n.id), jsonb_build_object('type',NULL,'resolvable',false))"
+            )
+        } else {
+            extra.to_owned()
         };
         // Discussion and timeline views share the comment ID sequence. Read
         // edited comments in the same visibility snapshot as their authors.
@@ -209,7 +218,7 @@ impl Thread {
         };
         format!(
             "{editor} AS editor,{extra} AS attributes,n.id,n.body,n.author,n.created_at,n.updated_at,a.api_id AS author_id,a.display_name AS author_name,p.{} AS parent_id",
-            self.public_id
+            if self.is_issue() { "id" } else { "api_id" }
         )
     }
 
@@ -218,7 +227,7 @@ impl Thread {
     }
 
     pub(super) fn validate(self, body: &str) -> WebResult<()> {
-        validate_text(body, self.limit, true)
+        validate_text(body, if self.is_issue() { 16384 } else { 4096 }, true)
     }
 
     pub(super) async fn lookup(
@@ -272,8 +281,8 @@ impl Note {
             author["name"] = json!(name);
         }
         let mut body = json!({"id":self.id,"body":self.body,"author":author,
-               "created_at":self.created_at,"updated_at":self.updated_at,"system":false,
-               "project_id":project,"noteable_id":self.parent_id,"noteable_iid":iid,"noteable_type":thread.kind});
+               "created_at":self.created_at,"updated_at":self.updated_at,"system":false,"internal":false,"confidential":false,"type":null,
+               "project_id":project,"noteable_id":self.parent_id,"noteable_iid":iid,"noteable_type":if thread.is_issue() { "Issue" } else { "MergeRequest" }});
         body.as_object_mut()
             .unwrap()
             .extend(self.attributes.as_object().cloned().unwrap_or_default());
@@ -331,7 +340,7 @@ async fn list(
     let mut tx = snapshot(&app.db).await?;
     let show_internal = thread.visibility(&mut tx, &ctx, iid).await?;
     let count:i64=sqlx::query_scalar(&format!("SELECT count(n.id) FROM {} p LEFT JOIN {} n ON n.{}=p.id{} WHERE p.project_id=$1 AND p.iid=$2 GROUP BY p.id",
-        thread.parent,thread.table,thread.foreign_key,thread.visibility_filter(show_internal)))
+        thread.parent(),thread.table(),thread.foreign_key(),thread.visibility_filter(show_internal)))
         .bind(ctx.project.id).bind(iid).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
     let notes: Vec<Note> = sqlx::query_as(&format!(
         "{} ORDER BY n.{order} {dir} NULLS {nulls},n.id {dir} LIMIT $3 OFFSET $4",
@@ -351,20 +360,61 @@ async fn list(
         .collect();
     page.response(&app.origin, &uri, items, count as u64)
 }
+#[derive(Deserialize)]
+pub(super) struct NotePath {
+    id: String,
+    iid: i64,
+    note: i64,
+    discussion: Option<String>,
+}
+
+impl NotePath {
+    pub(super) fn direct(id: String, iid: i64, note: i64) -> Self {
+        Self {
+            id,
+            iid,
+            note,
+            discussion: None,
+        }
+    }
+
+    // Writes hold the parent issue lock and reads use the same snapshot as the note.
+    async fn lookup(
+        &self,
+        db: &mut PgConnection,
+        ctx: &Context,
+        thread: Thread,
+        show_internal: bool,
+    ) -> WebResult<Note> {
+        let note = thread
+            .lookup(db, ctx.project.id, self.iid, self.note, show_internal)
+            .await?;
+        if let Some(discussion) = &self.discussion {
+            sqlx::query("SELECT FROM issue_discussion_notes WHERE id=$1 AND discussion_id=$2")
+                .bind(self.note)
+                .bind(discussion)
+                .fetch_optional(db)
+                .await
+                .map_err(internal)?
+                .ok_or_else(item_missing)?;
+        }
+        Ok(note)
+    }
+}
+
 async fn one(
     State(app): State<App>,
     Extension(thread): Extension<Thread>,
     headers: HeaderMap,
-    Path((id, iid, nid)): Path<(String, i64, i64)>,
+    Path(path): Path<NotePath>,
 ) -> WebResult<Json<Value>> {
-    let ctx = thread.reader(&app, &headers, &id).await?;
+    let ctx = thread.reader(&app, &headers, &path.id).await?;
     let mut tx = snapshot(&app.db).await?;
-    let show_internal = thread.visibility(&mut tx, &ctx, iid).await?;
+    let show_internal = thread.visibility(&mut tx, &ctx, path.iid).await?;
     Ok(Json(
-        thread
-            .lookup(&mut tx, ctx.project.id, iid, nid, show_internal)
+        path.lookup(&mut tx, &ctx, thread, show_internal)
             .await?
-            .rest(&app, thread, ctx.project.api_id, iid),
+            .rest(&app, thread, ctx.project.api_id, path.iid),
     ))
 }
 async fn create(
@@ -437,7 +487,7 @@ async fn edit(
     State(app): State<App>,
     Extension(thread): Extension<Thread>,
     headers: HeaderMap,
-    Path((id, iid, nid)): Path<(String, i64, i64)>,
+    Path(path): Path<NotePath>,
     super::input::Input(input): super::input::Input<NoteInput>,
 ) -> super::input::WriteResult<Json<Value>> {
     let body = input
@@ -447,33 +497,24 @@ async fn edit(
     if body.is_some_and(|text| text.trim().is_empty()) {
         return Err(parameter_error("body is empty").into());
     }
-    let (ctx, note) = update(
-        &app,
-        &headers,
-        thread,
-        (&id, iid, nid),
-        body,
-        input.internal,
-    )
-    .await?;
-    Ok(Json(note.rest(&app, thread, ctx.project.api_id, iid)))
+    let (ctx, note) = update(&app, &headers, thread, &path, body, input.internal).await?;
+    Ok(Json(note.rest(&app, thread, ctx.project.api_id, path.iid)))
 }
 
 pub(super) async fn update(
     app: &App,
     headers: &HeaderMap,
     thread: Thread,
-    (project, iid, nid): (&str, i64, i64),
+    path: &NotePath,
     body: Option<&str>,
     internal_note: Option<bool>,
 ) -> WebResult<(Context, Note)> {
-    let (ctx, mut tx, show_internal) = thread.writer(app, headers, project, iid, false).await?;
+    let (iid, nid) = (path.iid, path.note);
+    let (ctx, mut tx, show_internal) = thread.writer(app, headers, &path.id, iid, false).await?;
     if internal_note == Some(true) && !thread.is_issue() {
         return Err(bad_request("Internal notes are unsupported"));
     }
-    let note = thread
-        .lookup(&mut tx, ctx.project.id, iid, nid, show_internal)
-        .await?;
+    let note = path.lookup(&mut tx, &ctx, thread, show_internal).await?;
     if !ctx.may_edit_note(&note.author) {
         return Err(forbidden());
     }
@@ -507,9 +548,7 @@ pub(super) async fn update(
         .map_err(internal)?
         .rows_affected()
         != 0;
-    let note = thread
-        .lookup(&mut tx, ctx.project.id, iid, nid, show_internal)
-        .await?;
+    let note = path.lookup(&mut tx, &ctx, thread, show_internal).await?;
     if changed {
         let editor = Some(ctx.actor.as_str());
         if thread.is_issue() {
@@ -525,9 +564,9 @@ async fn remove(
     State(app): State<App>,
     Extension(thread): Extension<Thread>,
     headers: HeaderMap,
-    Path((id, iid, nid)): Path<(String, i64, i64)>,
+    Path(path): Path<NotePath>,
 ) -> WebResult<StatusCode> {
-    delete(&app, &headers, thread, (&id, iid, nid)).await?;
+    delete(&app, &headers, thread, &path).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -535,16 +574,20 @@ pub(super) async fn delete(
     app: &App,
     headers: &HeaderMap,
     thread: Thread,
-    (project, iid, nid): (&str, i64, i64),
+    path: &NotePath,
 ) -> WebResult<()> {
-    let (ctx, mut tx, show_internal) = thread.writer(app, headers, project, iid, false).await?;
-    let note = thread
-        .lookup(&mut tx, ctx.project.id, iid, nid, show_internal)
-        .await?;
+    let (iid, nid) = (path.iid, path.note);
+    let (ctx, mut tx, show_internal) = thread.writer(app, headers, &path.id, iid, false).await?;
+    let note = path.lookup(&mut tx, &ctx, thread, show_internal).await?;
     if !ctx.may_edit_note(&note.author) {
         return Err(forbidden());
     }
-    sqlx::query(&format!("DELETE FROM {} WHERE id=$1", thread.table))
+    let statement = match thread {
+        ISSUE => "DELETE FROM issue_notes WHERE id=$1",
+        REVIEW => "DELETE FROM review_comments WHERE id=$1",
+        ISSUE_DISCUSSION | ISSUE_ACTIVITY => return Err(forbidden()),
+    };
+    sqlx::query(statement)
         .bind(nid)
         .execute(&mut *tx)
         .await

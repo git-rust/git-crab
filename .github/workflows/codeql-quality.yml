@@ -1,0 +1,51 @@
+name: CodeQL quality
+
+# GitHub default setup owns the security scans and their SARIF uploads.
+on:
+  pull_request:
+    paths:
+      - '**.py'
+      - '**.js'
+      - '**.cjs'
+      - '**.mjs'
+      - '**.ts'
+      - '**.tsx'
+      - '**.jsx'
+      - '**.html'
+      - .github/workflows/codeql-quality.yml
+      - scripts/check-code-quality
+  schedule:
+    - cron: '21 4 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Linux CodeQL bundle
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o codeql.tar.gz \
+            https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.7/codeql-bundle-linux64.tar.gz
+          echo '3305b7323394d5a0e31b1804bdb6869ecb79417d14b8a7d1ae66e5fdc347ff60  codeql.tar.gz' | sha256sum --check --strict
+          tar -xzf codeql.tar.gz
+          echo "$RUNNER_TEMP/codeql" >> "$GITHUB_PATH"
+      - name: Check standard findings
+        run: ./scripts/check-code-quality "$LANGUAGE"
+        env:
+          LANGUAGE: ${{ matrix.language }}

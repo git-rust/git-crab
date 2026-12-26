@@ -647,7 +647,8 @@ impl GroupObject {
             groups::VISIBLE_GROUPS
         );
         connection::query(
-            after,
+            // The CE reaction picker starts with an empty cursor.
+            after.filter(|cursor| !cursor.is_empty()),
             before,
             first,
             last,

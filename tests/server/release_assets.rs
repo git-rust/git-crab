@@ -243,9 +243,13 @@ fn original_release_mutations_preserve_authorization_and_writes() {
                     .starts_with("2024-05-01T10:00:00")
             );
             assert_eq!(metadata["assets"]["links"][0]["link_type"], "runbook");
-            assert_eq!(
-                metadata["assets"]["links"][0]["direct_asset_path"],
-                "/docs/notes"
+            let link = &metadata["assets"]["links"][0];
+            assert!(link.get("direct_asset_path").is_none());
+            assert!(
+                link["direct_asset_url"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("/downloads/docs/notes")
             );
         }
     }

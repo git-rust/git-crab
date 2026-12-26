@@ -12,7 +12,7 @@ from run import disposable_server, smoke
 def exercise(root, env, base, token):
     def api(url, method="GET", payload=None, expected=200):
         status, raw = smoke.api(base, "/api/v4" + url, "Bearer " + token, method, payload)
-        assert status == expected, (method, url, status, expected, raw[:160] if status != expected else "")
+        assert status == expected, (method, url, status, expected, raw[:160])
         return json.loads(raw) if raw else None
 
     def wait(get, timeout=80):

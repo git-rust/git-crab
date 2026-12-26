@@ -1,4 +1,5 @@
 use crate::{
+    import_accounts,
     import_export::{read_rows, records},
     import_outcomes::{self, Action, Ledger, OUTSIDE_PROJECT, Object, Receipt, UNMAPPED_USER},
 };
@@ -20,6 +21,21 @@ pub fn mapping(path: &Path) -> Result<BTreeMap<i64, String>> {
         users.values().collect::<BTreeSet<_>>().len() == users.len(),
         "multiple source accounts map to the same local user"
     );
+    Ok(users)
+}
+
+/// The mapping without accounts that exist only as authors. They must not receive access.
+pub(crate) async fn access_mapping(
+    conn: &mut PgConnection,
+    path: &Path,
+) -> Result<BTreeMap<i64, String>> {
+    let mut users = mapping(path)?;
+    let restricted: Vec<String> =
+        sqlx::query_scalar("SELECT username FROM gitlab_account_imports WHERE restricted")
+            .fetch_all(conn)
+            .await?;
+    let restricted: BTreeSet<_> = restricted.into_iter().collect();
+    users.retain(|_, username| !restricted.contains(username));
     Ok(users)
 }
 
@@ -354,7 +370,12 @@ pub struct ProjectOptions {
 }
 pub async fn project(db: &sqlx::PgPool, options: ProjectOptions) -> Result<()> {
     let target = options.target;
-    let users = mapping(&options.users)?;
+    let mut tx = db.begin().await?;
+    crate::v4::groups::lock(&mut tx)
+        .await
+        .map_err(|err| anyhow::anyhow!(err.1))?;
+    import_accounts::lock(&mut tx).await?;
+    let users = access_mapping(&mut tx, &options.users).await?;
     let batch = Batch::read(
         &target.source,
         target.source_project,
@@ -362,10 +383,6 @@ pub async fn project(db: &sqlx::PgPool, options: ProjectOptions) -> Result<()> {
         &users,
         &mut Budget::default(),
     )?;
-    let mut tx = db.begin().await?;
-    crate::v4::groups::lock(&mut tx)
-        .await
-        .map_err(|err| anyhow::anyhow!(err.1))?;
     let id = target.target(&mut tx).await?;
     let mut report = Report::default();
     apply(
@@ -399,7 +416,7 @@ pub(crate) async fn reconcile(
         level: Option<i32>,
         expires_at: Option<NaiveDate>,
     }
-    let parsed = mapping(users).and_then(|users| {
+    let parsed = access_mapping(db, users).await.and_then(|users| {
         let batch = Batch::read(source, project, false, &users, &mut Budget::default())?;
         Ok((users, batch))
     });

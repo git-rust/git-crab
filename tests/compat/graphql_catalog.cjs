@@ -216,7 +216,15 @@ function directConsumers(upstream, paths, sources) {
   return result;
 }
 
-function entrypointConsumers(ts, gql, upstream, paths) {
+function vueScripts(compiler, filename, text) {
+  const { descriptor, errors } = compiler.parse(text, { filename, sourceMap: false });
+  if (errors.length) throw new Error('Cannot parse Vue component ' + filename);
+  return [descriptor.script, descriptor.scriptSetup].filter(Boolean)
+    .sort((a, b) => a.loc.start.offset - b.loc.start.offset)
+    .map((block) => block.content);
+}
+
+function entrypointConsumers(ts, gql, upstream, paths, compiler) {
   const known = new Set(paths);
   const entrypoints = new Map(paths.filter((path) => path.startsWith(`${FRONTEND}/pages/`) && path.endsWith('/index.js'))
     .map((path) => [path, path.slice(FRONTEND.length + 1, -'/index.js'.length).replaceAll('/', '.')]));
@@ -231,8 +239,7 @@ function entrypointConsumers(ts, gql, upstream, paths) {
   for (const file of paths) {
     if (!/\.(?:mjs|js|ts|vue)$/.test(file)) continue;
     const text = readFileSync(join(upstream, file), 'utf8');
-    const scripts = file.endsWith('.vue')
-      ? [...text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/g)].map((match) => match[1]) : [text];
+    const scripts = file.endsWith('.vue') ? vueScripts(compiler, file, text) : [text];
     for (const script of scripts) {
       if (/\bgql\s*`/.test(script)) {
         const source = ts.createSourceFile(file, script, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
@@ -418,7 +425,7 @@ function observedPages(file) {
   return pages;
 }
 
-function inventory(gql, ts, upstream, target, ceIntrospection, browserCapture) {
+function inventory(gql, ts, compiler, upstream, target, ceIntrospection, browserCapture) {
   if (git(upstream, 'rev-parse', 'HEAD').trim() !== PIN) throw new Error('Expected the pinned GitLab CE checkout');
   const relevant = [FRONTEND, 'app/graphql', SCHEMA, DOCS, ENTRY_CONFIG];
   if (git(upstream, 'status', '--porcelain', '--untracked-files=no', '--', ...relevant)) {
@@ -429,7 +436,7 @@ function inventory(gql, ts, upstream, target, ceIntrospection, browserCapture) {
   const ce = loadSchema(gql, ceIntrospection ?? join(upstream, SCHEMA));
   const forge = target ? loadSchema(gql, target) : null;
   const sources = documents(gql, upstream, graphPaths);
-  const graph = ts && entrypointConsumers(ts, gql, upstream, paths);
+  const graph = ts && entrypointConsumers(ts, gql, upstream, paths, compiler);
   const consumers = graph ? null : directConsumers(upstream, paths, sources);
   const observed = observedPages(browserCapture);
   const declarations = new Map();
@@ -567,11 +574,13 @@ if (args['browser-operations']) {
 }
 const ts = args['typescript-module'] && require(resolve(args['typescript-module']));
 if (ts && ts.version !== '4.1.5') throw new Error('Use TypeScript 4.1.5 from the pinned GitLab lockfile');
+const compiler = ts && require(join(dirname(resolve(args['typescript-module'])), '@vue/compiler-sfc'));
+if (compiler && compiler.version !== '3.5.43') throw new Error('Use @vue/compiler-sfc 3.5.43 from the pinned GitLab lockfile');
 for (const binding of Object.values(PAGES)) {
   for (const file of binding.evidence) {
     readFileSync(join(dirname(__dirname), '..', file));
   }
 }
-const result = inventory(gql, ts, resolve(args.upstream), args['forge-introspection'], args['ce-introspection'], args['ce-browser-capture']);
+const result = inventory(gql, ts, compiler, resolve(args.upstream), args['forge-introspection'], args['ce-introspection'], args['ce-browser-capture']);
 writeFileSync(args.output, JSON.stringify(result) + '\n');
 console.log(JSON.stringify(result.totals, null, 2));

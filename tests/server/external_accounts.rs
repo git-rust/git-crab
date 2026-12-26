@@ -381,13 +381,13 @@ fn external_account_import_preserves_visibility_and_rejects_mismatched_mappings(
         sql("SELECT external FROM accounts WHERE username='native'"),
         "f"
     );
-    let expected = b"1\timported-normal\n2\timported-external\n3\timported-null\n";
+    let expected = b"1\timported-normal\n2\timported-external\n3\timported-null\n4\timported-bot\n";
     assert_eq!(checked(&mut importer()).as_slice(), expected);
     assert_eq!(checked(&mut importer()).as_slice(), expected);
-    assert_eq!(sql("SELECT count(*) FROM gitlab_account_imports"), "3");
+    assert_eq!(sql("SELECT count(*) FROM gitlab_account_imports"), "4");
     assert_eq!(
         sql("SELECT count(*) FROM accounts WHERE username LIKE 'imported-%'"),
-        "3"
+        "4"
     );
     assert_eq!(
         sql("SELECT external FROM accounts WHERE username='imported-external'"),
@@ -404,7 +404,7 @@ fn external_account_import_preserves_visibility_and_rejects_mismatched_mappings(
     );
     write_source(external(2, "imported-external", false));
     rejected(&mut importer());
-    assert_eq!(sql("SELECT count(*) FROM gitlab_account_imports"), "3");
+    assert_eq!(sql("SELECT count(*) FROM gitlab_account_imports"), "4");
     assert_eq!(
         sql("SELECT external FROM accounts WHERE username='imported-external'"),
         "t"

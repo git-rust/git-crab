@@ -142,9 +142,18 @@ mod tests {
         )?)
     }
 
-    #[sqlx::test]
+    #[test]
     #[ignore = "requires DATABASE_URL for a disposable PostgreSQL cluster with CREATEDB"]
-    async fn manual_state_events(db: PgPool) -> Result<()> {
+    fn manual_state_events() -> Result<()> {
+        use sqlx_core::testing::{TestArgs, TestFn};
+        static MIGRATOR: gitcrab_schema::Migrator = gitcrab_schema::migrator();
+        let mut args = TestArgs::new(concat!(module_path!(), "::manual_state_events"));
+        args.migrator(&MIGRATOR);
+        let test: fn(PgPool) -> _ = check_manual_state_events;
+        test.run_test(args)
+    }
+
+    async fn check_manual_state_events(db: PgPool) -> Result<()> {
         let owner = account(&db, "owner").await?;
         let reporter = account(&db, "reporter").await?;
         let inherited = account(&db, "inherited").await?;

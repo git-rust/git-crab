@@ -3,7 +3,7 @@ mod instance;
 mod token_settings;
 
 pub(super) use instance::{PROJECT_LIMIT, instance_routes};
-pub(crate) use instance::{require_group_creation, require_project_creation};
+pub(crate) use instance::{require_group_creation, require_project_creation, suspend};
 
 use super::{
     Pagination, bad_request,
@@ -217,7 +217,9 @@ async fn create(
     validate_limit(input.projects_limit)?;
     let password = match input.password {
         Some(value) if !input.force_random_password && !input.reset_password => value,
-        _ if input.force_random_password || input.reset_password => random_credential("fg_").0,
+        _ if input.force_random_password || input.reset_password => {
+            data_encoding::HEXLOWER.encode(&rand::random::<[u8; 32]>())
+        }
         _ => return Err(bad_request("Password is required").into()),
     };
     let minimum: i32 =

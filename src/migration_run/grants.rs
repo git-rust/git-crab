@@ -2,7 +2,6 @@
 
 use super::{
     Finding, Source,
-    source::ACCOUNTS,
     steps::{self, Stage, Step, Subject},
 };
 use crate::import_members::{Batch, Budget, Grant};
@@ -11,10 +10,11 @@ use chrono::NaiveDate;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 
-/// Validate explicit decisions offline. Before the accounts step, an empty
-/// target map alone would incorrectly mark every eligible user as unmapped.
-pub(super) fn source_findings(source: &Source) -> Result<Vec<Finding>> {
-    let accounts = crate::import_accounts::active_ids(&source.file(ACCOUNTS)?.path)?;
+/// Group memberships that cannot produce a grant if `excluded` users receive no access.
+pub(super) fn source_findings(
+    source: &Source,
+    excluded: impl Fn(i64) -> bool,
+) -> Result<Vec<Finding>> {
     let mut findings = Vec::new();
     for (id, root) in source.groups() {
         let file = format!("groups/{root}/{id}/members.ndjson");
@@ -24,7 +24,7 @@ pub(super) fn source_findings(source: &Source) -> Result<Vec<Finding>> {
         let path = source.file(&file)?.path;
         let batch = Batch::read(&path, id, true, &BTreeMap::new(), &mut Budget::default())?;
         for (member, user) in batch.skipped() {
-            if user.is_none_or(|id| !accounts.contains(&id)) {
+            if user.is_none_or(&excluded) {
                 findings.push(Finding::group_member(id, member, user));
             }
         }

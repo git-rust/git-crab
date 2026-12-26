@@ -33,27 +33,30 @@ impl<'a> Checkpoints<'a> {
         instance: &'a str,
         manifest_sha256: &str,
         storage: &Path,
+        verify_only: bool,
     ) -> Result<Self> {
         let storage = storage
             .to_str()
             .context("repository storage path must be valid UTF-8")?;
         let build = build_sha256()?;
-        sqlx::query(
-            "INSERT INTO migration_runs(source_instance,manifest_sha256,build_sha256,storage)
+        if !verify_only {
+            sqlx::query(
+                "INSERT INTO migration_runs(source_instance,manifest_sha256,build_sha256,storage)
              VALUES($1,$2,$3,$4) ON CONFLICT(source_instance) DO NOTHING",
-        )
-        .bind(instance)
-        .bind(manifest_sha256)
-        .bind(&build)
-        .bind(storage)
-        .execute(db)
-        .await?;
+            )
+            .bind(instance)
+            .bind(manifest_sha256)
+            .bind(&build)
+            .bind(storage)
+            .execute(db)
+            .await?;
+        }
         let started: (String, String, String) = sqlx::query_as(
             "SELECT manifest_sha256,build_sha256,storage FROM migration_runs WHERE source_instance=$1",
         )
         .bind(instance)
-        .fetch_one(db)
-        .await?;
+        .fetch_optional(db)
+        .await?.context("no migration to verify for this instance")?;
         for (label, saved, current) in [
             ("manifest", started.0.as_str(), manifest_sha256),
             ("GitCrab build", started.1.as_str(), build.as_str()),

@@ -1,6 +1,6 @@
 //! Passwordless WebAuthn, with single-use, browser-bound ceremony state.
 use super::{
-    PASSWORD_WORK, issue_session, same_origin,
+    PASSWORD_WORK, cookie_values, issue_session, same_origin,
     view::{self, Language},
 };
 use crate::{
@@ -14,7 +14,7 @@ use argon2::{
 };
 use axum::{
     Form,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
@@ -35,13 +35,18 @@ use uuid::Uuid;
 use webauthn_rs::prelude::*;
 
 const MANAGE: &str = "/-/profile/two_factor_auth";
+const LOGIN: &str = "/users/passkeys/sign_in";
 enum Ceremony {
     Register {
         state: PasskeyRegistration,
         actor: String,
         session: [u8; 32],
     },
-    Login(DiscoverableAuthentication),
+    Login {
+        state: DiscoverableAuthentication,
+        /// The page that starts the browser prompt takes these once.
+        options: Option<String>,
+    },
 }
 #[derive(Default)]
 pub struct Challenges(Mutex<HashMap<[u8; 32], (Instant, Ceremony)>>);
@@ -60,16 +65,25 @@ impl Challenges {
         );
         Ok(secret)
     }
+    fn key(headers: &HeaderMap) -> Option<[u8; 32]> {
+        cookie_values(headers, "forge_webauthn")
+            .next()
+            .map(|secret| Sha256::digest(secret.as_bytes()).into())
+    }
+    fn take_login_options(&self, headers: &HeaderMap) -> WebResult<Option<String>> {
+        let Some(key) = Self::key(headers) else {
+            return Ok(None);
+        };
+        let mut map = self.0.lock().map_err(internal)?;
+        Ok(match map.get_mut(&key) {
+            Some((expires, Ceremony::Login { options, .. })) if *expires > Instant::now() => {
+                options.take()
+            }
+            _ => None,
+        })
+    }
     fn take(&self, headers: &HeaderMap) -> WebResult<Ceremony> {
-        let secret = headers
-            .get(header::COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|all| {
-                all.split(';')
-                    .find_map(|f| f.trim().strip_prefix("forge_webauthn="))
-            })
-            .ok_or_else(invalid)?;
-        let key: [u8; 32] = Sha256::digest(secret.as_bytes()).into();
+        let key = Self::key(headers).ok_or_else(invalid)?;
         self.0
             .lock()
             .map_err(internal)?
@@ -137,7 +151,14 @@ fn browser_options(options: impl serde::Serialize) -> WebResult<serde_json::Valu
 // CE converts ArrayBuffers with btoa. Only normalize the encoding of binary
 // fields. webauthn-rs parses and verifies the unchanged credential bytes.
 fn credential<T: serde::de::DeserializeOwned>(input: &str) -> WebResult<T> {
-    let mut data: serde_json::Value = serde_json::from_str(input).map_err(|_| invalid())?;
+    let mut data: serde_json::Value =
+        crate::v4::input::json_object(input.as_bytes()).ok_or_else(invalid)?;
+    if !data
+        .get("response")
+        .is_some_and(serde_json::Value::is_object)
+    {
+        return Err(invalid());
+    }
     for path in [
         "/rawId",
         "/response/clientDataJSON",
@@ -152,7 +173,7 @@ fn credential<T: serde::de::DeserializeOwned>(input: &str) -> WebResult<T> {
             *value = URL_SAFE_NO_PAD.encode(bytes);
         }
     }
-    serde_json::from_value(data).map_err(|_| invalid())
+    T::deserialize(data).map_err(|_| invalid())
 }
 
 fn challenge_cookie(app: &App, mut response: Response, secret: &str) -> Response {
@@ -177,8 +198,57 @@ fn unavailable(app: &App, h: &HeaderMap) -> Response {
         StatusCode::OK,
     )
 }
-pub async fn login_redirect() -> Redirect {
-    Redirect::to("/users/sign_in")
+#[derive(Deserialize)]
+pub struct LoginPage {
+    remember_me: Option<String>,
+}
+/// Shows the challenge that a sign-in POST created, once. Any later load, such as a
+/// language change, offers to try again and leaves starting the ceremony to the user.
+pub async fn login_page(
+    State(app): State<App>,
+    h: HeaderMap,
+    Query(query): Query<LoginPage>,
+) -> WebResult<Response> {
+    let Some(remember) = query.remember_me else {
+        return Ok(Redirect::to("/users/sign_in").into_response());
+    };
+    let flag = u8::from(remember == "1").to_string();
+    let lang = Language::preferred(&h);
+    let title = lang.text("Sign in with passkey", "Вход с ключом доступа");
+    let (body, notice, head) = match app.passkeys.take_login_options(&h)? {
+        Some(options) => (
+            format!(
+                r#"<div id="js-passkey-authentication" data-path="{LOGIN}" data-remember-me="{flag}"></div>"#
+            ),
+            String::new(),
+            format!(
+                r#"<meta name="webauthn-options" content="{}">"#,
+                view::escape(&options)
+            ),
+        ),
+        None => (
+            include_str!("../../web/login/passkey-retry.html")
+                .replace("{{title}}", title)
+                .replace("{{remember}}", &flag)
+                .replace("{{try-again}}", lang.text("Try again", "Попробовать снова"))
+                .replace(
+                    "{{back}}",
+                    lang.text("Back to sign-in", "Вернуться ко входу"),
+                ),
+            view::flash(
+                lang.text(
+                    "Passkey sign-in was not completed.",
+                    "Вход с ключом доступа не завершён.",
+                ),
+                true,
+            ),
+            String::new(),
+        ),
+    };
+    Ok(view::response(
+        StatusCode::OK,
+        view::frame(view::Page::Passkey, lang, &body, title, &notice, &head),
+    ))
 }
 #[derive(Default, Deserialize)]
 pub struct Assertion {
@@ -199,28 +269,19 @@ pub async fn authenticate(
     let remember = form.remember_me == "1";
     if form.device_response.is_empty() {
         let (options, state) = rp.start_discoverable_authentication().map_err(internal)?;
-        let spec = view::escape(&browser_options(options.public_key)?.to_string());
-        let flag = u8::from(remember);
-        let head = format!(r#"<meta name="webauthn-options" content="{spec}">"#);
-        let body = format!(
-            r#"<div id="js-passkey-authentication" data-path="/users/passkeys/sign_in" data-remember-me="{flag}"></div>"#
-        );
-        let page = view::frame(
-            view::Page::Passkey,
-            Language::preferred(&h),
-            &body,
-            "Sign in with passkey",
-            "",
-            &head,
-        );
-        let secret = app.passkeys.insert(Ceremony::Login(state))?;
+        let options = browser_options(options.public_key)?.to_string();
+        let secret = app.passkeys.insert(Ceremony::Login {
+            state,
+            options: Some(options),
+        })?;
+        let page = format!("{LOGIN}?remember_me={}", u8::from(remember));
         return Ok(challenge_cookie(
             &app,
-            view::response(StatusCode::OK, page),
+            Redirect::to(&page).into_response(),
             &secret,
         ));
     }
-    let Ceremony::Login(state) = app.passkeys.take(&h)? else {
+    let Ceremony::Login { state, .. } = app.passkeys.take(&h)? else {
         return Err(invalid());
     };
     let credential: PublicKeyCredential = credential(&form.device_response)?;

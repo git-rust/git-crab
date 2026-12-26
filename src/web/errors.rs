@@ -55,7 +55,10 @@ pub(super) fn render_not_found(headers: &HeaderMap, path: &str, response: &mut R
     let html = format!(
         include_str!("../../web/errors/not_found.html"),
         nonce = nonce,
-        color_mode_script = include_str!("../../web/settings/application_color_mode.js"),
+        color_mode_tag = format_args!(
+            r#"<script nonce="{nonce}">{}</script>"#,
+            include_str!("../../web/settings/application_color_mode.js"),
+        ),
         lang = crate::sessions::page_locale(headers),
         session = session,
         title = title,

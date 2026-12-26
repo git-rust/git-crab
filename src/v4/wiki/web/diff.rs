@@ -35,14 +35,14 @@ pub(super) async fn changes(
         false,
     )?;
     let page = &revision.page;
-    let url = escape(header.url);
+    let history_url = escape(header.history_url);
     let history = if page.slug.starts_with("templates/") {
         "Template history"
     } else {
         "Page history"
     };
     let actions = format!(
-        r#"<a role="button" data-testid="page-history-button" class="gl-button btn btn-md btn-default" href="{url}/history"><span class="gl-button-text">{history}</span></a>"#
+        r#"<a role="button" data-testid="page-history-button" class="gl-button btn btn-md btn-default" href="{history_url}"><span class="gl-button-text">{history}</span></a>"#
     );
     let body = commit["message"].as_str().and_then(|message| message.split_once("\n\n"))
         .map(|(_, text)| text.trim_end()).filter(|text| !text.is_empty())
@@ -59,7 +59,7 @@ pub(super) async fn changes(
     );
     let mut html = header.render("Changes", &actions, &description);
     let view = if parallel { "parallel" } else { "inline" };
-    let diff = format!("{url}/diff?version_id={sha}");
+    let diff = format!("{}?version_id={sha}", escape(header.diff_url));
     let mut stats = Vec::new();
     let mut file = String::new();
     let (mut added, mut removed) = (0, 0);
@@ -101,7 +101,7 @@ pub(super) async fn changes(
             added = added,
             removed = removed,
             bytes = page.content.len(),
-            permalink = format_args!("{url}?version_id={sha}"),
+            permalink = format_args!("{}?version_id={sha}", escape(header.page_url)),
             short = &sha[..8],
         );
     }

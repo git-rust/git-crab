@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Measure Linux Rust line coverage, including killed child servers."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGES = {
+    "forge-server": "Cargo.toml",
+    "forge-ce-web": "interop/ce-web/Cargo.toml",
+    "forge-gitaly": "interop/gitaly/Cargo.toml",
+    "forge-ce-work-items": "interop/ce-work-items/Cargo.toml",
+}
+SOURCES = ("src/", "interop/ce-web/src/", "interop/gitaly/src/", "interop/ce-work-items/src/")
+PAIRED = "migration_rehearsal::rollback::replay_confirmed_writes_after_a_crash"
+
+
+def read_lcov(lines):
+    files = {}
+    current = None
+    for line in lines:
+        if line.startswith("SF:"):
+            path = Path(line[3:].strip()).resolve()
+            current = None
+            if path.is_relative_to(ROOT):
+                name = path.relative_to(ROOT).as_posix()
+                if name.startswith(SOURCES) and name.endswith(".rs"):
+                    current = files.setdefault(name, {})
+        elif current is not None and line.startswith("DA:"):
+            number, count = map(int, line[3:].split(",")[:2])
+            current[number] = max(count, current.get(number, 0))
+    return {path: counts for path, counts in files.items() if counts}
+
+
+def line_totals(files):
+    return (sum(n > 0 for lines in files.values() for n in lines.values()),
+            sum(len(lines) for lines in files.values()))
+
+
+def report(output, files):
+    hit, total = line_totals(files)
+    if not total:
+        raise ValueError("No production coverage records")
+    rate = {"line-rate": f"{hit / total:.8f}", "branch-rate": "0", "complexity": "0"}
+    xml = ET.Element("coverage", rate | {
+        "version": "1", "timestamp": str(int(time.time())),
+        "lines-covered": str(hit), "lines-valid": str(total),
+        "branches-covered": "0", "branches-valid": "0",
+    })
+    ET.SubElement(ET.SubElement(xml, "sources"), "source").text = "."
+    package = ET.SubElement(ET.SubElement(xml, "packages"), "package", rate, name="GitCrab")
+    classes = ET.SubElement(package, "classes")
+    with (output / "rust.lcov").open("w") as lcov:
+        for path, counts in sorted(files.items()):
+            covered = sum(n > 0 for n in counts.values())
+            klass = ET.SubElement(classes, "class", name=path, filename=path, attrib={
+                "line-rate": f"{covered / len(counts):.8f}", "branch-rate": "0", "complexity": "0",
+            })
+            ET.SubElement(klass, "methods")
+            lines = ET.SubElement(klass, "lines")
+            print(f"SF:{path}", file=lcov)
+            for number, count in sorted(counts.items()):
+                ET.SubElement(lines, "line", number=str(number), hits=str(count))
+                print(f"DA:{number},{count}", file=lcov)
+            print(f"LF:{len(counts)}\nLH:{covered}\nend_of_record", file=lcov)
+    ET.ElementTree(xml).write(output / "cobertura.xml", encoding="utf-8", xml_declaration=True)
+    return f"{hit:,} / {total:,} lines ({hit / total:.2%}) in {len(files)} files"
+
+
+def output_of(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def objects(command, package):
+    artifacts = set()
+    for line in output_of(*command, "--message-format=json-render-diagnostics").splitlines():
+        item = json.loads(line)
+        if item["reason"] != "compiler-artifact" or item["target"]["kind"] == ["custom-build"]:
+            continue
+        if Path(item["manifest_path"]).resolve() != ROOT / PACKAGES[package]:
+            continue
+        if item["executable"]:
+            artifacts.add(item["executable"])
+        artifacts.update(f for f in item["filenames"] if f.endswith(".so"))
+    if not artifacts:
+        raise ValueError(f"No objects for {package}")
+    return artifacts
+
+
+def run_tests(label, command):
+    print(f"Testing {label}", flush=True)
+    # Keep test output and disposable fixture data out of public logs.
+    result = subprocess.run(command, capture_output=True, text=True, errors="replace")
+    matches = re.findall(r"^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored;", result.stdout, re.M)
+    passed = sum(int(n) for n, _ in matches)
+    ignored = sum(int(n) for _, n in matches)
+    if result.returncode or not passed:
+        names = re.findall(r"^test ([\w:]+) \.\.\. FAILED$", result.stdout, re.M)
+        sites = re.findall(r"^thread [^\n]*? panicked at ((?:src|tests)/[\w/.-]+\.rs:\d+:\d+):$",
+                           result.stdout, re.M)
+        raise RuntimeError(f"{label} failed or ran no tests. Failed tests {names}. Locations {sites}")
+    return f"- {label} passed {passed}, ignored {ignored}"
+
+
+def measure(temp, output):
+    start = time.monotonic()
+    host = re.search(r"^host: (.+)$", output_of("rustc", "-vV"), re.M)[1]
+    llvm = Path(output_of("rustc", "--print", "sysroot")) / "lib/rustlib" / host / "bin"
+    # Cargo only applies this wrapper to workspace members, excluding dependencies.
+    wrapper = temp / "instrument"
+    # dash drops Cargo's CARGO_BIN_EXE_forge-server variable because of the hyphen.
+    wrapper.write_text('#!/usr/bin/env bash\nexec "$@" -C instrument-coverage -C llvm-args=-runtime-counter-relocation\n')
+    wrapper.chmod(0o700)
+    profiles = temp / "profiles"
+    profiles.mkdir()
+    target = temp / "target"
+    os.environ.update(RUSTC_WORKSPACE_WRAPPER=str(wrapper), CARGO_TARGET_DIR=str(target),
+                      CARGO_PROFILE_DEV_DEBUG="0", CARGO_INCREMENTAL="0",
+                      LLVM_PROFILE_FILE=str(profiles / "%8m%c.profraw"))
+    production, tests = set(), set()
+    summary = [f"## Rust coverage for {output_of('git', 'rev-parse', 'HEAD')}", "",
+               output_of("rustc", "--version"), output_of("postgres", "--version"), ""]
+    for package, manifest in PACKAGES.items():
+        args = ["--locked", "--all-features", "-p", package, "--manifest-path", manifest]
+        production.update(objects(["cargo", "build", *args], package))
+        tests.update(objects(["cargo", "test", "--no-run", *args], package))
+        if package == "forge-server":
+            summary.append(run_tests("Server unit", ["cargo", "test", *args, "--lib", "--bins"]))
+            summary.append(run_tests("CLI", ["cargo", "test", *args, "--test", "server"]))
+        else:
+            summary.append(run_tests(package, ["cargo", "test", *args]))
+    summary.append(run_tests("PostgreSQL", ["cargo", "test", "--locked", "-p", "forge-server", "--test", "server",
+                                            "--", "--ignored", "--skip", PAIRED]))
+    os.environ["FORGE_BIN"] = str(target / "debug/forge-server")
+    if subprocess.run([sys.executable, "tests/smoke.py"], capture_output=True).returncode:
+        raise RuntimeError("Git and PostgreSQL smoke failed")
+    summary.extend(["- Git and PostgreSQL smoke passed",
+                    "- Paired CE crash replay, external Runner and browser checks excluded", ""])
+    raw = sorted(profiles.glob("*.profraw"))
+    if not raw:
+        raise ValueError("No LLVM profiles")
+    inputs = temp / "inputs"
+    inputs.write_text("".join(f"{p}\n" for p in raw))
+    merged = temp / "rust.profdata"
+    subprocess.run([llvm / "llvm-profdata", "merge", "-sparse", "-f", inputs, "-o", merged], check=True)
+
+    def export(binaries):
+        first, *rest = sorted(binaries)
+        return read_lcov(output_of(llvm / "llvm-cov", "export", "-format=lcov", "-skip-branches", "-skip-functions",
+                                   f"-instr-profile={merged}", first,
+                                   *(f"-object={p}" for p in rest)).splitlines())
+
+    files = export(production)
+    # Check before adding unit test binaries. Only the child server exercises readiness.
+    ready = next(i for i, line in enumerate((ROOT / "src/health.rs").read_text().splitlines(), 1)
+                 if "let mut cache = app.probe.0.lock()" in line)
+    if not files.get("src/health.rs", {}).get(ready):
+        raise ValueError("Child server readiness handler has no hits")
+    combined = export(production | tests)
+    for source in SOURCES:
+        if not any(path.startswith(source) for path in files):
+            raise ValueError(f"Missing production files for {source}")
+    for path, counts in files.items():
+        for number in counts:
+            counts[number] = max(counts[number], combined.get(path, {}).get(number, 0))
+    output.mkdir(parents=True, exist_ok=True)
+    summary += [report(output, files), "", f"Child readiness verified. {len(raw)} profiles merged.",
+                f"Elapsed time {time.monotonic() - start:.0f} seconds."]
+    (output / "summary.md").write_text("\n".join(summary) + "\n")
+    print("\n".join(summary))
+
+
+if __name__ == "__main__":
+    destination = Path(sys.argv[1]).resolve()
+    os.chdir(ROOT)
+    with tempfile.TemporaryDirectory(prefix="gitcrab-coverage-") as work:
+        measure(Path(work), destination)

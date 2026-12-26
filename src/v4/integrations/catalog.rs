@@ -176,8 +176,8 @@ pub(super) fn params(
             params.extend(parse_form(body));
         } else {
             params.extend(
-                serde_json::from_slice::<Map<String, Value>>(body)
-                    .map_err(|_| error("Invalid JSON"))?,
+                crate::v4::input::json_object::<Map<String, Value>>(body)
+                    .ok_or_else(|| error("Invalid JSON"))?,
             );
         }
     }

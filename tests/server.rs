@@ -20,6 +20,8 @@ use std::{
 mod autocomplete;
 #[path = "server/backup.rs"]
 mod backup;
+#[path = "server/ci_api.rs"]
+mod ci_api;
 #[path = "server/ci_dotenv_artifacts.rs"]
 mod ci_dotenv_artifacts;
 #[path = "server/ci_environment_stop.rs"]
@@ -38,12 +40,16 @@ mod ci_key_rotation;
 mod ci_spec_include;
 #[path = "server/ci_visibility.rs"]
 mod ci_visibility;
+#[path = "server/commit_api.rs"]
+mod commit_api;
 #[path = "server/commit_statuses.rs"]
 mod commit_statuses;
 #[path = "server/compare_export.rs"]
 mod compare_export;
 #[path = "server/deploy_keys.rs"]
 mod deploy_keys;
+#[path = "server/discussion_rest.rs"]
+mod discussion_rest;
 #[path = "server/external_accounts.rs"]
 mod external_accounts;
 #[path = "server/fork_checkpoint.rs"]
@@ -52,10 +58,14 @@ mod fork_checkpoint;
 mod fork_recovery;
 #[path = "server/fork_review_recovery.rs"]
 mod fork_review_recovery;
+#[path = "server/graphql_artifacts.rs"]
+mod graphql_artifacts;
 #[path = "server/graphql_blobs.rs"]
 mod graphql_blobs;
 #[path = "server/graphql_browser.rs"]
 mod graphql_browser;
+#[path = "server/graphql_deployments.rs"]
+mod graphql_deployments;
 #[path = "server/graphql_projects.rs"]
 mod graphql_projects;
 #[path = "server/group_lifecycle.rs"]
@@ -154,6 +164,8 @@ mod portable_resources;
 mod release_recovery;
 #[path = "server/repository_api.rs"]
 mod repository_api;
+#[path = "server/repository_operations.rs"]
+mod repository_operations;
 #[path = "server/restore_interruption.rs"]
 mod restore_interruption;
 #[path = "server/transfer_recovery.rs"]
@@ -162,18 +174,26 @@ mod transfer_recovery;
 mod transport;
 #[path = "server/verify_backup.rs"]
 mod verify_backup;
+#[path = "server/wiki_api.rs"]
+mod wiki_api;
+#[path = "server/wiki_navigation.rs"]
+mod wiki_navigation;
 #[path = "server/wiki_recovery.rs"]
 mod wiki_recovery;
 
 #[path = "server/registry_repositories.rs"]
 mod registry_repositories;
 
+#[path = "server/discovery.rs"]
+mod discovery;
 #[path = "server/internal_issue_notes.rs"]
 mod internal_issue_notes;
 #[path = "server/issue_discussions.rs"]
 mod issue_discussions;
 #[path = "server/issues_access.rs"]
 mod issues_access;
+#[path = "server/login_language.rs"]
+mod login_language;
 #[path = "server/login_locks.rs"]
 mod login_locks;
 #[path = "server/membership_invitations.rs"]
@@ -188,6 +208,8 @@ mod mfa_session;
 mod milestones;
 #[path = "server/mr_work_item_relations.rs"]
 mod mr_work_item_relations;
+#[path = "server/namespaces.rs"]
+mod namespaces;
 #[path = "server/notification_mail.rs"]
 mod notification_mail;
 #[path = "server/notification_settings.rs"]
@@ -210,6 +232,8 @@ mod package_settings;
 mod paired;
 #[path = "server/personal_access_tokens.rs"]
 mod personal_access_tokens;
+#[path = "server/planning.rs"]
+mod planning;
 #[path = "server/preserve_project_id.rs"]
 mod preserve_project_id;
 #[path = "server/profile_public_email.rs"]
@@ -232,6 +256,8 @@ mod push_receipts;
 mod repository_access;
 #[path = "server/resource_credentials.rs"]
 mod resource_credentials;
+#[path = "server/restricted_accounts.rs"]
+mod restricted_accounts;
 #[path = "server/rich_markdown_viewer.rs"]
 mod rich_markdown_viewer;
 #[path = "server/work_item_routes.rs"]
@@ -254,16 +280,34 @@ mod time_tracking;
 #[path = "server/webhook_queue.rs"]
 mod webhook_queue;
 
+// Arguments, environment and stderr can all contain fixture credentials.
+#[track_caller]
 fn checked(command: &mut Command) -> Vec<u8> {
     let output = command
         .output()
-        .unwrap_or_else(|error| panic!("{command:?}: {error}"));
+        .unwrap_or_else(|error| panic!("could not start fixture command: {error}"));
     assert!(
         output.status.success(),
-        "{command:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
+        "fixture command failed with {}",
+        output.status
     );
     output.stdout
+}
+
+#[test]
+fn command_failure_keeps_fixture_data_out_of_diagnostics() {
+    let failure = std::panic::catch_unwind(|| {
+        checked(
+            Command::new(env!("CARGO_BIN_EXE_forge-server"))
+                .env("FORGE_TEST_ONLY", "fixture-value")
+                .arg("--fixture-argument"),
+        )
+    })
+    .expect_err("unknown flag should fail");
+    let message = failure.downcast_ref::<String>().unwrap();
+    assert!(message.contains("fixture command failed"));
+    assert!(!message.contains("fixture-value"));
+    assert!(!message.contains("fixture-argument"));
 }
 
 fn wait_for<T>(seconds: u64, description: &str, mut observe: impl FnMut() -> Option<T>) -> T {

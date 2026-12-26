@@ -8,9 +8,9 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::json;
-use sha2::Sha256;
+use sha2_hmac::Sha256;
 use std::{fs, io::Write, os::unix::fs::PermissionsExt, process::Command};
 use tempfile::NamedTempFile;
 
@@ -252,7 +252,9 @@ mv "$FORGE_TEST_MAIL/$$.tmp" "$FORGE_TEST_MAIL/$$.eml"
         404,
     );
     let now = || chrono::Utc::now().timestamp();
-    assert_eq!(incoming(&base, to, address, "one", &[0; 32], now()), 401);
+    let mut wrong_key = key;
+    wrong_key[0] ^= 1;
+    assert_eq!(incoming(&base, to, address, "one", &wrong_key, now()), 401);
     assert_eq!(incoming(&base, to, address, "one", &key, now() - 400), 401);
     assert_eq!(
         incoming(&base, to, "outsider@example.invalid", "one", &key, now()),

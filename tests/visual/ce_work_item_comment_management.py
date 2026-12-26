@@ -258,7 +258,9 @@ if __name__ == '__main__':
     parser.add_argument('--guest-ce', type=Path, help='Use a dedicated Guest to test internal notes')
     arguments = parser.parse_args()
     git = ['git', '-C', arguments.upstream]
-    assert subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip() == PIN
+    revision = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
+    if revision != PIN:
+        raise AssertionError(f'Unexpected upstream revision {revision}')
     subprocess.run(git + ['diff', '--quiet', 'HEAD', '--', SCHEMA_DIR], check=True)
     guest = json.loads(arguments.guest_ce.read_text()) if arguments.guest_ce else None
     print(json.dumps(exercise(arguments, json.loads(arguments.ce.read_text()),

@@ -188,39 +188,38 @@ pub(in crate::v4::graphql) async fn destroy_board(
         return Err(Error::new(DENIED));
     }
     let (scope, mut tx) = target.write(req).await.map_err(graphql_error)?;
-    let row = storage::find(&mut tx, scope, target.board)
-        .await
-        .map_err(graphql_error)?;
     storage::delete(&mut tx, scope, target.board)
         .await
         .map_err(graphql_error)?;
     tx.commit().await.map_err(internal).map_err(graphql_error)?;
     Ok(BoardPayload {
-        board: row.map(BoardObject::new),
+        board: None,
         errors: vec![],
         client_mutation_id: input.client_mutation_id,
     })
 }
 
-pub(in crate::v4::graphql) struct LabelId(i64, bool);
+pub(in crate::v4::graphql) struct LabelId(i64, &'static str);
 #[Scalar(name = "LabelID")]
 impl ScalarType for LabelId {
     fn parse(value: Value) -> InputValueResult<Self> {
         let Value::String(value) = value else {
             return Err(InputValueError::expected_type(value));
         };
-        let prefix = "gid://gitlab/GroupLabel/";
-        let id = value
-            .strip_prefix(prefix)
-            .or_else(|| value.strip_prefix("gid://gitlab/ProjectLabel/"))
-            .and_then(|v| v.parse().ok())
-            .filter(|n| *n > 0)
-            .ok_or_else(|| InputValueError::custom("Invalid Label global ID"))?;
-        Ok(Self(id, value.starts_with(prefix)))
+        let invalid = || InputValueError::custom("Invalid Label global ID");
+        let (model, key) = value
+            .strip_prefix("gid://gitlab/")
+            .and_then(|raw| raw.split_once('/'))
+            .ok_or_else(invalid)?;
+        let model = ["GroupLabel", "ProjectLabel", "Label"]
+            .into_iter()
+            .find(|kind| *kind == model)
+            .ok_or_else(invalid)?;
+        let id = key.parse().ok().filter(|n| *n > 0).ok_or_else(invalid)?;
+        Ok(Self(id, model))
     }
     fn to_value(&self) -> Value {
-        let model = if self.1 { "GroupLabel" } else { "ProjectLabel" };
-        Value::String(format!("gid://gitlab/{model}/{}", self.0))
+        Value::String(format!("gid://gitlab/{}/{}", self.1, self.0))
     }
 }
 
@@ -325,9 +324,11 @@ pub(in crate::v4::graphql) async fn update_list(
     };
     let mut tx = if let Some(position) = input.position {
         let (_, mut tx) = target.write(req).await.map_err(graphql_error)?;
+        // CE succeeds if either the personal preference or position is updated.
         if !lists::reorder(&mut tx, target.board, id, i64::from(position))
             .await
             .map_err(graphql_error)?
+            && input.collapsed.is_none()
         {
             payload.errors.push("List could not be moved!");
             return Ok(payload);

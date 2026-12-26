@@ -175,8 +175,9 @@ if __name__ == '__main__':
     args = parser.parse_args()
     assert git(args.upstream, 'rev-parse', 'HEAD') == PIN
     args.runner = args.runner.resolve()
-    assert re.search(r'^Version:\s+19\.6\.0$', subprocess.check_output(
-        [args.runner, '--version'], text=True, timeout=15), re.MULTILINE)
+    version = subprocess.check_output([args.runner, '--version'], text=True, timeout=15)
+    if not re.search(r'^Version:\s+19\.6\.0$', version, re.MULTILINE):
+        raise AssertionError('Expected GitLab Runner 19.6.0')
     with disposable_server(args.base, prefix='typed-job-') as (root, env, base, _, token):
         report = exercise(root, env, base, token, args)
     args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')

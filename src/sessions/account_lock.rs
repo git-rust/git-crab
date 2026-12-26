@@ -11,7 +11,7 @@ use axum::{
     Form, Router,
     extract::{Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::get,
 };
 use serde::Deserialize;
@@ -22,6 +22,7 @@ const LIMIT: i32 = 10;
 const LOCK_SECONDS: f64 = 600.0;
 const SIGN_IN: &str = "/users/sign_in";
 const UNLOCK: &str = "/users/unlock";
+const EXPIRED_FORM: &str = "/users/unlock/new?notice=expired";
 const NOTICE: &str = "forge_unlock_notice";
 const RESEND_FORM: &[u8] = b"POST /users/unlock\0";
 
@@ -289,15 +290,35 @@ fn form(lang: Language, csrf: &login_csrf::Form, issue: &str, status: StatusCode
     response
 }
 
-async fn new(State(app): State<App>, headers: HeaderMap) -> WebResult<Response> {
+#[derive(Deserialize)]
+struct ResendPage {
+    notice: Option<String>,
+}
+
+async fn new(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(query): Query<ResendPage>,
+) -> WebResult<Response> {
     if signed_in(&app, &headers).await? {
         return Ok(signed_in_redirect());
     }
+    let lang = Language::preferred(&headers);
+    let (issue, status) = match query.notice.as_deref() {
+        Some("expired") => (
+            lang.text(
+                "This form has expired. Please try again.",
+                "Срок действия формы истёк. Попробуйте ещё раз.",
+            ),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        _ => ("", StatusCode::OK),
+    };
     Ok(form(
-        Language::preferred(&headers),
+        lang,
         &login_csrf::Form::for_action(&app, &headers, RESEND_FORM),
-        "",
-        StatusCode::OK,
+        issue,
+        status,
     ))
 }
 
@@ -370,18 +391,9 @@ async fn resend(
     if signed_in(&app, &headers).await? {
         return Ok(signed_in_redirect());
     }
-    let csrf = login_csrf::Form::for_action(&app, &headers, RESEND_FORM);
-    if !csrf.accepts(&input.authenticity_token) {
-        let lang = Language::preferred(&headers);
-        return Ok(form(
-            lang,
-            &csrf,
-            lang.text(
-                "This form has expired. Please try again.",
-                "Срок действия формы истёк. Попробуйте ещё раз.",
-            ),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ));
+    if !login_csrf::Form::for_action(&app, &headers, RESEND_FORM).accepts(&input.authenticity_token)
+    {
+        return Ok(Redirect::to(EXPIRED_FORM).into_response());
     }
     let email = input.email.trim();
     if valid_email(email) {

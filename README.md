@@ -1,14 +1,96 @@
-# <img src="web/shell/gitcrab.svg" alt="" width="48" height="48" align="middle"> GitCrab
+<div align="center">
 
-GitCrab is a self-hosted Git server written in Rust. It runs on a single node with PostgreSQL. It supports Git over HTTP and SSH, private projects, groups, roles, issues, merge requests and a subset of CI/CD.
+<img src="web/shell/gitcrab.svg" alt="" width="128" height="128">
 
-We test against [GitLab FOSS CE 19.6.2](docs/upstream.md). **Keep production data on your existing server.** Full migration, rollback, access parity and performance still need verification. Use an isolated database and disposable repositories for evaluation.
+# GitCrab
 
-[Contribute](#make-your-first-contribution) · [Compatibility roadmap](https://github.com/git-rust/git-crab/issues/22) · [Quality checks](https://github.com/git-rust/git-crab/actions/workflows/quality.yml) · [Get help](SUPPORT.md) · [Report a vulnerability](SECURITY.md)
+**A self-hosted Git server written in Rust, with the GitLab CE interface on top.**
+
+<a href="https://github.com/git-rust/git-crab/releases"><img src="https://img.shields.io/github/v/release/git-rust/git-crab?include_prereleases&style=flat-square&color=bc420e" alt="Release"></a>
+<a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-2024%20edition-dea584?style=flat-square&logo=rust" alt="Rust"></a>
+<img src="https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-2f6f9f?style=flat-square&logo=linux&logoColor=white" alt="Linux amd64 | arm64">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3da639?style=flat-square" alt="License: MIT"></a>
+
+[Try it](#try-gitcrab) · [What works](#what-works-today) · [Contribute](#make-your-first-contribution) · [Roadmap](https://github.com/git-rust/git-crab/issues/22) · [Quality checks](https://github.com/git-rust/git-crab/actions/workflows/quality.yml) · [Get help](SUPPORT.md) · [Report a vulnerability](SECURITY.md)
+
+**English** · [Русский](README.ru.md)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/project-dark.webp">
+  <img src="docs/screenshots/project-light.webp" alt="Project page with files, the last commit and its pipeline status" width="860">
+</picture>
+
+</div>
+
+GitCrab runs on a single node with PostgreSQL. It serves Git over HTTP and SSH, private projects, groups, roles, issues, merge requests and a subset of CI/CD. The browser pages come from [GitLab FOSS CE 19.6.2](docs/upstream.md), and a Rust server answers their requests.
+
+> [!WARNING]
+> **Keep production data on your existing server.** GitCrab is an alpha. Full migration, rollback, access parity and performance still need verification. Use an isolated database and disposable repositories for evaluation.
+
+## A quick tour
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/changes-dark.webp">
+  <img src="docs/screenshots/changes-light.webp" alt="Changes tab of a merge request with a file tree and a colored diff" width="100%">
+</picture>
+<br><b>Merge requests</b><br>Read the diff, discuss lines, approve and merge.
+</td>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/board-dark.webp">
+  <img src="docs/screenshots/board-light.webp" alt="Issue board with the Open, doing and review columns" width="100%">
+</picture>
+<br><b>Issue boards</b><br>Labels, milestones and assignees on one screen.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/pipeline-dark.webp">
+  <img src="docs/screenshots/pipeline-light.webp" alt="Pipeline graph with the check, test, build and deploy stages" width="100%">
+</picture>
+<br><b>Pipelines</b><br>Stages from <code>.gitlab-ci.yml</code>, including manual jobs.
+</td>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/job-dark.webp">
+  <img src="docs/screenshots/job-light.webp" alt="Finished unit job with its log" width="100%">
+</picture>
+<br><b>Job logs</b><br>Logs, timing and the runner behind each job.
+</td>
+</tr>
+</table>
+
+<sub>Screenshots of a local GitCrab build with fictional people and projects. A script played the runner and supplied the job logs. The interface is the GitLab CE 19.6.2 frontend, used under [its own license](docs/GitLab-LICENSE). GitCrab is a separate project from GitLab.</sub>
+
+## What works today
+
+GitCrab covers a part of GitLab CE. The middle column has server tests for selected roles and actions. The [compatibility checklist](docs/compatibility.md) links each test and lists every known gap.
+
+| Area | Works, with tests | Still open |
+| --- | --- | --- |
+| **Git** | HTTP, SSH with a separate listener, protected branches, deploy keys, LFS permissions | Comparing forks, protected refs and conflicts with CE |
+| **Access** | Groups, roles, project visibility, MFA recovery, sign-in locks | Comparing every role with CE after a transfer |
+| **Planning and review** | Issues, internal notes, boards, snippets, merge request versions | Comparing approvals, milestones, wiki history and search with CE |
+| **CI/CD** | Includes, artifacts, JUnit reports, deployment controls, Pages | A full run with the official Runner on both systems |
+| **Packages** | Selected NuGet, Composer and Terraform operations, registry metadata | Uploads and pulls with an external OCI registry |
+| **Browser and API** | Pages in the [route inventory](tests/fixtures/ce-19.6.2/ce-web-routes.tsv), selected GraphQL queries | Desktop, mobile, REST and GraphQL comparison with CE |
+| **Migration from CE** | Portable exports and [import of selected data](docs/migration.md) | Replacing a running CE server is **blocked** |
+
+High availability across several nodes and GitLab Enterprise Edition features are outside this release.
 
 ## Try GitCrab
 
-**Release candidate [0.1.0-alpha.1](CHANGELOG.md).** Check [GitHub Releases](https://github.com/git-rust/git-crab/releases) for availability before using the [Linux archives](docs/linux.md) or [signed images](docs/releasing.md#verify-a-download). The Docker Hub `latest` tag can point to an older build.
+| You have | Start here |
+| --- | --- |
+| Docker with Compose, amd64 or arm64 | [Run from Docker Hub](#run-from-docker-hub) |
+| Debian 13 | [Linux archive](docs/linux.md) from [GitHub Releases](https://github.com/git-rust/git-crab/releases) |
+| A Rust toolchain | [Build from source](#run-locally-on-linux-with-bash) |
+
+**[0.1.0-alpha.3](CHANGELOG.md)** fixes merge request discussions, group sharing, CI job scheduling and wiki navigation. Upgrading from alpha.2 applies 16 database migrations. [Back up first](docs/operations.md#backup-and-restore). Check the [release and build results](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.3) and [verify the archives and signed images](docs/releasing.md#verify-a-download). The Docker Hub `latest` tag can point to an older build.
 
 ### Run from Docker Hub
 

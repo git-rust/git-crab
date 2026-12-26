@@ -162,7 +162,8 @@ def exercise(root):
                         stat_fields=(proc/"stat").read_text().rsplit(")",1)[-1].split()
                         if int(stat_fields[1])==server.pid and b"internal-archive" in (proc/"cmdline").read_bytes().split(b"\0"):
                             result.add(proc.name)
-                    except (ProcessLookupError,FileNotFoundError,PermissionError):pass
+                    except (ProcessLookupError, FileNotFoundError, PermissionError):
+                        continue
                 return result
             with requests.get(src+".tar",headers=headers("reader"),stream=True,timeout=5) as suspended:
                 assert suspended.status_code==200

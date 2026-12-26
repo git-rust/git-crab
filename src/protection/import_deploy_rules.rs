@@ -1,5 +1,5 @@
 use super::{branches, compile_patterns, pattern_probe};
-use crate::{import_accounts, import_export, projects::git};
+use crate::{import_export, projects::git};
 use anyhow::{Context, Result, ensure};
 use data_encoding::HEXLOWER;
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
@@ -221,7 +221,7 @@ impl Snapshot {
 }
 
 pub async fn run(db: &PgPool, options: ProtectedBranchOptions) -> Result<()> {
-    import_accounts::validate_source_instance(&options.source_instance)?;
+    import_export::validate_source_instance(&options.source_instance)?;
     let snapshot = Snapshot::read(&options.target).await?;
     let mut tx = db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")

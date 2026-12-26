@@ -1,4 +1,5 @@
 use super::super::{Key, Scope};
+use crate::schema::has_column;
 use anyhow::{Context, Result, ensure};
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
@@ -323,24 +324,23 @@ pub(super) async fn reencrypt(db: &mut PgConnection, old: &Key, new: &Key) -> Re
     let mut fields = 0;
     for column in COLUMNS.iter().chain(schedule_import.iter()) {
         let row_key = column.binding.row_key();
-        let (id, uuid, after, sort, target) = match row_key {
+        // Each row type selects a fixed pair of identity columns. These are SQL
+        // expressions, separate from the keyset cursor values bound below.
+        let (row_columns, after, sort, target) = match row_key {
             RowKey::Number(field) => (
-                format!("v.{field}"),
-                "NULL::uuid",
+                format!("v.{field} AS id,NULL::uuid AS uuid"),
                 format!("v.{field} IS NOT NULL AND ($2::bigint IS NULL OR v.{field}>$2)"),
                 format!("v.{field}"),
                 format!("{field}=$2"),
             ),
             RowKey::Uuid => (
-                "NULL::bigint".into(),
-                "v.id",
+                "NULL::bigint AS id,v.id AS uuid".into(),
                 "($2::uuid IS NULL OR v.id>$2)".into(),
                 "v.id".into(),
                 "id=$2".into(),
             ),
             RowKey::ProjectNumber => (
-                "v.id".into(),
-                "v.project_id",
+                "v.id AS id,v.project_id AS uuid".into(),
                 "($2::uuid IS NULL OR (v.project_id,v.id)>($2,$3))".into(),
                 "v.project_id,v.id".into(),
                 "project_id=$2 AND id=$3".into(),
@@ -348,11 +348,17 @@ pub(super) async fn reencrypt(db: &mut PgConnection, old: &Key, new: &Key) -> Re
         };
         // SQL fragments come exclusively from the static table above.
         let select = format!(
-            "SELECT {id} AS id,{uuid} AS uuid,{} AS project,{} AS scope_id,{} AS key,{} AS environment,
+            "SELECT {row_columns},{} AS project,{} AS scope_id,{} AS key,{} AS environment,
                     v.{} AS ciphertext FROM {} v {} WHERE {after} AND v.{} IS NOT NULL
              ORDER BY {sort} LIMIT $1",
-            column.project, column.scope_id, column.key, column.environment, column.field,
-            column.table, column.join, column.field,
+            column.project,
+            column.scope_id,
+            column.key,
+            column.environment,
+            column.field,
+            column.table,
+            column.join,
+            column.field,
         );
         let update = format!(
             "UPDATE {} SET {}=$1 WHERE {target}",
@@ -419,17 +425,6 @@ pub(super) async fn reencrypt(db: &mut PgConnection, old: &Key, new: &Key) -> Re
         fields += reencrypt_history_receipts(db, old, new).await?;
     }
     Ok(fields)
-}
-
-async fn has_column(db: &mut PgConnection, table: &str, column: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass($1) AND attname=$2
-         AND attnum>0 AND NOT attisdropped)",
-    )
-    .bind(table)
-    .bind(column)
-    .fetch_one(db)
-    .await?)
 }
 
 #[derive(FromRow)]

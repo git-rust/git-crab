@@ -31,6 +31,7 @@ pub(in crate::v4) static ARCHIVE_READERS: tokio::sync::Semaphore =
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/jobs/{id}/artifacts", post(upload).get(dependency))
+        .route("/projects/{project}/jobs/{id}/erase", post(erase))
         .route(
             "/projects/{project}/artifacts",
             axum::routing::delete(bulk::expire_project),
@@ -824,22 +825,76 @@ fn read_entry(archive: Vec<u8>, path: &str, matched: bool) -> WebResult<Option<V
     Ok(Some(data))
 }
 
+async fn erase(
+    State(app): State<App>,
+    Path((project, id)): Path<(String, i64)>,
+    headers: HeaderMap,
+) -> WebResult<(StatusCode, Json<Value>)> {
+    let (scope, repo, token) = crate::v4::refs::write::writable(&app, &headers, &project).await?;
+    let (_guard, mut tx, permission) =
+        crate::v4::pipeline_create::management_lease(&app, &repo, &token).await?;
+    ci_visibility::existing_reader(&mut *tx, &scope).await?;
+    let (actor, branch, tag): (String, String, bool) = sqlx::query_as(
+        "SELECT coalesce(j.retry_actor,c.actor),c.branch,c.tag
+         FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id
+         WHERE j.id=$1 AND c.project_id=$2 AND j.bridge_includes IS NULL FOR UPDATE OF j",
+    )
+    .bind(id)
+    .bind(scope.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    if permission < Permission::Maintain
+        && (repo.actor != actor
+            || crate::ci::is_protected(&repo, &branch, tag).map_err(internal)?)
+    {
+        return Err(issues::forbidden());
+    }
+    // A canceled manual attempt may never have produced either a trace or artifacts.
+    sqlx::query(
+        "UPDATE ci_jobs SET trace=''::bytea,erased_at=now(),artifacts_expire_at=NULL
+         WHERE id=$1 AND status IN ('success','failed','canceled','skipped')
+           AND (octet_length(trace)>0 OR EXISTS(SELECT FROM ci_job_artifacts WHERE job_id=$1)
+                OR EXISTS(SELECT FROM ci_job_dotenv_reports WHERE job_id=$1)) RETURNING id",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or(WebError(
+        StatusCode::FORBIDDEN,
+        "403 Forbidden - Job is not erasable!",
+    ))?;
+    remove_artifacts(&mut tx, id).await?;
+    tx.commit().await.map_err(internal)?;
+    Ok((
+        StatusCode::CREATED,
+        crate::v4::ci_jobs::one(&app, &project, id, &headers, false).await?,
+    ))
+}
+
 async fn remove(
     State(app): State<App>,
     Path((project, id)): Path<(String, i64)>,
     headers: HeaderMap,
 ) -> WebResult<StatusCode> {
     let mut tx = lock_job(&app, &project, &headers, id, Permission::Maintain).await?;
+    remove_artifacts(&mut tx, id).await?;
+    tx.commit().await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_artifacts(db: &mut PgConnection, id: i64) -> WebResult<()> {
     sqlx::query(
         "WITH removed AS (DELETE FROM ci_job_artifacts WHERE job_id=$1)
          DELETE FROM ci_job_dotenv_reports WHERE job_id=$1",
     )
     .bind(id)
-    .execute(&mut *tx)
+    .execute(db)
     .await
     .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 async fn keep(

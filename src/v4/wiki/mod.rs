@@ -1,5 +1,6 @@
 pub(crate) mod attachments;
 pub(crate) mod import;
+pub(super) mod notes;
 pub(crate) mod receive;
 mod search;
 pub(crate) mod storage;
@@ -38,6 +39,7 @@ impl Level {
 }
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .merge(notes::routes())
         .route("/projects/{id}/search", get(search::find))
         .route("/projects/{id}/-/search", get(search::find))
         .route("/projects/{id}/wikis", get(list).post(create))
@@ -220,7 +222,7 @@ async fn detail(
     Path((id, slug)): Path<(String, String)>,
     Query(q): Query<View>,
 ) -> WebResult<Json<Value>> {
-    let (_, repo) = readable_repository(&app, &headers, &id).await?;
+    let (project, repo) = readable_repository(&app, &headers, &id).await?;
     let mut db = app.db.acquire().await.map_err(internal)?;
     access(&mut db, repo.id, &repo.actor).await?;
     let version = if let Some(sha) = q.version {
@@ -243,7 +245,8 @@ async fn detail(
         .ok_or_else(missing)?;
     let mut result = row.data(true);
     if q.render_html {
-        result["content"] = json!(web::rendered(&row));
+        let base = web::path(&app, &project.owner, &project.name, None)?;
+        result["content"] = json!(web::rendered(&row, &base));
     }
     Ok(Json(result))
 }
@@ -452,7 +455,12 @@ async fn change(
             let prev = old
                 .as_ref()
                 .ok_or_else(|| bad_request("Missing wiki title"))?;
-            (prev.slug.clone(), prev.title.clone())
+            if prev.slug.contains(' ') {
+                // CE canonicalizes a literal Git file name on the first API edit.
+                title_path(&prev.title, Some(prev))?
+            } else {
+                (prev.slug.clone(), prev.title.clone())
+            }
         };
         if old.as_ref().is_none_or(|p| p.slug != slug)
             && page(&mut tx, repo.id, &slug, None).await?.is_some()

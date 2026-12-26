@@ -29,7 +29,7 @@ while read -r crate; do
                     grep -q 'Permission is hereby granted' "$dest/$crate/LICENSE" ;;
                 asn1-rs-impl-0.2.0|delegate-0.13.5|kbkdf-0.1.0-rc.1|russh-0.65.4|russh-cryptovec-0.62.0|russh-util-0.52.0)
                     cp /usr/share/common-licenses/Apache-2.0 "$dest/$crate/LICENSE-APACHE" ;;
-                crypto-glue-0.2.3|webauthn-attestation-ca-0.6.2|webauthn-rs-0.6.2|webauthn-rs-core-0.6.2|webauthn-rs-proto-0.6.2)
+                crypto-glue-0.2.3|webauthn-attestation-ca-0.6.3|webauthn-rs-0.6.3|webauthn-rs-core-0.6.3|webauthn-rs-proto-0.6.3)
                     cp /usr/share/common-licenses/MPL-2.0 "$dest/$crate/LICENSE-MPL" ;;
                 *) echo "Review missing license for $crate" >&2; exit 1 ;;
             esac

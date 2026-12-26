@@ -28,6 +28,7 @@ def ready_stock_query(page, query):
         assert response['status'] == 200 and not response['body'].get('errors'), response
         if response['body']['data']['project']['ciPipelineCreationInputs'] is not None:
             return response
+        return None
 
     return wait_for(read, 'stock CE input reactive cache did not populate')
 

@@ -61,7 +61,8 @@ def certificate(root, name):
                     '-newkey', 'rsa:2048', '-keyout', key, '-out', crt,
                     '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(crt, key)
     return crt, tls
 

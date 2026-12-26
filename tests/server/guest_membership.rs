@@ -29,7 +29,7 @@ fn private_guest_can_work_with_issues_without_reading_repository() {
             options.extend(["--json", payload]);
         }
         let (status, body) = request(&base, &format!("/api/v4{path}"), &options);
-        assert_eq!(status, expected, "{method} {path}: {body}");
+        assert_eq!(status, expected, "unexpected {method} status");
         if body.is_empty() || status >= 400 {
             Value::Null
         } else {
@@ -416,7 +416,7 @@ fn private_guest_graphql_project_metadata_follows_membership() {
             options.extend(["--json", payload]);
         }
         let (status, body) = request(&base, &format!("/api/v4{path}"), &options);
-        assert_eq!(status, expected, "{method} {path}: {body}");
+        assert_eq!(status, expected, "unexpected {method} status");
         if body.is_empty() {
             Value::Null
         } else {

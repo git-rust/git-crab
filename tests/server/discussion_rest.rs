@@ -1,0 +1,512 @@
+use super::{Api, GitAccount, Postgres, serve};
+use serde_json::{Value, json};
+
+fn with_project(run: impl FnOnce(Api, Api, &str)) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Postgres::start(dir.path());
+    let (_server, base) = serve(db.forge(), dir.path());
+    let owner = GitAccount::create(&db, dir.path(), &base, "owner");
+    let other = GitAccount::create(&db, dir.path(), &base, "other");
+    let api = Api::new(&base, &owner);
+    let project = api.post("/api/v4/projects", json!({
+        "name":"thread-fixture", "visibility":"private", "initialize_with_readme":true, "default_branch":"main"
+    }));
+    run(
+        api,
+        Api::new(&base, &other),
+        &format!("/api/v4/projects/{}", project["id"]),
+    );
+}
+
+fn issue(api: Api, project: &str) -> String {
+    let issues = format!("{project}/issues");
+    let issue = api.post(&issues, json!({"title":"Question"}));
+    format!("{issues}/{}", issue["iid"])
+}
+
+fn discussion(api: Api, parent: &str) -> String {
+    let path = format!("{parent}/discussions");
+    let created = api.post(&path, json!({"body":"First"}));
+    format!("{path}/{}", created["id"].as_str().unwrap())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_reply_paths_check_the_thread_and_share_edits_and_deletes() {
+    with_project(|api, other, project| {
+        let issue = issue(api, project);
+        let thread = discussion(api, &issue);
+        let notes = format!("{thread}/notes");
+        let reply: Value = api.post(&notes, json!({"body":"Reply"}));
+        let id = &reply["id"];
+        let url = format!("{notes}/{id}");
+        let direct = format!("{issue}/notes/{id}");
+        assert_eq!(api.get(&url)["body"], "Reply");
+        other.expect("DELETE", &url, None, 404);
+        let wrong = format!("{}/notes/{id}", discussion(api, &issue));
+        api.expect("PUT", &wrong, Some(json!({"body":"Wrong"})), 404);
+        assert_eq!(api.get(&direct)["body"], "Reply");
+        assert_eq!(api.put(&url, json!({"body":"Edited"}))["body"], "Edited");
+        assert_eq!(api.get(&notes)[1]["body"], "Edited");
+        assert_eq!(api.get(&direct)["body"], "Edited");
+        api.expect("DELETE", &url, None, 204);
+        assert_eq!(api.get(&notes).as_array().unwrap().len(), 1);
+        for path in [&url, &direct] {
+            api.expect("GET", path, None, 404);
+        }
+        api.expect("DELETE", &url, None, 404);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_discussion_resolution_persists_for_every_reply() {
+    with_project(|api, other, project| {
+        let thread = discussion(api, &issue(api, project));
+        api.post(&format!("{thread}/notes"), json!({"body":"Reply"}));
+        other.expect("PUT", &thread, Some(json!({"resolved":true})), 404);
+        assert_eq!(api.get(&thread)["notes"][0]["resolved"], false);
+        for resolved in [true, false] {
+            let changed = api.put(&thread, json!({"resolved":resolved}));
+            assert_eq!(api.put(&thread, json!({"resolved":resolved})), changed);
+            let fresh = api.get(&thread);
+            assert_eq!(fresh, changed);
+            assert_eq!(fresh["notes"].as_array().unwrap().len(), 2);
+            for note in fresh["notes"].as_array().unwrap() {
+                assert_eq!(note["resolved"], resolved);
+                assert_eq!(note["resolved_at"].is_string(), resolved);
+                assert_eq!(note["resolved_by"]["username"] == "owner", resolved);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn snippet_comments_and_discussions_share_visibility_and_storage() {
+    with_project(|api, other, project| {
+        let snippet=api.post(&format!("{project}/snippets"), json!({
+            "title":"Recipe","visibility":"private","files":[{"file_path":"note.txt","content":"Simple text\n"}]
+        }));
+        let path = format!("{project}/snippets/{}", snippet["id"]);
+        let notes = format!("{path}/notes");
+        let threads = format!("{path}/discussions");
+        other.expect("POST", &notes, Some(json!({"body":"Denied"})), 404);
+        other.expect("GET", &threads, None, 404);
+        assert_eq!(api.get(&notes), json!([]));
+        let note = api.post(&notes, json!({"body":"Separate"}));
+        let thread = api.post(&threads, json!({"body":"First"}));
+        let comments = api.get(&notes);
+        assert_eq!(comments[0]["id"], thread["notes"][0]["id"]);
+        assert_eq!(comments[1]["id"], note["id"]);
+        let groups = api.get(&threads);
+        assert_eq!(groups[0]["individual_note"], true);
+        assert_eq!(groups[0]["notes"][0]["id"], note["id"]);
+        assert_eq!(groups[1]["id"], thread["id"]);
+        assert_eq!(groups[1]["individual_note"], false);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_note_type_and_resolution_match_through_both_paths() {
+    with_project(|api, _, project| {
+        let issue = issue(api, project);
+        let thread = discussion(api, &issue);
+        let notes = format!("{issue}/notes");
+        let reply = api.post(&format!("{thread}/notes"), json!({"body":"Reply"}));
+        let url = format!("{notes}/{}", reply["id"]);
+        for resolved in [false, true] {
+            if resolved {
+                api.put(&thread, json!({"resolved":true}));
+            }
+            let direct = api.get(&url);
+            assert_eq!(direct["type"], "DiscussionNote");
+            assert_eq!(direct["resolvable"], true);
+            assert_eq!(direct["resolved"], resolved);
+            let nested = api.get(&format!("{thread}/notes"));
+            assert_eq!(nested[1]["id"], reply["id"]);
+            for key in [
+                "type",
+                "resolvable",
+                "resolved",
+                "resolved_by",
+                "resolved_at",
+            ] {
+                assert_eq!(direct[key], nested[1][key]);
+            }
+        }
+        let plain = api.post(&notes, json!({"body":"Separate"}));
+        let url = format!("{notes}/{}", plain["id"]);
+        for note in [
+            plain,
+            api.get(&url),
+            api.put(&url, json!({"body":"Edited"})),
+            api.get(&notes)[0].clone(),
+        ] {
+            assert_eq!(note["resolvable"], false);
+            assert!(note["type"].is_null());
+            assert!(note.get("resolved").is_none());
+        }
+    });
+}
+
+fn merge_request(api: Api, project: &str, description: &str) -> String {
+    api.post(
+        &format!("{project}/repository/commits"),
+        json!({
+            "branch":"topic","start_branch":"main","commit_message":"Update guide",
+            "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+        }),
+    );
+    let path = format!("{project}/merge_requests");
+    let mr=api.post(&path,json!({"title":"Update guide","source_branch":"topic","target_branch":"main","description":description}));
+    format!("{path}/{}", mr["iid"])
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_discussion_returns_all_notes_even_at_page_boundary() {
+    with_project(|api, _, project| {
+        let mr = merge_request(api, project, "");
+        let thread = discussion(api, &mr);
+        let path = format!("{thread}/notes");
+        let mut ids = vec![api.get(&thread)["notes"][0]["id"].clone()];
+        for number in 2..=21 {
+            ids.push(api.post(&path, json!({"body":format!("Note {number}")}))["id"].clone());
+            if number >= 20 {
+                let read = api.get(&path);
+                assert_eq!(api.get(&thread)["notes"], read);
+                assert_eq!(
+                    read.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|n| &n["id"])
+                        .collect::<Vec<_>>(),
+                    ids.iter().collect::<Vec<_>>()
+                );
+                assert_eq!(api.get(&format!("{path}?page=2&per_page=1")), read);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_comments_and_replies_include_visibility_booleans() {
+    with_project(|api, _, project| {
+        let mr = merge_request(api, project, "");
+        let first = api.post(&format!("{mr}/notes"), json!({"body":"Separate"}));
+        let url = format!("{mr}/notes/{}", first["id"]);
+        let thread = discussion(api, &mr);
+        for note in [
+            first,
+            api.get(&url),
+            api.put(&url, json!({"body":"Updated"})),
+            api.get(&url),
+            api.post(&format!("{thread}/notes"), json!({"body":"Reply"})),
+            api.get(&thread)["notes"][1].clone(),
+        ] {
+            assert_eq!(note["internal"], false);
+            assert_eq!(note["confidential"], false);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn private_drafts_only_become_notes_on_publication() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let notes = format!("{mr}/notes");
+        let drafts = format!("{mr}/draft_notes");
+        let bulk = format!("{drafts}/bulk_publish");
+        api.expect("POST", &bulk, Some(json!({})), 204);
+        assert_eq!(api.get(&drafts), json!([]));
+        let draft = api.post(&drafts, json!({"note":"First"}));
+        let url = format!("{drafts}/{}", draft["id"]);
+        assert_eq!(api.get(&drafts), json!([draft]));
+        let user = other.get("/api/v4/user");
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":user["id"],"access_level":30}),
+        );
+        assert_eq!(other.get(&drafts), json!([]));
+        other.expect("GET", &url, None, 404);
+        other.expect("PUT", &format!("{url}/publish"), None, 404);
+        assert_eq!(api.put(&url, json!({"note":"Updated"}))["note"], "Updated");
+        assert_eq!(api.get(&url)["note"], "Updated");
+        assert_eq!(api.get(&notes), json!([]));
+        api.expect("PUT", &format!("{url}/publish"), None, 204);
+        assert_eq!(api.get(&drafts), json!([]));
+        assert_eq!(api.get(&notes)[0]["body"], "Updated");
+        api.expect("POST", &bulk, Some(json!({})), 204);
+        assert_eq!(api.get(&notes).as_array().unwrap().len(), 1);
+        let id = api.post(&drafts, json!({"note":"Discard"}))["id"].clone();
+        api.expect("DELETE", &format!("{drafts}/{id}"), None, 204);
+        assert_eq!(api.get(&drafts), json!([]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_note_reactions_are_separate_from_parent_reactions() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let notes = format!("{mr}/notes");
+        let note = api.post(&notes, json!({"body":"React"}));
+        let path = format!("{notes}/{}/award_emoji", note["id"]);
+        let parent = format!("{mr}/award_emoji");
+        let heart = json!({"name":"heart"});
+        api.post(&parent, heart.clone());
+        assert_eq!(api.get(&path), json!([]));
+        other.expect("POST", &path, Some(heart.clone()), 404);
+        let award = api.post(&path, heart);
+        assert_eq!(award["awardable_id"], note["id"]);
+        assert_eq!(award["awardable_type"], "Note");
+        assert_eq!(api.get(&path), json!([award]));
+        let item = format!("{path}/{}", award["id"]);
+        assert_eq!(api.get(&item)["name"], "heart");
+        other.expect("DELETE", &item, None, 404);
+        api.expect("DELETE", &item, None, 204);
+        assert_eq!(api.get(&path), json!([]));
+        assert_eq!(api.get(&parent).as_array().unwrap().len(), 1);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_mentions_link_issues_both_ways_and_follow_edits() {
+    with_project(|api, other, project| {
+        let issue = issue(api, project);
+        let number = api.get(&issue)["iid"].clone();
+        let hidden = api.post(
+            &format!("{project}/issues"),
+            json!({"title":"Confidential","confidential":true}),
+        );
+        let mr = merge_request(
+            api,
+            project,
+            &format!("See #{number} and #{}", hidden["iid"]),
+        );
+        let path = format!("{mr}/related_issues");
+        let linked = api.get(&path);
+        let links = |items: &Value| {
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["iid"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(links(&linked), vec![number.clone(), hidden["iid"].clone()]);
+        assert_eq!(
+            links(&api.get(&format!("{issue}/related_merge_requests"))),
+            vec![api.get(&mr)["iid"].clone()]
+        );
+        other.expect("GET", &path, None, 404);
+        api.put(&mr, json!({"description":format!("Example `#{number}`")}));
+        assert_eq!(api.get(&path), json!([]));
+    });
+}
+
+fn events(api: Api, parent: &str, resource: &str, kind: &str) -> Vec<Value> {
+    let path = format!("{parent}/resource_{kind}_events");
+    let list = api.get(&path);
+    assert_eq!(api.get(&path), list);
+    let id = api.get(parent)["id"].clone();
+    let rows = list.as_array().unwrap().clone();
+    for row in &rows {
+        assert_eq!(row["resource_id"], id);
+        assert_eq!(row["resource_type"], resource);
+        assert_eq!(row["user"]["username"], "owner");
+        assert_eq!(api.get(&format!("{path}/{}", row["id"])), *row);
+    }
+    rows
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn review_history_records_actual_changes_in_order() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let label = api.post(
+            &format!("{project}/labels"),
+            json!({"name":"Review","color":"#223355"}),
+        );
+        let milestone = api.post(&format!("{project}/milestones"), json!({"title":"Beta"}));
+        for change in [
+            json!({"labels":"Review"}),
+            json!({"milestone_id":milestone["id"]}),
+            json!({"state_event":"close"}),
+            json!({"state_event":"reopen"}),
+        ] {
+            api.put(&mr, change.clone());
+            api.put(&mr, change);
+        }
+        let history = |kind| events(api, &mr, "MergeRequest", kind);
+        for (kind, item) in [("label", label), ("milestone", milestone)] {
+            let rows = history(kind);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0][kind]["id"], item["id"]);
+            assert_eq!(rows[0]["action"], "add");
+            other.expect("GET", &format!("{mr}/resource_{kind}_events"), None, 404);
+        }
+        let states = history("state");
+        assert_eq!(states.len(), 2);
+        assert_eq!(states[0]["state"], "closed");
+        assert_eq!(states[1]["state"], "reopened");
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn prospective_merge_is_a_readable_two_parent_commit_and_leaves_branches_alone() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let commit = |key: &str| api.get(&format!("{project}/repository/commits/{key}"));
+        let base = commit("main")["id"].clone();
+        let topic = commit("topic")["id"].clone();
+        let preview = format!("{mr}/merge_ref");
+        other.expect("GET", &preview, None, 404);
+        let first = api.get(&preview);
+        assert_eq!(api.get(&preview), first);
+        let merged = commit(first["commit_id"].as_str().unwrap());
+        assert_eq!(merged["parent_ids"], json!([base, topic]));
+        assert_eq!(api.get(&mr)["state"], "opened");
+        assert_eq!(commit("main")["id"], base);
+        assert_eq!(commit("topic")["id"], topic);
+        api.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","commit_message":"Second",
+                "actions":[{"action":"update","file_path":"guide","content":"new"}]
+            }),
+        );
+        let next = api.get(&preview);
+        assert_ne!(first, next);
+        assert_eq!(
+            commit(next["commit_id"].as_str().unwrap())["parent_ids"],
+            json!([base, commit("topic")["id"]])
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn owner_can_delete_a_merge_request_without_deleting_the_branch() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let user = other.get("/api/v4/user");
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":user["id"],"access_level":40}),
+        );
+        let thread = discussion(api, &mr);
+        api.post(&format!("{thread}/notes"), json!({"body":"Review"}));
+        api.get(&format!("{mr}/merge_ref"));
+        other.expect("DELETE", &mr, None, 403);
+        assert_eq!(api.get(&mr)["state"], "opened");
+        api.expect("DELETE", &mr, None, 204);
+        api.expect("GET", &mr, None, 404);
+        api.expect("DELETE", &mr, None, 404);
+        assert_eq!(api.get(&format!("{project}/merge_requests")), json!([]));
+        assert_eq!(
+            api.get(&format!("{project}/repository/branches/topic"))["name"],
+            "topic"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn context_commits_are_ordered_and_can_be_removed_idempotently() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let commit =
+            |key: &str| api.get(&format!("{project}/repository/commits/{key}"))["id"].clone();
+        let base = commit("main");
+        let head = commit("topic");
+        let url = format!("{mr}/context_commits");
+        let input = json!({"commits":[base,head]});
+        assert_eq!(api.get(&url), json!([]));
+        api.expect("DELETE", &url, Some(input.clone()), 204);
+        other.expect("POST", &url, Some(input.clone()), 404);
+        api.expect("POST", &url, Some(json!({"commits":[base,"invalid"]})), 400);
+        assert_eq!(api.get(&url), json!([]));
+        let created = api.post(&url, input.clone());
+        assert_eq!(created[0]["id"], base);
+        assert_eq!(created[1]["id"], head);
+        api.expect("POST", &url, Some(input.clone()), 400);
+        let saved = api.get(&url);
+        assert_eq!(saved[0]["id"], base);
+        assert_eq!(saved[1]["id"], head);
+        assert_eq!(api.get(&format!("{url}?per_page=1&page=2"))[0]["id"], head);
+        api.expect("DELETE", &url, Some(input), 204);
+        assert_eq!(api.get(&url), json!([]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_resource_history_preserves_add_remove_and_restricts_confidential_items() {
+    with_project(|api, other, project| {
+        let path = issue(api, project);
+        let label = api.post(
+            &format!("{project}/labels"),
+            json!({"name":"Design","description":"Notes","color":"#113366"}),
+        );
+        let milestone = api.post(&format!("{project}/milestones"), json!({"title":"Beta"}));
+        for (kind, item, add, remove) in [
+            (
+                "label",
+                &label,
+                json!({"labels":"Design"}),
+                json!({"labels":""}),
+            ),
+            (
+                "milestone",
+                &milestone,
+                json!({"milestone_id":milestone["id"]}),
+                json!({"milestone_id":0}),
+            ),
+        ] {
+            assert!(events(api, &path, "Issue", kind).is_empty());
+            api.put(&path, add.clone());
+            api.put(&path, add);
+            let added = events(api, &path, "Issue", kind);
+            assert_eq!(added.len(), 1);
+            assert_eq!(added[0]["action"], "add");
+            assert_eq!(added[0][kind]["id"], item["id"]);
+            api.put(&path, remove);
+            let removed = events(api, &path, "Issue", kind);
+            assert_eq!(removed.len(), 2);
+            assert_eq!(removed[0], added[0]);
+            assert_eq!(removed[1]["action"], "remove");
+            assert_eq!(removed[1][kind]["id"], item["id"]);
+            if kind == "milestone" {
+                assert_eq!(removed[1]["state"], "opened");
+            }
+        }
+        let hidden = api.post(
+            &format!("{project}/issues"),
+            json!({"title":"Restricted","confidential":true,"labels":"Design"}),
+        );
+        let list = format!("{project}/issues/{}/resource_label_events", hidden["iid"]);
+        let id = api.get(&list)[0]["id"].clone();
+        assert!(id.is_number());
+        api.expect(
+            "GET",
+            &format!("{path}/resource_label_events/{id}"),
+            None,
+            404,
+        );
+        let user = other.get("/api/v4/user");
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":user["id"],"access_level":10}),
+        );
+        other.expect("GET", &list, None, 404);
+        other.expect("GET", &format!("{list}/{id}"), None, 404);
+    });
+}

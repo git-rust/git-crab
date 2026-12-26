@@ -78,7 +78,7 @@ pub(crate) fn release_routes() -> Router<App> {
         .layer(from_fn(query_token::extract))
 }
 
-fn short_reference(reference: &str) -> &str {
+pub(super) fn short_reference(reference: &str) -> &str {
     reference
         .strip_prefix("refs/heads/")
         .or_else(|| reference.strip_prefix("refs/tags/"))
@@ -289,6 +289,41 @@ struct ArchiveContent {
     web: bool,
 }
 
+// Validate both live and pinned release inputs before constructing argv.
+// Disallow revision syntax and always prefix literal pathspecs after "--".
+fn archive_args(
+    commit: &str,
+    prefix: &str,
+    path: &str,
+    excludes: &[String],
+) -> WebResult<Vec<String>> {
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(missing());
+    }
+    if prefix.is_empty() || prefix.contains(['/', '\0']) || matches!(prefix, "." | "..") {
+        return Err(bad_request("Invalid archive prefix"));
+    }
+    let mut args = vec![
+        "archive".into(),
+        "--format=tar".into(),
+        format!("--prefix={prefix}/"),
+        commit.into(),
+        "--".into(),
+    ];
+    if !path.is_empty() {
+        clean_path(path)?;
+        args.push(format!(":(top,literal){path}"));
+    }
+    for name in excludes {
+        clean_path(name)?;
+        if name.is_empty() {
+            return Err(bad_request("Excluded path cannot be empty"));
+        }
+        args.push(format!(":(top,exclude,literal){name}"));
+    }
+    Ok(args)
+}
+
 async fn verify_path(repo: &Repo, commit: &str, path: &str) -> WebResult<()> {
     if !path.is_empty() {
         // A submodule is a tree entry whose commit lives in a different repository.
@@ -347,12 +382,6 @@ async fn download(
     if excludes.len() > 128 {
         return Err(bad_request("At most 128 excluded paths are supported"));
     }
-    for name in &excludes {
-        clean_path(name)?;
-        if name.is_empty() {
-            return Err(bad_request("Excluded path cannot be empty"));
-        }
-    }
     let prefix = prefix(
         &project.name,
         reference.as_deref().unwrap_or(&project.default_branch),
@@ -393,6 +422,7 @@ async fn respond(
         excludes,
         web,
     } = archive;
+    let args = archive_args(&commit, &prefix, &path, &excludes)?;
     let include_lfs_blobs = include_lfs_blobs && crate::lfs::enabled(app, repo.id).await?;
     let filename = format!("{prefix}.{}", format.ext());
     let mut digest = Sha256::new();
@@ -455,19 +485,7 @@ async fn respond(
     }
     // Git applies committed export-ignore/export-subst and emits filenames as raw bytes.
     let mut cmd = git();
-    cmd.arg("--git-dir").arg(&repo.path).args([
-        "archive",
-        "--format=tar",
-        &format!("--prefix={prefix}/"),
-        &commit,
-        "--",
-    ]);
-    if !path.is_empty() {
-        cmd.arg(format!(":(top,literal){path}"));
-    }
-    for name in excludes {
-        cmd.arg(format!(":(top,exclude,literal){name}"));
-    }
+    cmd.arg("--git-dir").arg(&repo.path).args(args);
     let mut source = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -516,4 +534,22 @@ async fn respond(
         Body::from_stream(s)
     }
     builder.body(body(stream)).map_err(internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::archive_args;
+
+    #[test]
+    fn requires_a_commit_and_separates_literal_archive_paths() {
+        let commit = "a".repeat(40);
+        let args = archive_args(&commit, "project", "-a", &["*.md".into()]).unwrap();
+        assert_eq!(
+            &args[4..],
+            ["--", ":(top,literal)-a", ":(top,exclude,literal)*.md"]
+        );
+        assert!(archive_args("HEAD", "project", "", &[]).is_err());
+        assert!(archive_args(&commit, "../project", "", &[]).is_err());
+        assert!(archive_args(&commit, "project", "", &["../a".into()]).is_err());
+    }
 }

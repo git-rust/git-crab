@@ -201,14 +201,16 @@ pub(crate) async fn merge_requests(
     actor: &str,
     owner: &str,
     name: &str,
+    uri: &axum::http::Uri,
 ) -> WebResult<Option<Response>> {
     if !available(app, MERGE_REQUESTS_ENTRY) {
         return Ok(None);
     }
     let full_path = format!("{owner}/{name}");
     let project = find_from(app, actor, &full_path, VISIBLE_PROJECTS).await?;
-    let (allowed, any): (bool, bool) = sqlx::query_as(
-        "SELECT forge_merge_requests_available($1,$2), EXISTS(SELECT FROM reviews WHERE project_id=$1)",
+    let (allowed, any, preference): (bool, bool, Option<String>) = sqlx::query_as(
+        "SELECT forge_merge_requests_available($1,$2), EXISTS(SELECT FROM reviews WHERE project_id=$1),
+        (SELECT profile_details->>'merge_requests_sort' FROM accounts WHERE username=$2)",
     )
     .bind(project.id)
     .bind(actor)
@@ -250,9 +252,16 @@ pub(crate) async fn merge_requests(
     } else {
         String::new()
     };
+    // Explicit sort links take precedence over the viewer's saved default.
+    let sort = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .find(|(key, _)| key == "sort")
+        .map(|(_, value)| value.into_owned())
+        .or(preference)
+        .unwrap_or_default();
+    let sort = escape(&sort);
     let body = format!(
         r#"<div class="js-merge-request-list-root" data-full-path="{}" data-namespace-id="{}"
- data-is-signed-in="{}" data-has-any-merge-requests="{any}" data-issuable-type="merge_request"
+ data-is-signed-in="{}" data-initial-sort="{sort}" data-has-any-merge-requests="{any}" data-issuable-type="merge_request"
  data-releases-endpoint="{}" data-can-bulk-update="{can_bulk_update}"{new_path}></div>{sidebar}"#,
         escape(&full_path),
         project.api_id,

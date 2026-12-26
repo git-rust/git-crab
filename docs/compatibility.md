@@ -2,9 +2,9 @@
 
 **You can try GitCrab on an empty instance. Keep production traffic on GitLab CE.** GitCrab uses a different database schema. Mounting a CE database in the GitCrab container will not perform a migration. Start with the [migration rehearsal](migration.md).
 
-**[0.1.0-alpha.1 candidate](../CHANGELOG.md).** Track build and installation evidence by commit in the [release checklist](releasing.md). The historical results below belong to their linked revisions. Paired CE, browser, Runner and independent recovery evidence for this candidate is pending.
+**[0.1.0-alpha.3](../CHANGELOG.md).** The [release notes](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.3) link the verified build and Quality runs. See the [release checklist](releasing.md) for verification. The results below apply to their linked revisions. Full paired CE, browser and Runner comparisons remain pending.
 
-This checklist covers the [published release `b38536dc`](https://github.com/git-rust/git-crab/tree/b38536dc3398a2c867b1e0bea21ec5a65f4506ab) and [GitLab FOSS CE 19.6.2](upstream.md). A checked box covers only the action described. An open box names a gap or a planned comparison for the CE replacement effort. The [server test suite](https://github.com/git-rust/git-crab/actions/runs/49727416237/job/153185164676) runs against GitCrab with PostgreSQL. Only a paired run can establish that CE behaves the same way.
+The comparison target is [GitLab FOSS CE 19.6.2](upstream.md). A checked box covers only the action described. An open box names a gap or a planned comparison for the CE replacement effort. The [server test suite](https://github.com/git-rust/git-crab/actions/runs/49727416237/job/153185164676) runs against GitCrab with PostgreSQL. Only a paired run can establish that CE behaves the same way.
 
 | Decision | Current status |
 | --- | --- |
@@ -14,10 +14,10 @@ This checklist covers the [published release `b38536dc`](https://github.com/git-
 
 ## 1. Installation and storage
 
-- [x] **Published images.** Both Linux amd64 and arm64 passed [the image tests](https://github.com/git-rust/git-crab/actions/runs/49727419962). The [test](../deploy/test-image.sh) checks readiness, loads the sign-in form, creates a user and project, pushes over HTTP, replaces the containers and reads back the same commit.
+- [x] **[v0.1.0-alpha.1](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.1).** Both Linux amd64 and arm64 passed [the image and archive tests](https://github.com/git-rust/git-crab/actions/runs/50696706655). The [test](../deploy/test-image.sh) checks readiness, loads the sign-in form, creates a user and project, pushes over HTTP, replaces the containers and reads back the same commit.
 - [x] **Private services.** [Host Compose](../compose.host.yaml) keeps PostgreSQL off public ports and binds the app to loopback. The app has a 512 MiB limit and PostgreSQL has 320 MiB by default.
 - [ ] **Capacity.** Measure a representative workload on the target hardware. Memory limits alone cannot predict how many concurrent users the host will support.
-- [ ] **Recovery.** [Restore a fresh instance](operations.md#backup-and-restore) and compare the database, repositories, attachments, configuration and access decisions. Replacing containers with their original volumes covers persistence only.
+- [x] **Upgrade rehearsal.** On [amd64 and arm64](https://github.com/git-rust/git-crab/actions/runs/51145050399), the [packaged rehearsal](operations.md#run-the-packaged-upgrade-rehearsal) upgraded synthetic data from alpha.1 and independently restored the previous version on fresh volumes. Rehearse on an isolated copy of your own data before an upgrade.
 
 ## 2. Accounts, groups and access
 

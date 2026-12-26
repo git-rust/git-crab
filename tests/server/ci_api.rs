@@ -1,0 +1,390 @@
+use super::{Api, GitAccount, Postgres, serve};
+use serde_json::{Value, json};
+
+const GATE: &str = "gate:\n  script: echo example\n  when: manual\n  allow_failure: false\n";
+
+fn project(config: &str, check: impl FnOnce(Api<'_>, Api<'_>, &str)) {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let member = GitAccount::create(&db, root.path(), &base, "member");
+    let owner = Api::new(&base, &owner);
+    let member = Api::new(&base, &member);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"gate","initialize_with_readme":true}),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    owner.post(
+        &format!("{path}/members"),
+        json!({"user_id":member.get("/api/v4/user")["id"],"access_level":20}),
+    );
+    if !config.is_empty() {
+        commit_config(owner, &path, config);
+    }
+    check(owner, member, &path);
+}
+
+fn commit_config(owner: Api<'_>, project: &str, config: &str) -> Value {
+    owner.post(
+        &format!("{project}/repository/commits"),
+        json!({"branch":"main","commit_message":"Add CI gate","actions":[
+        {"action":"create","file_path":".gitlab-ci.yml","content":config}]}),
+    )
+}
+
+fn pipeline(owner: Api<'_>, project: &str) -> String {
+    let row = owner.post(&format!("{project}/pipeline"), json!({"ref":"main"}));
+    format!("{project}/pipelines/{}", row["id"])
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn deleting_a_pipeline_removes_attempts_and_filtered_results() {
+    project(GATE, |owner, reader, p| {
+        let url = pipeline(owner, p);
+        let jobs = format!("{url}/jobs");
+        let job = format!("{p}/jobs/{}", owner.get(&jobs)[0]["id"]);
+        owner.expect("POST", &format!("{url}/cancel"), Some(json!({})), 200);
+        owner.post(&format!("{url}/retry"), json!({}));
+        let list = format!("{p}/pipelines?source=api&ref=main&per_page=5");
+        reader.expect("DELETE", &url, None, 403);
+        assert_eq!(owner.get(&list)[0]["id"], owner.get(&url)["id"]);
+        owner.expect("DELETE", &url, None, 204);
+        owner.expect("DELETE", &url, None, 404);
+        for path in [&url, &jobs, &job] {
+            owner.expect("GET", path, None, 404);
+        }
+        assert_eq!(owner.get(&list), json!([]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn metadata_updates_the_same_pipeline_on_list_and_detail() {
+    project(GATE, |owner, reader, p| {
+        let url = pipeline(owner, p);
+        let before = owner.get(&url);
+        let metadata = format!("{url}/metadata");
+        let body = json!({"name":" Review "});
+        reader.expect("PUT", &metadata, Some(body.clone()), 403);
+        assert!(owner.get(&url)["name"].is_null());
+        let updated = owner.put(&metadata, body);
+        for name in [String::from(" "), "x".repeat(256)] {
+            owner.expect("PUT", &metadata, Some(json!({"name":name})), 400);
+        }
+        let list = owner.get(&format!("{p}/pipelines?source=api&ref=main&per_page=5"));
+        for item in [&updated, &owner.get(&url), &list[0]] {
+            assert_eq!(item["name"], "Review");
+            assert_eq!(item["id"], before["id"]);
+            assert_eq!(item["sha"], before["sha"]);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn playing_an_inactive_schedule_returns_a_json_acknowledgement() {
+    project(GATE, |owner, _, p| {
+        let collection = format!("{p}/pipeline_schedules");
+        let schedule=owner.post(&collection,json!({"description":"Daily","ref":"refs/heads/main","cron":"0 8 * * *","active":false}));
+        let url = format!("{collection}/{}", schedule["id"]);
+        owner.put(
+            &url,
+            json!({"description":"Weekly","cron":"0 10 * * 1","cron_timezone":"Asia/Tokyo"}),
+        );
+        let history = format!("{url}/pipelines");
+        assert_eq!(owner.get(&history), json!([]));
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let (status, headers, body) = super::request_with_headers(
+            owner.base,
+            &format!("{url}/play"),
+            &["--header", &owner.user.private, "--json", "{}"],
+            file.path(),
+        );
+        assert_eq!(status, 201);
+        assert_eq!(
+            super::header_value(&headers, "content-type"),
+            Some("application/json")
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"message":"201 Created"})
+        );
+        assert_eq!(owner.get(&url)["active"], false);
+        let rows = owner.get(&history);
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["source"], "schedule");
+        assert_eq!(rows[0]["ref"], "main");
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn lint_returns_error_for_conflicting_ref_selectors() {
+    project(GATE, |owner, _, p| {
+        let path = format!("{p}/ci/lint");
+        let valid = format!("{path}?content_ref=main&dry_run=true&include_jobs=true");
+        let sha = owner.get(&format!("{p}/repository/branches/main"))["commit"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for params in [
+            format!("sha={sha}&content_ref=main"),
+            "ref=main&dry_run_ref=main".into(),
+        ] {
+            let error: Value =
+                serde_json::from_str(&owner.expect("GET", &format!("{path}?{params}"), None, 400))
+                    .unwrap();
+            assert_eq!(error.as_object().unwrap().len(), 1);
+            assert!(
+                error["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("mutually exclusive")
+            );
+            let lint = owner.get(&valid);
+            assert_eq!(lint["valid"], true);
+            assert_eq!(lint["jobs"][0]["name"], "gate");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn erasing_a_retried_job_checks_the_original_attempt() {
+    project(GATE, |owner, reader, p| {
+        let jobs = owner.get(&format!("{}/jobs", pipeline(owner, p)));
+        let job = format!("{p}/jobs/{}", jobs[0]["id"]);
+        owner.post(&format!("{job}/cancel"), json!({}));
+        let retry = owner.post(&format!("{job}/retry"), json!({}));
+        assert_ne!(retry["id"], jobs[0]["id"]);
+        let erase = format!("{job}/erase");
+        reader.expect("POST", &erase, Some(json!({})), 403);
+        for _ in 0..2 {
+            let error: Value =
+                serde_json::from_str(&owner.expect("POST", &erase, Some(json!({})), 403)).unwrap();
+            assert_eq!(error["message"], "403 Forbidden - Job is not erasable!");
+            let original = owner.get(&job);
+            assert_eq!(original["status"], "canceled");
+            assert_eq!(original["artifacts"], json!([]));
+            assert!(original["erased_at"].is_null());
+        }
+        owner.expect(
+            "POST",
+            &format!("{p}/jobs/999999/erase"),
+            Some(json!({})),
+            404,
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn retrying_a_pipeline_does_not_play_its_manual_gate() {
+    project(GATE, |owner, _, p| {
+        let url = pipeline(owner, p);
+        let jobs = format!("{url}/jobs");
+        let original = owner.get(&jobs)[0]["id"].clone();
+        owner.expect("POST", &format!("{url}/cancel"), Some(json!({})), 200);
+        assert_eq!(owner.get(&jobs)[0]["status"], "canceled");
+        owner.post(&format!("{url}/retry"), json!({}));
+        for _ in 0..2 {
+            assert_eq!(owner.get(&url)["status"], "manual");
+            assert_eq!(owner.get(&jobs)[0]["status"], "manual");
+        }
+        let attempts = owner.get(&format!("{jobs}?include_retried=true"));
+        assert_eq!(attempts.as_array().unwrap().len(), 2);
+        assert_ne!(attempts[0]["id"], original);
+        assert_eq!(attempts[1]["id"], original);
+        assert_eq!(attempts[1]["status"], "canceled");
+        let other = pipeline(owner, p);
+        let job = format!("{p}/jobs/{}", owner.get(&format!("{other}/jobs"))[0]["id"]);
+        owner.post(&format!("{job}/cancel"), json!({}));
+        assert_eq!(
+            owner.post(&format!("{job}/retry"), json!({}))["status"],
+            "pending"
+        );
+    });
+}
+
+fn variable_scopes(owner: Api<'_>, project: &str) -> [String; 2] {
+    let group = owner.post(
+        "/api/v4/groups",
+        json!({"name":"fixtures","path":"fixtures"}),
+    );
+    [
+        format!("{project}/variables"),
+        format!("/api/v4/groups/{}/variables", group["id"]),
+    ]
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn duplicate_variables_report_field_errors_at_both_scopes() {
+    project("", |owner, _, p| {
+        for url in variable_scopes(owner, p) {
+            let input = json!({"key":"QA_COLOR","value":"violet","description":"color"});
+            let original = owner.post(&url, input.clone());
+            let response = owner.expect("POST", &url, Some(input), 400);
+            let error: Value = serde_json::from_str(&response).unwrap();
+            assert_eq!(
+                error["message"],
+                json!({"key":["(QA_COLOR) has already been taken"]})
+            );
+            assert_eq!(owner.get(&format!("{url}/QA_COLOR")), original);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn variable_updates_keep_the_route_key_at_both_scopes() {
+    project("", |owner, _, p| {
+        for url in variable_scopes(owner, p) {
+            let path = format!("{url}/QA_COLOR");
+            owner.post(
+                &url,
+                json!({"key":"QA_COLOR","value":"violet","description":"color"}),
+            );
+            owner.put(
+                &path,
+                json!({"value":"green","description":"tone","raw":false}),
+            );
+            assert_eq!(owner.get(&path)["value"], "green");
+            let updated = owner.put(&path, json!({"key":"QA_TINT","value":"blue"}));
+            assert_eq!(updated["key"], "QA_COLOR");
+            assert_eq!(updated["value"], "blue");
+            assert_eq!(updated["description"], "tone");
+            assert_eq!(owner.get(&path), updated);
+            owner.expect("GET", &format!("{url}/QA_TINT"), None, 404);
+            assert_eq!(owner.get(&url), json!([updated]));
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn resource_groups_are_shared_by_gates_and_serialize_runner_claims() {
+    project("", |owner, reader, p| {
+        let groups = format!("{p}/resource_groups");
+        let group = format!("{groups}/serial");
+        assert_eq!(owner.get(&groups), json!([]));
+        reader.expect("GET", &groups, None, 403);
+        commit_config(owner, p, &format!("{GATE}  resource_group: serial\n"));
+        let first = pipeline(owner, p);
+        let original = owner.get(&group);
+        assert_eq!(original["key"], "serial");
+        assert_eq!(original["process_mode"], "unordered");
+        assert_eq!(owner.get(&groups), json!([original]));
+        let mode = json!({"process_mode":"oldest_first"});
+        reader.expect("PUT", &group, Some(mode.clone()), 403);
+        assert_eq!(owner.get(&group), original);
+        let updated = owner.put(&group, mode);
+        assert_eq!(updated["process_mode"], "oldest_first");
+        owner.expect("PUT", &group, Some(json!({"process_mode":"bogus"})), 400);
+        let second = pipeline(owner, p);
+        for _ in 0..2 {
+            assert_eq!(owner.get(&group), updated);
+            assert_eq!(owner.get(&groups), json!([updated]));
+        }
+
+        let play = |url: &str| {
+            let id = owner.get(&format!("{url}/jobs"))[0]["id"].clone();
+            owner.expect("POST", &format!("{p}/jobs/{id}/play"), Some(json!({})), 200);
+            id
+        };
+        let later = play(&second);
+        let earlier = play(&first);
+        let runner=owner.post("/api/v4/user/runners",json!({"runner_type":"project_type","project_id":owner.get(p)["id"],"run_untagged":true}));
+        let claim = || json!({"token":runner["token"],"system_id":"s_serial_test"});
+        let path = "/api/v4/jobs/request";
+        assert_eq!(owner.post(path, claim())["id"], earlier);
+        owner.expect("POST", path, Some(claim()), 204);
+        owner.post(&format!("{p}/jobs/{earlier}/cancel"), json!({}));
+        assert_eq!(owner.post(path, claim())["id"], later);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_pipeline_responses_include_status_and_nullable_timing() {
+    let config = r#"gate:
+  script: echo example
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: manual
+      allow_failure: false
+"#;
+    project(config, |owner, _, p| {
+        owner.post(
+            &format!("{p}/repository/branches"),
+            json!({"branch":"topic","ref":"main"}),
+        );
+        let commit = owner.post(
+            &format!("{p}/repository/commits"),
+            json!({"branch":"topic","commit_message":"Topic","actions":[
+            {"action":"create","file_path":"sample.txt","content":"Text"}]}),
+        );
+        let mr = owner.post(
+            &format!("{p}/merge_requests"),
+            json!({"source_branch":"topic","target_branch":"main","title":"Topic"}),
+        );
+        let list = format!("{p}/merge_requests/{}/pipelines", mr["iid"]);
+        super::wait_for(15, "the automatic merge request pipeline", || {
+            (owner.get(&list).as_array().unwrap().len() == 1).then_some(())
+        });
+        for _ in 0..2 {
+            let pipeline: Value =
+                serde_json::from_str(&owner.expect("POST", &list, Some(json!({})), 200)).unwrap();
+            let url = format!("{p}/pipelines/{}", pipeline["id"]);
+            for row in [&pipeline, &owner.get(&url), &owner.get(&url)] {
+                assert_eq!(row["id"], pipeline["id"]);
+                assert_eq!(row["sha"], commit["id"]);
+                assert_eq!(row["source"], "merge_request_event");
+                assert_eq!(row["ref"], "refs/merge-requests/1/head");
+                assert_eq!(row["archived"], false);
+                assert_eq!(row["detailed_status"]["group"], "manual");
+                for key in [
+                    "yaml_errors",
+                    "queued_duration",
+                    "duration",
+                    "finished_at",
+                    "started_at",
+                    "coverage",
+                    "committed_at",
+                ] {
+                    assert_eq!(row.get(key), Some(&Value::Null), "{key}");
+                }
+            }
+        }
+        let headers = tempfile::NamedTempFile::new().unwrap();
+        let fetch = |query: &str| {
+            let (status, response, body) = super::request_with_headers(
+                owner.base,
+                &format!("{list}{query}"),
+                &["--header", &owner.user.private],
+                headers.path(),
+            );
+            assert_eq!(status, 200);
+            (response, serde_json::from_str::<Vec<Value>>(&body).unwrap())
+        };
+        for (query, size, count) in [("", "15", 3), ("?per_page=1&page=1", "1", 1), ("", "15", 3)] {
+            let (response, rows) = fetch(query);
+            assert_eq!(super::header_value(&response, "x-per-page"), Some(size));
+            assert_eq!(rows.len(), count);
+        }
+        for (page, prev) in [(1, ""), (2, "1"), (3, "2"), (4, "")] {
+            let (response, rows) = fetch(&format!("?per_page=1&page={page}"));
+            assert_eq!(super::header_value(&response, "x-total-pages"), Some("3"));
+            assert_eq!(super::header_value(&response, "x-prev-page"), Some(prev));
+            let links = super::header_value(&response, "link").unwrap();
+            assert_eq!(links.contains(r#"rel="prev""#), !prev.is_empty());
+            assert!(links.contains(r#"rel="first""#));
+            assert!(links.contains(r#"rel="last""#));
+            assert_eq!(links.contains(r#"rel="next""#), page < 3);
+            assert_eq!(rows.len(), usize::from(page <= 3));
+        }
+    });
+}

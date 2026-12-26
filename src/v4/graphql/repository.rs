@@ -498,7 +498,8 @@ impl RepositoryObject {
         let blame_requested = selections.field("blame").exists();
         let blame_path_requested = selections.field("blamePath").exists();
         let text_requested = selections.field("rawTextBlob").exists();
-        let viewer_requested = selections.field("simpleViewer").exists();
+        let viewer_requested =
+            selections.field("simpleViewer").exists() || selections.field("richViewer").exists();
         let actions_requested = selections.field("archived").exists()
             || selections.field("canModifyBlob").exists()
             || selections.field("canModifyBlobWithWebIde").exists()
@@ -546,7 +547,9 @@ impl RepositoryObject {
             || selections.field("canModifyBlob").exists()
             || selections.field("canModifyBlobWithWebIde").exists();
         let rich_refs = if selections.field("richViewer").exists()
-            && paths.iter().any(|path| markdown::supports_path(path))
+            && paths
+                .iter()
+                .any(|path| markdown::supports_path(path) || markdown::png_path(path))
         {
             match reference_names(&self.repo).await {
                 Ok(refs) => Some(refs),
@@ -596,14 +599,14 @@ impl RepositoryObject {
                     .ok_or_else(|| Error::new("Repository blob text size limit exceeded"))?;
             }
             let pointer_sized = LFS_POINTER_BYTES.contains(&size);
-            let read_rich = markdown::supports_size(size)
-                && markdown::supports_path(&path)
-                && rich_reference.is_some_and(|(refs, web_ref)| {
-                    let tail = format!("{reference}/{path}");
-                    // The web route uses its longest ref match across both URL components.
-                    clean_path(&tail).is_ok()
-                        && extract(&tail, refs, namespace) == Some((web_ref, path.as_str()))
-                });
+            let rich_path = rich_reference.is_some_and(|(refs, web_ref)| {
+                let tail = format!("{reference}/{path}");
+                // The web route uses its longest ref match across both URL components.
+                clean_path(&tail).is_ok()
+                    && extract(&tail, refs, namespace) == Some((web_ref, path.as_str()))
+            });
+            let read_rich =
+                rich_path && markdown::supports_size(size) && markdown::supports_path(&path);
             let bytes = if read_text
                 || read_rich
                 || (storage_requested && pointer_sized)
@@ -637,7 +640,14 @@ impl RepositoryObject {
             };
             let simple_viewer = BlobViewer::simple(size, prefix, lfs_size.is_some());
             let rich_viewer =
-                (read_rich && markdown::source(&bytes).is_some()).then(BlobViewer::markup);
+                if rich_path && markdown::png_path(&path) && markdown::png_header(prefix) {
+                    Some(BlobViewer {
+                        file_type: "image",
+                        ..BlobViewer::markup()
+                    })
+                } else {
+                    (read_rich && markdown::source(&bytes).is_some()).then(BlobViewer::markup)
+                };
             let raw_text_blob = if read_text && !bytes.contains(&0) {
                 String::from_utf8(bytes).ok()
             } else {

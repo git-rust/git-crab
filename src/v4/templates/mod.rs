@@ -29,7 +29,9 @@ static DOCKER: LazyLock<Vec<Template>> = LazyLock::new(|| parse(include_str!("do
 static IGNORE: LazyLock<Vec<Template>> = LazyLock::new(|| parse(include_str!("gitignores.json")));
 
 pub(super) fn routes() -> Router<App> {
-    let mut routes = Router::new();
+    let mut routes = Router::new()
+        .route("/templates/licenses", get(licenses))
+        .route("/templates/licenses/{key}", get(license));
     for kind in ["gitlab_ci_ymls", "dockerfiles", "gitignores"] {
         routes = routes
             .route(
@@ -106,4 +108,130 @@ pub(super) fn built_in(kind: &str, name: &str) -> Option<&'static str> {
         .iter()
         .find(|t| t.name == name)
         .map(|t| t.content.as_str())
+}
+
+static LICENSES: LazyLock<Vec<serde_json::Value>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("licenses.json")).expect("valid license catalogue")
+});
+
+pub(in crate::v4) fn bsd_license(text: &str) -> Option<&'static str> {
+    let template = LICENSES.iter().find(|row| row["key"] == "bsd-3-clause")?;
+    let marker = "Redistribution and use in source and binary forms";
+    let (_, expected) = template["content"].as_str()?.split_once(marker)?;
+    let (header, body) = text.split_once(marker)?;
+    // The title and copyright notice vary. Match the complete conditions
+    // and disclaimer, allowing wrapped lines and different spacing.
+    if header.trim().lines().map(str::trim).all(|line| {
+        line.is_empty() || line == "BSD 3-Clause License" || line.starts_with("Copyright ")
+    }) && body.split_whitespace().eq(expected.split_whitespace())
+    {
+        template["name"].as_str()
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn recognizes_bsd_terms_without_relying_on_the_filename() {
+    let bsd = LICENSES
+        .iter()
+        .find(|row| row["key"] == "bsd-3-clause")
+        .unwrap();
+    let text = bsd["content"]
+        .as_str()
+        .unwrap()
+        .split_once("Redistribution")
+        .unwrap()
+        .1;
+    let license = format!("Copyright 2024 Example\n\nRedistribution{text}");
+    assert_eq!(
+        bsd_license(&license),
+        Some(r#"BSD 3-Clause "New" or "Revised" License"#)
+    );
+    assert!(bsd_license(&license.replace("Neither", "Only")).is_none());
+    assert!(bsd_license("An unrelated LICENSE").is_none());
+}
+
+#[derive(Deserialize)]
+struct LicenseSearch {
+    #[serde(flatten)]
+    pagination: Pagination,
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    popular: Option<bool>,
+}
+
+async fn licenses(
+    State(app): State<App>,
+    OriginalUri(uri): OriginalUri,
+    Query(q): Query<LicenseSearch>,
+) -> WebResult<Response> {
+    let page = q.pagination.validate()?;
+    let rows = LICENSES
+        .iter()
+        .filter(|license| {
+            q.popular
+                .is_none_or(|popular| license["popular"] == popular)
+        })
+        .collect::<Vec<_>>();
+    let total = rows.len() as u64;
+    page.response(&app.origin, &uri, page.slice(rows), total)
+}
+
+#[derive(Deserialize)]
+struct LicenseOptions {
+    fullname: Option<String>,
+    project: Option<String>,
+}
+
+async fn license(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Path(key): Path<String>,
+    Query(q): Query<LicenseOptions>,
+) -> WebResult<Json<serde_json::Value>> {
+    let mut entry = LICENSES
+        .iter()
+        .find(|row| row["key"] == key)
+        .cloned()
+        .ok_or_else(missing)?;
+    let viewer = super::viewer(&app, &headers).await?;
+    let fullname = match q.fullname.filter(|v| !v.is_empty()) {
+        None if !viewer.is_empty() => sqlx::query_scalar(
+            "SELECT coalesce(display_name,username) FROM accounts WHERE username=$1",
+        )
+        .bind(&viewer)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(crate::access::internal)?,
+        value => value,
+    };
+    let year = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .format("%Y")
+        .to_string();
+    let mut content = entry["content"].as_str().ok_or_else(missing)?.to_owned();
+    for field in ["[year]", "<year>", "[yyyy]", "{year}"] {
+        content = content.replace(field, &year);
+    }
+    if let Some(project) = q.project.filter(|v| !v.is_empty()) {
+        for field in [
+            "[project]",
+            "[description]",
+            "<one line to give the program's name and a brief idea of what it does.>",
+            "<one line to give the library's name and a brief idea of what it does.>",
+        ] {
+            content = content.replace(field, &project);
+        }
+    }
+    if let Some(name) = fullname {
+        for field in [
+            "[fullname]",
+            "<name of author>",
+            "[name of copyright owner]",
+        ] {
+            content = content.replace(field, &name);
+        }
+    }
+    entry["content"] = json!(content);
+    Ok(Json(entry))
 }

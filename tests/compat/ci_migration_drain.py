@@ -91,7 +91,7 @@ def make_config(tag, sink):
         'drain_first': {
             'stage': 'drain',
             'script': [probe,
-                       'if [ "${MIGRATION_RESTORED:-0}" = "1" ]; then test "$status" = 200; '
+                       'if [ "${MIGRATION_RESTORED:-0}" = "1" ]; then test "$status" = 200; ' +
                        'else test "$status" = 404 || test "$status" = 403; fi',
                        'echo "fixture-first-access=$status"',
                        'sleep 10',
@@ -101,7 +101,7 @@ def make_config(tag, sink):
             'stage': 'finish',
             'script': [probe, 'test "$status" = 200',
                        'grep -Fx "GitLab CI migration allowlist fixture" proof.txt',
-                       'printf \'<testsuite name="Import"><testcase classname="Probe" '
+                       'printf \'<testsuite name="Import"><testcase classname="Probe" ' +
                        'name="drained" time="0.125"/></testsuite>\\n\' > junit.xml',
                        'echo fixture-second-done'],
             'artifacts': {'paths': ['proof.txt'], 'reports': {'junit': 'junit.xml'}, 'expire_in': '3 days'},

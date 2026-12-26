@@ -1,13 +1,11 @@
 //! Decides whether a command may change the target schema before it runs.
 
 use anyhow::{Context, Result, bail, ensure};
-use sqlx::{
-    PgPool,
-    migrate::{Migrate, Migrator},
-};
+use gitcrab_schema::{Migrate, Migrator};
+use sqlx::{PgConnection, PgPool};
 use std::collections::BTreeMap;
 
-static MIGRATOR: Migrator = sqlx::migrate!();
+static MIGRATOR: Migrator = gitcrab_schema::migrator();
 
 /// What a command expects from the schema of its target database.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,4 +77,16 @@ async fn require_current(db: &PgPool) -> Result<()> {
         bail!("migration {version} on the target database differs from this GitCrab version");
     }
     Ok(())
+}
+
+/// Whether the current schema has a column. The table itself may be absent.
+pub(crate) async fn has_column(db: &mut PgConnection, table: &str, column: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass($1) AND attname=$2
+         AND attnum>0 AND NOT attisdropped)",
+    )
+    .bind(table)
+    .bind(column)
+    .fetch_one(db)
+    .await?)
 }

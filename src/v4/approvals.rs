@@ -226,7 +226,7 @@ fn options<T: serde::de::DeserializeOwned + Default>(
             "Use application/json for approval parameters",
         ));
     }
-    serde_json::from_slice(bytes).map_err(|_| bad_request("Invalid approval parameters"))
+    super::input::json_object(bytes).ok_or_else(|| bad_request("Invalid approval parameters"))
 }
 fn expected_sha(body: Option<String>, query: Option<String>) -> WebResult<Option<String>> {
     if body

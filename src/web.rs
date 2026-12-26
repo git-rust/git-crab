@@ -254,13 +254,13 @@ pub async fn project(
             k == "wiki" || (k == "view" && matches!(v.as_ref(), "wiki" | "wiki-pages" | "wiki-new"))
         })
     {
-        let slug = match (key.as_ref(), value.as_ref()) {
-            ("wiki", s) => Some(s),
-            (_, "wiki-pages") => Some("pages"),
-            (_, "wiki-new") => Some("new"),
-            _ => None,
-        };
-        let url = crate::v4::wiki::web::path(&app, &owner, &name, slug)?;
+        use crate::v4::wiki::web::{article_path, path};
+        let url = match (key.as_ref(), value.as_ref()) {
+            ("wiki", slug) => article_path(&app, &owner, &name, slug),
+            (_, "wiki-pages") => path(&app, &owner, &name, Some("pages")),
+            (_, "wiki-new") => path(&app, &owner, &name, Some("new")),
+            _ => path(&app, &owner, &name, None),
+        }?;
         return Ok(Redirect::temporary(&url).into_response());
     }
     // Older GitCrab bookmarks should use the same CE router as repository links.
@@ -549,9 +549,11 @@ pub async fn review_index(
     if current != owner {
         return Ok(review_redirect(&current, &name, "", &uri));
     }
-    crate::v4::web_repository::stock_lists::merge_requests(&app, &headers, &actor, &owner, &name)
-        .await?
-        .ok_or_else(missing)
+    crate::v4::web_repository::stock_lists::merge_requests(
+        &app, &headers, &actor, &owner, &name, &uri,
+    )
+    .await?
+    .ok_or_else(missing)
 }
 
 fn review_redirect(current: &str, name: &str, suffix: &str, uri: &Uri) -> Response {
@@ -829,7 +831,7 @@ pub async fn revision(
             result => result,
         };
     }
-    if kind == "wikis" && reference.starts_with("uploads/") {
+    if kind == "wikis" && crate::v4::wiki::attachments::is_path(&reference) {
         return crate::v4::wiki::attachments::download(
             &app,
             &headers,
@@ -1084,6 +1086,10 @@ async fn wiki_page(
 
 pub async fn shell_asset(Path(asset): Path<String>) -> Response {
     let (kind, body): (&str, &'static [u8]) = match asset.as_str() {
+        "blob_history.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../web/shell/blob_history.js"),
+        ),
         "brand.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../web/shell/brand.js"),

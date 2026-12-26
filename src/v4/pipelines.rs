@@ -6,14 +6,15 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{OriginalUri, Path, Query, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     response::Response,
-    routing::get,
+    routing::{get, put},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod resource_groups;
 pub(in crate::v4) mod test_reports;
 
 pub(super) const SAME_PROJECT_CHILD_PIPELINE: &str = "
@@ -24,13 +25,18 @@ pub(super) const SAME_PROJECT_CHILD_PIPELINE: &str = "
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .merge(resource_groups::routes())
         .route("/projects/{id}/pipelines", get(list))
         .route("/projects/{id}/pipelines/latest", get(latest))
+        .route("/projects/{id}/pipelines/{number}/metadata", put(metadata))
         .route(
             "/projects/{id}/pipelines/{number}/variables",
             get(super::pipeline_variables::list),
         )
-        .route("/projects/{id}/pipelines/{number}", get(detail))
+        .route(
+            "/projects/{id}/pipelines/{number}",
+            get(detail).delete(remove),
+        )
         .route(
             "/projects/{id}/pipelines/{number}/test_report",
             get(test_reports::detail),
@@ -219,7 +225,7 @@ pub(crate) async fn web_page(
 }
 
 pub(super) const PIPELINE:&str="jsonb_build_object('id',c.id,'iid',c.iid,'project_id',p.api_id,'sha',c.sha,'ref',coalesce(c.merge_request_ref,c.branch),
-    'status',c.status,'source',c.source,'created_at',c.created_at,'updated_at',c.updated_at,'name',NULL,
+    'status',c.status,'source',c.source,'created_at',c.created_at,'updated_at',c.updated_at,'name',c.name,
     'web_url',$1||p.owner||'/'||p.name||'/-/pipelines/'||c.id)";
 
 pub(super) async fn last_for_commit(app: &App, project: uuid::Uuid, sha: &str) -> WebResult<Value> {
@@ -295,6 +301,65 @@ async fn list(
     page.response(&app.origin, &uri, rows, total as u64)
 }
 
+#[derive(Deserialize)]
+struct Metadata {
+    name: String,
+}
+
+async fn metadata(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, number)): Path<(String, i64)>,
+    super::input::Input(data): super::input::Input<Metadata>,
+) -> WebResult<Json<Value>> {
+    let name = data.name.trim();
+    if !(1..=255).contains(&name.chars().count()) || name.contains('\0') {
+        return Err(bad_request(
+            "Pipeline name must contain 1 to 255 characters",
+        ));
+    }
+    let mut locked = super::pipeline_cancel::lock(
+        &app,
+        &id,
+        &headers,
+        super::pipeline_cancel::Target::Pipeline(number),
+        false,
+    )
+    .await?;
+    sqlx::query("UPDATE ci_pipelines SET name=$2 WHERE id=$1")
+        .bind(number)
+        .bind(name)
+        .execute(&mut *locked.tx)
+        .await
+        .map_err(internal)?;
+    locked.tx.commit().await.map_err(internal)?;
+    by_id(&app, locked.project, number).await
+}
+
+async fn remove(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, number)): Path<(String, i64)>,
+) -> WebResult<StatusCode> {
+    let (project, repo, token) = super::refs::write::writable(&app, &headers, &id).await?;
+    let (_guard, mut tx, permission) =
+        super::pipeline_create::management_lease(&app, &repo, &token).await?;
+    if permission != Permission::Manage {
+        return Err(issues::forbidden());
+    }
+    super::ci_visibility::existing_reader(&mut *tx, &project).await?;
+    // The foreign keys cascade through jobs and artifacts, leaving child pipelines intact.
+    sqlx::query("DELETE FROM ci_pipelines WHERE id=$1 AND project_id=$2 RETURNING id")
+        .bind(number)
+        .bind(project.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn detail(
     State(app): State<App>,
     headers: HeaderMap,
@@ -306,11 +371,47 @@ async fn detail(
 }
 
 pub(super) async fn by_id(app: &App, project: uuid::Uuid, number: i64) -> WebResult<Json<Value>> {
-    let row = sqlx::query_scalar(&format!("SELECT {PIPELINE} || jsonb_build_object('before_sha',coalesce(c.before_sha,repeat('0',40)),
-        'config_error',c.config_error,'tag',c.tag,'user',jsonb_build_object('id',u.api_id,'username',u.username,'name',u.username))
+    // Count overlapping job intervals only once, as in the GraphQL pipeline header.
+    let mut row:Value = sqlx::query_scalar(&format!("SELECT {PIPELINE} || jsonb_build_object(
+        'before_sha',coalesce(c.before_sha,repeat('0',40)), 'config_error',c.config_error,
+        'yaml_errors',c.config_error,'tag',c.tag,'archived',false,'coverage',NULL,'committed_at',NULL,
+        'started_at',timing.started_at,'finished_at',timing.finished_at,
+        'queued_duration',nullif(floor(extract(epoch FROM (coalesce(timing.started_at,timing.finished_at)-c.created_at))),0),
+        'duration',(SELECT floor(sum(extract(epoch FROM upper(period)-lower(period)))) FROM unnest(timing.periods) period),
+        'user',jsonb_build_object('id',u.api_id,'username',u.username,'name',u.username))
         FROM ci_pipelines c JOIN projects p ON p.id=c.project_id JOIN accounts u ON u.username=c.actor
-        WHERE c.id=$2 AND p.id=$3")).bind(app.origin.as_str()).bind(number).bind(project)
+        CROSS JOIN LATERAL (
+            SELECT min(j.started_at) AS started_at,
+                CASE WHEN c.status IN ('success','failed','skipped','canceled')
+                    THEN coalesce(max(j.finished_at),c.updated_at) END AS finished_at,
+                range_agg(tstzrange(j.started_at,coalesce(j.finished_at,now()),'[)')) FILTER (
+                    WHERE j.started_at IS NOT NULL AND coalesce(j.finished_at,now())>j.started_at
+                    AND j.bridge_includes IS NULL) AS periods
+            FROM ci_jobs j WHERE j.pipeline_id=c.id AND NOT j.retried
+        ) timing WHERE c.id=$2 AND p.id=$3"))
+        .bind(app.origin.as_str()).bind(number).bind(project)
         .fetch_optional(&app.db).await.map_err(internal)?.ok_or_else(missing)?;
+    let path = format!(
+        "/{}",
+        row["web_url"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_start_matches(app.origin.as_str())
+    );
+    let status = row["status"].as_str().unwrap_or_default();
+    let mut details = super::web_repository::stock_job::detailed_status(status, &path);
+    details["illustration"] = Value::Null;
+    details["has_details"] = Value::Bool(false);
+    if let Some((text, label)) = match status {
+        "manual" => Some(("Blocked", "waiting for manual action")),
+        "scheduled" => Some(("Delayed", "waiting for delayed job")),
+        _ => None,
+    } {
+        details["text"] = text.into();
+        details["label"] = label.into();
+        details["tooltip"] = label.into();
+    }
+    row["detailed_status"] = details;
     Ok(Json(row))
 }
 

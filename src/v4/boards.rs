@@ -258,6 +258,10 @@ async fn response_body(
     Ok(board.json(&project, rows))
 }
 
+fn board_missing() -> crate::access::WebError {
+    crate::access::WebError(StatusCode::NOT_FOUND, "404 Not found")
+}
+
 async fn detail(
     State(app): State<App>,
     headers: HeaderMap,
@@ -267,7 +271,9 @@ async fn detail(
     let actor = identify_v4(&app.db, &headers).await?;
     let mut tx = snapshot(&app.db).await?;
     let (scope, project) = reader(&mut tx, &actor, &id, parent).await?;
-    let board = find(&mut tx, scope, board_id).await?.ok_or_else(missing)?;
+    let board = find(&mut tx, scope, board_id)
+        .await?
+        .ok_or_else(board_missing)?;
     let result = response_body(&app, &mut tx, scope, project.as_ref(), board).await?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(result))

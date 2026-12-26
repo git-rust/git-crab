@@ -93,10 +93,13 @@ def exercise(root, source_file, expected_profile=None):
         write_snapshot(snapshot, normal)
         with ThreadPoolExecutor(max_workers=2) as pool:
             first, second = list(pool.map(lambda _: import_accounts(), range(2)))
-        expected = f'{account_id}\t{username}\n{next_id + 1}\tlocal-alias\n{next_id + 2}\texternal-user\n'.encode()
+        expected = f'{account_id}\t{username}\n{next_id + 1}\tlocal-alias\n{next_id + 2}\texternal-user\n'
+        expected += f'{next_id + 3}\tblocked-user\n{next_id + 4}\tproject-bot\n'
+        expected = expected.encode()
         assert first.stdout == second.stdout == expected
         assert sum(b'2 provisioned' in result.stderr for result in (first, second)) == 1
-        assert sql('SELECT count(*) FROM accounts') == '4'
+        assert sql('SELECT count(*) FROM accounts') == '6'
+        assert sql('SELECT count(*) FROM accounts WHERE blocked') == '2'
         assert sql("SELECT external IS TRUE FROM accounts WHERE username='external-user'") == 't'
         assert sql('SELECT count(*) FROM accounts WHERE password_hash IS NOT NULL OR instance_admin') == '0'
         mapping.write_bytes(expected)
@@ -110,7 +113,7 @@ def exercise(root, source_file, expected_profile=None):
         explicit.write_text(f'{account_id}\towner\n{next_id + 1}\tlocal-alias\n')
         assert import_accounts(check=False).returncode != 0
         explicit.write_text(f'{next_id + 1}\tlocal-alias\n')
-        assert sql('SELECT count(*) FROM gitlab_account_imports') == '3'
+        assert sql('SELECT count(*) FROM gitlab_account_imports') == '5'
         # The operator provisions credentials separately after the accounts are associated.
         token = cli('rotate-token', username).stdout.decode().strip()
         credentials = smoke.auth(username, token)

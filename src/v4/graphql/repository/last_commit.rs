@@ -120,7 +120,7 @@ impl Commit {
             web_url: field("web_url").unwrap_or_else(|| format!("{project_path}/-/commit/{sha}")),
             title_html: Some(message_html(&title)),
             title,
-            description: Some(description.unwrap_or_default()),
+            description: description.filter(|text| !text.is_empty()),
             description_html: Some(body),
             message,
             committer_name: field("committer_name"),

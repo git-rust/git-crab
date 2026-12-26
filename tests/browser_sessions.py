@@ -4,8 +4,10 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 import tempfile
+from time import sleep
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -152,6 +154,21 @@ def exercise(root, env):
                 languages.get_by_role("combobox", name="Русский").click()
                 languages.get_by_role("option", name="English").click()
                 expect(translated.get_by_label("Username or primary email")).to_be_visible()
+                translated.get_by_role("link", name="Forgot your password?").click()
+                reset_link = "/users/password/edit?reset_password_token=" + "a" * 64
+                for path, page_id, english, russian in (
+                    ("/users/password/new", "passwords:new", "Email", "Электронная почта"),
+                    (reset_link, "passwords:edit", "New password", "Новый пароль"),
+                    ("/users/unlock/new", "devise:unlocks:new", "Email", "Электронная почта"),
+                ):
+                    if path != "/users/password/new":
+                        translated.goto(base + path)
+                    for current, target, label in (("English", "Русский", russian), ("Русский", "English", english)):
+                        languages.get_by_role("combobox", name=current).click()
+                        languages.get_by_role("option", name=target).click()
+                        expect(translated.get_by_label(label, exact=True)).to_be_visible()
+                        expect(translated).to_have_url(base + path)
+                        expect(translated.locator("body")).to_have_attribute("data-page", page_id)
             def signin(secret, login="alice", remember=False):
                 page.goto(base + "/users/sign_in")
                 page.get_by_test_id("username-field").fill(login)
@@ -310,6 +327,116 @@ def exercise(root, env):
     print("PASS: Chromium username/password, sign-in authenticity token, private project deep link, session-authenticated file commit, origin checks, logout, reset, expiration, independent Git tokens and restore with a new session")
 
 
+CANCEL_PASSKEY = """
+navigator.credentials.get = () => {
+  sessionStorage.passkeyPrompts = Number(sessionStorage.passkeyPrompts || 0) + 1;
+  return Promise.reject(new DOMException("cancelled", "NotAllowedError"));
+};
+"""
+
+
+def switch_language_after_submission(root, env):
+    """Changing the language must not repeat the submission that led to the current page."""
+    mailbox = root / "mail"
+    mailer = root / "local-sendmail"
+    mailer.write_text('#!/bin/sh\numask 077\ncat >> "$FORGE_TEST_MAIL"\n')
+    mailer.chmod(0o700)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    # Passkeys need HTTPS or localhost.
+    base = f"http://localhost:{port}"
+    env = env | {"FORGE_SENDMAIL": str(mailer), "FORGE_TEST_MAIL": str(mailbox), "FORGE_PUBLIC_URL": base}
+    with smoke.cluster(root, env) as dsn:
+        env["DATABASE_URL"] = dsn
+        smoke.run(smoke.BINARY, "create-user", "alice", env=env)
+        smoke.run(smoke.BINARY, "set-primary-email", "alice", "alice@example.test", env=env)
+        subprocess.run([smoke.BINARY, "set-password", "alice"], input=secrets.token_urlsafe(24) + "\n",
+                       text=True, env=env, check=True, capture_output=True)
+        with smoke.application(root, env, port=port), sync_playwright() as driver:
+            options = {"executable_path": env["CHROMIUM"]} if "CHROMIUM" in env else {}
+            browser = driver.chromium.launch(**options)
+            page = browser.new_page()
+            page.add_init_script(CANCEL_PASSKEY)
+            posts = []
+
+            def record(request):
+                if request.method == "POST":
+                    posts.append(urlsplit(request.url).path)
+
+            page.on("request", record)
+
+            def switch(current, target, language):
+                footer = page.locator("footer")
+                footer.get_by_role("combobox", name=current).click()
+                footer.get_by_role("option", name=target).click()
+                expect(page.locator("html")).to_have_attribute("lang", language)
+
+            def switch_both_ways(role, english, russian):
+                expect(page.get_by_role(role)).to_have_text(english)
+                switch("English", "Русский", "ru")
+                expect(page.get_by_role(role)).to_have_text(russian)
+                switch("Русский", "English", "en")
+                expect(page.get_by_role(role)).to_have_text(english)
+
+            page.goto(base + "/users/password/new")
+            page.get_by_label("Email").fill("alice@example.test")
+            page.get_by_role("button", name="Reset password").click()
+            expect(page.get_by_role("status")).to_be_visible()
+            for _ in range(60):
+                if mailbox.exists():
+                    break
+                sleep(.1)
+            # A repeated request would send a second message once the first is a minute old.
+            smoke.run("psql", dsn, "-c", "UPDATE account_password_resets SET requested_at=now()-interval '2 minutes'",
+                      env=env)
+            switch_both_ways(
+                "status",
+                "If your email address exists in our database, "
+                "you will receive a password recovery link in a few minutes.",
+                "Если адрес зарегистрирован, вы получите ссылку для восстановления пароля.",
+            )
+            assert posts == ["/users/password"]
+            assert mailbox.read_text().count("Subject: Reset password instructions") == 1
+
+            token = mailbox.read_text().split("reset_password_token=")[1].split()[0]
+            page.goto(f"{base}/users/password/edit?reset_password_token={token}")
+            page.get_by_test_id("password-field").fill("a long first password")
+            page.get_by_test_id("password-confirmation-field").fill("a long second password")
+            page.get_by_test_id("change-password-button").click()
+            switch_both_ways(
+                "alert",
+                "Enter matching passwords between 12 and 1024 bytes.",
+                "Введите одинаковые пароли длиной от 12 до 1024 байт.",
+            )
+            assert posts == ["/users/password"] * 2 and token not in page.url
+            for field in ("password-field", "password-confirmation-field"):
+                page.get_by_test_id(field).fill("a long first password")
+            page.get_by_test_id("change-password-button").click()
+            page.wait_for_url(base + "/users/sign_in")
+
+            posts.clear()
+            page.get_by_test_id("passkey-login-button").click()
+            expect(page.get_by_test_id("passkey-authentication-try-again")).to_be_enabled()
+
+            def starts():
+                return len(posts), page.evaluate("Number(sessionStorage.passkeyPrompts)")
+
+            assert starts() == (1, 1)
+            switch("English", "Русский", "ru")
+            expect(page.get_by_role("alert")).to_have_text("Вход с ключом доступа не завершён.")
+            expect(page.get_by_role("button", name="Попробовать снова")).to_be_visible()
+            switch("Русский", "English", "en")
+            expect(page.get_by_role("alert")).to_have_text("Passkey sign-in was not completed.")
+            assert starts() == (1, 1)
+            page.get_by_role("button", name="Try again").click()
+            expect(page.get_by_test_id("passkey-authentication-try-again")).to_be_enabled()
+            assert starts() == (2, 2)
+            browser.close()
+    print("PASS: a language change keeps the recovery message, the rejected password and the passkey retry")
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="forge-browser-login-") as directory:
-        exercise(Path(directory), os.environ.copy())
+    for check in (exercise, switch_language_after_submission):
+        with tempfile.TemporaryDirectory(prefix="forge-browser-login-") as directory:
+            check(Path(directory), os.environ.copy())

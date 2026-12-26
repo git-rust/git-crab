@@ -57,7 +57,7 @@ async fn preview(
     Json(input): Json<Preview>,
 ) -> WebResult<Json<serde_json::Value>> {
     crate::access::authenticated_v4(&app.db, &headers).await?;
-    markdown::preview(&input.text)
+    markdown::preview(&input.text, None)
 }
 
 async fn personal(

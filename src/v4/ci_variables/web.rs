@@ -122,8 +122,13 @@ async fn submit(
                 | "environment_scope"
         )
     });
-    let mut changes: Changes =
-        serde_json::from_value(item).map_err(|_| bad_request("Invalid variable"))?;
+    if fields
+        .values()
+        .any(|value| value.is_array() || value.is_object())
+    {
+        return Err(bad_request("Invalid variable"));
+    }
+    let mut changes = Changes::deserialize(item).map_err(|_| bad_request("Invalid variable"))?;
     if let Some(id) = id {
         let row: Variable = sqlx::query_as(
             "SELECT * FROM ci_project_variables WHERE id=$1 AND project_id=$2 FOR UPDATE",
@@ -150,7 +155,9 @@ async fn submit(
             return Err(missing());
         }
         changes.masked_and_hidden = Some(hidden);
-        create_row(&mut tx, app, owner, changes).await?;
+        create_row(&mut tx, app, owner, changes)
+            .await?
+            .ok_or_else(|| bad_request(DUPLICATE_KEY))?;
     }
     let result = rows(&mut tx, app, owner, false, 0, None).await?;
     tx.commit().await.map_err(internal)?;

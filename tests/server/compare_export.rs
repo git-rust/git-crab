@@ -29,7 +29,7 @@ fn web_comparison_exports_use_git_refs_and_repository_permissions() {
             options.extend(["--json", payload]);
         }
         let (status, body) = request(&base, route, &options);
-        assert_eq!(status, expected, "{route}: {body}");
+        assert_eq!(status, expected, "unexpected {method} status");
         serde_json::from_str::<Value>(&body).unwrap()
     };
     let project = json_request(

@@ -24,7 +24,7 @@ jobs:
       python: ${{ steps.diff.outputs.python }}
       frontend: ${{ steps.diff.outputs.frontend }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -66,7 +66,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: python3 scripts/check-community.py
@@ -86,7 +86,7 @@ jobs:
   gate:
     name: Quality gate
     if: always()
-    needs: [changes, community, rust, dependencies, secrets, python, frontend]
+    needs: [changes, community, rust, dependencies, review, secrets, python, frontend]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -100,7 +100,7 @@ jobs:
           jobs = json.loads(os.environ["NEEDS"])
           allowed_skips = set()
           if os.environ["GITHUB_EVENT_NAME"] == "push":
-              allowed_skips.add("changes")
+              allowed_skips.update(("changes", "review"))
           elif jobs["changes"]["result"] == "success":
               flags = jobs["changes"]["outputs"]
               allowed_skips = {key for key in ("dependencies", "python", "frontend")
@@ -122,7 +122,7 @@ jobs:
     # Keep every named matrix status even when no Rust steps are needed.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -132,7 +132,7 @@ jobs:
       matrix:
         package: [forge-server, forge-ce-web, forge-gitaly, forge-ce-work-items]
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN_RUST_CHECKS == 'true'
         with:
           persist-credentials: false
@@ -167,6 +167,19 @@ jobs:
           fi
           python3 tests/smoke.py
 
+  review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
+        with:
+          fail-on-severity: moderate
+
   dependencies:
     name: RustSec advisories
     needs: changes
@@ -174,7 +187,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install cargo-deny 0.22.2
@@ -196,7 +209,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -220,7 +233,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Ruff 0.17.6
@@ -244,7 +257,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: python3 scripts/package-ce.py

@@ -1,7 +1,7 @@
 //! Recovery uses a single active digest per account. Email leaves via the local
 //! sendmail-compatible transport. The bearer token never enters the database.
 use super::{
-    PASSWORD_WORK, same_origin,
+    PASSWORD_WORK, cookie, credential_cookie, same_origin,
     view::{self, Language},
 };
 use crate::{
@@ -12,14 +12,20 @@ use argon2::{Argon2, password_hash::PasswordHasher};
 use axum::{
     Form,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Redirect, Response},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command};
 use uuid::Uuid;
+
+const PATH: &str = "/users/password";
+const EDIT: &str = "/users/password/edit";
+const SENT: &str = "/users/password/new?notice=sent";
+const RETRY_COOKIE: &str = "forge_password_reset";
+const RETRY_SECONDS: u32 = 600;
 
 #[derive(Deserialize, Default)]
 pub struct Request {
@@ -62,8 +68,21 @@ fn request_form(lang: Language, message: &str, status: StatusCode) -> Response {
     )
 }
 
-pub async fn new(headers: HeaderMap) -> Response {
-    request_form(Language::preferred(&headers), "", StatusCode::OK)
+#[derive(Deserialize)]
+pub struct RequestQuery {
+    notice: Option<String>,
+}
+
+pub async fn new(headers: HeaderMap, Query(query): Query<RequestQuery>) -> Response {
+    let lang = Language::preferred(&headers);
+    let message = match query.notice.as_deref() {
+        Some("sent") => lang.text(
+            "If your email address exists in our database, you will receive a password recovery link in a few minutes.",
+            "Если адрес зарегистрирован, вы получите ссылку для восстановления пароля.",
+        ),
+        _ => "",
+    };
+    request_form(lang, message, StatusCode::OK)
 }
 
 #[derive(Deserialize)]
@@ -97,10 +116,9 @@ fn edit_form(lang: Language, token: &str, message: &str, status: StatusCode) -> 
         status,
         view::frame(view::Page::ResetPassword, lang, &body, title, &notice, ""),
     );
-    response.headers_mut().insert(
-        axum::http::header::REFERRER_POLICY,
-        "strict-origin".parse().unwrap(),
-    );
+    response
+        .headers_mut()
+        .insert(header::REFERRER_POLICY, "strict-origin".parse().unwrap());
     response
 }
 fn expired(lang: Language) -> Response {
@@ -117,8 +135,43 @@ pub async fn edit(headers: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
     let lang = Language::preferred(&headers);
     match q.reset_password_token.as_deref().filter(|v| valid_token(v)) {
         Some(token) => edit_form(lang, token, "", StatusCode::OK),
-        None => expired(lang),
+        None => match credential_cookie(&headers, RETRY_COOKIE) {
+            Some(token) => edit_form(
+                lang,
+                token,
+                lang.text(
+                    "Enter matching passwords between 12 and 1024 bytes.",
+                    "Введите одинаковые пароли длиной от 12 до 1024 байт.",
+                ),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            None => expired(lang),
+        },
     }
+}
+
+/// Every submission ends in a GET, so reloading the page never repeats it. The browser keeps
+/// the token of a rejected password in a cookie, outside the address and the referrer.
+fn redirect(app: &App, location: &'static str, retry: Option<&str>) -> Response {
+    let ttl = if retry.is_some() { RETRY_SECONDS } else { 0 };
+    let mut saved = HeaderValue::from_str(&cookie(
+        app,
+        RETRY_COOKIE,
+        retry.unwrap_or_default(),
+        PATH,
+        ttl,
+    ))
+    .expect("hex password reset cookie");
+    saved.set_sensitive(true);
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (header::LOCATION, HeaderValue::from_static(location)),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (header::SET_COOKIE, saved),
+        ],
+    )
+        .into_response()
 }
 
 async fn deliver(app: &App, email: &str, token: &str) -> anyhow::Result<()> {
@@ -202,21 +255,18 @@ pub async fn submit(
             "A same-origin form is required",
         ));
     }
-    let lang = Language::preferred(&headers);
     if input.token.is_empty() && !input.method.eq_ignore_ascii_case("put") {
         request_reset(&app, input.email.trim()).await?;
-        let message=lang.text("If your email address exists in our database, you will receive a password recovery link in a few minutes.",
-            "Если адрес зарегистрирован, вы получите ссылку для восстановления пароля.");
-        return Ok(request_form(lang, message, StatusCode::OK));
+        return Ok(redirect(&app, SENT, None));
     }
     if !valid_token(&input.token) {
-        return Ok(expired(lang));
+        return Ok(redirect(&app, EDIT, None));
     }
     let digest = Sha256::digest(input.token.as_bytes());
     let account:Option<String>=sqlx::query_scalar("SELECT username FROM account_password_resets WHERE token_digest=$1 AND requested_at>clock_timestamp()-interval '2 days'")
         .bind(digest.as_slice()).fetch_optional(&app.db).await.map_err(internal)?;
     let Some(username) = account else {
-        return Ok(expired(lang));
+        return Ok(redirect(&app, EDIT, None));
     };
     if !(12..=1024).contains(&input.password.len())
         || input.password.chars().count()
@@ -224,15 +274,7 @@ pub async fn submit(
         || input.password.contains(['\n', '\r', '\0'])
         || input.password != input.confirmation
     {
-        return Ok(edit_form(
-            lang,
-            &input.token,
-            lang.text(
-                "Enter matching passwords between 12 and 1024 bytes.",
-                "Введите одинаковые пароли длиной от 12 до 1024 байт.",
-            ),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ));
+        return Ok(redirect(&app, EDIT, Some(&input.token)));
     }
     let permit = PASSWORD_WORK
         .try_acquire()
@@ -256,7 +298,7 @@ pub async fn submit(
     let used=sqlx::query("DELETE FROM account_password_resets WHERE username=$1 AND token_digest=$2 AND requested_at>clock_timestamp()-interval '2 days'")
         .bind(&username).bind(digest.as_slice()).execute(&mut *tx).await.map_err(internal)?.rows_affected();
     if used != 1 {
-        return Ok(expired(lang));
+        return Ok(redirect(&app, EDIT, None));
     }
     sqlx::query("UPDATE accounts SET password_hash=$2,pending_primary_email=NULL,primary_email_confirmation=NULL,primary_email_confirmation_expires_at=NULL WHERE username=$1")
         .bind(&username)
@@ -274,5 +316,5 @@ pub async fn submit(
         .await
         .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    Ok(Redirect::to("/users/sign_in").into_response())
+    Ok(redirect(&app, "/users/sign_in", None))
 }

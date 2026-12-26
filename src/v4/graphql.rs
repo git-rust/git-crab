@@ -202,7 +202,7 @@ async fn execute_request(
         }
         BatchRequest::Batch(requests) => {
             // Execute in wire order so writes and following reads share the same session semantics.
-            let mut responses = Vec::with_capacity(requests.len());
+            let mut responses = Vec::new();
             for request in requests {
                 responses.push(schema.execute(request.data(data.clone())).await);
             }
@@ -483,6 +483,11 @@ impl Query {
         &self,
         ctx: &Context<'_>,
         membership: Option<bool>,
+        #[graphql(
+            name = "trending",
+            deprecation = "Trending projects were removed in GitLab 19.0"
+        )]
+        _trending: Option<bool>,
         search: Option<String>,
         search_namespaces: Option<bool>,
         topics: Option<Vec<String>>,
@@ -784,6 +789,15 @@ struct ProjectPermissions {
 
 #[Object(name = "Project")]
 impl ProjectObject {
+    async fn wiki_pages(
+        &self,
+        ctx: &Context<'_>,
+        first: Option<i32>,
+        after: Option<String>,
+    ) -> Result<Option<wiki::WikiPageConnection>> {
+        wiki::list(ctx, &self.0, first, after).await
+    }
+
     async fn container_repositories_count(&self, ctx: &Context<'_>) -> Result<i64> {
         registry::Scope::Project(self.0.id).count(ctx, "").await
     }

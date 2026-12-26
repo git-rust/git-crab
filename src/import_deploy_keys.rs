@@ -139,6 +139,18 @@ async fn record_grant(db: &mut PgConnection, instance: &str, grant: &Grant) -> R
     Ok(())
 }
 
+/// The local owner of a key that is about to give access to another project.
+async fn eligible_owner(db: &mut PgConnection, instance: &str, grant: &Grant) -> Result<String> {
+    import_accounts::credential_owner(db, instance, grant.user_id)
+        .await?
+        .with_context(|| {
+            format!(
+                "import account {} before deploy key {}",
+                grant.user_id, grant.id
+            )
+        })
+}
+
 async fn import_grant(
     db: &mut PgConnection,
     instance: &str,
@@ -214,18 +226,13 @@ async fn import_grant(
                 && key.public_key.as_deref() == Some(public.as_str()),
             "imported deploy key {id} conflicts with its recorded identity"
         );
+        if previous.is_none() {
+            eligible_owner(db, instance, &grant).await?;
+        }
         let changed = key.title != receipt.title || key.expires_at != receipt.expires_at;
         (key, changed)
     } else {
-        let username: String = sqlx::query_scalar(
-            "SELECT username FROM gitlab_account_imports
-             WHERE source_instance=$1 AND source_user=$2 FOR KEY SHARE",
-        )
-        .bind(instance)
-        .bind(grant.user_id)
-        .fetch_optional(&mut *db)
-        .await?
-        .with_context(|| format!("import account {} before deploy key {id}", grant.user_id))?;
+        let username = eligible_owner(db, instance, &grant).await?;
         let key: LocalKey = sqlx::query_as(
             "INSERT INTO ssh_keys(id,username,title,fingerprint,public_key,created_at,last_used_at,expires_at,usage_type,deploy)
              VALUES($1,$2,$3,$4,$5,$6,$7,$8,'auth',true)
@@ -300,7 +307,7 @@ async fn import_grant(
 
 pub async fn run(db: &PgPool, options: DeployKeyOptions) -> Result<()> {
     let instance = &options.source_instance;
-    import_accounts::validate_source_instance(instance)?;
+    import_export::validate_source_instance(instance)?;
     let mut grants = BTreeMap::new();
     import_export::read_rows(&options.target.source, |line, _| {
         let row: Grant = serde_json::from_slice(line)?;

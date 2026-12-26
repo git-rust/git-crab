@@ -34,7 +34,7 @@ def tls_bridge(root, origin, env):
                 writer.write(chunk)
                 await writer.drain()
         except (ConnectionError, ssl.SSLError):
-            pass
+            return  # The peer disconnected during relay.
         finally:
             writer.close()
 

@@ -103,23 +103,12 @@ impl Definition {
             },
             Self::Details(environment) => environment,
         };
-        if let Some(variables) = variables {
-            expand(&mut environment.name, variables).context("invalid CI environment name")?;
-            if let Some(timeout) = &mut environment.auto_stop_in {
-                expand(timeout, variables).context("invalid CI environment auto_stop_in")?;
-            }
+        resolve_name(&mut environment.name, variables)?;
+        if let Some(variables) = variables
+            && let Some(timeout) = &mut environment.auto_stop_in
+        {
+            expand(timeout, variables).context("invalid CI environment auto_stop_in")?;
         }
-        let name = &environment.name;
-        ensure!(
-            !name.trim().is_empty()
-                && name.len() <= 255
-                && !name.starts_with('/')
-                && !name.ends_with('/')
-                && name.bytes().all(|byte| byte.is_ascii_alphanumeric()
-                    || b"_/. -".contains(&byte)
-                    || (variables.is_none() && b"${}".contains(&byte))),
-            "invalid or unsupported CI environment name"
-        );
         if let Some(url) = &environment.url {
             ensure!(
                 url.len() <= 255
@@ -182,6 +171,26 @@ pub(super) fn validate_stop_jobs(jobs: &yaml_serde::Mapping) -> Result<()> {
             "{name} job: on_stop job {stop} needs to have action stop defined"
         );
     }
+    Ok(())
+}
+
+pub(super) fn resolve_name(
+    name: &mut String,
+    variables: Option<&BTreeMap<String, String>>,
+) -> Result<()> {
+    if let Some(variables) = variables {
+        expand(name, variables).context("invalid CI environment name")?;
+    }
+    ensure!(
+        !name.trim().is_empty()
+            && name.len() <= 255
+            && !name.starts_with('/')
+            && !name.ends_with('/')
+            && name.bytes().all(|byte| byte.is_ascii_alphanumeric()
+                || b"_/. -".contains(&byte)
+                || (variables.is_none() && b"${}".contains(&byte))),
+        "invalid or unsupported CI environment name"
+    );
     Ok(())
 }
 

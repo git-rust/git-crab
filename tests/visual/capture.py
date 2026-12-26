@@ -1,5 +1,6 @@
 """Capture public and authenticated GitLab UI routes with Chromium on a seeded fixture."""
 import argparse
+from contextlib import suppress
 from datetime import datetime, timezone
 from hashlib import sha256
 from io import BytesIO
@@ -223,10 +224,9 @@ def capture_page(ctx, base, route, out, size, controls_only, trace=None):
             page.wait_for_load_state('networkidle', timeout=5000)
         except TimeoutError:
             pass  # Authenticated CE can keep fetching updates while the document is ready.
-        try:
+        # Report any loaders that remain visible after the wait.
+        with suppress(TimeoutError):
             page.wait_for_function('() => (' + VISIBLE_LOADERS + ')() === 0', timeout=20000)
-        except TimeoutError:
-            pass
         loaders = page.evaluate(VISIBLE_LOADERS)
         page.evaluate('document.fonts.ready')
         rendered = page.evaluate(r'''(selector) => ({

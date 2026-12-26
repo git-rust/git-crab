@@ -1,7 +1,6 @@
 """Exercise the original GitLab CE forms against Rust Gitaly."""
 import argparse
 from contextlib import contextmanager
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -23,10 +22,7 @@ from fixture import api
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ce_tools
 
-# The original browser script and the protocol harness share a filename.
-spec = importlib.util.spec_from_file_location('ce_gateway_browser', Path(__file__).with_name('ce_web_gateway.py'))
-ce_browser = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ce_browser)
+import ce_gateway_browser as ce_browser
 
 
 def graphql(page, payload, writer='x-forge-lab-work-item'):
@@ -148,8 +144,8 @@ def test_instance(args, merge_id=None, profile_id=None, work_item_id=None, creat
 def relay(container, port):
     # The isolated Puma listener stays on the container's own loopback.
     command = ['docker', 'exec', '-i', '-u', 'git', container, '/opt/gitlab/embedded/bin/ruby', '-rsocket', '-e',
-               's=TCPSocket.new("127.0.0.1", Integer(ARGV[0])); '
-               't=Thread.new { IO.copy_stream(STDIN, s); s.close_write }; '
+               's=TCPSocket.new("127.0.0.1", Integer(ARGV[0])); ' +
+               't=Thread.new { IO.copy_stream(STDIN, s); s.close_write }; ' +
                'IO.copy_stream(s, STDOUT); t.kill', str(port)]
 
     class Connection(socketserver.BaseRequestHandler):

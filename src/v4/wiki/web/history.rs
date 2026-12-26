@@ -48,7 +48,9 @@ impl Revision {
 }
 
 pub(super) struct Header<'a> {
-    pub url: &'a str,
+    pub page_url: &'a str,
+    pub history_url: &'a str,
+    pub diff_url: &'a str,
     pub base: &'a str,
     pub http: &'a str,
     pub ssh: &'a str,
@@ -104,7 +106,8 @@ pub(super) async fn table(
     let ids = commits.into_iter().map(|(sha, _)| sha).collect::<Vec<_>>();
     let details = refs::commits(repo, &ids).await?;
     let mut rows = String::new();
-    let url = escape(header.url);
+    let page_url = escape(header.page_url);
+    let diff_url = escape(header.diff_url);
     for (index, sha) in ids.iter().enumerate() {
         let commit = details.get(sha).ok_or_else(missing)?;
         let number = count - pagination.offset() as i64 - index as i64;
@@ -112,9 +115,9 @@ pub(super) async fn table(
         let author = escape(commit["author_name"].as_str().unwrap_or_default());
         let time = time(commit)?;
         rows.push_str(&format!(r#"<tr>
-<td data-label="Version"><a href="{url}?version_id={sha}&amp;version_number={number}">v{number}</a></td>
+<td data-label="Version"><a href="{page_url}?version_id={sha}&amp;version_number={number}">v{number}</a></td>
 <td data-label="Author">{author}</td>
-<td data-label="Diff"><div class="commit-content"><a title="{message}" href="{url}/diff?version_id={sha}">{message}</a></div></td>
+<td data-label="Diff"><div class="commit-content"><a title="{message}" href="{diff_url}?version_id={sha}">{message}</a></div></td>
 <td data-label="Last updated">{time}</td>
 </tr>"#));
     }

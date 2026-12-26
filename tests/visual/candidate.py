@@ -60,26 +60,27 @@ if __name__ == '__main__':
                     raise RuntimeError('candidate fixture differs from CE')
                 fixture_file = root / 'fixture.json'
                 fixture_file.write_text(json.dumps({'forge': metadata}))
-                cfg_file = root / 'config.json'
-                cfg_file.write_text(json.dumps(config))
+                # Pass credentials over a fresh pipe to each child, outside its
+                # arguments, environment and on-disk fixture artifacts.
+                credentials = json.dumps(config).encode('utf-8')
                 with open(f'/proc/{app.pid}/exe', 'rb') as image:
                     sha = hashlib.file_digest(image, 'sha256').hexdigest()
                 with binary.open('rb') as image:
                     if hashlib.file_digest(image, 'sha256').hexdigest() != sha:
                         raise RuntimeError('server is running a different executable')
                 subprocess.run([sys.executable, here / 'capture.py', '--side', 'forge', '--revision', args.revision,
-                                '--config', cfg_file, '--fixture', fixture_file, '--output', args.output, '--suite', args.suite,
+                                '--config', '/dev/stdin', '--fixture', fixture_file, '--output', args.output, '--suite', args.suite,
                                 '--locale', args.locale,
                                 *(['--controls-only'] if args.controls_only else []),
                                 *(['--local-origin-only', '--require-pass'] if args.local_origin_only else []),
                                 *(['--stock-project'] if args.stock_project else []),
                                 *(['--stock-shell'] if args.stock_shell else []),
-                                *(['--pages', *args.pages] if args.pages else [])], env=env, check=True)
+                                *(['--pages', *args.pages] if args.pages else [])], input=credentials, env=env, check=True)
                 if args.with_journeys:
-                    subprocess.run([sys.executable, here / 'journeys.py', '--side', 'forge', '--config', cfg_file,
+                    subprocess.run([sys.executable, here / 'journeys.py', '--side', 'forge', '--config', '/dev/stdin',
                                     '--fixture', fixture_file, '--output', args.output / 'journeys.json',
                                     *(['--stock-shell'] if args.stock_shell else []),
-                                    *(['--local-origin-only', '--require-pass'] if args.local_origin_only else [])], env=env, check=True)
+                                    *(['--local-origin-only', '--require-pass'] if args.local_origin_only else [])], input=credentials, env=env, check=True)
                 manifest_file = args.output / ('controls.json' if args.controls_only else 'capture.json')
                 report = json.loads(manifest_file.read_text())
                 report['executable_sha256'] = sha

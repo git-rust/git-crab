@@ -131,12 +131,44 @@ The command trusts the declared versions, times and counts. It verifies file siz
 
 Maintain one mapping per `(source_instance, source_type, source_id)`. Record the target ID from the API. For issues and merge requests, also record the source and target project IDs and IIDs. Keep current and previous paths, group ancestry, membership scopes, role levels and expiration dates. Give each source instance a distinct namespace root.
 
-1. Export accounts with [export-accounts.sql](../scripts/export-accounts.sql). Use `import-accounts --source-instance ce-lab` with the resulting NDJSON. Map known accounts with `--existing`. Prepare `users.tsv` with one numeric source user ID and one existing GitCrab username per row, separated by a tab.
+1. Export accounts with [export-accounts.sql](../scripts/export-accounts.sql). Use `import-accounts --source-instance ce-lab` with the resulting NDJSON. Map known accounts with `--existing`. Check how it treats [restricted accounts](#restricted-accounts). Prepare `users.tsv` with one numeric source user ID and one existing GitCrab username per row, separated by a tab.
 2. Choose a local owner. Use `import-groups` with the extracted `tree/groups` directory, `--source-root` and `--users`. Import the repositories, then apply direct project roles with `import-project-members`. Check [membership behavior](../tests/import_members.py) after an interrupted import, a replay and a local revocation.
 3. Use [export-project-identities.sql](../scripts/export-project-identities.sql) and `prepare-export-relation` to recover IDs missing from portable exports of labels, milestones, issues and merge requests. Require an unambiguous match from the same snapshot. Import dependencies before references. Use `audit-project-export` to compare counts with surviving import records. List missing and unsupported objects separately. Before switching, run the [strict check](#check-that-nothing-was-lost).
 4. Verify old and new URLs and Git refs after any transfer through `PUT /api/v4/projects/:id/transfer`. Check group redirects separately. Numeric IDs can already belong to unrelated target projects. Update clients to use the map unless you preserve the source IDs.
 
+### Restricted accounts
+
+`import-accounts` keeps the authors of old issues, comments and pipelines without giving them access.
+
+| Account in the snapshot | Result on the target |
+| --- | --- |
+| Active user | New account without credentials |
+| Active user listed in `--existing` | The named local account |
+| Active external user | As above, with the external flag |
+| Blocked, banned or deactivated user, bot, service account or the ghost user | Blocked account with a display name only |
+| Restricted account whose name GitCrab does not accept, such as `GitLab-Security-Bot` | Reported by ID and left out |
+| Restricted account with the name of a local account | The import stops |
+
+List a restricted author in `--existing` to choose another name. The import creates that name as a blocked account or uses a local account that is already blocked. It refuses an active one. Accounts are matched by source instance and ID, never by email.
+
+The printed mapping contains restricted authors, so the same `users.tsv` works for issues and merge requests. The member importers leave them out. The group, SSH key and deploy key importers refuse them as owners, also when an imported deploy key is added to another project. Transfer personal projects of restricted users before the freeze, because `run-migration` refuses such an owner.
+
+Repeat the account import from the final snapshot. It blocks each local account whose source account became restricted, ends its browser sessions and stops if the account is an administrator. It never unblocks an account. An administrator does that on the target. The summary counts an account as `kept restricted` when the snapshot calls it active but an earlier import restricted it, whether or not an administrator has unblocked it since.
+
+Several source instances can share one local account through `--existing`. If one of them restricts the account, it receives no new memberships, SSH keys or deploy keys from any of them. Its imported records keep their author.
+
 ### Accounts and credentials
+
+Passwords, second factors and tokens stay on the source. Go through this list for the rehearsal and repeat it after the cutover and after each restore. Record names, counts and results only.
+
+| Credential | Action | Must work | Must fail |
+| --- | --- | --- | --- |
+| Password and MFA | Send each active user through a new password and a new second factor | Sign-in with both factors | Sign-in as a restricted author, sign-in without the second factor |
+| SSH keys | Import the public keys and compare usage and expiry | Fetch with a valid key | Expired, signing-only and revoked keys, any key of a restricted author |
+| Personal access tokens | Reissue with the same scopes and an expiry date | A call within the scope | A write with a read-only token, the old token |
+| OAuth applications | Register again and replace the client ID and secret | A new consent | The old secret, a revoked grant |
+| Deploy keys and tokens | Import the keys and issue new tokens | A fetch from the project | A push with a read-only key, another private project |
+| Runners | Register again and remove the old registration | A job with matching tags | The old runner token |
 
 - Export public SSH keys with [export-account-ssh-keys.sql](../scripts/export-account-ssh-keys.sql). Pass `-v username=alice` to both account and key export scripts to restrict the sample. Use `import-ssh-keys` with the same `--source-instance`. Compare owner, fingerprint, creation time, use and expiration. Verify that a [valid authentication key](../tests/import_ssh_keys.py) reads the expected refs and that signing-only, expired and revoked keys cannot authenticate. Repeat after restore.
 - Reissue personal access tokens on the target. CE and GitCrab use different stored token representations. Test `api`, `read_api`, `read_repository` and `write_repository` over REST and Git HTTP as the same user. Check denied writes, expired credentials, revocations and access to unrelated private projects.
@@ -415,39 +447,51 @@ The report holds counts, reasons and digests without titles or user names. `--de
 
 ### Run the project imports together
 
-`run-migration` takes the manifest that you approved, runs the importers above in dependency order and resumes after an interruption. It covers accounts, groups, repositories with their source project IDs, direct members, labels, milestones, issues, releases, fork links and merge requests. Stop GitCrab first. The command holds the exclusive database lease and refuses a live target.
+`run-migration` reads the approved manifest and runs the existing importers in dependency order. Keep the snapshot immutable and stop GitCrab. The coordinator holds the exclusive database lease. The target stays private.
 
-Place the inputs in the snapshot directory and list each one in `capture.json` before you run `plan-migration`. The command reads only listed files with matching digests.
+List the inputs in `capture.json` before running `plan-migration`. Include the instance-wide `accounts.ndjson`, optional `existing-accounts.tsv` and each top-level group's export in `groups/ROOT_ID/`. Place the following inputs under `projects/PROJECT_ID/`. Supply the record counts and storage totals for that project in the inventory. Each directory must contain exactly the listed files.
 
-| Path in the snapshot | Content |
+| Input | Purpose |
 | --- | --- |
-| `accounts.ndjson` | Output of `scripts/export-accounts.sql` |
-| `existing-accounts.tsv` | Optional mapping of source user IDs to existing local accounts |
-| `groups/ROOT_ID/` | `tree/groups` from the export of each top-level group |
-| `projects/PROJECT_ID/project.bundle` | Repository bundle with a HEAD |
-| `projects/PROJECT_ID/tree/` | `tree/project` from the project export, with IDs restored by `prepare-export-relation` |
+| `project.bundle` | Git repository with HEAD. The coordinator preserves the source project ID and reserves the old project path as an alias when the target path differs. |
+| `tree/` | Prepared `tree/project` relations for members, labels, milestones, issues, releases, merge requests and policy fields. Fork links come from the manifest. |
+| `project.json` | Optional project API response for `project_policies`. Include it when the export lacks complete policy fields. The final strict audit uses the same file. |
+| `deploy-keys.ndjson`, `protected-branches.ndjson` | Role-only branch rules and deploy keys. Supply `protected-tags.ndjson` for tag rules. When keys have branch exceptions include `protected-branches-full.ndjson` as well. |
+| `lfs/` | Project-local Git LFS client layout. Include only the objects for this repository. |
+| `uploads.ndjson` and `uploads/` | Original attachment IDs, owners and files in the exported directory structure. |
+| `secure-files.json` and `secure/` | Secure-file inventory and authenticated downloads. |
+| `generic.ndjson` and `generic-files/`, `npm.ndjson` and `npm-files/` | Package metadata and payloads named by source file ID. |
+| `project.wiki.bundle` | Wiki with its original `tree/project_feature.ndjson`. |
+| `snippets.ndjson` and `snippets/ID.bundle` | One private snippet per line with `id`, `project_id`, `author_id`, `title`, optional `description`, `visibility`, `created_at` and `updated_at`. |
+| `registry-repositories.ndjson` | Rails repository metadata. Restore and verify blobs and access on the external registry separately. |
+| `ci-variables.json` | Private project variable snapshot in the format of `import-ci-variables`. Keep permissions at 0600. |
+| `schedules.ndjson` | Schedule exports with mapped owners. Use mode 0600 for this snapshot. Schedules remain disabled. |
+| `ci-history.ndjson`, `ci-history-files/`, optional `pipeline-variables.json` | Terminal pipelines, job files and private historical variables. The coordinator preserves schedule, pipeline and job IDs. |
+
+Use the formats described in the individual importer sections. If the manifest declares a supported type but lacks the required export, inspect `remaining` in the report. A missing companion file, an unexpected byte change or a conflicting target stops the run. Prepare a corrected snapshot and a new approved manifest on a clean target when the inputs must change.
 
 ```sh
 approved=$(sha256sum < migration-manifest.json | cut -d' ' -f1)
-gitcrab run-migration --manifest migration-manifest.json --approved-sha256 "$approved" \
-  --snapshot ./snapshot --repos ./repositories --group-owner alice --plan
-gitcrab run-migration --manifest migration-manifest.json --approved-sha256 "$approved" \
-  --snapshot ./snapshot --repos ./repositories --group-owner alice --report run-1.json
+migrate() {
+  gitcrab run-migration --manifest migration-manifest.json --approved-sha256 "$approved" \
+    --snapshot ./snapshot --repos ./repositories --group-owner alice "$@"
+}
+migrate --plan
+migrate --report run-1.json
+migrate --verify-only --report verification.json
 ```
 
-`--plan` prints the steps without opening the target. After a failure, fix the cause and repeat the command with a new report name. Finished steps are not repeated. The command refuses to resume if the manifest, the GitCrab build, the storage path or an input changed, or if somebody edited or deleted imported refs, records, fork links or merge request sources. It also stops if the direct members of an imported project or group, or the groups a project is shared with, differ from the approved snapshot in either direction. This includes memberships that a separate import added. It checks the approved digest before it opens the target.
+`--plan` prints the ordered steps with target paths and prerequisites without opening the database. After an interruption repeat the import with a new report name. The coordinator verifies the build, storage path, approved files, mappings, refs, aliases, grants, receipts and completed imports before starting the next step. It checks bytes as well as metadata. A change to a completed step requires investigation. Never delete checkpoints to force a retry.
 
-At the end it runs the [strict check](#check-that-nothing-was-lost) for each project and requires private visibility. The report lists `remaining` imports per project, such as LFS files, packages and CI history. Run them with the commands in this guide.
-
-The report also repeats the `findings` of the plan, for example webhooks that need new secrets or a fork whose parent is outside the plan. Resolve each one or accept the loss, then name it in every later run:
+The report lists decisions from the manifest, for example webhooks that require new secrets or a fork whose parent is outside the plan. It also identifies skipped direct group memberships by source group and membership ID. For `unmapped_group_member`, review the account: its mapping may be missing, or the target keeps it blocked although the snapshot calls it active. For `restricted_group_member`, review the role or eligibility. Accepting a loss grants no access. Repeat every accepted decision on each invocation.
 
 ```sh
-gitcrab run-migration ... --accept-finding fork_parent_outside_plan:alice/demo
+migrate --verify-only --report reviewed.json \
+  --accept-finding fork_parent_outside_plan:alice/demo \
+  --accept-finding restricted_group_member:3/10
 ```
 
-The report also lists skipped direct group memberships. For each one, the subject is `GROUP_ID/MEMBERSHIP_ID` from the source. Review the account mapping for `unmapped_group_member` and the role or eligibility for `restricted_group_member`. GitCrab never upgrades a Guest to a higher role. To accept a specific loss, include its decision on every run, for example `--accept-finding restricted_group_member:3/10`. Accepting a loss grants no access.
-
-The status `verified` requires that no import remains and that you accepted every finding. You can then start the cutover rehearsal. The command never changes visibility, DNS or traffic.
+Only an explicit `--verify-only` pass can set `ready_for_rehearsal` to true. It requires the current schema, an existing run, every checkpoint, successful audits, no remaining imports and an explicit decision on every finding. It never imports pending data or creates checkpoints. Keep the private report with the manifest digest. The coordinator never changes DNS, enables deliveries or directs traffic.
 
 Project IDs, IIDs and paths from the manifest are preserved. Issues and merge requests get new global IDs. Use the receipts or `--details` to map them. A fork link needs the fork owner's access to the parent project. A merge request from a fork needs the target owner's access to the fork.
 

@@ -187,7 +187,9 @@ if __name__ == "__main__":
     parser.add_argument("--registry", required=True, type=Path)
     args = parser.parse_args()
     binary = args.registry.resolve()
-    assert re.search(r"\bv4\.43\.0-gitlab\b", subprocess.check_output([binary, "--version"], text=True))
+    version = subprocess.check_output([binary, "--version"], text=True)
+    if not re.search(r"\bv4\.43\.0-gitlab\b", version):
+        raise AssertionError("Unexpected registry version")
     with tempfile.TemporaryDirectory(prefix="forge-oci-registry-") as directory:
         root, env = Path(directory), os.environ.copy()
         key, cert = credentials(root, "registry")

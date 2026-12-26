@@ -83,7 +83,8 @@ def check_address_preferences(page, context, browser, base, outbox, alice_passwo
     addresses = context.request.get(base + "/api/v4/user/emails").json()
     promoted = next(row for row in addresses if row["email"] == address)
     assert promoted["confirmed_at"] is not None
-    assert context.request.delete(base + f"/api/v4/user/emails/{promoted['id']}", headers=origin).status == 204
+    delete_status = context.request.delete(base + f"/api/v4/user/emails/{promoted['id']}", headers=origin).status
+    assert delete_status == 204, delete_status
 
 
 def check_scoped_notifications(page, context, base):
@@ -189,7 +190,8 @@ def exercise(root, env):
                 linked = next(row for row in addresses if row["email"] == ADDRESS)
                 assert linked["confirmed_at"] is None
                 email_api = base + f"/api/v4/user/emails/{linked['id']}"
-                assert peer.request.delete(email_api, headers=origin).status == 404
+                delete_status = peer.request.delete(email_api, headers=origin).status
+                assert delete_status == 404, delete_status
                 denied = alice.request.post(base + profile.SETTINGS, headers=origin | {"Accept": "application/json"},
                                             form={"_method": "put", "user[public_email]": ADDRESS})
                 assert denied.json()["status"] == "error"

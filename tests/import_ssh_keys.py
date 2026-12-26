@@ -10,6 +10,23 @@ import tempfile
 import smoke
 
 
+def write_snapshot(snapshot, rows):
+    # Match the public export schema and keep even the intermediate file owner-only.
+    fields = {'id', 'user_id', 'title', 'key', 'fingerprint_sha256', 'usage_type', 'type',
+              'created_at', 'expires_at', 'last_used_at', 'state', 'user_type', 'external',
+              'isolated_organization'}
+    for row in rows:
+        key = row.get('key')
+        if row.keys() - fields or (key is not None and (
+                not key.startswith(('ssh-', 'ecdsa-', 'sk-')) or len(key.splitlines()) != 1)):
+            raise ValueError('expected a public SSH key export')
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=snapshot.parent, delete=False) as out:
+        for row in rows:
+            json.dump(row, out)
+            out.write('\n')
+    os.replace(out.name, snapshot)
+
+
 def exercise(root, account_snapshot, fixture):
     account, = [json.loads(line) for line in account_snapshot.read_text().splitlines()]
     source = [json.loads(line) for line in (fixture / 'source.ndjson').read_text().splitlines()]
@@ -34,9 +51,6 @@ def exercise(root, account_snapshot, fixture):
 
     def import_keys(check=True):
         return cli('import-ssh-keys', '--source-instance', 'ce-lab', '--source', snapshot, check=check)
-
-    def keys_snapshot(rows):
-        snapshot.write_text(''.join(json.dumps(row) + '\n' for row in rows))
 
     def response(base, path, credential, verb='GET', data=None, status=200):
         code, content = smoke.api(base, path, credential, verb, data)
@@ -66,15 +80,15 @@ def exercise(root, account_snapshot, fixture):
     with smoke.cluster(live, env) as dsn:
         env['DATABASE_URL'] = dsn
         owner = smoke.auth('owner', cli('create-user', 'owner').stdout.decode().strip())
-        keys_snapshot(source)
+        write_snapshot(snapshot, source)
         assert import_keys(check=False).returncode != 0 and sql_count('ssh_keys') == 0
         cli('import-accounts', '--source-instance', 'ce-lab', '--source', account_snapshot)
         username = account['username']
         credentials = smoke.auth(username, cli('rotate-token', username).stdout.decode().strip())
 
-        keys_snapshot([auth_key, signing_key | {'fingerprint_sha256': 'incorrect'}])
+        write_snapshot(snapshot, [auth_key, signing_key | {'fingerprint_sha256': 'incorrect'}])
         assert import_keys(check=False).returncode != 0 and sql_count('ssh_keys') == 0
-        keys_snapshot(source + [expired_key] + restricted)
+        write_snapshot(snapshot, source + [expired_key] + restricted)
         with ThreadPoolExecutor(max_workers=2) as pool:
             first, second = pool.map(lambda _: import_keys(), range(2))
         assert sum(b'3 imported' in outcome.stderr for outcome in (first, second)) == 1

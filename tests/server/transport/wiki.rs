@@ -130,6 +130,7 @@ fn syncs_the_first_wiki_push_over_ssh_with_rest_and_key_revocation() {
         json!({"name": "project", "visibility": "private", "initialize_with_readme": true}),
     );
     let prefix = format!("/api/v4/projects/{}", project["id"].as_i64().unwrap());
+    let pushed = format!("{prefix}/wikis/New%20Page");
     let page = format!("{prefix}/wikis/New-Page");
     let (port, known_hosts) = git_ssh::listen_info(root);
     let owner_key = git_ssh::SshKey::register(root, "owner", api);
@@ -155,13 +156,16 @@ fn syncs_the_first_wiki_push_over_ssh_with_rest_and_key_revocation() {
     checked(git(&client).args(["commit", "-m", "First page over SSH"]));
     checked(ssh(&client).args(["push", "origin", "HEAD:main"]));
     let first = revision(&owner_account, &client, "HEAD");
-    assert_eq!(api.get(&page)["content"], json!("from OpenSSH\n"));
+    assert_eq!(api.get(&pushed)["content"], json!("from OpenSSH\n"));
+    api.expect("GET", &page, None, 404);
     let refs = String::from_utf8(checked(git(root).args(["ls-remote", &http, "HEAD"]))).unwrap();
     assert_eq!(refs.split_whitespace().next(), Some(first.as_str()));
-    api.put(&page, json!({"content": "updated from REST\n"}));
+    let saved = api.put(&pushed, json!({"content": "updated from REST\n"}));
+    assert_eq!(saved["slug"], "New-Page");
     checked(ssh(&client).args(["pull", "--ff-only"]));
+    assert!(!client.join("New Page.md").exists());
     assert_eq!(
-        fs::read_to_string(client.join("New Page.md")).unwrap(),
+        fs::read_to_string(client.join("New-Page.md")).unwrap(),
         "updated from REST\n"
     );
     let stable = revision(&owner_account, &client, "HEAD");
@@ -171,7 +175,7 @@ fn syncs_the_first_wiki_push_over_ssh_with_rest_and_key_revocation() {
     api.expect("POST", &format!("{prefix}/archive"), None, 201);
     let refs = String::from_utf8(checked(ssh(root).args(["ls-remote", &address, "HEAD"]))).unwrap();
     assert!(refs.contains(&stable));
-    fs::write(client.join("New Page.md"), "after archive\n").unwrap();
+    fs::write(client.join("New-Page.md"), "after archive\n").unwrap();
     checked(git(&client).args(["commit", "-am", "Edit archived wiki"]));
     denied(ssh(&client).args(["push", "origin", "HEAD:main"]), "");
     assert_eq!(api.get(&page)["content"], json!("updated from REST\n"));

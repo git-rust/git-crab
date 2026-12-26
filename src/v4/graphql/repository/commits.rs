@@ -241,12 +241,28 @@ pub(super) async fn branch_names(
     offset: i32,
     limit: i32,
 ) -> Result<Vec<String>> {
-    Ok(reference_names(&repository.repo)
+    if pattern.len() > 1024 {
+        return Err(Error::new("Branch search pattern is too long"));
+    }
+    let wildcard = regex::escape(pattern).replace(r"\*", ".*");
+    let matcher = regex::Regex::new(&format!("^{wildcard}$"))?;
+    let mut names = reference_names(&repository.repo)
         .await
         .map_err(graphql_error)?
         .into_iter()
         .filter_map(|name| name.strip_prefix("refs/heads/").map(str::to_owned))
-        .filter(|name| name.contains(pattern))
+        .filter(|name| matcher.is_match(name))
+        .collect::<Vec<_>>();
+    // Git returns sorted refs. CE moves the matching default branch to
+    // the front before applying the caller's offset.
+    if let Some(i) = names
+        .iter()
+        .position(|name| name == &repository.default_branch)
+    {
+        names[..=i].rotate_right(1);
+    }
+    Ok(names
+        .into_iter()
         .skip(offset.max(0) as usize)
         .take(limit.clamp(0, 100) as usize)
         .collect())

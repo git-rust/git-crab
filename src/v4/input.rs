@@ -6,6 +6,19 @@ use axum::{
 };
 use serde::de::DeserializeOwned;
 
+/// Decode one JSON parameter object, never Serde's positional struct form.
+/// Keep Axum's default request budget even when called from a larger route,
+/// retain the JSON nesting limit and reject trailing input.
+pub(crate) fn json_object<T: DeserializeOwned>(raw: &[u8]) -> Option<T> {
+    if raw.len() > 2 * 1024 * 1024 || !raw.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    let mut decoder = serde_json::Deserializer::from_slice(raw);
+    let params = T::deserialize(&mut decoder).ok()?;
+    decoder.end().ok()?;
+    Some(params)
+}
+
 /// GitLab v4 accepts a URL-encoded form or JSON for these write endpoints.
 pub(crate) struct Input<T>(pub T);
 
@@ -169,5 +182,34 @@ mod tests {
         assert_eq!(input.actions.len(), 2);
         assert_eq!(input.actions[0].content, "first+line");
         assert_eq!(input.actions[1].file_path, "b");
+    }
+}
+
+#[cfg(test)]
+mod object_tests {
+    use super::json_object;
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Params {
+        id: u64,
+    }
+
+    #[test]
+    fn accepts_one_object_and_preserves_field_validation() {
+        assert_eq!(json_object::<Params>(br#" {"id":5} "#).unwrap().id, 5);
+        for raw in [
+            r#"[5]"#,
+            r#"{"id":5} {}"#,
+            r#"{"id":5,"id":6}"#,
+            r#"{"id":5,"extra":false}"#,
+            r#"{"id":"5"}"#,
+        ] {
+            assert!(json_object::<Params>(raw.as_bytes()).is_none());
+        }
+        let large = format!(r#"{{"id":5}}{}"#, " ".repeat(2 * 1024 * 1024));
+        assert!(json_object::<Params>(large.as_bytes()).is_none());
+        let nested = format!(r#"{{"id":{}0{}}}"#, "[".repeat(130), "]".repeat(130));
+        assert!(json_object::<serde_json::Value>(nested.as_bytes()).is_none());
     }
 }

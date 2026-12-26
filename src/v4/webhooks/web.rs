@@ -17,10 +17,10 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2_hmac::Sha256;
 use sqlx::{FromRow, Postgres, Transaction};
 use std::{collections::BTreeMap, fmt::Write as _};
 use uuid::Uuid;

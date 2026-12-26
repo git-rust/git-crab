@@ -570,7 +570,26 @@ async fn list(
         .last()
         .filter(|_| if previous { cursor.is_some() } else { extra })
     {
-        response_headers.insert("x-next-cursor", Cursor::header(last, order, false)?);
+        let next = Cursor::header(last, order, false)?;
+        let mut link = app.origin.clone();
+        link.set_path(uri.path());
+        let parameters = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+            .filter(|(key, _)| {
+                !matches!(
+                    key.trim_end_matches("[]"),
+                    "cursor" | "private_token" | "access_token" | "job_token"
+                )
+            });
+        link.query_pairs_mut()
+            .extend_pairs(parameters)
+            .append_pair("cursor", next.to_str().map_err(internal)?);
+        response_headers.insert(
+            header::LINK,
+            format!("<{link}>; rel=\"next\"")
+                .parse()
+                .map_err(internal)?,
+        );
+        response_headers.insert("x-next-cursor", next);
     }
     if let Some(first) = rows
         .first()
@@ -696,9 +715,7 @@ impl Row {
             "confidential":self.confidential,"hidden":false,"user_discussions_count":self.note_count,
             "namespace":{"id":self.project_number,"kind":"project","full_path":self.project_path,"name":self.project_name},
         });
-        if let Some(values) = body.as_object_mut()
-            && !fields.is_empty()
-        {
+        if let Some(values) = body.as_object_mut() {
             values.retain(|name, _| {
                 matches!(name.as_str(), "id" | "iid" | "global_id" | "title")
                     || fields.contains(name)

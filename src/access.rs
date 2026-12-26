@@ -8,6 +8,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
+use std::io::Write;
 use uuid::Uuid;
 
 pub(crate) const PERSONAL_TOKEN_SCOPES: &[&str] = &[
@@ -103,7 +104,11 @@ pub async fn issue_token(db: &PgPool, user: &str, replace: bool) -> Result<()> {
             }
         );
     }
-    println!("{token}");
+    // The operator CLI returns the credential once on stdout. Keep it out
+    // of diagnostics and propagate pipe failures without printing the value.
+    let mut output = std::io::stdout().lock();
+    writeln!(output, "{token}")?;
+    output.flush()?;
     Ok(())
 }
 

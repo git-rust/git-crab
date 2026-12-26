@@ -14,6 +14,16 @@ import lfs
 import smoke
 
 
+@contextlib.contextmanager
+def shared_lock(directory):
+    lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(lock)
+
+
 def wait_for(check):
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
@@ -75,9 +85,7 @@ def exercise(root):
             package=b"registry-size"*69
             assert lfs.request(base+"/api/v4"+scope+"/packages/generic/probe/1/file",credentials["owner"],"PUT",package)[0]==201
             # Keep the shared writer lock across simultaneous requests and a server restart.
-            lock=os.open(bare,os.O_RDONLY|os.O_DIRECTORY)
-            fcntl.flock(lock,fcntl.LOCK_SH)
-            locks.callback(os.close, lock)
+            locks.enter_context(shared_lock(bare))
             def schedule(_):
                 return smoke.api(base,"/api/v4"+scope+"/housekeeping",credentials["owner"],"POST")[0]
             with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:

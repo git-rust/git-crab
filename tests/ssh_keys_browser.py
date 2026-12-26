@@ -134,12 +134,15 @@ def exercise(root, env):
                             page.get_by_role("button", name="Copy SSH key").press("Enter")
                             assert page.evaluate("navigator.clipboard.readText()") == expected_public_key
                             assert peer.goto(details).status == 404
-                            assert peer.request.delete(details, headers={"Origin": base}).status == 404
-                            assert session.request.delete(details, headers={"Origin": "https://other.test"}).status == 403
+                            delete_status = peer.request.delete(details, headers={"Origin": base}).status
+                            assert delete_status == 404, delete_status
+                            delete_status = session.request.delete(details, headers={"Origin": "https://other.test"}).status
+                            assert delete_status == 403, delete_status
                             with browser_context(browser, base, size, foreign_requests) as guest:
                                 attempt = guest.request.get(details, headers={"Accept": "text/html"}, max_redirects=0)
                                 assert attempt.status == 302 and attempt.headers["location"] == "/users/sign_in"
-                                assert guest.request.delete(details, headers={"Origin": base}).status == 401
+                                delete_status = guest.request.delete(details, headers={"Origin": base}).status
+                                assert delete_status == 401, delete_status
 
                         accessed = repository_access()
                         assert accessed.returncode == 0 and b"refs/heads/main" in accessed.stdout

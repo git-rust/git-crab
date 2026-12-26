@@ -85,8 +85,10 @@ exec {shlex.quote(shutil.which("flock"))} "$@"
                 assert create(kind,"absent-source","missing")[0]==400
                 for user,code in [("reader",403),("outsider",404)]:
                     assert create(kind,"forbidden",user=user)[0]==code
-                    assert delete(kind,"main",user)==code
-                assert delete(kind,"missing")==404
+                    delete_status = delete(kind,"main",user)
+                    assert delete_status == code, delete_status
+                delete_status = delete(kind,"missing")
+                assert delete_status == 404, delete_status
             branch=model.branches.create({"branch":"api/ветка","ref":old})
             assert branch.commit["id"]==old and branch.merged
             tag=model.tags.create({"tag_name":"релиз/v1","ref":branch.name,"message":"  build one\nline two  "})
@@ -106,18 +108,22 @@ exec {shlex.quote(shutil.which("flock"))} "$@"
                     results=list(pool.map(lambda sha:create(kind,"contended",sha)[0],[tip,old]))
                 assert sorted(results)==[201,400], (kind,results)
                 assert create(kind,"contended",json.loads(api(prefix+kind+"/contended")[1])["commit"]["id"])[0]==400
-                assert delete(kind,"contended")==204
-            assert delete("branches","main","alice")==400
+                delete_status = delete(kind,"contended")
+                assert delete_status == 204, delete_status
+            delete_status = delete("branches","main","alice")
+            assert delete_status == 400, delete_status
             assert git("ls-remote",remote,"main").split()[0]==tip
             assert create("branches","moved",old)[0]==201
-            assert delayed(lambda:delete("branches","moved"),lambda:git("push",remote,tip+":refs/heads/moved"))==400
+            delete_status = delayed(lambda:delete("branches","moved"),lambda:git("push",remote,tip+":refs/heads/moved"))
+            assert delete_status == 400, delete_status
             assert git("ls-remote",remote,"refs/heads/moved").split()[0]==tip
             def protect():
                 assert api(native+"/protected-branches","PUT",{"pattern":"locked/*"})[0]==204
             assert delayed(lambda:create("branches","locked/later")[0],protect)==400
             assert not git("ls-remote",remote,"refs/heads/locked/*")
             assert create("tags","locked/later")[0]==201
-            assert delete("tags","locked/later")==204
+            delete_status = delete("tags","locked/later")
+            assert delete_status == 204, delete_status
             manager=gitlab.Gitlab(base,private_token=v4.token(users["alice"])).projects.get(model.id).protectedtags
             assert not manager.list()
             protected=manager.create({"name":"distribution/*"})
@@ -137,8 +143,10 @@ exec {shlex.quote(shutil.which("flock"))} "$@"
             assert model.tags.get("distribution/stable").protected
             assert create("tags","distribution/dev-one")[0]==201
             assert create("tags","forbidden/stable",user="alice")[0]==400
-            assert delete("tags","distribution/stable")==400
-            assert delete("tags","distribution/stable","alice")==204
+            delete_status = delete("tags","distribution/stable")
+            assert delete_status == 400, delete_status
+            delete_status = delete("tags","distribution/stable","alice")
+            assert delete_status == 204, delete_status
             for invalid in ["main","refs/tags/nested",tip+"-release"]:
                 assert create("tags",invalid,user="alice")[0]==400
             assert create("branches","distribution/untouched")[0]==201

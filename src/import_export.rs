@@ -39,6 +39,18 @@ impl Options {
     }
 }
 
+/// Receipts of every importer share this identifier, so all of them accept the same form.
+pub(crate) fn validate_source_instance(source_instance: &str) -> Result<()> {
+    ensure!(
+        (1..=128).contains(&source_instance.len())
+            && source_instance
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+        "invalid source-instance identifier"
+    );
+    Ok(())
+}
+
 pub fn read_rows(path: &Path, mut visit: impl FnMut(&[u8], usize) -> Result<()>) -> Result<()> {
     const LIMIT: u64 = 32 * 1024 * 1024;
     const LINE: u64 = 1024 * 1024;
@@ -74,4 +86,44 @@ pub fn read_rows(path: &Path, mut visit: impl FnMut(&[u8], usize) -> Result<()>)
 
 pub fn fingerprint(value: &impl serde::Serialize) -> Result<Vec<u8>> {
     Ok(Sha256::digest(serde_json::to_vec(value)?).to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_instance_identifiers_keep_one_form() {
+        let longest = "a".repeat(128);
+        for valid in [
+            "a",
+            "7",
+            "ce-lab",
+            "ce_lab",
+            "gitlab.example.com",
+            "CE",
+            &longest,
+        ] {
+            assert!(validate_source_instance(valid).is_ok(), "{valid:?}");
+        }
+        let too_long = "a".repeat(129);
+        for invalid in [
+            "",
+            " ",
+            "ce lab",
+            "ce-lab\n",
+            "\tce",
+            "ce/lab",
+            "ce:80",
+            "caf\u{e9}",
+            &too_long,
+        ] {
+            let error = validate_source_instance(invalid).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "invalid source-instance identifier",
+                "{invalid:?}"
+            );
+        }
+    }
 }

@@ -49,6 +49,16 @@ impl Comparison<'_> {
     }
 }
 
+/// Prefer refs (including hex-named branches) over unambiguous commit prefixes.
+pub(super) async fn resolve_revision(repo: &Repo, name: &str) -> WebResult<String> {
+    match tree::resolve(repo, Some(name)).await {
+        Err(WebError(StatusCode::NOT_FOUND, _)) if name.len() < 40 => {
+            super::web_repository::resolve_sha(repo, name).await
+        }
+        result => result,
+    }
+}
+
 pub(super) async fn get(
     State(app): State<App>,
     headers: HeaderMap,
@@ -56,7 +66,7 @@ pub(super) async fn get(
     Query(q): Query<Compare>,
 ) -> WebResult<Response> {
     let (project, mut repo) = readable_repository_for_content(&app, &headers, &id).await?;
-    let to = tree::resolve(&repo, Some(&q.to)).await?;
+    let to = resolve_revision(&repo, &q.to).await?;
     let other = q.from_project_id.filter(|n| *n != project.api_id);
     let url = app
         .origin
@@ -67,13 +77,13 @@ pub(super) async fn get(
     if let Some(number) = other {
         let base_id = super::forks::comparison_member(&app, repo.id, &repo.actor, number).await?;
         let base = Repo::authorized(&app, repo.actor.clone(), base_id, Permission::Read)?;
-        from = tree::resolve(&base, Some(&q.from)).await?;
+        from = resolve_revision(&base, &q.from).await?;
         // Resolve each name in its own repository before combining object stores.
         let (stage, path) = comparison_view(&repo, &base).await?;
         repo.path = path;
         _scratch = stage;
     } else {
-        from = tree::resolve(&repo, Some(&q.from)).await?;
+        from = resolve_revision(&repo, &q.from).await?;
     }
     let response = render(&repo, from, to, url, other, &q).await?;
     if let Some(n) = other {

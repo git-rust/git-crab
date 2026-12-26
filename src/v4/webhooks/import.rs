@@ -4,8 +4,7 @@ use crate::{
         remote::Fetch,
         secrets::{Key, Scope},
     },
-    import_accounts::validate_source_instance,
-    import_export::{self, fingerprint, read_rows},
+    import_export::{self, fingerprint, read_rows, validate_source_instance},
 };
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};

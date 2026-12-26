@@ -28,7 +28,7 @@ fn private_request(
         ]);
     }
     let (observed, reply) = request(base, path, &options);
-    assert_eq!(observed, status, "{path}");
+    assert_eq!(observed, status, "unexpected private API status");
     serde_json::from_str(&reply).expect("valid JSON response")
 }
 
@@ -152,7 +152,7 @@ fn rotates_ci_key_offline_and_resumes_after_database_commit() {
             let resource = private_request(base, &path, &headers, None, 200);
             assert!(
                 resource[field].as_str() == Some(expected),
-                "secret changed at {path}"
+                "rotation changed the requested secret"
             );
         }
         let log = fs::read(root.join("app.log")).unwrap();

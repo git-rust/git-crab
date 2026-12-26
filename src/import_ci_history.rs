@@ -1,8 +1,8 @@
 mod variables;
 
 use crate::{
-    backup, ci::secrets::Key, import_accounts, import_export,
-    import_export::records::advance_identity_sequence, projects::git,
+    backup, ci::secrets::Key, import_export, import_export::records::advance_identity_sequence,
+    projects::git,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
@@ -776,7 +776,7 @@ async fn link_child(
 }
 
 pub async fn run(db: &PgPool, options: CiHistoryOptions) -> Result<()> {
-    import_accounts::validate_source_instance(&options.source_instance)?;
+    import_export::validate_source_instance(&options.source_instance)?;
     let mut report = Report::default();
     let mut pipelines = BTreeMap::new();
     let mut identities = BTreeMap::new();

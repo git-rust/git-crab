@@ -4,9 +4,9 @@ use super::{
     serve, wait_for,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2_hmac::Sha256;
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
@@ -307,7 +307,7 @@ fn replays_uncommitted_delivery_once_and_resends_recorded_http_failure_on_reques
         201,
     );
     let project_path = format!("/api/v4/projects/{}", project["id"]);
-    let signing_key = [51; 32];
+    let signing_key = rand::random::<[u8; 32]>();
     let hook = api(
         &base,
         &format!("{project_path}/hooks"),

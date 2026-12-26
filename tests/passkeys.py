@@ -105,8 +105,10 @@ def exercise(root,env):
                                     headers={"Origin": base, "Authorization": smoke.auth("alice", credential),
                                              "Cookie": "forge_session="+cookie})
 
-                assert remove(token, live_cookie, password).status == 401
-                assert remove(replacement, stale_cookie, "wrong password").status == 422
+                delete_status = remove(token, live_cookie, password).status
+                assert delete_status == 401, delete_status
+                delete_status = remove(replacement, stale_cookie, "wrong password").status
+                assert delete_status == 422, delete_status
                 page.reload()
                 expect(page.get_by_role("cell",name="API removal test device")).to_be_visible()
                 removed = remove(replacement, stale_cookie, password)

@@ -46,7 +46,7 @@ def exercise(root,old):
         basic={name:smoke.auth(name,t) for name,t in tokens.items()}
         with smoke.application(live,env) as base:
             gl=gitlab.Gitlab(base,private_token=tokens["owner"])
-            project=gl.projects.create({"name":"code","initialize_with_readme":True})
+            gl.projects.create({"name":"code","initialize_with_readme":True})
             old_id=json.loads(smoke.api(base,"/api/ssh-keys",basic["owner"],"POST",{"title":"Before upgrade","public_key":old_pub})[1])["id"]
         smoke.BINARY=new
         with smoke.application(live,env) as base:

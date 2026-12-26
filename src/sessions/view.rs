@@ -66,6 +66,11 @@ pub(super) fn response(status: StatusCode, html: String) -> Response {
     ], Html(html)).into_response()
 }
 
+// CE mounts the footer language switcher from the sign-in and registration
+// entries only. Pages without either load the sign-in entry. Its other parts
+// need elements that these pages do not have.
+const LANGUAGE_SWITCHER: &str = "pages.sessions.new";
+
 pub(super) enum Page {
     SignIn,
     Register,
@@ -90,10 +95,16 @@ pub(super) fn frame(
             &["main", "pages.sessions", "pages.sessions.new"],
         ),
         Page::Register => ("registrations:new", &["main", "pages.registrations.new"]),
-        Page::RequestPassword => ("passwords:new", &["main", "pages.passwords.new"]),
-        Page::ResetPassword => ("passwords:edit", &["main"]),
-        Page::Unlock => ("devise:unlocks:new", &["main"]),
-        Page::Passkey => ("sessions:passkeys", &["main", "pages.sessions"]),
+        Page::RequestPassword => (
+            "passwords:new",
+            &["main", "pages.passwords.new", LANGUAGE_SWITCHER],
+        ),
+        Page::ResetPassword => ("passwords:edit", &["main", LANGUAGE_SWITCHER]),
+        Page::Unlock => ("devise:unlocks:new", &["main", LANGUAGE_SWITCHER]),
+        Page::Passkey => (
+            "sessions:passkeys",
+            &["main", "pages.sessions", LANGUAGE_SWITCHER],
+        ),
     };
     let scripts = crate::stock_ce_assets::scripts(entries);
     let layout = FORM

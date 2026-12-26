@@ -104,7 +104,7 @@ Append `--native-report ce PATH` or `--native-report forge PATH` to the catalog 
 
 ## GraphQL
 
-Use `graphql` 16.11.0 and TypeScript 4.1.5 from the reference checkout. Set `CE_URL` and `FORGE_URL` to the disposable servers with introspection enabled. Use the same `CE_CAPTURE` as the REST catalog. Compare field types, nullability and arguments with the operations imported by each browser entry point.
+Use `graphql` 16.11.0, TypeScript 4.1.5 and `@vue/compiler-sfc` 3.5.43 from the reference checkout. The catalog loads the Vue parser from the same `node_modules` directory as TypeScript. Set `CE_URL` and `FORGE_URL` to the disposable servers with introspection enabled. Use the same `CE_CAPTURE` as the REST catalog. Compare field types, nullability and arguments with the operations imported by each browser entry point.
 
 ```sh
 mkdir -p "$OUT"

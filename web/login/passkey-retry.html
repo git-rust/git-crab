@@ -1,0 +1,8 @@
+<div class="gl-flex gl-flex-col gl-gap-3" data-testid="passkey-retry">
+<h2 class="gl-text-center gl-text-size-h2">{{title}}</h2>
+<form action="/users/passkeys/sign_in" accept-charset="UTF-8" method="post">
+<input type="hidden" name="remember_me" value="{{remember}}">
+<button type="submit" class="gl-button btn btn-block btn-md btn-confirm"><span class="gl-button-text">{{try-again}}</span></button>
+</form>
+<a class="gl-button btn btn-block btn-md btn-default" href="/users/sign_in"><span class="gl-button-text">{{back}}</span></a>
+</div>

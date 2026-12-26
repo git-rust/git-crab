@@ -283,7 +283,7 @@ pub(super) fn parameters<T: DeserializeOwned>(
             .deserialize_bytes(body)
             .map_err(|_| bad())
     } else {
-        serde_json::from_slice(body).map_err(|_| bad())
+        crate::v4::input::json_object(body).ok_or_else(bad)
     }
 }
 

@@ -37,16 +37,26 @@ async fn existing(
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(q): Query<Options>,
-) -> WebResult<Json<Value>> {
+) -> Result<Json<Value>, super::input::WriteError> {
     let (project, repo) = readable_repository(&app, &headers, &id).await?;
     if q.sha.is_some() && q.content_ref.is_some() {
-        return Err(bad_request("sha, content_ref are mutually exclusive"));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"sha, content_ref are mutually exclusive"})),
+        )
+            .into());
     }
     if q.reference.is_some() && q.dry_run_ref.is_some() {
-        return Err(bad_request("ref, dry_run_ref are mutually exclusive"));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"ref, dry_run_ref are mutually exclusive"})),
+        )
+            .into());
     }
     let sha = tree::resolve(&repo, q.content_ref.as_deref().or(q.sha.as_deref())).await?;
-    validate(&app, &repo, &project, &q, Some(&sha), None).await
+    validate(&app, &repo, &project, &q, Some(&sha), None)
+        .await
+        .map_err(Into::into)
 }
 
 async fn submitted(

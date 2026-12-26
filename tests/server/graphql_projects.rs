@@ -45,6 +45,15 @@ fn project_cursors_counts_and_mutations_recheck_access() {
         assert!(reply.get("errors").is_none(), "{reply}");
         reply["data"].clone()
     };
+    for argument in ["", ", trending: true", ", trending: false"] {
+        let query = format!(
+            r#"{{ projects(first: 1, search: "zz-compat-no-results"{argument}) {{ nodes {{ fullPath }} }} }}"#
+        );
+        assert_eq!(
+            graph("", &query, json!({})),
+            json!({"projects":{"nodes":[]}})
+        );
+    }
     let metadata = api(&owner, "/api/v4/version", None, 200);
     assert_eq!(api(&peer, "/api/v4/metadata", None, 200), metadata);
     for path in ["/api/v4/version", "/api/v4/metadata"] {

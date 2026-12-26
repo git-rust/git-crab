@@ -33,12 +33,21 @@ pub(crate) use web_assets::routes as web_asset_routes;
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .merge(assets::routes())
+        .route("/groups/{id}/releases", get(group_list))
         .route("/projects/{id}/releases", get(list).post(create))
         .route(
             "/projects/{id}/releases/{tag}",
             get(one).put(edit).delete(remove),
         )
         .route("/projects/{id}/releases/permalink/latest", get(latest))
+        .route(
+            "/projects/{id}/releases/permalink/latest/assets/links",
+            get(latest),
+        )
+        .route(
+            "/projects/{id}/releases/permalink/latest/assets/links/{link}",
+            get(latest),
+        )
 }
 
 const FIELDS: &str = "r.id,r.api_id,r.tag_name,r.name,r.description,r.author,a.api_id AS author_id,r.created_at,r.released_at,r.commit_sha";
@@ -73,17 +82,17 @@ struct ReleaseView<'a> {
     milestones: Vec<Value>,
 }
 impl Release {
-    fn view<'a>(
-        &'a self,
+    fn view(
+        &self,
         app: &App,
         project: &Project,
-        commits: &'a HashMap<String, Value>,
+        commits: &HashMap<String, Value>,
         related: assets::Related,
-    ) -> WebResult<ReleaseView<'a>> {
+    ) -> WebResult<PublishedRelease> {
         let url = web_assets::release_url(app, project, Some(&self.tag_name))?;
         let project_path = format!("{}/{}", project.owner, project.name);
         let sources = release_sources(app, &project_path, &self.tag_name)?;
-        Ok(ReleaseView {
+        let view = ReleaseView {
             assets: json!({"count":sources.len()+related.links.len(),"sources":sources,"links":related.links}),
             milestones: related.milestones,
             tag_name: &self.tag_name,
@@ -100,6 +109,12 @@ impl Release {
                 .get(&self.commit_sha)
                 .ok_or_else(|| internal("release commit not found"))?,
             _links: json!({"self":url.as_str()}),
+        };
+        Ok(PublishedRelease {
+            id: self.id,
+            data: serde_json::to_value(view).map_err(internal)?,
+            paths: related.paths,
+            editable: false,
         })
     }
     async fn detail(
@@ -108,16 +123,15 @@ impl Release {
         project: &Project,
         repo: &Repo,
         db: &mut PgConnection,
-    ) -> WebResult<Value> {
+    ) -> WebResult<PublishedRelease> {
         let commits = refs::commits(repo, std::slice::from_ref(&self.commit_sha)).await?;
         let mut related = assets::related(app, project, db, std::slice::from_ref(self)).await?;
-        serde_json::to_value(self.view(
+        self.view(
             app,
             project,
             &commits,
             related.remove(&self.id).unwrap_or_default(),
-        )?)
-        .map_err(internal)
+        )
     }
 }
 
@@ -206,12 +220,19 @@ async fn one(
     let release = lookup(&mut tx, project.id, &tag, false).await?;
     let result = release.detail(&app, &project, &repo, &mut tx).await?;
     tx.commit().await.map_err(internal)?;
-    Ok(Json(result))
+    Ok(Json(result.data))
 }
+
+#[derive(Deserialize)]
+struct LatestPath {
+    id: String,
+    link: Option<String>,
+}
+
 async fn latest(
     State(app): State<App>,
     headers: HeaderMap,
-    Path(id): Path<String>,
+    Path(LatestPath { id, link }): Path<LatestPath>,
     OriginalUri(uri): OriginalUri,
 ) -> WebResult<Response> {
     let (project, _) = readable_release_repository(&app, &headers, &id).await?;
@@ -228,6 +249,12 @@ async fn latest(
             "releases",
             &tag,
         ]);
+    if link.is_some() || uri.path().ends_with("/assets/links") {
+        url.path_segments_mut()
+            .map_err(|_| internal("invalid origin"))?
+            .extend(["assets", "links"])
+            .extend(link);
+    }
     append_latest_query(&mut url, &uri);
     Ok((StatusCode::FOUND, [(header::LOCATION, url.as_str())]).into_response())
 }
@@ -246,8 +273,12 @@ async fn latest_tag(db: &sqlx::PgPool, project: Uuid) -> WebResult<String> {
 fn forwarded_query_pairs(
     uri: &axum::http::Uri,
 ) -> impl Iterator<Item = (Cow<'_, str>, Cow<'_, str>)> {
-    url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-        .filter(|(key, _)| !matches!(key.as_ref(), "order_by" | "private_token" | "access_token"))
+    url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()).filter(|(key, _)| {
+        !matches!(
+            key.as_ref(),
+            "order_by" | "private_token" | "access_token" | "job_token"
+        )
+    })
 }
 
 fn append_latest_query(url: &mut url::Url, uri: &axum::http::Uri) {
@@ -255,6 +286,101 @@ fn append_latest_query(url: &mut url::Url, uri: &axum::http::Uri) {
         url.query_pairs_mut().append_pair(&key, &value);
     }
 }
+#[derive(Deserialize)]
+struct GroupQuery {
+    #[serde(flatten)]
+    page: Pagination,
+    sort: Option<String>,
+    #[serde(default, deserialize_with = "super::boolean")]
+    simple: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct GroupRelease {
+    project_number: i64,
+    #[sqlx(flatten)]
+    release: Release,
+}
+
+async fn group_list(
+    State(app): State<App>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Path(id): Path<String>,
+    Query(query): Query<GroupQuery>,
+) -> WebResult<Response> {
+    let actor = viewer(&app, &headers).await?;
+    let page = query.page.validate()?;
+    let direction = match query.sort.as_deref() {
+        None | Some("desc") => "DESC",
+        Some("asc") => "ASC",
+        _ => return Err(bad_request("Use asc or desc")),
+    };
+    let mut tx = issues::snapshot(&app.db).await?;
+    let group = super::groups::planning(&mut tx, &actor, &id).await?;
+    // Apply the same restrictions as readable_release_repository before counting or paging.
+    let scope = format!(
+        "{FROM} JOIN forge_visible_projects($1) p ON p.id=r.project_id
+        JOIN projects x ON x.id=p.id WHERE forge_project_in_group(p.id,$2)
+        AND forge_repository_code_readable(p.id,$1)
+        AND (x.releases_access_level='enabled' OR
+          (x.releases_access_level='private' AND greatest(p.direct_level,p.group_level)>=10))"
+    );
+    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
+        .bind(&actor)
+        .bind(group.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+    let rows: Vec<GroupRelease> = sqlx::query_as(&format!(
+        "SELECT {FIELDS},p.api_id AS project_number {scope}
+         ORDER BY r.released_at {direction},r.api_id {direction} LIMIT $3 OFFSET $4"
+    ))
+    .bind(&actor)
+    .bind(group.id)
+    .bind(i64::from(page.size))
+    .bind(page.offset() as i64)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let mut result = vec![Value::Null; rows.len()];
+    let mut projects: HashMap<i64, Vec<(usize, Release)>> = HashMap::new();
+    for (index, row) in rows.into_iter().enumerate() {
+        let r = row.release;
+        if query.simple {
+            result[index] = json!({"name":r.name,"tag_name":r.tag_name,"description":r.description,
+                "created_at":r.created_at,"released_at":r.released_at,"upcoming_release":r.released_at>Utc::now()});
+        } else {
+            projects
+                .entry(row.project_number)
+                .or_default()
+                .push((index, r));
+        }
+    }
+    // Batch Git and asset reads by repository, preserving the global release order.
+    for (number, rows) in projects {
+        let project =
+            super::find_from_connection(&mut *tx, &actor, &number.to_string(), VISIBLE_PROJECTS)
+                .await?;
+        let (project, repo) = open_repository(&app, actor.clone(), project)?;
+        let (indexes, releases): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        let mut related = assets::related(&app, &project, &mut tx, &releases).await?;
+        let ids: Vec<_> = releases.iter().map(|r| r.commit_sha.clone()).collect();
+        let commits = refs::commits(&repo, &ids).await?;
+        for (index, r) in indexes.into_iter().zip(releases) {
+            let view = r.view(
+                &app,
+                &project,
+                &commits,
+                related.remove(&r.id).unwrap_or_default(),
+            )?;
+            result[index] = view.data;
+        }
+    }
+    tx.commit().await.map_err(internal)?;
+    page.response(&app.origin, &uri, result, total as u64)
+}
+
 #[derive(Deserialize)]
 struct QueryList {
     #[serde(flatten)]
@@ -318,6 +444,8 @@ pub(super) struct ReleaseFilter<'a> {
 pub(super) struct PublishedRelease {
     pub(super) id: Uuid,
     pub(super) data: Value,
+    // GraphQL exposes directAssetPath separately from the REST representation.
+    pub(super) paths: HashMap<i64, String>,
     pub(super) editable: bool,
 }
 
@@ -373,19 +501,16 @@ pub(super) async fn read_page(
     let commits = refs::commits(&repo, &ids).await?;
     let mut rows = Vec::with_capacity(releases.len());
     for r in releases {
-        let view = r.view(
+        let mut view = r.view(
             app,
             &project,
             &commits,
             related.remove(&r.id).unwrap_or_default(),
         )?;
-        rows.push(PublishedRelease {
-            id: r.id,
-            data: serde_json::to_value(view).map_err(internal)?,
-            editable: policy
-                .as_ref()
-                .is_some_and(|p| p.can_create(r.tag_name.as_bytes(), repo.permission.level())),
-        });
+        view.editable = policy
+            .as_ref()
+            .is_some_and(|p| p.can_create(r.tag_name.as_bytes(), repo.permission.level()));
+        rows.push(view);
     }
     Ok((total, start, rows))
 }
@@ -497,10 +622,10 @@ async fn create(
 ) -> WebResult<(StatusCode, Json<Value>)> {
     input.validate()?;
     let writer = Writer::load(&app, &headers, &id).await?;
-    let (_, result) = create_release(&app, &writer, input)
+    let result = create_release(&app, &writer, input)
         .await
         .map_err(WriteFailure::http)?;
-    Ok((StatusCode::CREATED, Json(result)))
+    Ok((StatusCode::CREATED, Json(result.data)))
 }
 
 pub(super) async fn create_for_graphql(
@@ -516,22 +641,16 @@ pub(super) async fn create_for_graphql(
         .await
         .map_err(WriteFailure::Access)?;
     input.validate()?;
-    let (id, data) = create_release(app, &writer, input).await?;
-    Ok((
-        writer.project,
-        PublishedRelease {
-            id,
-            data,
-            editable: true,
-        },
-    ))
+    let mut row = create_release(app, &writer, input).await?;
+    row.editable = true;
+    Ok((writer.project, row))
 }
 
 async fn create_release(
     app: &App,
     writer: &Writer,
     input: NewRelease,
-) -> Result<(Uuid, Value), WriteFailure> {
+) -> Result<PublishedRelease, WriteFailure> {
     let repo = &writer.repo;
     let full = refs::write::new_name(repo, "refs/tags/", &input.tag_name).await?;
     {
@@ -604,7 +723,7 @@ async fn create_release(
     if result.is_err() {
         retire_pending(app, repo, id).await;
     }
-    result.map(|value| (id, value))
+    result
 }
 
 async fn store_release(
@@ -615,7 +734,7 @@ async fn store_release(
     full: &str,
     oid: &str,
     sha: &str,
-) -> Result<Value, WriteFailure> {
+) -> Result<PublishedRelease, WriteFailure> {
     let repo = &writer.repo;
     let mut tx = app.db.begin().await.map_err(internal)?;
     writer.check(&mut tx, &input.tag_name).await?;
@@ -658,7 +777,7 @@ async fn store_release(
         repo,
         &release,
         "create",
-        Some(&result["commit"]),
+        Some(&result.data["commit"]),
     )
     .await?;
     tx.commit().await.map_err(internal)?;
@@ -782,11 +901,11 @@ async fn edit_release(
         &writer.repo,
         &saved,
         "update",
-        Some(&result["commit"]),
+        Some(&result.data["commit"]),
     )
     .await?;
     tx.commit().await.map_err(internal)?;
-    Ok(result)
+    Ok(result.data)
 }
 async fn remove(
     State(app): State<App>,
@@ -809,9 +928,6 @@ pub(super) async fn remove_release(
         .await
         .map_err(WriteFailure::http)?;
     let release = lookup(&mut tx, writer.repo.id, tag, true).await?;
-    let response = release
-        .detail(app, &writer.project, &writer.repo, &mut tx)
-        .await?;
     sqlx::query("INSERT INTO release_pin_journal(release_id,project_id) VALUES($1,$2)")
         .bind(release.id)
         .bind(writer.repo.id)
@@ -823,18 +939,21 @@ pub(super) async fn remove_release(
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+    let response = release
+        .detail(app, &writer.project, &writer.repo, &mut tx)
+        .await?;
     webhook::emit(
         app,
         &mut tx,
         &writer.repo,
         &release,
         "delete",
-        Some(&response["commit"]),
+        Some(&response.data["commit"]),
     )
     .await?;
     tx.commit().await.map_err(internal)?;
     retire_pending(app, &writer.repo, release.id).await;
-    Ok(response)
+    Ok(response.data)
 }
 
 // The caller holds the exclusive repository lock and has recorded the tag

@@ -296,6 +296,7 @@ impl Command {
         let unless = |read_only: bool| if read_only { RequireCurrent } else { Migrate };
         match self {
             Self::ImportRepository(options) => unless(options.read_only()),
+            Self::RunMigration(options) => unless(options.verify_only),
             Self::ImportProtectedBranches(options) => unless(options.read_only()),
             Self::ImportForks(options) => unless(options.read_only()),
             Self::ImportMergeSettings(options) => unless(options.read_only()),
@@ -340,7 +341,6 @@ impl Command {
             | Self::ImportLabels(_)
             | Self::ImportMilestones(_)
             | Self::ImportIssues(_)
-            | Self::RunMigration(_)
             | Self::Serve { .. } => Migrate,
         }
     }
@@ -514,6 +514,9 @@ async fn run() -> Result<()> {
         );
     let rotation = matches!(&args.command, Command::RotateCiVariableKey { .. });
     let mut lease = backup::lease(&db, maintenance || offline_import || rotation).await?;
+    if let (Command::RunMigration(options), Some(source)) = (&args.command, &migration) {
+        options.check_target(&db, source).await?;
+    }
     schema::prepare(&db, schema_access).await?;
     match args.command {
         Command::CreateUser { username } => access::issue_token(&db, &username, false).await?,
@@ -778,7 +781,7 @@ async fn run() -> Result<()> {
                 .route("/assets/login/{name}", get(sessions::asset))
                 .route(
                     "/users/passkeys/sign_in",
-                    post(sessions::passkeys::authenticate).get(sessions::passkeys::login_redirect),
+                    post(sessions::passkeys::authenticate).get(sessions::passkeys::login_page),
                 )
                 .route("/-/profile/passkeys/new", get(sessions::passkeys::enroll))
                 .route("/-/profile/passkeys", post(sessions::passkeys::create))
@@ -822,6 +825,8 @@ async fn run() -> Result<()> {
                     "/{owner}/{project}/-/merge_requests",
                     get(web::review_index).post(v4::web_repository::stock_merge_request::form::create),
                 )
+                // The CE list router adds a slash when writing search and tab URLs.
+                .route("/{owner}/{project}/-/merge_requests/", get(web::review_index))
                 .route("/{owner}/{project}/-/packages", get(web::package_index))
                 .route("/{owner}/{project}/-/work_items", get(web::issue_index))
                 .route("/{owner}/{project}/-/issues", get(web::issue_index))

@@ -606,7 +606,7 @@ pub async fn restore(
     separate_paths(source, repos)?;
     let snapshot = read_manifest(source)?;
     if let Some(schema) = snapshot.database_schema {
-        let latest = sqlx::migrate!()
+        let latest = gitcrab_schema::migrator()
             .iter()
             .map(|migration| migration.version)
             .max()

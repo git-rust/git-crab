@@ -1,7 +1,7 @@
 use super::{Pagination, input::Input, issues::Context, profiles};
 use crate::{
     App,
-    access::{WebError, WebResult, authenticated_v4, identify_v4, internal, lock_token, missing},
+    access::{WebError, WebResult, authenticated_v4, internal, lock_token, missing},
 };
 use axum::{
     Extension, Json, Router,
@@ -19,6 +19,15 @@ use uuid::Uuid;
 enum Kind {
     Issue,
     MergeRequest,
+    ReviewNote,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    project: String,
+    iid: i64,
+    note: Option<i64>,
+    award: Option<i64>,
 }
 
 impl Kind {
@@ -26,18 +35,21 @@ impl Kind {
         match self {
             Self::Issue => "issue_awards",
             Self::MergeRequest => "review_awards",
+            Self::ReviewNote => "review_note_awards",
         }
     }
     fn key(self) -> &'static str {
         match self {
             Self::Issue => "issue_id",
             Self::MergeRequest => "review_id",
+            Self::ReviewNote => "note_id",
         }
     }
     fn name(self) -> &'static str {
         match self {
             Self::Issue => "Issue",
             Self::MergeRequest => "MergeRequest",
+            Self::ReviewNote => "Note",
         }
     }
     fn select(self) -> String {
@@ -52,18 +64,25 @@ impl Kind {
         self,
         conn: &mut sqlx::PgConnection,
         ctx: &Context,
-        iid: i64,
+        path: &Target,
     ) -> WebResult<i64> {
-        let query=match self {
+        let query = match self {
             Self::Issue => "SELECT id FROM forge_readable_issues($1,$2) WHERE iid=$3",
             Self::MergeRequest => "SELECT r.api_id FROM reviews r JOIN forge_readable_projects($1) p ON p.id=r.project_id
-                WHERE r.project_id=$2 AND r.iid=$3"
+                WHERE r.project_id=$2 AND r.iid=$3",
+            Self::ReviewNote => "SELECT c.id FROM review_comments c JOIN reviews r ON r.id=c.review_id
+                JOIN forge_readable_projects($1) p ON p.id=r.project_id
+                WHERE r.project_id=$2 AND r.iid=$3 AND c.id=$4
+                  AND forge_merge_requests_available(p.id,$1)",
         };
-        sqlx::query_scalar(query)
+        let mut read = sqlx::query_scalar(query)
             .bind(&ctx.actor)
             .bind(ctx.project.id)
-            .bind(iid)
-            .fetch_optional(conn)
+            .bind(path.iid);
+        if matches!(self, Self::ReviewNote) {
+            read = read.bind(path.note);
+        }
+        read.fetch_optional(conn)
             .await
             .map_err(internal)?
             .ok_or_else(missing)
@@ -86,10 +105,11 @@ impl Kind {
 pub(super) fn routes() -> Router<App> {
     let mut router = Router::new();
     for (segment, kind) in [
-        ("issues", Kind::Issue),
-        ("merge_requests", Kind::MergeRequest),
+        ("issues/{iid}", Kind::Issue),
+        ("merge_requests/{iid}", Kind::MergeRequest),
+        ("merge_requests/{iid}/notes/{note}", Kind::ReviewNote),
     ] {
-        let root = format!("/projects/{{project}}/{segment}/{{iid}}/award_emoji");
+        let root = format!("/projects/{{project}}/{segment}/award_emoji");
         router = router
             .route(&root, get(list).post(create).layer(Extension(kind)))
             .route(
@@ -122,14 +142,14 @@ async fn list(
     State(app): State<App>,
     Extension(kind): Extension<Kind>,
     headers: HeaderMap,
-    Path((project, iid)): Path<(String, i64)>,
+    Path(path): Path<Target>,
     OriginalUri(uri): OriginalUri,
     Query(paging): Query<Pagination>,
 ) -> WebResult<Response> {
-    let ctx = Context::reader(&app, &headers, &project).await?;
+    let ctx = Context::reader(&app, &headers, &path.project).await?;
     let page = paging.validate()?;
     let mut tx = super::issues::snapshot(&app.db).await?;
-    let target = kind.visible(&mut tx, &ctx, iid).await?;
+    let target = kind.visible(&mut tx, &ctx, &path).await?;
     let total: i64 = sqlx::query_scalar(&format!(
         "SELECT count(*) FROM {} WHERE {}=$1",
         kind.table(),
@@ -163,11 +183,12 @@ async fn detail(
     State(app): State<App>,
     Extension(kind): Extension<Kind>,
     headers: HeaderMap,
-    Path((project, iid, id)): Path<(String, i64, i64)>,
+    Path(path): Path<Target>,
 ) -> WebResult<Json<Value>> {
-    let ctx = Context::reader(&app, &headers, &project).await?;
+    let ctx = Context::reader(&app, &headers, &path.project).await?;
     let mut tx = super::issues::snapshot(&app.db).await?;
-    let target = kind.visible(&mut tx, &ctx, iid).await?;
+    let target = kind.visible(&mut tx, &ctx, &path).await?;
+    let id = path.award.ok_or_else(missing)?;
     let row = kind.award(&mut tx, target, id).await?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(row.json(&app, kind)))
@@ -277,29 +298,38 @@ pub(super) async fn toggle_work_item(
 async fn write_scope(
     app: &App,
     headers: &HeaderMap,
-    project: &str,
-    iid: i64,
+    path: &Target,
     kind: Kind,
 ) -> WebResult<(sqlx::Transaction<'static, sqlx::Postgres>, String, i64)> {
-    let actor = identify_v4(&app.db, headers).await?;
-    let ctx = Context::reader(app, headers, project).await?;
+    let (actor, token) = authenticated_v4(&app.db, headers).await?;
+    let ctx = Context::reader_for(app, actor.clone(), &path.project).await?;
     let mut tx = app.db.begin().await.map_err(internal)?;
     super::groups::lock_shared(&mut tx).await?;
+    super::lifecycle::writable(&mut tx, ctx.project.id).await?;
     let table = match kind {
         Kind::Issue => "issues",
-        Kind::MergeRequest => "reviews",
+        Kind::MergeRequest | Kind::ReviewNote => "reviews",
     };
     // Serialize the per-user and distinct-name limits with reactions on this target.
     sqlx::query(&format!(
         "SELECT FROM {table} WHERE project_id=$1 AND iid=$2 FOR UPDATE"
     ))
     .bind(ctx.project.id)
-    .bind(iid)
+    .bind(path.iid)
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    let target = kind.visible(&mut tx, &ctx, iid).await?;
+    lock_token(&mut tx, &actor, &token).await?;
+    let target = kind.visible(&mut tx, &ctx, path).await?;
+    if matches!(kind, Kind::ReviewNote) {
+        sqlx::query("SELECT FROM review_comments WHERE id=$1 FOR SHARE")
+            .bind(target)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?
+            .ok_or_else(missing)?;
+    }
     Ok((tx, actor, target))
 }
 
@@ -307,10 +337,10 @@ async fn create(
     State(app): State<App>,
     Extension(kind): Extension<Kind>,
     headers: HeaderMap,
-    Path((project, iid)): Path<(String, i64)>,
+    Path(path): Path<Target>,
     Input(input): Input<NewAward>,
 ) -> WebResult<Response> {
-    let (mut tx, actor, target) = write_scope(&app, &headers, &project, iid, kind).await?;
+    let (mut tx, actor, target) = write_scope(&app, &headers, &path, kind).await?;
     let name = canonical_name(&input.name).ok_or_else(missing)?;
     let id = insert_award(&mut tx, kind, target, &actor, name)
         .await?
@@ -352,9 +382,10 @@ async fn remove(
     State(app): State<App>,
     Extension(kind): Extension<Kind>,
     headers: HeaderMap,
-    Path((project, iid, id)): Path<(String, i64, i64)>,
+    Path(path): Path<Target>,
 ) -> WebResult<StatusCode> {
-    let (mut tx, actor, target) = write_scope(&app, &headers, &project, iid, kind).await?;
+    let (mut tx, actor, target) = write_scope(&app, &headers, &path, kind).await?;
+    let id = path.award.ok_or_else(missing)?;
     let row = kind.award(&mut tx, target, id).await?;
     if row.username != actor {
         return Err(WebError(

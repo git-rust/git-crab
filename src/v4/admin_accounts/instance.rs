@@ -238,6 +238,24 @@ async fn block(
     Ok((StatusCode::CREATED, Json(changed)).into_response())
 }
 
+/// Block an account and end its browser sessions.
+pub(crate) async fn suspend(conn: &mut PgConnection, username: &str) -> sqlx::Result<()> {
+    // CE keeps personal tokens, but a browser must sign in again after unblock.
+    for statement in [
+        "UPDATE accounts SET blocked=true WHERE username=$1",
+        "DELETE FROM browser_sessions WHERE username=$1",
+        "DELETE FROM browser_remember_tokens WHERE username=$1",
+        "DELETE FROM account_totp_challenges WHERE account_id=(SELECT api_id FROM accounts WHERE username=$1)",
+        "INSERT INTO ci_schedule_owner_checks(owner) VALUES($1) ON CONFLICT DO NOTHING",
+    ] {
+        sqlx::query(statement)
+            .bind(username)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn set_blocked(
     conn: &mut PgConnection,
     me: &Actor,
@@ -267,26 +285,14 @@ pub(super) async fn set_blocked(
     if old == blocked {
         return Ok(false);
     }
-    sqlx::query("UPDATE accounts SET blocked=$2 WHERE api_id=$1")
-        .bind(id)
-        .bind(blocked)
-        .execute(&mut *conn)
-        .await
-        .map_err(internal)?;
     if blocked {
-        // CE keeps personal tokens, but a browser must sign in again after unblock.
-        for statement in [
-            "DELETE FROM browser_sessions WHERE username=$1",
-            "DELETE FROM browser_remember_tokens WHERE username=$1",
-            "DELETE FROM account_totp_challenges WHERE account_id=(SELECT api_id FROM accounts WHERE username=$1)",
-            "INSERT INTO ci_schedule_owner_checks(owner) VALUES($1) ON CONFLICT DO NOTHING",
-        ] {
-            sqlx::query(statement)
-                .bind(&name)
-                .execute(&mut *conn)
-                .await
-                .map_err(internal)?;
-        }
+        suspend(conn, &name).await.map_err(internal)?;
+    } else {
+        sqlx::query("UPDATE accounts SET blocked=false WHERE api_id=$1")
+            .bind(id)
+            .execute(&mut *conn)
+            .await
+            .map_err(internal)?;
     }
     audit(
         conn,

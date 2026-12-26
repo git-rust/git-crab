@@ -64,6 +64,7 @@ def exercise(root, env, base, user, token, peer_token, cleanup, *, forge_ui=Fals
         rows = call('GET', route)
         if len(rows) == 2 and all(job['status'] == 'manual' for job in rows):
             return sorted(rows, key=lambda row: row['name'])
+        return None
 
     rest_job, graphql_job = wait(manual)
     gid = f"gid://gitlab/Ci::Bridge/{graphql_job['id']}"

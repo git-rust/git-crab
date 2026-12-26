@@ -201,7 +201,9 @@ if __name__ == '__main__':
     parser.add_argument('--id', required=True, type=int)
     arguments = parser.parse_args()
     git = ['git', '-C', arguments.upstream]
-    assert subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip() == PIN
+    revision = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
+    if revision != PIN:
+        raise AssertionError(f'Unexpected upstream revision {revision}')
     subprocess.run(git + ['diff', '--quiet', 'HEAD', '--', SCHEMA_DIR], check=True)
     print(json.dumps(exercise(arguments, json.loads(arguments.ce.read_text()),
                               json.loads(arguments.peer_ce.read_text())), indent=2))

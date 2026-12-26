@@ -31,13 +31,14 @@ def container(name, args, env=None):
 
 
 def wait_for(test):
+    last_error = None
     for _ in range(150):
         try:
             if test(): return
-        except OSError:
-            pass
+        except OSError as error:
+            last_error = error
         time.sleep(.15)
-    raise TimeoutError("Disposable service did not reach expected state")
+    raise TimeoutError("Disposable service did not reach expected state") from last_error
 
 
 def run(options,root):

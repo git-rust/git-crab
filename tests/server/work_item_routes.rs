@@ -42,7 +42,7 @@ fn work_item_aliases_preserve_queries_and_private_namespace_access() {
             &format!("/api/v4{path}"),
             &["--header", &owner_api, "--json", &input],
         );
-        assert_eq!(status, 201, "{path}: {body}");
+        assert_eq!(status, 201, "unexpected creation status");
         serde_json::from_str::<Value>(&body).unwrap()
     };
     let group = post(
@@ -78,7 +78,7 @@ fn work_item_aliases_preserve_queries_and_private_namespace_access() {
             &format!("/api/v4/{route}?{query}"),
             &["--header", credential],
         );
-        assert_eq!(status, 200, "{route}: {body}");
+        assert_eq!(status, 200, "unexpected list status");
         serde_json::from_str::<Value>(&body).unwrap()
     };
     let listed = filtered("issues", &owner_api);
@@ -171,7 +171,7 @@ fn work_item_aliases_preserve_queries_and_private_namespace_access() {
         format!("{scope}/work_items{detail}"),
         format!("/api/v4{public_issues}/{}/activity", confidential["iid"]),
     ] {
-        assert_eq!(request(&base, &path, &[]).0, 404, "{path}");
+        assert_eq!(request(&base, &path, &[]).0, 404);
     }
     let (status, activity) = request(&base, &format!("{api}/activity"), &[]);
     assert_eq!(status, 200);
@@ -301,7 +301,7 @@ fn issue_edits_recheck_reporter_access_and_public_authorship() {
             args.extend(["--json", body]);
         }
         let (status, response) = request(&base, &format!("/api/v4{endpoint}"), &args);
-        assert_eq!(status, expected, "{method} {endpoint}: {response}");
+        assert_eq!(status, expected, "unexpected {method} status");
         serde_json::from_str::<Value>(&response).unwrap_or(Value::Null)
     };
     let post = |path: &str, input: Value| call(&owner, "POST", path, Some(input), 201);

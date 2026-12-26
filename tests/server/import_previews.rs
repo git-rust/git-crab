@@ -145,7 +145,7 @@ async fn read_only_commands_never_create_or_upgrade_a_schema() {
         "0"
     );
 
-    let mut older = sqlx::migrate!();
+    let mut older = gitcrab_schema::migrator();
     let total = older.migrations.len();
     older.migrations = older.migrations[..total - 3].to_vec().into();
     let mut connection = PgConnection::connect(db.dsn.as_str()).await.unwrap();

@@ -1,0 +1,65 @@
+name: Rust coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/coverage.yml
+      - scripts/coverage.py
+      - scripts/test_coverage.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: rustup component add llvm-tools-preview
+      - name: Test report generation
+        run: python3 scripts/test_coverage.py
+      - name: Collect unit, CLI, PostgreSQL, smoke and adapter coverage
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          python3 scripts/coverage.py "$RUNNER_TEMP/coverage"
+          cat "$RUNNER_TEMP/coverage/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rust-coverage
+          path: ${{ runner.temp }}/coverage/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: measure
+    if: >-
+      github.event_name != 'workflow_dispatch' && github.actor != 'dependabot[bot]' &&
+      (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      pull-requests: read
+      code-quality: write
+    steps:
+      # No source checkout or execution of PR code in the write-enabled job.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rust-coverage
+          path: ${{ runner.temp }}/coverage
+      - uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1
+        with:
+          file: ${{ runner.temp }}/coverage/cobertura.xml
+          language: Rust
+          label: code-coverage/rust

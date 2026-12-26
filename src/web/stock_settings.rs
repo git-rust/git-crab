@@ -246,7 +246,10 @@ pub(crate) async fn render(
     let (light, dark) = appearance.media();
     let html = format!(
         include_str!("../../web/settings/profile_stock.html"),
-        color_mode_script = appearance.color_mode_script(),
+        bootstrap_tag = format_args!(
+            r#"<script nonce="{nonce}">{color_mode_script}window.gon={bootstrap};window.gl={{onlySendDuoEvents:true,duoEvents:[]}};</script>"#,
+            color_mode_script = appearance.color_mode_script(),
+        ),
         appearance = appearance.classes(),
         light = light,
         dark = dark,
@@ -258,9 +261,7 @@ pub(crate) async fn render(
         lang = lang,
         title = title,
         page_id = page.id,
-        nonce = nonce,
         csrf_token = body.csrf_token.map_or_else(|| nonce.to_string(), escape),
-        bootstrap = bootstrap,
         locale_tag = locale_tag,
         entry = entry,
         sidebar = sidebar,

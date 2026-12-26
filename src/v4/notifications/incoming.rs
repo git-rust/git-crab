@@ -20,9 +20,9 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use chrono::Utc;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2_hmac::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub(super) fn address(key: &str) -> Option<String> {

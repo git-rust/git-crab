@@ -15,10 +15,10 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, SecondsFormat, Utc};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2_hmac::Sha256;
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use std::{
     collections::BTreeMap,
@@ -1205,8 +1205,12 @@ mod tests {
 
     #[test]
     fn signing_hashes_the_exact_json_bytes_with_the_event_id_and_timestamp() {
+        // Exercise the configured token format as well as the exact wire bytes.
+        // The known-answer vector uses 32 ASCII 'a' bytes.
+        let token = format!("whsec_{}", STANDARD.encode([b'a'; 32]));
+        let key = signing_key(&token).unwrap();
         assert_eq!(
-            signature(&[b'a'; 32], "event", "1700000000", br#"{"value":1}"#),
+            signature(&key, "event", "1700000000", br#"{"value":1}"#),
             "v1,hfWGJJ2DmYzfcmRBsDRvPhLIHLB5SF9+Y4pjKRX1xW0="
         );
     }

@@ -10,7 +10,6 @@ import sys
 import tempfile
 
 import archive
-from archive import ARCHES, require
 import registry
 
 REPO = "git-rust/git-crab"
@@ -22,7 +21,7 @@ def api(path):
 
 
 def check_quality(run, sha):
-    require(
+    archive.require(
         run["head_sha"] == sha
         and run["event"] == "push"
         and run["head_branch"] == "main"
@@ -32,15 +31,15 @@ def check_quality(run, sha):
 
 
 def check_tag(obj, sha):
-    require(
+    archive.require(
         obj is None or (obj["type"] == "commit" and obj["sha"] == sha),
         "Conflicting Git tag",
     )
 
 
 def check_inputs(sha, expected, version):
-    require(re.fullmatch("[0-9a-f]{40}", sha) and expected == sha, "Commit mismatch")
-    require(
+    archive.require(re.fullmatch("[0-9a-f]{40}", sha) and expected == sha, "Commit mismatch")
+    archive.require(
         version == archive.version()
         and re.fullmatch(r"\d+\.\d+\.\d+-alpha\.\d+", version),
         "Expected the alpha version from Cargo.toml",
@@ -51,14 +50,14 @@ def gate():
     env = os.environ
     sha, version = env["GITHUB_SHA"], env["VERSION"]
     check_inputs(sha, env["EXPECTED_SHA"], version)
-    require(
+    archive.require(
         env["GITHUB_REPOSITORY"] == REPO
         and env["GITHUB_REF"] == "refs/heads/main"
         and env["GITHUB_EVENT_NAME"] == "workflow_dispatch",
         "Manual main releases only",
     )
     run = api(f"actions/runs/{env['GITHUB_RUN_ID']}")
-    require(
+    archive.require(
         run["head_sha"] == sha
         and run["head_branch"] == "main"
         and run["event"] == "workflow_dispatch"
@@ -66,7 +65,7 @@ def gate():
         and run["repository"]["full_name"] == REPO,
         "Unexpected workflow run",
     )
-    require(
+    archive.require(
         api("commits/main")["sha"]
         == sha
         == subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
@@ -93,7 +92,7 @@ def inventory(folder, sha, version):
     check_inputs(sha, sha, version)
     platforms = {}
     files = []
-    for arch in ARCHES:
+    for arch in archive.ARCHES:
         base = f"gitcrab-v{version}-linux-{arch}"
         package = folder / f"{base}.tar.gz"
         files.append(package)
@@ -111,14 +110,14 @@ def inventory(folder, sha, version):
             required = {"axum", "vue", "@gitlab/ui"}
             if kind == "image":
                 required.update({"git", "postgresql-client-17"})
-            require(
+            archive.require(
                 sbom["spdxVersion"].startswith("SPDX-2.")
                 and required <= packages.keys()
                 and packages.get("forge-server") == version,
                 f"Incomplete SBOM {path}",
             )
-    require(
-        len({p["config"] for p in platforms.values()}) == len(ARCHES), "Duplicate image"
+    archive.require(
+        len({p["config"] for p in platforms.values()}) == len(archive.ARCHES), "Duplicate image"
     )
     return platforms, files
 
@@ -130,7 +129,7 @@ def tested_images(sha, version, configs):
             subprocess.check_output(["docker", "image", "inspect", ref])
         )[0]
         labels = image["Config"]["Labels"]
-        require(
+        archive.require(
             image["Id"] == config
             and image["Architecture"] == arch
             and image["Os"] == "linux"
@@ -176,12 +175,12 @@ def manifest(folder, sha, version, run_id, quality_id, publish=False):
     if publish:
         path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
     else:
-        require(json.loads(path.read_bytes()) == data, "Release metadata mismatch")
+        archive.require(json.loads(path.read_bytes()) == data, "Release metadata mismatch")
     sums = "".join(f"{checksum(f)}  {f.name}\n" for f in sorted([*files, path]))
     if publish:
         (folder / "SHA256SUMS").write_text(sums)
     else:
-        require((folder / "SHA256SUMS").read_text() == sums, "Checksum mismatch")
+        archive.require((folder / "SHA256SUMS").read_text() == sums, "Checksum mismatch")
     return data
 
 
@@ -189,7 +188,7 @@ def verify(folder, sha, version):
     data = json.loads((folder / "release.json").read_bytes())
     run_id = int(data["run_id"])
     quality_id = int(data["quality"].split("/")[-1])
-    require(run_id > 0 and quality_id > 0, "Invalid run identifier")
+    archive.require(run_id > 0 and quality_id > 0, "Invalid run identifier")
     return manifest(folder, sha, version, run_id, quality_id)
 
 

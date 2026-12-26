@@ -119,7 +119,7 @@ impl Client<'_> {
             args.extend(["--json", &body]);
         }
         let (status, result) = request(self.base, path, &args);
-        assert_eq!(status, expected, "{method} {path}");
+        assert_eq!(status, expected, "unexpected {method} status");
         if result.is_empty() || status > 400 {
             return Value::Null;
         }

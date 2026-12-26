@@ -435,6 +435,35 @@ fn repository_feature_access_controls_code_without_hiding_project_metadata() {
     let compare = format!("/{name}/-/compare/main...sample?format=diff");
     let browser_branches = format!("/{name}/-/branches");
     let rest_compare = format!("{scope}/repository/compare?from=main&to=sample");
+    let base_id = initial["commit"]["parent_ids"][0].as_str().unwrap();
+    let short = format!("{}...{}", &base_id[..8], &tip[..8]);
+    let diff = call(None, "GET", &compare, None, 200);
+    assert!(diff.contains("specimen.txt"));
+    assert_eq!(
+        call(
+            None,
+            "GET",
+            &format!("/{name}/-/compare/{short}?format=diff"),
+            None,
+            200
+        ),
+        diff
+    );
+    let full = json_call(owner, "GET", &rest_compare, None, 200);
+    let abbreviated = json_call(
+        owner,
+        "GET",
+        &format!(
+            "{scope}/repository/compare?from={}&to={}",
+            &base_id[..8],
+            &tip[..8]
+        ),
+        None,
+        200,
+    );
+    for key in ["commits", "diffs"] {
+        assert_eq!(abbreviated[key], full[key]);
+    }
     let code_routes = [
         (&tree, 403),
         (&file, 403),

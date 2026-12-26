@@ -3,9 +3,8 @@ use crate::{
     access::{Permission, WebError},
     backup,
     ci::secrets::{Key, Scope},
-    import_export::{self, fingerprint, records},
+    import_export::{self, fingerprint, records, validate_source_instance},
     repository::Repo,
-    v4::ci_variables::import::validate_source_instance,
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};

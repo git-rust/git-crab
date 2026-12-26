@@ -1,6 +1,7 @@
 mod files;
 pub(super) mod graphql;
 pub(crate) mod import;
+mod notes;
 mod project;
 pub(crate) mod receive;
 mod web;
@@ -68,6 +69,7 @@ pub(super) fn routes() -> Router<App> {
             get(show).put(edit).delete(remove),
         )
         .route("/projects/{project}/snippets/{id}/raw", get(raw))
+        .merge(notes::routes())
         .route(
             "/projects/{project}/snippets/{id}/files/{reference}/{path}/raw",
             get(raw_file),

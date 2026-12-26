@@ -1,5 +1,6 @@
 """Sample CPU ticks and resident memory for a named container stack while a workload runs."""
 import argparse
+from contextlib import suppress
 import concurrent.futures
 import json
 import math
@@ -59,8 +60,8 @@ def main():
     rows=[collect()]
     with subprocess.Popen(cmd) as workload:
         while workload.poll() is None:
-            try: workload.wait(timeout=args.interval)
-            except subprocess.TimeoutExpired: pass
+            with suppress(subprocess.TimeoutExpired):
+                workload.wait(timeout=args.interval)
             rows.append(collect())
         code=workload.returncode
     rss=[sum(c["rss_sum_mib"] for c in row["containers"].values()) for row in rows]

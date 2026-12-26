@@ -305,7 +305,7 @@ fn action(icon: &str, title: &str, path: &str, button_title: &str) -> Value {
            "button_title":button_title,"confirmation_message":null})
 }
 
-fn detailed_status(status: &str, path: &str) -> Value {
+pub(in crate::v4) fn detailed_status(status: &str, path: &str) -> Value {
     let (label, text, icon) = match status {
         "success" => ("passed", "Passed", "status_success"),
         "warning" => ("warning", "Passed with warnings", "status_warning"),

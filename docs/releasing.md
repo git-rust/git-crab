@@ -8,7 +8,7 @@ Use Linux with Git, Bash, jq, Python 3.12+, GNU Coreutils, Docker Buildx and a [
 
 ```bash
 repo=git-rust/git-crab
-version=0.1.0-alpha.1
+: "${version:?set the published version without v, e.g. 0.1.0-alpha.3}"
 : "${sha:?set the reviewed commit ID}"
 git clone --branch "v$version" --depth 1 "https://github.com/$repo.git" gitcrab-source
 test "$(git -C gitcrab-source rev-parse HEAD)" = "$sha" || exit 1

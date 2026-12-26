@@ -10,8 +10,8 @@ use axum::{
     response::Redirect,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use hmac::{Hmac, KeyInit, Mac};
+use sha2_hmac::Sha256;
 
 const ROOT: &str = "/{owner}/{project}/-/pages";
 pub(crate) fn routes() -> Router<App> {

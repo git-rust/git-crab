@@ -2,7 +2,7 @@
 
 Use a fresh Debian 13 (trixie) system on amd64 or arm64. The binary links to the system libraries. Other distributions and older glibc versions are untested. The archive contains the standalone server and its embedded UI. The separate `forge-ce-web` adapter is available in the container image.
 
-Choose a published version from [GitHub Releases](https://github.com/git-rust/git-crab/releases). Until the first release, use the [source build](https://github.com/git-rust/git-crab#run-locally-on-linux-with-bash). Download the assets together into an empty directory and [verify provenance and checksums](https://github.com/git-rust/git-crab/blob/main/docs/releasing.md#verify-a-download) before extraction. Set `version` to the verified version without the `v` prefix.
+Choose a published version from [GitHub Releases](https://github.com/git-rust/git-crab/releases). Download the assets together into an empty directory and [verify provenance and checksums](https://github.com/git-rust/git-crab/blob/main/docs/releasing.md#verify-a-download) before extraction. Set `version` to the verified version without the `v` prefix.
 
 Install Git, curl, trusted certificates, the PostgreSQL 17 client and util-linux (for `flock`) from trixie. Ask a database administrator for an empty PostgreSQL 17 database and a role that owns it. This example uses a local Unix socket with peer authentication for the current unprivileged user.
 

@@ -281,3 +281,57 @@ pub(in crate::v4) async fn delete_tag(
 ) -> WebResult<StatusCode> {
     remove(&app, &headers, &id, "refs/tags/", &name).await
 }
+
+pub(in crate::v4) async fn delete_merged(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> WebResult<(StatusCode, axum::Json<serde_json::Value>)> {
+    let (project, repo, digest) = writable(&app, &headers, &id).await?;
+    let default = format!("refs/heads/{}", project.default_branch);
+    let path = repo.path.clone();
+    let policy = tokio::task::spawn_blocking(move || super::Policy::load(&path))
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+    if let Some(head) = repo.commit(None).await? {
+        let finished = crate::v4::merge_requests::states(&app.db, &repo)
+            .await?
+            .into_keys()
+            .collect::<Vec<_>>();
+        // Closed/merged markers live in the target repository. For outgoing
+        // fork proposals conservatively keep the source until it detaches.
+        let in_use = sqlx::query_scalar::<_, String>(
+            "SELECT target_branch FROM reviews WHERE project_id=$1 AND NOT (id=ANY($2))
+             UNION
+             SELECT r.source_branch FROM reviews r LEFT JOIN review_sources s ON s.review_id=r.id
+             WHERE coalesce(s.source_project_id,r.project_id)=$1 AND NOT coalesce(s.detached,false)
+               AND NOT (r.id=ANY($2))",
+        )
+        .bind(repo.id)
+        .bind(&finished)
+        .fetch_all(&app.db)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>();
+        for item in super::merged_branches(&repo, &head).await? {
+            if item.name == project.default_branch
+                || policy.matches(item.name.as_bytes())
+                || in_use.contains(&item.name)
+            {
+                continue;
+            }
+            if repo.commit(Some(&default)).await?.as_ref() != Some(&head) {
+                return Err(bad_request("Default branch changed during cleanup"));
+            }
+            // receive-pack rechecks protected branches and refuses a moved tip.
+            let full = format!("refs/heads/{}", item.name);
+            publish(&app, &repo, digest, &full, &item.oid, ZERO).await?;
+        }
+    }
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(serde_json::json!({"message":"202 Accepted"})),
+    ))
+}

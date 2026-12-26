@@ -87,7 +87,7 @@ def exercise(root, env, base, owner, token, project_path):
     report['invalid_config_skipped'] = check(ref, sha, ('skipped',), 0)
 
     config.unlink()
-    sha = commit('No configuration [ci skip]')
+    commit('No configuration [ci skip]')
     ref = prefix + '-no-config'
     push(remote, 'HEAD:refs/heads/' + ref)
     deadline = time.monotonic() + 6

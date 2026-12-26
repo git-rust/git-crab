@@ -82,6 +82,22 @@ impl Key {
         Self::from_bytes(&bytes)
     }
 
+    /// Verify existing encrypted imports without initializing a missing key or database binding.
+    pub(crate) async fn verify_existing(root: &Path, db: &PgPool) -> Result<()> {
+        let bytes =
+            Self::read_bytes(&root.join(KEY_FILE)).context("read existing CI variable key")?;
+        let expected: Vec<u8> =
+            sqlx::query_scalar("SELECT fingerprint FROM ci_variable_key_state WHERE singleton")
+                .fetch_optional(db)
+                .await?
+                .context("missing CI variable key binding")?;
+        ensure!(
+            expected.as_slice() == Sha256::digest(bytes).as_slice(),
+            "CI variable key does not match this database"
+        );
+        Ok(())
+    }
+
     fn read_bytes(path: &Path) -> Result<[u8; 32]> {
         let mut file = fs::OpenOptions::new()
             .read(true)

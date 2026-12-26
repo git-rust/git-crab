@@ -127,6 +127,17 @@ pub(super) async fn upload(
     Ok((StatusCode::CREATED,Json(json!({"file_name":name,"file_path":path,"branch":"main","link":{"url":path,"markdown":markdown}}))).into_response())
 }
 
+/// Whether a wiki path has the form that `upload` gives to attachments.
+pub(crate) fn is_path(path: &str) -> bool {
+    path.strip_prefix("uploads/")
+        .and_then(|s| s.split_once('/'))
+        .is_some_and(|(dir, name)| {
+            dir.len() == 32
+                && dir.bytes().all(|b| b.is_ascii_hexdigit())
+                && filename(name).ok().as_deref() == Some(name)
+        })
+}
+
 pub(crate) async fn download(
     app: &App,
     headers: &HeaderMap,
@@ -134,17 +145,7 @@ pub(crate) async fn download(
     path: &str,
 ) -> WebResult<Response> {
     let (_, repo) = readable_repository(app, headers, project).await?;
-    let Some((dir, name)) = path
-        .strip_prefix("uploads/")
-        .and_then(|s| s.split_once('/'))
-    else {
-        return Err(missing());
-    };
-    if dir.len() != 32
-        || !dir.bytes().all(|b| b.is_ascii_hexdigit())
-        || name.contains('/')
-        || filename(name).ok().as_deref() != Some(name)
-    {
+    if !is_path(path) {
         return Err(missing());
     }
     access(

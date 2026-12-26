@@ -71,6 +71,7 @@ enum VisibilityPipelineIdType {
 #[derive(InputObject)]
 pub(in crate::v4::graphql) struct UserPreferencesUpdateInput {
     visibility_pipeline_id_type: Option<VisibilityPipelineIdType>,
+    merge_requests_sort: Option<crate::v4::graphql::mr_list::Sort>,
     work_items_display_settings: Option<Json>,
     merge_request_dashboard_list_type: Option<MergeRequestsDashboardListType>,
     merge_request_dashboard_show_drafts: Option<bool>,
@@ -226,6 +227,7 @@ pub(in crate::v4::graphql) async fn update_user(
         && show_drafts.is_none()
         && input.wiki_use_auto_commit_message.is_none()
         && input.visibility_pipeline_id_type.is_none()
+        && input.merge_requests_sort.is_none()
     {
         return Err(Error::new("Display settings are required"));
     }
@@ -249,6 +251,21 @@ pub(in crate::v4::graphql) async fn update_user(
     lock_token(&mut tx, &actor, &token)
         .await
         .map_err(graphql_error)?;
+    if let Some(sort) = input.merge_requests_sort {
+        let Value::Enum(name) = sort.to_value() else {
+            unreachable!("merge request sort is a GraphQL enum")
+        };
+        sqlx::query(
+            "UPDATE accounts SET profile_details=coalesce(profile_details,'{}'::jsonb) ||
+            jsonb_build_object('merge_requests_sort',$2::text) WHERE username=$1",
+        )
+        .bind(&actor)
+        .bind(name.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)
+        .map_err(graphql_error)?;
+    }
     if let Some(visibility) = input.visibility_pipeline_id_type {
         sqlx::query("UPDATE accounts SET profile_details=coalesce(profile_details,'{}'::jsonb) || jsonb_build_object('visibility_pipeline_id_type',$2::text) WHERE username=$1")
         .bind(&actor).bind(if visibility==VisibilityPipelineIdType::Iid {"iid"}else{"id"})

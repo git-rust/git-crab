@@ -39,7 +39,7 @@ pub(super) fn api(
         options.extend(["-H", "Content-Type: application/json", "--data", data]);
     }
     let (observed, reply) = request(base, route, &options);
-    assert_eq!(observed, status, "{method} {route}");
+    assert_eq!(observed, status, "unexpected {method} status");
     if reply.is_empty() || status >= 400 {
         Value::Null
     } else {
@@ -56,6 +56,22 @@ fn keypair(root: &Path, name: &str) -> (PathBuf, String) {
     );
     let public = fs::read_to_string(private.with_extension("pub")).unwrap();
     (private, public.trim().to_owned())
+}
+
+fn fingerprint(private: &Path) -> String {
+    let output = checked(
+        Command::new("ssh-keygen")
+            .args(["-E", "sha256", "-lf"])
+            .arg(private.with_extension("pub")),
+    );
+    std::str::from_utf8(&output)
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .strip_prefix("SHA256:")
+        .unwrap()
+        .to_owned()
 }
 
 #[test]
@@ -579,21 +595,6 @@ fn imports_deploy_key_grants_offline_without_resurrecting_local_removals() {
     let (private, public) = keypair(root, "imported");
     let (other_private, other_public) = keypair(root, "other-imported");
     let (changed_private, changed_public) = keypair(root, "changed-imported");
-    let fingerprint = |private: &Path| {
-        let output = checked(
-            Command::new("ssh-keygen")
-                .args(["-E", "sha256", "-lf"])
-                .arg(private.with_extension("pub")),
-        );
-        std::str::from_utf8(&output)
-            .unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .strip_prefix("SHA256:")
-            .unwrap()
-            .to_owned()
-    };
     let row = |project: i64, id: i64, key: &str, fingerprint: &str, can_push: bool| {
         json!({
             "project_id": project, "id": id, "user_id": 701, "title": "Imported automation",
@@ -924,4 +925,92 @@ fn imports_deploy_key_grants_offline_without_resurrecting_local_removals() {
         &second_remote,
         "HEAD:refs/heads/still-authorized",
     ]));
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, ssh-keygen and curl"]
+fn a_shared_deploy_key_needs_an_eligible_creator_for_each_project() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let postgres = Postgres::start(root);
+    let owner = auth_for(&postgres, "alice");
+    let accounts = |state: &str| {
+        let path = root.join("accounts.ndjson");
+        let row = json!({
+            "id": 701, "username": "creator", "name": "Creator", "state": state, "user_type": 0,
+            "external": false,
+        });
+        fs::write(&path, format!("{row}\n")).unwrap();
+        let mut command = postgres.forge();
+        command.args(["import-accounts", "--source-instance", "ce-deploy"]);
+        checked(command.arg("--source").arg(path));
+    };
+    accounts("active");
+    let (app, base) = serve(postgres.forge(), root);
+    for name in ["first", "second"] {
+        let project = json!({"name": name});
+        api(
+            &base,
+            "/api/v4/projects",
+            &owner,
+            "POST",
+            Some(project),
+            201,
+        );
+    }
+    // Deploy keys are imported while the server is stopped.
+    drop(app);
+
+    let (private, public) = keypair(root, "shared");
+    let import = |name: &str, project: i64| {
+        let row = json!({
+            "project_id": project, "id": 9001, "user_id": 701, "title": "Shared automation",
+            "key": public, "fingerprint_sha256": fingerprint(&private), "can_push": true,
+            "created_at": "2025-01-02T03:04:05Z", "last_used_at": null, "expires_at": null,
+        });
+        let source = root.join(format!("{name}.ndjson"));
+        fs::write(&source, format!("{row}\n")).unwrap();
+        let mut command = postgres.forge();
+        command
+            .args(["import-deploy-keys", "--owner", "alice", "--name", name])
+            .args(["--source-instance", "ce-deploy", "--source-project"])
+            .arg(project.to_string())
+            .arg("--source")
+            .arg(source);
+        command
+    };
+    let action = |command: &mut Command| {
+        let report: Value = serde_json::from_slice(&checked(command)).unwrap();
+        report["keys"][0]["action"].clone()
+    };
+    let sql = |query: &str| {
+        let mut psql = Command::new("psql");
+        psql.args(["-XAtq", "-v", "ON_ERROR_STOP=1", "-c", query]);
+        let output = checked(psql.arg(postgres.dsn.as_str()));
+        String::from_utf8(output).unwrap().trim().to_owned()
+    };
+    let refused = |grants: &str| {
+        let output = import("second", 4102).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        let message = "source account 701 is restricted and cannot own credentials";
+        assert!(stderr.contains(message), "{stderr}");
+        let live = "SELECT count(*) FROM project_deploy_keys";
+        assert_eq!(sql(live), grants);
+        let receipts = "SELECT count(*) FROM gitlab_deploy_key_grant_imports";
+        assert_eq!(sql(receipts), "1");
+    };
+    assert_eq!(action(&mut import("first", 4101)), "imported");
+
+    // The creator loses eligibility, and a newer snapshot does not give it back.
+    for state in ["blocked", "active"] {
+        accounts(state);
+        refused("1");
+        assert_eq!(action(&mut import("first", 4101)), "matched");
+    }
+
+    // A replay does not restore a grant that was removed on the target.
+    sql("DELETE FROM project_deploy_keys");
+    assert_eq!(action(&mut import("first", 4101)), "removed");
+    refused("0");
 }

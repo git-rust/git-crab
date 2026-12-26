@@ -896,6 +896,22 @@ async fn project(
         });
     }
     let command_palette = if repository_visible {
+        // The finder appends the file path to the blob URL, so a ref_type query
+        // cannot disambiguate a tag. Pin both the index and its links together.
+        let commit;
+        let reference = if kind == "tags" {
+            let tag = percent_encoding::percent_decode_str(reference)
+                .decode_utf8()
+                .map_err(|_| crate::access::missing())?;
+            let (_, repo) = crate::v4::open_repository(app, actor.to_owned(), project.clone())?;
+            commit = repo
+                .commit(Some(&format!("refs/tags/{tag}")))
+                .await?
+                .ok_or_else(crate::access::missing)?;
+            commit.as_str()
+        } else {
+            reference
+        };
         json!({"project_files_url":format!("{path}/-/files/{reference}.json"),
             "project_blob_url":format!("{path}/-/blob/{reference}")})
     } else {

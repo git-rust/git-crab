@@ -73,7 +73,7 @@ pub(in crate::v4) async fn group_write(
             let Json(input) = Json::<Preview>::from_request(req, &state.0)
                 .await
                 .map_err(|_| bad_request("Invalid preview"))?;
-            Ok(crate::v4::web_repository::markdown::preview(&input.text)?.into_response())
+            Ok(crate::v4::web_repository::markdown::preview(&input.text, None)?.into_response())
         }
         ("labels", Method::POST) => {
             let fields = Form::<label::Fields>::from_request(req, &state.0)

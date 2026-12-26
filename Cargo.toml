@@ -7,12 +7,16 @@ resolver = "3"
 [package]
 name = "forge-server"
 default-run = "forge-server"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.3"
 edition = "2024"
 publish = false
 description = "GitCrab, a self-hosted Git server"
 repository = "https://github.com/git-rust/git-crab"
 license = "MIT"
+
+[lib]
+name = "gitcrab_schema"
+path = "src/schema/migrations.rs"
 
 [dependencies]
 anyhow = "1"
@@ -23,7 +27,7 @@ async-stream = "0.3"
 axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
-fancy-regex = { version = "0.20", default-features = false, features = ["std", "unicode", "perf"] }
+fancy-regex = { version = "0.21", default-features = false, features = ["std", "unicode", "perf"] }
 futures-util = "0.3"
 globset = "0.4"
 indexmap = { version = "2", features = ["serde"] }
@@ -31,12 +35,19 @@ libc = "0.2"
 md5 = "0.8"
 serde = { version = "1", features = ["derive", "rc"] }
 sha2 = "0.10"
-hmac = "0.12"
+# HMAC 0.13 requires digest 0.11. Keep the existing LowerHex API for object IDs.
+sha2-hmac = { package = "sha2", version = "0.11" }
+hmac = "0.13"
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 chrono-tz = "0.10"
-croner = "3.0.1"
+croner = "5.1.0"
 data-encoding = "2"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "uuid", "migrate", "macros", "json"] }
+# Enable type and migration support on the PostgreSQL driver directly. SQLx's
+# cross-database features also resolve the unused MySQL driver and legacy RSA.
+sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "derive"] }
+sqlx-postgres = { version = "=0.8.6", default-features = false, features = ["chrono", "uuid", "json", "migrate"] }
+sqlx-core = { version = "=0.8.6", default-features = false, features = ["migrate"] }
+sqlx-macros = { version = "=0.8.6", default-features = false, features = ["migrate"] }
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
@@ -61,6 +72,6 @@ zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2
 yaml_serde = "0.10.7"
 crc32fast = "1"
 serde_qs = "1"
-webauthn-rs = { version = "=0.6.2", default-features = false, features = ["conditional-ui"] }
+webauthn-rs = { version = "=0.6.3", default-features = false, features = ["conditional-ui"] }
 x509-cert = { version = "0.3", default-features = false, features = ["pem"] }
 qrcodegen = "=1.8.0"

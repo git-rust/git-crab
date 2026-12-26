@@ -2,7 +2,7 @@
 use super::graphql_error;
 use crate::repository::{LIST_LIMIT, Repo};
 use crate::v4::web_repository;
-use async_graphql::{Object, Result, SimpleObject};
+use async_graphql::{Context, Error, Object, Result, SimpleObject};
 
 pub(super) struct CommitReferences {
     refs: Vec<(bool, bool, String)>,
@@ -50,27 +50,41 @@ impl CommitReferences {
         Ok(Self { refs })
     }
 
-    fn names(&self, tag: bool, tipped: Option<bool>, limit: Option<i32>) -> CommitReferenceNames {
+    fn names(
+        &self,
+        ctx: &Context<'_>,
+        tag: bool,
+        tipped: Option<bool>,
+        limit: i32,
+    ) -> Option<CommitReferenceNames> {
+        if !(1..=1000).contains(&limit) {
+            ctx.add_error(ctx.set_error_path(
+                Error::new("limit must be within 1..1000").into_server_error(ctx.item.pos),
+            ));
+            return None;
+        }
         let names = self
             .refs
             .iter()
             .filter(|(is_tag, is_tip, _)| {
                 *is_tag == tag && tipped.is_none_or(|value| value == *is_tip)
             })
-            .take(limit.map_or(usize::MAX, |value| value.max(0) as usize))
+            .take(limit as usize)
             .map(|(_, _, name)| name.clone())
             .collect();
-        CommitReferenceNames { names }
+        Some(CommitReferenceNames { names })
     }
 }
 #[Object]
 impl CommitReferences {
     async fn containing_branches(
         &self,
+        ctx: &Context<'_>,
         exclude_tipped: Option<bool>,
-        limit: Option<i32>,
-    ) -> CommitReferenceNames {
+        #[graphql(default = 100)] limit: i32,
+    ) -> Option<CommitReferenceNames> {
         self.names(
+            ctx,
             false,
             exclude_tipped.unwrap_or_default().then_some(false),
             limit,
@@ -78,19 +92,29 @@ impl CommitReferences {
     }
     async fn containing_tags(
         &self,
+        ctx: &Context<'_>,
         exclude_tipped: Option<bool>,
-        limit: Option<i32>,
-    ) -> CommitReferenceNames {
+        #[graphql(default = 100)] limit: i32,
+    ) -> Option<CommitReferenceNames> {
         self.names(
+            ctx,
             true,
             exclude_tipped.unwrap_or_default().then_some(false),
             limit,
         )
     }
-    async fn tipping_branches(&self) -> CommitReferenceNames {
-        self.names(false, Some(true), None)
+    async fn tipping_branches(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(default = 100)] limit: i32,
+    ) -> Option<CommitReferenceNames> {
+        self.names(ctx, false, Some(true), limit)
     }
-    async fn tipping_tags(&self) -> CommitReferenceNames {
-        self.names(true, Some(true), None)
+    async fn tipping_tags(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(default = 100)] limit: i32,
+    ) -> Option<CommitReferenceNames> {
+        self.names(ctx, true, Some(true), limit)
     }
 }

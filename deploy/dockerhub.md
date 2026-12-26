@@ -4,11 +4,11 @@ The [Docker Hub workflow](../.github/workflows/dockerhub.yml) publishes the same
 
 ## Start a new test instance
 
-The example pins an existing Docker Hub build and its matching Compose file. Run these commands in a new directory. The Compose file starts GitCrab and PostgreSQL on the same machine. The database stays on the internal network. GitCrab listens on the loopback interface.
+The example pins [v0.1.0-alpha.1](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.1) and its matching Compose file. Run these commands in a new directory. The Compose file starts GitCrab and PostgreSQL on the same machine. The database stays on the internal network. GitCrab listens on the loopback interface.
 
 ```bash
-revision=cc5dac00a2a2d6e55a23ad923d31841ab05ba606
-image=ruthercode/gitcrab@sha256:5bc73ed2aa69640207cfacee296608736999b92a133a5c524230cf01f7044657
+revision=1d4a3267eb9fc9c4c7ccec0c2d9bd9b6736597f8
+image=ruthercode/gitcrab@sha256:c54e23e1c279bab88533397b9c0da5a7d163692bba55ff2b800353b0793106dd
 curl -fsSLo compose.yaml "https://raw.githubusercontent.com/git-rust/git-crab/$revision/compose.hub.yaml"
 (umask 077; set -C; printf 'GITCRAB_IMAGE=%s\nGITCRAB_DB_PASSWORD=%s\n' "$image" "$(openssl rand -hex 32)" > .env)
 docker compose up -d --wait
