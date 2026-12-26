@@ -122,7 +122,7 @@ function pairedFixture() {
         const missing = side === 'ce' && name === 'projectGenerateDescriptionPermissions';
         const hidden = role === 'revoked' && ['workItem', 'mergeRequest', 'project', 'namespace'].includes(root);
         rows.push({ name, role, variables: { path: 'String', fullPath: 'ID!' }, result: {
-          data: missing ? null : { [root]: hidden ? 'null' : 'present' },
+          data: missing ? null : { [root]: root === 'gitpodEnabled' ? 'disabled' : hidden ? 'null' : 'present' },
           error: missing ? 'ce_missing_field' : hidden && root === 'workItem' ? 'denied' : null,
           pagination: [],
         } });
@@ -142,6 +142,55 @@ test('complete paired evidence separates upstream missing field and pagination d
   assert.equal(report.differences, 0);
   forge.rows[4].result.pagination = [{ hasNextPage: true, endCursor: true, nodes: 1 }];
   assert.equal(compareResponses(docs, ce, forge, run, candidate).differences, 1);
+});
+
+test('application flag differences count for both roles without accepting arbitrary response values', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const compare = (options) => compareResponses(docs, ce, forge, run, candidate, options);
+  const flags = (side) => side.rows.filter((row) => row.name === 'getApplicationInfo');
+  assert.deepEqual(flags(ce).map((row) => row.role), ['owner', 'revoked']);
+  for (const side of [ce, forge]) {
+    for (const row of flags(side)) row.result.data.gitpodEnabled = 'present';
+  }
+  assert.throws(() => compare(), /response_contract/);
+  for (const row of flags(ce)) row.result.data.gitpodEnabled = 'disabled';
+  for (const row of flags(forge)) row.result.data.gitpodEnabled = 'enabled';
+  const result = compare();
+  assert.equal(result.differences, 2);
+  assert.deepEqual(flags(result).map((row) => row.status), ['different', 'different']);
+  for (const row of flags(ce)) row.result.data.gitpodEnabled = 'enabled';
+  assert.equal(compare().differences, 0);
+  flags(ce)[0].result.data.gitpodEnabled = 'PRIVATE_FIXTURE_DATA';
+  flags(forge)[1].result.pagination = [{ hasNextPage: false }];
+  const rejected = compare({ collectFailures: true });
+  assert.equal(rejected.differences, 2);
+  assert.equal(flags(rejected)[0].ce.failure, 'response_contract');
+  assert.equal(flags(rejected)[1].forge.failure, 'pagination_contract');
+  assert.ok(!JSON.stringify(rejected).includes('PRIVATE_FIXTURE_DATA'));
+});
+
+test('pagination must be possible for the observed root even when both sides agree', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const compare = (options) => compareResponses(docs, ce, forge, run, candidate, options);
+  const page = { hasNextPage: false, endCursor: false, nodes: 0 };
+  for (const side of [ce, forge]) side.rows[4].result.pagination = [page];
+  assert.equal(compare().differences, 0);
+
+  for (const side of [ce, forge]) {
+    side.rows[4].result.pagination = [{}];
+    side.rows[5].result.pagination = [page]; // revoked, private root is null
+    side.rows[6].result = { error: 'pagination_contract' };
+  }
+  const missing = ce.rows.find((row) => row.result.error === 'ce_missing_field');
+  missing.result.pagination = [page];
+  assert.throws(() => compare(), /pagination_contract/);
+  const report = compare({ collectFailures: true });
+  assert.equal(report.differences, 4);
+  for (const row of report.rows.slice(4, 7)) {
+    assert.equal(row.ce.failure, 'pagination_contract');
+    assert.equal(row.forge.failure, 'pagination_contract');
+  }
+  assert.equal(report.rows[ce.rows.indexOf(missing)].ce.failure, 'pagination_contract');
 });
 
 test('reject fallback, dropped roles, repeats, wrong run, unexpected errors and lost writes', () => {
@@ -165,4 +214,77 @@ test('reject fallback, dropped roles, repeats, wrong run, unexpected errors and 
     change(changed);
     assert.throws(() => compareResponses(docs, ce, changed, run, candidate));
   }
+});
+
+test('diagnostic comparison retains every rejected role without passing or copying response data', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const raw = 'PRIVATE_FIXTURE_DATA';
+  ce.rows[0].result.owner_unchanged = false;
+  ce.rows[4].result = { error: 'wrong_visibility', data: raw };
+  forge.rows[4].result = { error: 'wrong_visibility', data: raw };
+  forge.rows[5].result = { error: raw };
+  forge.rows[6].result.pagination = [{ startCursor: raw }];
+  const known = forge.rows.findIndex((row) => row.name === 'projectGenerateDescriptionPermissions');
+  forge.rows[known].result = { error: 'unexpected_graphql_errors' };
+  const measure = () => compareResponses(docs, ce, forge, run, candidate, { collectFailures: true });
+  const result = measure();
+  assert.equal(result.rows.length, 136);
+  assert.equal(result.differences, 5);
+  assert.equal(result.rows[0].ce.failure, 'mutation_contract');
+  assert.equal(result.rows[4].status, 'different');
+  assert.equal(result.rows[4].ce.failure, 'wrong_visibility');
+  assert.equal(result.rows[4].forge.failure, 'wrong_visibility');
+  assert.equal(result.rows[5].forge.failure, 'response_contract');
+  assert.equal(result.rows[6].forge.failure, 'pagination_contract');
+  assert.equal(result.rows[known].status, 'different');
+  assert.equal(result.rows[known].forge.failure, 'unexpected_graphql_errors');
+  assert.ok(!JSON.stringify(result).includes(raw));
+  forge.rows.pop();
+  assert.throws(measure, /Incomplete/);
+});
+
+test('live schema validation separates root signatures, 67 documents and zero browser requests', {
+  skip: !process.env.GRAPHQL_MODULE,
+}, () => {
+  const gql = require(process.env.GRAPHQL_MODULE);
+  assert.equal(gql.version, '16.11.0');
+  const { pairedSchemas } = require('./graphql_catalog.cjs');
+  const ids = require('../fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json').graphql_roots;
+  const source = readFileSync(join(__dirname, 'graphql_introspection.graphql'), 'utf8');
+  function introspect(ce) {
+    const types = ['Query', 'Mutation', 'Subscription'].map((kind) => {
+      if (!ce && kind === 'Subscription') return '';
+      const fields = ids.filter((id) => id.startsWith(kind + '.')).map((id) => {
+        const name = id.split('.')[1];
+        return name + ': ' + (id === 'Query.project' ? 'ProjectPermissions' : 'Boolean');
+      });
+      return 'type ' + kind + ' { ' + fields.join(' ') + ' }';
+    });
+    types.push('type ProjectPermissions { read: Boolean ' + (ce ? '' : 'generateDescription: Boolean') + ' }');
+    const schema = gql.buildSchema(types.join('\n'));
+    const result = gql.graphqlSync({ schema, source, operationName: 'IntrospectionQuery' });
+    assert.equal(result.errors, undefined);
+    return result;
+  }
+
+  const ce = introspect(true);
+  const forge = introspect(false);
+  const docs = control.browser.observed_operations.map(({ name }) => ({
+    name, query: name === 'projectGenerateDescriptionPermissions'
+      ? 'query { project { generateDescription } }' : 'query { gitpodEnabled }',
+  }));
+  docs.push({ name: 'mergeRequestSetSubscription', query: 'mutation { mergeRequestSetSubscription }' });
+  const result = pairedSchemas(gql, docs, ce, forge);
+  assert.deepEqual(result.documents_validated, { ce: 67, forge: 67 });
+  assert.equal(result.requests_executed, 0);
+  assert.deepEqual(result.roots.totals.subscription, { ce: 44, forge: 0, matched: 0 });
+  assert.equal(result.operations.filter((op) => op.ce === 'known_ce_missing_field').length, 1);
+  assert.ok(result.operations.every((op) => op.forge === 'valid' && op.ce !== 'invalid'));
+  assert.throws(() => pairedSchemas(gql, docs.slice(1), ce, forge), /Incomplete/);
+  assert.throws(() => pairedSchemas(gql, docs, forge, ce), /root inventory/);
+  docs[0].query = 'query { PRIVATE_UNKNOWN_FIELD }';
+  const invalid = pairedSchemas(gql, docs, ce, forge).operations;
+  assert.equal(invalid[0].ce, 'invalid');
+  assert.equal(invalid[0].forge, 'invalid');
+  assert.ok(!JSON.stringify(invalid).includes('PRIVATE_UNKNOWN_FIELD'));
 });
