@@ -9,7 +9,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import ce_ci_history as history
 
@@ -45,6 +45,49 @@ class Capture(unittest.TestCase):
         for bad in ("", summary * 2, summary.replace("1 passed", "0 passed"), summary.replace("0 ignored", "1 ignored")):
             with patch.object(history, "run", return_value=bad), self.assertRaises(ValueError):
                 history.baseline()
+
+    def test_tag_capture_reports_only_confirmed_steps_and_retires_the_runner(self):
+        private = {"FORGE_TEST_CE_URL": "http://127.0.0.1:1", "QA_TOKEN": "fixture-owner"}
+        sha = "a" * 40
+        claim = {"id": 10, "git_info": {"sha": sha}, "token": "fixture-job"}
+        steps = ["lab-ready", "actor-ready", "project-ready", "ref-created", "pipeline-found", "job-found",
+                 "runner-created", "job-claimed", "trace-uploaded", "zip-uploaded", "junit-uploaded",
+                 "completion-accepted", "tag"]
+        for junit, uploads, finish, last in (
+                (True, [400], 200, "trace-uploaded"), (True, [201, 400], 200, "zip-uploaded"),
+                (True, [201, 201], 400, "junit-uploaded"), (True, [201, 201], 202, "tag"),
+                (False, [201], 200, "tag")):
+            replies = iter([{"id": 5}, {"id": 8, "default_branch": "main", "visibility": "private"},
+                            {"commit": {"id": "b" * 40}}, {"id": sha}, {}, [{"id": 11}], [{"id": 10}],
+                            {"id": 12, "token": "fixture-runner"}, {"status": "success"}])
+            retired = []
+
+            def wire(base, token, path, method="GET", *args, **kwargs):
+                if method == "DELETE":
+                    retired.append((path, kwargs["expected"]))
+                elif path.endswith("/artifacts"):
+                    raise RuntimeError("end of tag control")
+                else:
+                    return next(replies)
+
+            coordinator = SimpleNamespace(open=lambda *a, **k: nullcontext(SimpleNamespace(status=202)))
+            smoke = SimpleNamespace(api=lambda *a: (finish, b""))
+            modules = {
+                "ci_deployments": SimpleNamespace(wait_for=lambda read, _: read()),
+                "ci_job_protocol": SimpleNamespace(upload_archive=Mock(side_effect=uploads)),
+                "ci_migration_drain": SimpleNamespace(WIRE=coordinator, smoke=smoke, snapshot=None, wire=wire),
+                "runner_execution": SimpleNamespace(claim_job=lambda *a: claim),
+            }
+            with self.subTest(junit=junit, last=last), tempfile.TemporaryDirectory() as work, \
+                    patch.dict(sys.modules, modules), patch.object(history, "run", return_value='{"id":5}'), \
+                    patch("builtins.print") as output:
+                with self.assertRaises(RuntimeError if last == "tag" else ValueError):
+                    history.capture(Path(work), private, "a" * 64, {}, with_junit=junit)
+                self.assertEqual(retired, [("/runners/12", 204)])
+                self.assertEqual([json.loads(call.args[0]) for call in output.call_args_list], [
+                    {"stage": "ce." + name, "confirmed": 1}
+                    for name in steps[:steps.index(last) + 1] if junit or name != "junit-uploaded"
+                ])
 
     def test_require_exact_tag_job_and_bytes(self):
         for change in ({"tag": False}, {"id": -1}, {"sha": "b" * 40}, {"project_id": 9}, {"jobs": []},

@@ -179,16 +179,19 @@ def capture(directory, private, cid, env, *, with_junit=False):
     def api(*args, **kwargs):
         return wire(base, token, *args, **kwargs)
 
+    stage("ce.lab-ready", 1)
     actor = api("/user")["id"]
     account = run("docker", "exec", "-i", cid, "gitlab-psql", "-XqAt", "-d", "gitlabhq_production",
                   "-v", "username=root", data=(ROOT / "scripts/export-accounts.sql").read_bytes())
     require(json.loads(account)["id"] == actor)
+    stage("ce.actor-ready", 1)
     (directory / "actor.ndjson").write_text(account)
     (directory / "existing.tsv").write_text(f"{actor}\towner\n")
     project = api("/projects", "POST", {"name": "tag-history", "visibility": "private",
                                         "initialize_with_readme": True, "auto_devops_enabled": False}, 201)
     require(project["visibility"] == "private")
     scope = f"/projects/{project['id']}"
+    stage("ce.project-ready", 1)
     old = api(scope + "/repository/branches", "POST", {"branch": TAG, "ref": project["default_branch"]}, 201)
     label = "private-" + secrets.token_hex(8)
     config = f"""workflow:
@@ -207,19 +210,25 @@ proof:
                  "actions": [{"action": "create", "file_path": ".gitlab-ci.yml", "content": config}]}, 201)["id"]
     require(old["commit"]["id"] != commit)
     api(scope + "/repository/tags", "POST", {"tag_name": TAG, "ref": commit}, 201)
+    stage("ce.ref-created", 1)
     pipeline, = wait_for(lambda: api(scope + "/pipelines?ref=" + TAG + "&sha=" + commit), "tag pipeline")
+    stage("ce.pipeline-found", 1)
     path = scope + f"/pipelines/{pipeline['id']}"
     job, = wait_for(lambda: api(path + "/jobs"), "pending job")
+    stage("ce.job-found", 1)
     runner = api("/user/runners", "POST", {"runner_type": "project_type", "project_id": project["id"],
                                           "tag_list": [label], "run_untagged": False}, 201)
     try:
+        stage("ce.runner-created", 1)
         # Only the coordinator protocol runs. Never execute the returned script.
         claimed = claim_job(base, runner["token"], "s_" + secrets.token_hex(6))
         require(claimed["id"] == job["id"] and claimed["git_info"]["sha"] == commit)
+        stage("ce.job-claimed", 1)
         endpoint = f"/api/v4/jobs/{job['id']}"
         headers = {"JOB-TOKEN": claimed["token"], "Content-Range": f"0-{len(TRACE)-1}", "Content-Type": "text/plain"}
         with WIRE.open(Request(base + endpoint + "/trace", data=TRACE, headers=headers, method="PATCH"), timeout=30) as reply:
             require(reply.status == 202)
+        stage("ce.trace-uploaded", 1)
         stream = BytesIO()
         with ZipFile(stream, "w") as archive:
             archive.writestr("proof.txt", PROOF)
@@ -231,12 +240,16 @@ proof:
                                "?artifact_type=archive&artifact_format=zip" + expiry) == 201)
         if with_junit:
             upload_windows[1] = (sent, datetime.now(timezone.utc))
+        stage("ce.zip-uploaded", 1)
+        if with_junit:
             sent = datetime.now(timezone.utc)
             require(upload_archive(base, job["id"], claimed["token"], JUNIT,
                                    "?artifact_type=junit&artifact_format=gzip&expire_in=4%20days", junit=True) == 201)
             upload_windows[4] = (sent, datetime.now(timezone.utc))
+            stage("ce.junit-uploaded", 1)
         code, _ = smoke.api(base, endpoint, None, "PUT", {"token": claimed["token"], "state": "success"})
         require(code in (200, 202))
+        stage("ce.completion-accepted", 1)
         wait_for(lambda: api(path)["status"] == "success", "successful tag pipeline")
         stage("ce.tag", 1)
         link = scope + f"/jobs/{job['id']}"
