@@ -21,6 +21,12 @@ def appearance(page, base):
             control.click()
         assert update.value.ok
 
+    def expect_theme(expected):
+        response = page.request.get(base + "/api/v4/user")
+        assert response.status == 200
+        theme = response.json()["theme_id"]
+        assert type(theme) is int and theme == expected
+
     def background():
         return page.locator("html").evaluate(
             'el => getComputedStyle(el).getPropertyValue("--gl-background-color-default").trim()'
@@ -33,6 +39,7 @@ def appearance(page, base):
         assert page.evaluate("window.gon.user_color_mode") == css
 
     expect(page.locator("html.gl-system.ui-neutral")).to_have_count(1)
+    expect_theme(3)
     expect(page.locator("#color-mode button.selected")).to_have_text("Auto")
     expect(page.locator("#application-theme .preview svg")).to_have_count(6)
     expect(page.locator("#user_layout_fixed")).to_be_checked()
@@ -41,10 +48,12 @@ def appearance(page, base):
     light = background()
     assert light
     mode("Dark", "gl-dark")
+    expect_theme(3)
     dark = background()
     assert dark and dark != light
     save(page.locator("label[for=user_theme_id_4]"))
     expect(page.locator("html.ui-blue")).to_have_count(1)
+    expect_theme(4)
     # CE tints dark surfaces with the selected theme.
     dark = background()
     assert dark and dark != light
@@ -65,14 +74,17 @@ def appearance(page, base):
     expect(page.locator("html.gl-dark")).to_have_count(0)
     assert background() == light
     expect(page.locator("#user_theme_id_4")).to_be_checked()
+    expect_theme(4)
     expect(page.locator("#user_layout_fluid")).to_be_checked()
     for field, invalid in (("layout", "full"), ("theme_id", "6"), ("color_mode_id", "0")):
         denied = page.request.put(base + PREFERENCES, form={f"user[{field}]": invalid}, headers={"Origin": base})
         assert denied.status == 422
+    expect_theme(4)
     updated = page.request.put(base + PREFERENCES, form={"user[theme_id]": "1"}, headers={"Origin": base})
     assert updated.ok
     page.reload()
     expect(page.locator("html.gl-system.ui-indigo")).to_have_count(1)
+    expect_theme(1)
     expect(page.locator("#user_layout_fluid")).to_be_checked()
     page.goto(base + "/alice/example")
     page.emulate_media(color_scheme="dark")

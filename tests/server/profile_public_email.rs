@@ -50,6 +50,8 @@ fn published_email_requires_browser_opt_in_and_clears_on_address_change() {
     let unselected = json_get(&user_path, &peer);
     assert!(unselected["public_email"].is_null());
     assert!(unselected.get("email").is_none());
+    assert_eq!(account["theme_id"], 3);
+    assert!(unselected.get("theme_id").is_none());
     assert_eq!(account["github"], "");
     assert_eq!(unselected["github"], "");
     let (status, token_page) = request(&base, PROFILE, &["--header", &owner]);
@@ -156,6 +158,7 @@ fn published_email_requires_browser_opt_in_and_clears_on_address_change() {
         let list = json_get("/api/v4/users?username=owner", &peer);
         assert_eq!(list[0]["id"], account["id"]);
         assert!(list[0].get("github").is_none());
+        assert!(list[0].get("theme_id").is_none());
     }
 
     let update = |email, bio, origin| {

@@ -112,6 +112,65 @@ fn snippet_comments_and_discussions_share_visibility_and_storage() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_issue_time_stats_follow_edits_logs_and_resets() {
+    with_project(|owner, reader, project| {
+        let collection = format!("{project}/issues");
+        let first = owner.post(&collection, json!({"title":"First"}));
+        let other = owner.post(&collection, json!({"title":"Second"}));
+        let path = format!("{collection}/{}", first["iid"]);
+        let empty = json!({
+            "time_estimate":0,"total_time_spent":0,
+            "human_time_estimate":null,"human_total_time_spent":null
+        });
+        assert_eq!(first["time_stats"], empty);
+        assert_eq!(other["time_stats"], empty);
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let check = |expected: &Value| {
+            assert_eq!(&reader.get(&format!("{path}/time_stats")), expected);
+            for actor in [reader, owner] {
+                assert_eq!(&actor.get(&path)["time_stats"], expected);
+            }
+            let rows = reader.get(&format!("{collection}?order_by=created_at&sort=asc"));
+            assert_eq!(rows[0]["id"], first["id"]);
+            assert_eq!(&rows[0]["time_stats"], expected);
+            assert_eq!(rows[1]["id"], other["id"]);
+            assert_eq!(rows[1]["time_stats"], empty);
+            let page = reader.get(&format!(
+                "{collection}?order_by=created_at&sort=desc&per_page=1&page=2"
+            ));
+            assert_eq!(page[0]["id"], first["id"]);
+            assert_eq!(&page[0]["time_stats"], expected);
+        };
+        check(&empty);
+        let write = |action: &str, body: Value, status: u16| {
+            let response = owner.expect("POST", &format!("{path}/{action}"), Some(body), status);
+            serde_json::from_str::<Value>(&response).unwrap()
+        };
+        let estimate = write("time_estimate", json!({"duration":"1d"}), 200);
+        assert_eq!(estimate["time_estimate"], 28800);
+        write("add_spent_time", json!({"duration":"1h30m"}), 201);
+        let actual = write("add_spent_time", json!({"duration":"-15m"}), 201);
+        assert_eq!(actual["total_time_spent"], 4500);
+        assert_eq!(actual["human_total_time_spent"], "1h 15m");
+        check(&actual);
+        for event in ["close", "reopen"] {
+            let changed = owner.put(&path, json!({"state_event":event}));
+            assert_eq!(changed["time_stats"], actual);
+        }
+        check(&actual);
+        assert_eq!(write("reset_spent_time", json!({}), 200), estimate);
+        check(&estimate);
+        assert_eq!(write("reset_time_estimate", json!({}), 200), empty);
+        check(&empty);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn non_incident_project_issues_report_unknown_severity() {
     with_project(|owner, reader, project| {
         let listing = format!("{project}/issues");
@@ -186,6 +245,43 @@ fn issue_note_type_and_resolution_match_through_both_paths() {
             assert!(note["type"].is_null());
             assert!(note.get("resolved").is_none());
         }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_request_simple_view_has_only_the_ce_fields() {
+    with_project(|api, outsider, project| {
+        let mr = merge_request(api, project, "Review the guide");
+        let list = format!("{project}/merge_requests");
+        let simple = format!("{list}?view=simple");
+        outsider.expect("GET", &simple, None, 404);
+        let full = api.get(&list);
+        assert_eq!(full[0]["id"], api.get(&mr)["id"]);
+        assert!(full[0].get("author").is_some());
+        let keys = [
+            "id",
+            "iid",
+            "project_id",
+            "title",
+            "description",
+            "state",
+            "created_at",
+            "updated_at",
+            "web_url",
+        ];
+        for _ in 0..2 {
+            let rows = api.get(&simple);
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            let item = rows[0].as_object().unwrap();
+            assert_eq!(item.len(), keys.len());
+            for key in keys {
+                assert_eq!(item.get(key).unwrap(), &full[0][key], "{key}");
+            }
+        }
+        let restored = api.get(&list);
+        assert_eq!(restored[0]["id"], full[0]["id"]);
+        assert_eq!(restored[0]["author"], full[0]["author"]);
     });
 }
 
@@ -449,6 +545,59 @@ fn private_drafts_only_become_notes_on_publication() {
         let id = api.post(&drafts, json!({"note":"Discard"}))["id"].clone();
         api.expect("DELETE", &format!("{drafts}/{id}"), None, 204);
         assert_eq!(api.get(&drafts), json!([]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_request_can_merge_depends_on_target_access_not_state() {
+    with_project(|owner, reader, project| {
+        owner.post(
+            &format!("{project}/repository/branches"),
+            json!({"branch":"release","ref":"main"}),
+        );
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let created = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"release"}),
+        );
+        let detail = format!("{list}/{}", created["iid"]);
+        assert_eq!(created["user"]["can_merge"], true);
+        reader.expect("GET", &detail, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let check = |state: &str| {
+            let mine = owner.get(&detail);
+            assert_eq!(mine["state"], state);
+            assert_eq!(mine["user"]["can_merge"], true);
+            assert_eq!(reader.get(&detail)["user"]["can_merge"], false);
+        };
+        check("opened");
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            let changed = owner.put(&detail, json!({"state_event":event}));
+            assert_eq!(changed["user"]["can_merge"], true);
+            check(state);
+        }
+        let rules = format!("{project}/protected_branches");
+        owner.post(
+            &rules,
+            json!({"name":"release","push_access_level":0,"merge_access_level":0}),
+        );
+        assert_eq!(owner.get(&detail)["user"]["can_merge"], false);
+        owner.expect("DELETE", &format!("{rules}/release"), None, 204);
+        check("opened");
+        owner.expect("POST", &format!("{project}/archive"), None, 201);
+        assert_eq!(owner.get(&detail)["user"]["can_merge"], false);
+        assert!(owner.get(&list)[0].get("user").is_none());
     });
 }
 
