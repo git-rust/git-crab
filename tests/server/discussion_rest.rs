@@ -358,6 +358,94 @@ fn review_drawer_publishes_two_drafts_without_a_summary_or_approval() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_request_references_follow_the_target_iid() {
+    with_project(|api, other, project| {
+        // Allocate another global ID first. The two projects share the same first IID.
+        let first = api.get(&merge_request(api, project, ""));
+        let parent = api.post(
+            "/api/v4/groups",
+            json!({"name":"Team","path":"team","visibility":"private"}),
+        );
+        let child = api.post(
+            "/api/v4/groups",
+            json!({"name":"Delivery","path":"delivery","visibility":"private","parent_id":parent["id"]}),
+        );
+        let target = api.post(
+            "/api/v4/projects",
+            json!({"name":"target-fixture","visibility":"private","namespace_id":child["id"],
+                   "initialize_with_readme":true,"default_branch":"main"}),
+        );
+        let root = format!("/api/v4/projects/{}", target["id"]);
+        let mr = merge_request(api, &root, "");
+        other.expect("GET", &mr, None, 404);
+        other.expect("GET", &format!("{root}/merge_requests"), None, 404);
+        api.post(
+            &format!("{root}/members"),
+            json!({"user_id":other.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let row = other.get(&mr);
+        assert_ne!(row["id"], first["id"]);
+        assert_eq!(row["iid"], first["iid"]);
+        let iid = row["iid"].as_i64().unwrap();
+        let check = |value: &Value| {
+            let short = format!("!{}", value["iid"].as_i64().unwrap());
+            assert_eq!(value["reference"], short);
+            assert_eq!(
+                value["references"],
+                json!({"short":short,"relative":short,"full":format!("team/delivery/target-fixture{short}")})
+            );
+        };
+        check(&row);
+        other.post(&format!("{mr}/notes"), json!({"body":"Checked"}));
+        for event in ["close", "reopen"] {
+            check(&api.put(&mr, json!({"state_event":event})));
+        }
+        check(&api.get(&mr));
+
+        api.post(
+            &format!("{root}/repository/commits"),
+            json!({"branch":"next","start_branch":"main","commit_message":"Second change",
+                   "actions":[{"action":"create","file_path":"next","content":"next"}]}),
+        );
+        let created = api.post(
+            &format!("{root}/merge_requests"),
+            json!({"title":"Second change","source_branch":"next","target_branch":"main"}),
+        );
+        let next = created["iid"].as_i64().unwrap();
+        assert_ne!(next, iid);
+        check(&created);
+        check(&other.get(&format!("{root}/merge_requests/{next}")));
+        let listed = other.get(&format!("{root}/merge_requests"));
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), 2);
+        for value in listed {
+            check(value);
+        }
+
+        for (group, prefix) in [
+            (&child, "target-fixture"),
+            (&parent, "team/delivery/target-fixture"),
+        ] {
+            let path = format!("/api/v4/groups/{}/merge_requests", group["id"]);
+            let rows = api.get(&path);
+            let rows = rows.as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            for item in rows {
+                let short = format!("!{}", item["iid"]);
+                assert_eq!(item["reference"], short);
+                assert_eq!(item["references"]["short"], short);
+                assert_eq!(item["references"]["relative"], format!("{prefix}{short}"));
+                assert_eq!(
+                    item["references"]["full"],
+                    format!("team/delivery/target-fixture{short}")
+                );
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_counters_follow_published_notes_and_parent_votes() {
     with_project(|api, other, project| {
         let mr = merge_request(api, project, "");
@@ -710,6 +798,14 @@ fn issue_and_merge_request_progress_tracks_description_tasks() {
                 (
                     "- [x] Build\n- [x] Verify",
                     json!({"count":2,"completed_count":2}),
+                ),
+                (
+                    "| Done | Work |\n| --- | --- |\n| [ ] | Verify |\n| [x] | Build |",
+                    json!({"count":2,"completed_count":1}),
+                ),
+                (
+                    "| Done | Work |\n| --- | --- |\n| \\[x] | Escaped |\n| `[x]` | Code |",
+                    empty.clone(),
                 ),
                 ("No remaining checklist", empty.clone()),
             ] {

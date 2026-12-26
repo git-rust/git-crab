@@ -38,6 +38,7 @@ struct Row {
     confidential: Option<bool>,
     created_at: Option<DateTime<Utc>>,
     updated_at: Option<DateTime<Utc>>,
+    start_date: Option<NaiveDate>,
     due_date: Option<NaiveDate>,
     #[sqlx(flatten)]
     links: LiveLinks,
@@ -55,6 +56,7 @@ impl Row {
             && self.confidential == Some(issue.confidential)
             && self.created_at == Some(issue.created_at)
             && self.updated_at == Some(issue.updated_at)
+            && self.start_date == issue.start_date
             && self.due_date == issue.due_date
             && self.links.only(&issue.labels, issue.milestone)
     }
@@ -151,7 +153,7 @@ async fn issues(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BTr
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT r.source_issue,r.fingerprint,i.id,i.iid,i.title,i.description,i.author,i.is_closed,
                 i.closed_at,i.closed_by,
-                i.confidential,i.created_at,i.updated_at,i.due_date,
+                i.confidential,i.created_at,i.updated_at,i.start_date,i.due_date,
                 i.milestone_id IS NOT NULL AS has_milestone,
                 ARRAY(SELECT x.source_label FROM issue_labels l
                       LEFT JOIN gitlab_label_imports x ON x.label_id=l.label_id

@@ -116,6 +116,7 @@ fn imports_issues_with_preserved_numbering_and_restored_history() {
         18,
         json!({
             "assignee_id": 20,
+            "start_date": "2027-01-10",
             "due_date": "2027-01-15",
             "milestone": {"id": 55, "project_id": 8},
             "label_links": [{"target_type": "Issue", "target_id": 70, "label": {"id": 17, "project_id": 8}}],
@@ -489,11 +490,13 @@ fn imports_issues_with_preserved_numbering_and_restored_history() {
     runs("0 issues imported, 2 previously imported, 0 notes imported");
     let one = api.get(&format!("{scope}/issues/18"));
     assert_eq!(one["title"], json!("issue-18"));
+    assert_eq!(one["start_date"], json!("2027-01-10"));
     assert_eq!(one["due_date"], json!("2027-01-15"));
     assert_eq!(one["milestone"]["iid"], json!(3));
     assert_eq!(one["labels"], json!(["source-label"]));
     assert_eq!(one["assignee"]["username"], json!("bob"));
     let two = api.get(&format!("{scope}/issues/21"));
+    assert_eq!(two.get("start_date"), Some(&Value::Null));
     assert_eq!(two["closed_by"]["username"], json!("bob"));
     assert!(two["closed_at"].as_str().unwrap().starts_with("2020-01-02"));
     let notes = api.get(&format!("{scope}/issues/18/notes"));
@@ -566,6 +569,16 @@ fn imports_issues_with_preserved_numbering_and_restored_history() {
     bodies.sort_unstable();
     assert_eq!(bodies, ["Internal fixture", "Legacy internal fixture"]);
     // A visibility change, an upstream edit and a reused IID all refuse.
+    write_rows(&[merge(&ticket, json!({"start_date": "2027-01-16"}))]);
+    fails("issue due date precedes start date");
+    write_rows(&[merge(&closed, json!({"start_date": "2027-01-10"}))]);
+    fails("changed since import");
+    assert_eq!(
+        api.get(&format!("{scope}/issues/21")).get("start_date"),
+        Some(&Value::Null)
+    );
+    write_rows(&[merge(&ticket, json!({"start_date": "2027-01-11"}))]);
+    fails("changed since import");
     write_rows(&[merge(&ticket, json!({"confidential": true}))]);
     fails("review its visibility");
     let edited = merge(
@@ -711,6 +724,7 @@ FOR EACH ROW EXECUTE FUNCTION pause_issue_import();";
         json!("bob")
     );
     let one = restored_api.get(&format!("{scope}/issues/18"));
+    assert_eq!(one["start_date"], json!("2027-01-10"));
     assert_eq!(one["milestone"]["iid"], json!(3));
     assert_eq!(one["labels"], json!(["source-label"]));
     let url = restored_api.get(&scope)["http_url_to_repo"]

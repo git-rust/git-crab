@@ -77,12 +77,17 @@ pub(in crate::v4) fn routes() -> Router<App> {
 
 impl Stats {
     pub(in crate::v4) fn json(&self) -> Json<Value> {
-        Json(json!({
-            "time_estimate": self.time_estimate,
-            "total_time_spent": self.total_time_spent,
-            "human_time_estimate": self.human_time_estimate(),
-            "human_total_time_spent": self.human_total_time_spent(),
-        }))
+        Json(Self::totals(self.time_estimate, self.total_time_spent))
+    }
+
+    // Embedded REST summaries do not need the GraphQL timelog count.
+    pub(in crate::v4) fn totals(time_estimate: i32, total_time_spent: i32) -> Value {
+        json!({
+            "time_estimate": time_estimate,
+            "total_time_spent": total_time_spent,
+            "human_time_estimate": duration::display(time_estimate),
+            "human_total_time_spent": duration::display(total_time_spent),
+        })
     }
 }
 
