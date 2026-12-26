@@ -20,13 +20,22 @@ Python receives that absolute path. Rust checks the same path against
 Cargo's compiled location before creating a project. No prebuilt sibling
 checkout, CE account or external browser asset directory is required.
 
+The Rust profiles report project cleanup in `project_deletes`. Each project
+requires one HTTP 202 after its checks. The CE client waits up to 30 seconds
+for this request and never retries it. A timeout leaves the deletion outcome
+unknown and fails the stage. Confirm the separate lab teardown even when
+all project deletions were accepted.
+
 - `readme` runs the API contract and then the Chromium contract on both
   systems. There are five API checkpoints per side and an additional
   GitCrab activity check. Each browser has seven checkpoints including
   signed-out and reporter navigation, private content and revocation.
-- `rebase` runs the exact paired Rust test on each side. Both the clean
-  and conflicting branch histories must reject the outsider before the
-  owner attempts a rebase. All four checkpoints must be present.
+- `rebase` requires six checkpoints per side. A clean replay and an
+  add/add conflict use `skip_ci=true` without a CI configuration. A third
+  project includes a CI job and uses `skip_ci=false`. The test expects one
+  topic pipeline before the rebase and one additional pipeline for the
+  new SHA after polling. Every case first denies an outsider and checks
+  both tips and the merge request versions. No runner is required.
 - `diff` waits up to 45 seconds for the expected REST merge request and
   all three commit IDs in `diff_refs`. It checks the peer's denial, the changed file and the
   unchanged README independently of the captured browser documents.
@@ -36,7 +45,15 @@ checkout, CE account or external browser asset directory is required.
   sidebar mutation four times. The comparison reports matches, differences
   and the two known CE missing-field responses separately. Missing files,
   fallback queries, wrong identities, skipped roles or extra responses fail
-  the job. The schema inventory and streaming subscriptions are separate.
+  the job. Each side lists rejected queries by index, operation, role and
+  fixed failure category even if the other side cannot finish. The `captures`
+  list records which private files were written. A completed write still
+  requires independent validation. Each endpoint also answers one named
+  introspection request.
+  The job checks all pinned CE root names, reports field signature totals
+  by root type and validates the 67 documents against both live schemas.
+  Unexpected validation errors fail the job. Other missing schema fields
+  remain visible in the counts. Streaming subscriptions require separate tests.
 - `ce.paired_lfs` checks the installed Git LFS client, then calls the
   [matrix runner](../../scripts/compat.py) once with a fresh seed. CE and
   GitCrab must each produce one pass and a matching report for the private
@@ -167,11 +184,15 @@ python3 -B tests/compat/route_inventory.py \
   --paired "$OUT/paired/ce.route_observations.json" --catalog "$OUT/paired/rest.json"
 ```
 
-The client claims one synthetic job via the Runner API, uploads a ZIP and checks a raw entry on a branch containing a slash. It checks eight file HEAD headers against file and commit data. After the last push it configures project and group Asana integrations with random dummy keys, then checks anonymous access and reads the saved settings. The unknown slug is a negative control on the project PUT, so the five probes describe four registered routes. No external Asana account or Runner executable is needed. The client requests fixture cleanup on exit. Discard the isolated CE environment after the run.
+The client claims one synthetic job via the Runner API, uploads a ZIP and checks a raw entry on a branch containing a slash. It checks eight file HEAD headers against file and commit data. It derives the Git blob ID from the committed fixture bytes and verifies both GET responses against that ID and content. After the last push it configures project and group Asana integrations with random dummy keys, then checks anonymous access and reads the saved settings. The unknown slug is a negative control on the project PUT, so the five probes describe four registered routes. No external Asana account or Runner executable is needed. The client requests fixture cleanup on exit. Discard the isolated CE environment after the run.
+
+For the nonempty text entry, the [by-ref route](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/ci/job_artifacts.rb#L162) requests [content detection](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/helpers.rb#L1277-1291). [Workhorse](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/workhorse/internal/headers/content_headers.go#L70-80) serves this attachment as `application/octet-stream`. The job-ID route uses the filename extension. The hosted profile reports the by-ref media as one of `binary`, `plain_text`, `absent` or `other` for each side.
 
 Review the paired JSON even after a comparison failure. It includes revisions, the executable SHA-256, HTTP statuses, normalized header comparisons and checks of the response and persisted data. A local-only report carries no paired credit. Each probe reports failed controls per side and the names of differing fields. A failed CE control leaves its route untested, even if the responses agree. A differing unknown slug result blocks credit for the project PUT. Independent comparisons still run and the client exits nonzero on any failed probe. If setup stops before comparison, check `last_step` for the side and operation, such as `ce.claim` or `forge.upload`.
 
-Add `--paired "$OUT/paired.json"` to the catalog command for observations from a clean checkout. Use the complete `ce_revision` and `forge_revision` commits and one entry per normalized method and template in `cases`. Each entry contains `method`, `template`, `ce` and `forge`. Both sides record numeric success-path `status`, normalized `response`, a nonempty map of relevant string `headers`, numeric `denied` status and a non-null `persisted` observation. Only HEAD and 204 responses can omit the body with `response: null`. Exclude credentials and raw fixture data. Keep the redacted observations beside the generated catalog for its evidence links.
+For the four routes in `ce.route_observations`, keep the five probes and the original measurements together. The catalog checks each probe against its measurements and records the scenario, executable SHA-256 and exact observations file SHA-256 in `paired`. The hosted profile checks both digests before reporting results.
+
+For other routes, add `--paired "$OUT/paired.json"` to the catalog command for observations from a clean checkout. Use the complete `ce_revision` and `forge_revision` commits and one entry per normalized method and template in `cases`. Each entry contains `method`, `template`, `ce` and `forge`. Both sides record numeric success-path `status`, normalized `response`, a nonempty map of relevant string `headers`, numeric `denied` status and a non-null `persisted` observation. Only HEAD and 204 responses can omit the body with `response: null`. Exclude credentials and raw fixture data. Keep the redacted observations beside the generated catalog for its evidence links.
 
 A successful reference and a denied control are required. The four outcomes are untested, verified for the supplied case, divergent, or unsupported when the target returns 405 or 501. A 404 alone cannot establish that the route is absent. Applicability, including internal and conditional clients, is independent of these outcomes.
 
@@ -291,9 +312,16 @@ explicitly skipped examples remain distinct. A case is covered only when
 both sides pass. `contracts.remaining_qa` lists all other IDs in sorted order,
 including unselected examples. Do not copy these results into another round.
 
-Run the parser and paired-driver controls without CE or credentials using
-`python3 -B tests/compat/test_qa_report.py`. Those controls use synthetic
-results and cannot establish compatibility.
+The [hosted native QA profile](../../.github/workflows/native-ce.yml) runs
+the round A selection. Its summary checks each suite's IDs, statuses,
+expected count and exit code against the paired driver's records. The
+separate QA and schema counts include zeroes for every outcome. A setup
+error can result from a timeout or a missing report even if the command
+exited successfully.
+
+Run `python3 -B tests/compat/test_qa_report.py` and
+`python3 -B deploy/test-ce-native-qa.py` without CE or credentials. These
+controls use synthetic results and cannot establish compatibility.
 
 ## GraphQL
 
@@ -319,7 +347,7 @@ node tests/compat/graphql_catalog.cjs --upstream "$CE_CHECKOUT" \
 Use the original CE introspection and catalog with the digests in the [pinned controls](../fixtures/ce-19.6.2/ce-graphql-19.6.2.json). Keep fresh captures separate. The root comparison reads the introspection JSON directly and checks every pinned root name. It preserves list and nullability wrappers, explicit null defaults, optional arguments and field deprecation reasons. The raw counts are 176 CE queries, 733 mutations and 44 subscriptions. Inspect missing and additional roots as well as signature changes.
 
 ```sh
-node --test tests/compat/graphql_catalog.test.cjs
+GRAPHQL_MODULE="$CE_CHECKOUT/node_modules/graphql" node --test tests/compat/graphql_catalog.test.cjs
 node tests/compat/graphql_catalog.cjs --compare-roots \
   --ce-introspection "$CONTROL/ce-schema.json" --forge-introspection "$OUT/forge-schema.json" \
   --output "$OUT/graphql-roots.json"
@@ -333,9 +361,18 @@ jq '{catalog_documents, documents_validated, requests_executed, totals}' "$OUT/g
 
 The catalog lists 991 operations. Client-only and unresolved documents receive separate statuses and do not count as validated. Validation executes zero requests. GitCrab currently exposes only the reviewer update subscription through [the cable endpoint](../../src/v4/graphql/cable.rs). The browser HTTP replay below does not exercise streaming delivery or close the remaining subscription gaps.
 
+For fresh paired schemas, use this separate comparison. The runtime CE root names must match the pinned set. The archived controls above still require exact file digests. The output contains the full signature diff and validation status per document. Validation sends zero browser requests. Keep schema files and the full diff private.
+
+```sh
+node tests/compat/graphql_catalog.cjs --compare-live-schemas --upstream "$CE_CHECKOUT" \
+  --graphql-module "$CE_CHECKOUT/node_modules/graphql" \
+  --ce-introspection "$OUT/ce-schema.json" --forge-introspection "$OUT/forge-schema.json" \
+  --output "$OUT/live-schemas.json"
+```
+
 ### Check permissions with browser operations
 
-For the fast local two-query check, leave `FORGE_TEST_CE_URL`, `FORGE_TEST_GRAPHQL_OPERATIONS`, `FORGE_TEST_GRAPHQL_RUN` and `FORGE_TEST_GRAPHQL_EVIDENCE` unset. Run `cargo test --locked --test server graphql_browser::browser_queries_on_private_project -- --ignored`.
+For the fast local two-query check, leave `FORGE_TEST_CE_URL`, `FORGE_TEST_GRAPHQL_OPERATIONS`, `FORGE_TEST_GRAPHQL_RUN`, `FORGE_TEST_GRAPHQL_SCHEMA` and `FORGE_TEST_GRAPHQL_EVIDENCE` unset. Run `cargo test --locked --test server graphql_browser::browser_queries_on_private_project -- --ignored`.
 
 For paired evidence, use a clean candidate checkout and a fresh output directory outside Git. Disable CE mail delivery and supply `QA_TOKEN` for the project owner and `QA_PEER_TOKEN` for a non-admin user with no initial project access. Each side creates a private project. The local side starts its own server. The CE side checks the FOSS version and revision. Both record the candidate SHA and the digest of the candidate executable.
 
@@ -360,9 +397,11 @@ node tests/compat/graphql_catalog.cjs --compare-responses --upstream "$CE_CHECKO
   --output "$OUT/browser-results.json"
 ```
 
-Each side executes the 66 captured queries as the owner and again after revoking the peer. The additional `mergeRequestSetSubscription` sidebar mutation runs three times as a Reporter and once after removal. REST reads check the persisted preference and the owner's unchanged state. The total is 136 measured requests per side, excluding setup, readiness and independent verification. Evidence contains operation names, supplied variable types, root visibility, page sizes, page flags, cursor presence and expected errors. The known CE missing field in `projectGenerateDescriptionPermissions` receives its own status. Any unexpected GraphQL error fails even on HTTP 200.
+To save introspection from the same two servers, also set `FORGE_TEST_GRAPHQL_SCHEMA` to a separate fresh file for each invocation, such as `$OUT/forge-schema.json` or `$OUT/ce-schema.json`. The manual workflow enables this capture after the replay and validates the two files before reporting success.
 
-The comparison reconstructs the bundle from pinned source and rejects incomplete, duplicated or mismatched evidence. Keep the two endpoint reports private. A missing bundle, missing role, failed mutation, unexpected disclosure, pagination difference or skipped test prevents a successful paired result.
+Each side executes the 66 captured queries as the owner and again after revoking the peer. The additional `mergeRequestSetSubscription` sidebar mutation runs three times as a Reporter and once after removal. REST reads check the persisted preference and the owner's unchanged state. The total is 136 measured requests per side, excluding setup, readiness and independent verification. Evidence contains operation names, supplied variable types, root visibility, page sizes, page flags, cursor presence and expected errors. The `getApplicationInfo` query records the `gitpodEnabled` flag as `enabled` or `disabled` for each role. The known CE missing field in `projectGenerateDescriptionPermissions` receives its own status. Any unexpected GraphQL error fails even on HTTP 200.
+
+The comparison reconstructs the bundle from pinned source and rejects incomplete, duplicated or mismatched evidence. In the manual profile, `graphql.operation` records identify the operation, role and request index, including repeated sidebar writes. A complete run with a rejected response still reports all outcomes and exits nonzero, even for the same error on both servers. If setup or a write stops the replay, `last_started` identifies the last request attempted when available. It gives no credit for completion. Keep the two endpoint reports private. A missing bundle, missing role, failed mutation, unexpected disclosure, pagination difference or skipped test prevents a successful paired result.
 
 ## Runner registration
 

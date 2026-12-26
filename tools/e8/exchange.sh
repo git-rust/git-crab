@@ -268,6 +268,7 @@ e8_access_snapshot() {
     "$@" -c "SELECT json_build_object(
         'id',m.id,'source_id',m.source_id,'source_type',m.source_type,'user_id',m.user_id,
         'access_level',m.access_level,'state',m.state,'expires_at',m.expires_at,
+        'created_at',m.created_at AT TIME ZONE 'UTC',
         'forge_import_restricted',m.type<>'ProjectMember' OR m.requested_at IS NOT NULL
           OR m.invite_token IS NOT NULL OR m.invite_email IS NOT NULL OR m.ldap IS TRUE OR m.override IS TRUE
           OR m.member_role_id IS NOT NULL OR u.state<>'active' OR u.user_type<>0)

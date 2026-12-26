@@ -1,0 +1,34 @@
+name: Isolated CE project Runner
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runner:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check Runner isolation controls offline
+        run: |
+          python3 -B deploy/test-ce-ci-history.py
+          python3 -B deploy/test-ce-runner.py
+          test -s tests/server/run_migration/stores/push.rs
+      - name: Build the locked candidate and native coordinator regression
+        run: cargo test --locked --test server --no-run
+      - name: Rehearse a trusted push on the source and converted project
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          python3 -B deploy/ce_runner.py
