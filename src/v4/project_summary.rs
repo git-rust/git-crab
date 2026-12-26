@@ -232,14 +232,31 @@ pub(super) async fn page(
                 row["public_jobs"] = json!(public_jobs);
                 row["builds_access_level"] = json!(builds_access_level);
             }
-            if !viewer.is_empty()
-                && let Some(level) = meta.merge_requests_access_level
-            {
-                row["merge_requests_access_level"] = json!(level);
-                row["merge_requests_enabled"] = json!(super::merge_request_access::permits(
-                    level,
-                    p.direct_level.max(p.group_level)
-                ));
+            if !viewer.is_empty() {
+                let api = format!("{}api/v4/projects/{}", app.origin, p.api_id);
+                // Only advertise project routes served by this REST API.
+                let mut links = json!({
+                    "self": api,
+                    "repo_branches": format!("{api}/repository/branches"),
+                    "labels": format!("{api}/labels"),
+                    "events": format!("{api}/events"),
+                    "members": format!("{api}/members"),
+                });
+                if meta.open_issues_count.is_some() {
+                    links["issues"] = json!(format!("{api}/issues"));
+                }
+                if let Some(level) = meta.merge_requests_access_level {
+                    let enabled = super::merge_request_access::permits(
+                        level,
+                        p.direct_level.max(p.group_level),
+                    );
+                    row["merge_requests_access_level"] = json!(level);
+                    row["merge_requests_enabled"] = json!(enabled);
+                    if enabled {
+                        links["merge_requests"] = json!(format!("{api}/merge_requests"));
+                    }
+                }
+                row["_links"] = links;
             }
         }
         if !simple && matches!(p.role.as_str(), "owner" | "maintainer") {
