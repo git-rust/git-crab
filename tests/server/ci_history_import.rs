@@ -405,6 +405,11 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let mut oversized = scheduled.clone();
     oversized["jobs"][0]["unarchived_trace"]["size"] = json!(8 * 1024 * 1024 + 1);
     bad_trace(&oversized, "unarchived_trace_too_large");
+    let mut empty = scheduled.clone();
+    empty["jobs"][0]["unarchived_trace"]["size"] = json!(0);
+    empty["jobs"][0]["unarchived_trace"]["sha256"] = json!(format!("{:x}", Sha256::digest(b"")));
+    fs::write(&live_path, b"").unwrap();
+    bad_trace(&empty, "invalid_unarchived_trace_bytes");
     let mut both = scheduled.clone();
     both["jobs"][0]["artifacts"] = json!([asset(16, 3, None, "job.log", trace)]);
     bad_trace(&both, "unexpected_unarchived_trace");
@@ -424,6 +429,14 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         preview(&mut import(&blocked), true)["counts"]["never_started_without_trace"],
         1
     );
+    missing["jobs"][0]["status"] = json!("canceled");
+    fs::write(&blocked, format!("{missing}\n")).unwrap();
+    assert_eq!(
+        preview(&mut import(&blocked), true)["counts"]["never_started_without_trace"],
+        1
+    );
+    missing["jobs"][0]["runner_id"] = json!(7);
+    bad_trace(&missing, "missing_job_trace");
     let ready = preview(&mut import(&source), true);
     assert_eq!(ready["counts"]["archived_traces"], 2);
     assert_eq!(ready["counts"]["unarchived_traces"], 1);
