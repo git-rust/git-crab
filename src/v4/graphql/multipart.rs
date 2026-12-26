@@ -1,6 +1,10 @@
 //! Keep JSON requests on the existing query budget. Multipart operations use
 //! the same schema and authorization path, with a separate bounded file budget.
-use crate::{App, access::authenticated_v4, v4::bad_request};
+use crate::{
+    App,
+    access::{WebError, WebResult, authenticated_v4},
+    v4::bad_request,
+};
 use async_graphql::{BatchRequest, InputValueError, InputValueResult, Scalar, ScalarType, Value};
 use axum::{
     Json,
@@ -71,26 +75,32 @@ impl FromRequest<App> for Payload {
         let form = Multipart::from_request(request, app)
             .await
             .map_err(IntoResponse::into_response)?;
-        parse(form).await.map(Self)
+        parse(form)
+            .await
+            .map(Self)
+            .map_err(IntoResponse::into_response)
     }
 }
 
-fn invalid() -> Response {
-    bad_request("Invalid GraphQL multipart request").into_response()
+fn invalid() -> WebError {
+    bad_request("Invalid GraphQL multipart request")
 }
 
-async fn parse(mut form: Multipart) -> Result<BatchRequest, Response> {
+async fn parse(mut form: Multipart) -> WebResult<BatchRequest> {
     let mut request = None;
     let mut paths: Option<HashMap<String, Vec<String>>> = None;
     let mut parts = HashMap::new();
     while let Some(field) = form
         .next_field()
         .await
-        .map_err(IntoResponse::into_response)?
+        .map_err(|error| WebError(error.status(), "Invalid GraphQL multipart request"))?
     {
         let key = field.name().ok_or_else(invalid)?.to_owned();
         let name = field.file_name().map(str::to_owned);
-        let bytes = field.bytes().await.map_err(IntoResponse::into_response)?;
+        let bytes = field
+            .bytes()
+            .await
+            .map_err(|error| WebError(error.status(), "Invalid GraphQL multipart request"))?;
         match key.as_str() {
             "operations" if request.is_none() && bytes.len() <= DOCUMENT_LIMIT => {
                 request = Some(
