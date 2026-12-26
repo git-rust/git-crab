@@ -120,8 +120,12 @@ Keep credentials, requests, logs, dumps, screenshots, service configurations and
 
 For a direct swap, the evaluator compares the four project IDs, work item IID,
 marker ID and IID, and the deleted issue IID with the opposite source in A.
-A change invalidates the round B measurements. A converter can remap global
-IDs using its own verified links.
+Each side also records the personal namespace shared by the four projects
+and the original group pending deletion under `namespace_ids`. Read both
+IDs from the restored API into `proof.namespace_ids` before any writes,
+then verify them again after replay. The group created during B has a
+different name and ID. Missing or changed namespace IDs block direct
+interchange. Conversions can remap global IDs using their verified links.
 
 For a separate two-version merge request rehearsal with a target branch update and a post-restore push, follow [the history check](review-history.md). It uses fresh copies so the measured Git workloads keep their original refs.
 

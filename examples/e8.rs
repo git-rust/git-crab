@@ -617,6 +617,17 @@ fn preflight(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
         manifest(&a[src]) && a[src]["events"] == 44,
         "incomplete source manifest"
     );
+    if direct {
+        let ids = &a[src]["namespace_ids"];
+        ensure!(
+            ["owner", "pending_group"]
+                .iter()
+                .all(|&key| ids[key].as_i64().is_some_and(|id| id > 0))
+                && ids["owner"] != ids["pending_group"]
+                && proof["namespace_ids"] == *ids,
+            "missing or changed namespace IDs before direct replay"
+        );
+    }
     let copy = &transfer["direct"];
     let hash = &copy["source_sha256"];
     ensure!(
@@ -665,6 +676,10 @@ fn transfer(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
     );
     // A direct restore has no converter to remap the source IDs.
     if mode == "direct" {
+        ensure!(
+            a[src]["namespace_ids"] == b[dst]["namespace_ids"],
+            "direct replay changed the owner or pending group namespace ID"
+        );
         ensure!(
             a[src]["projects"] == b[dst]["projects"]
                 && a[src]["work_item"] == b[dst]["work_item"]
@@ -1248,6 +1263,11 @@ mod tests {
             "forge_revision":revision});
         for (src, dst) in TRANSFERS {
             input["rounds"]["A"]["state"][src]["origin"] = json!(src);
+            let namespaces = if src == "ce" {
+                json!({"owner": 11, "pending_group": 4_294_967_301_i64})
+            } else {
+                json!({"owner": 23, "pending_group": 42})
+            };
             let b = &mut input["rounds"]["B"]["state"][dst];
             b["origin"] = json!(src);
             b["new_deleted_iid"] = json!(4);
@@ -1261,6 +1281,7 @@ mod tests {
             b["git"]["refs"] = json!("e".repeat(64));
             for (key, side) in [("A", src), ("B", dst)] {
                 let state = &mut input["rounds"][key]["state"][side];
+                state["namespace_ids"] = namespaces.clone();
                 let tag = state["registry"]["tag"].clone();
                 let refs = state["git"]["refs"].clone();
                 let sha = state["ci"]["sha"].clone();
@@ -1357,7 +1378,7 @@ mod tests {
                 "direct":{"projects":4,"passed":true,"restore":"passed","origins":[src],"source_sha256":"a".repeat(64)},
                 "converted":{"passed":false,"complete":true,"single_checkpoint":true,"version":1,"origin":src,"source_sha256":"a".repeat(64),
                     "checks":STORES.map(|s|(s, true)).into_iter().collect::<std::collections::BTreeMap<_,_>>()},
-                "proof":{"observed":src,"expected":src,"manifest_equal":true,
+                "proof":{"observed":src,"expected":src,"manifest_equal":true,"namespace_ids":namespaces,
                 "reads":READS.map(|s|(s, true)).into_iter().collect::<std::collections::BTreeMap<_,_>>(),
                 "client_verified":true,
                 "original_isolated":true,"restarted":true}});
@@ -1685,6 +1706,35 @@ mod tests {
     }
 
     #[test]
+    fn direct_exchange_checks_namespaces_before_writes_and_after_replay() {
+        let input = fixture();
+        for (src, dst) in TRANSFERS {
+            let name = format!("{src}_to_{dst}");
+            assert_eq!(transfer(&input, src, dst).unwrap(), "direct");
+            for key in ["owner", "pending_group"] {
+                let mut changed = input.clone();
+                changed["exchange"][&name]["proof"]["namespace_ids"][key] = json!(101);
+                assert!(preflight(&changed, src, dst).is_err(), "{dst} before {key}");
+                let mut changed = input.clone();
+                changed["rounds"]["B"]["state"][dst]["namespace_ids"][key] = json!(101);
+                assert!(transfer(&changed, src, dst).is_err(), "{dst} after {key}");
+            }
+            for invalid in [
+                Value::Null,
+                json!({"owner": 1}),
+                json!({"owner": 1, "pending_group": 1}),
+                json!({"owner": 0, "pending_group": 2}),
+                json!({"owner": 1, "pending_group": "2"}),
+            ] {
+                let mut changed = input.clone();
+                changed["rounds"]["A"]["state"][src]["namespace_ids"] = invalid.clone();
+                changed["exchange"][&name]["proof"]["namespace_ids"] = invalid;
+                assert!(preflight(&changed, src, dst).is_err(), "{dst}");
+            }
+        }
+    }
+
+    #[test]
     fn conversion_can_remap_global_ids() {
         let mut input = fixture();
         let path = &mut input["exchange"]["forge_to_ce"];
@@ -1694,6 +1744,11 @@ mod tests {
         target["projects"]["ui"] = json!(42);
         target["marker"]["project_id"] = json!(42);
         target["marker"]["id"] = json!(73);
+        target["namespace_ids"] = json!({"owner": 12, "pending_group": 88});
+        assert_eq!(transfer(&input, "forge", "ce").unwrap(), "converted");
+        input["rounds"]["A"]["state"]["forge"]["namespace_ids"] = Value::Null;
+        input["rounds"]["B"]["state"]["ce"]["namespace_ids"] = Value::Null;
+        input["exchange"]["forge_to_ce"]["proof"]["namespace_ids"] = Value::Null;
         assert_eq!(transfer(&input, "forge", "ce").unwrap(), "converted");
     }
 

@@ -207,16 +207,40 @@ e8_paired_reads() {
     return "$failed"
 }
 
+# Read the retained group from A, even when B has also created a new team-b.
+# All four private projects belong to the same personal namespace.
+e8_namespace_ids() {
+    local owner name current personal= witness=
+    owner=$(jq -er '.owner.username | select(test("^[a-zA-Z0-9_-]+$"))' "$E7_CREDS") || return 1
+    for name in git registry ci ui; do
+        e8_api 200 owner GET "$owner%2F$E7_LABEL-$name" || return 1
+        current=$(jq -er --arg path "$owner/$E7_LABEL-$name" --arg owner "$owner" '
+            select(.path_with_namespace==$path and .visibility=="private" and
+                   .namespace.kind=="user" and .namespace.full_path==$owner)
+            | .namespace.id | select(type=="number" and .>0 and .==floor)' "$E7_ROOT/response") || return 1
+        [[ -z $personal || $current == "$personal" ]] || return 1
+        personal=$current
+    done
+    e8_api 200 owner GET groups --get --data-urlencode "search=$E7_LABEL-team" || return 1
+    jq -ce --argjson owner "$personal" --arg name "$E7_LABEL-team" '
+        map(select(.full_path==($name+"-deletion_scheduled-"+(.id|tostring)))) |
+        select(length==1 and .[0].visibility=="private" and .[0].parent_id==null) |
+        .[0].id | select(type=="number" and .>0 and .==floor and .!=$owner) |
+        {owner:$owner,pending_group:.}' "$E7_ROOT/response"
+}
+
 e8_round() {
-    local side name
+    local side name namespaces
     node tools/e8/compare-ui.cjs "$E7_RUN/ce" "$E7_RUN/forge" > "$e8_results/ui-comparison.json"
     for side in ce forge; do
         target "$side"
+        namespaces=$(e8_namespace_ids) || namespaces=null
         jq -n --slurpfile marker "$E7_ROOT/marker.json" --slurpfile ui "$E7_ROOT/ui.json" \
+            --argjson namespaces "$namespaces" \
             --argjson git "$(<"$E7_ROOT/git/id")" --argjson registry "$(<"$E7_ROOT/registry/project")" \
             --argjson ci "$(<"$E7_ROOT/ci/project")" --argjson first "$(<"$E7_ROOT/ci/first")" --argjson last "$(<"$E7_ROOT/ci/last")" \
             --arg artifact "$(sha256sum < "$E7_ROOT/ci/expected" | cut -d' ' -f1)" \
-            '$marker[0]+{projects:{git:$git,registry:$registry,ci:$ci,ui:$ui[0].id},work_item:$ui[0].iid,
+            '$marker[0]+{namespace_ids:$namespaces,projects:{git:$git,registry:$registry,ci:$ci,ui:$ui[0].id},work_item:$ui[0].iid,
               events:($ui[0].cycles*2),pipelines:{first:$first,last:$last,last_artifact_sha256:$artifact}}' > "$E7_ROOT/manifest.json"
         {
             jq -s '{supplemental:add}' "$E7_ROOT/checks.jsonl"
