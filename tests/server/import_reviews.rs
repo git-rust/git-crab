@@ -661,7 +661,7 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     let address = "a".repeat(40);
     let nested = "b".repeat(40);
     let explicit = "c".repeat(40);
-    let load = |first: &str, dry_run: bool| {
+    let load = |first: &str, dry_run: bool, rejection: Option<&str>| {
         let row = json!({
             "source_project_id":8,"target_project_id":8,"author_id":1,"id":87,"iid":15,
             "state":"opened","title":"Review","source_branch":"topic","source_branch_sha":head["id"],
@@ -671,10 +671,9 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
         });
         fs::write(&source, format!("{row}\n")).unwrap();
         let mut cmd = db.forge();
+        cmd.arg("import-merge-requests");
         if dry_run {
-            cmd.args(["import-merge-requests", "--dry-run"]);
-        } else {
-            cmd.arg("import-merge-requests");
+            cmd.arg("--dry-run");
         }
         cmd.args([
             "--owner",
@@ -689,26 +688,43 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
         .arg("--source")
         .arg(&source)
         .arg("--repos")
-        .arg(root.join("repos"))
-        .output()
-        .unwrap()
-        .status
-        .success()
+        .arg(root.join("repos"));
+        // The push worker can still hold the branch policy lock after the commit response.
+        let output = wait_for(5, "the repository to become idle", || {
+            let output = cmd.output().unwrap();
+            if !output.status.success()
+                && String::from_utf8_lossy(&output.stderr)
+                    .contains("repository is busy; retry the import")
+            {
+                return None;
+            }
+            Some(output)
+        });
+        assert_eq!(
+            output.status.success(),
+            rejection.is_none(),
+            "dry_run={dry_run}, expected rejection={rejection:?}"
+        );
+        if let Some(reason) = rejection {
+            assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
+        }
     };
     let discussions = format!("{scope}/merge_requests/15/discussions");
     let url = format!("{discussions}/{address}");
-    assert!(load(&address, true));
-    let invalid = [
-        load("bad", true),
-        load(&nested, true),
-        load(&explicit, true),
-    ];
-    assert!(load(&address, false));
+    load(&address, true, None);
+    load("bad", true, Some("invalid source discussion ID"));
+    load(
+        &nested,
+        true,
+        Some("individual note conflicts with a source discussion"),
+    );
+    load(&explicit, true, Some("duplicate individual discussion ID"));
+    api.expect("GET", &url, None, 404);
+    load(&address, false, None);
     let before = api.get(&discussions);
     assert_eq!(before.as_array().unwrap().len(), 4);
     let first = peer.get(&url);
     assert_eq!(first["id"], address);
-    assert_eq!(invalid, [false; 3]);
     assert_eq!(first["individual_note"], true);
     assert_eq!(first["notes"][0]["body"], "Message 71");
     assert_eq!(first["notes"][0]["author"]["username"], "reader");
@@ -730,8 +746,12 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     let generated = format!("{discussions}/{}", fallback["id"].as_str().unwrap());
     assert_eq!(api.get(&generated)["individual_note"], true);
     Api::new(&base, &outsider).expect("GET", &url, None, 404);
-    assert!(load(&address, false));
-    assert!(!load(&"d".repeat(40), false));
+    let changed = "d".repeat(40);
+    let replay = || {
+        load(&address, false, None);
+        load(&changed, false, Some("changed since import"));
+    };
+    replay();
     assert_eq!(api.get(&discussions), before);
     api.post(&format!("{url}/notes"), json!({"body":"Reply"}));
     let after = peer.get(&url);
@@ -740,8 +760,7 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     assert_eq!(after["notes"].as_array().unwrap().len(), 2);
     assert_eq!(after["notes"][0]["id"], first["notes"][0]["id"]);
     assert_eq!(after["notes"][1]["body"], "Reply");
-    assert!(load(&address, false));
-    assert!(!load(&"d".repeat(40), false));
+    replay();
     assert_eq!(peer.get(&url), after);
     drop(server);
     let (_server, restarted) = serve(db.forge(), root);
