@@ -819,7 +819,9 @@ must each supply 92 decisions. All eight actors probe REST project and issue dat
 the internal note, GraphQL visibility, Git HTTP refs, package bytes, a
 Git LFS object and the archive from a synthetic tag pipeline. The hosted
 worker uses `git-lfs` to publish the object and the coordinator protocol
-to upload the archive. No job script runs. The driver exports the protected
+to upload the archive. The driver checks that a temporary LFS credential
+issued by CE names the same user and discards it. Each actor uses their
+own credentials against the same unsigned path. No job script runs. The driver exports the protected
 branch and tag rules, tries writes as Developer and Maintainer and checks
 each resulting ref as Owner. After moving the project to another private
 group, it checks that the Reporter loses inherited access and the

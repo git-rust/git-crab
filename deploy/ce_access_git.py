@@ -1,4 +1,5 @@
 """Git and LFS controls for the fixed, loopback-only CE access rehearsal."""
+from base64 import b64decode
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
@@ -69,7 +70,14 @@ def lfs_request(base, path, auth, batch=False):
         client.close()
 
 
-def download_path(base, auth):
+def ce_lfs_user(auth):
+    require(isinstance(auth, str) and auth.startswith("Basic "))
+    name, _, token = b64decode(auth[6:], validate=True).partition(b":")
+    require(name in (b"accessowner", b"accessdeveloper") and token and all(32 < byte < 127 for byte in token))
+    return name
+
+
+def download_path(base, auth, *, ce=False):
     status, data = lfs_request(base, "/" + ROUTE + ".git/info/lfs/objects/batch", auth, batch=True)
     require(status == 200)
     entry, = json.loads(data)["objects"]
@@ -78,8 +86,12 @@ def download_path(base, auth):
     url = urlsplit(action["href"])
     require(url.scheme + "://" + url.netloc == base and not url.query and not url.fragment)
     require(url.path in (f"/{ROUTE}.git/{segment}/objects/{OID}" for segment in ("gitlab-lfs", "info/lfs")))
-    # Each actor uses its own credentials, never a shared bearer from a signed URL.
-    require(action.get("header", {}) in ({}, {"Authorization": auth}))
+    # CE issues a temporary Basic credential for the caller. Discard it.
+    # Every reader uses its own credentials against this same unsigned path.
+    headers = action.get("header", {})
+    if headers not in ({}, {"Authorization": auth}):
+        require(ce and isinstance(headers, dict) and set(headers) == {"Authorization"}
+                and ce_lfs_user(headers["Authorization"]) == ce_lfs_user(auth))
     return url.path
 
 

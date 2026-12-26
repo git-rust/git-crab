@@ -1,4 +1,5 @@
 """Offline controls. No CE credentials, databases, Git servers or network."""
+from base64 import b64encode
 from copy import deepcopy
 from email.message import Message
 import json
@@ -209,12 +210,13 @@ class Access(unittest.TestCase):
                     patch.object(lab.sessions, "login", return_value="old cookie"), \
                     patch.object(lab.sessions, "tree", side_effect=session), \
                     patch.object(lab.sessions, "browser") as browser, \
-                    patch.object(lab.probes, "download_path", return_value="old-action"), \
+                    patch.object(lab.probes, "download_path", return_value="old-action") as action, \
                     patch.object(lab.probes, "lfs_request", side_effect=download), \
                     patch.object(lab, "api", side_effect=mock_api), patch.object(lab, "request", side_effect=mock_request):
                 browser.return_value.__enter__.return_value.side_effect = rendered
                 phases[phase] = lab.observe(phase, "test", {}, snapshot, "admin", actors,
                                             lambda: replays.append(len(removed)), actors, "before block", ssh, 21, expire)
+            action.assert_called_once_with("test", (prefix + "developer", "developer"), ce=phase == "source")
             self.assertEqual(probes, [*lab.ACTORS, "developer"])
             cookies = browser.call_args.args[-1]
             self.assertEqual(cookies["blocked"], "before block")
@@ -248,6 +250,35 @@ class Access(unittest.TestCase):
         with patch.object(lab.probes, "HTTPConnection") as connector, self.assertRaises(ValueError):
             lab.probes.lfs_request("http://example.invalid", path, "developer")
         connector.assert_not_called()
+
+    def test_lfs_batch_accepts_the_same_ce_user_but_returns_only_the_path(self):
+        base = "http://127.0.0.1:1241"
+        path = "/" + lab.ROUTE + ".git/gitlab-lfs/objects/" + lab.probes.OID
+
+        def basic(value):
+            return "Basic " + b64encode(value).decode()
+
+        def download(header, ce=True, user=b"accessdeveloper"):
+            action = {"href": base + path, "header": header}
+            obj = {"oid": lab.probes.OID, "size": len(lab.probes.ASSET), "actions": {"download": action}}
+            with patch.object(lab.probes, "lfs_request", return_value=(200, json.dumps({"objects": [obj]}).encode())) as batch:
+                auth = basic(user + b":fixture")
+                result = lab.probes.download_path(base, auth, ce=ce)
+                batch.assert_called_once_with(base, "/" + lab.ROUTE + ".git/info/lfs/objects/batch", auth, batch=True)
+                return result
+
+        refreshed = {"Authorization": basic(b"accessdeveloper:temporary")}
+        self.assertEqual(download(refreshed), path)
+        owner = {"Authorization": basic(b"accessowner:temporary")}
+        self.assertEqual(download(owner, user=b"accessowner"), path)
+        with self.assertRaises(ValueError):
+            download(refreshed, ce=False)
+        invalid = (owner, {"Authorization": "Bearer other"}, {"Authorization": "Basic !"},
+                   {"Authorization": basic(b"accessdeveloper:")}, {"Authorization": basic(b"accessdeveloper:invalid\r\n")},
+                   refreshed | {"Cookie": "other"}, {"Authorization": None})
+        for case, header in enumerate(invalid):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                download(header)
 
     def test_denials_cannot_be_faked_by_missing_bytes_or_failed_transports(self):
         for status, data in ((404, lab.probes.ASSET[:40]), (200, b""), (500, b"failure"), (302, b"redirect")):

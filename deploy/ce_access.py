@@ -361,7 +361,7 @@ def observe(phase, base, env, snapshot, admin, users, replay, passwords, blocked
     job, = snapshot.history["jobs"]
     artifact = scope + f"/jobs/{job['id']}/artifacts"
     # The Developer must download successfully using this exact action before revocation.
-    lfs = probes.download_path(base, credentials("developer"))
+    lfs = probes.download_path(base, credentials("developer"), ce=phase == "source")
     rows = []
     for actor in ACTORS:
         token = users[actor]
@@ -588,7 +588,7 @@ def capture(directory, env, private, cid):
     require(smoke.git(env, "rev-parse", "refs/heads/main", cwd=repo).stdout.decode().strip() == snapshot.sha)
     require(smoke.git(env, "show", "main:asset.bin", cwd=repo).stdout.decode() == probes.POINTER)
     auth = smoke.auth("accessowner", owner)
-    path = probes.download_path(base, auth)
+    path = probes.download_path(base, auth, ce=True)
     status, data = probes.lfs_request(base, path, auth)
     require(status == 200)
     probes.save_asset(directory, data)
