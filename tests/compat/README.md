@@ -183,7 +183,9 @@ Append `--native-report ce PATH` or `--native-report forge PATH` to the catalog 
 Use the dry-run directory above and a fresh output directory for each round.
 The paired command reads a disposable CE owner's `auth.json` with
 `username`, `password` and `token` from the directory of
-[fixture actors](paired_fixture.py). Set `QA_GROUP` to a test group that
+[fixture actors](paired_fixture.py). That directory must also contain
+`ci.json`, `migration.json` and `runner.json` with username and token for
+the developer, reporter and outsider. Set `QA_GROUP` to a test group that
 owner controls. Supply the candidate's lab run ID. Use `--round B` for the
 second collection with the same candidate and a fresh output directory.
 

@@ -80,6 +80,19 @@ def check(results, name, target, passed, evidence, reason=None, **details):
     print(f"{target} {name}: {status}", flush=True)
 
 
+def fixture_matches(report, candidate):
+    try:
+        values = report["ce"]["values"]
+        return (report["ce_upstream"] == PIN and report["forge_binary_sha256"] == candidate["binary_sha256"]
+                and report["fixture_revision"] == candidate["revision"] and report["differences"] == {}
+                and values == report["forge"]["values"] and set(values["projects"]) == {"private", "public"}
+                and all(values["projects"][key].get("git") for key in ("private", "public"))
+                and bool(values["groups"]) and values["private_group_outsider_http"] == 404
+                and values["private_ci_graph_outsider"] is None)
+    except (AttributeError, KeyError, TypeError):
+        return False
+
+
 def record(args, results, name, target, cases, file, log, code):
     path = file if file.is_file() else log
     check(results, name, target, bool(cases) and all(status == "passed" for status in cases.values()),
@@ -121,8 +134,15 @@ def target_checks(args, target, env, report, secrets):
         log = root / "performance.json"
         code = execute([sys.executable, HERE.parent / "performance.py", "--label", target, *remote], log, env, secrets)
         performance = read_json(log)
-        check(results, "performance", target, code == 0 and bool(performance.get("measurements")),
-              str(log.relative_to(args.output)), command_exit=code)
+        required = {f"{label}_c{n}" for label in ("branch", "branches", "commit", "history") for n in (1, 4)}
+        measured = performance.get("measurements")
+        valid = (performance.get("build") == target and isinstance(measured, dict)
+                 and measured.keys() == required | {"clone_c1"}
+                 and all(isinstance(row, dict) and row.get("n") == (12 if key == "clone_c1" else 80)
+                         and all(type(row.get(field)) in (int, float) and row[field] >= 0
+                                 for field in ("p50_ms", "p95_ms")) for key, row in measured.items())
+                 and (ce or performance.get("server_binary_sha256") == report["candidate"]["binary_sha256"]))
+        check(results, "performance", target, code == 0 and valid, str(log.relative_to(args.output)), command_exit=code)
     else:
         check(results, "performance", target, None, None, "Enable with --performance using the same CPU and topology.")
 
@@ -197,7 +217,7 @@ def main():
                     "--upstream", args.upstream, "--output", fixture],
                    args.output / "paired-fixture.log", env, secrets)
     pair = read_json(fixture)
-    check(results, "paired_fixture", "both", code == 0 and bool(pair), fixture.name,
+    check(results, "paired_fixture", "both", code == 0 and fixture_matches(pair, report["candidate"]), fixture.name,
           command_exit=code, differences=pair.get("differences", []))
     examples, schemas = {}, {}
     for target, settings in (("ce", ce_env), ("forge", env)):

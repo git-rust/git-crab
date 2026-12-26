@@ -191,6 +191,7 @@ def record_execution(rows, reports):
             descriptions = STARTED.findall(log.decode("utf-8", errors="replace"))
         descriptions = descriptions or []
         asserted_pass = (bool(descriptions) and summary is not None and report["exit"] == 0
+                         and report.get("target") == target and report.get("mode") == "upstream_qa"
                          and int(summary[1]) == len(descriptions)
                          and int(summary[2]) == 0 and int(summary[3] or 0) == 0)
         specs = [spec.partition(":")[0].removeprefix("./") for spec in report["specs"]]
@@ -215,12 +216,14 @@ def record_execution(rows, reports):
                 continue
             row = candidates[0]
             observed.append(row["id"])
-            if asserted_pass and mode == "upstream_qa":
-                credit = (target, row["id"])
+        asserted_pass = asserted_pass and not unresolved and mode == "upstream_qa"
+        if asserted_pass:
+            for example_id in observed:
+                credit = (target, example_id)
                 if credit in credited:
-                    raise ValueError(f"Duplicate QA credit for {target} {row['id']}")
+                    raise ValueError(f"Duplicate QA credit for {target} {example_id}")
                 credited.add(credit)
-                row["execution"][target] = "passed"
+                rows[example_id]["execution"][target] = "passed"
         evidence.append({
             "target": target, "report_target_label": report.get("target"), "report_sha256": digest,
             "mode": mode, "setup": report.get("setup"),

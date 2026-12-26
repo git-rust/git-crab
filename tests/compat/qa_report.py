@@ -59,7 +59,7 @@ def selection(rows, suites=SELECTION):
 
 def native_cases(report, target, suite, declarations, ids, command_exit):
     invalid = dict.fromkeys(ids, "setup_error")
-    if (report.get("target") != target or report.get("upstream") != PIN
+    if (target not in TARGETS or report.get("target") != target or report.get("upstream") != PIN
             or report.get("mode") != "upstream_qa" or report.get("setup")
             or report.get("runner") != qa_catalog.SUITE or report.get("specs") != native.SUITES[suite][0]
             or not re.fullmatch("[0-9a-f]{64}", str(report.get("rspec_json_sha256", "")))):
@@ -95,7 +95,7 @@ def native_cases(report, target, suite, declarations, ids, command_exit):
 
 def schema_cases(report, target, candidate, command_exit):
     invalid = dict.fromkeys(REST_SCHEMAS, "setup_error")
-    if report.get("target") != target or report.get("gitlab_ce") != PIN:
+    if target not in TARGETS or report.get("target") != target or report.get("gitlab_ce") != PIN:
         return invalid
     if target == "forge" and (report.get("forge") != candidate["revision"]
                               or report.get("binary_sha256") != candidate["binary_sha256"]
@@ -117,9 +117,15 @@ def schema_cases(report, target, candidate, command_exit):
 
 def join(declarations, plan, qa, schemas):
     selected = {key for suite in plan.values() for key in suite}
+    if not selected <= declarations.keys() or len(selected) != sum(map(len, plan.values())):
+        raise ValueError("Unknown or overlapping QA selections")
+    for evidence, allowed in ((qa, selected), (schemas, set(REST_SCHEMAS))):
+        for side, observations in evidence.items():
+            if side not in TARGETS or not observations.keys() <= allowed:
+                raise ValueError("Unexpected target or case outside the paired selection")
 
     def pair(evidence, key, missing):
-        outcomes = {target: evidence[target].get(key, missing) for target in TARGETS}
+        outcomes = {target: evidence.get(target, {}).get(key, missing) for target in TARGETS}
         return {**outcomes, "covered": all(value == "passed" for value in outcomes.values())}
 
     examples = {key: pair(qa, key, "setup_error" if key in selected else "not_selected")

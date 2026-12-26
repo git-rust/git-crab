@@ -166,6 +166,36 @@ class Evidence(unittest.TestCase):
         self.assertEqual(sum(r["covered"] for r in joined["schemas"].values()), 14)
         self.assertEqual(sum(r["status"] == "failed" for r in report["results"]), 1)
 
+    def test_unknown_or_unselected_evidence_cannot_extend_the_plan(self):
+        for key in ("unknown", next(k for k in self.rows if k not in sum(self.plan.values(), []))):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                qa.join(self.rows, self.plan, {"ce": {key: "passed"}, "forge": {key: "passed"}}, {})
+        joined = qa.join(self.rows, self.plan, {"ce": dict.fromkeys(self.api, "passed")}, {})
+        self.assertFalse(any(row["covered"] for row in joined["qa"].values()))
+        self.assertFalse(any(row["covered"] for row in joined["schemas"].values()))
+
+    def test_unrecognized_catalog_example_invalidates_run(self):
+        report = sample(self.plan)
+        report["rspec"] = ["2 examples, 0 failures"]
+        report["results"][0]["id"] = "unknown"
+        with tempfile.TemporaryDirectory() as output:
+            fixture = Path(output) / "report.json"
+            fixture.write_text(json.dumps(report))
+            qa_catalog.record_execution(self.rows, [("ce", fixture)])
+        self.assertTrue(all(row["execution"]["ce"] != "passed" for row in self.rows.values()))
+
+    def test_unrecognized_fixture_or_wrong_candidate_does_not_pass(self):
+        candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64}
+        data = {"ce_upstream": PIN, "forge_binary_sha256": candidate["binary_sha256"],
+                "fixture_revision": candidate["revision"], "differences": {}}
+        self.assertFalse(paired.fixture_matches(data, candidate))
+        values = {"projects": {"public": {"git": "test"}, "private": {"git": "private"}},
+                  "groups": {"test": 1}, "private_group_outsider_http": 404, "private_ci_graph_outsider": None}
+        data.update(ce={"values": values}, forge={"values": values})
+        self.assertTrue(paired.fixture_matches(data, candidate))
+        data["fixture_revision"] = "0" * 40
+        self.assertFalse(paired.fixture_matches(data, candidate))
+
     def test_one_sided_and_unselected_cases_are_in_sorted_expansion(self):
         successful = dict.fromkeys(self.api, "passed")
         pairs = {"ce": successful, "forge": {self.api[0]: "passed", self.api[1]: "pending"}}
