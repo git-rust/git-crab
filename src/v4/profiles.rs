@@ -335,9 +335,12 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     Ok(profile_response(user))
 }
 
-// CE user_details.github is non-null and defaults to an empty string.
+// CE user_details.github and discord are non-null with empty defaults.
 // Leave directory entries, admin writes and stored profile data unchanged.
 fn profile_response(mut user: Value) -> Json<Value> {
+    if user.get("discord").is_none() {
+        user["discord"] = json!("");
+    }
     if user.get("github").is_none() {
         user["github"] = json!("");
     }

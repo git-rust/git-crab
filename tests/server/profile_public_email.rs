@@ -8,6 +8,74 @@ const PRIMARY: &str = "profile+primary@example.invalid";
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
+fn discord_on_current_and_peer_profiles_preserves_saved_and_cleared_values() {
+    use super::{
+        deploy_keys::{api, auth_for},
+        integration_commands::login,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let peer = auth_for(&db, "peer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let verify = |expected: &str| {
+        let own = api(&base, "/api/v4/user", &owner, "GET", None, 200);
+        assert_eq!(own["username"], "owner");
+        let path = format!("/api/v4/users/{}", own["id"]);
+        let detail = api(&base, &path, &peer, "GET", None, 200);
+        assert_eq!(detail["id"], own["id"]);
+        assert!(detail.get("email").is_none());
+        let list = api(
+            &base,
+            "/api/v4/users?username=owner",
+            &peer,
+            "GET",
+            None,
+            200,
+        );
+        assert_eq!(list[0]["id"], own["id"]);
+        assert!(list[0].get("discord").is_none());
+        assert_eq!(
+            (own["discord"].as_str(), detail["discord"].as_str()),
+            (Some(expected), Some(expected))
+        );
+    };
+    verify("");
+    let jar = root.path().join("profile.cookies");
+    let jar = jar.to_str().unwrap();
+    login(&db, &base, "owner", jar);
+    for (field, expected) in [
+        ("user[discord]=123456789012345678", "123456789012345678"),
+        ("user[bio]=Updated", "123456789012345678"),
+        ("user[discord]=", ""),
+    ] {
+        let (status, body) = request(
+            &base,
+            PROFILE,
+            &[
+                "--cookie",
+                jar,
+                "--header",
+                &format!("Origin: {base}"),
+                "--header",
+                "Accept: application/json",
+                "--data",
+                "_method=put",
+                "--data-urlencode",
+                field,
+            ],
+        );
+        assert_eq!(status, 200);
+        let saved = serde_json::from_str::<Value>(&body).unwrap();
+        assert_eq!(saved["message"], "Profile was successfully updated");
+        assert!(saved.get("status").is_none());
+        verify(expected);
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
 fn published_email_requires_browser_opt_in_and_clears_on_address_change() {
     let root = tempfile::Builder::new()
         .prefix("profile-public-email-")
