@@ -22,6 +22,18 @@ class Orchestration(unittest.TestCase):
         instance.cmd.return_value = b"PROBE read completed\nPROBE write completed\n"
         self.assertEqual(exchange.active_record(instance)["write"], ["transaction completed"])
 
+    def test_probe_rejects_ambiguous_or_missing_diagnostics(self):
+        for output in (
+            b"PROBE read completed\nPROBE write RuntimeError failed\nPROBE write completed\n",
+            b"PROBE read completed\nPROBE write completed\nPROBE read completed\n",
+            b"PROBE read completed\n",
+            b"PROBE read completed\nPROBE \n",
+        ):
+            instance = Mock()
+            instance.cmd.return_value = output
+            with self.subTest(output=output), self.assertRaises(RuntimeError):
+                exchange.active_record(instance)
+
     def test_log_classification_does_not_copy_values(self):
         log = r'''PG::UndefinedTable: ERROR: relation \"application_settings\" does not exist
         ActiveRecord::StatementInvalid: PG::UndefinedColumn: column projects.path does not exist

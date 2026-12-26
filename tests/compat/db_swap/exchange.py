@@ -194,6 +194,12 @@ end
 class SwapIssue < ActiveRecord::Base
  self.table_name='issues'
 end
+def read_probe
+ SwapProject.transaction do
+  SwapProject.where(path: 'sample').first!
+  raise ActiveRecord::Rollback
+ end
+end
 def write_probe
  issue = SwapIssue.find_sole_by(title: 'Verify guide')
  original = issue.attributes.slice('title', 'author_id', 'project_id', 'iid')
@@ -208,8 +214,7 @@ def write_probe
  restored = issue.reload.attributes.slice(*original.keys) == original
  raise 'issue update or rollback failed' unless changed && restored
 end
-[[:read, -> {SwapProject.where(path: 'sample').first!}],
- [:write, -> {write_probe}]].each do |op, f|
+[[:read, -> {read_probe}], [:write, -> {write_probe}]].each do |op, f|
  begin
   f.call
   puts "PROBE #{op} completed"
@@ -229,7 +234,9 @@ def active_record(lab):
     results = {}
     for line in output.decode().splitlines():
         if line.startswith("PROBE "):
-            name = line.split()[1]
+            name = line.removeprefix("PROBE ").partition(" ")[0]
+            if name not in {"read", "write"} or name in results:
+                raise RuntimeError("Unexpected or duplicate ActiveRecord diagnostic")
             results[name] = signatures(line) or (
                 ["transaction completed"] if line == f"PROBE {name} completed" else ["probe error"])
     if set(results) != {"read", "write"}:
