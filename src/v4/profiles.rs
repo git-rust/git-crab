@@ -359,14 +359,25 @@ struct VisibleAccount {
     profile_details: Option<SqlJson<Profile>>,
 }
 
+#[derive(FromRow)]
+struct ProfileRead {
+    #[sqlx(flatten)]
+    account: VisibleAccount,
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 pub(super) async fn get(
     State(app): State<App>,
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> WebResult<Json<Value>> {
     let viewer = identify_v4(&app.db, &headers).await?;
-    let account: VisibleAccount = sqlx::query_as(&format!(
+    let profile: ProfileRead = sqlx::query_as(&format!(
         "SELECT u.username,coalesce(u.display_name,u.username) AS name,
+         CASE WHEN me.instance_admin OR me.api_id=u.api_id OR (
+             u.primary_email IS NOT NULL AND u.primary_email_verified_at IS NOT NULL
+             AND NOT u.blocked AND NOT coalesce((u.profile_details->>'private_profile')::boolean,false)
+         ) THEN u.created_at END AS created_at,
          CASE WHEN me.instance_admin THEN u.primary_email END AS email,
          {PUBLIC_EMAIL} AS public_email,
          CASE WHEN me.instance_admin THEN u.instance_admin END AS admin,u.blocked,u.projects_limit,u.can_create_group,forge_personal_project_allowed(u.username) AS can_create_project,u.external,u.profile_details
@@ -378,7 +389,12 @@ pub(super) async fn get(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    Ok(profile_response(visible_account(&app, id, account)))
+    let mut user = visible_account(&app, id, profile.account);
+    if let Some(created) = profile.created_at {
+        user["created_at"] =
+            Value::String(created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    }
+    Ok(profile_response(user))
 }
 
 pub(super) async fn admin_account(

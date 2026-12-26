@@ -16,6 +16,9 @@ def exercise(root,env):
         env=env|{"DATABASE_URL":dsn}
         users={name:smoke.run(smoke.BINARY,"create-user",name,env=env).stdout.decode().strip() for name in ("alice","reader","visitor")}
         creds={name:smoke.auth(name,token) for name,token in users.items()}
+        smoke.run("psql", "-Xq", dsn, "-v", "ON_ERROR_STOP=1", "-c",
+                  """UPDATE accounts SET created_at=TIMESTAMPTZ '2022-05-04 01:02:03Z' WHERE username='alice';
+                     UPDATE accounts SET created_at=TIMESTAMPTZ '2023-08-19 09:10:11.456789+03' WHERE username='reader'""")
         password=secrets.token_urlsafe(27)
         subprocess.run([smoke.BINARY,"set-password","reader"],input=password+"\n",text=True,env=env,check=True,stdout=subprocess.DEVNULL)
         with smoke.application(root,env) as base:
@@ -34,17 +37,26 @@ def exercise(root,env):
             visible=call(profile,"reader")
             assert visible["web_url"]==base+"/alice" and "email" not in visible and "is_admin" not in visible
             assert all(author[key]==value for key,value in visible.items())
-            reader_profile = call("/api/v4/users/" + str(reader["id"]))
+            reader_path = "/api/v4/users/" + str(reader["id"])
+            reader_profile = call(reader_path)
             # Issues and releases embed the basic directory entry.
             [author] = call("/api/v4/users?username=alice", "reader")
             [reader] = call("/api/v4/users?username=reader")
             for basic, detail in ((author, visible), (reader, reader_profile)):
-                assert "github" not in basic
+                assert {"github", "created_at"}.isdisjoint(basic)
                 assert detail == basic | {"github": ""}
             call(profile,None,expected=401)
             call("/api/v4/users/999999",expected=404)
             p=call("/api/v4/projects",method="POST",data={"name":"handbook","initialize_with_readme":True},expected=201)
             call("/api/projects/alice/handbook/members/reader",method="PUT",data={"role":"reader"},expected=204)
+            # Confirm both addresses. The Owner can now read the Reporter's
+            # creation time, while embedded authors still match the directory.
+            for name in ("alice", "reader"):
+                smoke.run(smoke.BINARY, "set-primary-email", name, name+"@example.invalid", env=env)
+            assert call(reader_path) == reader_profile | {"created_at": "2023-08-19T06:10:11.456Z"}
+            assert call(profile, "reader") == visible | {"created_at": "2022-05-04T01:02:03.000Z"}
+            assert call("/api/v4/users?username=alice", "reader") == [author]
+            assert call("/api/v4/users?username=reader") == [reader]
             scope="/api/v4/projects/"+str(p["id"])
             issue=call(scope+"/issues",method="POST",data={"title":"Check proposal","assignee_id":reader["id"]},expected=201)
             release=call(scope+"/releases",method="POST",data={"tag_name":"v1","ref":"main","name":"First"},expected=201)
@@ -104,6 +116,8 @@ def exercise(root,env):
                 expect(guest.locator(".projects-block")).not_to_contain_text("handbook")
                 smoke.run("psql","-Xq",dsn,"-v","ON_ERROR_STOP=1","-c",
                           """UPDATE accounts SET profile_details='{"private_profile":true,"bio":"Hidden profile bio"}' WHERE username='alice'""")
+                assert "created_at" not in call(profile, "reader")
+                assert call(profile)["created_at"] == "2022-05-04T01:02:03.000Z"
                 guest.reload()
                 expect(guest.get_by_role("heading",name="This user has a private profile")).to_be_visible()
                 expect(guest.locator("main")).not_to_contain_text("Hidden profile bio")
