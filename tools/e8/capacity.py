@@ -239,14 +239,18 @@ def service_totals(row, side):
     def reconcile(key, scale=1, divisor=1):
         # E7 floors each published value after summing raw ticks or KiB.
         # Recover the possible integer range before comparing the sums.
-        def interval(value):
+        def interval(service):
+            value = service[key]
             lower = (value * divisor + scale - 1) // scale
             upper = ((value + 1) * divisor - 1) // scale
+            if key == "mean_pss_bytes":
+                # The peak is one of the samples in this sum.
+                lower = max(lower, service["peak_pss_bytes"] // scale)
             require(lower <= upper, f"invalid {key} granularity")
             return lower, upper
 
-        bounds = [interval(service[key]) for service in services.values()]
-        low, high = interval(totals[key])
+        bounds = [interval(service) for service in services.values()]
+        low, high = interval(totals)
         require(sum(a for a, _ in bounds) <= high and low <= sum(b for _, b in bounds),
                 f"{key} does not match sampled services")
 

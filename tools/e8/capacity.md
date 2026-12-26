@@ -222,7 +222,8 @@ daemon, PostgreSQL, Gitaly, Puma and Sidekiq. GitCrab includes the server
 and PostgreSQL. All reported services count toward the totals, including
 additional Omnibus workers. Disk and TCP bytes must sum exactly. CPU time
 and mean PSS must agree with the integer clock ticks and KiB samples after
-E7 rounds down. The simultaneous PSS peak must be at least the largest
+E7 rounds down. Each peak must fit within the sum of the samples used
+to calculate its mean. The simultaneous PSS peak must be at least the largest
 service peak and at most the sum of service peaks. The summary cannot
 reconstruct the timing of short peaks between snapshots.
 

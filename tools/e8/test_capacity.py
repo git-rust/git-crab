@@ -375,6 +375,23 @@ class Capacity(unittest.TestCase):
                     else:
                         self.assertEqual(self.evaluate()["status"], "within_profile")
 
+    def test_one_pss_peak_must_fit_the_sum_of_all_samples(self):
+        row = self.report["rounds"]["B"]["resources"]["load"]["ce"]
+        runner = row["services"]["runner"]
+        # A single nonzero sample. E7 truncates the average to whole bytes.
+        original = runner["peak_pss_bytes"]
+        peak = original * row["samples"] + 1024
+        runner["peak_pss_bytes"] = peak
+        runner["mean_pss_bytes"] = peak // row["samples"]
+        row["total"]["peak_pss_bytes"] += peak - original
+        row["total"]["mean_pss_bytes"] += runner["mean_pss_bytes"] - original
+        self.assertEqual(self.evaluate()["status"], "within_profile")
+        # Raising both peaks preserves their relationship but violates the mean.
+        runner["peak_pss_bytes"] += 1024
+        row["total"]["peak_pss_bytes"] += 1024
+        with self.assertRaises(ValueError):
+            self.evaluate()
+
     def test_sampler_rounding_and_nonconcurrent_peaks(self):
         pair = self.report["rounds"]["A"]["resources"]["idle"]
         for side, row in pair.items():
