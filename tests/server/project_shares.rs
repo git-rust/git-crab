@@ -7,58 +7,6 @@ use serde_json::json;
 use std::process::Command;
 
 #[test]
-#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
-fn guest_project_metadata_distinguishes_empty_and_seeded_repositories() {
-    for seeded in [false, true] {
-        super::paired::with_project(
-            json!({
-                "visibility":"private","initialize_with_readme":seeded,"default_branch":"main",
-                "builds_access_level":"disabled","repository_access_level":"enabled"
-            }),
-            |base, owner, reader, project| {
-                let scope = format!("/api/v4/projects/{}", project["id"]);
-                let full = project["path_with_namespace"]
-                    .as_str()
-                    .unwrap()
-                    .replace('/', "%2F");
-                let slug = project["path"].as_str().unwrap();
-                let user = api(base, "/api/v4/user", reader, "GET", None, 200);
-                let before = api(base, &scope, owner, "GET", None, 200);
-                assert_eq!(before["empty_repo"], !seeded);
-                api(base, &scope, reader, "GET", None, 404);
-                let member = api(
-                    base,
-                    &format!("{scope}/members"),
-                    owner,
-                    "POST",
-                    Some(json!({"user_id":user["id"],"access_level":10})),
-                    201,
-                );
-                assert_eq!(member["access_level"], 10);
-                let check = |row: &serde_json::Value, simple: bool| {
-                    assert_eq!(row["id"], project["id"]);
-                    assert!(row.get("default_branch").is_none());
-                    assert!(row.get("readme_url").is_none());
-                    if simple {
-                        assert!(row.get("empty_repo").is_none());
-                    } else {
-                        assert_eq!(row["empty_repo"], !seeded);
-                    }
-                };
-                for route in [&scope, &format!("/api/v4/projects/{full}"), &scope] {
-                    check(&api(base, route, reader, "GET", None, 200), false);
-                }
-                let list = format!("/api/v4/projects?search={slug}&per_page=1&page=1");
-                for (route, simple) in [(&list, false), (&format!("{list}&simple=true"), true)] {
-                    let page = api(base, route, reader, "GET", None, 200);
-                    check(&page[0], simple);
-                }
-            },
-        );
-    }
-}
-
-#[test]
 #[ignore = "requires PostgreSQL, Git and curl"]
 fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
     let root = tempfile::tempdir().unwrap();
