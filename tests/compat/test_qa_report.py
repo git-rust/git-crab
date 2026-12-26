@@ -16,11 +16,16 @@ from run import PIN, REST_SCHEMAS
 
 def declarations():
     # Use the pinned inventory for paths and IDs. No row in this test came from a live run.
-    issues = iter([26, 42, 65, 80])
+    # RSpec reports the opening 'do' of each block, including after multiline arguments.
+    blocks = {
+        "create_issue_spec.rb": {"1:1:1": 25, "1:1:2": 38, "1:1:3": 61, "1:1:4:1": 79},
+        "create_merge_request_spec.rb": {"1:1:1": 22, "1:1:2": 45},
+        "push_over_http_spec.rb": {"1:1:1": 6, "1:1:2": 22},
+    }
     rows = {}
     for key in qa.pinned_ids():
-        path = key.partition("[")[0].removeprefix("./")
-        line = next(issues) if path == native.ISSUE_SPEC else (22 if key.endswith("[1:1:1]") else 45)
+        path, _, index = key.removeprefix("./").partition("[")
+        line = blocks.get(Path(path).name, {}).get(index.removesuffix("]"))
         rows[key] = {"id": key, "file": path, "line": line, "description": key,
                      "execution": {"ce": "unknown", "forge": "unknown"}, "lab_dry_run": "selected"}
     return rows
@@ -50,6 +55,18 @@ class Evidence(unittest.TestCase):
         self.assertEqual(len(self.rows), 368)
         self.assertEqual(list(map(len, self.plan.values())), [2, 1, 1, 2, 2, 1])
         self.assertEqual(set(self.verdicts(sample(self.plan)).values()), {"passed"})
+
+    def test_line_selectors_match_the_pinned_example_blocks(self):
+        expected = {
+            "issue-create": ["1:1:1"], "issue-edit-close": ["1:1:2", "1:1:3"],
+            "issue-attachment": ["1:1:4:1"], "mr-create": ["1:1:1"],
+            "mr-create-metadata": ["1:1:2"], "repository-browser": ["1:1:1:1", "1:1:1"],
+        }
+        plan = qa.selection(self.rows, expected)
+        for suite, indices in expected.items():
+            self.assertEqual([key.partition("[")[2].removesuffix("]") for key in plan[suite]], indices)
+        issue = self.rows[plan["issue-create"][0]]
+        self.assertFalse(qa_catalog.matches_selector(issue, native.ISSUE_SPEC + ":26"))
 
     def test_missing_dry_run_or_substituted_metadata(self):
         with tempfile.TemporaryDirectory() as output:
