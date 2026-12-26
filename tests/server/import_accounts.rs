@@ -1,3 +1,6 @@
+#[path = "import_accounts/ce.rs"]
+mod ce;
+
 use crate::{Api, GitAccount, Postgres, checked, serve};
 use serde_json::{Value, json};
 use std::{fs, process::Command, thread};
@@ -310,6 +313,12 @@ fn imports_account_snapshot_membership_and_restored_git_access() {
     .unwrap()
     .to_owned();
     assert_eq!(recovered, tip);
+    if let Some(snapshot) = std::env::var_os("FORGE_TEST_CE_IMPORT") {
+        drop(_app);
+        drop(restored_db);
+        drop(postgres);
+        ce::verify(std::path::Path::new(&snapshot));
+    }
 }
 
 #[test]
