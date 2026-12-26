@@ -826,20 +826,24 @@ pub(super) struct Member {
     name: String,
     access_level: i32,
     state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_at: Option<String>,
     expires_at: Option<chrono::NaiveDate>,
 }
 const MEMBER: &str = "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u.username) AS name,g.access_level,'active'::text AS state";
-fn member_expiry(all: bool) -> &'static str {
+const DIRECT_DATES: &str = r#"to_char(g.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,g.expires_at"#;
+fn member_dates(all: bool) -> &'static str {
     if all {
-        "(SELECT until_date FROM forge_group_member_term(g.namespace_id,u.username))"
+        // The effective membership view does not identify the original grant.
+        "NULL::text AS created_at,(SELECT until_date FROM forge_group_member_term(g.namespace_id,u.username)) AS expires_at"
     } else {
-        "g.expires_at"
+        DIRECT_DATES
     }
 }
 async fn member_row(db: &mut PgConnection, group: i64, user: i64, all: bool) -> WebResult<Member> {
     sqlx::query_as(&format!(
-        "{MEMBER}, {} AS expires_at {} AND u.api_id=$2",
-        member_expiry(all),
+        "{MEMBER}, {} {} AND u.api_id=$2",
+        member_dates(all),
         member_from(all)
     ))
     .bind(group)
@@ -900,8 +904,8 @@ async fn members(
         .await
         .map_err(internal)?;
     let rows: Vec<Member> = sqlx::query_as(&format!(
-        "{MEMBER}, {} AS expires_at {filter} ORDER BY u.username LIMIT $3 OFFSET $4",
-        member_expiry(all)
+        "{MEMBER}, {} {filter} ORDER BY u.username LIMIT $3 OFFSET $4",
+        member_dates(all)
     ))
     .bind(ns.id)
     .bind(search)
@@ -1132,7 +1136,7 @@ pub(super) async fn change_membership(
         None
     } else {
         let row = sqlx::query_as(&format!(
-            "{MEMBER},g.expires_at FROM group_members g JOIN accounts u ON u.username=g.username
+            "{MEMBER},{DIRECT_DATES} FROM group_members g JOIN accounts u ON u.username=g.username
              WHERE g.namespace_id=$1 AND u.api_id=$2",
         ))
         .bind(ns.id)
