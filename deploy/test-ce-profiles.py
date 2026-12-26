@@ -259,6 +259,7 @@ class Paired(unittest.TestCase):
             binary = Path(work) / "forge-server"
             binary.write_bytes(b"candidate")
             executable = Path(work) / "server-test"
+            (Path(work) / "paired-graphql").mkdir()
             fake = {"QA_USERNAME": "owner", "QA_TOKEN": "fixture", "QA_PEER_USERNAME": "peer",
                     "QA_PEER_TOKEN": "peer", "QA_PEER_PASSWORD": "fake", "FORGE_BIN": "/outside",
                     "FORGE_TEST_CE_URL": "http://127.0.0.1:8080"}
@@ -266,7 +267,7 @@ class Paired(unittest.TestCase):
                               GITHUB_WORKSPACE=str(profiles.ROOT), RUNNER_TEMP=work)
             with patch.object(profiles, "run", return_value="a" * 40), \
                     patch.object(profiles, "candidate", return_value=(binary, executable)), \
-                    patch.object(profiles, "graphql_control", return_value={}), \
+                    patch.object(profiles, "graphql_control", return_value={"FORGE_TEST_GRAPHQL_RUN": "first"}), \
                     patch.object(profiles, "compare", return_value=True) as compare, \
                     patch.object(profiles, "schemas", return_value=True) as schemas, \
                     patch.object(profiles, "disposable") as lab_context, \
@@ -274,13 +275,24 @@ class Paired(unittest.TestCase):
                 lab_context.return_value.__enter__.return_value = fake
                 for name in ("readme", "rebase", "diff", "graphql"):
                     profiles.exercise(name)
-                self.assertEqual(len(calls.call_args_list), 10)
-                calls.side_effect = [False, True]
-                with self.assertRaises(ValueError):
-                    profiles.exercise("graphql")
-                self.assertEqual(compare.call_count, 2)
-                self.assertEqual(schemas.call_count, 2)
-                for call in calls.call_args_list[-2:]:
+                self.assertEqual(len(calls.call_args_list), 11)
+                pair = calls.call_args_list[-3:]
+                self.assertEqual([call.args[1] for call in pair], ["forge", "ce", "ce"])
+                forge, cold, warm = (call.args[2] for call in pair)
+                self.assertEqual(cold["FORGE_TEST_CE_URL"], warm["FORGE_TEST_CE_URL"])
+                self.assertTrue(pair[-1].kwargs["repeat"])
+                self.assertFalse(Path(warm["FORGE_TEST_GRAPHQL_SCHEMA"]).parent.exists())
+                self.assertEqual(forge["FORGE_TEST_GRAPHQL_RUN"], cold["FORGE_TEST_GRAPHQL_RUN"])
+                self.assertNotEqual(cold["FORGE_TEST_GRAPHQL_RUN"], warm["FORGE_TEST_GRAPHQL_RUN"])
+                for key in ("FORGE_TEST_GRAPHQL_EVIDENCE", "FORGE_TEST_GRAPHQL_SCHEMA"):
+                    self.assertEqual(len({env[key] for env in (forge, cold, warm)}), 3)
+                for failed in range(3):
+                    calls.side_effect = [i != failed for i in range(3)]
+                    with self.assertRaises(ValueError):
+                        profiles.exercise("graphql")
+                self.assertEqual(compare.call_count, 4)
+                self.assertEqual(schemas.call_count, 4)
+                for call in pair:
                     _, side, env, _ = call.args
                     self.assertEqual(Path(env["FORGE_TEST_GRAPHQL_SCHEMA"]).name, side + "-schema.json")
                 for call in calls.call_args_list:

@@ -182,7 +182,7 @@ def environment(private, side):
     return env
 
 
-def check(name, side, env, executable):
+def check(name, side, env, executable, *, repeat=False):
     if name in RUST:
         command = [executable, "--ignored", "--exact", RUST[name], "--nocapture"]
     else:
@@ -198,6 +198,8 @@ def check(name, side, env, executable):
     except subprocess.TimeoutExpired as failure:
         output, code = failure.stdout or b"", 124
     result = evidence(name, side, output.decode(errors="replace"), code)
+    if name == "graphql" and side == "ce":
+        result["attempt"] = "repeat" if repeat else "first"
     print(json.dumps(result), flush=True)
     return result["passed"]
 
@@ -524,12 +526,20 @@ def exercise(profile):
                     env.update(control, FORGE_TEST_GRAPHQL_EVIDENCE=str(root / f"{side}.json"),
                                FORGE_TEST_GRAPHQL_SCHEMA=str(root / f"{side}-schema.json"))
                 results.append(check(name, side, env, executable))
+                if name == "graphql" and side == "ce":
+                    # Exercise a fresh project on the same running CE instance.
+                    # Keep the first pair intact for the schema and response comparisons.
+                    with tempfile.TemporaryDirectory(dir=root) as work:
+                        warm = env | {"FORGE_TEST_GRAPHQL_RUN": str(uuid4()),
+                                      "FORGE_TEST_GRAPHQL_EVIDENCE": str(Path(work) / "ce.json"),
+                                      "FORGE_TEST_GRAPHQL_SCHEMA": str(Path(work) / "ce-schema.json")}
+                        results.append(check(name, side, warm, executable, repeat=True))
     if profile == "graphql":
         # Unexpected GraphQL errors fail the Rust test after it writes a complete
         # report. Compare that evidence too, without overriding either failed side.
         results.append(compare(root, control, digest))
         results.append(schemas(root, control))
-    expected = {ROUTES: 2, "graphql": 4, LFS: 1}.get(profile, len(PROFILES[profile]) * 2)
+    expected = {ROUTES: 2, "graphql": 5, LFS: 1}.get(profile, len(PROFILES[profile]) * 2)
     print(json.dumps({"profile": profile, "candidate": revision, "binary_sha256": digest,
                       "ce": VERSION[0], "revision": VERSION[1], "completed_stages": sum(results),
                       "expected_stages": expected, "skipped": expected - len(results)}))

@@ -49,7 +49,13 @@ all project deletions were accepted.
   fixed failure category even if the other side cannot finish. The `captures`
   list records which private files were written. A completed write still
   requires independent validation. Each endpoint also answers one named
-  introspection request.
+  introspection request per attempt.
+  The CE browser test runs twice on the same instance, each time with a
+  fresh private project. Both attempts must confirm the exact diff, reject
+  the unchanged path, finish the operations and receive HTTP 202 for cleanup.
+  Compare the `first` and `repeat` values of `ready_ms` to check readiness
+  on initial use and after the first project. This does not measure a cold
+  process start. Only the first CE capture enters the paired comparison.
   The job checks all pinned CE root names, reports field signature totals
   by root type and validates the 67 documents against both live schemas.
   Unexpected validation errors fail the job. Other missing schema fields
