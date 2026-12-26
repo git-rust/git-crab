@@ -100,6 +100,20 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         json!({"name":"hold","initialize_with_readme":true}),
     );
     let project_path = format!("/api/v4/projects/{}", project["id"]);
+    let callback = "https://client.example.invalid/oauth/callback";
+    post(
+        &base,
+        "/api/v4/applications",
+        &owner,
+        json!({"name":"Rehearsal","redirect_uri":callback,"scopes":"read_user","confidential":true}),
+    );
+    let redirects = |db: &Postgres| {
+        sql(
+            db,
+            "SELECT unnest(redirect_uris) FROM oauth_applications WHERE name='Rehearsal'",
+        )
+    };
+    assert_eq!(redirects(&db), callback);
     let freeze = || {
         let mut command = cutover(&db, root);
         command.args([
@@ -235,6 +249,7 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         assert_eq!(check["watermarks"], hold["watermarks"]);
     }
     let (restored, target) = restore_frozen(&db, root);
+    assert_eq!(redirects(&target), callback);
     {
         let (_listener, base) = validation_listener(&target, restored.path(), id);
         let (_proxy, tls) = super::https(restored.path(), &base);
