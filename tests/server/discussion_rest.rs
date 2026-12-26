@@ -63,6 +63,32 @@ fn issue_reply_paths_check_the_thread_and_share_edits_and_deletes() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn ordinary_issues_include_an_explicit_null_service_desk_reply_address() {
+    with_project(|owner, reader, project| {
+        let listing = format!("{project}/issues");
+        let row = owner.post(&listing, json!({"title":"Ordinary issue"}));
+        let issue = format!("{listing}/{}", row["iid"]);
+        let check = |value: &Value| {
+            assert_eq!(value["id"], row["id"]);
+            assert_eq!(value.get("service_desk_reply_to"), Some(&Value::Null));
+        };
+        check(&row);
+        reader.expect("GET", &issue, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&issue));
+        for event in ["close", "reopen"] {
+            check(&owner.put(&issue, json!({"state_event":event})));
+            check(&reader.get(&issue));
+            check(&owner.get(&listing)[0]);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_discussion_resolution_persists_for_every_reply() {
     with_project(|api, other, project| {
         let thread = discussion(api, &issue(api, project));
