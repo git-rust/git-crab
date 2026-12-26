@@ -149,6 +149,13 @@ fn private_mr_reports_null_head_pipeline_to_members_when_ci_is_disabled() {
             &format!("{project}/members"),
             json!({"user_id":id,"access_level":20}),
         );
+        reader.post(&format!("{path}/notes"), json!({"body":"Review note"}));
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            let row = owner.put(&path, json!({"state_event":event}));
+            assert_eq!(row["state"], state);
+            assert_eq!(row.get("head_pipeline"), Some(&Value::Null));
+            assert_eq!(reader.get(&path).get("head_pipeline"), Some(&Value::Null));
+        }
         for actor in [owner, reader] {
             assert_eq!(actor.get(&format!("{path}/pipelines")), json!([]));
             for _ in 0..2 {

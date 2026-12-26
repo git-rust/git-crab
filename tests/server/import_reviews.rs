@@ -471,6 +471,7 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     assert_eq!(mr["squash"], json!(true));
     assert_eq!(mr["squash_on_merge"], json!(true));
     assert_eq!(mr["draft"], json!(true));
+    assert!(mr.get("head_pipeline").is_none());
     assert_eq!(mr["title"], json!("Draft: Fix regression"));
     assert_eq!(mr["author"]["username"], json!("bob"));
     assert_eq!(mr["assignee"]["username"], json!("bob"));
@@ -590,6 +591,7 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     let restored_api = Api::new(&base2, &restored);
     let mr = restored_api.get(&format!("{scope}/merge_requests/15"));
     assert_eq!(mr["title"], json!("Ready"));
+    assert!(mr.get("head_pipeline").is_none());
     assert_eq!(mr["labels"], json!(["fix"]));
     assert_eq!(mr["milestone"]["iid"], json!(3));
     assert!(

@@ -153,6 +153,7 @@ impl Row {
         // Reporter and higher can read pipeline metadata even when internal CI
         // is disabled. A missing pipeline must not change who can read an object.
         if body.get("head_pipeline").is_none()
+            && self.native_opened
             && !self.historical
             && self.source_api_id.is_none_or(|id| id == project.api_id)
             && !repo.actor.is_empty()
