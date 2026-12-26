@@ -136,6 +136,22 @@ Maintain one mapping per `(source_instance, source_type, source_id)`. Record the
 3. Use [export-project-identities.sql](../scripts/export-project-identities.sql) and `prepare-export-relation` to recover IDs missing from portable exports of labels, milestones, issues and merge requests. Require an unambiguous match from the same snapshot. Import dependencies before references. Use `audit-project-export` to compare counts with surviving import records. List missing and unsupported objects separately. Before switching, run the [strict check](#check-that-nothing-was-lost).
 4. Verify old and new URLs and Git refs after any transfer through `PUT /api/v4/projects/:id/transfer`. Check group redirects separately. Numeric IDs can already belong to unrelated target projects. Update clients to use the map unless you preserve the source IDs.
 
+### Account profile example
+
+Start with the active synthetic account `profile-a` on GitLab FOSS CE 19.6.2 and a fresh GitCrab target. Configure the libpq service `ce_snapshot` for the source and `DATABASE_URL` for the separate target. In a private working directory, set `SCRIPTS` to the absolute path of the checkout’s `scripts` directory. Run the import twice and compare the mappings.
+
+```sh
+set -eu
+umask 077
+psql service=ce_snapshot -XAtq -v username=profile-a -f "$SCRIPTS/export-accounts.sql" > accounts.ndjson
+test -s accounts.ndjson
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > users.tsv
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > replay.tsv
+cmp users.tsv replay.tsv
+```
+
+Profile data can identify users. Protect the snapshot and mapping files. The exporter includes saved pronunciation, LinkedIn, Twitter, Discord, Bluesky, Mastodon, GitHub and ORCID values and omits these optional keys when empty. The importer validates these values when provisioning active accounts. Replaying a previous mapping preserves local edits, so repeating an old import cannot recover fields omitted from the original snapshot.
+
 ### Restricted accounts
 
 `import-accounts` keeps the authors of old issues, comments and pipelines without giving them access.
@@ -310,11 +326,23 @@ gitcrab plan-migration --capture prepared/capture.json --inventory prepared/inve
 
 Preparation verifies the captured bytes and writes a new private directory only on success. Each `file-inventory.json` binds source project, record ID, type, visibility, owner when available, size, digest and storage location to that checkpoint. The report lists counts and bytes per package family. Installed Maven, NuGet, PyPI, Helm, Terraform and unrecognized families block preparation. The original snapshot stays unchanged. Resolve each blocker before retrying with a new report name.
 
+For uploads, keep the frozen source directory private (0700) and each original `project-files/ID/metadata.json` private (0600). The helper writes attachment bytes to `projects/ID/uploads/UPLOAD_ID/filename` and puts the SHA-256 of that project's frozen metadata in each `uploads.ndjson` row as `source_metadata_sha256`. This keeps the URL secret out of the generated upload paths and metadata. Treat the entire snapshot as confidential. Other exported content such as issue text can still contain links.
+
+When importing or resuming a prepared snapshot with uploads, add `--upload-metadata-root "$(realpath frozen)"` to `run-migration`. Use a resolved absolute path to the read-only frozen source, separate from the prepared snapshot. The coordinator checks the metadata digest before opening the target database. The importer rechecks it and matches the project, upload IDs and filenames to recover the original links in memory. Missing, linked or changed metadata blocks the import. Keep the source available for reimports. Planning, `--verify-only`, backup and restore do not need that directory.
+
 Use `prepared` as the coordinator snapshot. After import, run `--verify-only` with the approved manifest and each accepted finding. Recheck old numeric upload links, both project paths after a rename, secure downloads, Generic file IDs and npm versions and tags using the protocol clients. Remove a member in the disposable rehearsal and confirm those reads fail for that member. Keep credentials, raw snapshots, reports and file inventories out of version control.
 
 ### Uploads and secure files
 
-For `import-uploads`, supply the extracted `uploads/` directory with paths `<secret from original URL>/<filename>`. To preserve upload IDs, add `--source-project 42 --metadata uploads.ndjson --users users.tsv`. Record `project_id`, `id`, `secret`, `filename`, `sha256`, `created_at` and `uploaded_by`. Use `GET /api/v4/projects/:id/uploads` and the original bytes. Stop on ID collisions. Check the original `/-/project/<id>/uploads/…` URLs as well as path-based URLs. Original numeric links also depend on the project ID.
+To import prepared uploads directly, pass both the generated upload metadata and the frozen root.
+
+```sh
+gitcrab import-uploads --owner alice --name demo --source-project 42 \
+  --source prepared/projects/42/uploads --metadata prepared/projects/42/uploads.ndjson \
+  --upload-metadata-root "$(realpath frozen)" --users users.tsv
+```
+
+For a legacy CE export, omit `--upload-metadata-root` and supply the extracted `uploads/` directory with paths `<secret from original URL>/<filename>`. To preserve upload IDs, add `--source-project 42 --metadata uploads.ndjson --users users.tsv`. Record `project_id`, `id`, `secret`, `filename`, `sha256`, `created_at` and `uploaded_by`. Use `GET /api/v4/projects/:id/uploads` and the original bytes. Stop on ID collisions. Check the original `/-/project/<id>/uploads/…` URLs as well as path-based URLs. Original numeric links also depend on the project ID.
 
 For secure files, put the array from `GET /api/v4/projects/:id/secure_files` in the `secure_files` field of a JSON manifest with `source_instance` and `project_id`. Save each authenticated download as `<id>.bin` in a private directory.
 
@@ -511,7 +539,7 @@ List the inputs in `capture.json` before running `plan-migration`. Include the i
 | `project.json` | Optional project API response for `project_policies`. Include it when the export lacks complete policy fields. The final strict audit uses the same file. |
 | `deploy-keys.ndjson`, `protected-branches.ndjson` | Role-only branch rules and deploy keys. Supply `protected-tags.ndjson` for tag rules. When keys have branch exceptions include `protected-branches-full.ndjson` as well. |
 | `lfs/` | Project-local Git LFS client layout. Include only the objects for this repository. |
-| `uploads.ndjson` and `uploads/` | Original attachment IDs, owners and files in the exported directory structure. |
+| `uploads.ndjson` and `uploads/` | Original attachment IDs, owners and files. [Prepared uploads](#prepare-a-checkpoint-of-project-files) use ID directories and require the frozen metadata during import. |
 | `secure-files.json` and `secure/` | Secure-file inventory and authenticated downloads. |
 | `generic.ndjson` and `generic-files/`, `npm.ndjson` and `npm-files/` | Package metadata and payloads named by source file ID. |
 | `project.wiki.bundle` | Wiki with its original `tree/project_feature.ndjson`. |
@@ -539,6 +567,8 @@ migrate --plan
 migrate --report run-1.json
 migrate --verify-only --report verification.json
 ```
+
+For the prepared example above, use `--snapshot ./prepared` in the function and run `migrate --upload-metadata-root "$(realpath frozen)" --report run-1.json` for the import step.
 
 `--plan` prints the ordered steps with target paths and prerequisites without opening the database. After an interruption repeat the import with a new report name. The coordinator verifies the build, storage path, approved files, mappings, refs, aliases, grants, receipts and completed imports before starting the next step. It checks bytes as well as metadata. A change to a completed step requires investigation. Never delete checkpoints to force a retry.
 
@@ -723,10 +753,16 @@ are removed before the candidate starts. A cleanup failure stops the run.
 The [fixture](../deploy/ce_import.py) exports one ordinary account with
 `scripts/export-accounts.sql` before and after the administrator blocks it.
 Two private projects have distinct confidential issues with the same IID,
-each with a manual closure and an internal note by that account. The first
-project also supplies a Generic package with a known payload. All records
-come from this disposable source. The capture excludes primary email and
-credentials. It is a scoped rehearsal, with separate read-only SQL snapshots
+each with a manual closure and an internal note by that account. Each issue
+has a project label and a project milestone. The milestones share an IID
+but have distinct titles and IDs. The first project also supplies a Generic
+package with a known payload. All records come from this disposable source.
+Before import, the job matches the SQL
+issue, note and closure event to the administrator's CE REST reads by ID.
+It checks the authors, parent links, visibility, closure origin and dates
+at REST millisecond precision. The import uses the original SQL timestamps.
+The capture excludes primary email and credentials. It is a scoped
+rehearsal, with separate read-only SQL snapshots
 for the account transitions and the issue histories. It does not attest
 to a production write freeze.
 
@@ -734,17 +770,24 @@ The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
 test. The [additional checks](../tests/server/import_accounts/ce.rs) run
 only with the private fixture directory supplied by this workflow. The
-workflow requires all five checkpoints including a missing package file,
-active access, blocked access, stale inventory replay and fresh restore.
-It checks issue and note attribution, dates, outsider denial and package
-bytes by numeric project ID and renamed project path. Source and target
-issue database IDs can differ. The report exposes counts, revisions and a
+workflow requires seven checkpoints covering a missing package file,
+active access, blocked access, stale inventory replay, independent restore,
+restored issue assignments and replay on the restored copy. Before any replay can replace records,
+it checks the restored data directly. At each read, a strict
+`audit-project-export` compares the source issue, internal note, manual
+closure, label, milestone and both links to their live records. The REST
+checks include label name and color, milestone IID, state and dates, and
+the current assignments on the issue. The test matches the private identity map
+to the REST IDs and checks authors, closure origin, dates, outsider denial
+and package bytes by numeric project ID and renamed project path. Source
+and target issue database IDs can differ. The report exposes counts, revisions and a
 binary digest. The runner retains no raw fixture or credential artifacts.
 
 Run `python3 -B deploy/test-ce-import.py` for offline guard tests. These
-controls alone provide no CE evidence. This scenario does not cover fork
-reviews, commit-triggered closure, SSH rotation, upload and secure-file
-extraction, npm, or an installation-wide access matrix.
+controls alone provide no CE evidence. This scenario does not cover past
+label or milestone changes, group metadata, fork reviews, commit-triggered
+closure, SSH rotation, upload and secure-file extraction, npm, or an
+installation-wide access matrix.
 
 ### Tag pipeline and archived output
 
@@ -763,7 +806,9 @@ The target must reject the missing ZIP in read-only preflight, accept
 the complete capture and leave job and delivery counts unchanged in
 both checks. The workflow verifies one imported job, the original
 project, pipeline and job URLs, tag SHA, trace and ZIP bytes, outsider
-denial and rejection of retries. It repeats these checks after restoring
+denial and rejection of retries. The job must refer to the correct
+pipeline and retain its status, stage, timestamps and artifact expiry.
+The workflow repeats these checks after restoring
 into a new cluster. The summary counts skipped index records separately.
 A result covers this single tag pipeline. It leaves bridges, JUnit,
 variable snapshots and production retention policies for separate runs.
@@ -786,8 +831,11 @@ After CE cleanup the workflow imports the prepared files under the
 original numeric project ID. The first npm import lacks its last staged
 tarball and must leave no npm records. A new process retries with the
 original bytes. The workflow repeats all imports, renames the project
-and restores a backup to a fresh cluster. Secure file replay must fail
-while the key is withheld. Package and file mappings must survive replay.
+and restores a backup to a fresh cluster. With the frozen and prepared
+inputs moved aside, the owner must read all files and install both npm
+versions while the former member remains denied. Only then can replay
+begin. Secure file replay must fail while the key is withheld. Package and
+file mappings must survive replay.
 
 The workflow checks a second account on CE, the renamed candidate and
 the restored copy. On each server the account must be denied before

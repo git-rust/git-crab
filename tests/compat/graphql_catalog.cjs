@@ -261,7 +261,7 @@ function pairedDocuments(gql, upstream) {
 
 // Read the documents from pinned Git objects again instead of trusting the
 // contents of a caller-supplied bundle. Never echo values from a failed run.
-function compareResponses(docs, ce, forge, run, candidate) {
+function compareResponses(docs, ce, forge, run, candidate, { collectFailures = false } = {}) {
   const { browser_roots: expected } = require('../fixtures/ce-19.6.2/api-contracts.json');
   const hash = digest(JSON.stringify(docs) + '\n');
   const queries = docs.slice(0, -1);
@@ -290,30 +290,45 @@ function compareResponses(docs, ce, forge, run, candidate) {
       const variables = Object.fromEntries(Object.entries(op.variables).filter(([key, type]) =>
         type.endsWith('!') || ['id', 'path', 'targetBranch', 'pageSize'].includes(key)));
       if (!isDeepStrictEqual(row.variables, variables)) throw new Error('Wrong variable shape for ' + id);
+      // A paired run must retain all rejected operations for diagnosis. Never copy
+      // any field from an invalid response, even when both sides failed identically.
+      function invalid(failure) {
+        if (!collectFailures) throw new Error(failure + ' for ' + id);
+        rows.push({ name: op.name, role, variables, result: { failure } });
+      }
       if (result) {
-        if (!isDeepStrictEqual(row.result, result)) throw new Error('Unexpected mutation outcome for ' + id);
+        if (!isDeepStrictEqual(row.result, result)) return invalid('mutation_contract');
       } else {
         const roots = expected[op.name];
         const revoked = role === 'revoked';
         const missing = side === 'ce' && op.name === 'projectGenerateDescriptionPermissions';
-        const data = missing ? null : Object.fromEntries(roots.map((root) => [
-          root, revoked && !['currentUser', 'gitpodEnabled'].includes(root) ? 'null' : 'present',
-        ]));
+        const flag = row.result?.data?.gitpodEnabled;
+        const data = missing ? null : Object.fromEntries(roots.map((root) => {
+          if (root === 'gitpodEnabled') return [root, flag];
+          return [root, revoked && root !== 'currentUser' ? 'null' : 'present'];
+        }));
         const error = missing ? 'ce_missing_field'
           : revoked && roots.includes('workItem') ? 'denied' : null;
         if (row.result?.error !== error || !isDeepStrictEqual(row.result.data, data)
+          || (roots.includes('gitpodEnabled') && !['enabled', 'disabled'].includes(flag))
           || !isDeepStrictEqual(Object.keys(row.result).sort(), ['data', 'error', 'pagination'])
           || !Array.isArray(row.result.pagination)) {
-          throw new Error('Unexpected GraphQL response for ' + id);
+          const reasons = ['wrong_missing_field_response', 'wrong_denial', 'unexpected_graphql_errors',
+            'missing_data', 'wrong_selection', 'wrong_visibility', 'pagination_contract'];
+          return invalid(reasons.includes(row.result?.error) ? row.result.error : 'response_contract');
+        }
+        if (row.result.pagination.length && (missing || roots.every((root) => data[root] !== 'present'))) {
+          return invalid('pagination_contract');
         }
         for (const page of row.result.pagination) {
           if (page === null) continue;
           if (!page || typeof page !== 'object' || Array.isArray(page)
+            || !['hasNextPage', 'hasPreviousPage', 'startCursor', 'endCursor'].some((key) => Object.hasOwn(page, key))
             || Object.entries(page).some(([field, value]) => ['nodes', 'edges'].includes(field)
               ? value !== null && !(Number.isSafeInteger(value) && value >= 0)
               : !['hasNextPage', 'hasPreviousPage', 'startCursor', 'endCursor'].includes(field)
                 || typeof value !== 'boolean')) {
-            throw new Error('Invalid pagination summary for ' + id);
+            return invalid('pagination_contract');
           }
         }
       }
@@ -334,7 +349,8 @@ function compareResponses(docs, ce, forge, run, candidate) {
   const rows = left.map((row, i) => {
     const { name, role, variables, result } = row;
     const target = right[i].result;
-    const status = result.error === 'ce_missing_field' ? 'known_ce_missing_field'
+    const status = result.failure || target.failure ? 'different'
+      : result.error === 'ce_missing_field' ? 'known_ce_missing_field'
       : isDeepStrictEqual(result, target) ? 'match' : 'different';
     return { name, role, variables, status, ce: result, forge: target };
   });
@@ -342,6 +358,32 @@ function compareResponses(docs, ce, forge, run, candidate) {
     bundle_sha256: hash, page_queries: queries.length,
     mutations: 1, requests_executed: { ce: left.length, forge: right.length },
     differences: rows.filter((row) => row.status === 'different').length, rows };
+}
+
+// Runtime introspection is a fresh observation, independent of the byte-pinned
+// archived controls. Validate every selected document against both schemas.
+function pairedSchemas(gql, docs, ce, forge) {
+  const identities = require('../fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json').graphql_roots;
+  const { browser } = require('../fixtures/ce-19.6.2/ce-graphql-19.6.2.json');
+  const expected = [...browser.observed_operations, SIDEBAR].map((row) => row.name);
+  if (!isDeepStrictEqual(docs.map((row) => row.name), expected)) throw new Error('Incomplete browser bundle');
+  const diff = rootDiff(ce, forge);
+  const names = Object.keys(diff.rows).filter((key) => diff.rows[key].ce).sort();
+  if (!isDeepStrictEqual(names, identities)) throw new Error('Unexpected live CE root inventory');
+  const reference = gql.buildClientSchema(ce.data);
+  const target = gql.buildClientSchema(forge.data);
+  const operations = docs.map(({ name, query }) => {
+    const doc = gql.parse(query);
+    const errors = gql.validate(reference, doc);
+    const candidate = gql.validate(target, doc);
+    const known = name === 'projectGenerateDescriptionPermissions' && errors.length === 1
+      && errors[0].message.startsWith('Cannot query field "generateDescription" on type "ProjectPermissions".');
+    return { name, ce: known ? 'known_ce_missing_field' : errors.length ? 'invalid' : 'valid',
+      forge: candidate.length ? 'invalid' : 'valid' };
+  });
+  return { upstream: PIN, bundle_sha256: digest(JSON.stringify(docs) + '\n'),
+    roots: diff, operations, documents_validated: { ce: operations.length, forge: operations.length },
+    requests_executed: 0 };
 }
 
 // Validate the server documents only. This never executes a mutation or
@@ -729,7 +771,7 @@ function inventory(gql, ts, compiler, upstream, target, ceIntrospection, browser
   };
 }
 
-module.exports = { operationLoader, rootDiff, compareResponses };
+module.exports = { operationLoader, rootDiff, compareResponses, pairedSchemas };
 if (require.main !== module) return;
 
 const args = parseArgs({ options: {
@@ -740,6 +782,7 @@ const args = parseArgs({ options: {
   'ce-responses': { type: 'string' },
   'forge-responses': { type: 'string' },
   'compare-roots': { type: 'boolean' },
+  'compare-live-schemas': { type: 'boolean' },
   'validate-operations': { type: 'string' },
   'graphql-module': { type: 'string' },
   'typescript-module': { type: 'string' },
@@ -759,6 +802,16 @@ if (!args.upstream || !args.output || !args['graphql-module']) {
 }
 const gql = require(resolve(args['graphql-module']));
 if (gql.version !== '16.11.0') throw new Error('Use graphql 16.11.0 from the pinned GitLab lockfile');
+if (args['compare-live-schemas']) {
+  const ce = readFileSync(args['ce-introspection']);
+  const forge = readFileSync(args['forge-introspection']);
+  const report = pairedSchemas(gql, pairedDocuments(gql, resolve(args.upstream)), JSON.parse(ce), JSON.parse(forge));
+  writeFileSync(args.output, JSON.stringify({ ...report, ce_sha256: digest(ce), forge_sha256: digest(forge) }) + '\n',
+    { flag: 'wx', mode: 0o600 });
+  const invalid = report.operations.filter((row) => row.ce === 'invalid' || row.forge === 'invalid');
+  console.log(JSON.stringify({ documents_validated: report.documents_validated, invalid: invalid.length }));
+  process.exit(invalid.length ? 1 : 0);
+}
 if (args['validate-operations']) {
   const result = validateOperations(gql, args);
   writeFileSync(args.output, JSON.stringify(result) + '\n');
@@ -768,7 +821,7 @@ if (args['validate-operations']) {
 if (args['compare-responses']) {
   const result = compareResponses(pairedDocuments(gql, resolve(args.upstream)),
     JSON.parse(readFileSync(args['ce-responses'])), JSON.parse(readFileSync(args['forge-responses'])),
-    process.env.FORGE_TEST_GRAPHQL_RUN, process.env.E8_FORGE_SHA);
+    process.env.FORGE_TEST_GRAPHQL_RUN, process.env.E8_FORGE_SHA, { collectFailures: true });
   writeFileSync(args.output, JSON.stringify(result) + '\n');
   console.log(JSON.stringify({ requests: result.requests_executed, differences: result.differences }));
   process.exit(result.differences ? 1 : 0);

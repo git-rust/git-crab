@@ -551,6 +551,7 @@ pub(super) async fn set_subscription(
         input.project_path.as_str(),
         iid,
         input.subscribed_state,
+        crate::v4::notifications::ReviewSubscription::Sidebar,
     )
     .await
     .map_err(graphql_error)?;

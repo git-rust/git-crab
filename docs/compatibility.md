@@ -40,6 +40,32 @@ The comparison target is [GitLab FOSS CE 19.6.2](upstream.md). A checked box cov
 - [ ] Compare [desktop and mobile captures](../tests/visual/README.md) with the pinned CE version. The inventory identifies the upstream page behind each supported workflow. Its coverage excludes CE features without a GitCrab counterpart. Check navigation and persisted changes for empty, populated and denied states.
 - [ ] Run [REST, GraphQL and upstream QA comparisons](../tests/compat/README.md) against both systems. The [pinned inventory](../tests/fixtures/ce-19.6.2/) contains 1,544 REST routes, 991 GraphQL operations, 953 root fields and 368 QA examples. An endpoint returning HTTP 200 can still expose the wrong fields or permissions.
 
+### Bulk merge request edits
+
+The project list submits global merge request IDs. GitCrab requires
+Developer access and checks the entire selection before writing. A
+Developer can change the state of their own requests. Closing or reopening
+another author’s request requires Maintainer access. Duplicate, foreign and
+historical IDs fail the selection.
+
+The pinned CE [bulk service](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/services/issuable/bulk_update_service.rb#L73-108)
+processes authorized requests individually. Its [update service](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/services/issuable_base_service.rb#L317-353)
+changes [state and subscription](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/services/issuable_base_service.rb#L479-509)
+before saving metadata. [Explicit subscription choices](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/models/concerns/subscribable.rb#L76-88)
+survive later assignment changes. On success the [controller](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/controllers/concerns/issuable_actions.rb#L139-148)
+returns HTTP 200 and a JSON `notice` with the count.
+
+GitCrab processes the selection in IID order and stops at the first
+failed edit. Earlier commits remain in place. If reopening fails because
+a branch disappeared, the failed request keeps its original subscription
+and metadata. A later metadata error can leave state or subscription changes
+in place. Inspect each selected request before retrying. CE can skip
+unauthorized items and continue after certain callback failures.
+
+- [ ] Compare the [server cases](../tests/server/merge_request_bulk.rs)
+  and [browser interaction](../tests/merge_request_bulk.py) on both builds.
+  The source comparison leaves runtime and failure-response parity open.
+
 ### Merge request rebase
 
 `PUT /api/v4/projects/:id/merge_requests/:iid/rebase` queues a same-project rebase.
@@ -49,7 +75,9 @@ branch leaves the competing update intact. Retry after inspecting both tips.
 `skip_ci=true` suppresses pipelines for this publication. An already-current
 source needs no new commit. Protected sources require both push and force-push access.
 
-- [ ] Run the [paired test](../tests/server/merge_request_versions/rebase.rs) on the pinned CE and GitCrab revisions. The route inventory records the probe only. Cold and warm CE results, fork rebases and option parity remain unverified. GitCrab rejects fork and imported-history rebases. Use a local rebase for non-linear histories or more than 256 commits.
+- [x] [Paired rebase run](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657209051) on GitLab FOSS CE 19.6.2 and [GitCrab `c783f17`](https://github.com/git-rust/git-crab/commit/c783f17c95ab83dca5e4e9f4dd1ac5b431fa10ae) passed 4/4 checkpoints on each side. Both private projects returned 404 to the outsider and 202 with `rebase_in_progress=true` to the owner. After polling, the clean replay had no merge error, a new head with the target as its only parent, matching author metadata and file contents, and the expected version head and base. The conflicting replay reported a rebase error and preserved both tips.
+- [ ] Repeat the [expanded test](../tests/server/merge_request_versions/rebase.rs) with `python3 -B deploy/ce_profiles.py rebase` in the [isolated lab](../tests/compat/README.md#manual-isolated-profiles). It requires six checkpoints per side and adds complete tree, version, denied-ref and pipeline checks. The [pinned CE endpoint](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/merge_requests.rb#L1034-1064) declares one optional Boolean, `skip_ci`. The four-checkpoint run sent `true` in JSON without a CI configuration. Pipeline counts with CI enabled, option defaults, query parameters and rate limits remain unverified against CE.
+- [ ] Compare protected sources, restarts, concurrent pushes, retries, approvals and cold and warm runs with CE. The route inventory lists test clients only. GitCrab rejects fork and imported-history rebases. Use a local rebase for non-linear histories or more than 256 commits.
 
 ## 5. CI/CD, publishing and integrations
 

@@ -2,13 +2,25 @@
 # Record generated CE IDs locally. Do not retain tokens or upload URLs here.
 source "$(dirname "$0")/env.sh"
 cd "$FBASE"
+# Git probes use the project list. API probes also use the individual create
+# responses. Require all four to describe the same projects as the combined map.
+for kind in git registry ui ci; do
+    jq -ers --arg name "$E7_LABEL-$kind" --slurpfile map "$MAP" --slurpfile created "$kind.project" '
+        select(length==1 and (.[0]|length)==1 and ($created|length)==1 and
+               ($map|length)==1 and $map[0].version==1 and ($map[0].projects|length)==4)
+        | .[0] | to_entries[0] | .value as $p
+        | select($map[0].projects[.key]==$p and $p.kind==$name and ($p.path|split("/")|last)==$name and
+                 $p.id==$created[0].id and $p.path==$created[0].path_with_namespace and
+                 $p.namespace==$created[0].namespace.id)
+        | [.key,$p.id,$p.path] | @tsv' "$kind.map"
+done | cmp - projects >&2
 source_sql >links.source <<'SQL'
 SELECT json_build_object(
  'users',(SELECT json_agg(json_build_object('name',a.username,'id',a.api_id,'namespace',n.id) ORDER BY a.api_id)
           FROM accounts a JOIN namespaces n ON n.personal_owner=a.username JOIN namespace_routes r
              ON r.namespace_id=n.id AND r.full_path=n.full_path WHERE n.kind='user'),
  'keys',(SELECT json_agg(json_build_object('name',username,'id',id,'api',api_id,'title',title) ORDER BY api_id) FROM ssh_keys),
- 'projects',(SELECT json_agg(json_build_object('uuid',p.id,'path',r.full_path,'namespace',p.namespace_id) ORDER BY p.api_id)
+ 'projects',(SELECT json_agg(json_build_object('uuid',p.id,'path',r.full_path,'namespace',p.namespace_id,'api_id',p.api_id) ORDER BY p.api_id)
           FROM projects p JOIN namespace_routes r ON r.project_id=p.id AND r.full_path=p.owner||'/'||p.name),
  'release',(SELECT json_build_object('id',id,'api',api_id,'author',author,'project',project_id,'sha',commit_sha) FROM project_releases),
  'upload',(SELECT json_build_object('id',id,'owner',uploaded_by,'project',project_id) FROM project_uploads),
@@ -24,7 +36,15 @@ SELECT json_build_object(
  'users',(SELECT json_object_agg(u.username,json_build_object('id',u.id,'namespace',n.id))
           FROM users u JOIN namespaces n ON n.owner_id=u.id AND n.type='User'),
  'keys',(SELECT json_object_agg(title,json_build_object('id',id,'user_id',user_id)) FROM keys),
- 'projects',(SELECT json_object_agg(id,json_build_object('namespace',namespace_id,'own',project_namespace_id)) FROM projects),
+ 'projects',(SELECT json_object_agg(p.id,json_build_object('namespace',p.namespace_id,
+             'own',p.project_namespace_id,'path',r.path))
+          FROM projects p
+          JOIN namespaces parent ON parent.id=p.namespace_id AND parent.type='User'
+          JOIN namespaces child ON child.id=p.project_namespace_id AND child.type='Project'
+              AND child.parent_id=parent.id AND child.path=p.path
+              AND child.organization_id=p.organization_id AND child.visibility_level=p.visibility_level
+          JOIN routes r ON r.source_type='Project' AND r.source_id=p.id
+              AND r.namespace_id=child.id AND r.path=parent.path||'/'||p.path),
  'release',(SELECT json_build_object('id',id,'author',author_id,'project',project_id,'sha',sha) FROM releases),
  'upload',(SELECT json_build_object('id',id,'owner',uploaded_by_user_id,'project',project_id) FROM uploads WHERE id=:'upload' AND model_type='Project'),
  'board',(SELECT json_build_object('id',b.id,'project',b.project_id,'name',b.name) FROM boards b
@@ -50,9 +70,10 @@ jq -ne --slurpfile map "$MAP" --slurpfile g group.map --slurpfile s links.source
    users:[$a.users[] |select($m.users[.name]==$b.users[.name].id)|{source:.,target:$b.users[.name]}],
    keys:[$a.keys[] |select($m.users[.name]==$b.keys[.title].user_id)|{source:.,target:$b.keys[.title].id}],
    projects:[$a.projects[] | . as $row | $m.projects[.uuid] as $p | $b.projects[$p.id|tostring] as $q |
-      select($p.path==$row.path and $p.namespace==$q.namespace and
+      select($p.path==$row.path and $p.api_id==$row.api_id and $p.namespace==$q.namespace and $q.path==$row.path and
+        (($p|has("project_namespace")|not) or $p.project_namespace==$q.own) and
         any($a.users[]; .namespace==$row.namespace and $b.users[.name].namespace==$q.namespace)) |
-      {source:$row,target:($p+{project_namespace:$q.own})}],
+      {source:($row|del(.api_id)),target:($p+{project_namespace:$q.own})}],
    linked:[("release","upload","snippet","board","environment","opened","version") as $k |
       {kind:$k,source:$a[$k],target:$b[$k]}]} |
   select((.users|length)==4 and (.projects|length)==4 and (.keys|length)==3 and (.issues|length)==3 and
