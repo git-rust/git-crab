@@ -15,6 +15,11 @@ outgoing mail and removes its own Compose resources at the end. Use the job
 summary lines to check the candidate revision, binary digest, actual case
 counts and the last confirmed stage. Raw logs and responses stay private.
 
+Each job builds `forge-server` under the current checkout's `target/debug`.
+Python receives that absolute path. Rust checks the same path against
+Cargo's compiled location before creating a project. No prebuilt sibling
+checkout, CE account or external browser asset directory is required.
+
 - `readme` runs the API contract and then the Chromium contract on both
   systems. There are five API checkpoints per side and an additional
   GitCrab activity check. Each browser has seven checkpoints including

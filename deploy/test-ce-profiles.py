@@ -106,6 +106,63 @@ class Paired(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     profiles.comparison(report | change, env, "a" * 64)
 
+    def test_candidate_rejects_artifacts_from_another_checkout(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(profiles, "ROOT", Path(work) / "checkout"):
+            root = profiles.ROOT
+            binary = root / "target/debug/forge-server"
+            test = binary.parent / "deps/server-cafe"
+            test.parent.mkdir(parents=True)
+            outside = Path(work) / "other"
+            for file in (binary, test, outside):
+                file.write_bytes(b"fixture")
+                file.chmod(0o700)
+            artifact = {"reason": "compiler-artifact", "manifest_path": str(root / "Cargo.toml"),
+                        "target": {"name": "server", "kind": ["test"], "src_path": str(root / "tests/server.rs")},
+                        "executable": str(test)}
+            with patch.object(profiles, "run", return_value=json.dumps(artifact)):
+                self.assertEqual(profiles.candidate(True), (binary, test))
+            with patch.object(profiles, "run") as call:
+                self.assertEqual(profiles.candidate(False), (binary, None))
+                call.assert_not_called()
+            for extra in ({"manifest_path": str(outside)}, {"executable": str(outside)},
+                          {"target": artifact["target"] | {"src_path": str(outside)}}):
+                with patch.object(profiles, "run", return_value=json.dumps(artifact | extra)), self.assertRaises(ValueError):
+                    profiles.candidate(True)
+            binary.unlink()
+            binary.symlink_to(outside)
+            with self.assertRaises(ValueError):
+                profiles.candidate(False)
+
+    def test_all_profiles_use_local_build_from_another_working_directory(self):
+        with sandbox(), tempfile.TemporaryDirectory() as work:
+            os.chdir(work)
+            binary = Path(work) / "forge-server"
+            binary.write_bytes(b"candidate")
+            executable = Path(work) / "server-test"
+            fake = {"QA_USERNAME": "owner", "QA_TOKEN": "fixture", "QA_PEER_USERNAME": "peer",
+                    "QA_PEER_TOKEN": "peer", "QA_PEER_PASSWORD": "fake", "FORGE_BIN": "/outside",
+                    "FORGE_TEST_CE_URL": "http://127.0.0.1:8080"}
+            os.environ.update(GITHUB_SHA="a" * 40, GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
+                              GITHUB_WORKSPACE=str(profiles.ROOT), RUNNER_TEMP=work)
+            with patch.object(profiles, "run", return_value="a" * 40), \
+                    patch.object(profiles, "candidate", return_value=(binary, executable)), \
+                    patch.object(profiles, "graphql_control", return_value={}), \
+                    patch.object(profiles, "compare", return_value=True), \
+                    patch.object(profiles, "disposable") as lab_context, \
+                    patch.object(profiles, "check", return_value=True) as calls:
+                lab_context.return_value.__enter__.return_value = fake
+                for name in ("readme", "rebase", "diff", "graphql"):
+                    profiles.exercise(name)
+                self.assertEqual(len(calls.call_args_list), 10)
+                for call in calls.call_args_list:
+                    name, side, env, suite = call.args
+                    if side == "forge":
+                        self.assertEqual(env["FORGE_BIN"], str(binary))
+                    if name in profiles.RUST:
+                        self.assertEqual(suite, executable)
+                        self.assertEqual(env["FORGE_TEST_PAIRED_BINARY"], str(binary))
+            self.assertEqual(Path.cwd(), profiles.ROOT)
+
     def test_candidate_receives_no_lab_credentials(self):
         private = {"PATH": "/bin", "DATABASE_URL": "secret", "QA_TOKEN": "secret", "FORGE_BIN": "secret",
                    "FORGE_TEST_CE_URL": "secret", "GITHUB_TOKEN": "secret"}
@@ -184,7 +241,7 @@ class Paired(unittest.TestCase):
                 raise subprocess.TimeoutExpired(cmd, 360, output=b"private-error")
 
             with patch.object(profiles.subprocess, "run", invoke), patch("builtins.print") as emitted:
-                self.assertFalse(profiles.paired_lfs(private))
+                self.assertFalse(profiles.paired_lfs(private, profiles.ROOT / "target/debug/forge-server"))
             self.assertNotIn("private-", repr(emitted.call_args_list))
             self.assertNotIn(str(work), repr(emitted.call_args_list))
             self.assertEqual(len(paths), 2)

@@ -16,6 +16,7 @@ jobs:
       matrix:
         profile: [readme, rebase, diff, graphql, ce.paired_lfs]
     env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
@@ -27,8 +28,11 @@ jobs:
           python3 -B deploy/test-rollback-evidence.py
           python3 -B deploy/test-ce-profiles.py
           python3 -B scripts/compat.py check
-      - name: Prepare the locked candidate and test binary
-        run: cargo test --locked --test server --no-run
+      - name: Build this checkout's locked candidate
+        run: cargo build --locked --package forge-server --bin forge-server
+      - name: Prepare the Rust integration test binary
+        if: matrix.profile != 'readme' && matrix.profile != 'ce.paired_lfs'
+        run: cargo test --locked --package forge-server --test server --no-run
       - name: Prepare Chromium for the README contract
         if: matrix.profile == 'readme'
         run: |

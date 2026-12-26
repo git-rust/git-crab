@@ -67,14 +67,22 @@ def evidence(name, side, output, code):
     return row
 
 
-def server_test():
-    artifacts = run("cargo", "test", "--offline", "--locked", "--test", "server", "--no-run",
-                    "--message-format=json", timeout=600)
-    executable, = [Path(row["executable"]) for row in map(json.loads, artifacts.splitlines())
-                   if row.get("reason") == "compiler-artifact" and row["target"]["name"] == "server"
-                   and row["target"]["kind"] == ["test"] and row.get("executable")]
-    require(executable.is_file() and executable.resolve().is_relative_to(ROOT / "target/debug"))
-    return executable
+def candidate(needs_test):
+    binary = ROOT / "target/debug/forge-server"
+    require(binary.is_file() and binary.resolve() == binary and os.access(binary, os.X_OK))
+    if not needs_test:
+        return binary, None
+    artifacts = run("cargo", "test", "--offline", "--locked", "--package", "forge-server",
+                    "--test", "server", "--no-run", "--message-format=json", timeout=600)
+    artifact, = [row for row in map(json.loads, artifacts.splitlines())
+                 if row.get("reason") == "compiler-artifact" and row["target"]["name"] == "server"
+                 and row["target"]["kind"] == ["test"] and row.get("executable")]
+    executable = Path(artifact["executable"])
+    require(Path(artifact["manifest_path"]) == ROOT / "Cargo.toml"
+            and Path(artifact["target"]["src_path"]) == ROOT / "tests/server.rs"
+            and executable.parent == binary.parent / "deps" and executable.resolve() == executable
+            and executable.is_file() and os.access(executable, os.X_OK))
+    return binary, executable
 
 
 def environment(private, side):
@@ -142,13 +150,12 @@ def lfs_evidence(output, code):
     return row
 
 
-def paired_lfs(private):
+def paired_lfs(private, binary):
     stage(LFS, "both", 2)
     require(private["QA_TOKEN"] and private["QA_PEER_TOKEN"] and private["QA_TOKEN"] != private["QA_PEER_TOKEN"])
     with tempfile.TemporaryDirectory(dir=private["TMPDIR"]) as identities:
         require(not Path(identities).resolve().is_relative_to(ROOT))
-        env = environment(private, "forge") | {"CE_URL": private["FORGE_TEST_CE_URL"],
-                                                "FORGE_BIN": str(ROOT / "target/debug/forge-server")}
+        env = environment(private, "forge") | {"CE_URL": private["FORGE_TEST_CE_URL"], "FORGE_BIN": str(binary)}
         for role, prefix in (("OWNER", "QA_"), ("PEER", "QA_PEER_")):
             path = Path(identities) / role
             with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
@@ -227,9 +234,10 @@ def exercise(profile):
     require(re.fullmatch(r"[a-f0-9]{40}", revision))
     require(revision == os.environ.get("GITHUB_SHA") and os.environ.get("GITHUB_REF") == "refs/heads/main")
     require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch")
-    executable = server_test() if profile in RUST else None
-    with open(ROOT / "target/debug/forge-server", "rb") as binary:
-        digest = hashlib.file_digest(binary, "sha256").hexdigest()
+    require(Path(os.environ["GITHUB_WORKSPACE"]).resolve() == ROOT)
+    binary, executable = candidate(profile in RUST)
+    with binary.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
     results = []
     if profile == LFS:
         stage("git-lfs", "both", 1)
@@ -240,10 +248,14 @@ def exercise(profile):
         control = graphql_control(root, revision)
     with disposable(peer=True) as private:
         if profile == LFS:
-            results.append(paired_lfs(private))
+            results.append(paired_lfs(private, binary))
         for name in PROFILES[profile]:
             for side in ("forge", "ce"):
                 env = environment(private, side)
+                if side == "forge":
+                    env["FORGE_BIN"] = str(binary)
+                if name in RUST:
+                    env["FORGE_TEST_PAIRED_BINARY"] = str(binary)
                 if profile == "graphql":
                     env.update(control, FORGE_TEST_GRAPHQL_EVIDENCE=str(root / f"{side}.json"))
                 results.append(check(name, side, env, executable))
