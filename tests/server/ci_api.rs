@@ -710,3 +710,50 @@ fn freeze_periods_validate_and_persist_project_schedules() {
         assert_eq!(owner.get(&list), json!([]));
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn topic_search_and_detail_use_stable_ids_and_visible_project_counts() {
+    project("", |owner, reporter, p| {
+        let term = "qaclover42";
+        let project = owner.post(
+            "/api/v4/projects",
+            json!({
+                "name":"clover-example","visibility":"private","initialize_with_readme":true,
+                "default_branch":"main","topics":[term]
+            }),
+        );
+        assert_eq!(project["topics"], json!([term]));
+        let search = format!("/api/v4/topics?search={term}");
+        let hits = owner.get(&search);
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        assert_eq!(hits[0]["name"], term);
+        assert_eq!(hits[0]["title"], term);
+        assert_eq!(hits[0]["total_projects_count"], 1);
+        let id = hits[0]["id"].as_i64().unwrap();
+        let topic = format!("/api/v4/topics/{id}");
+        assert_eq!(owner.get(&format!("{search}absent")), json!([]));
+        assert_eq!(owner.get(&search), hits);
+        assert_eq!(owner.get(&topic), hits[0]);
+        owner.expect("GET", "/api/v4/topics?per_page=0", None, 400);
+        assert_eq!(reporter.get(&search), json!([]));
+        reporter.expect("GET", &topic, None, 404);
+        let query = json!({
+            "query":"query CheckTopic($search:String){topics(search:$search){nodes{id name title avatarUrl}}}",
+            "variables":{"search":term}
+        });
+        let result: Value =
+            serde_json::from_str(&owner.expect("POST", "/api/graphql", Some(query), 200)).unwrap();
+        assert_eq!(
+            result["data"]["topics"]["nodes"][0]["name"],
+            hits[0]["name"]
+        );
+        owner.put(p, json!({"topics":["aaa",term]}));
+        assert_eq!(owner.get(&topic)["total_projects_count"], 2);
+        assert_eq!(reporter.get(&topic), hits[0]);
+        assert_eq!(reporter.get("/api/v4/topics?search=CLOVER"), hits);
+        owner.put(p, json!({"topics":[]}));
+        reporter.expect("GET", &topic, None, 404);
+        assert_eq!(owner.get(&topic), hits[0]);
+    });
+}

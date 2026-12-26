@@ -119,6 +119,7 @@ mod reviewers;
 pub(crate) mod secure_files;
 pub(crate) use review_changes::{anonymous_web_download, web_download};
 mod templates;
+mod topics;
 mod transfer;
 pub(crate) use transfer::redirect_browser_alias;
 mod tree;
@@ -164,6 +165,7 @@ pub fn routes(app: App) -> Router<App> {
         )
         .route("/projects/{id}/events", get(events::list))
         .merge(templates::routes())
+        .merge(topics::routes())
         .merge(profile_emails::api_routes())
         .merge(notification_settings::routes())
         .merge(notifications::routes())
