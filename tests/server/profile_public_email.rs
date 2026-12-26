@@ -44,6 +44,14 @@ fn published_email_requires_browser_opt_in_and_clears_on_address_change() {
         assert_eq!(status, 200);
         serde_json::from_str::<Value>(&body).unwrap()
     };
+    for headers in [&[][..], &["--header", "PRIVATE-TOKEN: unknown-fixture"][..]] {
+        let (status, body) = request(&base, "/api/v4/user", headers);
+        assert_eq!(status, 401);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"message":"401 Unauthorized"})
+        );
+    }
     let account = json_get("/api/v4/user", &owner);
     let user_path = format!("/api/v4/users/{}", account["id"]);
     assert!(account["public_email"].is_null());

@@ -277,7 +277,14 @@ struct CurrentAccount {
 }
 
 pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebResult<Json<Value>> {
-    let actor = crate::access::profile_actor(&app.db, &headers).await?;
+    let actor = crate::access::profile_actor(&app.db, &headers)
+        .await
+        .map_err(|mut error| {
+            if error.0 == axum::http::StatusCode::UNAUTHORIZED {
+                error.1 = "401 Unauthorized";
+            }
+            error
+        })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
         "SELECT api_id,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
                 {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details
