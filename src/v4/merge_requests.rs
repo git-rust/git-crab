@@ -166,6 +166,32 @@ impl Row {
         )
         .await
     }
+    async fn latest_closer(&self, app: &App, anonymous: bool) -> WebResult<Value> {
+        // The last state event, not the last close, determines whether the actor still applies.
+        type Actor = (i64, String, String, Option<String>, bool, bool);
+        let actor: Option<Actor> = sqlx::query_as(&format!(
+            "SELECT u.api_id,u.username,
+                    CASE WHEN u.resource_bot AND $2 THEN '****' ELSE coalesce(u.display_name,u.username) END,
+                    {} AS public_email,u.blocked,
+                    coalesce(u.login_locked_until>statement_timestamp(),false)
+             FROM (SELECT author,action FROM resource_events
+                   WHERE review_id=$1 AND kind='state' ORDER BY id DESC LIMIT 1) e
+             JOIN accounts u ON u.username=e.author WHERE e.action='closed'",
+            super::profiles::PUBLIC_EMAIL
+        ))
+        .bind(self.api_id)
+        .bind(anonymous)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?;
+        let Some((id, username, name, email, blocked, locked)) = actor else {
+            return Ok(Value::Null);
+        };
+        let mut user = super::profiles::public_account(app, id, &username, name, email, blocked);
+        user["locked"] = Value::Bool(locked);
+        Ok(user)
+    }
+
     pub(super) async fn detail_at(
         &self,
         app: &App,
@@ -194,6 +220,13 @@ impl Row {
         );
         self.add_references(&mut body, project, None);
         body["author"]["bot"] = json!(self.author_bot);
+        if self.native_opened && status.archive.is_none() {
+            body["closed_by"] = if status.state == "closed" {
+                self.latest_closer(app, repo.actor.is_empty()).await?
+            } else {
+                Value::Null
+            };
+        }
         body["subscribed"] = json!(
             super::notifications::subscribed(
                 &app.db,
