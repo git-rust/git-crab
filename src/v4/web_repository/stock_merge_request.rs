@@ -297,11 +297,6 @@ impl View {
                 .map(|sha| self.branch_url(app, &self.project_path, "blob", sha))
                 .transpose()
         };
-        let merge_status = match data["detailed_merge_status"].as_str() {
-            Some("mergeable") => "can_be_merged",
-            Some("unchecked") | None => "unchecked",
-            _ => "cannot_be_merged",
-        };
         let approvals = format!(
             "/api/v4/projects/{}/merge_requests/{}",
             self.project.api_id, self.row.iid
@@ -319,7 +314,7 @@ impl View {
             "source_branch_with_namespace_link":source_tree.as_ref().map(|source| format!("<a href=\"{}\">{}</a>", escape(source), escape(&self.row.source_branch))),
             "target_branch_tree_path":target_sha.as_ref().map(|_| target_tree),
             "target_branch_commits_path":target_sha.as_ref().map(|_| target_commits),
-            "merge_status":merge_status,"diff_head_sha":data["sha"],"merged_commit_sha":data["merge_commit_sha"],
+            "merge_status":data["merge_status"],"diff_head_sha":data["sha"],"merged_commit_sha":data["merge_commit_sha"],
             "short_merged_commit_sha":data["merge_commit_sha"].as_str().map(|sha| sha.get(..8).unwrap_or(sha)),
             "merged_commit_path":data["merge_commit_sha"].as_str().map(|sha| self.branch_url(app, &self.project_path, "commit", sha)).transpose()?,
             "squash":data["squash"],"squash_on_merge":data["squash_on_merge"],

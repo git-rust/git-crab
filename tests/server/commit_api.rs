@@ -38,6 +38,30 @@ fn fixture(check: impl FnOnce(&str, &str, &str, &NamedTempFile, &NamedTempFile))
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_detail_includes_legacy_and_detailed_merge_status() {
+    fixture(|base, scope, _, owner, other| {
+        let post = |path: &str, data: Value| api(base, path, owner, "POST", Some(data), 201);
+        post(
+            &format!("{scope}/repository/branches"),
+            json!({"branch":"development","ref":"main"}),
+        );
+        let mr = post(
+            &format!("{scope}/merge_requests"),
+            json!({"title":"Update guide","source_branch":"feature","target_branch":"development"}),
+        );
+        let path = format!("{scope}/merge_requests/{}", mr["iid"]);
+        api(base, &path, other, "GET", None, 404);
+        let detail = api(base, &path, owner, "GET", None, 200);
+        assert!(detail["detailed_merge_status"].is_string());
+        assert!(matches!(
+            detail["merge_status"].as_str(),
+            Some("can_be_merged" | "cannot_be_merged" | "unchecked" | "checking")
+        ));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn commit_discussions_include_flat_comments_and_keep_replies_together() {
     fixture(|base, scope, sha, owner, other| {
         let commit = format!("{scope}/repository/commits/{sha}");
