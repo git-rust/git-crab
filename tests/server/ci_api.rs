@@ -425,3 +425,49 @@ fn environment_pages_link_only_to_available_results() {
         check(4, "4", "2", 0, "", "");
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn environment_parameters_and_duplicate_names_use_distinct_error_shapes() {
+    project("", |owner, reader, p| {
+        let list = format!("{p}/environments");
+        let body = json!({"name":"review/river","description":"River"});
+        reader.expect("POST", &list, Some(body.clone()), 403);
+        let created = owner.post(&list, body);
+        let detail = format!("{list}/{}", created["id"]);
+        let original = owner.get(&detail);
+        assert_eq!(original["description"], "River");
+        assert_eq!(reader.get(&format!("{list}?search=riv"))[0]["id"], created["id"]);
+        let invalid = |method, path: &str, body| {
+            serde_json::from_str::<Value>(&owner.expect(method, path, body, 400)).unwrap()
+        };
+        let slug_error = json!({"error":"slug is automatically generated and cannot be changed"});
+        assert_eq!(
+            invalid("GET", &format!("{list}?name=review%2Friver&search=riv"), None),
+            json!({"error":"name and search cannot be used together"})
+        );
+        assert_eq!(
+            invalid("GET", &format!("{list}?states=wrong"), None),
+            json!({"error":"states does not have a valid value"})
+        );
+        assert_eq!(
+            invalid("POST", &list, Some(json!({"name":"qa-typo","tier":"demo-tier"}))),
+            json!({"error":"tier does not have a valid value"})
+        );
+        assert_eq!(
+            invalid("POST", &list, Some(json!({"name":"qa-other","slug":"qa-other"}))),
+            slug_error
+        );
+        assert_eq!(invalid("PUT", &detail, Some(json!({"slug":"sample"}))), slug_error);
+        for _ in 0..2 {
+            assert_eq!(
+                invalid("POST", &list, Some(json!({"name":"review/river"}))),
+                json!({"message":["Name has already been taken"]})
+            );
+            assert_eq!(owner.get(&detail), original);
+        }
+        let rows = owner.get(&list);
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["slug"], created["slug"]);
+    });
+}

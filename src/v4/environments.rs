@@ -2,7 +2,7 @@ use super::{
     Pagination, bad_request,
     ci_job_token_scope::job_token_query,
     environment_access::Access,
-    input::{Input, WriteResult},
+    input::{Input, WriteError, WriteResult},
     issues, parameter_error, project_summary,
 };
 use crate::{
@@ -79,12 +79,31 @@ pub(super) struct Changes {
 }
 
 impl Changes {
-    fn validate(&mut self, app: &App) -> WebResult<()> {
+    fn validate_parameters(&self) -> WriteResult<()> {
         if self.slug.is_some() {
-            return Err(bad_request(
+            return Err(parameter_error(
                 "slug is automatically generated and cannot be changed",
-            ));
+            ).into());
         }
+        if self.tier.as_deref().is_some_and(|tier| {
+            !matches!(
+                tier,
+                "production" | "staging" | "testing" | "development" | "other"
+            )
+        }) {
+            return Err(parameter_error("tier does not have a valid value").into());
+        }
+        if self
+            .auto_stop_setting
+            .as_deref()
+            .is_some_and(|setting| !matches!(setting, "always" | "with_action"))
+        {
+            return Err(parameter_error("auto_stop_setting does not have a valid value").into());
+        }
+        Ok(())
+    }
+
+    fn validate(&mut self, app: &App) -> WebResult<()> {
         if self.cluster_agent_id.is_some()
             || self.kubernetes_namespace.is_some()
             || self.flux_resource_path.is_some()
@@ -114,21 +133,6 @@ impl Changes {
             {
                 return Err(bad_request("Invalid environment description"));
             }
-        }
-        if self.tier.as_deref().is_some_and(|tier| {
-            !matches!(
-                tier,
-                "production" | "staging" | "testing" | "development" | "other"
-            )
-        }) {
-            return Err(bad_request("tier does not have a valid value"));
-        }
-        if self
-            .auto_stop_setting
-            .as_deref()
-            .is_some_and(|setting| !matches!(setting, "always" | "with_action"))
-        {
-            return Err(bad_request("auto_stop_setting does not have a valid value"));
         }
         Ok(())
     }
@@ -256,25 +260,25 @@ async fn list(
     headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
     Query(query): Query<Filters>,
-) -> WebResult<Response> {
+) -> WriteResult<Response> {
     let access = Access::load(&app, &headers, &id, Permission::Read).await?;
     let ctx = &access.ctx;
     if query.name.is_some() && query.search.is_some() {
-        return Err(bad_request("name and search cannot be used together"));
+        return Err(parameter_error("name and search cannot be used together").into());
     }
     if query
         .search
         .as_deref()
         .is_some_and(|search| !search.trim().is_empty() && search.chars().count() < 3)
     {
-        return Err(bad_request("Search query is less than 3 characters"));
+        return Err(bad_request("Search query is less than 3 characters").into());
     }
     if query
         .states
         .as_deref()
         .is_some_and(|state| !matches!(state, "available" | "stopping" | "stopped"))
     {
-        return Err(bad_request("states does not have a valid value"));
+        return Err(parameter_error("states does not have a valid value").into());
     }
     let page = query.pagination.validate()?;
     let mut db = access.transaction(&app, &id, Permission::Read).await?;
@@ -303,7 +307,7 @@ async fn list(
         rows.iter().map(|row| row.with_project(&project)).collect()
     };
     db.commit().await.map_err(internal)?;
-    page.response(&app.origin, &uri, items, total as u64)
+    Ok(page.response(&app.origin, &uri, items, total as u64)?)
 }
 
 async fn detail(
@@ -333,11 +337,23 @@ async fn create(
     Path(id): Path<String>,
     headers: HeaderMap,
     Input(changes): Input<Changes>,
-) -> WebResult<(StatusCode, Json<Value>)> {
+) -> WriteResult<(StatusCode, Json<Value>)> {
     let access = Access::load(&app, &headers, &id, Permission::Write).await?;
+    if changes.name.is_none() {
+        return Err(parameter_error("name is missing").into());
+    }
+    changes.validate_parameters()?;
     let project = project_value(&app, &access.ctx).await?;
     let mut db = access.transaction(&app, &id, Permission::Write).await?;
-    let row = insert_environment(&app, &mut db, access.ctx.project.id, changes).await?;
+    let row = insert_environment(&app, &mut db, access.ctx.project.id, changes)
+        .await
+        .map_err(|error| {
+            if error.0 == StatusCode::BAD_REQUEST {
+                WriteError::Validation(error.0, Json(json!({"message":[error.1]})))
+            } else {
+                error.into()
+            }
+        })?;
     db.commit().await.map_err(internal)?;
     Ok((StatusCode::CREATED, Json(row.with_project(&project))))
 }
@@ -372,7 +388,7 @@ async fn insert_environment(
         "INSERT INTO ci_environments
         (project_id,name,slug,tier,external_url,description,auto_stop_setting)
         VALUES ($1,$2,$3,$4,$5,$6,coalesce($7,'always'))
-        ON CONFLICT DO NOTHING RETURNING *",
+        ON CONFLICT (project_id,name) DO NOTHING RETURNING *",
     )
     .bind(project)
     .bind(name)
@@ -383,8 +399,13 @@ async fn insert_environment(
     .bind(changes.auto_stop_setting)
     .fetch_optional(db)
     .await
-    .map_err(internal)?
-    .ok_or_else(|| bad_request("Environment name or slug has already been taken"))
+    .map_err(|error| match error {
+        sqlx::Error::Database(err) if err.is_unique_violation() => {
+            bad_request("Slug has already been taken")
+        }
+        error => internal(error),
+    })?
+    .ok_or_else(|| bad_request("Name has already been taken"))
 }
 
 pub(super) fn valid_name(name: &str) -> bool {
@@ -402,8 +423,9 @@ async fn update(
     Path((id, number)): Path<(String, i64)>,
     headers: HeaderMap,
     Input(changes): Input<Changes>,
-) -> WebResult<Json<Value>> {
+) -> WriteResult<Json<Value>> {
     let access = Access::load(&app, &headers, &id, Permission::Write).await?;
+    changes.validate_parameters()?;
     let project = project_value(&app, &access.ctx).await?;
     let mut db = access.transaction(&app, &id, Permission::Write).await?;
     let row = update_environment(&app, &mut db, access.ctx.project.id, number, changes).await?;
