@@ -169,6 +169,118 @@ fn merge_request(api: Api, project: &str, description: &str) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_request_conflicts_follow_branch_contents() {
+    with_project(|api, reader, project| {
+        let commits = format!("{project}/repository/commits");
+        api.post(
+            &commits,
+            json!({"branch":"topic","start_branch":"main","commit_message":"Add topic guide",
+                   "actions":[{"action":"create","file_path":"guide","content":"topic"}]}),
+        );
+        let created = api.post(
+            &format!("{project}/merge_requests"),
+            json!({"title":"Review guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let mr = format!("{project}/merge_requests/{}", created["iid"]);
+        let check = |row: &Value, state: &str, conflicts: bool| {
+            assert_eq!(row["id"], created["id"]);
+            assert_eq!(row["iid"], created["iid"]);
+            assert_eq!(row["state"], state);
+            assert_eq!(row["has_conflicts"].as_bool(), Some(conflicts));
+            assert!(row["merge_status"].is_string());
+            assert_eq!(row["merge_status"] == "cannot_be_merged", conflicts);
+        };
+        check(&created, "opened", false);
+        reader.expect("GET", &mr, None, 404);
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&mr), "opened", false);
+        check(
+            &api.put(&mr, json!({"state_event":"close"})),
+            "closed",
+            false,
+        );
+        check(
+            &api.put(&mr, json!({"state_event":"reopen"})),
+            "opened",
+            false,
+        );
+        check(&api.get(&mr), "opened", false);
+
+        let draft = |conflicts| {
+            let row = api.put(&mr, json!({"title":"Draft: Review guide"}));
+            assert_eq!(row["detailed_merge_status"], "draft_status");
+            check(&row, "opened", conflicts);
+            check(&reader.get(&mr), "opened", conflicts);
+            check(
+                &api.put(&mr, json!({"title":"Review guide"})),
+                "opened",
+                conflicts,
+            );
+        };
+        draft(false);
+        api.put(
+            project,
+            json!({"only_allow_merge_if_all_discussions_are_resolved":true}),
+        );
+        let thread = discussion(api, &mr);
+        let blocked = |conflicts| {
+            let row = reader.get(&mr);
+            assert_eq!(row["blocking_discussions_resolved"], false);
+            assert_eq!(row["detailed_merge_status"], "discussions_not_resolved");
+            check(&row, "opened", conflicts);
+        };
+        blocked(false);
+
+        // Both branches add the same previously absent file with different contents.
+        api.post(
+            &commits,
+            json!({"branch":"main","commit_message":"Add competing guide",
+                   "actions":[{"action":"create","file_path":"guide","content":"main"}]}),
+        );
+        blocked(true);
+        api.put(&thread, json!({"resolved":true}));
+        draft(true);
+        for row in [reader.get(&mr), api.get(&mr)] {
+            assert_eq!(row["detailed_merge_status"], "conflict");
+            check(&row, "opened", true);
+        }
+        let linear = |conflicts| {
+            api.put(project, json!({"merge_method":"ff"}));
+            let row = reader.get(&mr);
+            assert_eq!(row["detailed_merge_status"], "need_rebase");
+            check(&row, "opened", conflicts);
+            api.put(project, json!({"merge_method":"merge"}));
+        };
+        linear(true);
+        let closed = api.put(&mr, json!({"state_event":"close"}));
+        assert_eq!(closed["detailed_merge_status"], "not_open");
+        check(&closed, "closed", true);
+        // Keep a useful source change after resolving the add/add conflict.
+        api.post(
+            &commits,
+            json!({"branch":"topic","commit_message":"Resolve guide and keep supplement",
+                   "actions":[{"action":"update","file_path":"guide","content":"main"},
+                              {"action":"create","file_path":"supplement","content":"topic details"}]}),
+        );
+        check(&reader.get(&mr), "closed", true);
+        check(
+            &api.put(&mr, json!({"state_event":"reopen"})),
+            "opened",
+            false,
+        );
+        for row in [reader.get(&mr), api.get(&mr)] {
+            assert_eq!(row["detailed_merge_status"], "mergeable");
+            check(&row, "opened", false);
+        }
+        linear(false);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn plain_issue_and_merge_request_notes_return_empty_commands_changes() {
     with_project(|api, outsider, project| {
         for parent in [issue(api, project), merge_request(api, project, "")] {

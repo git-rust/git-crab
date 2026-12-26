@@ -30,35 +30,60 @@ def results():
     return report, qa, schemas
 
 
+def prepare(work, profile, *, ruby="3.4.10", bundler="4.0.19", installed=None):
+    root = Path(work)
+    for command in ("dirname", "mkdir", "awk", "grep", "cut"):
+        (root / command).symlink_to(shutil.which(command))
+    commands = {
+        "git": """case "$*" in
+           init*) mkdir -p "$3/qa"
+                echo "$RUBY" > "$3/.ruby-version"
+                printf 'BUNDLED WITH\\n   %s\\n' "$BUNDLER" > "$3/qa/Gemfile.lock" ;;
+           *rev-parse*) echo "$GITHUB_SHA" ;;
+           esac""",
+        "curl": 'echo "$*" >> "$RUNNER_TEMP/requests"; echo invalid > "${!#}"',
+        "tar": 'echo unpacked > "$RUNNER_TEMP/unpacked"',
+    }
+    if installed is None:
+        (root / "sha256sum").symlink_to(shutil.which("sha256sum"))
+    else:
+        # Simulate the build and clients. The bad archive case uses the real checksum tool.
+        commands.update({
+            "sha256sum": '[[ $1 == --check || $1 == Gemfile.lock ]]',
+            "npm": "true", "ruby": "echo 3.4.10", "make": "true", "gem": "true",
+            "bundle": """case "$*" in
+                "_4.0.19_ install --jobs 3 --retry 2") [[ $BUNDLE_FROZEN == true ]] ;;
+                check) echo checked > "$RUNNER_TEMP/checked" ;;
+                --version) echo "$ACTUAL_BUNDLER" ;;
+                *) exit 2 ;;
+                esac""",
+            "google-chrome": "echo Google Chrome 145.0.0.0",
+            "chromedriver": "echo ChromeDriver 145.0.0.1",
+        })
+        commands["tar"] = 'mkdir ruby-3.4.10; echo "#!/bin/bash" > ruby-3.4.10/configure; chmod +x ruby-3.4.10/configure'
+        (root / "chmod").symlink_to(shutil.which("chmod"))
+    for name, script in commands.items():
+        (root / name).write_text("#!/bin/bash\n" + script + "\n")
+        (root / name).chmod(0o700)
+    for name in ("tools/ce/api/schemas.rb", "tools/ce/qa/qa_metadata.rb"):
+        (root / name).parent.mkdir(parents=True)
+        (root / name).write_text("fixture")
+    (root / "deploy").mkdir()
+    script = root / "deploy/prepare-ce-qa.sh"
+    shutil.copyfile(Path(__file__).with_name(script.name), script)
+    env = {"PATH": work, "RUNNER_TEMP": work, "GITHUB_SHA": replay.PIN, "GITHUB_REF": "refs/heads/main",
+           "GITHUB_EVENT_NAME": "workflow_dispatch", "RUBY": ruby, "BUNDLER": bundler}
+    env["ACTUAL_BUNDLER"] = installed or ""
+    return subprocess.run(["/bin/bash", script, profile], env=env, capture_output=True, text=True)
+
+
 class NativeReplay(unittest.TestCase):
     def test_pinned_dependencies_reject_version_drift_and_bad_download_offline(self):
         for ruby, bundler, fetch in (("3.4.10", "4.0.19", True), ("3.4.9", "4.0.19", False),
                                       ("3.4.10", "4.0.18", False)):
             with self.subTest(ruby=ruby, bundler=bundler), tempfile.TemporaryDirectory() as work:
                 root = Path(work)
-                for command in ("dirname", "mkdir", "awk", "sha256sum"):
-                    (root / command).symlink_to(shutil.which(command))
-                for name, script in {
-                    "git": """case "$*" in
-                       init*) mkdir -p "$3/qa"
-                            echo "$RUBY" > "$3/.ruby-version"
-                            printf 'BUNDLED WITH\\n   %s\\n' "$BUNDLER" > "$3/qa/Gemfile.lock" ;;
-                       *rev-parse*) echo "$GITHUB_SHA" ;;
-                       esac""",
-                    "curl": 'echo "$*" >> "$RUNNER_TEMP/requests"; echo invalid > "${!#}"',
-                    "tar": 'echo unpacked > "$RUNNER_TEMP/unpacked"',
-                }.items():
-                    (root / name).write_text("#!/bin/bash\n" + script + "\n")
-                    (root / name).chmod(0o700)
-                for name in ("tools/ce/api/schemas.rb", "tools/ce/qa/qa_metadata.rb"):
-                    (root / name).parent.mkdir(parents=True)
-                    (root / name).write_text("fixture")
-                (root / "deploy").mkdir()
-                script = root / "deploy/prepare-ce-qa.sh"
-                shutil.copyfile(Path(__file__).with_name(script.name), script)
-                env = {"PATH": work, "RUNNER_TEMP": work, "GITHUB_SHA": replay.PIN, "GITHUB_REF": "refs/heads/main",
-                       "GITHUB_EVENT_NAME": "workflow_dispatch", "RUBY": ruby, "BUNDLER": bundler}
-                result = subprocess.run(["/bin/bash", script, "native"], env=env, capture_output=True, text=True)
+                result = prepare(work, "native", ruby=ruby, bundler=bundler)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertFalse((root / "unpacked").exists())
                 requests = root / "requests"
@@ -67,6 +92,21 @@ class NativeReplay(unittest.TestCase):
                     self.assertEqual(len(requests.read_text().splitlines()), 1)
                     self.assertIn("https://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.10.tar.xz ", requests.read_text())
                     self.assertIn("ruby-3.4.10.tar.xz: FAILED", result.stdout)
+
+    def test_bundler_four_reports_a_bare_pinned_version_for_both_profiles(self):
+        for profile in ("native", "design"):
+            for actual in ("4.0.19", "4.0.18", "Bundler version 4.0.19",
+                           "4.0.19 (simulating Bundler 5)", "never-export"):
+                with self.subTest(profile=profile, actual=actual), tempfile.TemporaryDirectory() as work:
+                    result = prepare(work, profile, installed=actual)
+                    self.assertTrue(Path(work, "checked").exists())
+                    if actual == "4.0.19":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn("Bundler 4.0.19, Chrome 145.0.0.0, ChromeDriver 145.0.0.1", result.stdout)
+                    else:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn("Expected Bundler 4.0.19", result.stderr)
+                        self.assertNotIn("never-export", result.stdout + result.stderr)
 
     def test_exact_paired_slice_and_redacted_expansion(self):
         outcome, passed = replay.summarize(*results())

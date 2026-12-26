@@ -866,6 +866,20 @@ async fn member_row(db: &mut PgConnection, group: i64, user: i64, all: bool) -> 
     .map_err(internal)?
     .ok_or_else(missing)
 }
+#[derive(serde::Serialize)]
+struct ListedMember {
+    #[serde(flatten)]
+    member: Member,
+    web_url: String,
+}
+impl Member {
+    fn with_profile(self, app: &App) -> ListedMember {
+        ListedMember {
+            web_url: format!("{}{}", app.origin, self.username),
+            member: self,
+        }
+    }
+}
 #[derive(Deserialize)]
 struct MemberFilter {
     #[serde(flatten)]
@@ -928,21 +942,9 @@ async fn members(
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    if all {
-        return page.response(&app.origin, &uri, rows, total as u64);
-    }
-    #[derive(serde::Serialize)]
-    struct DirectMember<'a> {
-        #[serde(flatten)]
-        member: &'a Member,
-        web_url: String,
-    }
     let members = rows
-        .iter()
-        .map(|member| DirectMember {
-            member,
-            web_url: format!("{}{}", app.origin, member.username),
-        })
+        .into_iter()
+        .map(|member| member.with_profile(&app))
         .collect();
     page.response(&app.origin, &uri, members, total as u64)
 }
@@ -951,11 +953,12 @@ async fn member(
     Extension(AllMembers(all)): Extension<AllMembers>,
     headers: HeaderMap,
     Path((id, user)): Path<(String, i64)>,
-) -> WebResult<Json<Member>> {
+) -> WebResult<Json<ListedMember>> {
     let actor = identify_v4(&app.db, &headers).await?;
     let mut tx = issues::snapshot(&app.db).await?;
     let ns = visible_members_group(&mut tx, &actor, &id).await?;
-    Ok(Json(member_row(&mut tx, ns.id, user, all).await?))
+    let member = member_row(&mut tx, ns.id, user, all).await?;
+    Ok(Json(member.with_profile(&app)))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -985,13 +988,13 @@ async fn membership(
     user: i64,
     change: Change,
     expires_at: crate::membership::Expiry,
-) -> WebResult<Option<Member>> {
+) -> WebResult<Option<ListedMember>> {
     let actor = identify_v4(&app.db, &headers).await?;
     let mut tx = app.db.begin().await.map_err(internal)?;
     lock(&mut tx).await?;
     let row = change_membership(&mut tx, &actor, &id, user, change, expires_at).await?;
     tx.commit().await.map_err(internal)?;
-    Ok(row)
+    Ok(row.map(|member| member.with_profile(app)))
 }
 
 pub(super) async fn invitation_group(
@@ -1166,7 +1169,7 @@ async fn add_member(
     headers: HeaderMap,
     Path(id): Path<String>,
     crate::v4::input::Input(input): crate::v4::input::Input<NewMember>,
-) -> WebResult<(StatusCode, Json<Member>)> {
+) -> WebResult<(StatusCode, Json<ListedMember>)> {
     let user_id = match (input.user_id, input.username.as_deref()) {
         (Some(id), None) => id,
         (None, Some(name)) => {
@@ -1203,7 +1206,7 @@ async fn change_member(
     headers: HeaderMap,
     Path((id, user)): Path<(String, i64)>,
     Json(input): Json<Level>,
-) -> WebResult<Json<Member>> {
+) -> WebResult<Json<ListedMember>> {
     Ok(Json(
         membership(
             &app,
