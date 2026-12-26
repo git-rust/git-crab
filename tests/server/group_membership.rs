@@ -155,7 +155,12 @@ fn project_members_retain_the_granting_user_after_a_role_change() {
             statement,
         ]));
     };
-    sql("UPDATE accounts SET blocked=true WHERE username='lead'");
+    sql("UPDATE accounts SET primary_email='lead@example.test',public_email='lead@example.test',
+         login_locked_until=statement_timestamp()+INTERVAL '1 hour' WHERE username='lead'");
+    let creator = &peer.get(&effective)["created_by"];
+    assert_eq!(creator["public_email"], "lead@example.test");
+    assert_eq!(creator["locked"], true);
+    sql("UPDATE accounts SET blocked=true,login_locked_until=NULL WHERE username='lead'");
     assert!(api.get(&effective).get("created_by").is_none());
     sql("UPDATE accounts SET blocked=false WHERE username='lead'");
     assert_eq!(api.get(&member)["created_by"]["id"], lead_id);
@@ -204,7 +209,136 @@ fn project_members_retain_the_granting_user_after_a_role_change() {
     api.expect("GET", &member, None, 404);
     let inherited = api.get(&effective);
     assert_eq!(inherited["access_level"], 40);
-    assert_ne!(inherited["created_by"]["id"], lead_id);
+    assert!(inherited.get("created_by").is_none());
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_member_creator_follows_grants_not_readers_or_editors() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let accounts =
+        ["owner", "editor", "reader"].map(|name| GitAccount::create(&db, root.path(), &base, name));
+    let [owner, editor, reader] = accounts.each_ref().map(|user| Api::new(&base, user));
+    let sql = |statement: &str| {
+        checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            statement,
+        ]));
+    };
+    sql("UPDATE accounts SET display_name='Original Grantor',
+         primary_email='hidden@example.test' WHERE username='owner'");
+    let group = owner.post(
+        "/api/v4/groups",
+        json!({"name":"Private group","path":"private-group","visibility":"private"}),
+    );
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private"}),
+    );
+    let members = format!("/api/v4/projects/{}/members", project["id"]);
+    let id = reader.get("/api/v4/user")["id"].clone();
+    let direct = format!("{members}/{id}");
+    let effective = format!("{members}/all/{id}");
+    let grant = json!({"user_id":id,"access_level":20});
+    reader.expect("GET", &direct, None, 404);
+    let added = owner.post(&members, grant.clone());
+    let creator = &added["created_by"];
+    assert_eq!(creator["id"], owner.get("/api/v4/user")["id"]);
+    assert_eq!(creator["name"], "Original Grantor");
+    assert_eq!(creator["username"], "owner");
+    assert_eq!(creator["web_url"], format!("{base}/owner"));
+    assert!(creator.get("email").is_none());
+    assert!(creator.get("is_admin").is_none());
+    assert!(creator["public_email"].is_null());
+    for path in [&members, &format!("{members}/all")] {
+        assert_eq!(reader.get(&format!("{path}?query=reader")), json!([added]));
+    }
+    assert_eq!(reader.get(&effective), added);
+    let edit = json!({"access_level":30});
+    reader.expect("PUT", &direct, Some(edit.clone()), 403);
+    owner.post(&members, json!({"username":"editor","access_level":40}));
+    editor.expect("POST", &members, Some(grant.clone()), 409);
+    assert_eq!(editor.get(&direct), added);
+    for _ in 0..2 {
+        let changed = editor.put(&direct, edit.clone());
+        assert_eq!(&changed["created_by"], creator);
+        assert_eq!(changed["created_at"], added["created_at"]);
+    }
+    let old_api = "/api/projects/private-group/sample/members/reader";
+    let level = json!({"role":"reader"});
+    editor.expect("PUT", old_api, Some(level.clone()), 204);
+    assert_eq!(&reader.get(&effective)["created_by"], creator);
+
+    editor.expect("DELETE", &direct, None, 204);
+    reader.expect("GET", &effective, None, 404);
+    let readded = editor.post(&members, grant);
+    assert_eq!(
+        readded["created_by"]["id"],
+        editor.get("/api/v4/user")["id"]
+    );
+    sql("UPDATE members SET expires_at='2000-01-01',created_at='1999-01-01T00:00:00Z'
+         WHERE username='reader'");
+    owner.expect("GET", &direct, None, 404);
+    owner.expect("PUT", old_api, Some(level), 204);
+    let renewed = reader.get(&direct);
+    assert_eq!(&renewed["created_by"], creator);
+    assert_ne!(renewed["created_at"], "1999-01-01T00:00:00.000Z");
+
+    // A row from a pre-attribution installation has no known grantor.
+    owner.expect("DELETE", &direct, None, 204);
+    sql("INSERT INTO members(project_id,username,role)
+         SELECT id,'reader','reader' FROM projects WHERE name='sample'");
+    assert!(editor.put(&direct, edit).get("created_by").is_none());
+    assert!(reader.get(&effective).get("created_by").is_none());
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_member_creator_masks_private_group_bot_name() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let accounts =
+        ["owner", "reader"].map(|name| GitAccount::create(&db, root.path(), &base, name));
+    let [owner, reader] = accounts.each_ref().map(|user| Api::new(&base, user));
+    let group = owner.post(
+        "/api/v4/groups",
+        json!({"name":"Private group","path":"private-group","visibility":"private"}),
+    );
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private"}),
+    );
+    let issued = owner.post(
+        &format!("/api/v4/groups/{}/access_tokens", group["id"]),
+        json!({"name":"Group manager","scopes":["api"],"access_level":40,
+            "expires_at":chrono::Utc::now().date_naive() + chrono::Days::new(7)}),
+    );
+    let manager = GitAccount::with_token(
+        root.path(),
+        &base,
+        "manager",
+        issued["token"].as_str().unwrap(),
+    );
+    let manager = Api::new(&base, &manager);
+    let members = format!("/api/v4/projects/{}/members", project["id"]);
+    let id = reader.get("/api/v4/user")["id"].clone();
+    let body = json!({"user_id":id,"access_level":20});
+    let created = manager.post(&members, body.clone());
+    assert_eq!(created["created_by"]["id"], issued["user_id"]);
+    assert_eq!(created["created_by"]["name"], "Group manager");
+    let path = format!("{members}/all/{id}");
+    let from_project = reader.get(&path);
+    assert_eq!(from_project["created_by"]["id"], issued["user_id"]);
+    assert_eq!(from_project["created_by"]["name"], "****");
+    owner.post(&format!("/api/v4/groups/{}/members", group["id"]), body);
+    assert_eq!(reader.get(&path)["created_by"]["name"], "Group manager");
 }
 
 #[tokio::test]
