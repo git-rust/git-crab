@@ -427,7 +427,9 @@ fn merge_request_simple_view_is_scoped_to_the_three_collections() {
             }
         };
         let sha = commit["id"].as_str().unwrap();
-        check_relation(&format!("{project}/repository/commits/{sha}/merge_requests"));
+        check_relation(&format!(
+            "{project}/repository/commits/{sha}/merge_requests"
+        ));
         for (scope, title) in [(group, "Group"), (project, "Project")] {
             let milestones = format!("{scope}/milestones");
             let id = api.post(&milestones, json!({"title":title}))["id"].clone();
