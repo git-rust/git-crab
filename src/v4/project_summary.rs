@@ -324,6 +324,14 @@ pub(super) async fn page(
                 && let Some(level) = meta.repository_access_level
             {
                 row["repository_access_level"] = json!(level);
+                if level == super::ci_visibility::Level::Enabled
+                    && !p.code_visible()
+                    && p.visibility == "private"
+                    && p.direct_level.max(p.group_level) == Some(10)
+                    && let Some(empty) = Repo::guest_empty_repo(app, p.id).await
+                {
+                    row["empty_repo"] = json!(empty);
+                }
             }
             if !viewer.is_empty()
                 && let Some((public_jobs, builds_access_level)) =
