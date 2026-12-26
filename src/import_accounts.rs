@@ -259,8 +259,8 @@ impl ExportedAccount {
         .map_err(|error| anyhow::anyhow!(error.1))?;
         let (_, digest) = access::random_credential("unissued_");
         let inserted = sqlx::query(
-            "INSERT INTO accounts(username, display_name, primary_email, token_digest, profile_details, external, blocked)
-             SELECT $1,$2,$3,$4,$5,$6,$7 WHERE NOT EXISTS (
+            "INSERT INTO accounts(username, display_name, primary_email, token_digest, profile_details, external, blocked, color_scheme_id)
+             SELECT $1,$2,$3,$4,$5,$6,$7,NULL WHERE NOT EXISTS (
                 SELECT FROM account_registrations WHERE username=$1 OR lower(email)=lower($3)
              ) ON CONFLICT DO NOTHING",
         )

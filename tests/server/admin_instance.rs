@@ -25,6 +25,67 @@ fn sql(db: &Postgres, statement: &str) -> String {
 }
 
 #[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn self_color_scheme_captures_the_instance_default_on_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let me = "/api/v4/user";
+    {
+        let (_app, base) = serve(db.forge(), root.path());
+        let initial = api(&base, me, &owner, "GET", None, 200);
+        assert_eq!(initial["color_scheme_id"], 1);
+    }
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=5",
+    );
+    let reader = auth_for(&db, "reader");
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=2",
+    );
+    let snapshot = root.path().join("old-snapshot.ndjson");
+    std::fs::write(
+        &snapshot,
+        r#"{"id":42,"username":"legacy","name":"Legacy","state":"active","external":false}"#,
+    )
+    .unwrap();
+    checked(
+        db.forge()
+            .args(["import-accounts", "--source-instance", "ce-lab", "--source"])
+            .arg(&snapshot),
+    );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT color_scheme_id IS NULL FROM accounts WHERE username='legacy'"
+        ),
+        "t"
+    );
+    let (_app, base) = serve(db.forge(), root.path());
+    let read = |who: &tempfile::NamedTempFile| api(&base, me, who, "GET", None, 200);
+    assert_eq!(read(&owner)["color_scheme_id"], 1);
+    let account = read(&reader);
+    assert_eq!(account["color_scheme_id"], 5);
+    assert_eq!(read(&reader)["color_scheme_id"], 5);
+    let path = format!("{USERS}/{}", account["id"]);
+    let detail = api(&base, &path, &owner, "GET", None, 200);
+    let entries = api(
+        &base,
+        "/api/v4/users?username=reader",
+        &owner,
+        "GET",
+        None,
+        200,
+    );
+    assert_eq!(detail["id"], account["id"]);
+    assert_eq!(entries[0]["id"], account["id"]);
+    assert!(detail.get("color_scheme_id").is_none());
+    assert!(entries[0].get("color_scheme_id").is_none());
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn admin_limits_blocking_and_recovery_follow_live_credentials() {
     let scratch = tempfile::tempdir().unwrap();

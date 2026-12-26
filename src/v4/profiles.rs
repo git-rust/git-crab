@@ -282,6 +282,7 @@ struct CurrentAccount {
     instance_admin: bool,
     resource_bot: bool,
     projects_limit: i32,
+    color_scheme_id: Option<i64>,
     can_create_group: bool,
     can_create_project: bool,
     external: Option<bool>,
@@ -298,7 +299,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
         "SELECT api_id,created_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
-                {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details
+                {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,color_scheme_id,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details
          FROM accounts u WHERE username=$1"
     ))
     .bind(&actor)
@@ -313,6 +314,9 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     );
     if account.instance_admin {
         user["is_admin"] = Value::Bool(true);
+    }
+    if let Some(scheme) = account.color_scheme_id {
+        user["color_scheme_id"] = json!(scheme);
     }
     user["bot"] = Value::Bool(account.resource_bot);
     user["projects_limit"] = json!(account.projects_limit);
