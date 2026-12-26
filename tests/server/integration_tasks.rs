@@ -49,11 +49,8 @@ fn task_integrations_queue_only_pushes_and_drop_them_when_disabled() {
         201,
     );
     let path = format!("/api/v4/projects/{}", project["id"]);
-    let settings = [
-        ("asana", "api_key", "restrict_to_branch", "main, feature"),
-        ("assembla", "token", "subdomain", "team"),
-        ("pivotaltracker", "token", "restrict_to_branch", "main"),
-    ];
+    let settings: [(&str, &str, &str, &str); 3] =
+        serde_json::from_str(include_str!("../fixtures/task-integrations.json")).unwrap();
     let route = |slug: &str| format!("{path}/integrations/{slug}");
     for (slug, secret, option, value) in settings {
         let endpoint = route(slug);

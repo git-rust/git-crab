@@ -19,7 +19,7 @@ python3 -B scripts/compat.py run --tier pr
 | Tier | Scope | How to run |
 | --- | --- | --- |
 | `pr` | Repository files, confidential issue visibility, project lifecycle, project summary, the local half of paired Git LFS and offline tests for helpers and database exchange | Quality runs these after the existing smoke step with the default server binary and Git LFS installed |
-| `existing` | Existing Git, PostgreSQL, SSH, API, permission and recovery smoke | Quality keeps its original invocation. The selector `smoke` repeats it locally |
+| `existing` | Existing Git, PostgreSQL, SSH, API, permission and recovery smoke and local route observations | Quality keeps its original invocation. Select `smoke` or `compat.route_observations` locally |
 | `packaged` | Chromium plus python-gitlab smoke and the [README DOM checks](#project-summary-and-readme) | Use the embedded assets or set `FORGE_STOCK_ASSETS_DIR` to an external package. Run `python3 -B scripts/compat.py run --tier packaged --timeout 600` |
 | `isolated` | Disposable CE writes, paired Git LFS and the official Runner | Select a name with `--allow-external` on an isolated machine. No CI credentials are required by the PR tier |
 | `manual` | Other scripts, including archive inputs, large workloads and visual comparisons | Use the listed command and substitute its input paths after reviewing the script. Existing standalone invocations stay unchanged |
@@ -99,6 +99,20 @@ python3 tests/compat/route_inventory.py "$OUT/ce-rest-routes.json" --forge . \
 ### REST dispatch and paired evidence
 
 A `candidate` records a possible non-literal match for integration slugs, artifact refs or implicit HEAD. Inspect the named handler and guard. A catalog entry can still be rejected for a particular scope. Exact matches and dynamic candidates earn no behavioral credit by themselves.
+
+Run the synthetic REST client with the local prerequisites above. The first command checks GitCrab alone. The second runs the same client against a clean GitCrab build and disposable CE 19.6.2. Set `FORGE_BIN` to the executable built from the current clean checkout. Set `CE_URL`, `QA_USERNAME` and `QA_TOKEN` as described for isolated cases. The owner needs to create private projects, groups and project runners. Enable CI and local job artifacts on CE. Use fresh output directories outside the checkout.
+
+```sh
+python3 -B scripts/compat.py run compat.route_observations --output "$OUT/local"
+python3 -B scripts/compat.py run ce.route_observations --allow-external --output "$OUT/paired"
+python3 -B tests/compat/route_inventory.py \
+  tests/fixtures/ce-19.6.2/ce-19.6.2-registered-routes.json --forge . \
+  --paired "$OUT/paired/ce.route_observations.json" --catalog "$OUT/paired/rest.json"
+```
+
+The client claims one synthetic job via the Runner API, uploads a ZIP and checks a raw entry on a branch containing a slash. It checks eight file HEAD headers against file and commit data. After the last push it configures project and group Asana integrations with random dummy keys, then checks anonymous access and reads the saved settings. The unknown slug is a negative control on the project PUT, so the five probes describe four registered routes. No external Asana account or Runner executable is needed. The client requests fixture cleanup on exit. Discard the isolated CE environment after the run.
+
+Review the paired JSON even after a comparison failure. It includes revisions, the executable SHA-256, HTTP statuses, normalized header comparisons and checks of the response and persisted data. A local-only report carries no paired credit. Missing prerequisites or an invalid CE reference prevent a paired result.
 
 Add `--paired "$OUT/paired.json"` to the catalog command for observations from a clean checkout. Use the complete `ce_revision` and `forge_revision` commits and one entry per normalized method and template in `cases`. Each entry contains `method`, `template`, `ce` and `forge`. Both sides record numeric success-path `status`, normalized `response`, a nonempty map of relevant string `headers`, numeric `denied` status and a non-null `persisted` observation. Only HEAD and 204 responses can omit the body with `response: null`. Exclude credentials and raw fixture data. Keep the redacted observations beside the generated catalog for its evidence links.
 

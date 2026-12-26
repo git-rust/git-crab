@@ -13,6 +13,17 @@ from uuid import uuid4
 import smoke
 
 
+def upload_archive(base, job, key, body, query=""):
+    boundary="archive-fixture-boundary"
+    form=(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="artifacts.zip"\r\n'
+          'Content-Type: application/zip\r\n\r\n').encode()+body+f"\r\n--{boundary}--\r\n".encode()
+    req=request.Request(base+"/api/v4/jobs/"+str(job)+"/artifacts"+query,method="POST",data=form,
+                        headers={"JOB-TOKEN":key,"Content-Type":"multipart/form-data; boundary="+boundary})
+    try:
+        with request.urlopen(req,timeout=10) as res:return res.status
+    except error.HTTPError as ex:return ex.code
+
+
 def exercise(root, env):
     with smoke.cluster(root, env) as dsn:
         env = env | {"DATABASE_URL": dsn}
@@ -121,14 +132,7 @@ def exercise(root, env):
             with zipfile.ZipFile(memory,"w") as archive:archive.writestr("results/one.txt","verified")
             archive_body=memory.getvalue()
             def upload(key,body):
-                boundary="archive-fixture-boundary"
-                form=(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="artifacts.zip"\r\n'
-                      'Content-Type: application/zip\r\n\r\n').encode()+body+f"\r\n--{boundary}--\r\n".encode()
-                req=request.Request(base+"/api/v4/jobs/"+job+"/artifacts",method="POST",data=form,
-                                    headers={"JOB-TOKEN":key,"Content-Type":"multipart/form-data; boundary="+boundary})
-                try:
-                    with request.urlopen(req,timeout=10) as res:return res.status
-                except error.HTTPError as ex:return ex.code
+                return upload_archive(base,job,key,body)
             age_managers()
             assert upload("invalid",archive_body)==403
             assert upload(secret,b"invalid")==400

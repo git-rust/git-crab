@@ -138,10 +138,12 @@ def environment(row, work):
     return env
 
 
-def run_child(row, work, seed, timeout):
+def run_child(row, work, seed, timeout, output=None):
     params = dict(seed=seed, work=str(work), ce=os.getenv("CE_URL", "").rstrip("/"),
                   owner=str(Path(os.getenv("CE_LFS_OWNER", "")).resolve()),
                   peer=str(Path(os.getenv("CE_LFS_PEER", "")).resolve()))
+    if row["name"] in ("compat.route_observations", "ce.route_observations"):
+        params["observations"] = str((output or work).resolve() / (row["name"] + ".json"))
     args = [str(ROOT / arg) if arg.startswith("tests/") else arg.format(**params) for arg in command(row)]
     # Only counts and exit codes leave this private temporary log.
     with tempfile.TemporaryFile(dir=work) as log:
@@ -167,7 +169,7 @@ def run_child(row, work, seed, timeout):
         return status if status >= 0 else 128 - status, count
 
 
-def execute(row, timeout):
+def execute(row, timeout, output=None):
     failure = dependencies(row)
     result = dict(name=row["name"], expected=row["expected"], executed=0)
     if failure:
@@ -181,7 +183,7 @@ def execute(row, timeout):
             # The second invocation compares both reports before it can pass.
             runs.append(inventory()["compat.paired_lfs"])
         for side in runs:
-            code, count = run_child(side, work, seed, max(0, timeout - (time.monotonic() - start)))
+            code, count = run_child(side, work, seed, max(0, timeout - (time.monotonic() - start)), output)
             result["executed"] += count
             if code:
                 return result | dict(status="timeout" if code == 124 else "failed", exit=code)
@@ -226,7 +228,7 @@ def main():
     report = []
     status = 0
     for row in rows:
-        result = execute(row, args.timeout)
+        result = execute(row, args.timeout, args.output)
         report.append(result)
         print(json.dumps(result, sort_keys=True), flush=True)
         status = status or result["exit"]
