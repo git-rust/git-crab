@@ -490,7 +490,7 @@ class ReviewSource(unittest.TestCase):
                               notes=notes, approvals=[{"created_at": stamp}])
         mr = times | dict(id=14, title="Review", iid=7, author={"username": "rollbackpeer"}, sha=head,
                           state="closed", closed_at=stamp, has_imported_approvals=True)
-        thread = dict(id=address, individual_note=False, notes=[
+        thread = dict(id=address, individual_note=False, resolvable=True, resolved=True, notes=[
             times | dict(id=i + 10, author={"username": username}, body=notes[i]["note"],
                          position=notes[i]["position"], resolved=True, resolved_by={"username": "owner"})
             for i, username in enumerate(("owner", "rollbackpeer"))])
@@ -509,6 +509,7 @@ class ReviewSource(unittest.TestCase):
         path = "/projects/42/merge_requests/7"
         self.assertEqual(paths[-3:], [path + "/discussions/" + address, path + "/imported_approvals", path + "/approvals"])
         for index, key, value in [(0, "sha", base), (2, "diffs", []), (3, "merge_request_id", 15),
+                                  (4, "resolvable", False), (4, "resolved", False),
                                   (4, "notes", thread["notes"][::-1]), (0, "has_imported_approvals", False),
                                   (6, "user_can_approve", True), (6, "user_has_approved", False), (6, "approved_by", [])]:
             changed = deepcopy(replies)
