@@ -45,9 +45,31 @@ def stock_completed(row):
             and row.get("destination") == "/users/sign_in" and row.get("session_status") == 401)
 
 
+def click_targets(metadata):
+    project = "/" + metadata["path"]
+    for key in ("issue", "merge_request"):
+        iid = metadata.get(key)
+        require(type(iid) is int and iid > 0)
+    blob = project + "/-/blob/main/src/main.rs"
+    issues = project + "/-/issues"
+    reviews = project + "/-/merge_requests"
+    return {
+        "browse-source": (project, (blob, blob + "?ref_type=heads")),
+        "open-issue": (issues, (f"{issues}/{metadata['issue']}", f"{project}/-/work_items/{metadata['issue']}")),
+        "open-merge-request": (reviews, (f"{reviews}/{metadata['merge_request']}",)),
+    }
+
+
+def click_completed(row, targets):
+    entry, destinations = targets[row["flow"]]
+    return (row["result"] == "passed" and row.get("entry") == entry and row.get("clicks") == FLOWS[row["flow"]]
+            and row.get("destination") in destinations and row.get("deep_link_destination") == row["destination"])
+
+
 def evidence(root, revision, digest):
     """Only emit fixed identifiers and measurements. Even error strings can contain credentials."""
     journeys = {}
+    targets = {}
     for side, expected in (("ce", VERSION[0]), ("forge", revision)):
         doc = json.loads((root / side / "capture.json").read_bytes())
         flow = json.loads((root / side / "journeys.json").read_bytes())
@@ -67,6 +89,7 @@ def evidence(root, revision, digest):
             else:
                 require(row["result"] != "observed")
         journeys[side] = indexed(flow, "flow", FLOWS)
+        targets[side] = click_targets(flow["fixture"])
 
     measured = compare.compare(root / "ce", root / "forge", root / "diff")
     pages = indexed(measured, "page", PAGES)
@@ -90,10 +113,8 @@ def evidence(root, revision, digest):
                 passed = [stock_completed(item) for item in (ce, forge)]
                 same = all(passed) and ce["repository_destination"] == forge["repository_destination"]
             else:
-                passed = [item["result"] == "passed" for item in (ce, forge)]
-                same = (bool(ce.get("destination")) and ce.get("clicks") == forge.get("clicks") == FLOWS[name]
-                        and ce.get("destination") == ce.get("deep_link_destination")
-                        == forge.get("destination") == forge.get("deep_link_destination"))
+                passed = [click_completed(ce, targets["ce"]), click_completed(forge, targets["forge"])]
+                same = all(passed) and ce["destination"] == forge["destination"]
             yield {"viewport": size, "flow": name, "ce_passed": passed[0], "forge_passed": passed[1],
                    "same_navigation": same, "passed": all(passed) and same}
 

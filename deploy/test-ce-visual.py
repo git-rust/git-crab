@@ -31,9 +31,8 @@ class VisualEvidence(unittest.TestCase):
         for side in ("ce", "forge"):
             path = self.root / side
             path.mkdir()
-            pair = {"side": side, "chromium": "same", "fixture": {"path": "rollbackpeer/interface-parity"},
-                    "blocked_origins": []}
-            fixture = pair["fixture"] | {"issue": 1, "merge_request": 2, "wiki": "home"}
+            fixture = {"path": "rollbackpeer/interface-parity", "issue": 1, "merge_request": 2, "wiki": "home"}
+            pair = {"side": side, "chromium": "same", "fixture": fixture, "blocked_origins": []}
             routes = {name: url for suite in ("frontend-contracts", "stock-repository")
                       for name, url, *_ in capture.routes(fixture, suite)}
             doc = pair | {"settings": {"viewports": visual.VIEWPORTS, "masked_regions": []},
@@ -55,7 +54,11 @@ class VisualEvidence(unittest.TestCase):
                         row.update(entry=routes["project"], repository_destination=routes["tree-root"],
                                    destination=routes["sign-in"], session_status=401)
                     else:
-                        row.update(clicks=clicks, destination=PRIVATE, deep_link_destination=PRIVATE)
+                        entry, target = {"browse-source": ("project", "blob"),
+                                         "open-issue": ("issues", "issue"),
+                                         "open-merge-request": ("merge-requests", "merge-request")}[name]
+                        row.update(clicks=clicks, entry=routes[entry], destination=routes[target],
+                                   deep_link_destination=routes[target])
                     journeys["results"].append(row)
             (path / "capture.json").write_text(json.dumps(doc))
             (path / "journeys.json").write_text(json.dumps(journeys))
@@ -100,6 +103,46 @@ class VisualEvidence(unittest.TestCase):
         self.assertFalse(gaps[1]["measured"])
         self.assertFalse(gaps[2]["same_navigation"])
         self.assertFalse(gaps[3]["forge_passed"])
+
+    def test_link_targets_require_real_fixture_identifiers(self):
+        for key in ("issue", "merge_request"):
+            for invalid in (True, 0, -1, "2", None):
+                with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
+                    visual.click_targets({"path": "a/b", "issue": 1, "merge_request": 2, key: invalid})
+
+    def test_matching_wrong_project_branch_or_iid_fails_both_clicks_and_reopened_links(self):
+        for side in ("ce", "forge"):
+            with self.change("journeys", side) as doc:
+                project = "/" + doc["fixture"]["path"]
+                wrong = {"browse-source": project + "/-/blob/docs-update/src/main.rs",
+                         "open-issue": project + "/-/issues/2",
+                         "open-merge-request": project + "/-/merge_requests/1"}
+                for row in doc["results"]:
+                    if row["flow"] in wrong:
+                        if row["viewport"] == "desktop":
+                            row["entry"] = PRIVATE
+                        else:
+                            row["destination"] = row["deep_link_destination"] = wrong[row["flow"]]
+        gaps = self.measure()
+        self.assertEqual(len(gaps), 6)
+        self.assertTrue(all(not (gap["ce_passed"] or gap["forge_passed"] or gap["same_navigation"]) for gap in gaps))
+
+    def test_canonical_issue_link_and_explicit_branch_are_checked_on_each_side(self):
+        for side in ("ce", "forge"):
+            with self.change("journeys", side) as doc:
+                for row in doc["results"]:
+                    if row["flow"] == "open-issue":
+                        row["destination"] = row["deep_link_destination"] = row["destination"].replace(
+                            "/-/issues/", "/-/work_items/")
+                    elif row["flow"] == "browse-source":
+                        row["destination"] += "?ref_type=heads"
+                        row["deep_link_destination"] = row["destination"]
+            gaps = self.measure()
+            if side == "ce":
+                self.assertEqual(len(gaps), 4)
+                self.assertTrue(all(gap["ce_passed"] and gap["forge_passed"] for gap in gaps))
+            else:
+                self.assertFalse(gaps)
 
     def test_stock_navigation_compares_actual_destinations_without_printing_them(self):
         for side in ("ce", "forge"):
