@@ -26,7 +26,10 @@ fn verify_receipts(
     let rows = [
         ("issues", &source["id"]),
         ("issue_notes", &source["notes"][0]["id"]),
-        ("issue_state_events", &source["resource_state_events"][0]["id"]),
+        (
+            "issue_state_events",
+            &source["resource_state_events"][0]["id"],
+        ),
     ];
     let mut relations = json!({});
     for (kind, id) in rows {
