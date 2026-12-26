@@ -21,7 +21,9 @@ TMPFS = "rw,noexec,nosuid,nodev,size=128m,mode=1777"
 LIMIT = 2 * 1024 * 1024
 VERIFY = "/api/v4/runners/verify"
 ASSIGN = "/api/v4/jobs/request"
-REPO = "/root/proof.git"
+TAG = "private-rehearsal"
+PROJECT = "root/proof"
+REPO = "/" + PROJECT + ".git"
 PACK = REPO + "/git-upload-pack"
 CHECKOUT = 'test "$(git rev-parse HEAD)" = "$CI_COMMIT_SHA"'
 SCRIPTS = {
@@ -41,8 +43,8 @@ class Trace:
         self.suffix = None
 
     def record(self, interval, body, status, cursor):
-        match = re.fullmatch(r"([0-9]+)-[0-9]+", interval)
-        require(match)
+        match = re.fullmatch(r"([0-9]+)-([0-9]+)", interval)
+        require(match and body and int(match[2]) + 1 == int(match[1]) + len(body))
         offset = int(match[1])
         if self.dropped and not self.recovered:
             # The Runner may have buffered more output in the meantime. CE and
@@ -89,7 +91,10 @@ class Policy:
         url = urlsplit(git["repo_url"])
         require(item["id"] == self.jobs[self.name] and info["name"] == self.name
                 and info["project_id"] == self.project and info["pipeline_id"] == self.pipeline
-                and git["ref"] == "main" and git["sha"] == self.sha and url.path == REPO
+                and info["project_full_path"] == PROJECT and info["tag_list"] == [TAG]
+                and info["stage"] == ("build" if self.name == "producer" else "test")
+                and git["ref_type"] == "branch" and git["ref"] == "main" and git["sha"] == self.sha
+                and url.path == REPO
                 and not (url.query or url.fragment) and url.username == "gitlab-ci-token"
                 and url.password == item["token"] and f"{url.scheme}://{url.hostname}:{url.port}" == self.base)
         require(not any(item.get(k) for k in ("hooks", "run", "secrets", "cache", "services", "image")))
@@ -99,7 +104,9 @@ class Policy:
         for var in variables:
             key = var["key"]
             require(re.fullmatch(r"(?:CI|GITLAB|CI_[A-Z0-9_]+|GITLAB_[A-Z0-9_]+|LAB_MASK)", key))
-        require([v["value"] for v in variables if v["key"] == "CI_COMMIT_REF_PROTECTED"] == ["true"])
+        for key, expected in (("CI_COMMIT_REF_PROTECTED", "true"), ("CI_COMMIT_SHA", self.sha),
+                              ("CI_PROJECT_PATH", PROJECT), ("CI_PIPELINE_SOURCE", "push")):
+            require([v["value"] for v in variables if v["key"] == key] == [expected])
         mask = [v for v in variables if v["key"] == "LAB_MASK"]
         require(len(mask) == 1 and mask[0]["masked"] is True and mask[0]["value"] == self.mask)
         if self.name == "producer":
@@ -125,8 +132,10 @@ class Policy:
             allowed = {("GET", REPO + "/info/refs"), ("POST", PACK), ("PATCH", self.job + "/trace"),
                        ("PUT", self.job), ("POST" if self.name == "producer" else "GET", producer)}
         require((method, route) in allowed)
-        if route == producer or method == "PATCH":
+        if route == producer or method in ("PATCH", "PUT"):
             require(self.token and headers.get("job-token") == self.token)
+        if method == "PUT":
+            require(json.loads(body)["token"] == self.token)
         conn = HTTPConnection("127.0.0.1", urlsplit(self.base).port, timeout=70)
         try:
             conn.request(method, path, body or None, headers)

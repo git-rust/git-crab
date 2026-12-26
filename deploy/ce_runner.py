@@ -19,7 +19,7 @@ from ce_lab import VERSION, disposable, require, run
 from ce_package_import import api, request
 import runner_gate as gate
 
-TAG = "private-rehearsal"
+TAG = gate.TAG
 CASE = "run_migration::stores::push::one_push_after_import_survives_restart_without_delivery_or_job_replay"
 CONFIG = {"include": [{"local": "/jobs.yml"}], "workflow": {"rules": [{"if": '$CI_PIPELINE_SOURCE == "push"'}]},
           "stages": ["build", "test", "stop"]}
@@ -87,7 +87,7 @@ def seed(directory, env, base, token):
     project = api(base, token, "/api/v4/projects", "POST", {"name": "proof", "visibility": "private",
                   "initialize_with_readme": True, "auto_devops_enabled": False, "default_branch": "main",
                   "shared_runners_enabled": False}, 201)
-    require(project["path_with_namespace"] == "root/proof" and project["visibility"] == "private"
+    require(project["path_with_namespace"] == gate.PROJECT and project["visibility"] == "private"
             and project["default_branch"] == "main" and type(project["id"]) is int and project["id"] > 0)
     work = directory / "proof"
     smoke.git(env, "-c", "http.followRedirects=false", "clone", "--no-checkout", base + gate.REPO, work,
@@ -160,7 +160,8 @@ def evidence(base, owner, peer, state):
     scope, sha, pipeline, jobs, runner, old, mask, archive, traces = state
     verify_credential(base, old, 403)
     row, = api(base, owner, scope + "/pipelines?sha=" + sha)
-    require(row["id"] == pipeline and row["source"] == "push" and row["sha"] == sha and row["ref"] == "main")
+    require(row["id"] == pipeline and row["source"] == "push" and row["sha"] == sha
+            and row["ref"] == "main" and row["status"] == "canceled")
     path = scope + f"/pipelines/{pipeline}/jobs?include_retried=true"
     rows = api(base, owner, path)
     require(len(rows) == 3 and {job["name"]: job["id"] for job in rows} == jobs
@@ -193,7 +194,7 @@ def push(directory, env, base, owner, peer, identity, project, sha, hook, phase)
 
     scope = f"/api/v4/projects/{project}"
     project_row = api(base, owner, scope)
-    require(project_row["path_with_namespace"] == "root/proof" and project_row["visibility"] == "private")
+    require(project_row["path_with_namespace"] == gate.PROJECT and project_row["visibility"] == "private")
     branch = scope + "/repository/branches/main"
     if not api(base, owner, branch)["protected"]:
         api(base, owner, scope + "/protected_branches", "POST",
@@ -243,6 +244,8 @@ def push(directory, env, base, owner, peer, identity, project, sha, hook, phase)
         idle(base, runner)
         api(base, owner, pending + "/cancel", "POST", expected=201)
         wait_for(lambda: api(base, owner, pending)["status"] == "canceled", "canceled job")
+        wait_for(lambda: api(base, owner, scope + f"/pipelines/{pipeline['id']}")["status"] == "canceled",
+                 "canceled pipeline")
         state = scope, sha, pipeline["id"], jobs, runner, old, mask, policy.artifact, traces
         return state, evidence(base, owner, peer, state), route
     except Exception:

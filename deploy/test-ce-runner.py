@@ -18,9 +18,13 @@ SHA = "a" * 40
 
 def assignment():
     return {"id": 13, "token": "synthetic",
-            "git_info": {"sha": SHA, "ref": "main", "repo_url": "http://gitlab-ci-token:synthetic@127.0.0.1:12345/root/proof.git"},
-            "job_info": {"project_id": 8, "pipeline_id": 11, "name": "producer"},
+            "git_info": {"sha": SHA, "ref": "main", "ref_type": "branch", "repo_url": "http://gitlab-ci-token:synthetic@127.0.0.1:12345/root/proof.git"},
+            "job_info": {"project_id": 8, "pipeline_id": 11, "name": "producer",
+                         "project_full_path": "root/proof", "tag_list": [lab.TAG], "stage": "build"},
             "variables": [{"key": "LAB_MASK", "masked": True, "value": "example-mask"},
+                          {"key": "CI_PROJECT_PATH", "value": "root/proof"},
+                          {"key": "CI_COMMIT_SHA", "value": SHA},
+                          {"key": "CI_PIPELINE_SOURCE", "value": "push"},
                           {"key": "CI_COMMIT_REF_PROTECTED", "value": "true"}],
             "steps": [{"name": "script", "script": list(gate.SCRIPTS["producer"])}],
             "artifacts": [{"paths": ["proof.txt"]}], "dependencies": []}
@@ -103,7 +107,7 @@ class Gate(unittest.TestCase):
                         policy.complete()
                     self.assertEqual(policy.forward(verb, path, headers, b"trace")[0], 202)
                 else:
-                    policy.forward(verb, path, headers, b'{"state":"success"}')
+                    policy.forward(verb, path, headers, b'{"state":"success","token":"synthetic"}')
                 connector.assert_called_with("127.0.0.1", 12345, timeout=70)
             policy.complete()
             for verb, path in (("GET", "/api/v4/jobs/13/artifacts"), ("PATCH", "/api/v4/jobs/14/trace"),
@@ -114,6 +118,9 @@ class Gate(unittest.TestCase):
     def test_real_runner_must_resume_and_commit_overlapping_trace_exactly_once(self):
         for longer in (True, False):
             trace = gate.Trace(interrupt=True)
+            for interval in ("0-3", "0-5"):
+                with self.assertRaises(ValueError):
+                    trace.record(interval, b"first", 202, "0-5")
             self.assertTrue(trace.record("0-4", b"first", 202, "0-5"))
             with self.assertRaises(ValueError):
                 trace.proof()
@@ -154,6 +161,10 @@ class Gate(unittest.TestCase):
                 for headers in ({}, {"job-token": "wrong"}):
                     with self.assertRaises(ValueError):
                         policy.forward(verb, path, headers, b"example")
+            for header, body in (("synthetic", "wrong"), ("wrong", "synthetic")):
+                with self.assertRaises(ValueError):
+                    policy.forward("PUT", "/api/v4/jobs/13", {"job-token": header},
+                                   json.dumps({"token": body, "state": "success"}).encode())
             connector.assert_not_called()
 
     def test_wait_for_a_real_matching_queue_before_testing_wrong_project_or_tag(self):
@@ -180,9 +191,11 @@ class Gate(unittest.TestCase):
         state = ("/api/v4/projects/8", SHA, 11, jobs, {"id": 9, "token": "test-runner"},
                  {"token": "removed"}, "test-mask", archive.getvalue(), report)
 
+        live = {"id": 11, "source": "push", "sha": SHA, "ref": "main", "status": "canceled"}
+
         def api(base, token, path):
             if "/pipelines?" in path:
-                return [{"id": 11, "source": "push", "sha": SHA, "ref": "main"}]
+                return [live]
             if "/pipelines/11/jobs" in path:
                 return rows
             return {"commit": {"id": SHA}, "runner": {"id": 9},
@@ -200,6 +213,10 @@ class Gate(unittest.TestCase):
             result = lab.evidence(BASE, "owner", "outsider", state)
             self.assertEqual(result["job_ids"], jobs)
             self.assertEqual(result["artifact"], sha256(archive.getvalue()).hexdigest())
+            live["status"] = "running"
+            with self.assertRaises(ValueError):
+                lab.evidence(BASE, "owner", "outsider", state)
+            live["status"] = "canceled"
             traces["producer"] += b"extra bytes"
             with self.assertRaises(ValueError):
                 lab.evidence(BASE, "owner", "outsider", state)
@@ -215,6 +232,8 @@ class Gate(unittest.TestCase):
                 fixture().assignment(assignment() | {field: ["other"]})
         for key, update in (("job_info", {"project_id": 9}), ("job_info", {"pipeline_id": 10}),
                             ("job_info", {"name": "consumer"}), ("git_info", {"ref": "other"}),
+                            ("job_info", {"project_full_path": "other/proof"}), ("job_info", {"tag_list": []}),
+                            ("job_info", {"stage": "test"}), ("git_info", {"ref_type": "tag"}),
                             ("git_info", {"sha": "1" * 40}), ("git_info", {"repo_url": "https://example.invalid"})):
             bad = assignment()
             bad[key].update(update)
@@ -222,6 +241,9 @@ class Gate(unittest.TestCase):
                 fixture().assignment(bad)
         for key, extra in (("steps", {"name": "after_script", "script": ["unexpected"]}),
                            ("variables", {"key": "BASH_ENV", "value": "other"}),
+                           ("variables", {"key": "CI_PROJECT_PATH", "value": "other/path"}),
+                           ("variables", {"key": "CI_COMMIT_SHA", "value": "1" * 40}),
+                           ("variables", {"key": "CI_PIPELINE_SOURCE", "value": "schedule"}),
                            ("variables", {"key": "CI_COMMIT_REF_PROTECTED", "value": "false"}),
                            ("dependencies", {"id": 9}), ("artifacts", {"paths": ["/tmp/config.toml"]})):
             bad = assignment()
@@ -236,7 +258,7 @@ class Gate(unittest.TestCase):
     def test_consumer_requires_the_right_dependency(self):
         data = assignment()
         data["id"] = 14
-        data["job_info"]["name"] = "consumer"
+        data["job_info"].update(name="consumer", stage="test")
         data["artifacts"] = []
         data["steps"][0]["script"] = gate.SCRIPTS["consumer"]
         with self.assertRaises(ValueError):
