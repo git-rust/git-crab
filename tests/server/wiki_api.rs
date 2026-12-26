@@ -223,16 +223,33 @@ fn git_wiki_paths_keep_spaces_until_an_api_edit_normalizes_them() {
             );
             assert!(html.contains(text));
         }
+        let original = format!("{pages}/{escaped}");
+        let current = format!("{pages}/{normalized}");
+        let sha = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
+        let historical = format!("{original}?version={}", sha.trim());
+        let before = owner.get(&original);
         let saved = owner.put(
-            &format!("{pages}/{escaped}"),
-            json!({"content":"Rewritten"}),
+            &original,
+            json!({"content":"Rewritten","message":"Update spaced path"}),
         );
         assert_eq!(saved["slug"], normalized);
+        assert_eq!(saved["wiki_page_meta_id"], before["wiki_page_meta_id"]);
+        assert_eq!(owner.get(&current), saved);
+        assert_eq!(owner.get(&original), saved);
+        assert_eq!(owner.get(&historical), before);
         git(&["pull", "--ff-only"]);
         assert!(!file.exists());
         assert_eq!(
             std::fs::read_to_string(clone.join(format!("{normalized}.md"))).unwrap(),
             "Rewritten"
         );
+        owner.expect("DELETE", &current, None, 204);
+        owner.expect("GET", &original, None, 404);
+        owner.post(
+            &pages,
+            json!({"title":normalized,"content":"Unrelated page"}),
+        );
+        owner.expect("GET", &original, None, 404);
+        assert_eq!(owner.get(&historical), before);
     });
 }
