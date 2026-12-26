@@ -183,6 +183,13 @@ record at least 6,553,600 bytes in each direction on each side. Other
 services can count the same traffic again. Their totals cannot establish
 that the proxy observed it. This lower bound does not apply at idle.
 
+Each OCI push must be followed by a pull of the same image. During warm-up
+and load, the client reports the combined bytes of the config, compressed
+layer and manifest. That positive integer must match for the push and pull
+on both sides at the same position in the run. The total can vary by tag.
+These counts check paired transfers. The client also verifies the actual
+downloaded bytes against the files it pushed.
+
 The cgroup observer and both databases must cover every scheduled slot.
 Their shared interval and the two E7 process intervals must differ by less
 than 100 ms. For each E7 process sampler, `periodic_ms` is the elapsed

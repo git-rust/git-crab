@@ -96,8 +96,9 @@ def client_input(report):
     for label, side, stage in product("AB", c.SIDES, ("warm", "load")):
         rows = source["rounds"][label]["raw"][side][stage]
         count = 2 if stage == "warm" else 100
-        rows[:0] = [{"op": op, "bytes": 65536} for _ in range(count)
-                    for op in ("registry.generic.publish", "registry.generic.download")]
+        rows[:0] = [{"op": op, "bytes": size} for i in range(count)
+                    for op, size in (("registry.generic.publish", 65536), ("registry.generic.download", 65536),
+                                     ("registry.oci.push", 66600 + i), ("registry.oci.pull", 66600 + i))]
     return source
 
 
@@ -178,9 +179,35 @@ class Capacity(unittest.TestCase):
                     row["bytes"] = size
                     with self.subTest(label=label, side=side, stage=stage, op=row["op"], size=size):
                         with self.assertRaisesRegex(ValueError, "generic package"):
-                            c.check_generic_packages(data)
+                            c.check_registry(data)
                 row["bytes"] = 65536
-        c.check_generic_packages(data)
+        c.check_registry(data)
+
+    def test_oci_push_and_pull_must_match_even_when_both_sides_agree(self):
+        for label, stage in product("AB", ("warm", "load")):
+            data = client_input(self.report)
+            for side in c.SIDES:
+                # Break only the first pull. The paired servers still report identical series.
+                data["rounds"][label]["raw"][side][stage][3]["bytes"] -= 1
+            with self.subTest(label=label, stage=stage), self.assertRaisesRegex(ValueError, "OCI"):
+                c.check_registry(data)
+
+    def test_each_oci_image_needs_two_ordered_byte_counts_on_both_sides(self):
+        for invalid in ("missing", "reversed", "different", None, True, 0, -1, 66600.0):
+            data = client_input(self.report)
+            rows = data["rounds"]["B"]["raw"]["forge"]["warm"]
+            if invalid == "missing":
+                del rows[2:4]
+            elif invalid == "reversed":
+                rows[2], rows[3] = rows[3], rows[2]
+            elif invalid == "different":
+                rows[2]["bytes"] = rows[3]["bytes"] = 66601
+            else:
+                for side in c.SIDES:
+                    pair = data["rounds"]["B"]["raw"][side]["warm"][2:4]
+                    pair[0]["bytes"] = pair[1]["bytes"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "OCI"):
+                c.check_registry(data)
 
     def test_raw_ci_samples_must_include_both_queue_times(self):
         for label in "AB":

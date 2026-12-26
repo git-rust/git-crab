@@ -141,17 +141,29 @@ def check_queues(source, report):
                              report["rounds"][label][stage][side]["ci.pipeline"], expected)
 
 
-def check_generic_packages(source):
+def check_registry(source):
     size = PROFILE["fixture"]["generic_package_bytes"]
     for label in "AB":
         for stage in ("warm", "load"):
             expected = counts(stage)
+            images = {}
             for side in SIDES:
                 rows = source["rounds"][label]["raw"][side][stage]
                 for op in ("registry.generic.publish", "registry.generic.download"):
                     sizes = [row.get("bytes") for row in rows if row.get("op") == op]
                     require(len(sizes) == expected[op] and all(type(n) is int and n == size for n in sizes),
                             f"{label}.{stage}.{side}.{op} wrong generic package payload")
+                # registry.sh pushes and pulls the same config, compressed layer and manifest.
+                # Their combined size can change from one tag to the next.
+                ops = ("registry.oci.push", "registry.oci.pull")
+                oci = [row for row in rows if row.get("op") in ops]
+                require([row["op"] for row in oci] == list(ops) * expected[ops[0]],
+                        f"{label}.{stage}.{side} incomplete OCI push/pull pairs")
+                sizes = [row.get("bytes") for row in oci]
+                require(all(type(n) is int and n > 0 for n in sizes) and sizes[::2] == sizes[1::2],
+                        f"{label}.{stage}.{side} inconsistent OCI push/pull bytes")
+                images[side] = sizes[::2]
+            require(images["ce"] == images["forge"], f"{label}.{stage} different OCI image sizes")
 
 
 def operations(data, label, misses):
@@ -393,7 +405,7 @@ def evaluate(source, observations, evaluator):
     require(result.returncode in (0, 1) and (result.returncode == 0) == (report["passed"] is True),
             "inconsistent E8 exit status")
     check_queues(source_data, report)
-    check_generic_packages(source_data)
+    check_registry(source_data)
     return assess(report, record, source_sha)
 
 
