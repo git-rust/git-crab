@@ -511,6 +511,7 @@ class Access(unittest.TestCase):
                 requests.append(body)
                 return project
             self.assertTrue(path.endswith("/members"))
+            return {"id": body["user_id"], "access_level": body["access_level"]}
 
         def grant(source, role, access):
             user = ids["access" + role]

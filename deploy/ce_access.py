@@ -15,9 +15,9 @@ import tempfile
 import ce_access_git as probes
 import ce_access_sessions as sessions
 from ce_access_expiry import Grant
-from ce_access_git import ROUTE
 
 ROOT = Path(__file__).resolve().parents[1]
+ROUTE = probes.ROUTE
 CONTRACT = runpy.run_path(ROOT / "scripts/compare-effective-access.py")
 PLAN = CONTRACT["plan"]()
 PHASES = ("source", "converted", "restored")
