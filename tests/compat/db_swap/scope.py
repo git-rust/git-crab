@@ -60,6 +60,21 @@ def is_response(case):
             and 100 <= case["status"] <= 599 and "body" in case and isinstance(case.get("headers"), dict))
 
 
+def diagnostic(phase, cases, name):
+    """Recognize only extra records emitted when the planned workload cannot finish."""
+    row = cases[name]
+    if name in {"git", "git.ssh", "issues", "mr"} or (phase == "replay" and name == "auth.revoke"):
+        return (row.get("kind") == "skip" and row.get("ok") is False
+                and isinstance(row.get("reason"), str) and bool(row["reason"]))
+    if (phase != "replay" or "issues.next" in cases or name not in {"replay.existing", "replay.write"}
+            or "replay.existing" not in cases):
+        return False
+    # A transport error still produces a diagnostic even without a response.
+    return type(row.get("ok")) is bool and (is_response(row) or (
+        row.get("kind") == "rest" and type(row.get("status")) is int and row["status"] == 0
+        and not row["ok"] and row.get("headers") == {} and "body" in row and row["body"] is None))
+
+
 def assess(data):
     if (data["ce"] != CE_REVISION or data["ce"] != lab.PIN or data["image"] != lab.IMAGE
             or data["version"] != VERSION or data.get("source_dirty") is not False
@@ -74,18 +89,25 @@ def assess(data):
     if (not set(mapping) <= set(plan["seed"] + plan["replay"])
             or not set(mapping.values()) <= set(ids["rest"])):
         raise ValueError("Stale REST case map")
+    planned = {}
     for phase, targets in compare.PAIRS.items():
+        expected = set(plan[phase])
         for target in targets:
             run = data["runs"][target]
             if run["phase"] != phase:
                 raise ValueError("Unexpected workload phase")
-            if not set(run["cases"]) <= set(plan[phase]):
-                raise ValueError("Unexpected workload case")
+            cases = {}
             for name, result in run["cases"].items():
+                if name not in expected:
+                    if run["started"] is True and diagnostic(phase, run["cases"], name):
+                        continue
+                    raise ValueError("Unexpected workload case")
                 if result.get("kind") == "rest" and name not in mapping:
                     raise ValueError("REST case has no route mapping")
+                cases[name] = result
+            planned[target] = {**run, "cases": cases}
     # Recompute outcomes from the observations. Never trust a saved summary.
-    pairs = {phase: compare._pair(phase, data["runs"], names, []) for phase, names in plan.items()}
+    pairs = {phase: compare._pair(phase, planned, names, []) for phase, names in plan.items()}
     index = {}
     for phase, targets in compare.PAIRS.items():
         matched = defaultdict(list)
@@ -94,7 +116,7 @@ def assess(data):
             if case not in mapping:
                 continue
             outcome = pairs[phase]["cases"][case]["result"]
-            responses = [data["runs"][t]["cases"].get(case, {}) for t in targets]
+            responses = [planned[t]["cases"].get(case, {}) for t in targets]
             if outcome not in ("missing", "blocked", "skipped") and not all(map(is_response, responses)):
                 outcome = "incomplete"
             counts[outcome] += 1

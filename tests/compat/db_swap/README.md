@@ -33,6 +33,9 @@ The index links REST cases to the CE route catalog by HTTP method and normalized
 `rest-cases.json`. Update this map when adding HTTP cases. Multiple roles or outcomes for one route
 count once per phase. A route with any failed pair stays flagged even when other roles pass.
 Missing responses, skipped cases, transport errors and blocked swaps never count as paired responses.
+If the private project is unavailable, the benchmark can record whole-family skips and
+diagnostic requests named `replay.existing` and `replay.write`. These stay in the original
+report. The index counts only planned cases and leaves any missing observations uncredited.
 
 A successful command means the index was generated. Consult `compat_report.md` for the actual
 comparison. Paired responses exercise only the recorded inputs. The separate GraphQL, page, UI state

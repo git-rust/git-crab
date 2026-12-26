@@ -82,14 +82,39 @@ class ContractScope(unittest.TestCase):
         self.assertEqual(index["replay"]["observed_routes"], 1)
         self.assertEqual(index["seed"]["observed_routes"], 0)
 
+    def test_failed_project_lookup_preserves_the_planned_index(self):
+        credentials = dict(owner="one", reader="two", temporary="three")
+        with tempfile.TemporaryDirectory() as work, patch("client.request", return_value=(404, {}, {})), \
+                patch("upstream.root", return_value=None):
+            for run in self.runs.values():
+                run.update(started=True, errors=[])
+                bench.exercise(run, "http://127.0.0.1:1", credentials, 22, Path(work), 4, None)
+            self.assertFalse(bench.save(self.data, Path(work))["passed"])
+            data = scope.read(Path(work) / "results.json")
+        self.assertIn("replay.write", data["runs"]["B"]["cases"])
+        index = scope.assess(data)
+        for phase, count in (("seed", 58), ("replay", 50)):
+            self.assertEqual(sum(index["workload_counts"][phase].values()), len(data["expected"][phase]))
+            self.assertEqual(sum(index["phases"][phase]["rest_cases"].values()), count)
+        writes = index["phases"]["replay"]["cases_by_route"]["POST /projects/:/issues"]
+        self.assertEqual(writes, [{"case": "issues.next", "outcome": "missing"}])
+        diagnostics = data["runs"]["B"]["cases"]
+        diagnostics["replay.write"].update(status=0, ok=False, body=None)
+        diagnostics["git.ssh"] = diagnostics["git"]
+        self.assertEqual(scope.assess(data), index)
+        diagnostics["issues.next"] = self.response()
+        with self.assertRaises(ValueError):
+            scope.assess(data)
+
     def test_mismatched_pin_plan_and_unsupported_cases(self):
         for key, value in (("image", "other"), ("source_dirty", True), ("expected", {}), ("ce", "x"),
                            ("version", "19.6.1"), ("gitcrab", "main"), ("binary_sha256", "")):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 scope.assess({**self.data, key: value})
-        self.runs["ce"]["cases"]["unmapped"] = self.response()
-        with self.assertRaises(ValueError):
-            scope.assess(self.data)
+        for case in ("unmapped", "git.ssh", "replay.existing"):
+            self.runs["ce"]["cases"] = {case: self.response()}
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                scope.assess(self.data)
 
     def test_duplicate_keys_are_rejected(self):
         with tempfile.TemporaryDirectory() as work:
