@@ -40,12 +40,37 @@ class DesignChecks(unittest.TestCase):
         for row in (passed, skipped):
             self.assertFalse({"failure_step", "failure_kind"} & row.keys())
 
-    def failed_example(self, exception):
+    def failed_example(self, exception, primary=b""):
         item = {"id": qa.EXAMPLE, "status": "failed", "full_description": "synthetic example",
                 "exception": exception}
         totals = {"example_count": 1, "failure_count": 1, "pending_count": 0, "errors_outside_of_examples_count": 0}
         raw = json.dumps({"examples": [item], "summary": totals}).encode()
-        return qa.verify_example(raw, b"Starting test: synthetic example\n", 1)
+        return qa.verify_example(raw, b"Starting test: synthetic example\n", 1, primary)
+
+    def test_multiple_failures_use_the_original_exception_only_for_the_same_failed_example(self):
+        wrapper = {"class": "RSpec::Core::MultipleExceptionError", "backtrace": []}
+        primary = {"id": qa.EXAMPLE, "class": "Selenium::WebDriver::Error::SessionNotCreatedError",
+                   "backtrace": ["private.rb:99", f"{qa.SPEC}:18"], "message": "private"}
+        raw = json.dumps(primary).encode()
+        row = self.failed_example(wrapper, raw)
+        self.assertEqual((row["failure_step"], row["failure_kind"]), ("sign-in", "browser-session"))
+        self.assertEqual((row["status"], row["failure_count"]), ("failed", 1))
+        self.assertNotIn("private", json.dumps(row))
+        self.assertNotIn(qa.SPEC, json.dumps(row))
+        for invalid in (b"", b"invalid", b"[]", raw + raw, json.dumps(primary | {"id": "other"}).encode(),
+                        json.dumps(primary | {"class": []}).encode()):
+            row = self.failed_example(wrapper, invalid)
+            self.assertEqual((row["failure_step"], row["failure_kind"]), ("unknown", "multiple-errors"))
+        row = self.failed_example({"class": "Capybara::ElementNotFound", "backtrace": [f"{qa.SPEC}:25"]}, raw)
+        self.assertEqual((row["failure_step"], row["failure_kind"]), ("upload", "missing-element"))
+
+    def test_only_known_pinned_hook_locations_are_reported(self):
+        for line, step in ((83, "user-setup"), (112, "request-check"), (113, "page-check"),
+                           (158, "user-reset"), (163, "browser-reset"), (999, "unknown")):
+            row = self.failed_example({"class": "private", "backtrace": [
+                f"./qa/specs/spec_helper.rb:{line}:in 'private'"]})
+            self.assertEqual((row["failure_step"], row["failure_kind"]), (step, "unknown"))
+            self.assertNotIn("private", json.dumps(row))
 
     def test_failure_uses_innermost_pinned_frame_and_only_fixed_categories(self):
         for line, step in ((7, "image-fixture"), (11, "issue-setup"), (13, "group-or-project-setup"),
@@ -126,9 +151,10 @@ class DesignChecks(unittest.TestCase):
     def test_browser_sandbox_accepts_the_pinned_public_subgroup(self):
         with tempfile.TemporaryDirectory() as work, patch.object(qa.secrets, "token_hex", return_value="fixture"), \
                 patch.object(qa.subprocess, "run"), patch.object(qa.subprocess, "Popen") as start, \
-                patch.object(qa, "request", return_value=SANDBOX) as post, patch.object(qa, "verify_example"):
+                patch.object(qa, "request", return_value=SANDBOX) as post, patch.object(qa, "verify_example") as verify:
             root = Path(work)
             (root / "rspec.json").write_bytes(b"{}")
+            (root / "primary.json").write_bytes(b"private")
             start.return_value.__enter__.return_value.communicate.return_value = (b"", None)
             group, _ = qa.browser(root, root, LOCAL, "user", "password", "token")
             self.assertEqual(group, SANDBOX)
@@ -136,7 +162,10 @@ class DesignChecks(unittest.TestCase):
                 "name": SANDBOX["path"], "path": SANDBOX["path"], "visibility": "public"}, created=True)
             self.assertEqual(start.call_args.kwargs["env"]["GITLAB_SANDBOX_NAME"], SANDBOX["path"])
             self.assertNotIn("QA_GROUP_VISIBILITY", start.call_args.kwargs["env"])
-            self.assertEqual(start.call_args.args[0][-1], qa.EXAMPLE)
+            self.assertEqual(start.call_args.args[0][-7:], ["--require", qa.ROOT / "deploy/ce_design_failures.rb",
+                             "--format", "GitCrabDesignFailures", "--out", root / "primary.json", qa.EXAMPLE])
+            self.assertEqual(verify.call_args.args[0], b"{}")
+            self.assertEqual(verify.call_args.args[-1], b"private")
             for change in ({"visibility": "private"}, {"path": "other"}):
                 post.return_value = SANDBOX | change
                 with self.assertRaises(ValueError):
