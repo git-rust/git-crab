@@ -23,6 +23,7 @@ source_sql -c "SELECT json_build_object('id',i.id,'iid',i.iid,'uuid',i.project_i
         AND isfinite(i.created_at) AND isfinite(i.updated_at) ORDER BY i.id" > issues
 [[ $(source_sql -c 'SELECT count(*) FROM issues') == 3 && $(wc -l <issues) == 3 ]]
 jq -se --arg label "$E7_LABEL" 'map(select(.title==($label+"-forge")))|length==1' issues >/dev/null
+: > estimate-created
 while IFS= read -r source; do
     project=$(project_id "$(jq -er .uuid <<<"$source")")
     role=$(role_of "$(jq -er .author <<<"$source")")
@@ -31,7 +32,8 @@ while IFS= read -r source; do
     if ! api owner GET "projects/$project/issues" |jq -e --argjson iid "$iid" 'any(.[];.iid==$iid)' >/dev/null; then
         jq --slurpfile edit issue-edit '
             if .id==$edit[0].issue then .title=$edit[0].old_title else . end |
-            {title,description,iid}' <<<"$source" |api "$role" POST "projects/$project/issues" --json @- > /dev/null
+            {title,description,iid}' <<<"$source" |api "$role" POST "projects/$project/issues" --json @- |
+            jq -ce '{kind:"issues",target:.id,project_id,iid}' >> estimate-created
     fi
     # Let CE produce its own note and metadata. Resume after an interrupted
     # creation, but never replay the PUT when the final title already exists.

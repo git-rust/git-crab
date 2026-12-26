@@ -16,6 +16,8 @@ project_sequence target_sql ce saved-view | cmp "$FBASE/saved-view-sequence" -
 source "$base/../callouts.sh"
 callout_rows ce target_sql | cmp "$FBASE/callouts" -
 bash "$base/issues.sh" verify-edit
+bash "$base/reviews.sh" verify
+bash "$base/estimates.sh" verify
 bash "$base/relations.sh"
 bash "$base/sequences.sh"
 if [[ -s $FBASE/revoked-pat ]]; then
