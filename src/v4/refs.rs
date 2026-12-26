@@ -5,11 +5,11 @@ use super::{Pagination, Project, bad_request, readable_repository};
 use crate::{
     App,
     access::{WebResult, internal, missing},
-    protection::branches::Policy,
+    protection::branches::{self, Change, Policy},
     repository::{LIST_LIMIT, Repo},
 };
 use axum::{
-    extract::{OriginalUri, Path, Query, State},
+    extract::{FromRequest, OriginalUri, Path, Query, Request, State},
     http::{HeaderMap, StatusCode},
     response::Response,
 };
@@ -442,6 +442,86 @@ pub(super) async fn branch(
     Path((id, name)): Path<(String, String)>,
 ) -> WebResult<Response> {
     let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let item = one(&repo, "refs/heads/", &name).await?;
+    super::json::response(&branch_values(&repo, &project, vec![item]).await?.remove(0))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LegacyProtection {
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    developers_can_push: Option<bool>,
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    developers_can_merge: Option<bool>,
+}
+
+pub(super) async fn protect(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(String, String)>,
+    Query(query): Query<LegacyProtection>,
+    request: Request,
+) -> WebResult<Response> {
+    let (parts, body) = request.into_parts();
+    let invalid = || bad_request("Invalid branch protection parameters");
+    let bytes = axum::body::to_bytes(body, 8192)
+        .await
+        .map_err(|_| invalid())?;
+    let data = if bytes.is_empty() {
+        LegacyProtection::default()
+    } else {
+        super::input::Input::<LegacyProtection>::from_request(
+            Request::from_parts(parts, bytes.into()),
+            &app,
+        )
+        .await
+        .map_err(|_| invalid())?
+        .0
+    };
+    if query.developers_can_push.is_some() && data.developers_can_push.is_some()
+        || query.developers_can_merge.is_some() && data.developers_can_merge.is_some()
+    {
+        return Err(invalid());
+    }
+    change_protection(
+        &app,
+        &headers,
+        &id,
+        name,
+        Change::LegacyProtect {
+            developers_can_push: data.developers_can_push.or(query.developers_can_push),
+            developers_can_merge: data.developers_can_merge.or(query.developers_can_merge),
+        },
+    )
+    .await
+}
+
+pub(super) async fn unprotect(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(String, String)>,
+) -> WebResult<Response> {
+    change_protection(&app, &headers, &id, name, Change::LegacyUnprotect).await
+}
+
+async fn change_protection(
+    app: &App,
+    headers: &HeaderMap,
+    id: &str,
+    name: String,
+    change: Change,
+) -> WebResult<Response> {
+    let (project, repo, digest) = write::writable(app, headers, id).await?;
+    let mut tx = app.db.begin().await.map_err(internal)?;
+    let granted =
+        crate::push_access::lock_membership(&mut tx, repo.id, &repo.actor, repo.permission).await?;
+    if granted < crate::access::Permission::Maintain {
+        return Err(super::issues::forbidden());
+    }
+    crate::access::lock_token(&mut tx, &repo.actor, &digest).await?;
+    super::lifecycle::writable(&mut tx, repo.id).await?;
+    branches::change(&repo, name.clone(), change).await?;
+    tx.commit().await.map_err(internal)?;
     let item = one(&repo, "refs/heads/", &name).await?;
     super::json::response(&branch_values(&repo, &project, vec![item]).await?.remove(0))
 }

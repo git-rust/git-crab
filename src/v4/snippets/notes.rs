@@ -83,6 +83,26 @@ async fn readable(
     Ok(scope)
 }
 
+pub(in crate::v4) async fn award_target(
+    db: &mut PgConnection,
+    actor: &str,
+    project: i64,
+    snippet: i64,
+    note: Option<i64>,
+) -> WebResult<i64> {
+    readable(db, actor, &project.to_string(), snippet).await?;
+    let Some(note) = note else {
+        return Ok(snippet);
+    };
+    sqlx::query_scalar("SELECT id FROM snippet_notes WHERE id=$1 AND snippet_id=$2")
+        .bind(note)
+        .bind(snippet)
+        .fetch_optional(db)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)
+}
+
 async fn list(
     State(app): State<App>,
     headers: HeaderMap,

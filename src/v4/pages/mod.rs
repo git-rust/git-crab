@@ -49,6 +49,12 @@ pub(crate) struct Config {
     https: bool,
 }
 
+impl Config {
+    pub(super) fn domain(&self) -> Option<&str> {
+        self.origin.domain()
+    }
+}
+
 impl Options {
     pub(crate) async fn configure(
         self,
