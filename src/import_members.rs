@@ -521,7 +521,9 @@ pub(crate) async fn reconcile(
                     live: row.level.map(|live| {
                         let matches = live == grant.access_level
                             && row.live_expires_at == grant.expires_at
-                            && grant.source_created_at.is_none_or(|date| Some(date) == row.created_at);
+                            && grant
+                                .source_created_at
+                                .is_none_or(|date| Some(date) == row.created_at);
                         (import_outcomes::Target::new(row.account, None), matches)
                     }),
                 });

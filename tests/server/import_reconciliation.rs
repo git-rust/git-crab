@@ -356,7 +356,9 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
     );
     sql(
         &export.db,
-        &format!("UPDATE gitlab_member_imports SET source_created_at='{TIME}' WHERE username='bob'"),
+        &format!(
+            "UPDATE gitlab_member_imports SET source_created_at='{TIME}' WHERE username='bob'"
+        ),
     );
     date_reason("target_creation_time_differs");
     assert_eq!(

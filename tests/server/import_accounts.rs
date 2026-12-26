@@ -413,9 +413,7 @@ async fn project_membership_dates_survive_upgrade_and_require_the_same_source_on
     ]);
     command.arg(&source).arg("--users").arg(&mapping);
     let write = |date: Value| {
-        let grant = |id| {
-            json!({"source_type":"Project","source_id":20,"id":id,"user_id":id,"access_level":20})
-        };
+        let grant = |id| json!({"source_type":"Project","source_id":20,"id":id,"user_id":id,"access_level":20});
         let mut dated = grant(2);
         dated["created_at"] = date;
         fs::write(&source, format!("{}\n{}\n{dated}\n", grant(1), grant(3))).unwrap();
@@ -438,8 +436,14 @@ async fn project_membership_dates_survive_upgrade_and_require_the_same_source_on
         (json!("2022-01-02T03:04:05.123457Z"), "changed since import"),
         (Value::Null, "changed since import"),
         (json!("not a date"), "membership creation timestamp"),
-        (json!("2022-01-02T03:04:05.1234567Z"), "microsecond precision"),
-        (json!("2022-01-02T03:04:05.1234560001Z"), "microsecond precision"),
+        (
+            json!("2022-01-02T03:04:05.1234567Z"),
+            "microsecond precision",
+        ),
+        (
+            json!("2022-01-02T03:04:05.1234560001Z"),
+            "microsecond precision",
+        ),
     ] {
         write(date);
         let replay = command.output().unwrap();
