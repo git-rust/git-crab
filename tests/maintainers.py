@@ -22,7 +22,8 @@ def exercise(root, env):
             group.members.create({"user_id":ids["maint"],"access_level":40})
             project=gl["maint"].projects.create({"name":"shared","namespace_id":group.id,"initialize_with_readme":True})
             prefix=f"/projects/{project.id}"
-            assert project.permissions["group_access"]["access_level"]==40
+            assert "permissions" not in project.attributes
+            assert gl["maint"].projects.get(project.id).permissions["group_access"]["access_level"]==40
             assert api(f"/groups/{group.id}/members","maint","POST",{"user_id":ids["reader"],"access_level":50})[0]==403
             assert api("/groups","maint","POST",{"name":"Sub","path":"sub","parent_id":group.id})[0]==403
             assert api(prefix+"/members","maint","POST",{"username":"reader","access_level":50})[0]==400
