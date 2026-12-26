@@ -473,6 +473,8 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     assert_eq!(mr["draft"], json!(true));
     assert_eq!(mr["title"], json!("Draft: Fix regression"));
     assert_eq!(mr["author"]["username"], json!("bob"));
+    assert!(mr.get("merge_user").is_none());
+    assert!(mr.get("merged_by").is_none());
     assert_eq!(mr["assignee"]["username"], json!("bob"));
     assert_eq!(mr["labels"], json!(["fix"]));
     assert_eq!(mr["milestone"]["iid"], json!(3));
@@ -592,6 +594,8 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     assert_eq!(mr["title"], json!("Ready"));
     assert_eq!(mr["labels"], json!(["fix"]));
     assert_eq!(mr["milestone"]["iid"], json!(3));
+    assert!(mr.get("merge_user").is_none());
+    assert!(mr.get("merged_by").is_none());
     assert!(
         restored_api
             .get(&format!("{scope}/merge_requests/15/notes"))

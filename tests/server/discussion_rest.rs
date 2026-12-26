@@ -23,13 +23,17 @@ fn merged_at_is_explicit_and_survives_repeated_reads() {
         let path = format!("{list}/{}", mr["iid"]);
         let unmerged = |row: &Value, state: &str| {
             assert_eq!(row["state"], state);
-            assert_eq!(row.get("merged_at"), Some(&Value::Null));
+            for key in ["merged_at", "merge_user", "merged_by"] {
+                assert_eq!(row.get(key), Some(&Value::Null), "{key}");
+            }
         };
         unmerged(&mr, "opened");
         reader.expect("GET", &path, None, 404);
+        let owner_id = owner.get("/api/v4/user")["id"].as_i64().unwrap();
+        let reader_id = reader.get("/api/v4/user")["id"].as_i64().unwrap();
         owner.post(
             &format!("{project}/members"),
-            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+            json!({"user_id":reader_id,"access_level":20}),
         );
         unmerged(&reader.get(&path), "opened");
         for (event, state) in [("close", "closed"), ("reopen", "opened")] {
@@ -44,7 +48,16 @@ fn merged_at_is_explicit_and_survives_repeated_reads() {
         for row in [owner.get(&path), reader.get(&path), owner.get(&path)] {
             assert_eq!(row["state"], "merged");
             assert_eq!(row["merged_at"], merged["merged_at"]);
+            assert_eq!(row["merge_user"]["id"], owner_id);
+            assert_eq!(row["merged_by"], row["merge_user"]);
         }
+        owner.expect(
+            "DELETE",
+            &format!("{project}/members/{reader_id}"),
+            None,
+            204,
+        );
+        reader.expect("GET", &path, None, 404);
     });
 }
 
