@@ -166,6 +166,8 @@ pub(super) struct Directory {
     order_by: Option<String>,
     sort: Option<String>,
     #[serde(default, deserialize_with = "super::boolean")]
+    exclude_humans: bool,
+    #[serde(default, deserialize_with = "super::boolean")]
     blocked: bool,
     #[serde(default, deserialize_with = "super::boolean")]
     active: bool,
@@ -203,12 +205,15 @@ pub(super) async fn list(
     } else {
         ""
     };
-    let filter = format!(
+    let mut filter = format!(
         "FROM accounts u WHERE ($1::text IS NULL OR lower(username)=lower($1))
          AND ($2::text IS NULL OR strpos(lower(username),lower($2))>0 OR strpos(lower(display_name),lower($2))>0)
          AND (NOT $3 OR blocked) AND (NOT $7 OR NOT blocked) AND ($4::text IS NULL OR {PUBLIC_EMAIL}=$4)
          AND (NOT $5 OR external IS TRUE) AND (NOT $6 OR external IS FALSE)"
     );
+    if query.exclude_humans {
+        filter.push_str(" AND u.resource_bot");
+    }
     let public_email = query
         .public_email
         .as_deref()
