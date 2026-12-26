@@ -188,6 +188,12 @@ fn anonymous_merge_request_detail_hides_the_private_project() {
                "initialize_with_readme":true}),
     );
     let scope = format!("/api/v4/projects/{}", project["id"]);
+    let unknown = format!("{scope}/merge_requests/999999/diffs");
+    let hidden = reporter.expect("GET", &unknown, None, 404);
+    assert_eq!(
+        serde_json::from_str::<Value>(&hidden).unwrap(),
+        json!({"message":"Not found"})
+    );
     owner.post(
         &format!("{scope}/members"),
         json!({"user_id":reporter.get("/api/v4/user")["id"],"access_level":20}),
@@ -210,6 +216,21 @@ fn anonymous_merge_request_detail_hides_the_private_project() {
             json!({"message":"404 Not found"})
         );
     }
+    let diffs = format!("{detail}/diffs");
+    assert_eq!(reporter.get(&diffs)[0]["new_path"], "change");
+    for (actor, iid) in [(reporter, 999999), (reporter, 999999), (owner, 999998)] {
+        let missing = actor.expect("GET", &format!("{collection}/{iid}/diffs"), None, 404);
+        assert_eq!(
+            serde_json::from_str::<Value>(&missing).unwrap(),
+            json!({"message":"404 Not found"})
+        );
+    }
+    let (status, hidden) = request(&base, &diffs, &[]);
+    assert_eq!(status, 404);
+    assert_eq!(
+        serde_json::from_str::<Value>(&hidden).unwrap(),
+        json!({"message":"Not found"})
+    );
     for path in [&scope, &detail] {
         let (status, body) = request(&base, path, &[]);
         assert_eq!(status, 404);

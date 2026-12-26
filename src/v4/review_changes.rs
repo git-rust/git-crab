@@ -534,8 +534,15 @@ pub(super) async fn diffs(
     Query(query): Query<DiffQuery>,
 ) -> WebResult<Response> {
     let page = query.pagination.validate()?;
-    let (repo, review, status) = revision_context(&app, &headers, &id, iid).await?;
-    let bytes = review_diff(&app, &repo, review, &status).await?;
+    let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let row = super::merge_requests::find_row(&app, project.id, iid)
+        .await
+        .map_err(|error| match error.0 {
+            StatusCode::NOT_FOUND if !repo.actor.is_empty() => super::issues::item_missing(),
+            _ => error,
+        })?;
+    let status = row.status(&app, &repo).await?;
+    let bytes = review_diff(&app, &repo, row.id, &status).await?;
     let (items, total) = diff_page(&bytes, &page, query.unidiff)?;
     page.response(&app.origin, &uri, items, total)
 }
