@@ -192,6 +192,37 @@ fn plain_issue_and_merge_request_notes_return_empty_commands_changes() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn local_issue_and_merge_request_notes_report_their_origin() {
+    with_project(|owner, reporter, project| {
+        let parents = [issue(owner, project), merge_request(owner, project, "")];
+        for parent in &parents {
+            reporter.expect("GET", &format!("{parent}/notes"), None, 404);
+        }
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reporter.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        for parent in parents {
+            let notes = format!("{parent}/notes");
+            for (author, reader) in [(owner, reporter), (reporter, owner)] {
+                let mut created = author.post(&notes, json!({"body":"Local comment"}));
+                assert_eq!(created["imported"], false);
+                assert_eq!(created["imported_from"], "none");
+                assert!(reader.get(&notes).as_array().unwrap().contains(&created));
+                let direct = format!("{notes}/{}", created["id"]);
+                assert_eq!(
+                    created.as_object_mut().unwrap().remove("commands_changes"),
+                    Some(json!({}))
+                );
+                assert_eq!(reader.get(&direct), created);
+                assert_eq!(author.put(&direct, json!({})), created);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_discussion_returns_all_notes_even_at_page_boundary() {
     with_project(|api, _, project| {
         let mr = merge_request(api, project, "");

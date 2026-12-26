@@ -406,6 +406,14 @@ For `closed` and `reopened` events, include the original `id` and `issue_id` und
 
 REST uses local event IDs. Map old event URLs and check ordering for equal timestamps. Backfill requires that the existing event IDs still match the old receipt and that nobody added local events. Verify that a replay avoids duplicates.
 
+### Design annotations
+
+Pass `--design-archive` to `import-issues` with the extracted project export directory. Keep `project.design.bundle`, `lfs-objects.json`, `lfs-objects/` and the issue rows from a single snapshot. Include each design author, commenter, editor and resolver in the user map. The map assigns authorship. Grant project access separately and verify a confidential issue with both an authorized reader and a Guest.
+
+GitCrab validates image [DiffNotes](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/import_export/project/import_export.yml#L35-42) nested under `designs[].notes` against the design path, revision, Git parent and visible file. Check both the current and original positions after re-export. Replies must share the same two positions and resolution. Equal creation times within a thread require original note IDs. The target allocates local note and discussion IDs.
+
+Import stops on internal or system notes, nested activity events, fractional coordinates, changed revisions or inconsistent replies. Keep these records for separate review. Export of annotated issues requires the design LFS objects, unlocked discussions, recorded original coordinates and a verified Git parent. Pins created before migration 0362 remain readable. Their original coordinates were never recorded, so they block portable export.
+
 ### External merge request diffs
 
 Fetch the [CE helpers](../tests/compat/README.md#set-up-the-ce-helpers) and make the exporter available on the CE host. Freeze writes to the synthetic project. Capture `merge_requests.ndjson` and export the external versions from the same snapshot on CE, with read access to its database and diff storage. Use a new output directory.

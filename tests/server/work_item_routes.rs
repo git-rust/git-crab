@@ -93,7 +93,10 @@ fn work_item_aliases_preserve_queries_and_private_namespace_access() {
     let detail = format!("/{}", issue["iid"]);
     let edit = format!("{detail}?edit=true");
     let scope = "/team/sub/demo/-";
-    assert_eq!(issue["web_url"], format!("{base}{scope}/issues{detail}"));
+    assert_eq!(
+        issue["web_url"],
+        format!("{base}{scope}/work_items{detail}")
+    );
 
     let visit = |path: &str, credentials: &str| {
         request(
@@ -155,6 +158,7 @@ fn work_item_aliases_preserve_queries_and_private_namespace_access() {
         json!({"body": "Public note"}),
     );
     let canonical = format!("/owner/public/-/work_items/{}", regular["iid"]);
+    assert_eq!(public_issue["web_url"], format!("{base}{canonical}"));
     let legacy = format!("/owner/public/-/issues/{}", regular["iid"]);
     let (status, page) = request(&base, &format!("{legacy}?tab=activity"), &["--location"]);
     assert_eq!(status, 200);
