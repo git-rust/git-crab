@@ -18,11 +18,11 @@ SHA = "a" * 40
 
 def assignment():
     return {"id": 13, "token": "synthetic",
-            "git_info": {"sha": SHA, "ref": "main", "ref_type": "branch", "repo_url": "http://gitlab-ci-token:synthetic@127.0.0.1:12345/root/proof.git"},
+            "git_info": {"sha": SHA, "ref": "main", "ref_type": "branch", "repo_url": "http://gitlab-ci-token:synthetic@127.0.0.1:12345/root/tag-history.git"},
             "job_info": {"project_id": 8, "pipeline_id": 11, "name": "producer",
-                         "project_full_path": "root/proof", "tag_list": [lab.TAG], "stage": "build"},
+                         "project_full_path": "root/tag-history", "tag_list": [lab.TAG], "stage": "build"},
             "variables": [{"key": "LAB_MASK", "masked": True, "value": "example-mask"},
-                          {"key": "CI_PROJECT_PATH", "value": "root/proof"},
+                          {"key": "CI_PROJECT_PATH", "value": "root/tag-history"},
                           {"key": "CI_COMMIT_SHA", "value": SHA},
                           {"key": "CI_PIPELINE_SOURCE", "value": "push"},
                           {"key": "CI_COMMIT_REF_PROTECTED", "value": "true"}],
@@ -224,6 +224,105 @@ class Gate(unittest.TestCase):
             rows.append(rows[0])
             with self.assertRaises(ValueError):
                 lab.evidence(BASE, "owner", "outsider", state)
+
+    def test_history_stays_distinct_from_the_followup_push(self):
+        saved = {"id": 9, "iid": 3, "project_id": 8, "sha": "c" * 40, "ref": lab.history.TAG,
+                 "tag": True, "status": "success", "created_at": "2026-01-02T03:04:05Z",
+                 "updated_at": "2026-01-02T03:04:08Z", "started_at": None, "finished_at": "2026-01-02T03:04:07Z"}
+        job = {"id": 10, "name": "proof", "ref": lab.history.TAG, "tag": True, "status": "success",
+               "stage": "test", "created_at": saved["created_at"], "started_at": None,
+               "finished_at": saved["finished_at"], "artifacts_expire_at": None}
+        source = saved | {"jobs": [job]}
+        live = {"pipeline_id": 11, "job_ids": {"producer": 13, "consumer": 14, "untagged": 15}}
+        scope = "/api/v4/projects/8"
+        rows = {"/pipelines": [saved], "/jobs": [job], "/pipelines/9": saved,
+                "/pipelines/9/jobs?include_retried=true": [job | {"pipeline": saved}]}
+        archive = b"private synthetic archive"
+        payloads = {"/jobs/10/trace": lab.history.TRACE, "/jobs/10/artifacts": archive}
+
+        def request(base, token, path, method="GET"):
+            if method == "POST":
+                self.assertIn(path, (scope + "/pipelines/9/retry", scope + "/jobs/10/retry"))
+                return 403, b"Imported CI history cannot be executed"
+            return (404, b"") if token == "outsider" else (200, payloads[path.removeprefix(scope)])
+
+        def inspect(*, target=True, pushed=True):
+            return lab.archive_evidence(BASE, "owner", "outsider", source, archive, converted=target,
+                                        live=live if pushed else None)
+
+        with patch.object(lab, "api", side_effect=lambda base, token, path: rows[path.removeprefix(scope)]), \
+                patch.object(lab, "request", side_effect=request) as call:
+            source_result = inspect(target=False, pushed=False)
+            self.assertTrue(all(len(item.args) == 3 for item in call.call_args_list))
+            self.assertEqual(inspect(pushed=False), source_result)
+            with self.assertRaises(ValueError):
+                inspect()
+            rows["/pipelines"].append({"id": 11})
+            rows["/jobs"] += [{"id": number} for number in live["job_ids"].values()]
+            self.assertEqual(inspect(), source_result)
+            for path in ("/pipelines", "/jobs", "/pipelines/9/jobs?include_retried=true"):
+                rows[path].append(rows[path][0])
+                with self.assertRaises(ValueError):
+                    inspect()
+                rows[path].pop()
+            rows["/jobs"][-1] = {"id": 17}
+            with self.assertRaises(ValueError):
+                inspect()
+            rows["/jobs"][-1] = {"id": 15}
+            payloads["/jobs/10/trace"] += b"replayed"
+            with self.assertRaises(ValueError):
+                inspect()
+            payloads["/jobs/10/trace"] = lab.history.TRACE
+            with patch.object(lab, "request", side_effect=lambda *args: (201, b"") if len(args) == 4 else request(*args)):
+                with self.assertRaises(ValueError):
+                    inspect()
+
+    def test_inventory_rejects_retried_jobs_or_extra_deliveries_in_every_phase(self):
+        for pushed in (False, True):
+            count = int(pushed)
+            totals = {"imported": 1, "live": count, "jobs": 1 + 3 * count, "pushes": count,
+                      "events": count, "accepted": count, "queued": 0}
+            with patch.object(lab, "run", return_value=json.dumps(totals)):
+                self.assertEqual(lab.inventory({"DATABASE_URL": "local"}, pushed=pushed), totals)
+            for key, value in totals.items():
+                with patch.object(lab, "run", return_value=json.dumps(totals | {key: value + 1})), \
+                        self.assertRaises(ValueError):
+                    lab.inventory({"DATABASE_URL": "local"}, pushed=pushed)
+
+    def test_only_completed_receiver_and_recovered_live_phases_count(self):
+        for result in ([], [False], [True, True], [1], True):
+            with self.assertRaises(ValueError):
+                lab.Hook(BASE, "synthetic").finish(json.dumps(result))
+        hook = lab.Hook(BASE, "synthetic")
+        self.assertNotIn(hook.token, repr(hook))
+        hook.finish(b"[true]")
+        phase = {"pipeline_id": 11, "job_ids": {"producer": 13, "consumer": 14, "untagged": 15},
+                 "statuses": {"producer": "success", "consumer": "success", "untagged": "canceled"},
+                 "deliveries": hook.deliveries, "trace_recovered": True}
+        # IDs can be identical in two fresh installations. An archived or restarted copy is no extra push.
+        totals = lab.live_totals(phase, deepcopy(phase))
+        self.assertEqual(totals, {"pushes": 2, "pipelines": 2, "executed_jobs": 4,
+                                  "canceled_untagged": 2, "deliveries": 2,
+                                  "trace_acknowledgments_lost_and_recovered": 2})
+        for change in ({"pipeline_id": 0}, {"deliveries": 0}, {"deliveries": 2}, {"trace_recovered": False},
+                       {"statuses": phase["statuses"] | {"archived": "success"}},
+                       {"job_ids": phase["job_ids"] | {"consumer": 13}}):
+            with self.assertRaises(ValueError):
+                lab.live_totals(phase, phase | change)
+
+    def test_import_hook_subscription_must_cover_both_job_and_pipeline_events(self):
+        hook = lab.Hook(BASE, "synthetic")
+        row = {"id": 3, "push_events": True, "job_events": True, "pipeline_events": True}
+        with patch.object(lab, "api", return_value=row) as api:
+            self.assertEqual(lab.subscribe(BASE, "owner", 8, hook, include_history=True), 3)
+            self.assertEqual(api.call_args.args[3], "POST")
+            for change in ({"pipeline_events": False}, {"job_events": False}, {"push_events": False}, {"id": 4}):
+                api.return_value = row | change
+                with self.assertRaises(ValueError):
+                    lab.subscribe(BASE, "owner", 8, hook, include_history=True, existing=3)
+            api.return_value = row | {"pipeline_events": False, "job_events": False}
+            lab.subscribe(BASE, "owner", 8, hook, include_history=False, existing=3)
+            self.assertEqual(api.call_args.args[3], "PUT")
 
     def test_only_exact_scripts_and_scopes(self):
         fixture().assignment(assignment())

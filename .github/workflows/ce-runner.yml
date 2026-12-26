@@ -21,6 +21,7 @@ jobs:
           persist-credentials: false
       - name: Check Runner isolation controls offline
         run: |
+          python3 -B deploy/test-ce-ci-history.py
           python3 -B deploy/test-ce-runner.py
           test -s tests/server/run_migration/stores/push.rs
       - name: Build the locked candidate and native coordinator regression

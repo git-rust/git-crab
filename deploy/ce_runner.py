@@ -1,5 +1,6 @@
 """Push an identical synthetic commit to pinned CE and the converted repository."""
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from hashlib import sha256
 from io import BytesIO
 from http.client import HTTPConnection
@@ -17,9 +18,11 @@ from zipfile import ZipFile
 from ce_import import ROOT, BINARY, digest, stage
 from ce_lab import VERSION, disposable, require, run
 from ce_package_import import api, request
+import ce_ci_history as history
 import runner_gate as gate
 
 TAG = gate.TAG
+STATUSES = {"producer": "success", "consumer": "success", "untagged": "canceled"}
 CASE = "run_migration::stores::push::one_push_after_import_survives_restart_without_delivery_or_job_replay"
 CONFIG = {"include": [{"local": "/jobs.yml"}], "workflow": {"rules": [{"if": '$CI_PIPELINE_SOURCE == "push"'}]},
           "stages": ["build", "test", "stop"]}
@@ -49,6 +52,18 @@ def baseline():
     stage("gitcrab.coordinator", 1)
 
 
+@dataclass
+class Hook:
+    origin: str
+    token: str = field(repr=False)
+    deliveries: int = 0
+
+    def finish(self, response):
+        results = json.loads(response)
+        require(isinstance(results, list) and len(results) == 1 and results[0] is True)
+        self.deliveries = len(results)
+
+
 @contextmanager
 def receiver(project, sha, identity, ce=None):
     token = secrets.token_hex(24)
@@ -70,9 +85,11 @@ def receiver(project, sha, identity, ce=None):
                 require(select([child.stdout], [], [], 30)[0])
                 port = int(child.stdout.readline(10))
                 require(0 < port < 65536)
-                yield f"http://127.0.0.1:{port}", token
+                hook = Hook(f"http://127.0.0.1:{port}", token)
+                yield hook
                 response, _ = child.communicate(input=b"stop\n", timeout=15)
-                require(child.returncode == 0 and json.loads(response) == [True])
+                require(child.returncode == 0)
+                hook.finish(response)
             finally:
                 if child.poll() is None:
                     child.kill()
@@ -81,14 +98,14 @@ def receiver(project, sha, identity, ce=None):
             run("docker", "rm", "-f", cid)
 
 
-def seed(directory, env, base, token):
+def seed(directory, env, base, token, source):
     from run import smoke
 
-    project = api(base, token, "/api/v4/projects", "POST", {"name": "proof", "visibility": "private",
-                  "initialize_with_readme": True, "auto_devops_enabled": False, "default_branch": "main",
-                  "shared_runners_enabled": False}, 201)
+    scope = f"/api/v4/projects/{source['project_id']}"
+    project = api(base, token, scope, "PUT", {"shared_runners_enabled": False})
     require(project["path_with_namespace"] == gate.PROJECT and project["visibility"] == "private"
-            and project["default_branch"] == "main" and type(project["id"]) is int and project["id"] > 0)
+            and project["default_branch"] == "main" and project["shared_runners_enabled"] is False
+            and api(base, token, scope + "/runners") == [])
     work = directory / "proof"
     smoke.git(env, "-c", "http.followRedirects=false", "clone", "--no-checkout", base + gate.REPO, work,
               credentials=smoke.auth("root", token))
@@ -96,15 +113,15 @@ def seed(directory, env, base, token):
     def git(*args):
         return smoke.git(env, *args, cwd=work).stdout.decode().strip()
 
-    require(git("ls-tree", "-r", "--name-only", "HEAD") == "README.md")
+    require(git("rev-parse", "HEAD") == source["sha"]
+            and git("ls-tree", "-r", "--name-only", "HEAD").splitlines() == [".gitlab-ci.yml", "README.md"])
     git("checkout", "main")
-    git("bundle", "create", directory / "seed.bundle", "refs/heads/main", "HEAD")
     for name, value in ((".gitlab-ci.yml", CONFIG), ("jobs.yml", JOBS)):
         (work / name).write_text(json.dumps(value))
     git("add", ".gitlab-ci.yml", "jobs.yml")
     git("-c", "user.name=Runner lab", "-c", "user.email=lab@example.invalid", "commit", "-m", "Runner lab")
     require(git("ls-tree", "-r", "--name-only", "HEAD").splitlines() == [".gitlab-ci.yml", "README.md", "jobs.yml"])
-    return project["id"], git("rev-parse", "HEAD")
+    return git("rev-parse", "HEAD")
 
 
 def register(base, owner, project, tag=TAG):
@@ -148,7 +165,8 @@ def queued(rows):
     if not rows or not any(job["name"] == "producer" and job["status"] == "pending" for job in rows):
         return None
     jobs = {job["name"]: job["id"] for job in rows}
-    require(len(rows) == len(set(jobs.values())) == 3 and set(jobs) == {"producer", "consumer", "untagged"})
+    require(len(rows) == len(set(jobs.values())) == len(STATUSES) and set(jobs) == set(STATUSES)
+            and all(type(value) is int and value > 0 for value in jobs.values()))
     for job in rows:
         expected = JOBS[job["name"]]
         require(job["stage"] == expected["stage"] and job["tag_list"] == expected.get("tags", [])
@@ -164,11 +182,10 @@ def evidence(base, owner, peer, state):
             and row["ref"] == "main" and row["status"] == "canceled")
     path = scope + f"/pipelines/{pipeline}/jobs?include_retried=true"
     rows = api(base, owner, path)
-    require(len(rows) == 3 and {job["name"]: job["id"] for job in rows} == jobs
-            and {job["name"]: job["status"] for job in rows}
-            == {"producer": "success", "consumer": "success", "untagged": "canceled"})
+    statuses = {job["name"]: job["status"] for job in rows}
+    require(len(rows) == len(STATUSES) and {job["name"]: job["id"] for job in rows} == jobs and statuses == STATUSES)
     require(request(base, peer, path)[0] == 404)
-    result = {"pipeline_id": pipeline, "job_ids": jobs}
+    result = {"pipeline_id": pipeline, "job_ids": jobs, "statuses": statuses}
     for job, marker in (("producer", "produced-"), ("consumer", "consumed-")):
         path = scope + f"/jobs/{jobs[job]}"
         detail = api(base, owner, path)
@@ -189,7 +206,20 @@ def evidence(base, owner, peer, state):
     return result
 
 
-def push(directory, env, base, owner, peer, identity, project, sha, hook, phase):
+def subscribe(base, owner, project, hook, *, include_history, existing=None):
+    """Observe job and pipeline events during imports. The one live push gets only a push subscription."""
+    path = f"/api/v4/projects/{project}/hooks"
+    settings = {"push_events": True, "pipeline_events": include_history, "job_events": include_history}
+    if existing is None:
+        row = api(base, owner, path, "POST", settings | {"url": hook.origin + "/hooks", "token": hook.token}, 201)
+    else:
+        row = api(base, owner, path + f"/{existing}", "PUT", settings)
+        require(row["id"] == existing)
+    require(all(row[key] is expected for key, expected in settings.items()))
+    return row["id"]
+
+
+def push(directory, env, base, owner, peer, identity, project, sha, phase):
     from ci_migration_drain import smoke, wait_for
 
     scope = f"/api/v4/projects/{project}"
@@ -203,8 +233,6 @@ def push(directory, env, base, owner, peer, identity, project, sha, hook, phase)
     mask = secrets.token_hex(16)
     api(base, owner, scope + "/variables", "POST",
         {"key": "LAB_MASK", "value": mask, "masked": True, "raw": True, "protected": True}, 201)
-    origin, token = hook
-    api(base, owner, scope + "/hooks", "POST", {"url": origin + "/hooks", "token": token, "push_events": True}, 201)
     old_route, old = register(base, owner, project)
     verify_credential(base, old)
     idle(base, old)
@@ -213,6 +241,7 @@ def push(directory, env, base, owner, peer, identity, project, sha, hook, phase)
               cwd=directory / "proof", credentials=smoke.auth("root", owner))
     listing = scope + "/pipelines?sha=" + sha
     pipeline, = wait_for(lambda: api(base, owner, listing), "pending pipeline")
+    require(type(pipeline["id"]) is int and pipeline["id"] > 0)
     jobs_path = scope + f"/pipelines/{pipeline['id']}/jobs?include_retried=true"
     jobs = wait_for(lambda: queued(api(base, owner, jobs_path)), "pending producer and dependent jobs")
     stage(phase + ".jobs", len(jobs))
@@ -231,11 +260,14 @@ def push(directory, env, base, owner, peer, identity, project, sha, hook, phase)
     stage(phase + ".drained", 1)
     try:
         traces = {}
+        recovered = False
         for name in ("producer", "consumer"):
             policy = gate.Policy(base, sha, project, pipeline["id"], jobs, name, mask)
             gate.execute(identity, runner["token"], policy)
             traces[name] = policy.trace.proof()
             if name == "producer":
+                recovered = policy.trace.dropped and policy.trace.recovered
+                require(recovered)
                 stage(phase + ".trace-recovered", 1)
             stage(phase + "." + name, 1)
         require(policy.artifact)
@@ -247,15 +279,69 @@ def push(directory, env, base, owner, peer, identity, project, sha, hook, phase)
         wait_for(lambda: api(base, owner, scope + f"/pipelines/{pipeline['id']}")["status"] == "canceled",
                  "canceled pipeline")
         state = scope, sha, pipeline["id"], jobs, runner, old, mask, policy.artifact, traces
-        return state, evidence(base, owner, peer, state), route
+        return state, evidence(base, owner, peer, state), route, recovered
     except Exception:
         api(base, owner, route, "DELETE", expected=204)
         raise
 
 
-def converted(directory, env, identity, project, sha):
+def archive_evidence(base, owner, peer, source, archive, *, converted, live=None):
+    """An old tag job must remain the only history alongside the known live jobs."""
+    job, = source["jobs"]
+    scope = f"/api/v4/projects/{source['project_id']}"
+    route, link = scope + f"/pipelines/{source['id']}", scope + f"/jobs/{job['id']}"
+    pipelines, jobs = [source["id"]], [job["id"]]
+    if live:
+        pipelines.append(live["pipeline_id"])
+        jobs.extend(live["job_ids"].values())
+    for path, ids in (("/pipelines", pipelines), ("/jobs", jobs)):
+        rows = api(base, owner, scope + path)
+        require(len(rows) == len(ids) == len(set(ids)) and {row["id"] for row in rows} == set(ids))
+    saved = api(base, owner, route)
+    saved_job, = api(base, owner, route + "/jobs?include_retried=true")
+    require(saved_job["id"] == job["id"] and saved_job["status"] == saved["status"] == "success"
+            and saved["id"] == source["id"] and saved["ref"] == history.TAG and saved["sha"] == source["sha"])
+    if converted:
+        history.check_history(source, saved, saved_job)
+        for url in (route, link):
+            status, body = request(base, owner, url + "/retry", "POST")
+            require(status == 403 and b"Imported CI history cannot be executed" in body)
+    result = {"pipeline_id": saved["id"], "job_id": saved_job["id"]}
+    for kind, expected in (("trace", history.TRACE), ("artifacts", archive)):
+        path = link + "/" + kind
+        status, data = request(base, owner, path)
+        require(status == 200 and data == expected and request(base, peer, path)[0] == 404)
+        result[kind] = sha256(data).hexdigest()
+    return result
+
+
+def inventory(env, *, pushed):
+    # This database has one imported project and one unrelated empty runner scope.
+    # Inspect the queues while the server is stopped, before changing subscriptions.
+    sql = """SELECT json_build_object(
+        'imported', (SELECT count(*) FROM ci_pipelines WHERE imported_history),
+        'live', (SELECT count(*) FROM ci_pipelines WHERE NOT imported_history),
+        'jobs', (SELECT count(*) FROM ci_jobs),
+        'pushes', (SELECT count(*) FROM push_events),
+        'events', (SELECT count(*) FROM project_webhook_events) + (SELECT count(*) FROM system_webhook_events),
+        'accepted', (SELECT count(*) FROM project_webhook_events
+            WHERE response_status='200' AND request_data->>'object_kind'='push'
+              AND request_data->>'after'=(SELECT sha FROM ci_pipelines WHERE NOT imported_history)),
+        'queued', (SELECT count(*) FROM pipeline_webhook_deliveries) +
+                  (SELECT count(*) FROM system_webhook_deliveries) +
+                  (SELECT count(*) FROM integration_deliveries)
+    )"""
+    totals = json.loads(run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1", "-c", sql, env=env))
+    count = int(pushed)
+    require(totals == {"imported": 1, "live": count, "jobs": 1 + count * len(STATUSES),
+                       "pushes": count, "events": count, "accepted": count, "queued": 0})
+    return totals
+
+
+def converted(directory, env, identity, source, archive, sha, archived, old_ce_runner):
     from run import smoke
 
+    project = source["project_id"]
     root = directory / "converted"
     root.mkdir()
 
@@ -263,21 +349,57 @@ def converted(directory, env, identity, project, sha):
         return smoke.run(BINARY, *args, env=env).stdout
 
     with smoke.cluster(root, env) as dsn, receiver(project, sha, identity) as hook:
-        env.update(DATABASE_URL=dsn, FORGE_WEBHOOK_LOCAL_ORIGINS=hook[0])
+        env.update(DATABASE_URL=dsn, FORGE_WEBHOOK_LOCAL_ORIGINS=hook.origin)
         owner, peer = [cli("create-user", name).decode().strip() for name in ("root", "reader")]
-        repo = ["import-repository", "--owner", "root", "--name", "proof", "--source", directory / "seed.bundle",
-                "--preserve-source-instance", "ce-runner", "--preserve-source-project-id", str(project),
-                "--repos", root / "repos"]
+        mapping = directory / "runner.tsv"
+        mapping.write_text(f"{source['user_id']}\troot\n")
+        cli("import-accounts", "--source-instance", "ce-runner", "--source", directory / "actor.ndjson",
+            "--existing", mapping)
+        target = ["--owner", "root", "--name", "tag-history", "--repos", root / "repos"]
+        repo = ["import-repository", *target, "--source", directory / "project.bundle",
+                "--preserve-source-instance", "ce-runner", "--preserve-source-project-id", str(project)]
         plan = json.loads(cli(*repo, "--dry-run"))
         cli(*repo, "--expect-snapshot", plan["snapshot_sha256"])
+        command = ["import-ci-history", *target, "--source-project", str(project), "--source-instance", "ce-runner",
+                   "--source", directory / "ci.ndjson", "--files", directory / "files", "--preserve-source-ids"]
         with smoke.application(root, env, binary=BINARY) as base:
-            state, before, route = push(directory, env, base, owner, peer, identity, project, sha, hook, "converted")
+            hook_id = subscribe(base, owner, project, hook, include_history=True)
+        history.receipt(source, json.loads(cli(*command)), "imported")
+        inventory(env, pushed=False)
+        stage("converted.history", 1)
         with smoke.application(root, env, binary=BINARY) as base:
+            verify_credential(base, old_ce_runner, 403)
+            require(archive_evidence(base, owner, peer, source, archive, converted=True) == archived)
+            subscribe(base, owner, project, hook, include_history=False, existing=hook_id)
+            state, before, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "converted")
+            subscribe(base, owner, project, hook, include_history=True, existing=hook_id)
+            require(archive_evidence(base, owner, peer, source, archive, converted=True, live=before) == archived)
+        totals = inventory(env, pushed=True)
+        history.receipt(source, json.loads(cli(*command)), "matched")
+        require(inventory(env, pushed=True) == totals)
+        stage("converted.history-replay", 1)
+        with smoke.application(root, env, binary=BINARY) as base:
+            verify_credential(base, old_ce_runner, 403)
             require(evidence(base, owner, peer, state) == before)
+            require(archive_evidence(base, owner, peer, source, archive, converted=True, live=before) == archived)
             idle(base, state[4])
             api(base, owner, route, "DELETE", expected=204)
             stage("restarted.verified-jobs", len(state[3]))
-        return before
+        require(inventory(env, pushed=True) == totals)
+    return before | {"deliveries": hook.deliveries, "trace_recovered": recovered}, totals
+
+
+def live_totals(ce, target):
+    phases = [ce, target]
+    for phase in phases:
+        require(type(phase["pipeline_id"]) is int and phase["pipeline_id"] > 0
+                and phase["deliveries"] == 1 and phase["trace_recovered"] is True and phase["statuses"] == STATUSES
+                and set(phase["job_ids"]) == set(STATUSES) and len(set(phase["job_ids"].values())) == len(STATUSES))
+    return {"pushes": len(phases), "pipelines": len(phases),
+            "executed_jobs": sum(status == "success" for phase in phases for status in phase["statuses"].values()),
+            "canceled_untagged": sum(phase["statuses"]["untagged"] == "canceled" for phase in phases),
+            "deliveries": sum(phase["deliveries"] for phase in phases),
+            "trace_acknowledgments_lost_and_recovered": sum(phase["trace_recovered"] for phase in phases)}
 
 
 def exercise():
@@ -290,6 +412,7 @@ def exercise():
             and os.environ.get("GITHUB_SHA") == revision and re.fullmatch("[a-f0-9]{40}", revision)
             and not run("git", "status", "--porcelain"))
     baseline()
+    history.baseline()
     binary = digest()
     os.umask(0o077)
     os.environ.pop("DOCKER_CONTEXT", None)
@@ -299,14 +422,14 @@ def exercise():
             tempfile.TemporaryDirectory(prefix="docker-config-", dir="/tmp") as configuration:
         os.environ["DOCKER_CONFIG"] = configuration
         with gate.image() as identity:
-            ce, target, sha = paired(Path(work), identity)
+            ce, target, sha, archived, totals = paired(Path(work), identity)
     require(digest() == binary and run("git", "rev-parse", "HEAD").strip() == revision
             and not run("git", "status", "--porcelain"))
     print(json.dumps({"ce": VERSION[0], "revision": VERSION[1], "candidate": revision, "binary_sha256": binary,
                       "runner": "19.6.0", "runner_sha256": gate.SHA256, "executor": "shell", "fixture_sha": sha,
                       "ce_digests": ce, "converted_digests": target, "restarted_digests_matched": True,
-                      "pushes": 2, "pipelines": 2, "executed_jobs": 4, "canceled_untagged": 2,
-                      "deliveries": 2, "trace_acknowledgments_lost_and_recovered": 2,
+                      "archived_tag": archived, "converted_inventory_after_restart": totals,
+                      **live_totals(ce, target),
                       "interrupted_trace": "producer upload retried by Runner on CE and converted target"}))
 
 
@@ -336,16 +459,24 @@ def paired(directory, identity):
            "GIT_TERMINAL_PROMPT": "0", "LANG": "C.UTF-8"}
     with disposable(peer=True, project_runner=True, with_container=True) as (private, cid):
         base, owner = private["FORGE_TEST_CE_URL"], private["QA_TOKEN"]
-        project, sha = seed(directory, env, base, owner)
+        peer = private["QA_PEER_TOKEN"]
+        source, archive_id, archive = history.capture(directory, private, cid, env)
+        (directory / "files" / f"{archive_id}.bin").write_bytes(archive)
+        project = source["project_id"]
+        archived = archive_evidence(base, owner, peer, source, archive, converted=False)
+        sha = seed(directory, env, base, owner, source)
         with receiver(project, sha, identity, cid) as hook:
-            allow_receiver(cid, hook[0])
-            _, ce, route = push(directory, env, base, owner, private["QA_PEER_TOKEN"], identity,
-                                project, sha, hook, "ce")
+            allow_receiver(cid, hook.origin)
+            subscribe(base, owner, project, hook, include_history=False)
+            state, ce, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "ce")
+            old_ce_runner = state[5]
+            require(archive_evidence(base, owner, peer, source, archive, converted=False, live=ce) == archived)
             api(base, owner, route, "DELETE", expected=204)
-    stage("ce.delivery", 1)
-    target = converted(directory, env, identity, project, sha)
-    stage("converted.delivery", 1)
-    return ce, target, sha
+    ce.update(deliveries=hook.deliveries, trace_recovered=recovered)
+    stage("ce.delivery", ce["deliveries"])
+    target, totals = converted(directory, env, identity, source, archive, sha, archived, old_ce_runner)
+    stage("converted.delivery", target["deliveries"])
+    return ce, target, sha, archived, totals
 
 
 if __name__ == "__main__":

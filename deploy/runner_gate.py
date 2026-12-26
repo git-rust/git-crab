@@ -22,7 +22,7 @@ LIMIT = 2 * 1024 * 1024
 VERIFY = "/api/v4/runners/verify"
 ASSIGN = "/api/v4/jobs/request"
 TAG = "private-rehearsal"
-PROJECT = "root/proof"
+PROJECT = "root/tag-history"
 REPO = "/" + PROJECT + ".git"
 PACK = REPO + "/git-upload-pack"
 CHECKOUT = 'test "$(git rev-parse HEAD)" = "$CI_COMMIT_SHA"'
