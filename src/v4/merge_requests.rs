@@ -14,7 +14,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 #[derive(Clone, sqlx::FromRow)]
 pub(super) struct Row {
+    native_opened: bool,
     has_imported_approvals: bool,
     pub(super) historical: bool,
     pub(super) historical_merged_at: Option<DateTime<Utc>>,
@@ -64,7 +65,8 @@ const FROM: &str = "FROM review_details r JOIN reviews timestamps ON timestamps.
     LEFT JOIN review_reviewers reviewer ON reviewer.project_id=r.project_id AND reviewer.review_iid=r.iid
     LEFT JOIN accounts reviewer_user ON reviewer_user.username=reviewer.username
         AND EXISTS(SELECT FROM forge_readable_projects(reviewer.username) visible WHERE visible.id=r.project_id)";
-const COLUMNS: &str = "EXISTS(SELECT FROM gitlab_review_approvals a WHERE a.review_id=r.id) AS has_imported_approvals,(SELECT p.api_id FROM review_sources s JOIN projects p ON p.id=s.source_project_id WHERE s.review_id=r.id) AS source_api_id, h.review_id IS NOT NULL AS historical,
+const COLUMNS: &str = "EXISTS(SELECT FROM review_activity a WHERE a.review_id=r.id AND a.action='opened') AS native_opened,
+    EXISTS(SELECT FROM gitlab_review_approvals a WHERE a.review_id=r.id) AS has_imported_approvals,(SELECT p.api_id FROM review_sources s JOIN projects p ON p.id=s.source_project_id WHERE s.review_id=r.id) AS source_api_id, h.review_id IS NOT NULL AS historical,
     h.squash_sha AS historical_squash_sha,h.merge_sha AS historical_merge_sha,h.head_sha AS historical_head,h.merged_at AS historical_merged_at,timestamps.retarget_diff_refs,r.remove_source_branch,r.squash,forge_ready_title(r.title)<>r.title AS draft,r.id,r.api_id,r.iid,r.title,r.description,r.author,r.author_id,r.source_branch,r.target_branch,r.created_at,timestamps.updated_at,r.milestone,r.labels,r.assignee_id,r.assignee_name,assignee_user.display_name AS assignee_display_name,
     (SELECT resource_bot FROM accounts WHERE api_id=r.author_id) AS author_bot,
     timestamps.time_estimate,
@@ -113,7 +115,7 @@ impl Row {
             .reviewer_id
             .zip(self.reviewer_name.as_ref())
             .map(|(id, name)| super::profiles::basic(app, id, name));
-        json!({
+        let mut body = json!({
             "time_stats":super::graphql::time_tracking::Stats::totals(self.time_estimate, self.total_time_spent),
             "user_notes_count":self.user_notes_count,"upvotes":self.upvotes,"downvotes":self.downvotes,
             "reviewers":reviewers.iter().collect::<Vec<_>>(),"squash":self.squash,"squash_on_merge":project.squash_option.effective(self.squash),"force_remove_source_branch":self.remove_source_branch,"draft":self.draft,"work_in_progress":self.draft,"labels":self.labels,"assignee":assignee,"assignees":assignee.iter().collect::<Vec<_>>(),"id":self.api_id,"iid":self.iid,"project_id":project.api_id,"source_project_id":self.source_api_id.unwrap_or(project.api_id),
@@ -121,7 +123,13 @@ impl Row {
             "source_branch":self.source_branch,"target_branch":self.target_branch,"created_at":self.created_at,"updated_at":self.updated_at,
             "merge_when_pipeline_succeeds":self.auto_merge_enabled(),
             "task_completion_status":super::graphql::TaskCompletionStatus::from_description(&self.description),
-            "author":super::profiles::basic(app,self.author_id,&self.author),"state":state,"web_url":url})
+            "author":super::profiles::basic(app,self.author_id,&self.author),"state":state,"web_url":url});
+        // Only native creation records this event. An open import can lack an archive.
+        if self.native_opened && !self.historical {
+            body["imported"] = json!(false);
+            body["imported_from"] = json!("none");
+        }
+        body
     }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {
         let status = self.status(app, repo).await?;
@@ -141,6 +149,23 @@ impl Row {
             .fetch_one(&app.db)
             .await
             .map_err(internal)?;
+        if status.archive.is_none() {
+            // The merge endpoint loads its row before publishing. Read the accepted
+            // event after settlement, as for the GraphQL mergedAt field.
+            let merged_at = if status.state == "merged" {
+                sqlx::query_scalar::<_, DateTime<Utc>>(
+                    "SELECT created_at FROM review_activity WHERE review_id=$1 AND action='accepted'",
+                )
+                .bind(self.id)
+                .fetch_optional(&app.db)
+                .await
+                .map_err(internal)?
+            } else {
+                None
+            };
+            let stamp = merged_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true));
+            body["merged_at"] = json!(stamp);
+        }
         body["user"] = json!({"can_merge":can_merge});
         Ok(Json(body))
     }
@@ -154,6 +179,32 @@ impl Row {
         )
         .await
     }
+    async fn latest_closer(&self, app: &App, anonymous: bool) -> WebResult<Value> {
+        // The last state event, not the last close, determines whether the actor still applies.
+        type Actor = (i64, String, String, Option<String>, bool, bool);
+        let actor: Option<Actor> = sqlx::query_as(&format!(
+            "SELECT u.api_id,u.username,
+                    CASE WHEN u.resource_bot AND $2 THEN '****' ELSE coalesce(u.display_name,u.username) END,
+                    {} AS public_email,u.blocked,
+                    coalesce(u.login_locked_until>statement_timestamp(),false)
+             FROM (SELECT author,action FROM resource_events
+                   WHERE review_id=$1 AND kind='state' ORDER BY id DESC LIMIT 1) e
+             JOIN accounts u ON u.username=e.author WHERE e.action='closed'",
+            super::profiles::PUBLIC_EMAIL
+        ))
+        .bind(self.api_id)
+        .bind(anonymous)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?;
+        let Some((id, username, name, email, blocked, locked)) = actor else {
+            return Ok(Value::Null);
+        };
+        let mut user = super::profiles::public_account(app, id, &username, name, email, blocked);
+        user["locked"] = Value::Bool(locked);
+        Ok(user)
+    }
+
     pub(super) async fn detail_at(
         &self,
         app: &App,
@@ -172,6 +223,13 @@ impl Row {
         );
         self.add_references(&mut body, project, None);
         body["author"]["bot"] = json!(self.author_bot);
+        if self.native_opened && status.archive.is_none() {
+            body["closed_by"] = if status.state == "closed" {
+                self.latest_closer(app, repo.actor.is_empty()).await?
+            } else {
+                Value::Null
+            };
+        }
         body["subscribed"] = json!(
             super::notifications::subscribed(
                 &app.db,
@@ -315,19 +373,64 @@ pub(super) async fn detail(
         result => result?,
     };
     let (project, repo) = super::open_repository(&app, actor, project)?;
-    let row = find_row(&app, project.id, iid)
-        .await
-        .map_err(|error| match error.0 {
-            StatusCode::NOT_FOUND => super::issues::item_missing(),
-            _ => error,
-        })?;
-    // Read the rebase state before the diff so a completed poll sees the
-    // version recorded by the push worker.
-    let (pending, failed) = super::rebase::status(&app, row.id).await?;
-    let Json(mut body) = row.detail(&app, &project, &repo).await?;
-    if query.include_rebase_in_progress {
-        body["rebase_in_progress"] = json!(pending);
+    full_detail(&app, &project, &repo, iid, Some(query)).await
+}
+
+// Sample the rebase before resolving the diff, so a completed poll sees the
+// published version. A title edit preserves an error, but closing or merging
+// clears it in CE. Compare the queue time, not the completion time, because
+// a job from the previous open period may finish after the review reopens.
+async fn full_detail(
+    app: &App,
+    project: &Project,
+    repo: &Repo,
+    iid: i64,
+    query: Option<DetailOptions>,
+) -> WebResult<Json<Value>> {
+    #[derive(sqlx::FromRow)]
+    struct Detail {
+        #[sqlx(flatten)]
+        row: Row,
+        rebase_pending: bool,
+        rebase_failed: bool,
+        first_contribution: Option<bool>,
     }
+
+    let detail: Detail = sqlx::query_as(&format!(
+        "SELECT {COLUMNS},
+            b.review_id IS NOT NULL AND b.completed_at IS NULL AS rebase_pending,
+            CASE WHEN b.failed THEN NOT EXISTS(
+                SELECT FROM resource_events e WHERE e.review_id=r.api_id AND e.kind='state'
+                AND e.action IN ('closed','merged') AND e.created_at>=b.queued_at
+            ) ELSE false END AS rebase_failed,
+            CASE WHEN $3 THEN NOT EXISTS (
+                SELECT FROM reviews prior
+                WHERE prior.project_id=r.project_id AND prior.author=r.author AND prior.id<>r.id
+                  AND (prior.imported_state='merged' OR EXISTS (
+                      SELECT FROM review_activity accepted
+                      WHERE accepted.review_id=prior.id AND accepted.action='accepted'))
+            ) END AS first_contribution
+         {FROM} LEFT JOIN review_rebases b ON b.review_id=r.id
+         WHERE r.project_id=$1 AND r.iid=$2"
+    ))
+    .bind(project.id)
+    .bind(iid)
+    .bind(query.is_some())
+    .fetch_optional(&app.db)
+    .await
+    .map_err(internal)?
+    .ok_or_else(super::issues::item_missing)?;
+    let Json(mut body) = detail.row.detail(app, project, repo).await?;
+    // Only detail GETs request this field. Merged requests use a frozen metric in CE.
+    if let Some(first) = detail.first_contribution
+        && matches!(body["state"].as_str(), Some("opened" | "closed"))
+    {
+        body["first_contribution"] = json!(first);
+    }
+    if query.is_some_and(|options| options.include_rebase_in_progress) {
+        body["rebase_in_progress"] = json!(detail.rebase_pending);
+    }
+    let failed = detail.rebase_failed && body["state"] == "opened";
     body["merge_error"] = json!(failed.then_some("Rebase failed. Please rebase locally."));
     Ok(Json(body))
 }
@@ -607,10 +710,7 @@ pub(super) async fn create(
     let (project, target_repo) = readable_repository(&app, &headers, &target.to_string()).await?;
     Ok((
         StatusCode::CREATED,
-        find_row(&app, project.id, review.iid)
-            .await?
-            .detail(&app, &project, &target_repo)
-            .await?,
+        full_detail(&app, &project, &target_repo, review.iid, None).await?,
     ))
 }
 #[derive(Deserialize)]
@@ -879,10 +979,7 @@ pub(super) async fn edit(
             return Err(bad_request("Supply a state change or metadata changes separately").into());
         }
     }
-    Ok(find_row(&app, project.id, iid)
-        .await?
-        .detail(&app, &project, &repo)
-        .await?)
+    Ok(full_detail(&app, &project, &repo, iid, None).await?)
 }
 
 #[derive(Default, Deserialize)]
@@ -1020,9 +1117,9 @@ pub(super) async fn merge(
             }
             error => error,
         })?;
-    row.detail(&app, &project, &repo)
-        .await
-        .map(IntoResponse::into_response)
+    let Json(mut body) = row.detail(&app, &project, &repo).await?;
+    body["merge_error"] = Value::Null;
+    Ok(Json(body).into_response())
 }
 
 #[derive(Default, Deserialize)]

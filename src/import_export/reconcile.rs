@@ -26,6 +26,8 @@ pub(crate) struct NoteRow {
     updated_at: Option<DateTime<Utc>>,
     internal: Option<bool>,
     thread_id: Option<String>,
+    #[sqlx(default)]
+    imported_discussion_id: Option<String>,
     resolved_at: Option<DateTime<Utc>>,
     resolved_by: Option<String>,
     #[sqlx(default)]
@@ -93,6 +95,7 @@ pub(crate) fn note(
                 && row.created_at == Some(note.created_at)
                 && row.updated_at == Some(note.updated_at)
                 && row.thread_id.as_ref() == thread
+                && row.imported_discussion_id == note.individual_discussion_id
                 && row.resolved_at == resolved_at
                 && row.resolved_by.as_ref() == resolver.map(|actor| &actor.username)
                 && row.position == position
