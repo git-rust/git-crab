@@ -226,9 +226,13 @@ fn review_branch(
     sha: &str,
     action: &str,
     branch: &str,
+    description: Option<&str>,
 ) -> String {
     let path = format!("/owner/history/-/commit/{sha}/{action}");
-    let form = format!("start_branch={branch}&create_merge_request=true");
+    let mut form = format!("start_branch={branch}&create_merge_request=true");
+    if description.is_some() {
+        form.push_str("&copy_merge_request_description=on");
+    }
     let (headers, _) = web(base, &path, owner, Some(&form), 303);
     let source = format!("{}-{}", action.replace('_', "-"), &sha[..8]);
     let url = headers
@@ -246,6 +250,10 @@ fn review_branch(
     assert!(url.contains(&format!("merge_request%5Btarget_branch%5D={branch}")));
     let (_, page) = web(base, url, owner, None, 200);
     assert!(page.contains(&source));
+    if let Some(text) = description {
+        assert!(url.contains("cherry_picked_merge_request_id="));
+        assert!(page.contains(text));
+    }
     web(base, &path, owner, Some(&form), 400);
     source
 }
@@ -323,8 +331,8 @@ fn commit_options_apply_cherry_pick_and_revert_on_separate_review_branches() {
             serde_json::from_str::<Value>(&names).unwrap(),
             json!(["feature"])
         );
-        let picked = review_branch(base, owner, sha, "cherry_pick", "main");
-        let reverted = review_branch(base, owner, sha, "revert", "feature");
+        let picked = review_branch(base, owner, sha, "cherry_pick", "main", None);
+        let reverted = review_branch(base, owner, sha, "revert", "feature", None);
         assert_eq!(
             get(&format!("commits/{picked}"))["parent_ids"],
             json!([original])
@@ -350,5 +358,96 @@ fn commit_options_apply_cherry_pick_and_revert_on_separate_review_branches() {
         assert!(html.contains("data-can-revert=\"false\""));
         web(base, &revert, owner, Some("start_branch=feature"), 403);
         assert_eq!(head("feature"), sha);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merged_request_offers_a_cherry_pick_of_the_recorded_result_to_writers() {
+    fixture(|base, scope, sha, owner, other| {
+        let post = |path: &str, data: Value| {
+            api(
+                base,
+                &format!("{scope}/{path}"),
+                owner,
+                "POST",
+                Some(data),
+                201,
+            )
+        };
+        let head = |branch: &str| {
+            api(
+                base,
+                &format!("{scope}/repository/branches/{branch}"),
+                owner,
+                "GET",
+                None,
+                200,
+            )["commit"]["id"]
+                .clone()
+        };
+        let initial = head("main");
+        post(
+            "repository/branches",
+            json!({"branch":"development","ref":"main"}),
+        );
+        let description = "Copy the guide to the release branch";
+        let mr = post(
+            "merge_requests",
+            json!({"source_branch":"feature","target_branch":"development","title":"Update guide","description":description}),
+        );
+        let path = format!("/owner/history/-/merge_requests/{}", mr["iid"]);
+        let widget = |user: &NamedTempFile| {
+            let (_, body) = web(base, &format!("{path}/widget.json"), user, None, 200);
+            let value: Value = serde_json::from_str(&body).unwrap();
+            value["current_user"]["can_cherry_pick_on_current_merge_request"]
+                .as_bool()
+                .unwrap()
+        };
+        assert!(!widget(owner));
+        let merged = api(
+            base,
+            &format!("{scope}/merge_requests/{}/merge", mr["iid"]),
+            owner,
+            "PUT",
+            Some(json!({"sha":sha,"should_remove_source_branch":false})),
+            200,
+        );
+        assert_eq!(merged["state"], "merged");
+        let result = merged["merge_commit_sha"].as_str().unwrap();
+        assert_eq!(head("development"), result);
+        let peer = api(base, "/api/v4/user", other, "GET", None, 200);
+        post("members", json!({"user_id":peer["id"],"access_level":20}));
+        for _ in 0..2 {
+            let (_, html) = web(base, &path, owner, None, 200);
+            assert!(html.contains("js-cherry-pick-commit-modal"));
+            assert!(html.contains(&format!("/owner/history/-/commit/{result}/cherry_pick")));
+            assert!(widget(owner));
+            let (_, html) = web(base, &path, other, None, 200);
+            assert!(!html.contains("js-cherry-pick-commit-modal"));
+            assert!(!widget(other));
+        }
+        let picked = review_branch(
+            base,
+            owner,
+            result,
+            "cherry_pick",
+            "main",
+            Some(description),
+        );
+        let file = api(
+            base,
+            &format!("{scope}/repository/files/docs%2Fqa%20scenario.txt?ref={picked}"),
+            owner,
+            "GET",
+            None,
+            200,
+        );
+        assert_eq!(file["content"], "b25lCg==");
+        assert_eq!(head("main"), initial);
+        assert_eq!(head("feature"), sha);
+        assert_eq!(head("development"), result);
+        api(base, &format!("{scope}/archive"), owner, "POST", None, 201);
+        assert!(!widget(owner));
     });
 }

@@ -328,10 +328,28 @@ impl View {
         }))
     }
 
+    fn cherry_pick_sha(&self) -> Option<&str> {
+        if self.state() != "merged"
+            || self.row.historical
+            || self.repo.actor.is_empty()
+            || self.repo.permission < Permission::Write
+        {
+            return None;
+        }
+        // A live branch may have moved or been deleted after merging.
+        self.state.merge_sha.as_deref()
+    }
+
     async fn widget(&self, app: &App) -> WebResult<Value> {
         let data = self.row.json(app, &self.project, self.state());
         let merge_allowed = !self.repo.actor.is_empty()
             && reviews::can_merge(&self.repo, &self.row.target_branch, self.repo.permission)?;
+        let can_pick = self.cherry_pick_sha().is_some()
+            && crate::v4::lifecycle::is_writable(
+                &mut *app.db.acquire().await.map_err(internal)?,
+                self.repo.id,
+            )
+            .await?;
         let can_remove = merge_allowed
             && self.row.source_api_id.is_none()
             && crate::protection::may_remove_source(&self.repo.path, &self.row.source_branch)
@@ -343,7 +361,7 @@ impl View {
             "default_merge_commit_message":self.row.default_merge_commit_message(&self.project_path,false),
             "default_merge_commit_message_with_description":self.row.default_merge_commit_message(&self.project_path,true),
             "available_auto_merge_strategies":[],
-            "current_user":{"can_remove_source_branch":can_remove},
+            "current_user":{"can_remove_source_branch":can_remove,"can_cherry_pick_on_current_merge_request":can_pick},
             "squash_enabled_by_default":self.project.squash_option.initial(None),
             "squash_readonly":matches!(self.project.squash_option,Policy::Never|Policy::Always),
             "squash_on_merge":data["squash_on_merge"],
@@ -828,6 +846,11 @@ impl View {
             &json!({"Show all activity":0,"Show comments only":1,"Show history only":2})
                 .to_string(),
         );
+        let pick_modal = self
+            .cherry_pick_sha()
+            .filter(|_| writable)
+            .map(|sha| super::stock_commit::change::modals(&self.project, sha, true))
+            .unwrap_or_default();
         let widget = self.widget_seed(app).await?;
         // The CE title component portals Code into the existing panel header.
         // Only offer checkout and downloads for a readable source project.
@@ -958,6 +981,7 @@ impl View {
   </div>
 </div>
 <div id="js-reviewer-drawer-portal"></div>
+{pick_modal}
 "##,
             author_id = self.row.author_id,
             draft = self.row.draft,

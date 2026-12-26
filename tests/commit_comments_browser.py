@@ -42,6 +42,41 @@ def commit_actions(tab, base, project, owner, main_sha):
         assert tip["commit"]["id"] == sha
 
 
+def merged_action(tab, base, owner):
+    def write(path, fields, method="POST"):
+        response = requests.request(method, base + "/api/v4/" + path, headers=owner, json=fields, timeout=10)
+        response.raise_for_status()
+        return response.json()
+
+    project = write("projects", {"name": "backport", "visibility": "private", "initialize_with_readme": True})
+    scope = f"projects/{project['id']}"
+    topic = write(scope + "/repository/commits", {
+        "start_branch": "main", "branch": "topic", "commit_message": "Update guide",
+        "actions": [{"action": "create", "file_path": "guide.txt", "content": "Synthetic fixture"}],
+    })
+    write(scope + "/repository/branches", {"branch": "development", "ref": "main"})
+    review = write(scope + "/merge_requests", {
+        "source_branch": "topic", "target_branch": "development", "title": "Update guide",
+    })
+    merged = write(scope + f"/merge_requests/{review['iid']}/merge", {
+        "sha": topic["id"], "should_remove_source_branch": False,
+    }, "PUT")
+    assert merged["state"] == "merged"
+    tab.goto(project["web_url"] + f"/-/merge_requests/{review['iid']}")
+    button = tab.get_by_test_id("cherry-pick-button")
+    expect(button).to_be_visible()
+    tab.reload()
+    expect(button).to_be_visible()
+    button.click()
+    tab.get_by_role("dialog").get_by_test_id("submit-commit").click()
+    expect(tab.get_by_test_id("issuable-form-title-field")).to_have_value("Update guide")
+    tab.get_by_test_id("issuable-create-button").click()
+    tab.wait_for_url(project["web_url"] + "/-/merge_requests/2")
+    details = requests.get(base + "/api/v4/" + scope + "/merge_requests/2", headers=owner, timeout=10).json()
+    assert details["source_branch"] == "cherry-pick-" + merged["merge_commit_sha"][:8]
+    assert details["target_branch"] == "main"
+
+
 def exercise(root):
     env = os.environ.copy()
     with smoke.cluster(root,env) as db:
@@ -84,6 +119,7 @@ def exercise(root):
                     "Authorization": smoke.auth("owner", tokens["owner"]),
                 }) as context:
                     commit_actions(context.new_page(), base, project, owner, commit["id"])
+                    merged_action(context.new_page(), base, owner)
                 tab = browser.new_page(locale="en-US")
                 tab.goto(url)
                 diff = tab.get_by_test_id("rd-diff-file")

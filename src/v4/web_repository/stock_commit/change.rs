@@ -4,6 +4,7 @@ use super::super::{resolve_sha, stock_merge_request};
 use crate::{
     App,
     access::{WebResult, internal, missing},
+    repository::{LIST_LIMIT, Repo},
     v4::{
         Project, bad_request,
         commit_preview::{self, Direction, Outcome},
@@ -64,6 +65,41 @@ struct ChangeForm {
     target_project_id: Option<i64>,
     start_branch: String,
     create_merge_request: Option<String>,
+    copy_merge_request_description: Option<String>,
+}
+
+// Several fast-forward merges can share a SHA. Use the oldest matching
+// review and pass just its numeric ID through the redirect, never its body.
+async fn picked_review(app: &App, repo: &Repo, sha: &str) -> WebResult<Option<i64>> {
+    let output = repo
+        .read(
+            &[
+                "for-each-ref",
+                "--points-at",
+                sha,
+                "--format=%(refname:strip=3)",
+                "refs/forge/merged/*/commit",
+                "refs/forge/merged/*/squash",
+                "refs/forge/merged/*/head",
+            ],
+            LIST_LIMIT,
+        )
+        .await?;
+    let ids = std::str::from_utf8(&output)
+        .map_err(internal)?
+        .lines()
+        .filter_map(|line| line.split_once('/')?.0.parse::<uuid::Uuid>().ok())
+        .collect::<Vec<_>>();
+    sqlx::query_scalar(
+        "SELECT api_id FROM reviews WHERE project_id=$1 AND id=ANY($2)
+        AND forge_merge_requests_available(project_id,$3) ORDER BY created_at,iid LIMIT 1",
+    )
+    .bind(repo.id)
+    .bind(ids)
+    .bind(&repo.actor)
+    .fetch_optional(&app.db)
+    .await
+    .map_err(internal)
 }
 
 async fn submit(
@@ -142,6 +178,14 @@ async fn submit(
             return Ok((StatusCode::BAD_REQUEST, message).into_response());
         }
     };
+    let picked_id = if review
+        && matches!(direction, Direction::Pick)
+        && input.copy_merge_request_description.is_some()
+    {
+        picked_review(&app, &repo, &sha).await?
+    } else {
+        None
+    };
     let new = publish_tree(
         &app,
         &repo,
@@ -160,11 +204,14 @@ async fn submit(
     .await?;
     let path = format!("/{}/{}/-", project.owner, project.name);
     let target = if review {
-        let query = url::form_urlencoded::Serializer::new(String::new())
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query
             .append_pair("merge_request[source_branch]", &destination)
-            .append_pair("merge_request[target_branch]", branch)
-            .finish();
-        format!("{path}/merge_requests/new?{query}")
+            .append_pair("merge_request[target_branch]", branch);
+        if let Some(id) = picked_id {
+            query.append_pair("cherry_picked_merge_request_id", &id.to_string());
+        }
+        format!("{path}/merge_requests/new?{}", query.finish())
     } else {
         format!("{path}/commit/{new}")
     };
