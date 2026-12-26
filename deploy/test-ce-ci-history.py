@@ -65,10 +65,10 @@ class Capture(unittest.TestCase):
             def wire(base, token, path, method="GET", *args, **kwargs):
                 if method == "DELETE":
                     retired.append((path, kwargs["expected"]))
-                elif path.endswith("/artifacts"):
+                    return None
+                if path.endswith("/artifacts"):
                     raise RuntimeError("end of tag control")
-                else:
-                    return next(replies)
+                return next(replies)
 
             coordinator = SimpleNamespace(open=lambda *a, **k: nullcontext(SimpleNamespace(status=202)))
             smoke = SimpleNamespace(api=lambda *a: (finish, b""))
