@@ -176,6 +176,15 @@ def operations(data, label, misses):
 
 def service_totals(row, side):
     samples = number(row["samples"], minimum=2, integer=True)
+    # The last snapshot is taken after a separate barrier. Every complete
+    # second before it must have its own poll, including client setup.
+    periodic = number(row["periodic_ms"], minimum=1, integer=True)
+    offsets = row["periodic_offsets_ms"]
+    require(isinstance(offsets, list) and len(offsets) == samples - 1 and periodic < row["elapsed_ms"]
+            and len(offsets) >= periodic // 1000, "incomplete process window")
+    for slot, offset in enumerate(offsets):
+        require(number(offset, integer=True) // 1000 == slot and offset <= periodic,
+                "invalid process sampling slot")
     hz = number(row["clock_ticks_per_second"], minimum=1, integer=True)
     services = row["services"]
     require(isinstance(services, dict) and SERVICES[side] <= services.keys(), "missing sampled service")
@@ -243,7 +252,7 @@ def resources(pair, obs, label, window, limits, misses):
         if db["deadlocks"]:
             misses.add(f"{prefix}.{side}.deadlocks")
         result[side] = {**numbers, "database": db, "elapsed_ms": pair[side]["elapsed_ms"],
-                        "samples": pair[side]["samples"]}
+                        "periodic_ms": pair[side]["periodic_ms"], "samples": pair[side]["samples"]}
     for key in ("cpu_ms", "mean_pss_bytes", "peak_pss_bytes"):
         if result["forge"][key] > result["ce"][key]:
             misses.add(f"{prefix}.{key}")
@@ -297,21 +306,20 @@ def assess(report, record, source_sha):
             if budget["passed"] is not True or budget["misses"] != []:
                 misses.add(f"{label}.e8_budget")
             measured.extend(operations(data, label, misses))
-            # E7 runs the families serially within each side. API active_ms is wall time
-            # for the whole client group. Both monitors continue until the slower side ends.
-            active = max(math.fsum(number(row["active_ms"]) for row in data["load"][side].values())
-                         for side in SIDES)
+            # E7 waits for both sides after each family. API active_ms is
+            # the wall time of the entire group at one concurrency level.
+            active = math.fsum(
+                max(math.fsum(number(data["load"][side][op]["active_ms"]) for op in family)
+                    for side in SIDES)
+                for family in PROFILE["operations"].values()
+            )
             for window in WINDOWS:
                 result = resources(data["resources"][window], record["rounds"][label][window],
                                    label, window, limits, misses)
-                # Process samplers stop periodic polling before the final barrier.
-                # Only bound the cadence during the known work, not the barrier wait.
-                duration = 60000 if window == "idle" else active
+                # E7 truncates the monotonic pre-barrier interval to whole milliseconds.
+                duration = 60000 if window == "idle" else math.floor(active)
                 for side in SIDES:
-                    measured_ms = result[side]["elapsed_ms"]
-                    require(0 < duration <= measured_ms
-                            and math.ceil(duration / 1000) + 1 <= result[side]["samples"] <= measured_ms // 1000 + 2,
-                            "incomplete process window")
+                    require(0 < duration <= result[side]["periodic_ms"], "incomplete process window")
                 windows.append(result)
         timing = recovery(report, record, misses)
     except (KeyError, TypeError, AttributeError, OverflowError) as error:

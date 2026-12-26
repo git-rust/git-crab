@@ -18,6 +18,7 @@ def sampled_services(side):
     for values in services.values():
         values.update(mean_pss_bytes=size * 1024, peak_pss_bytes=size * 1024)
     return {"elapsed_ms": 60010, "samples": 61, "clock_ticks_per_second": 100, "services": services,
+            "periodic_ms": 60000, "periodic_offsets_ms": list(range(0, 60000, 1000)),
             "total": {key: sum(row[key] for row in services.values()) for key in c.COUNTERS}}
 
 
@@ -383,6 +384,56 @@ class Capacity(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.evaluate()
             op["active_ms"] = active
+
+    def test_periodic_slots_include_setup_and_exclude_the_final_barrier(self):
+        resources = self.report["rounds"]["B"]["resources"]
+        for window in c.WINDOWS:
+            for side in c.SIDES:
+                row = resources[window][side]
+                # Each total is still plausible. A missing slot during setup
+                # cannot be covered by a second poll in the following slot.
+                for bad in (11000, 9999, 10_000.0, True, None):
+                    row["periodic_offsets_ms"][10] = bad
+                    with self.subTest(window=window, side=side, bad=bad), self.assertRaises(ValueError):
+                        self.evaluate()
+                row["periodic_offsets_ms"][10] = 10007
+                self.assertEqual(self.evaluate()["status"], "within_profile")
+                for field in ("periodic_ms", "periodic_offsets_ms"):
+                    old = row.pop(field)
+                    with self.subTest(missing=field), self.assertRaises(ValueError):
+                        self.evaluate()
+                    row[field] = old
+                # The last second is entirely missing despite enough snapshots
+                # to cover just the reported operation durations under load.
+                row["periodic_offsets_ms"].pop()
+                row["samples"] -= 1
+                with self.assertRaises(ValueError):
+                    self.evaluate()
+                resources[window][side] = sampled_services(side)
+        obs = self.record["rounds"]["B"]["load"]
+        obs.update(elapsed_ms=62100, samples=64)
+        for side in c.SIDES:
+            obs["database"][side]["samples"] = 64
+            resources["load"][side].update(elapsed_ms=62100, periodic_ms=60025)
+        # A long final barrier adds one boundary sample, no periodic polls.
+        self.assertEqual(self.evaluate()["status"], "within_profile")
+        row = resources["load"]["forge"]
+        row["periodic_offsets_ms"].append(60022)
+        row["samples"] += 1
+        self.assertEqual(self.evaluate()["status"], "within_profile")
+        for bad in (60021, 62100, 62101, None, 60025.0):
+            row["periodic_ms"] = bad
+            with self.subTest(stop=bad), self.assertRaises(ValueError):
+                self.evaluate()
+
+    def test_load_window_must_cover_the_slowest_side_of_each_family(self):
+        # Each side separately fits in one minute. The driver waits for
+        # both Git clients before starting the API clients.
+        load = self.report["rounds"]["A"]["load"]
+        load["ce"]["git.https.clone"]["active_ms"] = 30000
+        load["forge"]["api.history.c4"]["active_ms"] = 30000
+        with self.assertRaises(ValueError):
+            self.evaluate()
 
     def test_signals_are_ordered_by_measurement_and_require_offsets(self):
         obs = self.record["rounds"]["A"]["load"]

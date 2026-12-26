@@ -37,6 +37,12 @@ readiness for the last sample. The driver schedules that sample for both
 processes at the same time. Each sampler reports its actual elapsed time.
 E8 rejects the resource comparison if the windows differ by 100 ms or more.
 
+The monotonic clock records each periodic snapshot's start in
+`periodic_offsets_ms` and the start of the final barrier wait in
+`periodic_ms`. The final snapshot at `elapsed_ms` contributes to `samples`
+and PSS aggregates. The [capacity evaluator](../e8/capacity.md) uses the
+offsets to detect duplicated or missing seconds before the barrier.
+
 ## Interrupted measurements
 
 When either client fails during a load phase, the driver stops both resource

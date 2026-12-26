@@ -235,6 +235,17 @@ echo '{"fixture":true}'
             file.write_text(json.dumps(bound | change))
             with self.assertRaises(ValueError):
                 sample.collect(self.root, c.template())
+        # A complete sidecar bound to the right resource bytes can still
+        # contain a gap. Replace the 30th second with another poll in slot 31.
+        row = self.report['rounds']['B']['resources']['load']['forge']
+        row['periodic_offsets_ms'][30] = 31001
+        raw = json.dumps(row).encode()
+        (results / 'forge-load.json').write_bytes(raw)
+        hashes['forge'] = hashlib.sha256(raw).hexdigest()
+        final.write_text(json.dumps(self.report))
+        file.write_text(json.dumps(bound))
+        with self.assertRaisesRegex(ValueError, 'invalid process sampling slot'):
+            sample.collect(self.root, c.template())
         file.rename(file.with_suffix('.partial.json'))
         with self.assertRaises(FileNotFoundError):
             sample.collect(self.root, c.template())

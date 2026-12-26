@@ -177,11 +177,18 @@ timed queue p95 enters the comparison.
 
 The cgroup observer and both databases must cover every scheduled slot.
 Their shared interval and the two E7 process intervals must differ by less
-than 100 ms. Process samplers stop periodic polling before the final
-barrier. The evaluator bounds their counts using the 60-second idle phase
-or the longer of the two totals for timed work. It uses API group wall
-time once per concurrency level. These aggregates cannot identify gaps
-during unreported client setup or the wait for the final barrier.
+than 100 ms. For each E7 process sampler, `periodic_ms` is the elapsed
+time before waiting at the final barrier. The array `periodic_offsets_ms`
+records the start of each poll from the monotonic clock. Each full second
+of that interval must contain one poll, including client setup. The last
+partial second may contain one poll if it started before the stop signal.
+Only the final boundary snapshot is outside the array. A new capture is
+required for records made before E7 recorded these offsets.
+
+The periodic phase must cover at least 60 seconds at idle. Under load the
+driver waits for both clients after each family. The evaluator sums the
+slower side's elapsed work for each family as a lower bound on that phase.
+It counts API group wall time once per concurrency level.
 
 Both collection and evaluation check the E7 process breakdown for every
 window. Each side must include the runner, edge proxy, registry and TCP
