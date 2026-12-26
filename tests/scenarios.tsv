@@ -276,6 +276,7 @@ merge_request_bulk	tests/merge_request_bulk.py	manual	1	merge-request-bulk	temp	
 merge_request_forms	tests/merge_request_forms.py	manual	1	merge-request-forms	temp	browser,local	-	-
 merge_request_list	tests/merge_request_list.py	manual	1	merge-request-list	temp	browser,local,python-gitlab	-	-
 merge_source	tests/merge_source.py	manual	1	merge-source	temp	local,python-gitlab	-	-
+merge_support	tests/merge_support.py	helper	0	merge-support	caller	browser	merge_methods	-
 milestones	tests/milestones.py	helper	0	milestones	caller	python	smoke	-
 mr_performance	tests/mr_performance.py	manual	1	mr-performance	external	git	-	--base <base> --label <label> --output <output>
 mr_push_options	tests/mr_push_options.py	manual	1	mr-push-options	temp	local,ssh	-	-
@@ -336,7 +337,7 @@ smoke	tests/smoke.py	existing	17	smoke	temp	local,ssh	-	-
 smoke.packaged	tests/smoke.py	packaged	19	api-client/browser	temp	local,ssh,browser,python-gitlab	-	--browser --gitlab-client
 snippets_browser	tests/snippets_browser.py	manual	1	snippets-browser	temp	browser,local	-	-
 source_archives	tests/source_archives.py	manual	1	source-archives	temp	browser,git-lfs,local,python-gitlab,requests	-	-
-squash_merge	tests/squash_merge.py	manual	1	squash-merge	temp	browser,local,python-gitlab	-	-
+squash_merge	tests/squash_merge.py	manual	1	squash-merge	temp	browser,local,python-gitlab	-	--browser
 squash_policy	tests/squash_policy.py	manual	1	squash-policy	temp	browser,local,python-gitlab	-	-
 ssh_key_lifecycle	tests/ssh_key_lifecycle.py	manual	1	ssh-key-lifecycle	external	baseline,browser,git-lfs,local,python-gitlab,ssh	-	--old <old>
 ssh_keys_browser	tests/ssh_keys_browser.py	manual	1	ssh-keys-browser	temp	browser,local,ssh	-	-
