@@ -145,7 +145,10 @@ fn reopen_precedes_metadata_and_failed_items_can_be_retried() {
                 json!({"previous":2,"current":1})
             );
         }
-        assert_eq!(events[2]["object_attributes"]["milestone_id"], milestone["id"]);
+        assert_eq!(
+            events[2]["object_attributes"]["milestone_id"],
+            milestone["id"]
+        );
         assert!(events[2]["changes"].get("state_id").is_none());
         assert_eq!(
             events[2]["changes"]["milestone_id"],
