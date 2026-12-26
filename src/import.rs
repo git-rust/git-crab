@@ -489,19 +489,19 @@ async fn execute(db: &PgPool, options: RepositoryOptions) -> Result<Vec<u8>> {
         crate::namespaces::valid_path(owner) && valid_name(name),
         "invalid owner or project name"
     );
-    let restricted: bool = sqlx::query_scalar(
-        "SELECT coalesce(a.blocked,false) OR EXISTS(SELECT FROM gitlab_account_imports i
-            WHERE i.username=n.personal_owner AND i.restricted)
-         FROM namespaces n LEFT JOIN accounts a ON a.username=n.personal_owner WHERE n.full_path=$1"
-    )
-    .bind(owner)
-    .fetch_optional(db)
-    .await?
-    .context("unknown owner")?;
-    ensure!(
-        verify || !restricted,
-        "restricted account cannot own an imported project"
-    );
+    if dry_run || verify {
+        // A snapshot preview needs no account data. Check owner eligibility
+        // under lock on every write, including reservation and publication.
+        sqlx::query("SELECT 1 FROM namespaces WHERE full_path=$1")
+            .bind(owner)
+            .fetch_optional(db)
+            .await?
+            .context("unknown owner")?;
+    } else {
+        let mut tx = db.begin().await?;
+        check_owner(&mut tx, owner).await?;
+        tx.commit().await?;
+    }
     let policy = Policy::from_export(protection).await?;
     let policy = policy.as_ref();
     let storage = storage_path(&repos)?;
