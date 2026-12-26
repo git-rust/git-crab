@@ -608,6 +608,8 @@ pub(crate) async fn change_member(
                 ON CONFLICT(project_id,username) DO UPDATE SET role=excluded.role,
                 created_by_id=CASE WHEN forge_membership_active(members.expires_at)
                                    THEN members.created_by_id ELSE excluded.created_by_id END,
+                created_at=CASE WHEN forge_membership_active(members.expires_at)
+                                THEN members.created_at ELSE excluded.created_at END,
                 expires_at=CASE WHEN $5 OR NOT forge_membership_active(members.expires_at)
                                 THEN excluded.expires_at ELSE members.expires_at END
                 WHERE $6 OR NOT forge_membership_active(members.expires_at)",

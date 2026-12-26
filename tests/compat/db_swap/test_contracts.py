@@ -1,5 +1,6 @@
 """Offline v4 projection checks with synthetic values only."""
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,12 +15,15 @@ import workload
 class TestContracts(unittest.TestCase):
     def test_seed_and_replay_coverage(self):
         names = {"git.ssh.register", "git.ssh.revoke"}
+        expected = json.loads(Path(__file__).with_name("cases.json").read_text())
         with tempfile.TemporaryDirectory() as root, patch.object(workload, "exercise", return_value=True):
             for phase in ("seed", "replay"):
                 fixture = Fixture()
                 workload.run(fixture, Path(root), phase)
                 git_ops._api(fixture, workload.FULL_PATH, "main-id", "topic-id")
                 names.update(fixture.calls)
+                project_cases = {k for k in fixture.checks.keys() | fixture.calls.keys() if k.startswith("projects.")}
+                self.assertEqual(project_cases, {k for k in expected[phase] if k.startswith("projects.")})
         self.assertEqual(names, contracts.RESPONSES.keys() | contracts.NO_CONTENT | contracts.DENIALS)
         for case in contracts.RESPONSES:
             with self.subTest(case=case):
@@ -54,6 +58,14 @@ class TestContracts(unittest.TestCase):
                          ["$[1].author.username expected string"])
         self.assertEqual(contracts.validate("issues.page.4", 200, []), [])
         self.assertEqual(contracts.validate("issues.page.1", 200, {}), ["$ expected array"])
+
+        reader = {"id": 2, "username": "reader", "name": "Reader", "state": "active",
+                  "web_url": "/reader", "access_level": 20, "expires_at": None}
+        creator = note["author"] | {"public_email": None, "avatar_url": None, "locked": False}
+        self.assertEqual(contracts.validate("projects.grant", 201, reader), ["$.created_by missing"])
+        self.assertEqual(contracts.validate("projects.grant", 201, reader | {"created_by": creator}), [])
+        invalid = reader | {"created_by": creator | {"id": True}}
+        self.assertEqual(contracts.validate("projects.grant", 201, invalid), ["$.created_by.id expected integer"])
 
     def test_empty_delete_and_error_envelopes(self):
         self.assertEqual(contracts.validate("auth.revoke", 204, None), [])

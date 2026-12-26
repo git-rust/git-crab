@@ -5,6 +5,7 @@ pub(super) use web::group_page;
 use super::{
     PROJECT_MEMBERSHIP, Pagination, bad_request, find_from_connection,
     issues::{Context, snapshot},
+    profiles::{PUBLIC_EMAIL, public_account},
 };
 use crate::membership::{Expiry, expiry};
 use crate::{
@@ -69,9 +70,11 @@ struct Member {
     creator_id: Option<i64>,
     creator_username: Option<String>,
     creator_name: Option<String>,
+    creator_email: Option<String>,
+    creator_locked: bool,
 }
 impl Member {
-    fn json(&self, app: &App) -> Value {
+    fn json(self, app: &App) -> Value {
         let mut member = super::profiles::basic(app, self.id, &self.username);
         member["name"] = json!(self.name);
         member["access_level"] = json!(self.access_level);
@@ -79,14 +82,14 @@ impl Member {
             member["created_at"] =
                 json!(created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
         }
-        member["expires_at"] = json!(self.expires_at);
         if let (Some(id), Some(username), Some(name)) =
-            (self.creator_id, &self.creator_username, &self.creator_name)
+            (self.creator_id, self.creator_username, self.creator_name)
         {
-            let mut creator = super::profiles::basic(app, id, username);
-            creator["name"] = json!(name);
+            let mut creator = public_account(app, id, &username, name, self.creator_email, false);
+            creator["locked"] = json!(self.creator_locked);
             member["created_by"] = creator;
         }
+        member["expires_at"] = json!(self.expires_at);
         member
     }
 }
@@ -101,10 +104,25 @@ const FROM: &str = "FROM project_membership p JOIN accounts a ON a.username=p.ac
 // must never expose an expired grant or an invited group's membership.
 const DIRECT: &str = "LEFT JOIN members m ON m.project_id=p.id AND m.username=p.actor
      AND forge_project_member_level(m.role)=p.direct_level AND forge_membership_active(m.expires_at)";
-const CREATOR: &str =
-    "LEFT JOIN accounts c ON c.api_id=m.created_by_id AND NOT c.blocked AND NOT c.resource_bot";
-const ACCOUNT: &str = "a.api_id AS id,a.username,coalesce(a.display_name,a.username) AS name,
-    c.api_id AS creator_id,c.username AS creator_username,coalesce(c.display_name,c.username) AS creator_name";
+const CREATOR: &str = "LEFT JOIN accounts u ON u.api_id=m.created_by_id AND NOT u.blocked";
+
+// The project membership check grants access to the direct source only.
+// Do not disclose a group bot's display name to readers outside its private group.
+fn accounts() -> String {
+    format!(
+        "a.api_id AS id,a.username,coalesce(a.display_name,a.username) AS name,
+         u.api_id AS creator_id,u.username AS creator_username,
+         CASE WHEN u.resource_bot AND NOT EXISTS (
+             SELECT FROM resource_token_bots b LEFT JOIN namespaces n ON n.id=b.namespace_id
+             WHERE b.username=u.username AND (b.project_id=m.project_id OR n.visibility='public'
+                 OR (n.visibility='internal' AND forge_can_read_internal($3))
+                 OR EXISTS(SELECT FROM namespace_membership h WHERE h.namespace_id=n.id AND h.actor=$3))
+         ) THEN '****' ELSE coalesce(u.display_name,u.username) END AS creator_name,
+         CASE WHEN NOT u.resource_bot THEN {PUBLIC_EMAIL} END AS creator_email,
+         coalesce(u.login_locked_until>statement_timestamp(),false) AS creator_locked"
+    )
+}
+
 // CE prefers the direct membership even when a group grants higher access.
 // Personal owners and share-only access have no matching membership here.
 const CREATED_AT: &str = "CASE WHEN p.direct_level IS NOT NULL THEN m.created_at
@@ -139,13 +157,15 @@ pub(super) async fn list(
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
+    let account = accounts();
     let members: Vec<Member> = sqlx::query_as(&format!(
-        "SELECT {ACCOUNT},{CREATED_AT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at
+        "SELECT {account},{CREATED_AT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at
         {FROM} {DIRECT} {CREATOR} {filter}
-        ORDER BY a.username LIMIT $3 OFFSET $4"
+        ORDER BY a.username LIMIT $4 OFFSET $5"
     ))
     .bind(project.id)
     .bind(query)
+    .bind(actor)
     .bind(i64::from(page.size))
     .bind(page.offset() as i64)
     .fetch_all(&mut *tx)
@@ -155,7 +175,10 @@ pub(super) async fn list(
     page.response(
         &app.origin,
         &uri,
-        members.iter().map(|member| member.json(&app)).collect(),
+        members
+            .into_iter()
+            .map(|member| member.json(&app))
+            .collect(),
         total as u64,
     )
 }
@@ -171,12 +194,14 @@ pub(super) async fn get(
     let project = find_from_connection(&mut *tx, &actor, &id, PROJECT_MEMBERSHIP).await?;
     let level = scope.level();
     let all = scope.0;
+    let account = accounts();
     let member: Member = sqlx::query_as(&format!(
-        "SELECT {ACCOUNT},{CREATED_AT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at
+        "SELECT {account},{CREATED_AT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at
         {FROM} {DIRECT} {CREATOR} WHERE p.id=$1 AND {level} IS NOT NULL AND a.api_id=$2"
     ))
     .bind(project.id)
     .bind(user)
+    .bind(actor)
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?
@@ -362,12 +387,15 @@ async fn modify(
     let out = if deleted {
         None
     } else {
+        let account = accounts();
         let row: Member = sqlx::query_as(&format!(
-            "SELECT {ACCOUNT},m.created_at,m.expires_at,forge_project_member_level(m.role) AS access_level
-             FROM members m JOIN accounts a ON a.username=m.username {CREATOR} WHERE m.project_id=$1 AND a.api_id=$2"
+            "SELECT {account},m.created_at,m.expires_at,forge_project_member_level(m.role) AS access_level
+             FROM members m JOIN accounts a ON a.username=m.username
+             {CREATOR} WHERE m.project_id=$1 AND a.api_id=$2"
         ))
         .bind(ctx.project.id)
         .bind(uid)
+        .bind(&ctx.actor)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
