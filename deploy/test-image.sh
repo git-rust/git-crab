@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Test only a new Compose project with throwaway volumes and a random password.
 set -euo pipefail
+umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 : "${GITCRAB_IMAGE:?Provide a local image to test}"
-export GITCRAB_DB_PASSWORD GITCRAB_HTTP_PORT=13030
+export GITCRAB_DB_PASSWORD GITCRAB_HTTP_PORT
+GITCRAB_HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 GITCRAB_DB_PASSWORD=$(openssl rand -hex 32)
 unset COMPOSE_PROFILES GITCRAB_PUBLIC_URL
 project="gitcrab-smoke-$(openssl rand -hex 10)"
@@ -48,13 +50,21 @@ status=$(printf '%s' "$password" | curl -fsS -o /dev/null -w '%{http_code}' \
 [[ $(curl -fsS -o /dev/null -w '%{http_code}' -b "$tmp/cookies" "$base/-/user_settings/profile") == 200 ]]
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0
 GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'imagecheck:%s' "$token" | base64 -w0)"
-curl -fsS --user "imagecheck:$token" --json '{"name":"demo"}' "$base/api/projects" >/dev/null
+printf '%s\n' "$GIT_CONFIG_VALUE_0" > "$tmp/headers"
+curl -fsS -H "@$tmp/headers" "$base/api/account" | jq -e 'has("ssh") and .ssh == null' >/dev/null
+curl -fsS -H "@$tmp/headers" --json '{"name":"demo"}' "$base/api/projects" >/dev/null
 repo="$base/imagecheck/demo.git"
 git -C "$tmp" init --quiet -b main
 printf 'persistent\n' > "$tmp/README.md"
 git -C "$tmp" add README.md
 git -C "$tmp" -c user.name=Test -c user.email=ci@example.test commit -qm 'Persistence check'
 git -C "$tmp" push "$repo" HEAD:main
+curl -fsS -H "@$tmp/headers" "$base/api/v4/projects/imagecheck%2Fdemo" |
+    jq -e 'has("ssh_url_to_repo") and .ssh_url_to_repo == null' >/dev/null
+curl -fsS -b "$tmp/cookies" "$base/imagecheck/demo" > "$tmp/project"
+grep -q 'data-ssh-url=""' "$tmp/project"
 "${compose[@]}" down
 start
 [[ $(git ls-remote "$repo" refs/heads/main | cut -f1) == "$(git -C "$tmp" rev-parse HEAD)" ]]
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+python3 -B deploy/image_ssh.py

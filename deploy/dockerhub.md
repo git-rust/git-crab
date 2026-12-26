@@ -26,6 +26,8 @@ Compose stores PostgreSQL and Git repositories in separate named volumes. Keep t
 
 The image includes the GitLab CE frontend and stores its notices under `/usr/share/doc/gitcrab`. To mount an external asset package, follow the [CE asset guide](../docs/ce-assets.md) and add the [read-only override](../compose.ce-assets.yaml).
 
+Releases containing the [Git SSH overlay](../compose.hub-ssh.yaml) support opt-in SSH. See [routing, key verification and rollback](git-ssh.md) before publishing a Git port.
+
 ## Choose a published alpha
 
 For a [verified release](../docs/releasing.md#verify-a-download), replace the first two assignments above with the following lines. Set `repo=ghcr.io/git-rust/git-crab` to use GHCR. Take the Compose file and image from the same commit.
