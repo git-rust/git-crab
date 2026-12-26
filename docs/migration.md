@@ -198,7 +198,9 @@ Commands with `--dry-run` or `--verify-target`, `audit-project-export` and `chec
 
 A preview leaves rows, ID sequences, Git refs and the repository storage unchanged when it succeeds, fails or gets killed. It copies repositories into `TMPDIR`, which needs enough free space and must be outside the source and target storage. A killed preview can leave a `forge-preview-*` directory there. Remove it by hand.
 
-A merge request preview locks the review and comment tables until it finishes, so comments on a running server wait for it. Preview large imports with GitCrab offline. For `import-repository --dry-run`, a database role with `SELECT` on `namespaces`, `projects` and `_sqlx_migrations` is enough.
+A merge request preview locks the review and comment tables until it finishes, so comments on a running server wait for it. Preview large imports with GitCrab offline.
+
+For `import-repository --dry-run`, grant the preview role `SELECT` on `namespaces`, `projects` and `_sqlx_migrations`. To preserve project IDs with `--preserve-source-instance` and `--preserve-source-project-id`, also grant `SELECT` on `gitlab_repository_import_projects`. The preview checks this table for existing ID reservations.
 
 ## Import a repository
 
