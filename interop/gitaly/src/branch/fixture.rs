@@ -58,7 +58,7 @@ pub(super) fn timestamp() -> wire::Timestamp {
     }
 }
 
-fn git(path: &Path) -> Command {
+pub(super) fn git(path: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .env_clear()
@@ -76,7 +76,10 @@ fn git(path: &Path) -> Command {
     command
 }
 
+type Hook = Arc<dyn Fn(&Path, &str, &[u8]) -> i32 + Send + Sync>;
+
 pub(super) struct Fixture {
+    hook: Hook,
     route: Arc<Route>,
     calls: Arc<Mutex<Vec<String>>>,
     pub main: String,
@@ -114,6 +117,7 @@ impl Fixture {
         });
         let mut fixture = Self {
             route,
+            hook: Arc::new(|_, _, _| 0),
             calls: Default::default(),
             main: String::new(),
             topic: String::new(),
@@ -200,6 +204,10 @@ impl Fixture {
         assert_eq!(self.git(&["ls-tree", oid]), format!("{main}\n{topic}"));
     }
 
+    pub fn on_hook(&mut self, hook: impl Fn(&Path, &str, &[u8]) -> i32 + Send + Sync + 'static) {
+        self.hook = Arc::new(hook);
+    }
+
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
@@ -210,12 +218,18 @@ impl Fixture {
 
     pub async fn call(&self, path: &str, body: Body) -> Response<Incoming> {
         let calls = self.calls.clone();
+        let inspect = self.hook.clone();
+        let path = self.route.repository.clone();
         let connector = tower::service_fn(move |_: Uri| {
             let calls = calls.clone();
+            let inspect = inspect.clone();
+            let path = path.clone();
             async move {
                 let (client, server) = UnixStream::pair()?;
                 let hook = service_fn(move |request: Request<Incoming>| {
                     let calls = calls.clone();
+                    let inspect = inspect.clone();
+                    let path = path.clone();
                     async move {
                         let method = request
                             .uri()
@@ -223,10 +237,11 @@ impl Fixture {
                             .strip_prefix("/gitaly.HookService/")
                             .expect("operation forwarded upstream")
                             .to_owned();
-                        request.into_body().collect().await.unwrap();
+                        let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                        let value = inspect(&path, &method, &bytes);
                         calls.lock().unwrap().push(method);
                         let reply = HookResponse {
-                            exit_status: Some(ExitStatus { value: 0 }),
+                            exit_status: Some(ExitStatus { value }),
                             ..Default::default()
                         };
                         Ok::<_, Infallible>(grpc_response(frame(reply).unwrap(), "0", false))

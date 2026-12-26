@@ -14,6 +14,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 mod fixture;
 pub(crate) mod merge;
 pub(crate) mod squash;
+#[cfg(test)]
+mod tag_tests;
 
 pub const CREATE: &str = "/gitaly.OperationService/UserCreateBranch";
 pub const FAST_FORWARD: &str = "/gitaly.OperationService/UserFFBranch";
