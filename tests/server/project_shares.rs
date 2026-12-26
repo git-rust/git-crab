@@ -159,7 +159,9 @@ fn empty_project_readme_is_explicit_null_for_code_readers() {
                 assert_eq!(row.get("readme_url"), Some(&json!(null)));
             };
             check(project);
-            check(&api(base, &path, owner, "GET", None, 200));
+            let full_path = project["path_with_namespace"].as_str().unwrap();
+            let by_name = format!("/api/v4/projects/{}", full_path.replace('/', "%2F"));
+            check(&api(base, &by_name, owner, "GET", None, 200));
             api(base, &path, reader, "GET", None, 404);
             let peer = api(base, "/api/v4/user", reader, "GET", None, 200);
             api(
@@ -172,6 +174,18 @@ fn empty_project_readme_is_explicit_null_for_code_readers() {
             );
             check(&api(base, &path, reader, "GET", None, 200));
             check(&api(base, &path, owner, "GET", None, 200));
+
+            // A Guest can still see the project, but not repository metadata.
+            api(
+                base,
+                &format!("{path}/members/{}", peer["id"]),
+                owner,
+                "PUT",
+                Some(json!({"access_level":10})),
+                200,
+            );
+            let guest = api(base, &path, reader, "GET", None, 200);
+            assert!(guest.get("readme_url").is_none());
         },
     );
 }
