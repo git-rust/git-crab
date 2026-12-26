@@ -217,7 +217,8 @@ impl Run<'_> {
                 "SELECT s FROM ci_secure_files s WHERE s.project_id=$1 AND ciphertext IS NOT NULL AND source_project IS NOT NULL"
             }
             Data::GenericPackages | Data::NpmPackages => {
-                "SELECT p,r,
+                // Registry GET updates last_downloaded_at, including the operator's byte check.
+                "SELECT to_jsonb(p)-'last_downloaded_at' AS p,r,
                 ARRAY(SELECT (f.id,f.path,sha256(f.data),f.sha256,f.created_at,f.pending_delete_at,i.source_file)
                       FROM generic_package_files f LEFT JOIN gitlab_generic_package_file_imports i ON i.file_id=f.id
                       WHERE f.package_id=p.id ORDER BY f.id) AS files,

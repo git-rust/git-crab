@@ -256,7 +256,7 @@ npm_registry:
         assert peer_status == 200
         rest('/members', 'POST', {'user_id': peer_user['id'], 'access_level': 20}, 201)
         assert view(peer)['dist-tags'] == metadata['dist-tags']
-        assert fetch(tarball, peer)[0] == 200
+        assert fetch(tarball, peer) == (200, archive)
         publish(package_name, '3.0.0', 'forbidden', dependency=True, expected=False, credential=peer)
         assert not visible('3.0.0')
         install(package_name, '1.1.0', 'current', peer)
@@ -302,7 +302,19 @@ npm_registry:
         if args.runner:
             exercise_runner()
 
+        # Previously authorized URLs and a fresh npm cache must respect revocation.
+        tags_before_revocation = view()['dist-tags']
+        rest(f"/members/{peer_user['id']}", 'DELETE', expected=204)
+        for url in (metadata_url, dist_tags, tarball):
+            assert fetch(url, peer)[0] in (401, 403, 404)
+        denied = root / 'revoked'
+        denied.mkdir()
+        npm(denied, 'view', package_name + '@1.1.0', 'version', credential=peer, expected=False)
+        assert fetch(tarball, token) == (200, archive)
+        assert view()['dist-tags'] == tags_before_revocation
+
         return {'npm': subprocess.check_output([args.npm, '--version'], text=True).strip(),
+                'revoked_member_denied_metadata_tags_and_tarball': True,
                 'scoped_publish_and_latest_tag_move': True, 'prerelease_tag_install': True,
                 'transitive_install_from_same_registry': True,
                 'sha1_matches_the_download': True,

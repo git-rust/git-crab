@@ -64,8 +64,8 @@ impl Options {
     }
 
     /// Check everything that needs no database, so that a mistake leaves the target untouched.
-    pub(crate) fn approve(&self) -> Result<Source> {
-        let source = Source::read(&self.manifest, &self.approved_sha256, &self.snapshot)?;
+    pub(crate) async fn approve(&self) -> Result<Source> {
+        let source = Source::read(&self.manifest, &self.approved_sha256, &self.snapshot).await?;
         // Only the target knows which users of the snapshot it keeps blocked.
         self.check_member_decisions(&source, |_| true)?;
         if let Some(report) = &self.report {
