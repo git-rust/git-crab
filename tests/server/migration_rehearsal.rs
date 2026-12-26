@@ -1,7 +1,7 @@
-#[path = "migration_rehearsal/companions.rs"]
-mod companions;
 #[path = "migration_rehearsal/access.rs"]
 mod access;
+#[path = "migration_rehearsal/companions.rs"]
+mod companions;
 #[path = "migration_rehearsal/rollback.rs"]
 mod rollback;
 
