@@ -149,6 +149,29 @@ fn imports_bare_git_repositories_with_read_only_previews_and_safe_retries() {
     assert_eq!(pin.len(), 64);
     assert!(pin.bytes().all(|byte| byte.is_ascii_hexdigit()));
     assert_eq!(plan(&fresh_storage)["snapshot_sha256"], pin);
+    sql(
+        dsn,
+        "GRANT SELECT ON gitlab_repository_import_projects TO import_preview",
+    );
+    let preserved: Value = serde_json::from_slice(&checked(
+        import(&source, &fresh_storage, "archived", &reader_dsn).args([
+            "--dry-run",
+            "--preserve-source-instance",
+            "ce-lab",
+            "--preserve-source-project-id",
+            "42",
+        ]),
+    ))
+    .unwrap();
+    assert_eq!(preserved["project_id"], 42);
+    assert_eq!(preserved["source_instance"], "ce-lab");
+    assert_eq!(preserved["default_branch"], preview["default_branch"]);
+    assert_eq!(preserved["refs"], preview["refs"]);
+    assert_ne!(preserved["snapshot_sha256"], pin);
+    sql(
+        dsn,
+        "REVOKE SELECT ON gitlab_repository_import_projects FROM import_preview",
+    );
     assert!(!fresh_storage.parent().unwrap().exists());
     assert_eq!(project_exists(), 404);
     assert_eq!(project_count(), "0");

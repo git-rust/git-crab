@@ -332,7 +332,16 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         .preferred_language
         .get_or_insert_with(|| "en".into());
     profile.fill_entity(&mut user, true);
-    Ok(Json(user))
+    Ok(profile_response(user))
+}
+
+// CE user_details.github is non-null and defaults to an empty string.
+// Leave directory entries, admin writes and stored profile data unchanged.
+fn profile_response(mut user: Value) -> Json<Value> {
+    if user.get("github").is_none() {
+        user["github"] = json!("");
+    }
+    Json(user)
 }
 
 #[derive(FromRow)]
@@ -369,7 +378,7 @@ pub(super) async fn get(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    Ok(Json(visible_account(&app, id, account)))
+    Ok(profile_response(visible_account(&app, id, account)))
 }
 
 pub(super) async fn admin_account(
