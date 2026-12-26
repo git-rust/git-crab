@@ -249,6 +249,16 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 .arg(path),
         )
     };
+    struct Fixture {
+        name: &'static str,
+        source_project: i64,
+        data: Value,
+        issue: String,
+        sha: Value,
+        issue_id: i64,
+        note_id: i64,
+        event_ids: [i64; 3],
+    }
     let mut fixtures = Vec::new();
     for (name, project) in [("alpha", 41), ("beta", 42)] {
         let repo = api.post(
@@ -292,25 +302,57 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
             "{result}"
         );
         import(&db, name, project, &data);
-        fixtures.push((name, project, data, format!("{scope}/issues/7"), sha));
+        let issue = format!("{scope}/issues/7");
+        let issue_id = api.get(&issue)["id"].as_i64().unwrap();
+        let note_id = api.get(&format!("{issue}/notes"))[0]["id"].as_i64().unwrap();
+        let events = api.get(&format!("{issue}/resource_state_events"));
+        assert_eq!(events.as_array().unwrap().len(), 3);
+        let event_ids = [0usize, 1, 2].map(|i| events[i]["id"].as_i64().unwrap());
+        fixtures.push(Fixture {
+            name,
+            source_project: project,
+            data,
+            issue,
+            sha,
+            issue_id,
+            note_id,
+            event_ids,
+        });
     }
-    let verify = |base: &str| {
-        for (name, _, _, issue, sha) in &fixtures {
-            for user in [&owner, &reviewer] {
+    let verify = |base: &str, revoked: bool| {
+        for fixture in &fixtures {
+            let issue = &fixture.issue;
+            let notes = format!("{issue}/notes");
+            let note = format!("{notes}/{}", fixture.note_id);
+            let events = format!("{issue}/resource_state_events");
+            let event = format!("{events}/{}", fixture.event_ids[0]);
+            for (user, allowed) in [
+                (&owner, true),
+                (&reviewer, !revoked || fixture.name != "alpha"),
+                (&outsider, false),
+            ] {
                 let api = Api::new(base, user);
+                if !allowed {
+                    for path in [issue, &notes, &note, &events, &event] {
+                        api.expect("GET", path, None, 404);
+                    }
+                    continue;
+                }
                 let row = api.get(issue);
-                assert_eq!(row["title"], *name);
+                assert_eq!(row["id"], fixture.issue_id);
+                assert_eq!(row["title"], fixture.name);
                 assert_eq!(row["confidential"], true);
                 assert_eq!(row["iid"], 7);
-                let notes = api.get(&format!("{issue}/notes"));
+                let notes = api.get(&notes);
                 assert_eq!(notes.as_array().unwrap().len(), 1);
-                assert_eq!(notes[0]["body"], format!("{name} internal"));
+                assert_eq!(notes[0]["id"], fixture.note_id);
+                assert_eq!(api.get(&note)["body"], notes[0]["body"]);
+                assert_eq!(notes[0]["body"], format!("{} internal", fixture.name));
                 assert_eq!(notes[0]["internal"], true);
                 assert_eq!(notes[0]["author"]["username"], "reviewer");
                 assert_eq!(notes[0]["resolved"], true);
                 assert_eq!(notes[0]["resolved_by"]["username"], "owner");
-                let path = format!("{issue}/resource_state_events");
-                let history = api.get(&path);
+                let history = api.get(&events);
                 assert_eq!(history.as_array().unwrap().len(), 3);
                 for (i, (user, state)) in [
                     ("owner", "closed"),
@@ -321,24 +363,40 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 .enumerate()
                 {
                     let event = &history[i];
+                    assert_eq!(event["id"], fixture.event_ids[i]);
                     assert_eq!(event["user"]["username"], user);
                     assert_eq!(event["state"], state);
                     assert_eq!(event["created_at"], date);
                     assert_eq!(event["resource_id"], row["id"]);
                     assert_eq!(
                         event["source_commit"],
-                        if i == 2 { sha.clone() } else { Value::Null }
+                        if i == 2 {
+                            fixture.sha.clone()
+                        } else {
+                            Value::Null
+                        }
                     );
-                    assert_eq!(&api.get(&format!("{path}/{}", event["id"])), event);
+                    assert_eq!(&api.get(&format!("{events}/{}", event["id"])), event);
                 }
-            }
-            for suffix in ["", "/notes", "/resource_state_events"] {
-                Api::new(base, &outsider).expect("GET", &format!("{issue}{suffix}"), None, 404);
             }
         }
     };
-    verify(&base);
+    verify(&base, false);
     drop(app);
+    let (restarted, base) = serve(db.forge(), dir);
+    verify(&base, false);
+    // Revoke the note author only on alpha. The same IID on beta stays readable.
+    let api = Api::new(&base, &owner);
+    let alpha = &fixtures[0];
+    let project = api.get(&alpha.issue)["project_id"].as_i64().unwrap();
+    api.expect(
+        "DELETE",
+        &format!("/api/v4/projects/{project}/members/{reviewer_id}"),
+        None,
+        204,
+    );
+    verify(&base, true);
+    drop(restarted);
     let backup = dir.join("backup");
     checked(
         db.forge()
@@ -359,12 +417,16 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
             .arg(fresh.join("repos")),
     );
     let (_app, base) = serve(restored.forge(), &fresh);
-    verify(&base);
-    let (name, project, data, issue, _) = &fixtures[0];
+    verify(&base, true);
+    for fixture in &fixtures {
+        import(&restored, fixture.name, fixture.source_project, &fixture.data);
+    }
+    verify(&base, true);
     let api = Api::new(&base, &owner);
-    let notes = format!("{issue}/notes");
-    let id = api.get(&notes)[0]["id"].clone();
-    api.expect("DELETE", &format!("{notes}/{id}"), None, 204);
-    import(&restored, name, *project, data);
+    let notes = format!("{}/notes", alpha.issue);
+    let note = format!("{notes}/{}", alpha.note_id);
+    api.expect("DELETE", &note, None, 204);
+    import(&restored, alpha.name, alpha.source_project, &alpha.data);
     assert_eq!(api.get(&notes), json!([]));
+    api.expect("GET", &note, None, 404);
 }
