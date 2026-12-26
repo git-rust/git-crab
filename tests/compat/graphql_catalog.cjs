@@ -66,10 +66,14 @@ function rootCounts(types) {
 // explicit GraphQL null is the literal string "null". Do not coerce either
 // through JavaScript input values or discard a missing subscription root.
 function typeRef(type) {
-  if (type?.kind === 'NON_NULL') return typeRef(type.ofType) + '!';
-  if (type?.kind === 'LIST') return '[' + typeRef(type.ofType) + ']';
-  if (!type?.name) throw new Error('Incomplete GraphQL type reference');
-  return type.name;
+  if (type?.kind === 'NON_NULL' || type?.kind === 'LIST') {
+    const inner = typeRef(type.ofType);
+    return { kind: inner.kind, type: type.kind === 'LIST' ? '[' + inner.type + ']' : inner.type + '!' };
+  }
+  if (!type?.name || !['SCALAR', 'ENUM', 'OBJECT', 'INTERFACE', 'UNION', 'INPUT_OBJECT'].includes(type.kind)) {
+    throw new Error('Incomplete GraphQL type reference');
+  }
+  return { kind: type.kind, type: type.name };
 }
 
 function signatures(response, kind) {
@@ -88,10 +92,20 @@ function signatures(response, kind) {
       if (!arg.name || args.has(arg.name) || !Object.hasOwn(arg, 'defaultValue')) {
         throw new Error('Invalid root argument');
       }
-      args.set(arg.name, { type: typeRef(arg.type), default: arg.defaultValue });
+      const signature = { ...typeRef(arg.type), default: arg.defaultValue };
+      // Archived captures predate these two fields. Unknown does not mean false.
+      if (Object.hasOwn(arg, 'isDeprecated') || Object.hasOwn(arg, 'deprecationReason')) {
+        if (typeof arg.isDeprecated !== 'boolean'
+          || (arg.deprecationReason !== null && typeof arg.deprecationReason !== 'string')) {
+          throw new Error('Invalid argument deprecation');
+        }
+        signature.deprecated = arg.isDeprecated;
+        signature.reason = arg.deprecationReason;
+      }
+      args.set(arg.name, signature);
     }
     fields.set(field.name, {
-      type: typeRef(field.type), deprecated: field.isDeprecated, reason: field.deprecationReason,
+      ...typeRef(field.type), deprecated: field.isDeprecated, reason: field.deprecationReason,
       arguments: Object.fromEntries([...args.keys()].sort().map((name) => [name, args.get(name)])),
     });
   }
@@ -116,10 +130,11 @@ function rootDiff(ce, forge) {
       }
       const differences = [];
       function compareType(a, b, prefix = '') {
-        if (a !== b) differences.push(prefix +
-          (a.replaceAll('!', '') === b.replaceAll('!', '') ? 'nullability' : 'type'));
+        if (a.kind !== b.kind) differences.push(prefix + 'kind');
+        if (a.type !== b.type) differences.push(prefix +
+          (a.type.replaceAll('!', '') === b.type.replaceAll('!', '') ? 'nullability' : 'type'));
       }
-      compareType(left.type, right.type);
+      compareType(left, right);
       if (left.deprecated !== right.deprecated || left.reason !== right.reason) {
         differences.push('deprecation');
       }
@@ -129,8 +144,12 @@ function rootDiff(ce, forge) {
         const b = Object.hasOwn(right.arguments, arg) && right.arguments[arg];
         if (!a || !b) differences.push(arg + (a ? '.missing' : '.additional'));
         else {
-          compareType(a.type, b.type, arg + '.');
+          compareType(a, b, arg + '.');
           if (a.default !== b.default) differences.push(arg + '.default');
+          if (a.deprecated !== undefined && b.deprecated !== undefined
+              && (a.deprecated !== b.deprecated || a.reason !== b.reason)) {
+            differences.push(arg + '.deprecation');
+          }
         }
       }
       if (!differences.length) sizes.matched++;
@@ -302,12 +321,14 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
         const roots = expected[op.name];
         const revoked = role === 'revoked';
         const missing = side === 'ce' && op.name === 'projectGenerateDescriptionPermissions';
+        const preferences = op.name === 'getUserWorkItemsPreferences';
         const flag = row.result?.data?.gitpodEnabled;
         const data = missing ? null : Object.fromEntries(roots.map((root) => {
           if (root === 'gitpodEnabled') return [root, flag];
           return [root, revoked && root !== 'currentUser' ? 'null' : 'present'];
         }));
         const error = missing ? 'ce_missing_field'
+          : revoked && preferences ? 'preferences_denied'
           : revoked && roots.includes('workItem') ? 'denied' : null;
         if (row.result?.error !== error || !isDeepStrictEqual(row.result.data, data)
           || (roots.includes('gitpodEnabled') && !['enabled', 'disabled'].includes(flag))
@@ -317,7 +338,7 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
             'missing_data', 'wrong_selection', 'wrong_visibility', 'pagination_contract'];
           return invalid(reasons.includes(row.result?.error) ? row.result.error : 'response_contract');
         }
-        if (row.result.pagination.length && (missing || roots.every((root) => data[root] !== 'present'))) {
+        if (row.result.pagination.length && (missing || preferences || roots.every((root) => data[root] !== 'present'))) {
           return invalid('pagination_contract');
         }
         for (const page of row.result.pagination) {

@@ -9,6 +9,7 @@ import re
 from secrets import token_urlsafe
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 import qa_report
 from run import HERE, PIN, api, ce_tools, disposable_server, git, smoke
@@ -45,6 +46,14 @@ def execute(command, path, env, secrets):
     return code
 
 
+def loopback_origin(base):
+    try:
+        port = urlsplit(base).port
+    except ValueError:
+        return False
+    return bool(port and base == f"http://127.0.0.1:{port}")
+
+
 @contextmanager
 def qa_target(args, ce, env):
     group, visibility = args.ce_qa_group, args.ce_qa_group_visibility
@@ -53,11 +62,14 @@ def qa_target(args, ce, env):
         yield args.ce_base, env | settings, ()
         return
     with disposable_server(None, prefix="forge-native-qa-") as (_, local_env, base, user, token):
+        if not loopback_origin(base):
+            raise RuntimeError("Expected a local QA server")
         password = token_urlsafe(24)
         subprocess.run([smoke.BINARY, "set-password", user], env=local_env, check=True,
                        input=(password + "\n").encode(), timeout=60)
-        status, _ = api(base, token, "/groups", "POST", {"name": group, "path": group, "visibility": visibility})
-        if status != 201:
+        status, created = api(base, token, "/groups", "POST", {"name": group, "path": group, "visibility": visibility})
+        if (status != 201 or not isinstance(created, dict)
+                or created.get("path") != group or created.get("visibility") != visibility):
             raise RuntimeError(f"Create local QA group: HTTP {status}")
         local_env.pop("GITLAB_QA_ADMIN_ACCESS_TOKEN", None)
         settings.update(GITLAB_USERNAME=user, GITLAB_PASSWORD=password, GITLAB_QA_ACCESS_TOKEN=token,

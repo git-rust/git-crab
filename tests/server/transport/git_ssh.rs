@@ -85,15 +85,9 @@ impl SshKey {
 
 pub(crate) fn ssh_port(root: &Path) -> String {
     wait_for(15, "the loopback SSH listener", || {
-        fs::read_to_string(root.join("app.log"))
-            .unwrap()
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("SSH listening on 127.0.0.1:")?
-                    .split_ascii_whitespace()
-                    .next()
-                    .map(str::to_owned)
-            })
+        let log = fs::read_to_string(root.join("app.log")).unwrap();
+        let address = crate::listener_address(&log, "SSH listening on ")?;
+        Some(address.port().to_string())
     })
 }
 

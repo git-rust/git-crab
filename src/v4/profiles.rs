@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, types::Json as SqlJson};
 
 pub(super) const PUBLIC_EMAIL: &str =
-    "CASE WHEN u.public_email = '' OR u.public_email = u.primary_email
+    "CASE WHEN u.public_email = ''
+        OR (u.public_email = u.primary_email AND u.primary_email_verified_at IS NOT NULL)
         OR EXISTS(SELECT FROM account_secondary_emails e
                   WHERE e.username=u.username AND e.email=u.public_email AND e.confirmed_at IS NOT NULL)
      THEN u.public_email END";
@@ -165,6 +166,7 @@ pub(super) struct Directory {
     public_email: Option<String>,
     order_by: Option<String>,
     sort: Option<String>,
+    exclude_humans: Option<String>,
     #[serde(default, deserialize_with = "super::boolean")]
     blocked: bool,
     #[serde(default, deserialize_with = "super::boolean")]
@@ -203,12 +205,32 @@ pub(super) async fn list(
     } else {
         ""
     };
-    let filter = format!(
+    let mut filter = format!(
         "FROM accounts u WHERE ($1::text IS NULL OR lower(username)=lower($1))
          AND ($2::text IS NULL OR strpos(lower(username),lower($2))>0 OR strpos(lower(display_name),lower($2))>0)
          AND (NOT $3 OR blocked) AND (NOT $7 OR NOT blocked) AND ($4::text IS NULL OR {PUBLIC_EMAIL}=$4)
          AND (NOT $5 OR external IS TRUE) AND (NOT $6 OR external IS FALSE)"
     );
+    // Grape treats a blank optional Boolean as unset and accepts specific
+    // case variants. Other spellings have a parameter-specific error body.
+    match query.exclude_humans.as_deref() {
+        Some(
+            "1" | "on" | "On" | "ON" | "t" | "true" | "True" | "TRUE" | "T" | "y" | "yes" | "Yes"
+            | "YES" | "Y",
+        ) => filter.push_str(" AND u.resource_bot"),
+        None
+        | Some(
+            "" | "0" | "off" | "Off" | "OFF" | "f" | "false" | "False" | "FALSE" | "F" | "n" | "no"
+            | "No" | "NO" | "N",
+        ) => {}
+        Some(_) => {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "exclude_humans is invalid"})),
+            )
+                .into_response());
+        }
+    }
     let public_email = query
         .public_email
         .as_deref()
@@ -291,6 +313,8 @@ struct CurrentAccount {
     profile_details: Option<SqlJson<Profile>>,
     last_sign_in_at: Option<DateTime<Utc>>,
     sign_ins_tracked_from_creation: bool,
+    last_activity_on: Option<chrono::NaiveDate>,
+    activity_due: bool,
 }
 
 pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebResult<Json<Value>> {
@@ -304,14 +328,48 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         "SELECT api_id,created_at,current_sign_in_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
                 {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details,
                 EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1) AS imported,
-                last_sign_in_at,sign_ins_tracked_from_creation
+                last_sign_in_at,sign_ins_tracked_from_creation,
+                last_activity_on,
+                (last_activity_on IS DISTINCT FROM (statement_timestamp() AT TIME ZONE 'UTC')::date
+                 AND current_setting('transaction_read_only')='off') AS activity_due
          FROM accounts u WHERE username=$1"
     ))
     .bind(&actor)
     .fetch_one(&app.db)
     .await
     .map_err(internal)?;
+    // A first self read already includes today's persisted day on CE.
+    // Avoid a write statement on ordinary same-day reads or read-only connections.
+    let day = if account.activity_due {
+        let saved: Option<chrono::NaiveDate> = sqlx::query_scalar(
+            "UPDATE accounts SET last_activity_on=(statement_timestamp() AT TIME ZONE 'UTC')::date
+             WHERE api_id=$1 AND username=$2 AND NOT blocked AND last_activity_on IS DISTINCT FROM
+                   (statement_timestamp() AT TIME ZONE 'UTC')::date RETURNING last_activity_on",
+        )
+        .bind(account.api_id)
+        .bind(&actor)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?;
+        if saved.is_some() {
+            saved
+        } else {
+            // Another request may already have advanced the day.
+            sqlx::query_scalar(
+                "SELECT last_activity_on FROM accounts WHERE api_id=$1 AND username=$2 AND NOT blocked",
+            )
+            .bind(account.api_id)
+            .bind(&actor)
+            .fetch_optional(&app.db)
+            .await
+            .map_err(internal)?
+            .ok_or_else(missing)?
+        }
+    } else {
+        account.last_activity_on
+    };
     let mut user = basic(&app, account.api_id, &actor);
+    user["last_activity_on"] = json!(day);
     user["created_at"] = Value::String(
         account
             .created_at
@@ -384,7 +442,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
 // These CE user_details handles default to empty strings on both full reads.
 // Leave directory entries, admin writes and stored profile data unchanged.
 fn profile_response(mut user: Value) -> Json<Value> {
-    for handle in ["github", "linkedin", "twitter"] {
+    for handle in ["github", "linkedin", "twitter", "discord"] {
         if user.get(handle).is_none() {
             user[handle] = json!("");
         }

@@ -7,12 +7,14 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
 
 import ce_native_qa as replay
 from test_qa_report import declarations
 
 
-def results():
+def results(state=None):
     rows = declarations()
     plan = replay.qa_report.selection(rows)
     candidate = {"run_id": "123a1", "revision": "b" * 40, "binary_sha256": "c" * 64,
@@ -23,10 +25,19 @@ def results():
     for target in ("ce", "forge"):
         qa[target] = {key: "passed" for suite in plan.values() for key in suite}
         schemas[target] = dict.fromkeys(replay.REST_SCHEMAS, "passed")
+        if state and target == "ce":
+            qa[target][next(iter(qa[target]))] = state
+        if state and target == "forge":
+            schemas[target][replay.REST_SCHEMAS[0]] = "failed"
         report["rspec_sha256"][target] = dict.fromkeys(plan, "a" * 64)
-        for name in ("schemas", *("qa_native_" + s for s in plan)):
+        checks = {"schemas": schemas[target]}
+        checks.update({"qa_native_" + suite: {key: qa[target][key] for key in ids} for suite, ids in plan.items()})
+        for name, cases in checks.items():
+            passed = all(status == "passed" for status in cases.values())
             report["results"].append({"target": target, "mode": name, "evidence_sha256": "d" * 64,
-                                      "evidence": "never-export"})
+                                      "evidence": "never-export", "expected": len(cases),
+                                      "cases": [{"id": key, "status": cases[key]} for key in sorted(cases)],
+                                      "command_exit": int(not passed), "status": "passed" if passed else "failed"})
     return report, qa, schemas
 
 
@@ -49,7 +60,7 @@ def prepare(work, profile, *, ruby="3.4.10", bundler="4.0.19", installed=None):
     else:
         # Simulate the build and clients. The bad archive case uses the real checksum tool.
         commands.update({
-            "sha256sum": '[[ $1 == --check || $1 == Gemfile.lock ]]',
+            "sha256sum": 'if [[ $1 == --check ]]; then read -r digest file; else [[ $1 == Gemfile.lock ]]; fi',
             "npm": "true", "ruby": "echo 3.4.10", "make": "true", "gem": "true",
             "bundle": """case "$*" in
                 "_4.0.19_ install --jobs 3 --retry 2") [[ $BUNDLE_FROZEN == true ]] ;;
@@ -120,22 +131,74 @@ class NativeReplay(unittest.TestCase):
 
     def test_preserve_partial_results_without_one_sided_credit(self):
         for state in ("pending", "skipped", "failed", "setup_error"):
-            report, qa, schemas = results()
+            report, qa, schemas = results(state)
             key = next(iter(qa["ce"]))
-            qa["ce"][key] = state
-            schemas["forge"][replay.REST_SCHEMAS[0]] = "failed"
             output, passed = replay.summarize(report, qa, schemas)
             self.assertFalse(passed)
             self.assertEqual(output["qa"][key], {"ce": state, "forge": "passed", "covered": False})
             self.assertIn(key, output["remaining_qa"])
             self.assertEqual(sum(row["covered"] for row in output["qa"].values()), 8)
             self.assertEqual(sum(row["covered"] for row in output["schemas"].values()), 13)
+            self.assertEqual(output["schema_counts"]["forge"]["failed"], 1)
+            self.assertEqual(output["counts"]["ce"][state], 1)
+            self.assertEqual(output["counts"]["forge"][state], 0)
+
+    def test_each_record_must_match_the_exact_cases_under_its_suite_and_target(self):
+        for mode in ("qa_native_api", "schemas"):
+            for change in (
+                lambda row: row.update(expected=0),
+                lambda row: row.update(status="failed"),
+                lambda row: row.update(command_exit=1),
+                lambda row: row.update(cases=[]),
+                lambda row: row["cases"][0].update(status="pending"),
+                lambda row: row["cases"][0].update(id=row["cases"][1]["id"]),
+                lambda row: row["cases"][0].update(id="never-export"),
+            ):
+                report, qa, schemas = results()
+                row = next(r for r in report["results"] if r["mode"] == mode and r["target"] == "ce")
+                change(row)
+                with self.subTest(mode=mode, mutation=change), self.assertRaises(ValueError):
+                    replay.summarize(report, qa, schemas)
+
+    def test_recorded_cases_match_the_paired_driver(self):
+        report, qa, schemas = results()
+        report["results"] = []
+        with tempfile.TemporaryDirectory() as work, patch("builtins.print"):
+            root = Path(work)
+            args = replay.SimpleNamespace(output=root)
+            path = root / "never-export"
+            path.write_text("synthetic observation")
+            for target in replay.qa_report.TARGETS:
+                replay.paired.record(args, report["results"], "schemas", target, schemas[target], path, path, 0)
+                for suite, ids in report["qa_plan"]["suites"].items():
+                    cases = {key: qa[target][key] for key in ids}
+                    replay.paired.record(args, report["results"], "qa_native_" + suite, target, cases, path, path, 0)
+                replay.paired.check(report["results"], "performance", target, None, None)
+        result, passed = replay.summarize(report, qa, schemas)
+        self.assertTrue(passed)
+        self.assertNotIn("never-export", json.dumps(result))
+
+    def test_setup_error_can_have_a_timeout_or_no_report(self):
+        report, qa, schemas = results()
+        ids = report["qa_plan"]["suites"]["api"]
+        row = next(r for r in report["results"] if r["mode"] == "qa_native_api" and r["target"] == "ce")
+        row.update(status="failed", cases=[{"id": key, "status": "setup_error"} for key in ids])
+        report["rspec_sha256"]["ce"]["api"] = None
+        qa["ce"].update(dict.fromkeys(ids, "setup_error"))
+        for code in (0, 1, 124):
+            row["command_exit"] = code
+            output, passed = replay.summarize(report, qa, schemas)
+            self.assertFalse(passed)
+            self.assertEqual(output["counts"]["ce"]["setup_error"], 2)
+            self.assertEqual(sum(row["covered"] for row in output["qa"].values()), 7)
 
     def test_incomplete_or_unbound_results_fail_closed(self):
         for mutate in (
             lambda r, q, s: r["candidate"].update(ce_revision="0" * 40),
             lambda r, q, s: r["results"].pop(),
             lambda r, q, s: r["results"].append(r["results"][0]),
+            lambda r, q, s: r["results"].append(r["results"][0] | {"target": "unknown"}),
+            lambda r, q, s: r["results"].append(r["results"][0] | {"mode": "unknown"}),
             lambda r, q, s: r["rspec_sha256"]["ce"].update(api=None),
             lambda r, q, s: r["qa_plan"]["suites"]["api"].clear(),
             lambda r, q, s: q["forge"].popitem(),
@@ -157,6 +220,55 @@ class NativeReplay(unittest.TestCase):
                         {"QA_PEER_TOKEN": "fixture-root"}, {"FORGE_TEST_CE_URL": "http://127.0.0.1:80@other"}):
             with self.assertRaises(ValueError):
                 replay.ce_target(private | changes)
+
+    def test_native_factories_get_fresh_public_parents_on_both_disposable_targets(self):
+        base = "http://127.0.0.1:8080"
+        private = {"FORGE_TEST_CE_URL": base, "QA_TOKEN": "fixture-root", "QA_PEER_USERNAME": "rollbackpeer",
+                   "QA_PEER_PASSWORD": "peer-password", "QA_PEER_TOKEN": "fixture-peer"}
+        name = "native-fixture"
+        group = {"name": name, "path": name, "visibility": "public"}
+        with patch.object(replay.secrets, "token_hex", return_value="fixture"), \
+                patch.object(replay, "api", return_value=(201, group)) as post:
+            origin, env, sandbox = replay.ce_sandbox(private)
+            self.assertEqual((origin, sandbox), (base, name))
+            post.assert_called_once_with(base, "fixture-peer", "/groups", "POST", group)
+            self.assertNotIn("fixture-root", env.values())
+            for response in ((200, group), (201, group | {"visibility": "private"}), (201, group | {"path": "other"})):
+                post.return_value = response
+                with self.assertRaises(ValueError):
+                    replay.ce_sandbox(private)
+        report = {"qa_plan": {"suites": {}}}
+        for target, address in (("ce", base), ("forge", None)):
+            with patch.object(replay.paired, "target_checks", return_value=({}, {})) as checks:
+                replay.measure(target, Path("."), None, env if address else {}, report, name, address)
+                args = checks.call_args.args[0]
+                self.assertEqual((args.ce_qa_group, args.ce_qa_group_visibility), (name, "public"))
+                if address is None:
+                    local = nullcontext((None, {}, base, "tester", "local-token"))
+                    with patch.object(replay.paired, "disposable_server", return_value=local), \
+                            patch.object(subprocess, "run"), patch.object(replay.paired, "api", return_value=(201, group)) as create:
+                        with replay.paired.qa_target(args, False, {}) as (_, child, _):
+                            self.assertEqual(child["QA_NO_ADMIN_ENV"], "true")
+                        create.assert_called_once_with(base, "local-token", "/groups", "POST", group)
+                        create.return_value = (201, group | {"visibility": "private"})
+                        with self.assertRaises(RuntimeError), replay.paired.qa_target(args, False, {}):
+                            self.fail("unexpected private sandbox")
+
+    def test_native_sandbox_rejects_non_loopback_before_using_any_credential(self):
+        args = replay.SimpleNamespace(ce_qa_group="native-fixture", ce_qa_group_visibility="public")
+        with patch.object(replay, "api") as ce, patch.object(replay.paired, "api") as forge, \
+                patch.object(subprocess, "run") as command:
+            for base in ("http://other:80", "http://127.0.0.1:80@other", "http://127.0.0.1:80/x",
+                         "http://127.0.0.1:0", "http://127.0.0.1:65536", "https://127.0.0.1:443"):
+                with self.assertRaises(ValueError):
+                    replay.ce_sandbox({"FORGE_TEST_CE_URL": base})
+                local = nullcontext((None, {}, base, "tester", "local-token"))
+                with patch.object(replay.paired, "disposable_server", return_value=local), self.assertRaises(RuntimeError):
+                    with replay.paired.qa_target(args, False, {}):
+                        self.fail("unexpected external QA target")
+            ce.assert_not_called()
+            forge.assert_not_called()
+            command.assert_not_called()
 
     def test_local_target_receives_no_inherited_credentials_or_preload(self):
         with patch.dict(os.environ, {"QA_TOKEN": "never-export", "SPEC_OPTS": "skip",
@@ -196,6 +308,26 @@ class NativeReplay(unittest.TestCase):
                     sentinel = tree / "qa/temporary-state"
                     self.assertFalse(sentinel.exists())
                     sentinel.write_text("private")
+
+    def test_inventory_failure_reports_only_the_step_and_failure_category(self):
+        for failure, category in (
+            (subprocess.CalledProcessError(1, ["secret-command"], stderr=b"secret-stderr"), "exit"),
+            (subprocess.TimeoutExpired(["secret-command"], 300), "timeout"),
+            (OSError("secret-path"), "start"),
+        ):
+            with self.subTest(category=category), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                env = replay.environment(root, root, root / "binary")
+                log = StringIO()
+                with patch.object(replay.subprocess, "run", side_effect=[None, failure]), \
+                        patch.object(replay.qa_report, "declarations") as collect, \
+                        redirect_stdout(log), self.assertRaises(type(failure)):
+                    replay.capture(root, root, env, "secret-base")
+                collect.assert_not_called()
+                self.assertEqual(log.getvalue().splitlines(), [
+                    "QA inventory api dry-run started", "QA inventory api metadata started",
+                    f"QA inventory api metadata failed ({category})",
+                ])
 
     def test_capture_is_dry_and_uses_pinned_declarations(self):
         with tempfile.TemporaryDirectory() as work:

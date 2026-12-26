@@ -4,6 +4,50 @@ mod merge_request_graphql;
 use super::{Api, GitAccount, Postgres, serve};
 use serde_json::{Value, json};
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merged_at_is_explicit_and_survives_repeated_reads() {
+    with_project(|owner, reader, project| {
+        let commit = owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        let unmerged = |row: &Value, state: &str| {
+            assert_eq!(row["state"], state);
+            assert_eq!(row.get("merged_at"), Some(&Value::Null));
+        };
+        unmerged(&mr, "opened");
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        unmerged(&reader.get(&path), "opened");
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            unmerged(&owner.put(&path, json!({"state_event":event})), state);
+            unmerged(&owner.get(&path), state);
+        }
+        let merged = owner.put(&format!("{path}/merge"), json!({"sha":commit["id"]}));
+        assert_eq!(merged["state"], "merged");
+        let parse =
+            |value: &Value| chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap()).unwrap();
+        assert!(parse(&merged["merged_at"]) >= parse(&mr["created_at"]));
+        for row in [owner.get(&path), reader.get(&path), owner.get(&path)] {
+            assert_eq!(row["state"], "merged");
+            assert_eq!(row["merged_at"], merged["merged_at"]);
+        }
+    });
+}
+
 fn with_project(run: impl FnOnce(Api, Api, &str)) {
     let dir = tempfile::tempdir().unwrap();
     let db = Postgres::start(dir.path());
@@ -111,6 +155,109 @@ fn discussion(api: Api, parent: &str) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn unmerged_detail_counts_prior_merges_by_author_and_project() {
+    with_project(|owner, peer, project| {
+        let list = format!("{project}/merge_requests");
+        let open = |actor: Api<'_>, topic: &str| {
+            owner.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":topic,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":topic,"content":"one"}]
+                }),
+            );
+            let created = actor.post(
+                &list,
+                json!({"title":"Add work","source_branch":topic,"target_branch":"main"}),
+            );
+            assert!(created.get("first_contribution").is_none());
+            format!("{list}/{}", created["iid"])
+        };
+        let earlier = open(owner, "earlier");
+        peer.expect("GET", &earlier, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":peer.get("/api/v4/user")["id"],"access_level":30}),
+        );
+        let later = open(owner, "later");
+        let check = |path: &str, expected: bool| {
+            for actor in [owner, peer] {
+                assert_eq!(actor.get(path)["first_contribution"], expected);
+            }
+        };
+        check(&earlier, true);
+        let poll = owner.get(&format!("{earlier}?include_rebase_in_progress=true"));
+        assert_eq!(poll["first_contribution"], true);
+        assert_eq!(poll["rebase_in_progress"], false);
+        assert_eq!(poll.get("merge_error"), Some(&Value::Null));
+        check(&later, true);
+        let closed = owner.put(&earlier, json!({"state_event":"close"}));
+        assert!(closed.get("first_contribution").is_none());
+        check(&earlier, true);
+        check(&later, true);
+        assert_eq!(
+            owner.put(&format!("{later}/merge"), json!({}))["state"],
+            "merged"
+        );
+        assert!(owner.get(&later).get("first_contribution").is_none());
+        check(&earlier, false);
+        owner.put(&earlier, json!({"state_event":"reopen"}));
+        check(&earlier, false);
+        let independent = open(peer, "independent");
+        check(&independent, true);
+        for row in owner.get(&list).as_array().unwrap() {
+            assert!(row.get("first_contribution").is_none());
+        }
+    });
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn upgrade_indexes_contributions_without_rewriting_review_history() {
+    use sqlx::{Connection, PgConnection};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Postgres::start(dir.path());
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut older = gitcrab_schema::migrator();
+    older.migrations.to_mut().retain(|m| m.version < 367);
+    older.run(&mut conn).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO accounts(username,token_digest) VALUES('owner',sha256('owner'::bytea));
+         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
+         INSERT INTO reviews(id,project_id,iid,author,title,source_branch,target_branch,imported_state)
+             SELECT gen_random_uuid(),id,n,'owner','Review','topic'||n,'main',
+                    CASE WHEN n=1 THEN 'merged' END
+             FROM projects CROSS JOIN generate_series(1,2) n;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let history = "SELECT id::text,iid,imported_state FROM reviews ORDER BY iid";
+    let before: Vec<(String, i64, Option<String>)> =
+        sqlx::query_as(history).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(before.len(), 2);
+
+    gitcrab_schema::migrator().run(&mut conn).await.unwrap();
+    let after: Vec<(String, i64, Option<String>)> =
+        sqlx::query_as(history).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(before, after);
+    // Guard the lookup shape without relying on a plan chosen for a two-row table.
+    let available: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM pg_index i
+         WHERE i.indrelid='reviews'::regclass AND i.indisvalid AND i.indisready
+           AND i.indpred IS NULL AND i.indnkeyatts >= 2
+           AND pg_get_indexdef(i.indexrelid,1,true)='project_id'
+           AND pg_get_indexdef(i.indexrelid,2,true)='author')",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(available);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_reply_paths_check_the_thread_and_share_edits_and_deletes() {
     with_project(|api, other, project| {
         let issue = issue(api, project);
@@ -139,6 +286,32 @@ fn issue_reply_paths_check_the_thread_and_share_edits_and_deletes() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn ordinary_issues_include_an_explicit_null_service_desk_reply_address() {
+    with_project(|owner, reader, project| {
+        let listing = format!("{project}/issues");
+        let row = owner.post(&listing, json!({"title":"Ordinary issue"}));
+        let issue = format!("{listing}/{}", row["iid"]);
+        let check = |value: &Value| {
+            assert_eq!(value["id"], row["id"]);
+            assert_eq!(value.get("service_desk_reply_to"), Some(&Value::Null));
+        };
+        check(&row);
+        reader.expect("GET", &issue, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&issue));
+        for event in ["close", "reopen"] {
+            check(&owner.put(&issue, json!({"state_event":event})));
+            check(&reader.get(&issue));
+            check(&owner.get(&listing)[0]);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_discussion_resolution_persists_for_every_reply() {
     with_project(|api, other, project| {
         let thread = discussion(api, &issue(api, project));
@@ -157,6 +330,52 @@ fn issue_discussion_resolution_persists_for_every_reply() {
                 assert_eq!(note["resolved_by"]["username"] == "owner", resolved);
             }
         }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn private_mr_reports_null_head_pipeline_to_members_when_ci_is_disabled() {
+    with_project(|owner, reader, project| {
+        let settings = owner.put(project, json!({"builds_access_level":"disabled"}));
+        assert_eq!(settings["builds_access_level"], "disabled");
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        assert_eq!(mr.get("head_pipeline"), Some(&Value::Null));
+        reader.expect("GET", &path, None, 404);
+        let id = reader.get("/api/v4/user")["id"].as_i64().unwrap();
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":id,"access_level":20}),
+        );
+        reader.post(&format!("{path}/notes"), json!({"body":"Review note"}));
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            let row = owner.put(&path, json!({"state_event":event}));
+            assert_eq!(row["state"], state);
+            assert_eq!(row.get("head_pipeline"), Some(&Value::Null));
+            assert_eq!(reader.get(&path).get("head_pipeline"), Some(&Value::Null));
+        }
+        for actor in [owner, reader] {
+            assert_eq!(actor.get(&format!("{path}/pipelines")), json!([]));
+            for _ in 0..2 {
+                let row = actor.get(&path);
+                assert_eq!(row["iid"], mr["iid"]);
+                assert_eq!(row.get("head_pipeline"), Some(&Value::Null));
+            }
+        }
+        owner.expect("DELETE", &format!("{project}/members/{id}"), None, 204);
+        reader.expect("GET", &path, None, 404);
     });
 }
 
@@ -242,6 +461,41 @@ fn project_issue_time_stats_follow_edits_logs_and_resets() {
         check(&estimate);
         assert_eq!(write("reset_time_estimate", json!({}), 200), empty);
         check(&empty);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn non_incident_project_issues_report_unknown_severity() {
+    with_project(|owner, reader, project| {
+        let listing = format!("{project}/issues");
+        reader.expect("GET", &listing, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        for kind in ["issue", "task"] {
+            let created = owner.post(
+                &listing,
+                json!({"title":"Ordinary work","issue_type":kind,"severity":"high"}),
+            );
+            let path = format!("{listing}/{}", created["iid"]);
+            let check = |row: &Value| {
+                assert_eq!(row["id"], created["id"]);
+                assert_eq!(row["issue_type"], kind);
+                assert_eq!(row["severity"], "UNKNOWN");
+            };
+            check(&created);
+            check(&reader.get(&path));
+            check(&owner.put(&path, json!({"title":"Updated work","severity":"critical"})));
+            check(&reader.get(&path));
+        }
+        let rows = owner.get(&listing);
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row["severity"], "UNKNOWN");
+        }
     });
 }
 
@@ -337,6 +591,60 @@ fn merge_request(api: Api, project: &str, description: &str) -> String {
     let path = format!("{project}/merge_requests");
     let mr=api.post(&path,json!({"title":"Update guide","source_branch":"topic","target_branch":"main","description":description}));
     format!("{path}/{}", mr["iid"])
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_detail_replaces_the_closer_after_reopening() {
+    with_project(|owner, author, project| {
+        let listing = format!("{project}/merge_requests");
+        let owner_id = owner.get("/api/v4/user")["id"].clone();
+        let author_id = author.get("/api/v4/user")["id"].clone();
+        assert_ne!(owner_id, author_id);
+        author.expect("GET", &listing, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":author_id,"access_level":30}),
+        );
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Guide",
+                "actions":[{"action":"create","file_path":"guide","content":"one"}]
+            }),
+        );
+        let mr = author.post(
+            &listing,
+            json!({"title":"Review","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{listing}/{}", mr["iid"]);
+        let empty = |row: &Value| assert_eq!(row.get("closed_by"), Some(&Value::Null));
+        let closed = |row: &Value, expected: &Value| {
+            assert_eq!(row["state"], "closed");
+            assert_eq!(row["closed_by"]["id"], *expected);
+            assert!(row["closed_by"]["username"].is_string());
+            assert!(row["closed_by"].get("email").is_none());
+        };
+        empty(&mr);
+        empty(&owner.get(&path));
+        closed(&owner.put(&path, json!({"state_event":"close"})), &owner_id);
+        closed(&author.get(&path), &owner_id);
+        empty(&owner.put(&path, json!({"state_event":"reopen"})));
+        empty(&author.get(&path));
+        closed(
+            &author.put(&path, json!({"state_event":"close"})),
+            &author_id,
+        );
+        closed(&owner.get(&path), &author_id);
+        owner.expect(
+            "DELETE",
+            &format!("{project}/members/{author_id}"),
+            None,
+            204,
+        );
+        author.expect("GET", &path, None, 404);
+        closed(&owner.get(&path), &author_id);
+    });
 }
 
 #[test]

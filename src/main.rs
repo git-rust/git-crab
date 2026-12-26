@@ -462,7 +462,7 @@ async fn run() -> Result<()> {
     if let Command::RunMigration(options) = &args.command {
         let source = options.approve().await?;
         if options.plan_only() {
-            return migration_run::plan(&source);
+            return options.print_plan(&source);
         }
         migration = Some(source);
     }
@@ -514,6 +514,7 @@ async fn run() -> Result<()> {
         Command::Backup { .. } | Command::Restore { .. } | Command::Cutover(_)
     );
     let offline_import = matches!(&args.command, Command::ImportRepository(options) if options.preserves_id())
+        || matches!(&args.command, Command::ImportAccounts(options) if options.preserves_ids())
         || matches!(&args.command, Command::ImportCiSchedules(options) if options.preserves_ids())
         || matches!(&args.command, Command::ImportCiHistory(options) if !options.preflight)
         || matches!(
