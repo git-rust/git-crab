@@ -365,6 +365,10 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
     let remote = format!("{again}/alice/demo.git");
     assert_eq!(ls_remote(replacement.git(root), &remote), refs);
     Api::new(&again, &replacement).expect("PUT", MEMBER, Some(json!({"role":"reader"})), 204);
+    let member = Api::new(&again, &reader);
+    let grant = format!("{PROJECT}/members/{}", member.get("/api/v4/user")["id"]);
+    let grantor = member.get(&grant)["created_by"]["id"].clone();
+    assert_eq!(grantor, assignee);
     let snapshot = root.join("backup");
     denied(
         &mut backup_command(&postgres, &repos, &snapshot),
@@ -441,6 +445,7 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
         ),
         format!("{tip}\trefs/heads/trunk\n").as_bytes(),
     );
+    assert_eq!(read.get(&grant)["created_by"]["id"], grantor);
     assert_eq!(captures(read, &captures_to_check), records);
     assert_eq!(review_views(&restored, &reader, &review_path), views);
 

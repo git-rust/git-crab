@@ -603,8 +603,11 @@ pub(crate) async fn change_member(
                 return Err(missing());
             }
             let result = sqlx::query(
-                "INSERT INTO members(project_id,username,role,expires_at) VALUES($1,$2,$3,$4)
+                "INSERT INTO members(project_id,username,role,expires_at,created_by_id)
+                VALUES($1,$2,$3,$4,(SELECT api_id FROM accounts WHERE username=$7))
                 ON CONFLICT(project_id,username) DO UPDATE SET role=excluded.role,
+                created_by_id=CASE WHEN forge_membership_active(members.expires_at)
+                                   THEN members.created_by_id ELSE excluded.created_by_id END,
                 expires_at=CASE WHEN $5 OR NOT forge_membership_active(members.expires_at)
                                 THEN excluded.expires_at ELSE members.expires_at END
                 WHERE $6 OR NOT forge_membership_active(members.expires_at)",
@@ -615,6 +618,7 @@ pub(crate) async fn change_member(
             .bind(expires_at.flatten())
             .bind(expires_at.is_some())
             .bind(upsert)
+            .bind(actor)
             .execute(db)
             .await
             .map_err(internal)?;
