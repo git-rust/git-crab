@@ -10,8 +10,12 @@ use serde_json::json;
 use std::{fmt::Write, process::Stdio, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[cfg(test)]
+mod fixture;
 pub(crate) mod merge;
 pub(crate) mod squash;
+#[cfg(test)]
+mod tag_tests;
 
 pub const CREATE: &str = "/gitaly.OperationService/UserCreateBranch";
 pub const FAST_FORWARD: &str = "/gitaly.OperationService/UserFFBranch";
