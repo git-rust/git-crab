@@ -31,6 +31,15 @@ def markers(name):
     return log
 
 
+def graphql_run():
+    ready = "REST merge request diff ready in 200 ms\n"
+    counts = "Checked 66 page queries and 136 GraphQL requests\n"
+    probes = "".join(f"GQL_PROBE {number}\n" for number in range(1, 137))
+    captures = "GQL_CAPTURE responses\nGQL_CAPTURE schema\n"
+    return ready + markers("graphql").replace("CE_CASE graphql.operations", probes + counts + captures
+                                               + "CE_CASE graphql.operations") + SUMMARY
+
+
 @contextmanager
 def sandbox():
     cwd, mode = os.getcwd(), os.umask(0o077)
@@ -105,10 +114,9 @@ class Paired(unittest.TestCase):
             self.assertEqual(profiles.evidence("rebase", side, aborted, 1)["failed_at"], "project_delete")
 
     def test_graphql_short_or_unmeasured_suite_never_qualifies(self):
-        ready = "REST merge request diff ready in 200 ms\n"
         counts = "Checked 66 page queries and 136 GraphQL requests\n"
         probes = "".join(f"GQL_PROBE {number}\n" for number in range(1, 137))
-        complete = ready + probes + counts + markers("graphql") + SUMMARY
+        complete = graphql_run()
         self.assertTrue(profiles.evidence("graphql", "forge", complete, 0)["passed"])
         for log in (complete.replace(counts, ""), complete.replace("66", "2"), complete.replace("136", "135"),
                     complete + counts, complete.replace("CE_CASE graphql.operations", ""),
@@ -118,6 +126,32 @@ class Paired(unittest.TestCase):
         self.assertEqual(aborted["last_started"], {"index": 2, "operation": "mergeRequestSetSubscription",
                                                   "role": "reporter"})
         self.assertNotIn("PRIVATE_TOKEN", json.dumps(aborted))
+
+    def test_graphql_after_requests_distinguishes_contract_write_and_schema_failures(self):
+        complete = graphql_run()
+        original = complete.replace("CE_CASE graphql.operations\n", "")
+        for side in ("forge", "ce"):
+            failed = original.replace("GQL_PROBE 6\n", "GQL_PROBE 6\nGQL_REJECT 6 wrong_visibility\n")
+            for cut, reason in (("GQL_CAPTURE responses", "graphql.write"),
+                                ("GQL_CAPTURE schema", "graphql.introspection"),
+                                ("CE_PROJECT_DELETE", "graphql.responses")):
+                row = profiles.evidence("graphql", side, failed.split(cut)[0], 1)
+                self.assertFalse(row["passed"])
+                self.assertEqual(row["failed_at"], reason)
+                self.assertEqual((row["confirmed"], row["queries"], row["requests"]), (2, 66, 136))
+                self.assertEqual(row["rejected"], [{"index": 6, "operation": "reviewDrawer",
+                                                     "role": "revoked", "reason": "wrong_visibility"}])
+            # Even a successful exit and case marker cannot override an invalid trace.
+            for extra in ("GQL_REJECT 6 wrong_visibility\n", "GQL_REJECT 6 PRIVATE_TOKEN\n",
+                          "GQL_REJECT 7 unexpected_graphql_errors\n", "GQL_CAPTURE responses\n",
+                          "GQL_REJECT 6 wrong_visibility\n" * 2, "GQL_PROBE untrusted\n"):
+                log = complete.replace("GQL_PROBE 7\n", extra + "GQL_PROBE 7\n")
+                row = profiles.evidence("graphql", side, log, 0)
+                self.assertFalse(row["passed"])
+                self.assertNotIn("PRIVATE_TOKEN", json.dumps(row))
+            for bad in (complete.replace("GQL_CAPTURE schema\n", ""), complete + "GQL_CAPTURE schema\n",
+                        complete.replace("GQL_CAPTURE responses\n", "")):
+                self.assertFalse(profiles.evidence("graphql", side, bad, 0)["passed"])
 
     def test_comparison_rejects_repeated_or_wrong_side_evidence(self):
         catalog = profiles.ROOT / "tests/fixtures/ce-19.6.2/ce-graphql-19.6.2.json"

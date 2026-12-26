@@ -27,6 +27,8 @@ ROUTE_FIELDS = {"status", "response", "headers", "denied", "denial_redacted", "p
 ROUTE_HEADERS = {"type", "etag", "file-name", "file-path", "size", "ref", "commit-id",
                  "last-commit-id", "blob-id", "content-sha256"}
 DIFF = ("diff.ready", "diff.blobs")
+QUERY_FAILURES = {"wrong_missing_field_response", "wrong_denial", "unexpected_graphql_errors", "missing_data",
+                  "wrong_selection", "wrong_visibility", "pagination_contract"}
 CASES = {
     "summary": ("summary.empty", "summary.stars-topics", "summary.plain", "summary.markdown", "summary.fallback"),
     "dom": ("dom.empty", "dom.markdown-anonymous", "dom.markdown-reporter",
@@ -52,6 +54,41 @@ def graphql_cases():
                  for role in ("owner", "revoked")]
     require(len(expected) == 136)
     return expected
+
+
+def graphql_progress(output, row):
+    # Keep one side diagnosable if the other never writes its private JSON.
+    # Names and roles come only from the pinned inventory, never the response.
+    operations = graphql_cases()
+    row.update(rejected=[], captures=[])
+    index = 0
+    for event in re.findall(r"^GQL_([^\r\n]*)$", output, re.M):
+        if index < len(operations) and event == f"PROBE {index + 1}":
+            operation, role = operations[index]
+            index += 1
+            row["last_started"] = {"index": index, "operation": operation, "role": role}
+        elif event.startswith("REJECT "):
+            prefix = f"REJECT {index} "
+            reason = event.removeprefix(prefix)
+            # The first four probes are mutation assertions. Only the remaining
+            # read-only probes can record an error and continue the loop.
+            if (index <= 4 or row["captures"] or reason not in QUERY_FAILURES
+                    or (row["rejected"] and row["rejected"][-1]["index"] == index)):
+                return "graphql.trace"
+            row["rejected"].append({**row["last_started"], "reason": reason})
+        elif index == len(operations) and not row["captures"] and event == "CAPTURE responses":
+            row["captures"].append("responses")
+        elif row["captures"] == ["responses"] and event == "CAPTURE schema":
+            row["captures"].append("schema")
+        else:
+            return "graphql.trace"
+    if index != len(operations) or row["queries"] != 66 or row["requests"] != 136:
+        return "graphql.operations"
+    if not row["captures"]:
+        return "graphql.write"
+    if len(row["captures"]) != 2:
+        return "graphql.introspection"
+    return "graphql.responses" if row["rejected"] else None
 
 
 def evidence(name, side, output, code):
@@ -91,21 +128,19 @@ def evidence(name, side, output, code):
         times = re.findall(r"^REST merge request diff ready in ([0-9]{1,5}) ms$", output, re.M)
         row["ready_ms"] = int(times[0]) if len(times) == 1 else None
         row["passed"] &= row["ready_ms"] is not None and row["ready_ms"] < 45_000
+    graphql_failure = None
     if name == "graphql":
         counts = re.findall(r"^Checked ([0-9]{1,4}) page queries and ([0-9]{1,4}) GraphQL requests$", output, re.M)
         row["queries"], row["requests"] = map(int, counts[0]) if len(counts) == 1 else (None, None)
         row.update(expected_queries=66, expected_requests=136)
-        probes = [int(value) for value in re.findall(r"^GQL_PROBE ([0-9]{1,3})$", output, re.M)]
-        operations = graphql_cases()
-        prefix = probes == list(range(1, len(probes) + 1)) and len(probes) <= len(operations)
-        if probes and prefix:
-            operation, role = operations[len(probes) - 1]
-            row["last_started"] = {"index": len(probes), "operation": operation, "role": role}
-        row["passed"] &= row["queries"] == 66 and row["requests"] == 136 and prefix and len(probes) == 136
+        graphql_failure = graphql_progress(output, row)
+        row["passed"] &= graphql_failure is None
     if not row["passed"]:
         row["failed_at"] = expected[confirmed] if confirmed < len(expected) else "completion"
         if delete_failed:
             row["failed_at"] = "project_delete"
+        elif graphql_failure and confirmed >= len(DIFF):
+            row["failed_at"] = graphql_failure
     return row
 
 
@@ -339,8 +374,7 @@ def comparison(report, env, digest):
     rows = report["rows"]
     expected = graphql_cases()
     require([(r["name"], r["role"]) for r in rows] == expected)
-    failures = {"wrong_missing_field_response", "wrong_denial", "unexpected_graphql_errors", "missing_data",
-                "wrong_selection", "wrong_visibility", "response_contract", "pagination_contract", "mutation_contract"}
+    failures = QUERY_FAILURES | {"response_contract", "mutation_contract"}
     outcomes = []
     for index, (row, (name, role)) in enumerate(zip(rows, expected, strict=True), 1):
         status = row["status"]

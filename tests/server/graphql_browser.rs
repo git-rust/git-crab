@@ -568,6 +568,9 @@ fn exercise(
             );
             let result = query_result(name, &reply, &baseline, role == "revoked", ce)
                 .unwrap_or_else(|error| {
+                    // Report the index and a fixed query_result category even if
+                    // one of the private captures later fails to complete.
+                    println!("\nGQL_REJECT {} {error}", rows.len() + 1);
                     failures.push((name, role, error));
                     json!({"error":error})
                 });
@@ -587,9 +590,11 @@ fn exercise(
             "requests_executed":rows.len(),"rows":rows
         });
         serde_json::to_writer(output.file, &result).unwrap();
+        println!("\nGQL_CAPTURE responses");
         // Keep schema collection independent of the browser request count.
         if let Some(path) = env::var_os("FORGE_TEST_GRAPHQL_SCHEMA") {
             capture_schema(base, owner, path);
+            println!("\nGQL_CAPTURE schema");
         }
     }
     assert!(
