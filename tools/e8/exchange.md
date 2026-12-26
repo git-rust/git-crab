@@ -434,9 +434,12 @@ grant or a revoked credential regaining access forces NO-GO. A local
 two-phase check or an aggregate pass flag cannot satisfy this requirement.
 
 To use the isolated CE access job, verify the successful run on the approved
-commit and save just the comparison step output privately as `access.log`.
-Use the raw text or the downloaded step log with UTC timestamps. Include the
-276 observations and the final JSON summary. Do not copy individual rows.
+commit. From the downloaded GitHub Actions log archive, keep only the step
+starting with **Compare one private project** as `access.log` in the private
+lab. The reader accepts raw output or lines prefixed with a UTC timestamp
+and a space. Keep the runner's group markers, line endings, all 276
+observations and the final JSON summary intact. The formatted terminal view
+can add job names and extra columns. Use the original step file.
 Record the file digest from `sha256sum "$E8_LAB/access.log"` in
 `effective_access.log_sha256` and omit the three inline documents. Keep the
 independently approved `effective_access.candidate` in both input modes.

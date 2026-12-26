@@ -214,6 +214,19 @@ class Evidence(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 self.evaluate_receipt(access_log=self.workflow({field: value}))
 
+    def test_downloaded_access_step_keeps_runner_markers_and_exact_bytes(self):
+        path = self.workflow()
+        lines = ["##[group]Run export PATH=...", "\x1b[36;1mpython3 -B deploy/ce_access.py\x1b[0m",
+                 "shell: /usr/bin/bash -e {0}", "env:", "  LAB_ENVIRONMENT: github-hosted", "##[endgroup]",
+                 *path.read_text().splitlines(), "##[debug]Finishing: Compare one private project"]
+        log = "".join(f"2026-12-26T21:24:00.{index:07d}Z {line}\r\n" for index, line in enumerate(lines))
+        path.write_bytes(log.encode("utf-8-sig"))
+        self.receipt["effective_access"]["log_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(self.evaluate_receipt(access_log=path)["verdict"], "GO")
+        path.write_bytes(log.replace("\r\n", "\n").encode("utf-8-sig"))
+        with self.assertRaises(ValueError):
+            self.evaluate_receipt(access_log=path)
+
     def test_access_log_cannot_override_a_revocation_or_fill_missing_rows(self):
         def regrant(rows):
             row = next(r for r in rows if r["phase"] == "restored" and r["action"] == "revoked_token")
