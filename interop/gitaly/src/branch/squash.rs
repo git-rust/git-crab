@@ -144,3 +144,6 @@ async fn resolve_commits(route: &Route, start: &str, end: &str) -> Option<()> {
     (output.status.success() && revisions.next()? == start && revisions.next()? == end)
         .then_some(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,4 +1,5 @@
 //! projects/commit/show and Rapid Diffs endpoints for one immutable Git commit.
+pub(super) mod change;
 use super::stock_merge_request::changes::DiffOptions;
 use super::{refs, review_changes, stock_compare, stock_shell};
 use crate::{
@@ -113,6 +114,12 @@ pub(super) async fn page(
             )
         })
         .collect::<String>();
+    let can_change = writable && repo.permission >= Permission::Write && !parents.is_empty();
+    let modals = if can_change {
+        change::modals(project, &sha, false)
+    } else {
+        String::new()
+    };
     let body = format!(
         include_str!("../../../web/commit.html"),
         full = escape(&full),
@@ -122,6 +129,8 @@ pub(super) async fn page(
         title = escape(title),
         description = description,
         author = escape(field("author_name")),
+        can_change = can_change,
+        modals = modals,
         can_tag = writable && repo.permission >= Permission::Write,
         parent_label = if parents.len() == 1 {
             "parent"
