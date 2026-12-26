@@ -332,6 +332,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         .preferred_language
         .get_or_insert_with(|| "en".into());
     profile.fill_entity(&mut user, true);
+    user["theme_id"] = json!(profile.appearance.unwrap_or_default().theme_id());
     Ok(profile_response(user))
 }
 
