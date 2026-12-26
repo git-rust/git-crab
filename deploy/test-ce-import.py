@@ -378,6 +378,84 @@ class ReviewSource(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     reviews.check_denied(paths, lambda path: status if path == affected else 403)
 
+    def test_tagged_control_cannot_cover_fork_or_unretained_heads(self):
+        from ce_review_control import TAGS, prepare, check_tags
+
+        heads = ["a" * 40, "b" * 40]
+        tags = [dict(name=tag, commit=dict(id=head)) for tag, head in zip(TAGS, heads, strict=True)]
+        check_tags(tags[::-1], heads)
+        for changes in (tags[:1], tags + tags[:1], tags * 2, tags[:1] * 2,
+                        [tags[0], tags[1] | {"commit": {"id": heads[0]}}]):
+            with self.assertRaises(ValueError):
+                check_tags(changes, heads)
+
+        line = reviews.line_position("c" * 40, heads[1])
+        discussion = dict(notes=[dict(id=i, position=line) for i in [31, 32]])
+        notes = [dict(id=i, position="same", original_position="same", resolved_at="2026-03-01T08:30:01.123456")
+                 for i in [31, 32]]
+        latest = dict(id=45, base_commit_sha="c" * 40, start_commit_sha="c" * 40, head_commit_sha=heads[1])
+        row = dict(id=11, target_project_id=5, source_project_id=5, state_id=2, notes=notes,
+                   inline_diffs=[{"id": 44}, latest], inline_diff_ids=[44, 45])
+        event = dict(merge_request_id=11, state="closed", latest_closed_at="2026-03-01T08:31:01.123456Z", merged_at=None)
+        result = prepare(row, event, discussion)
+        self.assertEqual(result["state"], "closed")
+        self.assertEqual(result["metrics"]["latest_closed_at"], event["latest_closed_at"])
+        self.assertEqual(result["merge_request_diff"]["head_commit_sha"], heads[1])
+        self.assertEqual(result["notes"][0]["resolved_at"], "2026-03-01T08:30:01.123456+00:00")
+        self.assertEqual(result["notes"][0]["original_position"]["head_sha"], heads[1])
+        self.assertEqual(row["notes"][0]["position"], "same")
+        for change in ({"source_project_id": 6}, {"state_id": 1}, {"inline_diffs": [latest]},
+                       {"inline_diff_ids": [45]}, {"notes": notes[::-1]},
+                       {"notes": [notes[0] | {"original_position": "moved"}, notes[1]]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                prepare(row | change, event, discussion)
+        with self.assertRaises(ValueError):
+            prepare(row, event | {"merge_request_id": 12}, discussion)
+
+    def test_tagged_target_checks_mapped_patch_and_thread_after_restore(self):
+        from ce_review_control import observe
+
+        stamp = "2026-03-01T08:30:01.123456Z"
+        times = dict(created_at=stamp, updated_at=stamp)
+        base, head = "a" * 40, "b" * 40
+        address = "d" * 40
+        versions = [dict(id=i, base_commit_sha=base, head_commit_sha=sha, start_commit_sha=base,
+                         patch_id_sha=str(i) * 64, files=[{"diff": "+" + str(i)}], commits=[sha], created_at=stamp)
+                    for i, sha in [(1, "c" * 40), (2, head)]]
+        notes = [times | dict(discussion_id=address, note=text, position=reviews.line_position(base, head))
+                 for text in reviews.COMMENTS]
+        source = times | dict(title="Review", iid=7, merge_request_diff={"head_commit_sha": head},
+                              metrics={"latest_closed_at": stamp}, inline_diff_ids=[1, 2], inline_diffs=versions,
+                              notes=notes)
+        mr = times | dict(id=14, title="Review", iid=7, author={"username": "rollbackpeer"}, sha=head,
+                          state="closed", closed_at=stamp)
+        thread = dict(id=address, individual_note=False, notes=[
+            times | dict(id=i + 10, author={"username": username}, body=notes[i]["note"],
+                         position=notes[i]["position"], resolved=True, resolved_by={"username": "owner"})
+            for i, username in enumerate(("owner", "rollbackpeer"))])
+        details = [item | dict(merge_request_id=14, diffs=item["files"], commits=[{"id": item["head_commit_sha"]}])
+                   for item in versions]
+        replies = [mr, [{"id": 2}, {"id": 1}], *details, thread]
+
+        def check(data):
+            with patch("ce_package_import.api", side_effect=data):
+                return observe("unused", "fixture", "/projects/42", source)
+
+        found, paths = check(replies)
+        self.assertEqual(found, (14, [10, 11]))
+        self.assertEqual(paths[-1], "/projects/42/merge_requests/7/discussions/" + address)
+        for index, key, value in [(0, "sha", base), (2, "diffs", []), (3, "merge_request_id", 15),
+                                  (4, "notes", thread["notes"][::-1])]:
+            changed = deepcopy(replies)
+            changed[index][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(changed)
+        for key, value in [("position", {}), ("id", 10), ("resolved_by", {"username": "rollbackpeer"})]:
+            changed = deepcopy(replies)
+            changed[4]["notes"][1][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(changed)
+
     def test_rewritten_heads_have_no_surviving_project_ref(self):
         branch = {"name": "main", "commit": {"id": "a" * 40}}
         extra = {"name": "hidden-copy", "commit": {"id": "b" * 40}}

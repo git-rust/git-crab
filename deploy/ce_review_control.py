@@ -1,0 +1,164 @@
+"""Import one closed same-project CE review whose two revisions remain tagged."""
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+
+from ce_lab import require
+
+TAGS = ("review-first", "review-last")
+PROJECT = "source-tagged"
+
+
+def check_tags(tags, heads):
+    require(len(tags) == len(heads) == len(set(heads)) == 2
+            and {tag["name"]: tag["commit"]["id"] for tag in tags} == dict(zip(TAGS, heads, strict=True)))
+
+
+def prepare(row, event, thread):
+    """Use the verified CE metrics and positions only for this same-project fixture."""
+    require(row["source_project_id"] == row["target_project_id"] and row["state_id"] == 2
+            and event["merge_request_id"] == row["id"] and event["state"] == "closed"
+            and event["latest_closed_at"] and event["merged_at"] is None
+            and len(row["inline_diffs"]) == len(row["notes"]) == 2
+            and row["inline_diff_ids"] == [v["id"] for v in row["inline_diffs"]])
+    refs = {key: row["inline_diffs"][-1][key] for key in ("base_commit_sha", "start_commit_sha", "head_commit_sha")}
+    notes = []
+    for raw, actual in zip(row["notes"], thread["notes"], strict=True):
+        # CE stores YAML. Use the REST object for both positions only if the
+        # two original SQL columns match. No YAML deserialization here.
+        require(raw["id"] == actual["id"] and raw["position"] and raw["position"] == raw["original_position"])
+        observed = actual["position"]
+        require(not observed.get("line_range"))
+        position = {key: observed[key] for key in ("base_sha", "start_sha", "head_sha", "position_type",
+                                                   "old_path", "new_path", "new_line")}
+        position["old_line"] = observed.get("old_line")
+        require(all(position[key + "_sha"] == refs[key + "_commit_sha"] for key in ("base", "start", "head")))
+        resolved = datetime.fromisoformat(raw["resolved_at"])
+        if resolved.tzinfo is None:
+            resolved = resolved.replace(tzinfo=timezone.utc)
+        notes.append(raw | dict(position=position, original_position=position, resolved_at=resolved.isoformat()))
+    metrics = {key: event[key] for key in ("latest_closed_at", "merged_at")}
+    return row | dict(state="closed", merge_request_diff=refs, metrics=metrics, notes=notes)
+
+
+def inventory(ids):
+    lines = "".join(f"{key}\n" for key in sorted(map(str, ids)))
+    return {"records": len(ids), "identities_sha256": sha256(lines.encode()).hexdigest()}
+
+
+def observe(base, token, scope, row):
+    from ce_package_import import api
+
+    path = scope + f"/merge_requests/{row['iid']}"
+    review = api(base, token, path)
+    require(review["state"] == "closed" and review["author"]["username"] == "rollbackpeer"
+            and review["title"] == row["title"] and review["iid"] == row["iid"]
+            and review["sha"] == row["merge_request_diff"]["head_commit_sha"]
+            and datetime.fromisoformat(review["closed_at"])
+            == datetime.fromisoformat(row["metrics"]["latest_closed_at"]))
+    for key in ("created_at", "updated_at"):
+        require(datetime.fromisoformat(review[key]) == datetime.fromisoformat(row[key]))
+    versions = path + "/versions"
+    listing = api(base, token, versions)
+    require([v["id"] for v in listing] == row["inline_diff_ids"][::-1])
+    paths = [path, versions]
+    for version in row["inline_diffs"]:
+        paths.append(versions + f"/{version['id']}")
+        actual = api(base, token, paths[-1])
+        require(actual["merge_request_id"] == review["id"] and actual["diffs"] == version["files"]
+                and [item["id"] for item in actual["commits"]] == version["commits"]
+                and datetime.fromisoformat(actual["created_at"]) == datetime.fromisoformat(version["created_at"]))
+        for key in ("base_commit_sha", "start_commit_sha", "head_commit_sha", "patch_id_sha"):
+            require(actual[key] == version[key])
+    address = row["notes"][0]["discussion_id"]
+    paths.append(path + "/discussions/" + address)
+    thread = api(base, token, paths[-1])
+    require(thread["id"] == address and thread["individual_note"] is False)
+    for note, saved, author in zip(thread["notes"], row["notes"], ("owner", "rollbackpeer"), strict=True):
+        require(note["author"]["username"] == author and note["body"] == saved["note"]
+                and note["resolved"] is True and note["resolved_by"]["username"] == "owner")
+        require(note["position"] == saved["position"])
+        for key in ("created_at", "updated_at"):
+            require(datetime.fromisoformat(note[key]) == datetime.fromisoformat(saved[key]))
+    ids = [note["id"] for note in thread["notes"]]
+    require(len(set(ids)) == 2)
+    return (review["id"], ids), paths
+
+
+def target(directory, env, binary):
+    """Restore a private project independently of the issue rehearsal."""
+    from ci_migration_drain import smoke
+    from ce_package_import import api, request
+
+    env = env.copy()
+    source = directory / "review.ndjson"
+    row = json.loads(source.read_text())
+    project = row["target_project_id"]
+    users = directory / "review-users.tsv"
+    users.write_text(f"{row['author_id']}\trollbackpeer\n{row['notes'][0]['author_id']}\towner\n")
+    name = ["--owner", "owner", "--name", "review-control"]
+    args = [*name, "--source-project", str(project), "--users", users]
+    tree = directory / "review-audit"
+    tree.mkdir()
+    manifest = directory / "review-manifest.json"
+    relations = {"merge_requests": inventory([row["id"]]),
+                 "merge_request_notes": inventory([n["id"] for n in row["notes"]])}
+    manifest.write_text(json.dumps({"format_version": 1,
+                                    "projects": [{"source_project": project, "relations": relations}]}))
+
+    def cli(*command, check=True):
+        return smoke.run(binary, *command, env=env, check=check)
+
+    def audit(omit=False):
+        data = row | {"inline_diffs": row["inline_diffs"][1:]} if omit else row
+        (tree / "merge_requests.ndjson").write_text(json.dumps(data) + "\n")
+        result = cli("audit-project-export", *args, "--source", tree, "--manifest", manifest, check=False)
+        report = json.loads(result.stdout)["reconciliation"]
+        require((result.returncode != 0) == omit and report["passed"] is (not omit))
+        if omit:
+            require(report["relations"]["merge_requests"]["outcomes"]["changed"]["invalid_inline_diff_history"] == 1)
+
+    expected = None
+    backup = directory / "review-backup"
+    for phase in ("converted", "restored"):
+        root = directory / ("review-" + phase)
+        root.mkdir()
+        repos = root / "repos"
+        load = ["import-merge-requests", *args, "--source", source, "--repos", repos, "--inline-diffs"]
+        with smoke.cluster(root, env) as dsn:
+            env["DATABASE_URL"] = dsn
+            if phase == "converted":
+                owner, peer, outsider = [cli("create-user", user).stdout.decode().strip()
+                                         for user in ("owner", "rollbackpeer", "outside")]
+                cli("import-repository", *name, "--default-branch", "main",
+                    "--source", directory / "review.bundle", "--repos", repos)
+                with smoke.application(root, env, binary=binary) as base:
+                    project_row = api(base, owner, "/api/v4/projects/owner%2Freview-control")
+                    require(project_row["visibility"] == "private")
+                    scope = f"/api/v4/projects/{project_row['id']}"
+                    actor = api(base, peer, "/api/v4/user")["id"]
+                    api(base, owner, scope + "/members", "POST", {"user_id": actor, "access_level": 30}, 201)
+                cli(*load, "--dry-run")
+                cli(*load)
+                audit(omit=True)
+            else:
+                cli("restore", "--source", backup, "--repos", repos)
+            for replay in (False, True):
+                if replay:
+                    cli(*load)
+                audit()
+                with smoke.application(root, env, binary=binary) as base:
+                    for token in (owner, peer):
+                        ids, paths = observe(base, token, scope, row)
+                        if expected is None:
+                            expected = ids
+                        require(ids == expected)
+                    for path in paths:
+                        require(request(base, outsider, path)[0] == 404)
+                    require(request(base, owner, scope + "/repository/branches/review-source")[0] == 404)
+                    check_tags(api(base, owner, scope + "/repository/tags"),
+                               [v["head_commit_sha"] for v in row["inline_diffs"]])
+            if phase == "converted":
+                cli("backup", "--repos", repos, "--destination", backup)
+    return {"projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
+            "diff_notes": 2, "replays": 2, "restored_before_replay_verified": True, "missing_version_rejected": True}

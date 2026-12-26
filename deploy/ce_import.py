@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 from ce_lab import VERSION, disposable, require, run
 from ce_review_history import capture as capture_review, check_denied, milliseconds
+import ce_review_control as control
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/debug/forge-server"
@@ -251,7 +252,16 @@ def capture(directory, private, cid):
     fork_id, fork_iid, fork_paths = capture_review(directory, private, owner, peer, sql, projects[1],
                                                    actor, admin, fork=True)
     require(local_id != fork_id and local_iid == fork_iid > 0)
-    for paths in (local_paths, fork_paths):
+
+    # A different project has real tags for both revisions. The two
+    # unretained histories above must still have no branch or tag for either head.
+    tagged = owner("/projects", "POST", {"name": control.PROJECT, "visibility": "private",
+                                        "initialize_with_readme": True, "auto_devops_enabled": False}, 201)["id"]
+    require(tagged not in projects)
+    owner(f"/projects/{tagged}/members", "POST", {"user_id": actor, "access_level": 30}, 201)
+    tagged_id, _, tagged_paths = capture_review(directory, private, owner, peer, sql, tagged, actor, admin, retained=True)
+    require(tagged_id not in (local_id, fork_id))
+    for paths in (local_paths, fork_paths, tagged_paths):
         check_denied(paths, lambda path: smoke.api(base, "/api/v4" + path)[0])
     require(smoke.api(base, f"/api/v4/users/{actor}/block", "Bearer " + private["QA_TOKEN"], "POST")[0]
             in (200, 201))
@@ -259,9 +269,10 @@ def capture(directory, private, cid):
     identities(active, blocked, actor)
     for path in ("/user", package, *private_paths):
         require(smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0] in (401, 403, 404))
-    for paths in (local_paths, fork_paths):
+    for paths in (local_paths, fork_paths, tagged_paths):
         check_denied(paths, lambda path: smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0])
-    # Neither rewritten head survives in a source project branch or tag.
+    stage("ce.tagged_review", 1)
+    # Neither rewritten head survives in the first two projects or their fork.
     # Keep these checks out of the GitCrab checkpoints and target input files.
     print(json.dumps({"stage": "ce.review_source_only", "versions": 4, "force_pushes": 2, "forks": 1,
                       "manual_closures": 2, "deleted_branches": 2, "resolved_diff_threads": 2, "diff_notes": 4,
@@ -305,7 +316,9 @@ def target(directory, private):
     env["FORGE_TEST_CE_IMPORT"] = str(directory)
     result = run("cargo", "test", "--offline", "--locked", "--test", "server", "--", "--ignored",
                  "--exact", CASE, "--nocapture", env=env, timeout=600)
-    return evidence(result)
+    report = evidence(result)
+    report["tagged_control"] = control.target(directory, env, BINARY)
+    return report
 
 
 def digest():

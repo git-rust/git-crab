@@ -8,6 +8,7 @@ import tempfile
 from urllib.parse import quote
 
 from ce_lab import require, run
+import ce_review_control as control
 
 VERSIONS = Path(__file__).resolve().parents[1] / "tools/e8/forward-reviews.sql"
 SOURCE = "review-source"
@@ -58,9 +59,13 @@ def push(git, checkout, base, index, previous=""):
     return head
 
 
-def check_remaining_refs(branches, tags, target, base):
-    """The disposable fixture has only its unchanged default branch after deletion."""
-    require(isinstance(branches, list) and len(branches) == 1 and tags == [])
+def check_remaining_refs(branches, tags, target, base, *, retained=None):
+    """Only the separate positive control may have tags after branch deletion."""
+    require(isinstance(branches, list) and len(branches) == 1)
+    if retained is None:
+        require(tags == [])
+    else:
+        control.check_tags(tags, retained)
     require(branches[0]["name"] == target and branches[0]["commit"]["id"] == base)
 
 
@@ -202,16 +207,19 @@ def fork_source(peer, parent, base, wait_for):
     return wait_for(ready, "private fork of the second project")
 
 
-def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork=False):
+def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork=False, retained=False):
     from ci_migration_drain import smoke, wait_for
 
     origin = private["FORGE_TEST_CE_URL"]
     require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", origin))
     scope = f"/projects/{project}"
+    require(not (fork and retained))
+    name = control.PROJECT if retained else ("source-second" if fork else "source-first")
     project_info = owner(scope)
     require(project_info["id"] == project and project_info["visibility"] == "private"
-            and project_info["path_with_namespace"] == ("root/source-second" if fork else "root/source-first"))
+            and project_info["path_with_namespace"] == "root/" + name)
     target = project_info["default_branch"]
+    require(not retained or target == "main")
     branches = scope + "/repository/branches/"
     base = owner(branches + quote(target, safe=""))["commit"]["id"]
     require(re.fullmatch("[a-f0-9]{40}", base) and owner(scope + f"/members/{actor}")["access_level"] == 30)
@@ -230,7 +238,8 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
                    GIT_COMMITTER_EMAIL="rollbackpeer@example.invalid")
 
         def git(*args):
-            auth = smoke.auth("rollbackpeer", private["QA_PEER_TOKEN"]) if args[0] in ("clone", "push") else None
+            remote = args[0] in ("clone", "push", "fetch")
+            auth = smoke.auth("rollbackpeer", private["QA_PEER_TOKEN"]) if remote else None
             return smoke.git(env, "-c", "http.followRedirects=false", *args, credentials=auth,
                              cwd=checkout if args[0] != "clone" else work).stdout.decode().strip()
 
@@ -256,10 +265,21 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
 
         initial, = wait_for(lambda: collected(1, first), "first CE version")
         initial_detail = owner(versions + f"/{initial['id']}")
+        if retained:
+            owner(scope + "/repository/tags", "POST", {"tag_name": control.TAGS[0], "ref": first}, 201)
         last = push(git, checkout, base, 1, first)
         listing = wait_for(lambda: collected(2, last), "rewritten CE version")
         require(listing[1] == initial and peer(source_branch)["commit"]["id"] == last)
         heads = [first, last]
+        if retained:
+            owner(scope + "/repository/tags", "POST", {"tag_name": control.TAGS[1], "ref": last}, 201)
+            git("fetch", "origin", "--tags")
+            bundle = directory / "review.bundle"
+            refs = {"refs/heads/" + target: base}
+            refs.update({"refs/tags/" + tag: sha for tag, sha in zip(control.TAGS, heads, strict=True)})
+            git("bundle", "create", bundle, *refs)
+            bundled = git("bundle", "list-heads", bundle).splitlines()
+            require(sorted(bundled) == sorted(f"{sha} {ref}" for ref, sha in refs.items()))
         details = [owner(versions + f"/{item['id']}") for item in listing]
         require(details[1] == initial_detail)
         for head, version in zip(heads, reversed(details), strict=True):
@@ -278,7 +298,8 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
                              peer(source_path + "/repository/tags?per_page=100"), target, base)
     require(owner(branches + quote(target, safe=""))["commit"]["id"] == base)
     check_remaining_refs(owner(scope + "/repository/branches?per_page=100"),
-                         owner(scope + "/repository/tags?per_page=100"), target, base)
+                         owner(scope + "/repository/tags?per_page=100"), target, base,
+                         retained=heads if retained else None)
     events = path + "/resource_state_events"
     wait_for(lambda: owner(events), "manual CE review closure")
     snapshot = run(*sql, "-v", f"project_id={project}", "-v", f"review_id={created['id']}",
@@ -289,7 +310,11 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
     endpoints = [versions + f"/{item['id']}" for item in listing]
     for api in (owner, peer):
         check_closure(row, api(path), created, api(events), [event], project, actor, admin, source=source["id"])
-        check_thread(row, api(thread[0]), thread, actor, admin)
+        discussion = api(thread[0])
+        check_thread(row, discussion, thread, actor, admin)
         require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
     check_versions(row, listing, details, base, heads, author)
+    if retained:
+        record = control.prepare(row, event, discussion)
+        (directory / "review.ndjson").write_text(json.dumps(record) + "\n")
     return row["id"], row["iid"], [path, events, versions, *endpoints, thread[0]]

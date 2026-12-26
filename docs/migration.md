@@ -813,6 +813,20 @@ threads and all four notes under `not_imported`. No branch or tag
 retains the rewritten commits. The GitCrab import and restore counts
 exclude these histories.
 
+A separate third private project tests a supported case. CE creates
+`review-first` and `review-last` tags for the two commits while the
+source branch exists. The Git bundle includes only those tags and
+`main`. After source cleanup a fresh GitCrab cluster imports the
+repository, closed MR, both versions and the resolved discussion.
+The check uses the REST positions only when the original and current
+SQL position columns match. It rejects a missing version in the strict
+audit while the MR is still present. The author and reviewer read the
+versions and notes again after replay, backup and restore, before any
+repairing write and after another replay. The outsider must still get
+404 and the deleted branch must stay absent. The `tagged_control`
+result covers only this same-project case. It does not establish that
+fork or unreferenced revisions can be migrated.
+
 The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
 test. The [additional checks](../tests/server/import_accounts/ce.rs) run
