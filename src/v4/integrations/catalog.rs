@@ -27,6 +27,8 @@ pub(in crate::v4) struct Spec {
     pub text: Vec<String>,
     pub booleans: Vec<String>,
     #[serde(default)]
+    project_only: bool,
+    #[serde(default)]
     public: Vec<String>,
 }
 
@@ -43,10 +45,7 @@ fn error(message: impl Into<String>) -> WriteError {
 }
 
 pub(super) fn spec(slug: &str, put: bool, group: bool) -> WriteResult<&'static Spec> {
-    if group && matches!(slug, "apple-app-store" | "google-play" | "jenkins") {
-        return Err(bad_request("400 Integration not available").into());
-    }
-    CATALOG.get(slug).ok_or_else(|| {
+    let spec = CATALOG.get(slug).ok_or_else(|| {
         if put {
             (
                 StatusCode::NOT_FOUND,
@@ -56,7 +55,11 @@ pub(super) fn spec(slug: &str, put: bool, group: bool) -> WriteResult<&'static S
         } else {
             error("slug does not have a valid value")
         }
-    })
+    })?;
+    if group && spec.project_only {
+        return Err(bad_request("400 Integration not available").into());
+    }
+    Ok(spec)
 }
 
 pub(super) fn events() -> Value {
