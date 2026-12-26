@@ -48,9 +48,12 @@ fn check_planning(owner: Api<'_>, scope: &str, saved: &Value, source: &Value) ->
 }
 
 fn check_discussion(api: Api<'_>, path: &str, address: &str, note: &Value) {
-    let discussion = api.get(path);
+    let discussion = api.get(&format!("{path}/{address}"));
+    assert_eq!(api.get(path), json!([discussion]));
     assert_eq!(discussion["id"], address);
     assert_eq!(discussion["individual_note"], true);
+    assert_eq!(discussion["resolvable"], false);
+    assert!(discussion.get("resolved").is_none());
     let [item] = discussion["notes"].as_array().unwrap().as_slice() else {
         panic!("expected one note at the original discussion address")
     };
@@ -292,12 +295,16 @@ pub(super) fn verify(source: &Path) {
                 assert_eq!(date(&note[field]), date(&expected["notes"][0][field]));
             }
             let address = expected["notes"][0]["discussion_id"].as_str().unwrap();
-            let path = format!("{issue}/discussions/{address}");
+            let path = format!("{issue}/discussions");
+            let endpoint = format!("{path}/{address}");
             check_discussion(owner, &path, address, note);
-            outside.expect("GET", &path, None, 404);
-            if blocked {
-                actor.expect("GET", &path, None, 403);
-            } else {
+            for url in [&path, &endpoint] {
+                outside.expect("GET", url, None, 404);
+                if blocked {
+                    actor.expect("GET", url, None, 403);
+                }
+            }
+            if !blocked {
                 check_discussion(actor, &path, address, note);
             }
             let history = format!("{issue}/resource_state_events");

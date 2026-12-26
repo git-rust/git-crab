@@ -498,7 +498,7 @@ class ReviewSource(unittest.TestCase):
                    for item in versions]
         votes = [dict(user={"id": 15, "username": "owner"}, approved_at=stamp)]
         status = dict(approved=True, user_has_approved=True, user_can_approve=False, approved_by=votes)
-        replies = [mr, [{"id": 2}, {"id": 1}], *details, thread, votes, status]
+        replies = [mr, [{"id": 2}, {"id": 1}], *details, thread, [thread], votes, status]
 
         def check(data):
             with patch("ce_package_import.api", side_effect=data):
@@ -507,18 +507,24 @@ class ReviewSource(unittest.TestCase):
         found, paths = check(replies)
         self.assertEqual(found, (14, [10, 11]))
         path = "/projects/42/merge_requests/7"
-        self.assertEqual(paths[-3:], [path + "/discussions/" + address, path + "/imported_approvals", path + "/approvals"])
+        self.assertEqual(paths[-4:], [path + "/discussions/" + address, path + "/discussions",
+                                     path + "/imported_approvals", path + "/approvals"])
+        for listing in ([], [thread, thread], [thread | {"resolved": False}]):
+            changed = deepcopy(replies)
+            changed[5] = listing
+            with self.subTest(count=len(listing)), self.assertRaises(ValueError):
+                check(changed)
         for index, key, value in [(0, "sha", base), (2, "diffs", []), (3, "merge_request_id", 15),
                                   (4, "resolvable", False), (4, "resolved", False),
                                   (4, "notes", thread["notes"][::-1]), (0, "has_imported_approvals", False),
-                                  (6, "user_can_approve", True), (6, "user_has_approved", False), (6, "approved_by", [])]:
+                                  (7, "user_can_approve", True), (7, "user_has_approved", False), (7, "approved_by", [])]:
             changed = deepcopy(replies)
             changed[index][key] = value
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check(changed)
         for change in ({"user": {"id": 16, "username": "owner"}}, {"approved_at": "2026-03-01T08:30:01.123Z"}):
             changed = deepcopy(replies)
-            changed[5][0].update(change)
+            changed[6][0].update(change)
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check(changed)
         for key, value in [("position", {}), ("id", 10), ("resolved_by", {"username": "rollbackpeer"})]:

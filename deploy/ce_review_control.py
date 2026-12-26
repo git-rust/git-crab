@@ -88,6 +88,8 @@ def observe(base, token, scope, row, reviewer_id, *, reviewer):
     thread = api(base, token, paths[-1])
     require(thread["id"] == address and thread["individual_note"] is False
             and thread["resolvable"] is True and thread["resolved"] is True)
+    paths.append(path + "/discussions")
+    require(api(base, token, paths[-1]) == [thread])
     for note, saved, author in zip(thread["notes"], row["notes"], ("owner", "rollbackpeer"), strict=True):
         require(note["author"]["username"] == author and note["body"] == saved["note"]
                 and note["resolved"] is True and note["resolved_by"]["username"] == "owner")
