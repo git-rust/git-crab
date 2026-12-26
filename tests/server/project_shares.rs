@@ -175,3 +175,68 @@ fn empty_project_readme_is_explicit_null_for_code_readers() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn populated_project_readme_agrees_by_id_path_and_list() {
+    super::paired::with_project(
+        json!({"visibility":"private","initialize_with_readme":true,"default_branch":"main",
+               "auto_devops_enabled":false,"builds_access_level":"disabled"}),
+        |base, owner, reader, project| {
+            let full = project["path_with_namespace"].as_str().unwrap();
+            let slug = project["path"].as_str().unwrap();
+            let id = format!("/api/v4/projects/{}", project["id"]);
+            let path = format!("/api/v4/projects/{}", full.replace('/', "%2F"));
+            api(base, &id, reader, "GET", None, 404);
+            let peer = api(base, "/api/v4/user", reader, "GET", None, 200);
+            api(
+                base,
+                &format!("{id}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":peer["id"],"access_level":20})),
+                201,
+            );
+            let expected = format!("/{full}/-/blob/main/README.md");
+            for actor in [owner, reader] {
+                let simple = api(
+                    base,
+                    &format!("/api/v4/projects?search={slug}&simple=true"),
+                    actor,
+                    "GET",
+                    None,
+                    200,
+                );
+                let found = |list: &serde_json::Value| {
+                    let rows = list.as_array().unwrap();
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0]["id"], project["id"]);
+                    rows[0].clone()
+                };
+                let expected_url = found(&simple)["readme_url"].clone();
+                assert_eq!(
+                    url::Url::parse(expected_url.as_str().unwrap())
+                        .unwrap()
+                        .path(),
+                    expected
+                );
+                let list = api(
+                    base,
+                    &format!("/api/v4/projects?search={slug}"),
+                    actor,
+                    "GET",
+                    None,
+                    200,
+                );
+                for detail in [
+                    api(base, &id, actor, "GET", None, 200),
+                    api(base, &path, actor, "GET", None, 200),
+                    found(&list),
+                ] {
+                    assert_eq!(detail["id"], project["id"]);
+                    assert_eq!(detail["readme_url"], expected_url);
+                }
+            }
+        },
+    );
+}
