@@ -2,6 +2,10 @@
 
 [Docker Hub](../.github/workflows/dockerhub.yml) is the workflow name used by installation and deployment checks. PR runs build disposable evaluation packages. A separate, approved manual run on `main` publishes both registries and a GitHub prerelease. It never deploys, publishes to Cargo or advances `latest`.
 
+## Verify CE replacement claims
+
+Run the [paired candidate check](../tools/e8/exchange.md#check-a-candidate-against-the-pinned-inventory). Link its sanitized summary and candidate SHA. An alpha package may pass its installation checks while the CE replacement decision remains NO-GO.
+
 ## Verify a download
 
 Use Linux with Git, Bash, jq, Python 3.12+, GNU Coreutils, Docker Buildx and a [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) with `--bundle`, `--signer-workflow`, `--source-ref` and `--source-digest` (for example 2.108.0). Pick the release from [GitHub Releases](https://github.com/git-rust/git-crab/releases). Obtain the reviewed 40-character commit ID independently, for example from the approved Quality push on main. Verify the checkout before trusting its scripts.
