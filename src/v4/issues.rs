@@ -236,10 +236,34 @@ impl Issue {
         body["task_completion_status"] = json!(
             super::graphql::TaskCompletionStatus::from_description(&self.description)
         );
+        // CE 19.6.2 API::Entities::Issue uses !issue.tasks? for both legacy fields.
+        let no_tasks = body["task_completion_status"]["count"] == 0;
+        body["has_tasks"] = json!(no_tasks);
+        if no_tasks {
+            body["task_status"] = json!(if self.description.trim().is_empty() {
+                ""
+            } else {
+                "0 of 0 checklist items completed"
+            });
+        }
         // Within the issue's own project, no namespace or project prefix is needed.
         let references = &mut body["references"];
         references["relative"] = references["short"].clone();
+        body["_links"] = self.links(app, ctx.project.api_id);
         body
+    }
+
+    pub(super) fn links(&self, app: &App, project_api_id: i64) -> Value {
+        let project = format!("{}api/v4/projects/{project_api_id}", app.origin);
+        let url = format!("{project}/issues/{}", self.iid);
+        // CE only links a readable duplicate target. These issues store no duplicate relation.
+        json!({
+            "self": url,
+            "notes": format!("{url}/notes"),
+            "award_emoji": format!("{url}/award_emoji"),
+            "project": project,
+            "closed_as_duplicate_of": null
+        })
     }
 
     pub(super) fn json(&self, app: &App, ctx: &Context) -> Value {

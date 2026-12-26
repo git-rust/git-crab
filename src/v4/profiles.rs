@@ -12,6 +12,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use chrono::{DateTime, SecondsFormat, Utc};
 pub(super) use page::{Navigation, is_page, overview, redirect, routes};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -262,6 +263,7 @@ pub(super) async fn list(
 #[derive(FromRow)]
 struct CurrentAccount {
     api_id: i64,
+    created_at: DateTime<Utc>,
     name: String,
     primary_email: Option<String>,
     selected_commit_email: Option<String>,
@@ -284,7 +286,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
             _ => error,
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
-        "SELECT api_id,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
+        "SELECT api_id,created_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
                 {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details
          FROM accounts u WHERE username=$1"
     ))
@@ -293,7 +295,14 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     .await
     .map_err(internal)?;
     let mut user = basic(&app, account.api_id, &actor);
-    user["is_admin"] = Value::Bool(account.instance_admin);
+    user["created_at"] = Value::String(
+        account
+            .created_at
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+    );
+    if account.instance_admin {
+        user["is_admin"] = Value::Bool(true);
+    }
     user["bot"] = Value::Bool(account.resource_bot);
     user["projects_limit"] = json!(account.projects_limit);
     user["can_create_group"] = json!(account.can_create_group);
@@ -325,7 +334,16 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         .preferred_language
         .get_or_insert_with(|| "en".into());
     profile.fill_entity(&mut user, true);
-    Ok(Json(user))
+    Ok(profile_response(user))
+}
+
+// CE user_details.github is non-null and defaults to an empty string.
+// Leave directory entries, admin writes and stored profile data unchanged.
+fn profile_response(mut user: Value) -> Json<Value> {
+    if user.get("github").is_none() {
+        user["github"] = json!("");
+    }
+    Json(user)
 }
 
 #[derive(FromRow)]
@@ -362,7 +380,7 @@ pub(super) async fn get(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    Ok(Json(visible_account(&app, id, account)))
+    Ok(profile_response(visible_account(&app, id, account)))
 }
 
 pub(super) async fn admin_account(

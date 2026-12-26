@@ -3,7 +3,8 @@
 BEGIN;
 CREATE TEMP TABLE issue_map ON COMMIT DROP AS
 SELECT * FROM json_to_recordset(:'issues'::json)
- AS mapped(target bigint, source bigint, project_id bigint, iid bigint, created_at timestamptz, last_iid bigint);
+ AS mapped(target bigint, source bigint, project_id bigint, iid bigint, created_at timestamptz,
+           updated_at timestamptz, last_iid bigint, retry boolean);
 CREATE TEMP TABLE imported_events ON COMMIT DROP AS
 SELECT m.target AS issue_id, i.namespace_id, u.id AS user_id,
        CASE e.state WHEN 'closed' THEN 2 WHEN 'reopened' THEN 5 END AS state,
@@ -12,12 +13,24 @@ FROM json_to_recordset(:'events'::json) AS e(issue_id bigint,author text,state t
 JOIN issue_map m ON m.source=e.issue_id JOIN issues i ON i.id=m.target
 JOIN users u ON u.username=e.author;
 LOCK TABLE resource_state_events IN SHARE ROW EXCLUSIVE MODE;
+-- The transition history and timestamps commit together. Even if the process
+-- stopped before recording relations.json, a retry must only verify the times.
+UPDATE issues i SET created_at=m.created_at AT TIME ZONE 'UTC', updated_at=m.updated_at AT TIME ZONE 'UTC'
+FROM issue_map m WHERE i.id=m.target
+    AND NOT EXISTS (SELECT FROM issue_map WHERE retry)
+    AND NOT EXISTS (SELECT FROM resource_state_events WHERE issue_id IN (SELECT target FROM issue_map));
 INSERT INTO resource_state_events(issue_id,namespace_id,user_id,state,created_at)
 SELECT e.* FROM imported_events e WHERE NOT EXISTS (
    SELECT FROM resource_state_events a WHERE a.issue_id=e.issue_id AND a.created_at=e.created_at
 ) ORDER BY created_at;
 DO $$
 BEGIN
+   IF (SELECT count(*) FROM issue_map)<>3 OR
+      (SELECT count(DISTINCT i.id) FROM issues i JOIN issue_map m ON m.target=i.id
+       WHERE isfinite(m.created_at) AND isfinite(m.updated_at)
+         AND i.created_at=m.created_at AT TIME ZONE 'UTC'
+         AND i.updated_at=m.updated_at AT TIME ZONE 'UTC')<>3
+   THEN RAISE EXCEPTION 'Divergent issue timestamps'; END IF;
    IF (SELECT count(*) FROM imported_events)<>44 OR EXISTS (
       (SELECT issue_id,namespace_id,user_id,state,created_at FROM resource_state_events WHERE issue_id IN (SELECT target FROM issue_map)
        EXCEPT ALL TABLE imported_events)
@@ -26,8 +39,6 @@ BEGIN
        SELECT issue_id,namespace_id,user_id,state,created_at FROM resource_state_events WHERE issue_id IN (SELECT target FROM issue_map))
    ) THEN RAISE EXCEPTION 'Divergent issue history'; END IF;
 END $$;
-UPDATE issues i SET created_at=m.created_at AT TIME ZONE 'UTC'
-FROM issue_map m WHERE i.id=m.target;
 -- Preserve the time of the source edit on the native CE system note.
 WITH changed AS (
     UPDATE notes n SET created_at=(:'edit'::json->>'created_at')::timestamptz AT TIME ZONE 'UTC',

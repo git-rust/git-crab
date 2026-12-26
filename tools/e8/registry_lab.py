@@ -1,5 +1,7 @@
 """Private hosted-runner rehearsal with no external targets or supplied credentials."""
 from contextlib import contextmanager
+from enum import Enum
+from functools import partial
 import gzip
 import hashlib
 import json
@@ -23,25 +25,88 @@ PROJECT = 'owner/demo'
 ROLES = ('owner', 'developer', 'reporter', 'revoked', 'outsider')
 
 
+class Phase(Enum):
+    START = 'preflight'
+    CLUSTER = 'project database'
+    ACCOUNTS = 'project accounts'
+    FIXTURE = 'Git fixture'
+    PLAN = 'repository preview'
+    IMPORT = 'pinned repository import'
+    VERIFY = 'published repository verification'
+    ENABLED = 'enabled cleanup rejection'
+    POLICY = 'disabled policy and Registry inventory import'
+    MEMBERS = 'project membership and revocation'
+    PUBLISH = 'publish'
+    CAPTURE = 'frozen Registry capture'
+    DAMAGE = 'wrong store and missing layer controls'
+    MISSING = 'missing-layer'
+    REGISTRY = 'registry'
+    BACKUP = 'offline native backup'
+    RESTORE = 'offline native restore'
+    NATIVE = 'native'
+    FINAL = 'final integrity'
+
+
+phase = Phase.START
+
+
+def checking(step):
+    global phase
+    check(isinstance(step, Phase))
+    phase = step
+    print('Checking ' + step.value, flush=True)
+
+
+def diagnostic(error):
+    # Only use the fixed step and the call site in this file. Commands and
+    # exception messages may contain credentials, paths or private logs.
+    trace = error.__traceback__
+    caller, line = 'main', 0
+    while trace:
+        code = trace.tb_frame.f_code
+        if code.co_filename == __file__ and code.co_name.isidentifier():
+            caller, line = code.co_name, trace.tb_lineno
+        trace = trace.tb_next
+    return (f'Registry rehearsal failed during {phase.value} at registry_lab.py '
+            f'line {line} ({caller}). Private diagnostics withheld.')
+
+
 def fingerprint(path):
     with path.open('rb') as data:
         return hashlib.file_digest(data, 'sha256').hexdigest()
 
 
 def setup(root, env, seed, identity):
-    def run(*args, check=True):
-        return smoke.run(smoke.BINARY, *args, env=env, check=check)
-
-    users = {name: {'username': name, 'token': run('create-user', name).stdout.decode().strip()} for name in ROLES}
+    # Keep the actual caller in the traceback instead of a common Python wrapper.
+    run = partial(smoke.run, smoke.BINARY, env=env)
+    checking(Phase.ACCOUNTS)
+    users = {}
+    for name in ROLES:
+        token = run('create-user', name).stdout.decode().strip()
+        users[name] = {'username': name, 'token': token}
+    checking(Phase.FIXTURE)
     git = root / 'fixture'
     smoke.git(env, 'init', '-b', 'main', git)
     smoke.git(env, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
               'commit', '--allow-empty', '-m', 'Registry fixture', cwd=git)
     smoke.git(env, 'clone', '--bare', git, root / 'fixture.git')
     project = ['--owner', 'owner', '--name', 'demo']
-    run('import-repository', *project, '--source', root / 'fixture.git', '--repos', root / 'repos',
-        '--preserve-source-instance', identity.source_instance, '--preserve-source-project-id', '42')
+    repository = ['import-repository', *project, '--repos', root / 'repos',
+                  '--preserve-source-instance', identity.source_instance, '--preserve-source-project-id', '42']
+    source = ['--source', root / 'fixture.git']
+    checking(Phase.PLAN)
+    plan = json.loads(run(*repository, *source, '--dry-run').stdout)
+    pin = plan['snapshot_sha256']
+    check(plan['action'] == 'create' and plan['project'] == PROJECT and plan['project_id'] == 42
+          and plan['source_instance'] == identity.source_instance and plan['default_branch'] == 'main'
+          and plan['refs'] == 1 and re.fullmatch('[a-f0-9]{64}', pin))
+    checking(Phase.IMPORT)
+    run(*repository, *source, '--expect-snapshot', pin)
+    checking(Phase.VERIFY)
+    verified = json.loads(run(*repository, '--verify-target', '--expect-snapshot', pin).stdout)
+    check(verified == plan | {'action': 'verified'})
 
+    checking(Phase.ENABLED)
     policy_dir = root / 'policy'
     policy_dir.mkdir()
     policy = policy_dir / 'container_expiration_policy.ndjson'
@@ -53,6 +118,7 @@ def setup(root, env, seed, identity):
     policy.write_bytes(checkpoint.encode(row | {'enabled': True}) + b'\n')
     blocked = run(*command, check=False)
     check(blocked.returncode and b'enabled container expiration policy cannot be retained' in blocked.stderr)
+    checking(Phase.POLICY)
     policy.write_bytes(checkpoint.encode(row) + b'\n')
     result = json.loads(run(*command).stdout)
     check(result['registry_repositories']['inserted'] == 1
@@ -242,8 +308,9 @@ def exercise(root, tools, identity):
     live.mkdir()
     restored.mkdir()
 
-    def stage(name, storage, base):
-        print('Checking ' + name, flush=True)
+    def stage(step, storage, base):
+        checking(step)
+        name = step.value
         work = root / name
         work.mkdir()
         smoke.run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-noenc', '-days', '1',
@@ -255,35 +322,40 @@ def exercise(root, tools, identity):
         check(code == 200 and project['container_expiration_policy']['enabled'] is False)
         return serve(tools, work, storage, base, config, populate=name == 'publish')
 
-    print('Checking project and policy import', flush=True)
+    checking(Phase.CLUSTER)
     with smoke.cluster(live, env) as dsn:
         current = env | {'DATABASE_URL': dsn}
         users = setup(live, current, seed, identity)
+        checking(Phase.MEMBERS)
         with smoke.application(live, current) as base:
             members(base, users)
-            with stage('publish', source, base) as client:
+            with stage(Phase.PUBLISH, source, base) as client:
                 layer = populate(client, seed, metadata)
                 code, rows = api(base, users['owner']['token'], '/projects/42/registry/repositories')
                 check(code == 200 and len(rows) == 1 and all(rows[0][key] == metadata['rails'][key]
                                                            for key in ('id', 'project_id', 'name')))
+        checking(Phase.CAPTURE)
         approved = capture(source, seed, identity)
         print(json.dumps({'freeze_id': identity.freeze_id, 'capture_sha256': approved}), flush=True)
+        checking(Phase.DAMAGE)
         damaged_copy(source, identity, approved, damaged, layer)
         checkpoint.restore(source, identity, approved, target)
         with smoke.application(live, current) as base:
-            with stage('missing-layer', damaged, base) as client:
+            with stage(Phase.MISSING, damaged, base) as client:
                 missing_layer(client, metadata, layer, root / 'missing-layer/access.log')
-            with stage('registry', target, base) as client:
+            with stage(Phase.REGISTRY, target, base) as client:
                 client.exercise(metadata, 'registry')
-        print('Checking offline native backup and restore', flush=True)
+        checking(Phase.BACKUP)
         smoke.run(smoke.BINARY, 'backup', '--repos', live / 'repos', '--destination', backup, env=current)
     # Original PostgreSQL, native service and Registry are all stopped.
+    checking(Phase.RESTORE)
     with smoke.cluster(restored, env) as dsn:
         fresh = env | {'DATABASE_URL': dsn}
         smoke.run(smoke.BINARY, 'restore', '--source', backup, '--repos', restored / 'repos', env=fresh)
         with smoke.application(restored, fresh) as base:
-            with stage('native', target, base) as client:
+            with stage(Phase.NATIVE, target, base) as client:
                 client.exercise(metadata, 'native')
+    checking(Phase.FINAL)
     checkpoint.check(source, identity, approved)
     return approved
 
@@ -314,11 +386,4 @@ if __name__ == '__main__':
     try:
         main(Path(sys.argv[1]), *sys.argv[2:])
     except Exception as error:
-        # Keep a source location without emitting arguments, logs or credentials.
-        trace = error.__traceback__
-        line = 0
-        while trace:
-            if trace.tb_frame.f_code.co_filename == __file__:
-                line = trace.tb_lineno
-            trace = trace.tb_next
-        sys.exit(f'Registry rehearsal failed at registry_lab.py line {line}. Private diagnostics withheld.')
+        sys.exit(diagnostic(error))

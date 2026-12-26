@@ -148,16 +148,7 @@ impl Todo {
     fn json(&self, app: &App) -> Value {
         let target = if let Some(issue) = &self.issue {
             let mut body = issue.entity(app, &self.target.project_path, self.target.project_number);
-            let project = format!(
-                "{}api/v4/projects/{}",
-                app.origin, self.target.project_number
-            );
-            let url = format!("{project}/issues/{}", issue.iid);
-            body["_links"] = json!({
-                "self":url, "notes":format!("{url}/notes"),
-                "award_emoji":format!("{url}/award_emoji"), "project":project,
-                "closed_as_duplicate_of":null
-            });
+            body["_links"] = issue.links(app, self.target.project_number);
             body
         } else {
             self.target.json(app)

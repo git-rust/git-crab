@@ -508,9 +508,34 @@ fn serve_with_args(mut command: Command, root: &Path, args: &[&str]) -> (TestPro
     (app, format!("http://{address}"))
 }
 
+#[test]
+fn malformed_response_keeps_fixture_bytes_out_of_diagnostics() {
+    let value = "dummy-body-value";
+    let mut body = value.as_bytes().to_vec();
+    assert!(response_text(body.clone()) == value);
+    body.push(0xff);
+    let bytes = format!("{body:?}");
+    let Err(failure) = std::panic::catch_unwind(|| response_text(body)) else {
+        panic!("invalid UTF-8 must fail the fixture");
+    };
+    let message = failure.downcast_ref::<String>().unwrap();
+    assert!(message.contains("fixture response is not valid UTF-8"));
+    assert!(!message.contains(value));
+    assert!(!message.contains(&bytes));
+}
+
+// FromUtf8Error's Debug output includes the entire response as a byte array.
+#[track_caller]
+fn response_text(body: Vec<u8>) -> String {
+    String::from_utf8(body)
+        .map_err(|error| error.utf8_error())
+        .expect("fixture response is not valid UTF-8")
+}
+
+#[track_caller]
 fn request(base: &str, path: &str, options: &[&str]) -> (u16, String) {
     let (status, body) = request_bytes(base, path, options);
-    (status, String::from_utf8(body).unwrap())
+    (status, response_text(body))
 }
 
 #[derive(Clone, Copy)]
@@ -524,12 +549,18 @@ impl<'a> Api<'a> {
         Self { base, user }
     }
 
+    // Paths can carry credentials and response bodies can contain private fixture data.
+    #[track_caller]
     fn expect(self, method: &str, path: &str, payload: Option<Value>, expected: u16) -> String {
         let (status, body) = self.send(method, path, payload);
-        assert_eq!(status, expected, "{method} {path}: {body}");
+        assert!(
+            status == expected,
+            "expected HTTP {expected}, received HTTP {status}"
+        );
         body
     }
 
+    #[track_caller]
     fn send(self, method: &str, path: &str, payload: Option<Value>) -> (u16, String) {
         let header = if path.starts_with("/api/v4/") {
             &self.user.private
@@ -544,14 +575,17 @@ impl<'a> Api<'a> {
         request(self.base, path, &options)
     }
 
+    #[track_caller]
     fn get(self, path: &str) -> Value {
         serde_json::from_str(&self.expect("GET", path, None, 200)).unwrap()
     }
 
+    #[track_caller]
     fn post(self, path: &str, payload: Value) -> Value {
         serde_json::from_str(&self.expect("POST", path, Some(payload), 201)).unwrap()
     }
 
+    #[track_caller]
     fn put(self, path: &str, payload: Value) -> Value {
         serde_json::from_str(&self.expect("PUT", path, Some(payload), 200)).unwrap()
     }
@@ -561,6 +595,7 @@ fn request_bytes(base: &str, path: &str, options: &[&str]) -> (u16, Vec<u8>) {
     request_response(base, path, options, None)
 }
 
+#[track_caller]
 fn request_with_headers(
     base: &str,
     path: &str,
@@ -571,7 +606,7 @@ fn request_with_headers(
     (
         status,
         fs::read_to_string(headers_file).unwrap(),
-        String::from_utf8(body).unwrap(),
+        response_text(body),
     )
 }
 

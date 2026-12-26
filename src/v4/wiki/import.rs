@@ -61,7 +61,11 @@ pub(crate) async fn run(db: &PgPool, options: Options) -> Result<()> {
         "expected a wiki bundle up to 128 MiB"
     );
     let input = crate::import::bundle::unpack(&source, &options.repos, Some("main")).await?;
+    // A mounted checkout can contain a .git file pointing outside the container.
+    // Inspect the original refs in the same repository that verified the bundle.
     let lines = git()
+        .arg("--git-dir")
+        .arg(input.path())
         .args(["bundle", "list-heads"])
         .arg(&source)
         .output()

@@ -1362,6 +1362,59 @@ impl Mergeability {
         Self::detail(self.status)
     }
 
+    // CE's public merge_status describes the Git check. Drafts, discussion
+    // policy and linear history can block a merge before we run that check.
+    pub(crate) async fn public_merge_status(
+        &self,
+        repo: &Repo,
+        closed_refs: Option<&serde_json::Value>,
+    ) -> WebResult<&'static str> {
+        let snapshot;
+        let tips = match self.status {
+            "draft" | "discussions_not_resolved" | "rebase_required" => self.revisions.as_ref(),
+            "closed" => {
+                // A later push must not change the result of a closed review.
+                let Some(refs) = closed_refs else {
+                    return Ok("unchecked");
+                };
+                let (Some(base), Some(head)) =
+                    (refs["start_sha"].as_str(), refs["head_sha"].as_str())
+                else {
+                    return Ok("unchecked");
+                };
+                snapshot = Revisions {
+                    base: base.to_owned(),
+                    head: head.to_owned(),
+                };
+                if self.revisions.as_ref() != Some(&snapshot) {
+                    for sha in [base, head] {
+                        match repo.commit(Some(sha)).await {
+                            Ok(Some(id)) if id == sha => {}
+                            Err(error) if error.0 != StatusCode::NOT_FOUND => return Err(error),
+                            _ => return Ok("unchecked"),
+                        }
+                    }
+                }
+                Some(&snapshot)
+            }
+            _ => None,
+        };
+        let checked = if let Some(tips) = tips {
+            match compare_revisions(repo, tips, None).await {
+                Ok((status, _)) => status,
+                Err(error) if error.0 == StatusCode::PAYLOAD_TOO_LARGE => "unchecked",
+                Err(error) => return Err(error),
+            }
+        } else {
+            self.status
+        };
+        Ok(match checked {
+            "conflicts" | "unrelated" | "missing_branch" => "cannot_be_merged",
+            "fast_forward" | "merge_commit" | "merge_commit_required" => "can_be_merged",
+            _ => "unchecked",
+        })
+    }
+
     fn detail(status: &str) -> &'static str {
         match status {
             "merged" | "closed" => "not_open",
