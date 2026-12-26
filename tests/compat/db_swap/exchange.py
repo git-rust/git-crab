@@ -138,7 +138,7 @@ def signatures(log):
     """Emit exception classes, SQLSTATE and identifier-only diagnostics, never SQL or values."""
     patterns = [
         r'(?:ActiveRecord|PG|ActiveModel|ActiveSupport|ActionController|Rack|Redis)::[A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*',
-        r'(?:while executing migration \d+: )?(?:error returned from database: )?(?:relation|column|type|schema|table|constraint|index) "[a-zA-Z0-9_.]+" (?:already exists|does not exist)',
+        r'(?:while executing migration \d+: )?(?:error returned from database: )?(?:(?<!of )relation|column|type|schema|table|constraint|index) "[a-zA-Z0-9_.]+" (?:already exists|does not exist)',
         r'column [a-zA-Z0-9_.]+ does not exist',
         r'incompatible schema: projects.id is bigint, GitCrab requires UUID',
         r"unknown attribute '[a-z_0-9]+' for SwapIssue",
@@ -148,7 +148,18 @@ def signatures(log):
     text = log.decode(errors="replace") if isinstance(log, bytes) else log
     text = text.replace('\\"', '"')
     hits = {hit for p in patterns for hit in re.findall(p, text)}
-    return sorted(hit for hit in hits if not any(other != hit and other.endswith(hit) for other in hits))
+    hits = {hit for hit in hits if not any(other != hit and other.endswith(hit) for other in hits)}
+
+    # Add these after suffix deduplication so a separate missing-table error
+    # survives alongside a missing column of the same table.
+    identifier = r'"[a-zA-Z_][a-zA-Z0-9_]{0,62}"'
+    for pattern in (
+        rf'column {identifier} of relation {identifier} does not exist',
+        rf'null value in column {identifier} of relation {identifier} violates not-null constraint',
+        rf'duplicate key value violates unique constraint {identifier}',
+    ):
+        hits.update(re.findall(pattern, text))
+    return sorted(hits)
 
 
 LOGS = ("/var/log/gitlab/gitlab-rails/*.log /var/log/gitlab/puma/current "

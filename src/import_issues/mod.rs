@@ -241,7 +241,12 @@ pub async fn run(db: &PgPool, options: IssueOptions) -> Result<()> {
                 }
                 ensure!(
                     !history.is_empty() && previous == fingerprint(&issue)?,
-                    "source issue {source_issue} or its user mapping changed since import"
+                    "source issue {source_issue} or its user mapping changed since import{}",
+                    if issue.start_date.is_some() {
+                        ", or the earlier import did not record the start date"
+                    } else {
+                        ""
+                    }
                 );
                 let id =
                     issue_id.context("target issue was deleted; cannot backfill state events")?;
@@ -289,11 +294,13 @@ pub async fn run(db: &PgPool, options: IssueOptions) -> Result<()> {
         }
         let milestone = records::milestone(&mut tx, project, source, issue.milestone).await?;
         let id:i64=sqlx::query_scalar("INSERT INTO issues(project_id,iid,title,description,author,created_at,updated_at,
-            is_closed,closed_at,closed_by,due_date,milestone_id,confidential,description_is_null) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+            is_closed,closed_at,closed_by,due_date,milestone_id,confidential,description_is_null,start_date)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
             ON CONFLICT(project_id,iid) DO NOTHING RETURNING id")
             .bind(project).bind(issue.iid).bind(&issue.title).bind(&issue.description).bind(&issue.author.username)
             .bind(issue.created_at).bind(issue.updated_at).bind(issue.closed).bind(issue.closed_at)
             .bind(issue.closed_by.as_ref().map(|actor|&actor.username)).bind(issue.due_date).bind(milestone).bind(issue.confidential).bind(issue.description_is_null)
+            .bind(issue.start_date)
             .fetch_optional(&mut *tx).await.with_context(||format!("insert source issue {source_issue}; check mapped local accounts"))?
             .with_context(||format!("target issue #{} already exists",issue.iid))?;
         sqlx::query("INSERT INTO gitlab_issue_imports(target_project,source_project,source_issue,issue_id,fingerprint,imported_from)
