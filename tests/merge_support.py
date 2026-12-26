@@ -3,7 +3,7 @@ import shlex
 import shutil
 from urllib.parse import urlsplit
 
-from playwright.sync_api import expect
+from playwright.sync_api import Error, expect
 
 
 def merge_tree_gate(root):
@@ -25,12 +25,44 @@ exec {shlex.quote(shutil.which("git"))} "$@"
     return bindir, armed, waiting, resume
 
 
+def ready_widget(page, url):
+    # Vue replaces the #js-vue-mr-widget mount point with this rendered element.
+    widget = page.locator("#widget-state")
+    button = widget.get_by_test_id("merge-button")
+    graph = []
+    counts = {"http_errors": 0, "graphql_errors": 0}
+
+    def observe(response):
+        counts["http_errors"] += int(response.status >= 400)
+        if urlsplit(response.url).path == "/api/graphql":
+            graph.append(response)
+
+    page.on("response", observe)
+    try:
+        assert page.goto(url).status == 200
+        expect(button).to_be_enabled(timeout=20000)
+    except AssertionError:
+        # Report counts only. Requests, DOM text and error payloads can be private.
+        counts.update(mount=page.locator("#js-vue-mr-widget").count(), rendered=widget.count(),
+                      controls=widget.locator(".mr-widget-body-ready-merge").count(),
+                      buttons=button.count(), graphql=len(graph))
+        for response in tuple(graph):
+            try:
+                body = response.json()
+                items = body if isinstance(body, list) else [body]
+                counts["graphql_errors"] += sum(not isinstance(item, dict) or bool(item.get("errors"))
+                                                for item in items)
+            except (Error, ValueError):
+                counts["graphql_errors"] += 1
+        raise AssertionError(f"CE merge button unavailable {counts}") from None
+    finally:
+        page.remove_listener("response", observe)
+    return widget, button
+
+
 def submit_merge(page, url, head, *, squash, required=False, squash_message=None, merge_message=None):
     """Submit an immediate merge in the CE widget, keeping the source branch."""
-    assert page.goto(url).status == 200
-    widget = page.locator("#js-vue-mr-widget")
-    button = widget.get_by_test_id("merge-button")
-    expect(button).to_be_enabled(timeout=20000)
+    widget, button = ready_widget(page, url)
     remove = widget.locator("#remove-source-branch-input")
     if remove.is_checked():
         widget.locator('label[for="remove-source-branch-input"]').click()
