@@ -136,10 +136,12 @@ function pairedFixture() {
       for (const role of ['owner', 'revoked']) {
         const [root] = roots[name];
         const missing = side === 'ce' && name === 'projectGenerateDescriptionPermissions';
+        const preferencesDenied = role === 'revoked' && name === 'getUserWorkItemsPreferences';
         const hidden = role === 'revoked' && ['workItem', 'mergeRequest', 'project', 'namespace'].includes(root);
         rows.push({ name, role, variables: { path: 'String', fullPath: 'ID!' }, result: {
           data: missing ? null : { [root]: root === 'gitpodEnabled' ? 'disabled' : hidden ? 'null' : 'present' },
-          error: missing ? 'ce_missing_field' : hidden && root === 'workItem' ? 'denied' : null,
+          error: missing ? 'ce_missing_field' : preferencesDenied ? 'preferences_denied'
+            : hidden && root === 'workItem' ? 'denied' : null,
           pagination: [],
         } });
       }
@@ -158,6 +160,30 @@ test('complete paired evidence separates upstream missing field and pagination d
   assert.equal(report.differences, 0);
   forge.rows[4].result.pagination = [{ hasNextPage: true, endCursor: true, nodes: 1 }];
   assert.equal(compareResponses(docs, ce, forge, run, candidate).differences, 1);
+});
+
+test('the revoked actor keeps currentUser and both namespace preferences are denied', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const compare = () => compareResponses(docs, ce, forge, run, candidate);
+  const preferences = (side) => side.rows.filter((row) => row.name === 'getUserWorkItemsPreferences');
+  assert.deepEqual(preferences(compare()).map((row) => row.status), ['match', 'match']);
+  for (const side of [ce, forge]) {
+    const [owner, revoked] = preferences(side);
+    for (const error of [null, 'denied', 'unexpected_graphql_errors']) {
+      revoked.result.error = error;
+      assert.throws(compare, /revoked getUserWorkItemsPreferences/);
+    }
+    revoked.result.error = 'preferences_denied';
+    owner.result.error = 'preferences_denied';
+    assert.throws(compare, /owner getUserWorkItemsPreferences/);
+    owner.result.error = null;
+    revoked.result.data.currentUser = 'null';
+    assert.throws(compare, /response_contract/);
+    revoked.result.data.currentUser = 'present';
+    revoked.result.pagination = [{ hasNextPage: false }];
+    assert.throws(compare, /pagination_contract/);
+    revoked.result.pagination = [];
+  }
 });
 
 test('application flag differences count for both roles without accepting arbitrary response values', () => {
