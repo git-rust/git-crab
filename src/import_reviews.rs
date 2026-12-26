@@ -250,6 +250,11 @@ fn read(
         );
         let foreign = status.source_project_id.filter(|id| *id != source);
         if let Some(reason) = status.restriction(source, projects) {
+            ensure!(
+                history != History::RequireInline,
+                "source merge request IID {} cannot import inline diffs: {reason}",
+                status.iid
+            );
             batch.skipped.push(status.iid);
             batch
                 .skips
@@ -257,6 +262,14 @@ fn read(
             return Ok(());
         }
         let mut row: Exported = serde_json::from_slice(line)?;
+        let inline = history == History::RequireInline || row.inline_diffs || row.inline_diff_ids;
+        // A fork cannot supply inline versions, even with both revisions retained.
+        // Audit still needs the review to compare any existing receipt and its notes.
+        ensure!(
+            history == History::Audit || !inline || foreign.is_none(),
+            "source merge request {}: unsupported inline diff history for a fork",
+            row.id
+        );
         if foreign.is_some() && status.state == "opened" {
             let refs = row.merge_request_diff.as_ref();
             row.source_branch_sha = row
@@ -410,7 +423,7 @@ fn read(
             notes,
             diff_notes,
         };
-        if (history == History::RequireInline || row.inline_diffs || row.inline_diff_ids)
+        if inline
             && let Err(error) = batch
                 .diffs
                 .get_or_insert_default()
