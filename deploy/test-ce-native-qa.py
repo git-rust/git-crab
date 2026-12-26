@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from contextlib import redirect_stdout
+from io import StringIO
 
 import ce_native_qa as replay
 from test_qa_report import declarations
@@ -257,6 +259,26 @@ class NativeReplay(unittest.TestCase):
                     sentinel = tree / "qa/temporary-state"
                     self.assertFalse(sentinel.exists())
                     sentinel.write_text("private")
+
+    def test_inventory_failure_reports_only_the_step_and_failure_category(self):
+        for failure, category in (
+            (subprocess.CalledProcessError(1, ["secret-command"], stderr=b"secret-stderr"), "exit"),
+            (subprocess.TimeoutExpired(["secret-command"], 300), "timeout"),
+            (OSError("secret-path"), "start"),
+        ):
+            with self.subTest(category=category), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                env = replay.environment(root, root, root / "binary")
+                log = StringIO()
+                with patch.object(replay.subprocess, "run", side_effect=[None, failure]), \
+                        patch.object(replay.qa_report, "declarations") as collect, \
+                        redirect_stdout(log), self.assertRaises(type(failure)):
+                    replay.capture(root, root, env, "secret-base")
+                collect.assert_not_called()
+                self.assertEqual(log.getvalue().splitlines(), [
+                    "QA inventory api dry-run started", "QA inventory api metadata started",
+                    f"QA inventory api metadata failed ({category})",
+                ])
 
     def test_capture_is_dry_and_uses_pinned_declarations(self):
         with tempfile.TemporaryDirectory() as work:

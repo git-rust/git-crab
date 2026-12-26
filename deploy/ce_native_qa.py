@@ -106,14 +106,30 @@ def capture(upstream, work, env, base):
     dry = env | {"QA_RSPEC_DRY_RUN": "true", "BUNDLE_GEMFILE": str(qa / "Gemfile")}
     for suite in qa_catalog.DIRECTORIES:
         specs = "qa/specs/features/" + suite
-        for options in (
-            ["--", specs, "--dry-run", "--seed", "20261", "--format", "QA::Support::JsonFormatter",
-             "--out", work / f"{suite}.json"],
-            ["--test-metadata-only", "--", specs, "--seed", "20261", "--require", metadata,
-             "--format", "GitRustQAMetadata", "--out", work / f"{suite}.metadata.json"],
-        ):
-            subprocess.run([*args, *options], cwd=qa, env=dry, check=True, capture_output=True, timeout=300)
+        steps = {
+            "dry-run": ["--", specs, "--dry-run", "--seed", "20261", "--format", "QA::Support::JsonFormatter",
+                        "--out", work / f"{suite}.json"],
+            "metadata": ["--test-metadata-only", "--", specs, "--seed", "20261", "--require", metadata,
+                         "--format", "GitRustQAMetadata", "--out", work / f"{suite}.metadata.json"],
+        }
+        for step, options in steps.items():
+            label = f"QA inventory {suite} {step}"
+            print(label, "started", flush=True)
+            try:
+                subprocess.run([*args, *options], cwd=qa, env=dry, check=True, capture_output=True, timeout=300)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+                # The command, paths and captured streams may contain private lab data.
+                if isinstance(error, subprocess.TimeoutExpired):
+                    category = "timeout"
+                elif isinstance(error, subprocess.CalledProcessError):
+                    category = "exit"
+                else:
+                    category = "start"
+                print(label, f"failed ({category})", flush=True)
+                raise
+    print("Checking pinned QA inventory digests and example IDs", flush=True)
     declarations, sources = qa_report.declarations(work, upstream)
+    print("Checking QA suite selectors and counts", flush=True)
     suites = qa_report.selection(declarations)
     require({name: len(ids) for name, ids in suites.items()} == SUITES)
     return {"declarations": declarations, "declaration_sources": sources, "suites": suites}
@@ -233,7 +249,9 @@ def exercise():
             require(code == 201 and created["path"] == group and created["visibility"] == "private")
             print("Checking pinned QA declarations and dry-run selection", flush=True)
             report["qa_plan"] = capture(sources["ce"], root, env, base)
+            print("Checking CE schemas and native examples", flush=True)
             qa["ce"], schemas["ce"] = measure("ce", root, sources["ce"], env, report, group, base)
+        print("Checking GitCrab schemas and native examples", flush=True)
         qa["forge"], schemas["forge"] = measure("forge", root, sources["forge"], common, report, group)
         require(trusted_revision() == revision and digest(binary) == report["candidate"]["binary_sha256"])
         summary, passed = summarize(report, qa, schemas)
