@@ -14,6 +14,14 @@ import upstream
 
 
 class Orchestration(unittest.TestCase):
+    def test_probe_needs_explicit_confirmation_after_rollback(self):
+        instance = Mock()
+        instance.cmd.return_value = b"PROBE read completed\nPROBE write RuntimeError rollback not completed\n"
+        self.assertEqual(exchange.active_record(instance),
+                         {"read": ["transaction completed"], "write": ["probe error"]})
+        instance.cmd.return_value = b"PROBE read completed\nPROBE write completed\n"
+        self.assertEqual(exchange.active_record(instance)["write"], ["transaction completed"])
+
     def test_log_classification_does_not_copy_values(self):
         log = r'''PG::UndefinedTable: ERROR: relation \"application_settings\" does not exist
         ActiveRecord::StatementInvalid: PG::UndefinedColumn: column projects.path does not exist
