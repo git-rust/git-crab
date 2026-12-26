@@ -43,8 +43,8 @@ def exercise(root,env):
             [author] = call("/api/v4/users?username=alice", "reader")
             [reader] = call("/api/v4/users?username=reader")
             for basic, detail in ((author, visible), (reader, reader_profile)):
-                assert {"github", "created_at"}.isdisjoint(basic)
-                assert detail == basic | {"github": ""}
+                assert {"github", "created_at", "linkedin"}.isdisjoint(basic)
+                assert detail == basic | {"github": "", "linkedin": ""}
             call(profile,None,expected=401)
             call("/api/v4/users/999999",expected=404)
             p=call("/api/v4/projects",method="POST",data={"name":"handbook","initialize_with_readme":True},expected=201)
