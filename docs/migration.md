@@ -430,6 +430,8 @@ GitCrab checks destination URLs against its network policy. Unsupported active s
 
 ### Issues and state changes
 
+For individual issue notes, `import-issues` preserves an exported 40-digit hexadecimal `discussion_id` through the first reply. Notes without a source ID retain the local address. Older databases keep their existing URLs. If an earlier import omitted a supplied discussion ID from its receipt, replaying the source with that ID fails the receipt check. Use a fresh target to preserve those source addresses.
+
 Use `import-issues` with NDJSON containing original issue IDs and `--users` for the author map. Review confidential issues separately before opting in with `--include-confidential`. CE exports can omit state event IDs and the originating merge request. Match each event to the same snapshot by issue, actor, state and timestamp. Supply an explicit ID map for ambiguous matches.
 
 For `closed` and `reopened` events, include the original `id` and `issue_id` under `resource_state_events`. Include the original `source_commit` as a full 40-digit Git object ID for commit-driven closures and explicit `null` for manual events. GitCrab records the source's statement of origin. Verify reachability separately in the repository snapshot. Require `source_merge_request_id` to be explicit `null` and `close_after_error_tracking_resolve` and `close_auto_resolve_prometheus_alert` to be `false`. Leave unknown values unknown and review the skipped counts. Never fill these fields by inference. Replaying a verified export can add commit-driven closures to existing manual-only history while preserving local note removals.
@@ -806,10 +808,12 @@ The target must reject the missing ZIP in read-only preflight, accept
 the complete capture and leave job and delivery counts unchanged in
 both checks. The workflow verifies one imported job, the original
 project, pipeline and job URLs, tag SHA, trace and ZIP bytes, outsider
-denial and rejection of retries. The job must refer to the correct
-pipeline and retain its status, stage, timestamps and artifact expiry.
-The workflow repeats these checks after restoring
-into a new cluster. The summary counts skipped index records separately.
+denial and rejection of retries and manual execution. The job must refer
+to the correct pipeline and retain its status, stage, timestamps and
+artifact expiry. The driver reads the imported state before replay, then
+restarts the server to repeat the checks after replay. It performs both
+checks again on a fresh restore so reimport cannot hide lost data. The
+summary counts skipped index records separately.
 A result covers this single tag pipeline. It leaves bridges, JUnit,
 variable snapshots and production retention policies for separate runs.
 Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.

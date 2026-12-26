@@ -339,6 +339,21 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     }
     refused(&mut import(&blocked));
     assert_eq!(before_import(), untouched);
+    // A null digest from CE must not hide the other reasons an archive cannot migrate.
+    broken["jobs"][0]["artifacts"][0]["sha256"] = Value::Null;
+    fs::write(&blocked, format!("{broken}\n")).unwrap();
+    let partial = preview(&mut import(&blocked), false);
+    assert_eq!(partial["counts"]["artifacts"], 3);
+    for code in [
+        "invalid_artifact_record",
+        "unsupported_artifact_storage",
+        "unsupported_artifact_access",
+        "artifact_too_large",
+    ] {
+        assert_eq!(partial["blockers"][code], 1, "{code}");
+    }
+    refused(&mut import(&blocked));
+    assert_eq!(before_import(), untouched);
     let mut modified = archive.clone();
     modified[0] ^= 1;
     fs::write(&archive_file, &modified).unwrap();

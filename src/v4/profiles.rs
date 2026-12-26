@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, types::Json as SqlJson};
 
 pub(super) const PUBLIC_EMAIL: &str =
-    "CASE WHEN u.public_email = '' OR u.public_email = u.primary_email
+    "CASE WHEN u.public_email = ''
+        OR (u.public_email = u.primary_email AND u.primary_email_verified_at IS NOT NULL)
         OR EXISTS(SELECT FROM account_secondary_emails e
                   WHERE e.username=u.username AND e.email=u.public_email AND e.confirmed_at IS NOT NULL)
      THEN u.public_email END";
@@ -275,6 +276,7 @@ fn local_time(timezone: Option<&str>, now: DateTime<Utc>) -> Option<String> {
 struct CurrentAccount {
     api_id: i64,
     created_at: DateTime<Utc>,
+    current_sign_in_at: Option<DateTime<Utc>>,
     name: String,
     primary_email: Option<String>,
     selected_commit_email: Option<String>,
@@ -298,7 +300,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
             _ => error,
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
-        "SELECT api_id,created_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
+        "SELECT api_id,created_at,current_sign_in_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
                 {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details,
                 EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1) AS imported
          FROM accounts u WHERE username=$1"
@@ -315,6 +317,14 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     );
     if account.instance_admin {
         user["is_admin"] = Value::Bool(true);
+    }
+    // Imported snapshots do not include prior sign-ins.
+    if !account.imported || account.current_sign_in_at.is_some() {
+        user["current_sign_in_at"] = json!(
+            account
+                .current_sign_in_at
+                .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))
+        );
     }
     // Native accounts have no linked login providers. CE exports omit these
     // associations, so leave their status unknown for every imported mapping.
@@ -347,7 +357,6 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     profile.website_url.get_or_insert_default();
     profile.organization.get_or_insert_default();
     profile.job_title.get_or_insert_default();
-    profile.twitter.get_or_insert_default();
     profile.private_profile.get_or_insert(false);
     profile
         .preferred_language
@@ -358,14 +367,13 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     Ok(profile_response(user))
 }
 
-// CE user_details.github and linkedin are non-null with empty string defaults.
+// These CE user_details handles default to empty strings on both full reads.
 // Leave directory entries, admin writes and stored profile data unchanged.
 fn profile_response(mut user: Value) -> Json<Value> {
-    if user.get("github").is_none() {
-        user["github"] = json!("");
-    }
-    if user.get("linkedin").is_none() {
-        user["linkedin"] = json!("");
+    for handle in ["github", "linkedin", "twitter"] {
+        if user.get(handle).is_none() {
+            user[handle] = json!("");
+        }
     }
     Json(user)
 }
