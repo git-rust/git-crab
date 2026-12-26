@@ -11,7 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use percent_encoding::percent_decode_str;
-use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd, html::push_html};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, html::push_html};
 use regex::Regex;
 use serde_json::json;
 use std::{collections::HashMap, sync::LazyLock};
@@ -20,6 +20,11 @@ use url::{ParseError, Position, Url, form_urlencoded};
 const MARKDOWN_LIMIT: u64 = 512 * 1024;
 // Limit amplification when many short links share a deep document path.
 const RESOLVED_LINKS_LIMIT: usize = 8 * 1024 * 1024;
+/// The GFM syntax that CE renders on top of CommonMark. Task list checkboxes stay disabled
+/// and without CE's classes, which would make its scripts offer to toggle them.
+const EXTENSIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS);
 
 /// `wiki` is the wiki's path when the text belongs to a wiki page.
 pub(in crate::v4) fn preview(text: &str, wiki: Option<&str>) -> WebResult<Json<serde_json::Value>> {
@@ -392,7 +397,7 @@ fn render_document(
     };
     let mut headings = Headings::default();
     let mut events = Vec::new();
-    for event in Parser::new(source) {
+    for event in Parser::new_ext(source, EXTENSIONS) {
         headings.observe(&event, &mut events);
         let image = matches!(event, Event::Start(Tag::Image { .. }));
         events.extend(rewrite(event, image));
@@ -440,6 +445,20 @@ mod tests {
         assert!(output.contains("&lt;img"));
         assert_eq!(output.matches("href=").count(), 3);
         assert!(!output.contains("<img"));
+    }
+
+    #[test]
+    fn renders_gfm_tables_task_lists_and_strikethrough() {
+        let output = render(
+            "| one | two |\n| --- | --- |\n| ~~old~~ | <img src=x> [bad](javascript:alert%281%29) |\n\n\
+             - [x] done\n- [ ] open",
+        );
+        assert!(output.contains("<table><thead><tr><th>one</th><th>two</th></tr></thead>"));
+        assert!(output.contains("<td><del>old</del></td>"));
+        assert!(output.contains("&lt;img src=x&gt;"));
+        assert!(!output.contains("href="));
+        assert!(output.contains(r#"<input disabled="" type="checkbox" checked=""/>"#));
+        assert!(output.contains("<input disabled=\"\" type=\"checkbox\"/>"));
     }
 
     #[test]
