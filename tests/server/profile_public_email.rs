@@ -18,6 +18,7 @@ fn current_user_twitter_defaults_without_mutating_profile_storage() {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
     let owner = auth_for(&db, "owner");
+    let peer = auth_for(&db, "peer");
     let (_app, base) = serve(db.forge(), root.path());
     let read = |path: &str| api(&base, path, &owner, "GET", None, 200);
     let verify = |expected: &str| {
@@ -29,6 +30,12 @@ fn current_user_twitter_defaults_without_mutating_profile_storage() {
         let list = read("/api/v4/users?username=owner");
         assert_eq!(list[0]["username"], "owner");
         assert!(list[0].get("twitter").is_none());
+        let path = format!("/api/v4/users/{}", list[0]["id"]);
+        let visible = api(&base, &path, &peer, "GET", None, 200);
+        assert_eq!(visible["id"], list[0]["id"]);
+        assert_eq!(visible["twitter"], expected);
+        assert!(visible.get("email").is_none());
+        assert!(visible.get("created_at").is_none());
     };
     let stored = || {
         let row = checked(Command::new("psql").args([

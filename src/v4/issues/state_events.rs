@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(closed["state"], "closed");
         assert_eq!(closed["title"], "Ordinary issue");
         assert_eq!(closed["assignee"]["username"], "reporter");
-        assert_eq!(closed["user_permissions"]["can_update"], true);
+        assert!(closed.get("user_permissions").is_none());
         let reopened = edited(change(&reporter, 2, "reopen").await).await?;
         assert_eq!(reopened["state"], "opened");
         let closed = edited(change(&inherited, 2, "close").await).await?;
