@@ -30,7 +30,23 @@ FAILURE_STEPS = {
     "22": "visit-issue", "24": "load-work-item", "25": "upload", "26": "open-design",
     "27": "add-annotation", "29": "check-annotation",
 }
+HOOK_STEPS = {"83": "user-setup", "112": "request-check", "113": "page-check",
+              "158": "user-reset", "163": "browser-reset"}
+MULTIPLE = "RSpec::Core::MultipleExceptionError"
 FAILURE_KINDS = {
+    MULTIPLE: "multiple-errors",
+    "QA::Support::PageErrorChecker::PageError": "page-error",
+    "QA::Runtime::Browser::NotRespondingError": "browser-response",
+    "QA::Runtime::User::InvalidTokenError": "authentication",
+    "QA::Page::Base::ElementNotFound": "missing-element",
+    "Net::ReadTimeout": "network-timeout",
+    "Errno::ENOENT": "missing-file",
+    "Errno::EACCES": "access-denied",
+    "Selenium::WebDriver::Error::NoSuchDriverError": "browser-driver",
+    "Selenium::WebDriver::Error::SessionNotCreatedError": "browser-session",
+    "Selenium::WebDriver::Error::WebDriverError": "browser-driver",
+    "Selenium::WebDriver::Error::JavascriptError": "browser-script",
+    "Selenium::WebDriver::Error::ElementClickInterceptedError": "browser-click",
     "QA::Resource::Errors::ResourceFabricationFailedError": "resource-creation",
     "QA::Resource::Errors::ResourceNotFoundError": "resource-not-found",
     "QA::Runtime::User::InvalidCredentialsError": "authentication",
@@ -151,10 +167,18 @@ def replay(base, token, documents, image):
     return project["id"]
 
 
-def failure_categories(exception):
+def failure_categories(exception, primary):
     # RSpec 3.13 formats backtraces relative to the QA working directory.
-    # Keep only the innermost frame from this spec. Never inspect the message.
+    # Keep only the innermost pinned spec or hook. Never inspect the message.
     details = exception if isinstance(exception, dict) else {}
+    if details.get("class") == MULTIPLE and primary:
+        try:
+            first = json.loads(primary)
+        except ValueError:
+            first = None
+        if (isinstance(first, dict) and first.get("id") == EXAMPLE
+                and isinstance(first.get("class"), str) and isinstance(first.get("backtrace"), list)):
+            details = first
     kind = details.get("class")
     frames = details.get("backtrace")
     step = "unknown"
@@ -163,11 +187,14 @@ def failure_categories(exception):
             if isinstance(frame, str) and frame.startswith(SPEC + ":"):
                 step = FAILURE_STEPS.get(frame.split(":", 2)[1], "unknown")
                 break
+            if isinstance(frame, str) and frame.startswith("./qa/specs/spec_helper.rb:"):
+                step = HOOK_STEPS.get(frame.split(":", 2)[1], "unknown")
+                break
     return {"failure_step": step,
             "failure_kind": FAILURE_KINDS.get(kind, "unknown") if isinstance(kind, str) else "unknown"}
 
 
-def verify_example(raw, console, code):
+def verify_example(raw, console, code, primary=b""):
     report = json.loads(raw)
     example, = report["examples"]
     status = example["status"]
@@ -180,7 +207,7 @@ def verify_example(raw, console, code):
     log = re.sub(r"\x1b\[[0-9;]*m", "", console.decode(errors="replace"))
     started = re.findall(r"Starting test: ([^\r\n]+)", log)
     require(started == [example["full_description"]] or (not started and status == "pending"))
-    categories = failure_categories(example.get("exception")) if status == "failed" else {}
+    categories = failure_categories(example.get("exception"), primary) if status == "failed" else {}
     return {"status": status, "started": len(started), "rspec_sha256": hashlib.sha256(raw).hexdigest(),
             **counts, **categories}
 
@@ -207,8 +234,11 @@ def browser(bundle, root, base, user, password, token):
                QA_CREATE_UNIQUE_TEST_USERS="false", WEBDRIVER_HEADLESS="true",
                BUNDLE_GEMFILE=str(qa / "Gemfile"), BUNDLE_FROZEN="true", BUNDLE_PATH=str(bundle / "gems"))
     evidence = root / "rspec.json"
+    primary = root / "primary.json"
     command = ["bundle", "exec", "ruby", "bin/qa", "Test::Instance::All", base, "--", "--seed", "20261",
-               "--format", "progress", "--format", "json", "--out", evidence, EXAMPLE]
+               "--format", "progress", "--format", "json", "--out", evidence,
+               "--require", ROOT / "deploy/ce_design_failures.rb",
+               "--format", "GitCrabDesignFailures", "--out", primary, EXAMPLE]
     with subprocess.Popen(command, cwd=qa, env=env, start_new_session=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         try:
@@ -217,7 +247,8 @@ def browser(bundle, root, base, user, password, token):
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
             raise
-    return group, verify_example(evidence.read_bytes(), console, proc.returncode)
+    return group, verify_example(evidence.read_bytes(), console, proc.returncode,
+                                 primary.read_bytes() if primary.exists() else b"")
 
 
 def annotated(base, token, query, group):
