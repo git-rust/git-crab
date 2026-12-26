@@ -19,13 +19,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
+mod flags;
+mod strategies;
 mod user_lists;
 
 pub(super) fn routes() -> Router<App> {
-    Router::new().merge(user_lists::routes()).route(
-        "/projects/{id}/feature_flags_settings",
-        get(settings).put(update_settings),
-    )
+    Router::new()
+        .merge(flags::routes())
+        .merge(user_lists::routes())
+        .route(
+            "/projects/{id}/feature_flags_settings",
+            get(settings).put(update_settings),
+        )
 }
 
 #[derive(Clone, Copy)]
