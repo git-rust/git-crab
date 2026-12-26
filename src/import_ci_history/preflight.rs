@@ -144,10 +144,11 @@ impl Check {
     fn trace(&mut self, pipeline: &Pipeline, job: &Job, directory: Option<&File>) {
         let archived = job.artifacts.iter().any(|file| file.kind == 3);
         let id = Some(job.id);
+        if archived {
+            self.count("archived_traces");
+        }
         let Some(trace) = &job.unarchived_trace else {
-            if archived {
-                self.count("archived_traces");
-            } else if job.kind == "Ci::Build" {
+            if !archived && job.kind == "Ci::Build" {
                 if matches!(job.status.as_str(), "skipped" | "canceled")
                     && job.started_at.is_none()
                     && job.runner_id.is_none()
@@ -159,19 +160,48 @@ impl Check {
             }
             return;
         };
+        self.pending_trace(
+            trace,
+            [
+                pipeline.project_id,
+                pipeline.partition_id,
+                pipeline.id,
+                job.id,
+            ]
+            .map(Some),
+            !archived && job.kind == "Ci::Build",
+            directory,
+        );
+    }
+
+    fn pending_trace(
+        &mut self,
+        trace: &UnarchivedTrace,
+        owner: [Option<i64>; 4],
+        expected: bool,
+        directory: Option<&File>,
+    ) {
         self.count("unarchived_traces");
-        if archived || job.kind != "Ci::Build" {
+        let [project, partition, pipeline, id] = owner;
+        let bound = project == Some(trace.project_id)
+            && partition == Some(trace.partition_id)
+            && pipeline == Some(trace.pipeline_id)
+            && id == Some(trace.job_id)
+            && lower_hex(&trace.sha256, 64);
+        if !expected {
             self.block("unexpected_unarchived_trace", id);
-        } else if trace.project_id != pipeline.project_id
-            || trace.partition_id != pipeline.partition_id
-            || trace.pipeline_id != pipeline.id
-            || trace.job_id != job.id
-            || !lower_hex(&trace.sha256, 64)
-        {
+        }
+        if !bound {
             self.block("unarchived_trace_mismatch", id);
-        } else if trace.size > TRACE_LIMIT {
+        }
+        if trace.size > TRACE_LIMIT {
             self.block("unarchived_trace_too_large", id);
-        } else if let Some(directory) = directory {
+        }
+        // Report independent blockers before opening a file for the claimed job.
+        if !expected || !bound || trace.size > TRACE_LIMIT {
+            return;
+        }
+        if let Some(directory) = directory {
             if let Err(error) = trace.bytes(directory) {
                 let reason = if error.downcast_ref::<rustix::io::Errno>()
                     == Some(&rustix::io::Errno::NOENT)
@@ -313,7 +343,9 @@ impl Check {
             if !job["status"].as_str().is_some_and(terminal) || job["finished_at"].is_null() {
                 self.block("unsupported_job_state", job["id"].as_i64());
             }
+            let mut archived = false;
             for file in job["artifacts"].as_array().into_iter().flatten() {
+                archived |= file["type"] == 3;
                 if let Ok(artifact) = serde_json::from_value(file.clone()) {
                     self.artifact(&artifact, directory);
                 } else {
@@ -331,6 +363,35 @@ impl Check {
                             size: file["size"].as_u64(),
                         },
                     );
+                }
+            }
+            if archived {
+                self.count("archived_traces");
+            }
+            let pending = &job["unarchived_trace"];
+            if !pending.is_null() {
+                let job_id = job["id"].as_i64();
+                if let Ok(trace) = UnarchivedTrace::deserialize(pending) {
+                    self.pending_trace(
+                        &trace,
+                        [
+                            raw["project_id"].as_i64(),
+                            raw["partition_id"].as_i64(),
+                            id,
+                            job_id,
+                        ],
+                        !archived && job["type"] == "Ci::Build",
+                        directory,
+                    );
+                } else {
+                    self.count("unarchived_traces");
+                    self.block("invalid_unarchived_trace_record", job_id);
+                    if pending["size"]
+                        .as_u64()
+                        .is_some_and(|size| size > TRACE_LIMIT as u64)
+                    {
+                        self.block("unarchived_trace_too_large", job_id);
+                    }
                 }
             }
         }
@@ -793,6 +854,48 @@ fn malformed_artifacts_keep_independent_numeric_blockers_without_exposing_source
     assert_eq!(sample["store"], 2);
     assert_eq!(sample["access"], 2);
     assert_eq!(sample["size"], TRACE_LIMIT + 1);
+}
+
+#[test]
+fn incomplete_pipelines_keep_pending_trace_blockers() {
+    let trace = json!({"project_id":93,"partition_id":1,"pipeline_id":8,"job_id":9,
+                       "size":1,"sha256":"a".repeat(64)});
+    let mut row = json!({"id":8,"project_id":93,"partition_id":1,"jobs":[{
+        "id":9,"type":"Ci::Build","stage":null,"status":"success","finished_at":"2026-01-02T03:04:05Z",
+        "artifacts":[],"unarchived_trace":trace
+    }]});
+    let inspect = |row: &Value| {
+        let mut check = Check::default();
+        check.malformed(&serde_json::to_vec(row).unwrap(), None, 93);
+        assert_eq!(check.counts.get("unarchived_traces"), Some(&1));
+        assert_eq!(check.blockers["missing_job_stage"], 1);
+        assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+        check
+    };
+    assert_eq!(inspect(&row).blockers["missing_unarchived_trace"], 1);
+    let job = &mut row["jobs"][0];
+    job["artifacts"] = json!([{"id":11,"type":3}]);
+    job["unarchived_trace"]["size"] = json!(TRACE_LIMIT + 1);
+    job["unarchived_trace"]["job_id"] = json!(10);
+    let blocked = inspect(&row);
+    assert_eq!(blocked.counts["archived_traces"], 1);
+    for reason in [
+        "unexpected_unarchived_trace",
+        "unarchived_trace_mismatch",
+        "unarchived_trace_too_large",
+    ] {
+        assert_eq!(blocked.blockers[reason], 1);
+        assert!(
+            blocked
+                .examples
+                .contains(&json!({"reason":reason,"source_id":9}))
+        );
+    }
+    assert!(!blocked.blockers.contains_key("missing_unarchived_trace"));
+    row["jobs"][0]["unarchived_trace"] = json!({"sha256":"private","size":TRACE_LIMIT+1});
+    let malformed = inspect(&row);
+    assert_eq!(malformed.blockers["invalid_unarchived_trace_record"], 1);
+    assert_eq!(malformed.blockers["unarchived_trace_too_large"], 1);
 }
 
 #[test]
