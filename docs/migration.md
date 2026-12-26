@@ -142,6 +142,14 @@ For an eligible, mapped project member, supply an optional RFC 3339 `created_at`
 
 The membership receipt records the supplied instant, including whether it was absent. Replay accepts equivalent time zones and leaves local edits and revocations in place. A changed, added or removed source date requires review. Receipts from before migration 0365 have no recorded date. Replay those with the original undated input. If the source contains an explicit date that was never recorded, compare the live grant and the frozen input before proceeding. Use a clean target to rebuild the original history. Strict audit reports any mismatch with a supplied date.
 
+### Direct group grant dates
+
+For an eligible mapped group member, import an optional RFC 3339 `created_at` with an explicit time zone and microsecond precision or less. A fresh grant or a replacement for expired local access uses the supplied instant, falling back to the database statement time for undated input. Import keeps existing active access and its local date. The receipt records the source instant separately. The local root owner retains the grant created during group setup.
+
+`import-groups` accepts an equivalent instant in another time zone and preserves local edits and revocations during replay. It requires review if a source instant was added, removed or changed. Receipts from before migration 0366 have no group source timestamp. For those receipts compare any dated input against the frozen export and use a clean target to rebuild the original history. Never infer the source time from the local grant.
+
+`run-migration` also compares approved group dates against receipts and live active grants. A conflicting local grant needs review. The locally provisioned root owner's date is exempt from the live comparison.
+
 ### Restricted accounts
 
 `import-accounts` keeps the authors of old issues, comments and pipelines without giving them access.

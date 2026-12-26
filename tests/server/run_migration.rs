@@ -694,6 +694,52 @@ fn refuses_to_resume_on_changed_inputs_or_targets() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and Git"]
+fn verified_group_grant_dates_must_match_the_snapshot_and_the_live_role() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Source::create_with(
+        root.path(),
+        |snapshot| {
+            Source::rows(
+                snapshot.join("groups/2/3/members.ndjson"),
+                &[json!({
+                    "id":9,"source_id":3,"source_type":"Namespace","user_id":20,"access_level":30,
+                    "created_at":"2024-01-02T02:00:00.123456+02:00"
+                })],
+            );
+        },
+        |_| {},
+    );
+    let target = Target::with_bob(&source, root.path(), "a");
+    target.completes("initial.json");
+    for (table, field, reason) in [
+        (
+            "group_members",
+            "created_at",
+            "direct grants differ from the import, first bob in group 3",
+        ),
+        (
+            "gitlab_member_imports",
+            "group_source_created_at",
+            "imported memberships differ from the approved snapshot, first bob in group 3",
+        ),
+    ] {
+        let update = |value: &str| {
+            sql(
+                &target.db,
+                &format!(
+                    "UPDATE {table} SET {field}={value} WHERE username='bob' AND namespace_id IS NOT NULL"
+                ),
+            );
+        };
+        update(&format!("{field}+INTERVAL '1 microsecond'"));
+        target.refuses(&mut target.command(&format!("{table}.json")), reason);
+        update("'2024-01-02T00:00:00.123456Z'");
+    }
+    target.completes("restored.json");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and Git"]
 fn refuses_to_resume_on_unexpected_access_or_a_lost_source_project() {
     let root = tempfile::tempdir().unwrap();
     let source = Source::create(root.path());
