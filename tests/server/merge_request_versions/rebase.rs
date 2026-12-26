@@ -131,6 +131,14 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                             .as_str()
                             .is_some_and(|error| error.to_lowercase().contains("rebase"))
                     );
+                    let updated = client.call(
+                        &path,
+                        "PUT",
+                        Some(json!({"title":"Updated after failure"})),
+                        200,
+                    );
+                    assert_eq!(updated["merge_error"], failed["merge_error"]);
+                    assert_eq!(client.get(&path)["merge_error"], failed["merge_error"]);
                     assert_eq!(client.tip("topic"), source["id"]);
                     assert_eq!(client.tip("development"), target["id"]);
                 } else {

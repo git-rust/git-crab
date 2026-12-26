@@ -311,7 +311,41 @@ pub(super) async fn detail(
     if query.include_rebase_in_progress {
         body["rebase_in_progress"] = json!(pending);
     }
-    body["merge_error"] = json!(failed.then_some("Rebase failed. Please rebase locally."));
+    body["merge_error"] = merge_error(failed);
+    Ok(Json(body))
+}
+
+fn merge_error(failed: bool) -> Value {
+    json!(failed.then_some("Rebase failed. Please rebase locally."))
+}
+
+// Fetch the last rebase outcome with the written row. Keep collection projections
+// and GET polling (which samples the rebase before resolving the diff) independent.
+async fn mutation_detail(
+    app: &App,
+    project: &Project,
+    repo: &Repo,
+    iid: i64,
+) -> WebResult<Json<Value>> {
+    #[derive(sqlx::FromRow)]
+    struct Written {
+        #[sqlx(flatten)]
+        row: Row,
+        rebase_failed: bool,
+    }
+
+    let written: Written = sqlx::query_as(&format!(
+        "SELECT {COLUMNS}, EXISTS(SELECT FROM review_rebases b WHERE b.review_id=r.id AND b.failed) AS rebase_failed
+         {FROM} WHERE r.project_id=$1 AND r.iid=$2"
+    ))
+    .bind(project.id)
+    .bind(iid)
+    .fetch_optional(&app.db)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    let Json(mut body) = written.row.detail(app, project, repo).await?;
+    body["merge_error"] = merge_error(written.rebase_failed);
     Ok(Json(body))
 }
 
@@ -590,10 +624,7 @@ pub(super) async fn create(
     let (project, target_repo) = readable_repository(&app, &headers, &target.to_string()).await?;
     Ok((
         StatusCode::CREATED,
-        find_row(&app, project.id, review.iid)
-            .await?
-            .detail(&app, &project, &target_repo)
-            .await?,
+        mutation_detail(&app, &project, &target_repo, review.iid).await?,
     ))
 }
 #[derive(Deserialize)]
@@ -862,10 +893,7 @@ pub(super) async fn edit(
             return Err(bad_request("Supply a state change or metadata changes separately").into());
         }
     }
-    Ok(find_row(&app, project.id, iid)
-        .await?
-        .detail(&app, &project, &repo)
-        .await?)
+    Ok(mutation_detail(&app, &project, &repo, iid).await?)
 }
 
 #[derive(Default, Deserialize)]

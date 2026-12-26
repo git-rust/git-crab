@@ -27,6 +27,36 @@ fn issue(api: Api, project: &str) -> String {
     format!("{issues}/{}", issue["iid"])
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_error_is_present_in_new_and_edited_requests() {
+    with_project(|owner, _, project| {
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        let check = |row: &Value| {
+            assert_eq!(row.get("merge_error"), Some(&Value::Null));
+            assert!(row.get("rebase_in_progress").is_none());
+        };
+        check(&mr);
+        check(&owner.get(&path));
+        for event in ["close", "reopen"] {
+            check(&owner.put(&path, json!({"state_event":event})));
+            check(&owner.get(&path));
+        }
+    });
+}
+
 fn discussion(api: Api, parent: &str) -> String {
     let path = format!("{parent}/discussions");
     let created = api.post(&path, json!({"body":"First"}));
