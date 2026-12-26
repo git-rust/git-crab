@@ -260,6 +260,12 @@ pub(super) async fn list(
     page.response(&app.origin, &uri, users, total as u64)
 }
 
+fn local_time(timezone: Option<&str>, now: DateTime<Utc>) -> Option<String> {
+    let name = timezone.filter(|name| !name.trim().is_empty())?;
+    let zone = super::pipeline_schedules::parse_timezone(name).unwrap_or(chrono_tz::UTC);
+    Some(now.with_timezone(&zone).format("%-I:%M %p").to_string())
+}
+
 #[derive(FromRow)]
 struct CurrentAccount {
     api_id: i64,
@@ -331,6 +337,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     profile
         .preferred_language
         .get_or_insert_with(|| "en".into());
+    user["local_time"] = json!(local_time(profile.timezone.as_deref(), Utc::now()));
     profile.fill_entity(&mut user, true);
     Ok(Json(user))
 }
@@ -451,4 +458,28 @@ fn avatar_response(content_type: &str, body: impl IntoResponse) -> Response {
         body,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod local_time_tests {
+    use super::{DateTime, Utc, local_time};
+
+    #[test]
+    fn current_profile_time_uses_saved_zone_and_daylight_saving() {
+        let summer = "2021-07-20T22:30:45Z".parse::<DateTime<Utc>>().unwrap();
+        let winter = "2021-01-20T22:30:45Z".parse::<DateTime<Utc>>().unwrap();
+        for empty in [None, Some(""), Some(" ")] {
+            assert_eq!(local_time(empty, summer), None);
+        }
+        let check = |zone, at, expected| {
+            assert_eq!(local_time(Some(zone), at).as_deref(), Some(expected));
+        };
+        check("America/Los_Angeles", summer, "3:30 PM");
+        check("America/Los_Angeles", winter, "2:30 PM");
+        check("Pacific Time (US & Canada)", summer, "3:30 PM");
+        check("Asia/Kathmandu", summer, "4:15 AM");
+        check("Foo/Bar", summer, "10:30 PM");
+        check("UTC", "2021-07-21T00:05:00Z".parse().unwrap(), "12:05 AM");
+        check("UTC", "2021-07-21T12:05:00Z".parse().unwrap(), "12:05 PM");
+    }
 }

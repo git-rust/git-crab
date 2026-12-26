@@ -25,6 +25,7 @@ def exercise(root,env):
                 return json.loads(raw) if raw else None
             author=call("/api/v4/user")
             reader=call("/api/v4/user","reader")
+            assert author["local_time"] is None and reader["local_time"] is None
             assert author["state"]=="active" and author["locked"] is False
             assert author["avatar_url"].startswith(base+"/") and author["avatar_url"]!=reader["avatar_url"]
             with request.urlopen(author["avatar_url"]) as response:
@@ -108,6 +109,8 @@ def exercise(root,env):
                 expect(page.get_by_role("heading",name="This user has a private profile")).to_be_visible()
                 smoke.run("psql","-Xq",dsn,"-v","ON_ERROR_STOP=1","-c",
                           "UPDATE accounts SET blocked=true WHERE username='alice'")
+                code, payload = smoke.api(base, "/api/v4/user", creds["alice"])
+                assert code == 403 and b"local_time" not in payload
                 guest.reload()
                 expect(guest.get_by_role("heading",name="This user is blocked")).to_be_visible()
                 expect(guest.get_by_test_id("detail-layout-sidebar")).to_have_count(0)
