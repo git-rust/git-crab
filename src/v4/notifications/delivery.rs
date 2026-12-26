@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 pub(crate) async fn worker(app: App) {
     loop {
-        match next(&app).await {
+        match app.probe.workers.mail.observe(next(&app).await) {
             Ok(true) => continue,
             Ok(false) => {}
             Err(_) => eprintln!("Could not process thread mail queue"),

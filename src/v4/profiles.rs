@@ -12,6 +12,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use chrono::{DateTime, SecondsFormat, Utc};
 pub(super) use page::{Navigation, is_page, overview, redirect, routes};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -262,6 +263,7 @@ pub(super) async fn list(
 #[derive(FromRow)]
 struct CurrentAccount {
     api_id: i64,
+    created_at: DateTime<Utc>,
     name: String,
     primary_email: Option<String>,
     selected_commit_email: Option<String>,
@@ -284,7 +286,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
             _ => error,
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
-        "SELECT api_id,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
+        "SELECT api_id,created_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
                 {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details
          FROM accounts u WHERE username=$1"
     ))
@@ -293,6 +295,11 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     .await
     .map_err(internal)?;
     let mut user = basic(&app, account.api_id, &actor);
+    user["created_at"] = Value::String(
+        account
+            .created_at
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+    );
     user["is_admin"] = Value::Bool(account.instance_admin);
     user["bot"] = Value::Bool(account.resource_bot);
     user["projects_limit"] = json!(account.projects_limit);

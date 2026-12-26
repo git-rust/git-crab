@@ -694,14 +694,7 @@ async fn project(
             deploy,
         ));
     }
-    if super::stock_environment::enabled(app)
-        && crate::v4::environments::permission(project, crate::access::Permission::Read).is_ok()
-        && !crate::v4::ci_visibility::stored(&app.db, project)
-            .await?
-            .is_some_and(|settings| {
-                settings.builds_access_level == crate::v4::ci_visibility::Level::Disabled
-            })
-    {
+    if super::stock_environment::show_link(app, project).await? {
         let mut environments = item(
             "environments",
             text("Environments", "Окружения"),

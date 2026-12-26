@@ -20,6 +20,12 @@ ROUTES = "ce.route_observations"
 REGISTRY_SHA = "ea2df148f4020cf13a2ca06acf2e98932114d237af368902dedc29e72ddfdece"
 ROUTE_CASES = (("PUT", "/projects/:/integrations/asana"), ("PUT", "/groups/:/integrations/asana"),
                ("GET", "/projects/:/jobs/artifacts/:/raw/*"), ("HEAD", "/projects/:/repository/files/:"))
+ROUTE_PROBES = (("project", "unknown_slug"), ("group",), ("artifact",), ("file_head",))
+ROUTE_STEPS = set("startup identity group_create project_create commit runner pipeline jobs claim upload finish "
+                  "completion runner_cleanup cleanup compare report project unknown_slug group artifact file_head".split())
+ROUTE_FIELDS = {"status", "response", "headers", "denied", "denial_redacted", "persisted"}
+ROUTE_HEADERS = {"type", "etag", "file-name", "file-path", "size", "ref", "commit-id",
+                 "last-commit-id", "blob-id", "content-sha256"}
 DIFF = ("diff.ready", "diff.blobs")
 CASES = {
     "summary": ("summary.empty", "summary.stars-topics", "summary.plain", "summary.markdown", "summary.fallback"),
@@ -82,9 +88,13 @@ def candidate(needs_test):
                  if row.get("reason") == "compiler-artifact" and row["target"]["name"] == "server"
                  and row["target"]["kind"] == ["test"] and row.get("executable")]
     executable = Path(artifact["executable"])
+    # Verify the exact Cargo artifact, including the unit hash shared by
+    # the isolated build directory and its executable in newer toolchains.
+    location = executable.relative_to(binary.parent).as_posix()
+    require(re.fullmatch(r"deps/server-[a-f0-9]+|build/forge-server/([a-f0-9]{16})/out/server-\1", location))
     require(Path(artifact["manifest_path"]) == ROOT / "Cargo.toml"
             and Path(artifact["target"]["src_path"]) == ROOT / "tests/server.rs"
-            and executable.parent == binary.parent / "deps" and executable.resolve() == executable
+            and executable.resolve() == executable
             and executable.is_file() and os.access(executable, os.X_OK))
     return binary, executable
 
@@ -177,6 +187,38 @@ def paired_lfs(private, binary):
     return row["passed"]
 
 
+def route_summary(summary, status):
+    completed = summary.get("executed", 0)
+    matched = summary.get("matched", 0)
+    require(type(completed) is int and type(matched) is int and 0 <= matched <= completed <= 100)
+    side, _, step = str(summary.get("last_step", "")).partition(".")
+    last = f"{side}.{step}" if side in ("forge", "ce", "both") and step in ROUTE_STEPS else "unconfirmed"
+    passed = (status == 0 and summary == {"name": ROUTES, "status": "passed", "exit": 0, "expected": 5,
+                                          "executed": 5, "matched": 5, "last_step": "both.report"})
+    return {"stage": ROUTES, "expected": 5, "observed": completed, "matched": matched, "last_step": last,
+            "passed": passed}
+
+
+def route_probes(cases):
+    # Rebuild the public diagnostics from fixed identifiers. Never copy a status
+    # body, response header value, arbitrary key or exception from the private run.
+    output = []
+    for case, names in zip(cases, ROUTE_PROBES, strict=True):
+        require(tuple(row["name"] for row in case["probes"]) == names)
+        for row in case["probes"]:
+            item = {"name": row["name"]}
+            for field in ("ce_failed", "forge_failed", "different"):
+                require(isinstance(row[field], list) and set(row[field]) <= ROUTE_FIELDS)
+                item[field] = sorted(set(row[field]))
+            if "headers" in item["different"]:
+                require(isinstance(row["different_headers"], list) and set(row["different_headers"]) <= ROUTE_HEADERS)
+                item["different_headers"] = sorted(set(row["different_headers"]))
+            item["passed"] = not (item["ce_failed"] or item["forge_failed"] or item["different"])
+            require(item["passed"] is row["passed"])
+            output.append(item)
+    return output
+
+
 def route_evidence(observations, catalog, revision, digest):
     require(observations["ce_revision"] == UPSTREAM and observations["forge_revision"] == revision
             and observations["forge_binary_sha256"] == digest)
@@ -197,9 +239,10 @@ def route_evidence(observations, catalog, revision, digest):
         counts[status] += 1
     matches = totals["matching_signatures"]
     require(counts == totals["behavior"] and type(matches) is int and 0 <= matches <= len(rows))
+    probes = route_probes(cases)
     return {"stage": "routes.inventory", "registered": len(rows), "exact_signatures": matches,
             "behavior": counts, "expected_paired": len(ROUTE_CASES), "registry_sha256": REGISTRY_SHA,
-            "passed": counts["verified"] == len(ROUTE_CASES)}
+            "probes": probes, "passed": counts["verified"] == len(ROUTE_CASES) and all(p["passed"] for p in probes)}
 
 
 def paired_routes(private, binary, revision, digest):
@@ -217,11 +260,8 @@ def paired_routes(private, binary, revision, digest):
     proc = subprocess.run(command, env=env | credentials, capture_output=True, timeout=360)
     summary = json.loads(proc.stdout)
     require(json.loads((work / "summary.json").read_bytes()) == [summary])
-    observed = summary["executed"]
-    require(type(observed) is int and 0 <= observed <= 100)
-    passed = (proc.returncode == 0 and summary == {"name": ROUTES, "status": "passed", "exit": 0,
-                                                  "expected": 5, "executed": 5})
-    print(json.dumps({"stage": ROUTES, "expected": 5, "observed": observed, "passed": passed}), flush=True)
+    progress = route_summary(summary, proc.returncode)
+    print(json.dumps(progress), flush=True)
     paired = work / (ROUTES + ".json")
     if not paired.is_file():
         return [False]
@@ -235,7 +275,7 @@ def paired_routes(private, binary, revision, digest):
     require(not run("git", "status", "--porcelain").strip())
     row["observations_sha256"] = hashlib.sha256(paired.read_bytes()).hexdigest()
     print(json.dumps(row), flush=True)
-    return [passed, row["passed"]]
+    return [progress["passed"], row["passed"]]
 
 
 def documents(root):
@@ -319,6 +359,12 @@ def exercise(profile):
         for name in PROFILES[profile]:
             for side in ("forge", "ce"):
                 env = environment(private, side)
+                if side == "ce" and name == "summary":
+                    # BasicProjectDetails exposes repository_storage to admins.
+                    # Match the ordinary project creator on the GitCrab side.
+                    env["QA_USERNAME"] = env.pop("QA_PEER_USERNAME")
+                    env["QA_TOKEN"] = env.pop("QA_PEER_TOKEN")
+                    del env["QA_PEER_PASSWORD"]
                 if side == "forge":
                     env["FORGE_BIN"] = str(binary)
                 if name in RUST:
