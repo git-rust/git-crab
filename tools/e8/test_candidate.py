@@ -75,6 +75,7 @@ class Evidence(unittest.TestCase):
         for field, value in (
             ("verified_manifest_sql_sha256", {"ce_to_forge": "c" * 64}),
             ("verified_manifest_sql_sha256", {"ce_to_forge": "c" * 64, "forge_to_ce": "a" * 64}),
+            ("verified_manifest_sql_sha256", {"ce_to_forge": "d" * 64, "forge_to_ce": "c" * 64}),
             ("interval", {"fence_to_reads_ms": 5, "fence_to_writes_ms": 5}),
             ("interval", {"fence_to_reads_ms": True, "fence_to_writes_ms": 5}),
             ("interval", None),
@@ -97,6 +98,16 @@ class Evidence(unittest.TestCase):
             values[0] = candidate.digest(["replacement"])
         self.assertEqual(self.verdict()["verdict"], "NO-GO")
         self.recovery["after_writes"] = deepcopy(self.recovery["before_writes"])
+        self.assertEqual(self.verdict()["verdict"], "NO-GO")
+
+    def test_same_logical_write_still_needs_two_independent_readbacks(self):
+        for phase in ("before_writes", "after_writes"):
+            for ledger in self.recovery[phase]["acknowledgments"].values():
+                for entries in ledger.values():
+                    entries[0] = candidate.digest({"id": "issue-1-title", "value": "Ready"})
+        self.assertEqual(self.verdict()["verdict"], "GO")
+        trial = self.recovery["after_writes"]["acknowledgments"]["forge_to_ce"]
+        trial["rolled_back"][0] = candidate.digest({"id": "issue-1-title", "value": "Draft"})
         self.assertEqual(self.verdict()["verdict"], "NO-GO")
 
     def test_an_absent_trial_or_rollback_time_blocks_recovery(self):

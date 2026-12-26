@@ -422,6 +422,19 @@ must include every earlier acknowledgment and at least one new verified
 write per direction. An operation missing from all three ledgers requires
 a separate check against the client's original log.
 
+Operation IDs must be unique within each direction. A ledger entry can
+include the direction, but the comparator uses the containing direction
+key. For example, both clients can independently record
+`{"id":"issue-1-title","value":"Ready"}`. Their canonical digests can
+match. Each direction still needs its own readbacks. A restored value of
+`"Draft"` on one side fails that direction, even if the other side
+restored `"Ready"`. Keep the original entry format across both trials.
+
+Check each source SQL digest against the verified manifest for that same
+direction. Swapping the two different source digests fails this check.
+The comparison cannot establish independent collection from digest values
+alone. Retain both dumps and both original client logs in the private lab.
+
 The version 1 summary reports counts for both rounds, the two overlapping
 recovery intervals, rollback durations and verified write counts. An absent
 trial, a missing acknowledgment or a legacy receipt without recovery data
