@@ -62,6 +62,20 @@ The [`ce.paired_lfs` job](https://github.com/git-rust/git-crab/actions/runs/5194
 
 - GitCrab binary SHA-256 `7f45a927b86b1521f23b22e87b5c09be815a4f9719618c5855ff33f1fe96ebde`
 
+### Imports from CE 19.6.2
+
+Three isolated jobs ran GitCrab at `bbaddf3c880a3087f082bf3217b101a2fb2dcbe7` with binary SHA-256 `0f2f20dfad1d991d0a27948ab1005e8af142944052714fa582d57acf71bdda18`. Each job used its own disposable data.
+
+| Job | Verified scope | Remaining limit |
+| --- | --- | --- |
+| [Import and restore](https://github.com/git-rust/git-crab/actions/runs/51961224248/job/160654730783) | Two confidential issues sharing a project-local IID across two projects, internal notes, manual closure, account access and one Generic file | Fork reviews and commit-driven closure need separate evidence |
+| [Tag history](https://github.com/git-rust/git-crab/actions/runs/51961227313/job/160654740809) | One completed tag pipeline and job with trace and archive. Two replays produced zero new jobs or deliveries | One artifact metadata entry was skipped. No real Runner executed a fresh push |
+| [Project files](https://github.com/git-rust/git-crab/actions/runs/51961230726/job/160654751406) | Six objects totaling 965 bytes, two npm versions and tags, rename, revoked access, missing tarball and key, two replays and two local deletions | One private project in a bounded capture window |
+
+### README preview
+
+The [isolated README comparison](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657208959) passed on `c783f17`. The [E8 notes](../tools/e8/exchange.md#readme-preview) record the role-specific assertions. The separate diff job failed during completion on CE and remains open under [#46](https://github.com/git-rust/git-crab/issues/46).
+
 ## Evidence still required
 
 A single candidate still needs both workload rounds, verified conversion in both directions, rollback with the full workload and matched resource measurements.
