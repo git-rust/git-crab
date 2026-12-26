@@ -199,6 +199,18 @@ fn native_mr_preserves_an_omitted_description_until_text_is_supplied() {
             json!("Initial review"),
         );
         check(&owner.put(&path, json!({"description":""})), json!(""));
+        check(
+            &owner.put(&path, json!({"description":"Second edit"})),
+            json!("Second edit"),
+        );
+        reader.expect("PUT", &path, Some(json!({"description":null})), 403);
+        check(&owner.get(&path), json!("Second edit"));
+        check(&owner.put(&path, json!({"description":null})), Value::Null);
+        check(
+            &owner.put(&path, json!({"title":"After clear"})),
+            Value::Null,
+        );
+        check(&owner.put(&path, json!({"description":""})), json!(""));
         let empty = create("empty", Some(""));
         assert_eq!(empty.get("description"), Some(&json!("")));
         assert_eq!(

@@ -1860,6 +1860,8 @@ pub(crate) async fn guard_edit(conn: &mut PgConnection, id: Uuid) -> WebResult<(
 
 #[derive(Deserialize)]
 pub(crate) struct ReviewEdit {
+    #[serde(skip)]
+    description_is_null: bool,
     #[serde(default, deserialize_with = "crate::v4::nullable_boolean")]
     squash: Option<bool>,
     #[serde(default, deserialize_with = "crate::v4::nullable_boolean")]
@@ -1867,6 +1869,7 @@ pub(crate) struct ReviewEdit {
     #[serde(default, deserialize_with = "crate::v4::nullable_boolean")]
     draft: Option<bool>,
     title: Option<String>,
+    #[serde(skip)]
     description: Option<String>,
 }
 impl ReviewEdit {
@@ -1876,6 +1879,13 @@ impl ReviewEdit {
             || self.draft.is_some()
             || self.remove_source_branch.is_some()
             || self.squash.is_some()
+    }
+
+    // Called only for a supplied key. All text consumers must see an empty
+    // string when the API clears a description to null.
+    pub(crate) fn set_description(&mut self, value: Option<String>) {
+        self.description_is_null = value.is_none();
+        self.description = Some(value.unwrap_or_default());
     }
 
     pub(crate) fn has_blank_title(&self) -> bool {
@@ -1971,17 +1981,19 @@ impl ReviewEdit {
         sqlx::query(
             "WITH content AS (
                 SELECT forge_ready_title(coalesce($2,title))<>forge_ready_title(title)
-                    OR coalesce($3,description)<>description OR (description_is_null AND $3 IS NOT NULL) AS edited
+                    OR coalesce($3,description)<>description
+                    OR ($3 IS NOT NULL AND description_is_null<>$7) AS edited
                 FROM reviews WHERE id=$1
              )
              UPDATE reviews SET title=coalesce($2,title),description=coalesce($3,description),
-                description_is_null=description_is_null AND $3 IS NULL,
+                description_is_null=CASE WHEN $3 IS NULL THEN description_is_null ELSE $7 END,
                 remove_source_branch=coalesce($4,remove_source_branch),squash=coalesce($5,squash),
                 last_edited_by_id=CASE WHEN content.edited THEN (SELECT api_id FROM accounts WHERE username=$6) ELSE last_edited_by_id END,
                 last_edited_at=CASE WHEN content.edited THEN clock_timestamp() ELSE last_edited_at END
              FROM content WHERE id=$1",
         )
             .bind(review.id).bind(&title).bind(&self.description).bind(self.remove_source_branch).bind(self.squash).bind(&repo.actor)
+            .bind(self.description_is_null)
             .execute(&mut *conn).await.map_err(internal)?;
         crate::v4::notifications::edited(
             conn,

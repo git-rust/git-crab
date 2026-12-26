@@ -162,6 +162,7 @@ impl Options {
             }
             let before = super::webhook::before(app, conn, &repo, review.id).await?;
             let edit = ReviewEdit {
+                description_is_null: false,
                 title: self.title.clone(),
                 description: self.description.clone(),
                 draft: self.draft,

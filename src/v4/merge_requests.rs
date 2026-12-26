@@ -800,6 +800,8 @@ pub(super) async fn create(
 }
 #[derive(Deserialize)]
 pub(super) struct Change {
+    #[serde(default, deserialize_with = "super::present")]
+    description: Option<Option<String>>,
     #[serde(flatten)]
     options: reviews::ReviewEdit,
     #[serde(flatten)]
@@ -902,8 +904,11 @@ pub(super) async fn edit(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, iid)): Path<(String, i64)>,
-    NestedInput(input): NestedInput<Change>,
+    NestedInput(mut input): NestedInput<Change>,
 ) -> Result<Json<Value>, EditError> {
+    if let Some(value) = input.description.take() {
+        input.options.set_description(value);
+    }
     let ((project, repo), edit_digest) = if input.target_branch.is_some()
         || input.metadata.requested()
         || input.milestone_id.is_some()
