@@ -92,6 +92,12 @@ def by_id(examples):
     return rows
 
 
+def matches_selector(row, selector):
+    path, separator, line = selector.partition(":")
+    return (row["file"] == path.removeprefix("./")
+            and (not separator or (line.isdecimal() and str(row["line"]) == line)))
+
+
 def flag_names(metadata):
     flag = metadata.get("feature_flag")
     names = flag.get("name") if isinstance(flag, dict) else flag
@@ -194,7 +200,6 @@ def record_execution(rows, reports):
                          and report.get("target") == target and report.get("mode") == "upstream_qa"
                          and int(summary[1]) == len(descriptions)
                          and int(summary[2]) == 0 and int(summary[3] or 0) == 0)
-        specs = [spec.partition(":")[0].removeprefix("./") for spec in report["specs"]]
         observed, unresolved = [], []
         # Legacy names and counts can locate observations but never establish a pass.
         results = report.get("results")
@@ -207,7 +212,8 @@ def record_execution(rows, reports):
                     or any(row["status"] != "passed" for row in results)):
                 asserted_pass = False
         for index, description in enumerate(descriptions):
-            candidates = [row for row in by_description[description] if row["file"] in specs]
+            candidates = [row for row in by_description[description]
+                          if any(matches_selector(row, spec) for spec in report["specs"])]
             if results is not None:
                 example_id = results[index]["id"] if index < len(results) else None
                 candidates = [row for row in candidates if row["id"] == example_id]

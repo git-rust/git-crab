@@ -42,9 +42,7 @@ def selection(rows, suites=SELECTION):
         selectors, expected = native.SUITES[suite]
         ids = []
         for selector in selectors:
-            path, _, line = selector.partition(":")
-            selected = [key for key, row in rows.items()
-                        if row["file"] == path and (not line or str(row["line"]) == line)]
+            selected = [key for key, row in rows.items() if qa_catalog.matches_selector(row, selector)]
             if not selected:
                 raise ValueError(f"No declaration for {selector}")
             ids.extend(selected)

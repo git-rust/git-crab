@@ -184,6 +184,24 @@ class Evidence(unittest.TestCase):
             qa_catalog.record_execution(self.rows, [("ce", fixture)])
         self.assertTrue(all(row["execution"]["ce"] != "passed" for row in self.rows.values()))
 
+    def test_catalog_credits_only_the_selected_example_in_a_shared_spec(self):
+        plan = qa.selection(self.rows, ("mr-create", "mr-create-metadata"))
+        report = sample(plan, "mr-create-metadata")
+        report["rspec"] = ["1 example, 0 failures"]
+        observed, = plan["mr-create-metadata"]
+        selected, = native.SUITES["mr-create"][0]
+        actual, = native.SUITES["mr-create-metadata"][0]
+        with tempfile.TemporaryDirectory() as output:
+            fixture = Path(output) / "report.json"
+            for selector, accepted in ((selected, False), ("./" + actual, True)):
+                with self.subTest(selector=selector):
+                    report["specs"] = [selector]
+                    fixture.write_text(json.dumps(report))
+                    evidence, = qa_catalog.record_execution(self.rows, [("ce", fixture)])
+                    self.assertEqual(evidence["all_observed_passed"], accepted)
+                    self.assertEqual(evidence["observed_ids"], [observed] if accepted else [])
+                    self.assertEqual(self.rows[observed]["execution"]["ce"], "passed" if accepted else "unknown")
+
     def test_unrecognized_fixture_or_wrong_candidate_does_not_pass(self):
         candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64}
         data = {"ce_upstream": PIN, "forge_binary_sha256": candidate["binary_sha256"],
