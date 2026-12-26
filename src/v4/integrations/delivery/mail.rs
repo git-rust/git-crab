@@ -288,7 +288,7 @@ pub(super) async fn deliver(
         )
         .bind(data["user_id"].as_i64())
         .bind(text(data, "username"))
-        .fetch_optional(db)
+        .fetch_optional(&mut *db)
         .await?
         .flatten();
         if let Some(email) = primary.filter(|mail| {
