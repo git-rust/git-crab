@@ -1,0 +1,6 @@
+# Reuse the published Git transport without enabling trial registration.
+services:
+  gitcrab-web:
+    extends:
+      file: compose.hub-ssh.yaml
+      service: app
