@@ -5,6 +5,8 @@ import json
 import re
 import subprocess
 
+from public_tracking import followup
+
 
 CE_REVISION = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 HTTP_METHODS = "GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS"
@@ -15,11 +17,11 @@ SPEC_REFERENCE = re.compile(rf"\b(?:describe|context)\s+['\"](?:{HTTP_METHODS}) 
 # A probe names the client actually exercised and the exact CE routes it calls.
 # These are source references, not pass results for an arbitrary Forge revision.
 PROBES = (
-    ("tests/server/merge_request_versions/rebase.rs", "Rust paired same-project rebase", 47, (
+    ("tests/server/merge_request_versions/rebase.rs", "Rust paired same-project rebase", "rebase", (
         "PUT /projects/:/merge_requests/:/rebase", "GET /projects/:/merge_requests/:",
         "GET /projects/:/merge_requests/:/versions", "GET /projects/:/repository/commits/:",
     )),
-    ("tests/server/integration_trackers.rs", "Rust issue tracker links and permissions", 32, (
+    ("tests/server/integration_trackers.rs", "Rust issue tracker links and permissions", "integrations", (
         "POST /markdown", "PUT /groups/:/integrations/redmine", "DELETE /groups/:/integrations/:",
         "PUT /projects/:/integrations/bugzilla", "PUT /projects/:/integrations/clickup",
         "PUT /projects/:/integrations/custom-issue-tracker", "PUT /projects/:/integrations/ewm",
@@ -28,64 +30,64 @@ PROBES = (
         "PUT /groups/:/integrations/zentao",
         "DELETE /projects/:/integrations/:",
     )),
-    ("tests/server/integration_services.rs", "Rust CI and issue service delivery", 32, (
+    ("tests/server/integration_services.rs", "Rust CI and issue service delivery", "integrations", (
         "PUT /projects/:/integrations/jenkins", "PUT /projects/:/integrations/drone-ci",
         "PUT /projects/:/integrations/buildkite", "PUT /projects/:/integrations/packagist",
         "PUT /projects/:/integrations/squash-tm",
         "PUT /projects/:/integrations/bamboo", "PUT /projects/:/integrations/teamcity",
         "PUT /projects/:/integrations/diffblue-cover", "PUT /projects/:/integrations/harbor",
     )),
-    ("tests/server/integration_tasks.rs", "Rust push integrations and inheritance", 32, (
+    ("tests/server/integration_tasks.rs", "Rust push integrations and inheritance", "integrations", (
         "PUT /projects/:/integrations/asana", "PUT /groups/:/integrations/asana",
         "PUT /projects/:/integrations/assembla", "PUT /groups/:/integrations/assembla",
         "PUT /projects/:/integrations/pivotaltracker", "PUT /groups/:/integrations/pivotaltracker",
     )),
-    ("tests/server/integration_mobile.rs", "Rust protected release credentials", 32, (
+    ("tests/server/integration_mobile.rs", "Rust protected release credentials", "integrations", (
         "PUT /projects/:/integrations/apple-app-store", "PUT /projects/:/integrations/google-play",
     )),
-    ("tests/server/integration_delivery.rs", "Rust chat delivery", 32, (
+    ("tests/server/integration_delivery.rs", "Rust chat delivery", "integrations", (
         "PUT /projects/:/integrations/telegram", "PUT /projects/:/integrations/matrix",
         "PUT /projects/:/integrations/campfire",
     )),
-    ("tests/server/integration_mail.rs", "Rust email delivery", 32, (
+    ("tests/server/integration_mail.rs", "Rust email delivery", "integrations", (
         "PUT /projects/:/integrations/emails-on-push", "PUT /projects/:/integrations/pipelines-email",
     )),
-    ("tests/server/integration_irker.rs", "Rust Irker TCP delivery", 32, (
+    ("tests/server/integration_irker.rs", "Rust Irker TCP delivery", "integrations", (
         "PUT /projects/:/integrations/irker",
     )),
-    ("tests/server/integration_datadog.rs", "Rust Datadog events", 32, (
+    ("tests/server/integration_datadog.rs", "Rust Datadog events", "integrations", (
         "PUT /projects/:/integrations/datadog",
     )),
-    ("tests/server/integration_jira.rs", "Rust Jira links and transitions", 32, (
+    ("tests/server/integration_jira.rs", "Rust Jira links and transitions", "integrations", (
         "PUT /projects/:/integrations/jira", "PUT /groups/:/integrations/jira",
     )),
-    ("tests/server/integration_commands.rs", "Rust Mattermost command authorization", 32, (
+    ("tests/server/integration_commands.rs", "Rust Mattermost command authorization", "integrations", (
         "PUT /projects/:/integrations/mattermost-slash-commands",
         "POST /projects/:/integrations/mattermost_slash_commands/trigger",
         "POST /projects/:/services/mattermost_slash_commands/trigger",
     )),
-    ("tests/server/commit_statuses.rs", "Rust commit status integration", 32, (
+    ("tests/server/commit_statuses.rs", "Rust commit status integration", "integrations", (
         "GET /projects/:/repository/commits/:/statuses", "POST /projects/:/statuses/:",
     )),
-    ("tests/server/integrations.rs", "Rust client integration settings", 32, (
+    ("tests/server/integrations.rs", "Rust client integration settings", "integrations", (
         "GET /projects/:/integrations", "GET /projects/:/integrations/:",
         "GET /projects/:/services/:", "DELETE /projects/:/services/:",
         "PUT /projects/:/services/slack", "PUT /projects/:/integrations/mattermost",
         "PUT /groups/:/integrations/mattermost",
     )),
-    ("tests/server/graphql_projects.rs", "Rust REST and GraphQL integration", 26, (
+    ("tests/server/graphql_projects.rs", "Rust REST and GraphQL integration", "rest_contracts", (
         "GET /metadata", "GET /version", "GET /user", "POST /projects", "GET /projects/:", "PUT /projects/:",
         "POST /projects/:/members",
         "DELETE /projects/:/members/:", "POST /users/:/personal_access_tokens",
     )),
-    ("tests/server/time_tracking.rs", "Rust REST and GraphQL integration", 26, (
+    ("tests/server/time_tracking.rs", "Rust REST and GraphQL integration", "rest_contracts", (
         "GET /projects/:/issues/:/time_stats", "POST /projects/:/issues/:/time_estimate",
         "POST /projects/:/issues/:/reset_time_estimate", "POST /projects/:/issues/:/add_spent_time",
         "POST /projects/:/issues/:/reset_spent_time", "GET /projects/:/merge_requests/:/time_stats",
         "POST /projects/:/merge_requests/:/time_estimate", "POST /projects/:/merge_requests/:/reset_time_estimate",
         "POST /projects/:/merge_requests/:/add_spent_time", "POST /projects/:/merge_requests/:/reset_spent_time",
     )),
-    ("tests/compat/paired_fixture.py", "Python urllib REST", 12, (
+    ("tests/compat/paired_fixture.py", "Python urllib REST", "replacement_audit", (
         "GET /version", "POST /groups", "GET /groups/:", "GET /groups/:/subgroups",
         "POST /groups/:/members", "POST /projects", "GET /projects/:", "GET /projects/:/members/all",
         "POST /projects/:/issues", "GET /projects/:/issues/:", "GET /projects/:/issues/:/notes",
@@ -94,7 +96,7 @@ PROBES = (
         "GET /projects/:/merge_requests/:/notes", "GET /projects/:/merge_requests/:/notes/:",
         "POST /projects/:/merge_requests/:/notes", "POST /projects/:/pipeline",
     )),
-    ("tests/compat/run.py", "Python urllib REST and original CE schemas", 26, (
+    ("tests/compat/run.py", "Python urllib REST and original CE schemas", "native_qa", (
         "GET /projects", "POST /projects",
         "GET /projects/:/repository/branches", "GET /projects/:/repository/branches/:",
         "GET /projects/:/repository/commits", "GET /projects/:/repository/commits/:",
@@ -104,66 +106,66 @@ PROBES = (
         "GET /projects/:/milestones", "POST /projects/:/milestones", "GET /projects/:/milestones/:",
         "GET /projects/:/releases", "POST /projects/:/releases", "GET /projects/:/releases/:",
     )),
-    ("tests/compat/native.py", "Original GitLab QA (--suite api)", 20, (
+    ("tests/compat/native.py", "Original GitLab QA (--suite api)", "native_qa", (
         "GET /projects/:/repository/branches", "POST /projects/:/repository/branches",
         "DELETE /projects/:/repository/branches/:",
     )),
-    ("tests/namespaces.py", "python-gitlab", 14, (
+    ("tests/namespaces.py", "python-gitlab", "membership", (
         "POST /groups", "GET /groups/:", "PUT /groups/:",
         "GET /groups/:/subgroups", "GET /groups/:/descendant_groups", "GET /groups/:/projects",
         "GET /groups/:/members", "POST /groups/:/members", "GET /groups/:/members/all",
         "GET /projects/:", "GET /projects/:/members", "GET /projects/:/members/all",
     )),
-    ("tests/compat/mr_reviewers.py", "Python urllib REST", 27, (
+    ("tests/compat/mr_reviewers.py", "Python urllib REST", "merge_requests", (
         "GET /projects/:/merge_requests", "POST /projects/:/merge_requests",
         "PUT /projects/:/merge_requests/:", "GET /projects/:/merge_requests/:/reviewers",
         "GET /projects/:/merge_requests/:/participants",
         "POST /projects/:/merge_requests/:/approve", "POST /projects/:/merge_requests/:/unapprove",
     )),
-    ("tests/compat/create_migration_fixture.py", "Python urllib REST", 42, (
+    ("tests/compat/create_migration_fixture.py", "Python urllib REST", "project_transfer_and_publication", (
         "POST /projects/:/export", "GET /projects/:/export", "GET /projects/:/export/download",
         "POST /projects/:/issues/:/notes", "POST /projects/:/merge_requests/:/notes",
     )),
-    ("tests/compat/ci_input_regex.py", "Python urllib REST", 28, (
+    ("tests/compat/ci_input_regex.py", "Python urllib REST", "ci_configuration", (
         "POST /projects/:/ci/lint",
     )),
-    ("tests/compat/ci_pipeline_inputs.py", "Python urllib REST", 30, (
+    ("tests/compat/ci_pipeline_inputs.py", "Python urllib REST", "pipeline", (
         "POST /projects/:/pipeline", "GET /projects/:/pipelines",
         "POST /projects/:/pipeline_schedules", "GET /projects/:/pipeline_schedules",
         "GET /projects/:/pipeline_schedules/:", "PUT /projects/:/pipeline_schedules/:",
         "DELETE /projects/:/pipeline_schedules/:",
     )),
-    ("tests/compat/ci_schedule_project_transfer.py", "Python urllib REST", 35, (
+    ("tests/compat/ci_schedule_project_transfer.py", "Python urllib REST", "pipeline_schedules", (
         "POST /projects/:/pipeline_schedules/:/take_ownership",
         "GET /projects/:/pipeline_schedules/:/pipelines",
     )),
-    ("tests/compat/ci_deployments.py", "Python urllib REST and original CE schemas", 40, (
+    ("tests/compat/ci_deployments.py", "Python urllib REST and original CE schemas", "deployment", (
         "GET /projects/:/environments", "GET /projects/:/environments/:",
         "GET /projects/:/deployments", "GET /projects/:/deployments/:",
         "GET /projects/:/pipelines/:", "GET /projects/:/pipelines/:/jobs",
         "GET /projects/:/jobs/:/trace",
     )),
-    ("tests/compat/ci_artifact_access.py", "Python urllib REST", 38, (
+    ("tests/compat/ci_artifact_access.py", "Python urllib REST", "ci_artifacts_and_variables", (
         "GET /projects/:/jobs/:/artifacts", "DELETE /projects/:/jobs/:/artifacts",
     )),
-    ("tests/compat/runner_registration.py", "Python urllib REST", 34, (
+    ("tests/compat/runner_registration.py", "Python urllib REST", "runner", (
         "POST /user/runners", "GET /projects/:/runners", "DELETE /runners/:", "GET /user",
     )),
-    ("tests/compat/runner_registration.py", "Official GitLab Runner register and verify", 34, (
+    ("tests/compat/runner_registration.py", "Official GitLab Runner register and verify", "runner", (
         "POST /runners/verify",
     )),
-    ("tests/ci_job_protocol.py", "Python Runner protocol fixture", 34, (
+    ("tests/ci_job_protocol.py", "Python Runner protocol fixture", "runner", (
         "POST /jobs/request", "PATCH /jobs/:/trace", "PUT /jobs/:",
     )),
-    ("tests/compat/generic_packages.py", "Python urllib binary HTTP, curl and wget", 31, (
+    ("tests/compat/generic_packages.py", "Python urllib binary HTTP, curl and wget", "package_registry", (
         "GET /projects/:/packages/generic/:/*/(*/):", "PUT /projects/:/packages/generic/:/*/(*/):",
     )),
-    ("tests/compat/generic_packages.py", "Python urllib REST", 31, (
+    ("tests/compat/generic_packages.py", "Python urllib REST", "package_registry", (
         "GET /projects/:/packages", "GET /projects/:/packages/:",
         "GET /projects/:/packages/:/package_files", "GET /projects/:/packages/:/package_files/:/download",
         "DELETE /projects/:/packages/:", "DELETE /projects/:/packages/:/package_files/:",
     )),
-    ("tests/compat/npm_project_registry.py", "npm", 31, (
+    ("tests/compat/npm_project_registry.py", "npm", "package_registry", (
         "GET /projects/:/packages/npm/*", "GET /projects/:/packages/npm/*/-/*", "PUT /projects/:/packages/npm/:",
     )),
 )
@@ -171,40 +173,40 @@ PROBES = (
 # Resource names from the normalized URI, with the tracking level made explicit
 # in the output. A resource family does not establish that its callers are known.
 RESOURCE_FAMILIES = (
-    ("membership", 14, "members invitations invited_groups access_requests share share_locations"),
-    ("credentials", 18, "personal_access_tokens access_tokens applications oauth iam impersonation_tokens keys gpg_keys "
+    ("membership", "members invitations invited_groups access_requests share share_locations"),
+    ("credentials", "personal_access_tokens access_tokens applications oauth iam impersonation_tokens keys gpg_keys "
      "deploy_keys deploy_tokens service_accounts project_deploy_keys"),
-    ("git_transport", 17, "lfs"),
-    ("branch_tag_protection", 20, "protected_branches protected_tags branches merged_branches tags"),
-    ("repository_history", 21, "commits tree blobs files blame contributors languages changed_paths changelog "
+    ("git_transport", "lfs"),
+    ("branch_tag_protection", "protected_branches protected_tags branches merged_branches tags"),
+    ("repository_history", "commits tree blobs files blame contributors languages changed_paths changelog "
      "diff_stats diverging_commits repository health web_commits"),
-    ("profile", 22, "status avatar emails preferences"),
-    ("work_items", 23, "issues work_items issue_links issues_statistics"),
-    ("repository_lifecycle", 24, "fork forks archive compare merge_base housekeeping repository_size "
+    ("profile", "status avatar emails preferences"),
+    ("work_items", "issues work_items issue_links issues_statistics"),
+    ("repository_lifecycle", "fork forks archive compare merge_base housekeeping repository_size "
      "statistics transfer restore remote_mirrors repository_storage_moves project_repository_storage_moves"),
-    ("webhooks", 25, "hooks"),
-    ("merge_requests", 27, "merge_requests approvals approval_rules"),
-    ("ci_configuration", 28, "ci templates catalog"),
-    ("container_registry", 29, "registry container_registry container_registry_event"),
-    ("pipeline", 30, "pipeline pipelines triggers statuses resource_groups"),
-    ("package_registry", 31, "packages dependency_proxy debian_distributions"),
-    ("integrations", 32, "integrations services external_status_checks alert_management_alerts error_tracking slack mcp "
+    ("webhooks", "hooks"),
+    ("merge_requests", "merge_requests approvals approval_rules"),
+    ("ci_configuration", "ci templates catalog"),
+    ("container_registry", "registry container_registry container_registry_event"),
+    ("pipeline", "pipeline pipelines triggers statuses resource_groups"),
+    ("package_registry", "packages dependency_proxy debian_distributions"),
+    ("integrations", "integrations services external_status_checks alert_management_alerts error_tracking slack mcp "
      "feature_flags feature_flags_user_lists feature_flags_settings"),
-    ("instance_administration", 33, "admin internal organizations sidekiq broadcast_messages databases features "
+    ("instance_administration", "admin internal organizations sidekiq broadcast_messages databases features "
      "application custom_attributes settings usage_data"),
-    ("runner", 34, "jobs job runners runner_managers"),
-    ("pipeline_schedules", 35, "pipeline_schedules"),
-    ("notifications", 37, "notification_settings todos events"),
-    ("ci_artifacts_and_variables", 38, "artifacts variables secure_files job_token_scope"),
-    ("planning_metadata", 39, "labels milestones boards iterations glql"),
-    ("deployment", 40, "environments deployments freeze_periods cluster_agents clusters discover-cert-based-clusters "
+    ("runner", "jobs job runners runner_managers"),
+    ("pipeline_schedules", "pipeline_schedules"),
+    ("notifications", "notification_settings todos events"),
+    ("ci_artifacts_and_variables", "artifacts variables secure_files job_token_scope"),
+    ("planning_metadata", "labels milestones boards iterations glql"),
+    ("deployment", "environments deployments freeze_periods cluster_agents clusters discover-cert-based-clusters "
      "terraform"),
-    ("project_content", 41, "wikis wiki_pages snippets releases uploads search"),
-    ("project_transfer_and_publication", 42, "pages pages_access import imports export export_relations "
+    ("project_content", "wikis wiki_pages snippets releases uploads search"),
+    ("project_transfer_and_publication", "pages pages_access import imports export export_relations "
      "relation-imports bulk_imports offline_imports offline_exports geo vscode ml"),
 )
 
-FAMILIES = {resource: (subsystem, card) for subsystem, card, resources in RESOURCE_FAMILIES
+FAMILIES = {resource: subsystem for subsystem, resources in RESOURCE_FAMILIES
             for resource in resources.split()}
 
 
@@ -404,37 +406,37 @@ def tracking(path, section):
     if scope in {"projects", "groups", "group", "users", "user", "namespaces"}:
         resources = [part for part in segments[1:] if part not in {":", "-", ""}]
         if resources and resources[0] in {"archive", "unarchive", "restore"}:
-            return "namespace_lifecycle", 33
+            return "namespace_lifecycle"
         if resources and resources[0] == "repository" and len(resources) > 1:
             resources = resources[1:]
         if "artifacts" in resources and resources[0] == "jobs":
             return FAMILIES["artifacts"]
         if resources and resources[0] == "packages" and len(resources) > 1:
             if resources[1] in {"composer", "conan", "maven", "nuget", "pypi", "rubygems"}:
-                return "package_registry", 36
+                return "package_registry"
         if resources and resources[0] in FAMILIES:
             return FAMILIES[resources[0]]
     elif scope in FAMILIES:
         if scope == "packages" and len(segments) > 1 and segments[1] in {
             "composer", "conan", "maven", "nuget", "pypi", "rubygems",
         }:
-            return "package_registry", 36
+            return "package_registry"
         return FAMILIES[scope]
     if section in {"groups_namespaces", "users_credentials", "admin_internal"}:
-        return section, 33
+        return section
     if path in {"/projects", "/projects/:"}:
-        return "project_lifecycle", 33
-    return section, 26
+        return "project_lifecycle"
+    return section
 
 
 def route_evidence(ce, repository):
     evidence = defaultdict(list)
-    for file, client, card, routes in PROBES:
+    for file, client, key, routes in PROBES:
         if not (repository / file).is_file():
             raise ValueError(f"Missing REST evidence source: {file}")
         for signature in routes:
             method, path = signature.split(" ", 1)
             if (method, path) not in ce:
                 raise ValueError(f"Evidence refers to a route outside the CE registry: {signature}")
-            evidence[(method, path)].append({"test": file, "client": client, "issue": card})
+            evidence[(method, path)].append({"test": file, "client": client, **followup(key)})
     return evidence
