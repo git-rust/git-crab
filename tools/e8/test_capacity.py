@@ -141,6 +141,7 @@ class Capacity(unittest.TestCase):
                 return out.getvalue()
 
             table = export(0)
+            self.assertIn(c.PROFILE["environment"]["cache"], table)
             for secret in ("private|text", self.report["run_id"], "f" * 64, "1" * 64, str(root)):
                 self.assertNotIn(secret, table)
             for field in ("within_profile", "E8 evaluation failed", c.PROFILE_SHA, "c" * 64, self.record["input_sha256"],
@@ -646,6 +647,15 @@ class Capacity(unittest.TestCase):
             row["periodic_ms"] = bad
             with self.subTest(stop=bad), self.assertRaises(ValueError):
                 self.evaluate()
+
+    def test_load_elapsed_minimum_is_independent_of_active_time(self):
+        for label, side in product("AB", c.SIDES):
+            process = self.report["rounds"][label]["resources"]["load"][side]
+            with patch.dict(process, periodic_ms=59400, elapsed_ms=60000):
+                self.assertEqual(self.evaluate()["status"], "within_profile")
+                process["elapsed_ms"] -= 1
+                with self.assertRaisesRegex(ValueError, "invalid counter"):
+                    self.evaluate()
 
     def test_load_window_must_cover_the_slowest_side_of_each_family(self):
         # Each side separately fits in one minute. The driver waits for

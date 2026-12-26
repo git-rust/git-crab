@@ -31,6 +31,7 @@ def markdown(report):
         f"CE revision `{c.CE}` on image `{c.IMAGE}`. GitCrab revision `{candidate['revision']}` "
         f"with binary SHA-256 `{candidate['binary_sha256']}`.",
         f"Profile SHA-256 `{report['profile_sha256']}`. Input SHA-256 `{report['input_sha256']}`.",
+        f"Both rounds used the cache setting `{c.PROFILE['environment']['cache']}`.",
         f"{c.PROFILE['topology']} Each side used API concurrency {clients['api']} and "
         f"concurrency {clients['other']} for other operations. Shared limits were cpu.max `{limits['cpu_max']}`, "
         f"memory.max `{limits['memory_max']}` and CPUs `{limits['cpus']}`.",
