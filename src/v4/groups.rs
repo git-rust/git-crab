@@ -720,8 +720,9 @@ async fn create(
         .map_err(internal)?;
     }
     let group = lookup(&mut tx, &actor, &id.to_string(), true).await?;
+    let response = shares::detail(&app, &mut tx, &actor, &group).await?;
     tx.commit().await.map_err(internal)?;
-    Ok((StatusCode::CREATED, Json(group.json(&app))))
+    Ok((StatusCode::CREATED, response))
 }
 async fn edit(
     State(app): State<App>,
