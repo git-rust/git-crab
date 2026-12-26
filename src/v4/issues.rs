@@ -246,6 +246,10 @@ impl Issue {
                 "0 of 0 checklist items completed"
             });
         }
+        // CE only reads a stored severity for incidents.
+        if self.issue_type != "incident" {
+            body["severity"] = json!("UNKNOWN");
+        }
         // Within the issue's own project, no namespace or project prefix is needed.
         let references = &mut body["references"];
         references["relative"] = references["short"].clone();
