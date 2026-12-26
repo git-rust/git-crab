@@ -115,6 +115,7 @@ fn private_group_members_include_the_user_profile_url() {
     assert_eq!(members.as_array().unwrap().len(), 1);
     assert_eq!(members[0]["username"], "owner");
     assert_eq!(members[0]["id"], api.get("/api/v4/user")["id"]);
+    assert_eq!(members[0].get("locked"), Some(&json!(false)));
     let owner_avatar = format!("/api/v4/users/{}/avatar", members[0]["id"]);
     assert_eq!(members[0]["avatar_url"], format!("{base}{owner_avatar}"));
     let image = request(&base, &owner_avatar, &["--header", &owner.private]);
