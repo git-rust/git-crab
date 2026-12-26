@@ -154,6 +154,23 @@ class Capacity(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.check_queues(data, self.report)
 
+    def test_every_pipeline_must_use_the_profile_payload(self):
+        for label in "AB":
+            for side in c.SIDES:
+                for stage in ("warm", "load"):
+                    data = ci_input(self.report)
+                    row = data["rounds"][label]["raw"][side][stage][-1]
+                    del row["bytes"]
+                    with self.subTest(label=label, side=side, stage=stage), self.assertRaises(ValueError):
+                        c.check_queues(data, self.report)
+        size = c.PROFILE["fixture"]["ci_payload_bytes"]
+        for value in (0, size - 1, size + 1, float(size), str(size), True, None):
+            row["bytes"] = value
+            with self.subTest(size=value), self.assertRaises(ValueError):
+                c.check_queues(data, self.report)
+        row["bytes"] = size
+        c.check_queues(data, self.report)
+
     def test_raw_queue_nearest_rank_per_side_and_round(self):
         data = ci_input(self.report)
         rows = data["rounds"]["B"]["raw"]["forge"]["load"]
@@ -329,6 +346,27 @@ class Capacity(unittest.TestCase):
                         with self.subTest(side=side, field=key, value=value), self.assertRaises(ValueError):
                             self.evaluate()
                         db[key] = old
+
+    def test_database_activity_accounts_for_the_observer_and_blocked_clients(self):
+        obs = self.record["rounds"]["B"]["load"]
+        db = obs["database"]["ce"]
+        for includes_observer in (True, False):
+            obs["database_includes_observer"] = includes_observer
+            db.update(peak_active=int(includes_observer), blocked_samples=0)
+            self.assertEqual(self.evaluate()["status"], "within_profile")
+            db["blocked_samples"] = 1
+            with self.assertRaisesRegex(ValueError, "database sampling"):
+                self.evaluate()
+            db["peak_active"] += 1
+            db["blocked_samples"] = db["samples"]
+            self.assertEqual(self.evaluate()["status"], "within_profile")
+        for value in (None, 0, 1, "false"):
+            obs["database_includes_observer"] = value
+            with self.subTest(mode=value), self.assertRaises(ValueError):
+                self.evaluate()
+        del obs["database_includes_observer"]
+        with self.assertRaises(ValueError):
+            self.evaluate()
 
     def test_process_samples_cover_idle_and_serial_timed_work(self):
         for side in c.SIDES:

@@ -24,7 +24,7 @@ SELECT json_build_object(
  'epoch',json_build_array(d.datid,pg_postmaster_start_time(),d.stats_reset))
 FROM pg_stat_database d CROSS JOIN (
  SELECT count(*) FILTER (WHERE state='active') AS active,
-        count(*) FILTER (WHERE cardinality(pg_blocking_pids(pid))>0) AS blocked
+        count(*) FILTER (WHERE state='active' AND cardinality(pg_blocking_pids(pid))>0) AS blocked
  FROM pg_stat_activity WHERE backend_type='client backend'
 ) a WHERE d.datname=current_database() AND current_setting('track_counts')='on'
     AND current_setting('track_activities')='on';
@@ -68,7 +68,8 @@ class Window:
     def __init__(self, budget):
         self.data = c.template()['rounds']['A']['idle']
         del self.data['elapsed_ms']  # Stored alongside the observation until collection.
-        self.data.update(samples=0, limits={side: budget.copy() for side in c.SIDES}, first_ms={})
+        self.data.update(samples=0, database_includes_observer=True,
+                         limits={side: budget.copy() for side in c.SIDES}, first_ms={})
         for row in [self.data['cgroup'], *self.data['database'].values()]:
             row['lost_samples'] = 0
         self.last = {}
@@ -104,7 +105,8 @@ class Window:
             maximum = c.number(sample['max_connections'], minimum=1, integer=True)
             active = c.number(sample['active'], integer=True)
             blocked = c.number(sample['blocked'], integer=True)
-            c.require(active <= maximum and blocked <= maximum and previous['max_connections'] == maximum
+            # The read-only observer is active and cannot be waiting for another client here.
+            c.require(blocked < active <= maximum and previous['max_connections'] == maximum
                       and previous['epoch'] == epoch, 'database changed')
             for key in ('temp_bytes', 'deadlocks'):
                 delta = c.number(sample[key], integer=True) - previous[key]
@@ -300,6 +302,7 @@ def collect(lab, record):
                       'incorrect capacity window')
             pair = data['rounds'][label]['resources'][name]
             c.require('elapsed_ms' not in item['observation'], 'duplicate observation duration')
+            c.require(item['observation'].get('database_includes_observer') is True, 'missing automated observer')
             observation = dict(item['observation'], elapsed_ms=item['elapsed_ms'])
             c.resources(pair, observation, label, name, env['limits'], set())
             for side in c.SIDES:

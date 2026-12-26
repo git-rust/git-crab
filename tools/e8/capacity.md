@@ -66,7 +66,7 @@ E8_CAPACITY=1 bash tools/e8/paired.sh
 The observer opens one read-only psql session per instance before the E7
 start barrier. CE uses its internal PostgreSQL socket. Forge uses its local
 lab PostgreSQL listener on loopback port 18452. The queries count active clients
-and samples with at least one blocked client. Each observer connection
+and samples with at least one blocked active client. Each observer connection
 occupies a slot, contributes to `peak_active` and adds work to its server. The database
 byte and deadlock deltas cover only `gitlabhq_production` and `postgres`
 respectively on CE and Forge. The two sides receive each request together.
@@ -121,10 +121,15 @@ fields and input identity below and save the complete record as
   (as `io_full_us`). Reject resets, gaps or missing counters. Shared
   pressure cannot identify which application caused contention.
 - For each PostgreSQL instance, record `max_connections`, peak active
-  client sessions and the count of samples containing blocked sessions
+  client sessions and the count of samples containing blocked active sessions
   from `pg_stat_activity` and `pg_blocking_pids`. Record deltas of
   `temp_bytes` and `deadlocks` from `pg_stat_database` for the tested
   database. Use the same cadence and count successful and lost samples.
+  Set `database_includes_observer` to true for each window that counts
+  the SQL observer as an active session on both sides. The automated
+  collector sets this flag and requires a positive active count at every
+  sample. A manual count that excludes the observer can be zero. A blocked
+  sample always requires at least one active client besides the observer.
 - In `first_ms`, record the first observed offset from the window start
   for each nonzero `cpu_throttled`, `memory_high` and `io_full_us`
   counter. Include `ce.db_full` or `forge.db_full` when sampled active
@@ -163,7 +168,8 @@ pressure. The [resource guide](../e7/resources.md) defines the IO boundary.
 
 The evaluator checks each raw `ci.pipeline` row against the
 [client](../e7/ci.sh) contract. For each round and side it requires two
-warm-ups and 20 timed pipelines. Each `queue_ms` must equal the sum of
+warm-ups and 20 timed pipelines. Each row must report the integer
+`bytes` in the profile (`ci_payload_bytes`, currently 65,536). Each `queue_ms` must equal the sum of
 the producer and consumer queue times at microsecond precision, even
 when a wrong value would leave the p95 unchanged. It recomputes the three
 nearest-rank queue percentiles independently for each series. Only the

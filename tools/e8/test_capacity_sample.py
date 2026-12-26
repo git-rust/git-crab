@@ -40,7 +40,7 @@ class Sampling(unittest.TestCase):
         window = sample.Window(self.budget)
         window.observe(0, lambda: self.cg, {'ce': session, 'forge': session})
         mid = self.cg | {'io_full_us': 370, 'memory_high': 9}
-        window.observe(1004, lambda: mid, {'ce': lambda: session(blocked=2), 'forge': session})
+        window.observe(1004, lambda: mid, {'ce': lambda: session(active=3, blocked=2), 'forge': session})
         window.observe(2032, lambda: mid | {'memory_high': 12, 'cpu_throttled': 23},
                        {'ce': lambda: session(active=4, temp_bytes=50000), 'forge': lambda: session(deadlocks=6)})
         data = window.data
@@ -75,7 +75,8 @@ class Sampling(unittest.TestCase):
                 window.observe(1000, lambda: self.cg | {key: 0}, dict.fromkeys(c.SIDES, session))
 
     def test_database_gaps_negative_values_resets_and_configuration_changes(self):
-        for change in ({'active': -1}, {'blocked': -1}, {'temp_bytes': 39999}, {'deadlocks': 4},
+        for change in ({'active': -1}, {'active': 0}, {'active': 1, 'blocked': 1},
+                       {'active': 2, 'blocked': 3}, {'blocked': -1}, {'temp_bytes': 39999}, {'deadlocks': 4},
                        {'max_connections': 12}, {'active': 5}, {'epoch': [10, 'start', 'reset']},
                        {'epoch': [10, 'restarted', None]}, {'epoch': []}, {'active': None}):
             window = sample.Window(self.budget)
@@ -205,6 +206,7 @@ echo '{"fixture":true}'
             results.mkdir(parents=True)
             for name in c.WINDOWS:
                 obs = self.record['rounds'][label][name]
+                obs['database_includes_observer'] = True
                 elapsed = obs.pop('elapsed_ms')
                 bound = sample.binding(label, name, self.report['run_id'], env)
                 hashes = {}
@@ -224,7 +226,10 @@ echo '{"fixture":true}'
         self.assertEqual(c.assess(self.report, record, record['input_sha256'])['status'], 'within_profile')
         with self.assertRaisesRegex(ValueError, 'overwrite'):
             sample.collect(self.root, record)
-        for change in ({'status': 'blocked'}, {'round': 'A'}, {'window': 'idle'}, {'candidate': {}},
+        for change in ({'observation': obs | {'database_includes_observer': False}},
+                       {'observation': obs | {'database': obs['database'] | {
+                           'ce': obs['database']['ce'] | {'peak_active': 0}}}},
+                       {'status': 'blocked'}, {'round': 'A'}, {'window': 'idle'}, {'candidate': {}},
                        {'elapsed_ms': 10000}, {'elapsed_ms': 60000}, {'observation': obs | {'elapsed_ms': 60000}},
                        {'e7_sha256': dict.fromkeys(c.SIDES, '0' * 64)}):
             file.write_text(json.dumps(bound | change))

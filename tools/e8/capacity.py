@@ -39,6 +39,7 @@ def template():
         "rounds": {key: {window: {
             "limits": {side: dict.fromkeys(("cpu_max", "memory_max", "cpus", "shared")) for side in SIDES},
             "elapsed_ms": None, "samples": None, "cgroup": dict.fromkeys(CGROUP), "first_ms": None,
+            "database_includes_observer": False,
             "database": {side: dict.fromkeys(DATABASE) for side in SIDES},
         } for window in WINDOWS} for key in "AB"},
     }
@@ -114,6 +115,8 @@ def queue_series(raw, metrics, expected):
     for row in raw:
         if row.get("op") != "ci.pipeline":
             continue
+        require(number(row.get("bytes"), integer=True) == PROFILE["fixture"]["ci_payload_bytes"],
+                "wrong CI payload size")
         elapsed = micros(row.get("ms"))
         require(row.get("ok") is True and row.get("timeout", False) is False
                 and elapsed > 0 and micros(row.get("submit_ms")) <= elapsed, "invalid CI sample")
@@ -224,13 +227,17 @@ def resources(pair, obs, label, window, limits, misses):
     if cg["oom"] or cg["oom_kill"]:
         misses.add(f"{prefix}.oom")
     signals = {k for k in ("cpu_throttled", "memory_high", "io_full_us") if cg[k]}
-    result = {"round": label, "window": window, "elapsed_ms": barrier_ms, "samples": samples, "cgroup": cg}
+    observer = obs["database_includes_observer"]
+    require(type(observer) is bool, "missing database sampling mode")
+    result = {"round": label, "window": window, "elapsed_ms": barrier_ms, "samples": samples, "cgroup": cg,
+              "database_includes_observer": observer}
     for side in SIDES:
         numbers = service_totals(pair[side], side)
         db = {k: number(obs["database"][side][k], integer=True) for k in DATABASE}
         require(db["samples"] == samples and not db["lost_samples"] and db["blocked_samples"] <= samples
                 and 0 < db["max_connections"]
-                and db["peak_active"] <= db["max_connections"], "invalid database sampling")
+                and int(observer) + int(db["blocked_samples"] > 0) <= db["peak_active"] <= db["max_connections"],
+                "invalid database sampling")
         if db["peak_active"] == db["max_connections"]:
             signals.add(f"{side}.db_full")
         if db["deadlocks"]:
