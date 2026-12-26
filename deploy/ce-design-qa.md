@@ -54,8 +54,9 @@ Separately, each side runs the unmodified
 through `bin/qa Test::Instance::All`. A regular account owns a fresh private
 QA group. Require one started and passed RSpec example with the pinned ID,
 zero failures, skips, pending examples and errors outside examples. After
-QA, the group's project must still expose the annotated file and a positive
-note count in a new design-list response. An absent project, even due to
+QA, the group's project must still expose the example's `banana_sample.gif`
+with a positive note count in a new design-list response. The separate API
+replay uses `testfile.png`. An absent project, even due to
 upstream cleanup, leaves this postcondition unverified and fails the job.
 
 Accept only a zero exit with both side records showing `verified_uploads=2`,

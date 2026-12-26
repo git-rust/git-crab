@@ -51,7 +51,8 @@ class DesignChecks(unittest.TestCase):
         project = {"path": "design-fixture", "id": 5, "visibility": "private", "path_with_namespace": "a/p"}
         with patch.object(qa.secrets, "token_hex", return_value="fixture"), patch.object(qa.time, "sleep") as sleep:
             for rows in (([], [item], [item]), ([item], [], []), ([], [], [item]), ([], [item], []),
-                         ([], [item], [item | {"id": "other"}])):
+                         ([], [item], [item | {"id": "other"}]),
+                         ([], [item], [item | {"filename": "banana_sample.gif"}])):
                 with patch.object(qa, "request", side_effect=[project, {"iid": 2}, mutation]), \
                         patch.object(qa, "designs", side_effect=rows):
                     args = ("base", "token", {"list": "query", "upload": "mutation"}, b"fixture")
@@ -64,7 +65,7 @@ class DesignChecks(unittest.TestCase):
 
     def test_annotation_readback_must_belong_to_new_private_qa_project(self):
         project = {"path_with_namespace": "qa/private", "visibility": "private", "id": 4}
-        item = {"id": "design-id", "filename": "testfile.png", "notesCount": 1}
+        item = {"id": "design-id", "filename": "banana_sample.gif", "notesCount": 1}
         for change, notes in (({}, 1), ({}, 0), ({}, True), ({"visibility": "public"}, 1),
                               ({"path_with_namespace": "other/project"}, 1)):
             with patch.object(qa, "request", side_effect=[[project | change], [{"id": 54}]]), \
@@ -76,6 +77,13 @@ class DesignChecks(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         qa.annotated(*args)
+
+    def test_api_png_cannot_satisfy_the_browser_gif_readback(self):
+        project = {"path_with_namespace": "qa/private", "visibility": "private", "id": 4}
+        item = {"id": "design-id", "filename": "testfile.png", "notesCount": 1}
+        with patch.object(qa, "request", side_effect=[[project], [{"id": 54}]]), \
+                patch.object(qa, "designs", return_value=[item]), self.assertRaises(ValueError):
+            qa.annotated("base", "token", "query", {"id": 10, "path": "qa"})
 
     def test_uploads_and_rspec_cannot_substitute_for_each_other_or_postcondition(self):
         target = ("base", "owner-secret", "test", "password-secret", "private-secret")

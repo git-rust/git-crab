@@ -21,6 +21,7 @@ from run import PIN, git, server, smoke
 SPEC = "./qa/specs/features/browser_ui/2_plan/design_management/add_design_content_spec.rb"
 EXAMPLE = SPEC + "[1:1:1]"
 FILE = "qa/qa/fixtures/designs/testfile.png"
+BROWSER_IMAGE = "banana_sample.gif"
 BINARY = ROOT / "target/debug/forge-server"
 
 
@@ -48,7 +49,7 @@ def prepare(bundle):
     require(upstream("rev-parse", "HEAD").decode().strip() == PIN)
     ids = json.loads((ROOT / "tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json").read_bytes())["qa"]
     require([key for key in ids if key.startswith(SPEC + "[")] == [EXAMPLE])
-    require(upstream("show", PIN + ":qa/" + SPEC.removeprefix("./")))
+    require(BROWSER_IMAGE.encode() in upstream("show", PIN + ":qa/" + SPEC.removeprefix("./")))
     image = upstream("show", PIN + ":" + FILE)
     require(len(image) == 36978 and image.startswith(b"\x89PNG\r\n\x1a\n"))
     documents = subprocess.run(["node", ROOT / "deploy/ce_design_documents.cjs", bundle],
@@ -99,10 +100,10 @@ def designs(base, token, query, issue):
     return result["workItem"]["features"]["designs"]["designCollection"]["designs"]["nodes"]
 
 
-def single(rows):
+def single(rows, filename):
     require(isinstance(rows, list) and len(rows) == 1)
     item = rows[0]
-    require(item["filename"] == "testfile.png" and isinstance(item["id"], str) and item["id"])
+    require(item["filename"] == filename and isinstance(item["id"], str) and item["id"])
     return item
 
 
@@ -118,11 +119,11 @@ def replay(base, token, documents, image):
     body, kind = multipart(documents["upload"], project, issue, image)
     result = request(base, token, "/api/graphql", body, kind)["designManagementUpload"]
     require(result["errors"] == [] and result["skippedDesigns"] == [])
-    uploaded = single(result["designs"])
+    uploaded = single(result["designs"], Path(FILE).name)
     for delay in (0, 1):
         if delay:
             time.sleep(delay)
-        current = single(designs(base, token, documents["list"], issue))
+        current = single(designs(base, token, documents["list"], issue), Path(FILE).name)
         require(current["id"] == uploaded["id"])
     return project["id"]
 
@@ -181,7 +182,7 @@ def annotated(base, token, query, group):
     project, = request(base, token, f"/api/v4/groups/{group['id']}/projects?include_subgroups=true")
     require(project["path_with_namespace"].startswith(group["path"] + "/") and project["visibility"] == "private")
     issue, = request(base, token, f"/api/v4/projects/{project['id']}/issues")
-    item = single(designs(base, token, query, issue))
+    item = single(designs(base, token, query, issue), BROWSER_IMAGE)
     require(type(item["notesCount"]) is int and item["notesCount"] > 0)
 
 
