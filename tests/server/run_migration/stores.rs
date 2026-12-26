@@ -10,10 +10,10 @@ const REVIEW: [&str; 2] = [
 ];
 
 fn fixture(root: &Path) -> Source {
-    files_fixture(root, false)
+    files_fixture(root, false, None)
 }
 
-fn files_fixture(root: &Path, rename: bool) -> Source {
+fn files_fixture(root: &Path, rename: bool, frozen_digest: Option<String>) -> Source {
     Source::create_with(
         root,
         |snapshot| {
@@ -26,8 +26,9 @@ fn files_fixture(root: &Path, rename: bool) -> Source {
             );
             let sha = String::from_utf8(commit).unwrap();
             let digest = sha256(DATA);
+            let directory = if frozen_digest.is_some() { "20" } else { SECRET };
             for name in [
-                format!("uploads/{SECRET}/note.txt"),
+                format!("uploads/{directory}/note.txt"),
                 "secure/8.bin".into(),
                 "generic-files/11.bin".into(),
                 "ci-history-files/6.bin".into(),
@@ -61,13 +62,16 @@ fn files_fixture(root: &Path, rename: bool) -> Source {
                     "create_access_levels":[{"access_level":40}]
                 })],
             );
-            Source::rows(
-                p.join("uploads.ndjson"),
-                &[json!({
-                    "project_id":42, "id":20, "secret":SECRET, "filename":"note.txt",
-                    "sha256":digest, "created_at":TIME, "uploaded_by":1
-                })],
-            );
+            let mut upload = json!({
+                "project_id":42, "id":20, "filename":"note.txt",
+                "sha256":digest, "created_at":TIME, "uploaded_by":1
+            });
+            if let Some(expected) = frozen_digest {
+                upload["source_metadata_sha256"] = json!(expected);
+            } else {
+                upload["secret"] = json!(SECRET);
+            }
+            Source::rows(p.join("uploads.ndjson"), &[upload]);
             write(
                 "secure-files.json",
                 json!({
@@ -420,9 +424,31 @@ fn checks_pending_inputs_and_never_uses_verification_to_import() {
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn restored_files_follow_renames_and_revocation_and_upload_replay_checks_chunks() {
     let root = tempfile::tempdir().unwrap();
-    let source = files_fixture(root.path(), true);
+    let frozen = root.path().canonicalize().unwrap().join("frozen");
+    let metadata = frozen.join("project-files/42/metadata.json");
+    fs::create_dir_all(metadata.parent().unwrap()).unwrap();
+    fs::set_permissions(&frozen, fs::Permissions::from_mode(0o700)).unwrap();
+    let original = json!({
+        "source_instance":"ce-lab", "project_id":42,
+        "uploads":[{"id":20,"secret":SECRET,"filename":"note.txt","created_at":TIME,"uploaded_by":1}]
+    }).to_string();
+    fs::write(&metadata, format!("{original} ")).unwrap();
+    fs::set_permissions(&metadata, fs::Permissions::from_mode(0o600)).unwrap();
+    let source = files_fixture(root.path(), true, Some(sha256(&original)));
     let target = Target::with_bob(&source, root.path(), "files");
-    checked(target.command("run.json").args(REVIEW));
+    let import = |report| {
+        let mut command = target.command(report);
+        command.args(REVIEW).arg("--upload-metadata-root").arg(&frozen);
+        command
+    };
+    target.refuses(&mut target.command("missing.json"), "--upload-metadata-root");
+    target.refuses(&mut import("changed.json"), "Frozen upload metadata differs");
+    assert_eq!(sql(&target.db, "SELECT count(*) FROM migration_runs"), "0");
+    fs::write(&metadata, original).unwrap();
+    checked(&mut import("run.json"));
+    assert!(!target.report("run.json").to_string().contains(SECRET));
+    // Verification and backup/restore must not reopen the frozen source.
+    fs::remove_file(metadata).unwrap();
     let package = "/api/v4/projects/42/packages/generic/demo/1/test.bin";
     let token = checked(target.db.forge().args(["rotate-token", "alice"]));
     let (app, base) = serve(target.db.forge(), &target.root);
@@ -464,6 +490,10 @@ fn restored_files_follow_renames_and_revocation_and_upload_replay_checks_chunks(
             .arg("--repos")
             .arg(restored.root.join("repos")),
     );
+    // A standalone export with the original URL must match the restored receipt.
+    let legacy = root.path().join("legacy-uploads");
+    fs::create_dir_all(legacy.join(SECRET)).unwrap();
+    fs::write(legacy.join(SECRET).join("note.txt"), DATA).unwrap();
     let replay = || {
         let mut command = restored.db.forge();
         command
@@ -475,7 +505,7 @@ fn restored_files_follow_renames_and_revocation_and_upload_replay_checks_chunks(
                 "renamed",
                 "--source",
             ])
-            .arg(source.snapshot.join("projects/42/uploads"));
+            .arg(&legacy);
         command
     };
     let report: Value = serde_json::from_slice(&checked(&mut replay())).unwrap();
