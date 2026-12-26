@@ -41,7 +41,9 @@ lab=$(mktemp -d "$HOME/forge-e8.XXXXXXXX")
 export E7_RUN=$lab/run E8_CHECKPOINT=$lab/checkpoint
 ```
 
-Record the commit that built the server in `E8_FORGE_SHA` if you use a previously built candidate. Put the measured databases and repositories on disk. A separate private tmpfs can hold `E8_CHECKPOINT` if it fits both dumps, the storage archives and the restored PostgreSQL clusters.
+Record the commit that built the server in `E8_FORGE_SHA` if you use a previously built candidate. Both rounds must use the same server revision and executable digest. The driver checkout may differ from the server revision. Keep the driver at the same commit across rounds. The evaluator checks both identities before admitting writes and again when reading the final report.
+
+Put the measured databases and repositories on disk. A separate private tmpfs can hold `E8_CHECKPOINT` if it fits both dumps, the storage archives and the restored PostgreSQL clusters.
 
 On a shared host, set `E8_BROWSER_CPUS=0,1` to pin the two UI workload clients
 and their browsers to distinct available logical CPUs (CE first, Forge second).

@@ -600,6 +600,23 @@ fn preflight(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
         .context("missing conversion verdict")?;
     ensure!(direct || converted, "blocked");
     ensure!(direct != converted, "ambiguous transfer mode");
+    let meta = &input["environment"];
+    let resume = &input["exchange"]["resume"];
+    ensure!(
+        digest(&meta["forge"]["revision"], 40)
+            && digest(&meta["forge"]["sha256"], 64)
+            && resume["forge_revision"] == meta["forge"]["revision"]
+            && resume["forge_sha256"] == meta["forge"]["sha256"],
+        "round B used a different or unverified Forge build"
+    );
+    // Older converted reports may omit both driver revisions.
+    if direct || meta.get("driver_revision").is_some() || resume.get("driver_revision").is_some() {
+        ensure!(
+            digest(&meta["driver_revision"], 40)
+                && resume["driver_revision"] == meta["driver_revision"],
+            "round B used a different or unverified driver revision"
+        );
+    }
     let proof = &transfer["proof"];
     let a = &input["rounds"]["A"]["state"];
     let source = &a[src]["origin"];
@@ -1035,12 +1052,6 @@ fn evaluate(input: &Value) -> Value {
         }
     }
     if !input["rounds"]["B"].is_null() {
-        let resume = &input["exchange"]["resume"];
-        if resume["forge_sha256"] != meta["forge"]["sha256"]
-            || resume["forge_revision"] != meta["forge"]["revision"]
-        {
-            failures.push("round B used a different or unverified Forge build".into());
-        }
         for (src, dst) in TRANSFERS {
             let path = &input["exchange"][format!("{src}_to_{dst}")]["converted"];
             if path["passed"] == true && path["single_checkpoint"] != true {
@@ -1253,7 +1264,7 @@ mod tests {
         }
         r["raw"] = json!({"ce":rows,"forge":rows});
         let mut input = json!({"rounds":{"A":r,"B":r},"run_id":"synthetic","error":"",
-            "environment":{
+            "environment":{"driver_revision":"c".repeat(40),
                 "ce":{"version":"19.6.2","revision":"1d622aeef067af01274e9569ac3760c8c15c7e1d","image":"sha256:f0e3d703314267518b87f9b46d8065c51e4023d7769f255c1471d16a15922831"},
                 "forge":{"revision":revision,"sha256":build,"require_ce_assets":true},
                 "clients":{"git":"test","chromium":"test","registry":"v4.43.0-gitlab","node":"test","runner":"19.6.0",
@@ -1267,7 +1278,7 @@ mod tests {
         input["exchange"]["resume"] = json!({"attempt":"b".repeat(32),"reads_verified_ms":1900,
             "writes_verified_ms":2100,"conversion_and_restart_ms":620,
             "forge_sha256":build,
-            "forge_revision":revision});
+            "forge_revision":revision,"driver_revision":"c".repeat(40)});
         for (src, dst) in TRANSFERS {
             input["rounds"]["A"]["state"][src]["origin"] = json!(src);
             let namespaces = if src == "ce" {
@@ -1603,6 +1614,51 @@ mod tests {
             web["mappings"].as_array().unwrap().len()
         );
         assert_eq!(result["passed"], false);
+    }
+
+    #[test]
+    fn replay_rejects_build_changes_before_any_write() {
+        let mut input = fixture();
+        input["rounds"]["B"] = Value::Null;
+        // A pinned server may be older than the driver used in both rounds.
+        assert_eq!(admission(&input)["passed"], true);
+        for (key, len) in [
+            ("forge_revision", 40),
+            ("forge_sha256", 64),
+            ("driver_revision", 40),
+        ] {
+            for value in [json!("d".repeat(len)), Value::Null] {
+                let mut changed = input.clone();
+                changed["exchange"]["resume"][key] = value;
+                assert_eq!(admission(&changed)["passed"], false, "{key}");
+            }
+        }
+        let env = input["environment"].as_object_mut().unwrap();
+        env.remove("driver_revision");
+        let resume = input["exchange"]["resume"].as_object_mut().unwrap();
+        resume.remove("driver_revision");
+        assert_eq!(admission(&input)["passed"], false);
+        for (src, dst) in TRANSFERS {
+            let path = &mut input["exchange"][format!("{src}_to_{dst}")];
+            path["direct"]["passed"] = json!(false);
+            path["converted"]["passed"] = json!(true);
+        }
+        assert_eq!(admission(&input)["passed"], true);
+        for key in ["forge_revision", "driver_revision"] {
+            let mut changed = input.clone();
+            changed["exchange"]["resume"][key] = json!("d".repeat(40));
+            assert_eq!(admission(&changed)["passed"], false, "{key}");
+        }
+    }
+
+    #[test]
+    fn changed_driver_cannot_certify_the_second_round() {
+        let mut input = fixture();
+        input["exchange"]["resume"]["driver_revision"] = json!("d".repeat(40));
+        let result = evaluate(&input);
+        assert!(result["recovery"]["interval"].is_null());
+        assert_eq!(result["transfer_modes"]["ce_to_forge"], "blocked");
+        assert_eq!(result["transfer_modes"]["forge_to_ce"], "blocked");
     }
 
     #[test]
