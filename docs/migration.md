@@ -66,7 +66,7 @@ If the Registry uses external object storage, verify a separate bucket snapshot 
 
 ### Check the snapshot and write a manifest
 
-`plan-migration` checks the frozen snapshot before anything touches the target. It reads local files, needs no `DATABASE_URL` and writes nothing except the two files you name. Describe the snapshot in `capture.json` and place the captured files next to it or below that directory.
+`plan-migration` checks the frozen snapshot before anything touches the target. It reads local files, needs no `DATABASE_URL` and keeps only the output files you name. Repository checks use temporary Git directories. Describe the snapshot in `capture.json` and place the captured files next to it or below that directory.
 
 ```json
 {
@@ -156,6 +156,16 @@ The printed mapping contains restricted authors, so the same `users.tsv` works f
 Repeat the account import from the final snapshot. It blocks each local account whose source account became restricted, ends its browser sessions and stops if the account is an administrator. It never unblocks an account. An administrator does that on the target. The summary counts an account as `kept restricted` when the snapshot calls it active but an earlier import restricted it, whether or not an administrator has unblocked it since.
 
 Several source instances can share one local account through `--existing`. If one of them restricts the account, it receives no new memberships, SSH keys or deploy keys from any of them. Its imported records keep their author.
+
+A local block also prevents new group and project memberships, imported SSH or deploy keys, and ownership of a group or a personal repository. The account mapping remains available to attribute historical merge requests and notes. A source rename keeps the same target username. An email collision stops provisioning, including a match with another user's verified secondary address. Resolve the collision by reviewing the source instance, source user ID and target account before explicitly mapping them.
+
+For a local rehearsal with synthetic identities, select the built server in `FORGE_BIN` and run the following commands. The tests create temporary PostgreSQL instances and use disposable credentials. The account and SSH checks repeat after restoring to fresh storage.
+
+```sh
+python3 tests/import_accounts.py --synthetic
+python3 tests/import_ssh_keys.py --synthetic
+cargo test --locked --test server -- --ignored restricted_accounts::
+```
 
 ### Accounts and credentials
 
@@ -273,6 +283,33 @@ Check `fields.lfs_enabled` for a boolean source value and `matched` status. The 
 
 For `import-lfs` with the default client layout, store the object at `<first two hex digits>/<next two>/<full SHA-256>`. Shared GitLab storage uses the remaining digits as the filename. Select `--layout gitlab` and pass a project-scoped TSV from [export-lfs-manifest.sql](../scripts/export-lfs-manifest.sql) via `--manifest`. Run `check-lfs` against reachable pointers. Check [LFS transfers](../tests/server/lfs_policy.rs) as an owner, a Reporter and an outsider, including previously issued object URLs after disabling LFS or revoking access.
 
+### Prepare a checkpoint of project files
+
+[prepare_migration_files.py](../scripts/prepare_migration_files.py) converts local exports into the input layout for `run-migration`. Run it against a frozen, disposable CE snapshot. It needs no credentials or network access. Allow room for a second copy of the listed files. Use the SHA-256 of the capture approved at the freeze.
+
+List `inventory.ndjson` and each `project-files/ID/metadata.json` in the PostgreSQL store of the original `capture.json`. Include every project, even one with no files. The metadata is a JSON object with `source_instance`, `project_id`, project `visibility`, optional `package_registry_access_level` and the following fields. Collect every page from the same frozen source. Use empty arrays for absent types.
+
+| Field | Local export | Captured file under `project-files/ID/` |
+| --- | --- | --- |
+| `uploads` | Upload rows with the original URL secret, filename, ID, upload time and `uploaded_by` ID or user object | `uploads/UPLOAD_ID.bin` in the uploads store |
+| `secure_files` | Secure-file API rows with checksum and algorithm | Authenticated downloads in `secure_files/FILE_ID.bin` in the secure-files store |
+| `packages` | All package types and versions with their `files` arrays. Include Terraform modules separately if the default listing omits them. Preserve the registry `path` for nested Generic files. | `packages/FILE_ID.bin` in the packages store |
+| `npm` | Object keyed by exact npm name, including the scope, with the registry's `versions` and `dist-tags` | The same package file downloads |
+
+Keep all other project inputs in their ordinary coordinator locations. Use one opaque location per storage backend. Put counts of uploads, secure files and package versions in the project inventory and check the object totals and bytes per store. The [synthetic fixture](../scripts/test_prepare_migration_files.py) shows the shape of the input.
+
+```sh
+umask 077
+python3 scripts/prepare_migration_files.py --capture frozen/capture.json \
+  --approved-sha256 "$FROZEN_CAPTURE_SHA256" --output prepared --report file-report.json
+gitcrab plan-migration --capture prepared/capture.json --inventory prepared/inventory.ndjson \
+  --output migration-manifest.json --details plan-details.json
+```
+
+Preparation verifies the captured bytes and writes a new private directory only on success. Each `file-inventory.json` binds source project, record ID, type, visibility, owner when available, size, digest and storage location to that checkpoint. The report lists counts and bytes per package family. Installed Maven, NuGet, PyPI, Helm, Terraform and unrecognized families block preparation. The original snapshot stays unchanged. Resolve each blocker before retrying with a new report name.
+
+Use `prepared` as the coordinator snapshot. After import, run `--verify-only` with the approved manifest and each accepted finding. Recheck old numeric upload links, both project paths after a rename, secure downloads, Generic file IDs and npm versions and tags using the protocol clients. Remove a member in the disposable rehearsal and confirm those reads fail for that member. Keep credentials, raw snapshots, reports and file inventories out of version control.
+
 ### Uploads and secure files
 
 For `import-uploads`, supply the extracted `uploads/` directory with paths `<secret from original URL>/<filename>`. To preserve upload IDs, add `--source-project 42 --metadata uploads.ndjson --users users.tsv`. Record `project_id`, `id`, `secret`, `filename`, `sha256`, `created_at` and `uploaded_by`. Use `GET /api/v4/projects/:id/uploads` and the original bytes. Stop on ID collisions. Check the original `/-/project/<id>/uploads/…` URLs as well as path-based URLs. Original numeric links also depend on the project ID.
@@ -363,9 +400,9 @@ GitCrab checks destination URLs against its network policy. Unsupported active s
 
 Use `import-issues` with NDJSON containing original issue IDs and `--users` for the author map. Review confidential issues separately before opting in with `--include-confidential`. CE exports can omit state event IDs and the originating merge request. Match each event to the same snapshot by issue, actor, state and timestamp. Supply an explicit ID map for ambiguous matches.
 
-For manual `closed` and `reopened` events, include the original `id` and `issue_id` under `resource_state_events`. Set `source_commit` and `source_merge_request_id` to explicit `null`, and `close_after_error_tracking_resolve` and `close_auto_resolve_prometheus_alert` to `false`. Inspect skipped counts for missing fields and automatic events.
+For `closed` and `reopened` events, include the original `id` and `issue_id` under `resource_state_events`. Include the original `source_commit` as a full 40-digit Git object ID for commit-driven closures and explicit `null` for manual events. GitCrab records the source's statement of origin. Verify reachability separately in the repository snapshot. Require `source_merge_request_id` to be explicit `null` and `close_after_error_tracking_resolve` and `close_auto_resolve_prometheus_alert` to be `false`. Leave unknown values unknown and review the skipped counts. Never fill these fields by inference. Replaying a verified export can add commit-driven closures to existing manual-only history while preserving local note removals.
 
-REST uses local event IDs. Map old event URLs and check ordering for equal timestamps. You can add events from the same snapshot to an earlier import while the target issue has no state events. Verify that a replay avoids duplicates.
+REST uses local event IDs. Map old event URLs and check ordering for equal timestamps. Backfill requires that the existing event IDs still match the old receipt and that nobody added local events. Verify that a replay avoids duplicates.
 
 ### External merge request diffs
 
@@ -387,6 +424,10 @@ gitcrab import-merge-requests \
 ```
 
 Changed content or a conflicting version ID stops the import. Repeat with the same manifest and verify zero new versions. Compare commits, diffs and permissions at `/api/v4/projects/:id/merge_requests/:iid/versions/:version_id` using the mapped project ID.
+
+For an open same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import external versions in a separate batch. For strict reconciliation, pass the same `--external-diffs` manifest to `audit-project-export` outside the project NDJSON directory. The audit checks the imported version set, timestamps, SHA triples, commit order, metadata and patch bytes. Later local pushes cannot replace a missing source version. A missing manifest for a declared version and an incomplete archive both stop reconciliation.
+
+A plain export with neither a diff inventory nor a latest diff ID cannot establish the complete version history. Obtain those details independently from the approved snapshot. The migration runner cannot stage a separate external diff manifest. Use the standalone commands for those projects.
 
 ### Check that nothing was lost
 
@@ -468,6 +509,12 @@ List the inputs in `capture.json` before running `plan-migration`. Include the i
 | `schedules.ndjson` | Schedule exports with mapped owners. Use mode 0600 for this snapshot. Schedules remain disabled. |
 | `ci-history.ndjson`, `ci-history-files/`, optional `pipeline-variables.json` | Terminal pipelines, job files and private historical variables. The coordinator preserves schedule, pipeline and job IDs. |
 
+When the capture lists project bundles, `plan-migration` unpacks them one at a time into private temporary directories. Provide Git and enough temporary space for the largest unpacked bundle. The private manifest records the Gitaly location, project ID, repository type, default branch, branch and tag object IDs, reachable object count and LFS OIDs with sizes. It includes annotated tag objects and scans all reachable history, including deleted files. Supply each project's LFS objects in `lfs/aa/bb/FULL_OID`, even when projects share the same OID.
+
+Create full SHA-1 bundles from the frozen source, with any object pools available when creating the bundles. Each bundle must pass `git fsck --strict` after unpacking into an empty repository. Supply a unique default branch for project HEAD. The coordinator blocks incremental bundles, private refs (including review-only refs), unsupported object formats and empty project bundles. Reconcile private history separately, without making private refs public. Use the standalone bare repository importer for empty projects. A wiki needs a single `main` branch and a snippet needs a single branch. Neither supports LFS.
+
+A capture with only storage archives can still produce an inventory plan. Before running the coordinator, repeat `plan-migration` with the actual project bundles and approve the new digest. Every `run-migration` invocation, including `--plan`, verifies those files and recomputes the repository graph before opening the target database. Older manifests without this graph require a new plan.
+
 Use the formats described in the individual importer sections. If the manifest declares a supported type but lacks the required export, inspect `remaining` in the report. A missing companion file, an unexpected byte change or a conflicting target stops the run. Prepare a corrected snapshot and a new approved manifest on a clean target when the inputs must change.
 
 ```sh
@@ -506,11 +553,20 @@ PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 -v pipeline_id=5 \
   -f scripts/export-project-ci-history.sql > ci-history.ndjson
 ```
 
-Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. A trace can reside in `builds.tar.gz` before archival. Use an archived trace from `artifacts.tar.gz` for import. Stage each file as `<artifact ID>.bin`. Supported payloads include ZIP archives and gzip JUnit reports up to 16 MiB each, plus archived traces up to 8 MiB. Check the report for skipped metadata and unsupported files.
+Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage each archived file from `artifacts.tar.gz` as `<artifact ID>.bin`. Supported payloads include ZIP archives and gzip JUnit reports up to 16 MiB each, plus traces up to 8 MiB. Check the report for skipped metadata and unsupported files.
 
-- Select completed branch pipelines from `api`, `push` or `schedule` and finished jobs. Require the commit to be reachable from the imported branch.
+For a ZIP or JUnit artifact with an expiration date, export the numeric lock mapping from the same pinned CE installation and include it in the checksummed snapshot. Run this read-only helper before stopping the disposable CE instance.
+
+```sh
+docker exec -i "$CE_CONTAINER" gitlab-rails runner - \
+  < scripts/export-ci-artifact-locks.rb > ci-history-files/artifact-locks.json
+```
+
+GitCrab keeps the original file expiration and applies the lock at the root pipeline. Expiring files in its jobs and child pipeline must agree. Missing or unknown codes, an incompatible revision, or a protected file that would immediately lose protection to a newer result or deleted ref block import. A later successful pipeline on the same ref can release protection normally. Files with no expiration need no mapping.
+
+- Select completed branch or tag pipelines from `api`, `push` or `schedule` and finished jobs. Require the commit to be reachable from the imported branch. A tag must resolve to that exact commit, including on replay. A branch of the same name cannot substitute for a tag.
 - For scheduled history, import the schedule first with `import-ci-schedules`, the same source instance and project, and the user map. Use full branch or tag refs and `raw=false` for schedule variables. GitCrab creates disabled schedules. A missing or deleted schedule mapping blocks the initial history import.
-- For parent and child pipelines, omit `pipeline_id` and export both records together. Keep `parent` and the bridge's local include path. The importer supports one child level, one bridge link and one local configuration file on the same project and branch.
+- For parent and child pipelines, omit `pipeline_id` and export both records together. Keep `parent` and the bridge's local include path. The importer supports one child level, one bridge link and one local configuration file on the same project and ref.
 - To preserve original pipeline, job or schedule URLs, add `--preserve-source-ids` to the corresponding history or schedule command. Resolve any ID collisions before continuing.
 
 ```sh
@@ -519,6 +575,12 @@ gitcrab import-ci-history \
   --source-project 42 --source-instance ce-lab \
   --source ci-history.ndjson --files ./ci-history-files
 ```
+
+Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
+
+Only local storage with default artifact access is supported. Preserve restricted access by treating other access levels as blockers. Metadata sidecars are counted as skipped. A completed build needs its archived trace (artifact type 3) or an independently verified pending trace. Bridges and unstarted skipped or canceled jobs without an assigned runner need no trace.
+
+When CE has completed a job but has yet to archive the log, verify the bytes in `builds.tar.gz` against the job trace read at the same frozen checkpoint. Save them as `<job ID>.log` beside the staged artifacts. In a separate copy of the pipeline export, add `unarchived_trace` to that job with numeric `project_id`, `partition_id`, `pipeline_id`, `job_id`, byte `size` and lowercase hex `sha256`. Keep the original export and source checksums. Missing or duplicate logs, ambiguous job IDs, changed bytes, and supplying both trace forms block import. Never substitute an empty file for a missing log. The verified trace is written in the same transaction as the job. On replay GitCrab rechecks the supplied bytes without overwriting local changes.
 
 Compare source and target IDs and IIDs, trigger type, owner, SHA, job results, parent links, reports, traces and retention. Verify that users can read permitted history and cannot retry imported jobs. A replay must respect local deletions and avoid new jobs or webhook deliveries. Check unauthenticated downloads explicitly, since CE and GitCrab can return different denial codes.
 

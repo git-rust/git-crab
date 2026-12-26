@@ -351,20 +351,24 @@ pub(crate) async fn lock(connection: &mut PgConnection) -> Result<()> {
     Ok(())
 }
 
-/// Whether a local account exists only as the author of imported records.
-pub(crate) async fn attribution_only(
+/// A local block and a source restriction both prohibit new grants. Hold
+/// the account lock until the caller finishes applying the grant.
+pub(crate) async fn grants_forbidden(
     connection: &mut PgConnection,
     username: &str,
 ) -> Result<bool> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1 AND restricted)",
+        "SELECT a.blocked OR EXISTS(SELECT FROM gitlab_account_imports i
+            WHERE i.username=a.username AND i.restricted)
+         FROM accounts a WHERE a.username=$1 FOR SHARE",
     )
     .bind(username)
-    .fetch_one(connection)
-    .await?)
+    .fetch_optional(connection)
+    .await?
+    .unwrap_or(false))
 }
 
-/// Source users whose local accounts exist only as authors, whatever the current snapshot says.
+/// Source users who cannot receive access, whatever the current snapshot says.
 /// The target may still have the schema of an older build.
 pub(crate) async fn attribution_only_ids(
     connection: &mut PgConnection,
@@ -374,8 +378,9 @@ pub(crate) async fn attribution_only_ids(
         return Ok(BTreeSet::new());
     }
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT source_user FROM gitlab_account_imports WHERE source_instance=$1 AND username IN (
-            SELECT username FROM gitlab_account_imports WHERE restricted)",
+        "SELECT i.source_user FROM gitlab_account_imports i JOIN accounts a USING(username)
+         WHERE i.source_instance=$1 AND (a.blocked OR EXISTS(
+            SELECT FROM gitlab_account_imports r WHERE r.username=a.username AND r.restricted))",
     )
     .bind(source_instance)
     .fetch_all(connection)
@@ -401,7 +406,7 @@ pub(crate) async fn credential_owner(
     .await?;
     if let Some(username) = &account {
         ensure!(
-            !attribution_only(connection, username).await?,
+            !grants_forbidden(connection, username).await?,
             "source account {source_user} is restricted and cannot own credentials"
         );
     }

@@ -589,3 +589,266 @@ fn manifest_follows_the_published_schema() {
     assert_eq!(manifest["findings"], json!([]));
     check_schema(&schema, &schema, &manifest, "manifest");
 }
+
+impl Snapshot {
+    fn record(&mut self, kind: &str, path: &str) {
+        let bytes = fs::read(self.root.path().join(path)).unwrap();
+        let entry = self.entry(kind);
+        entry["state"] = json!("captured");
+        entry["captured_at"] = json!(FROZEN);
+        entry["files"] = json!([{"path": path, "size": bytes.len(), "sha256": sha256(&bytes)}]);
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let mut git = Command::new("git");
+        git.current_dir(self.root.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ]);
+        String::from_utf8(crate::checked(git.args(args)))
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+}
+
+const BUNDLE: &str = "projects/42/project.bundle";
+
+#[test]
+#[ignore = "requires Git"]
+fn checks_public_history_and_project_local_lfs_before_opening_a_target() {
+    let mut snapshot = Snapshot::with_projects(1);
+    let bytes = b"gitcrab-lfs";
+    let oid = sha256(bytes);
+    let object = format!("projects/42/lfs/{}/{}/{oid}", &oid[..2], &oid[2..4]);
+    let root = snapshot.root.path().to_owned();
+    fs::create_dir_all(root.join(&object).parent().unwrap()).unwrap();
+    fs::write(root.join(&object), bytes).unwrap();
+    snapshot.record("lfs", &object);
+    snapshot.inventory[3]["records"] = json!({"lfs_objects": 1});
+    snapshot.inventory[3]["stores"] = json!({"lfs": {"objects": 1, "bytes": bytes.len()}});
+    snapshot.git(&["init", "-q", "-b", "trunk"]);
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {}\n",
+        bytes.len()
+    );
+    fs::write(root.join("asset"), pointer).unwrap();
+    snapshot.git(&["add", "asset"]);
+    snapshot.git(&["commit", "-qm", "LFS pointer"]);
+    snapshot.git(&["tag", "-a", "v1", "-m", "annotated tag"]);
+    snapshot.git(&["rm", "asset"]);
+    snapshot.git(&["commit", "-qm", "Remove asset"]);
+    snapshot.git(&["bundle", "create", "-q", BUNDLE, "--all"]);
+    snapshot.record("gitaly", BUNDLE);
+    let (_, bytes) = snapshot.accepted("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&bytes).unwrap();
+    let graph = &manifest["repositories"][0];
+    assert_eq!(graph["storage"], "gitaly-1");
+    assert_eq!(graph["source_project"], 42);
+    assert_eq!(graph["kind"], "project");
+    assert_eq!(graph["default_branch"], "trunk");
+    assert_eq!(
+        graph["refs"]["refs/tags/v1"],
+        snapshot.git(&["rev-parse", "v1"])
+    );
+    assert_eq!(
+        graph["refs"]["refs/heads/trunk"],
+        snapshot.git(&["rev-parse", "HEAD"])
+    );
+    assert_eq!(graph["reachable_objects"], 6);
+    assert_eq!(graph["lfs"][&oid], json!(11));
+
+    // Re-approving edited JSON must not substitute for inspecting the frozen inputs.
+    let verify = |manifest: &Value| {
+        let content = manifest.to_string();
+        fs::write(root.join("edited.json"), &content).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_forge-server"))
+            .current_dir(&root)
+            .env_remove("DATABASE_URL")
+            .args([
+                "run-migration",
+                "--plan",
+                "--manifest",
+                "edited.json",
+                "--snapshot",
+                ".",
+            ])
+            .args(["--approved-sha256", &sha256(content.as_bytes())])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    manifest["repositories"][0]["default_branch"] = json!("main");
+    assert!(verify(&manifest).contains("repository graph"));
+    manifest["repositories"] = json!([]);
+    assert!(verify(&manifest).contains("repository graph"));
+
+    fs::write(root.join(&object), b"wrong bytes").unwrap();
+    snapshot.record("lfs", &object);
+    assert!(
+        snapshot
+            .blocked()
+            .contains(&"repository_lfs_mismatch".into())
+    );
+    fs::remove_file(root.join(&object)).unwrap();
+    assert!(snapshot.blocked().contains(&"missing_file".into()));
+}
+
+#[test]
+#[ignore = "requires Git"]
+fn rejects_incremental_private_and_unsupported_repository_bundles() {
+    let mut snapshot = Snapshot::with_projects(1);
+    fs::create_dir_all(snapshot.root.path().join("projects/42")).unwrap();
+    snapshot.git(&["init", "-q", "-b", "main"]);
+    snapshot.git(&["commit", "--allow-empty", "-qm", "Base"]);
+    snapshot.git(&["commit", "--allow-empty", "-qm", "Review"]);
+    snapshot.git(&["bundle", "create", "-q", BUNDLE, "HEAD", "main", "^HEAD~1"]);
+    snapshot.record("gitaly", BUNDLE);
+    assert!(snapshot.blocked().contains(&"incremental_bundle".into()));
+
+    snapshot.git(&["update-ref", "refs/merge-requests/1/head", "HEAD"]);
+    snapshot.git(&["update-ref", "refs/heads/main", "HEAD~1"]);
+    snapshot.git(&["bundle", "create", "-q", BUNDLE, "--all"]);
+    snapshot.record("gitaly", BUNDLE);
+    assert!(
+        snapshot
+            .blocked()
+            .contains(&"private_repository_refs".into())
+    );
+
+    fs::write(
+        snapshot.root.path().join(BUNDLE),
+        b"# v3 git bundle\n@object-format=sha256\n",
+    )
+    .unwrap();
+    snapshot.record("gitaly", BUNDLE);
+    assert!(
+        snapshot
+            .blocked()
+            .contains(&"unsupported_repository_format".into())
+    );
+
+    fs::write(
+        snapshot.root.path().join(BUNDLE),
+        b"# v2 git bundle\n\nPACK",
+    )
+    .unwrap();
+    snapshot.record("gitaly", BUNDLE);
+    assert!(
+        snapshot
+            .blocked()
+            .contains(&"invalid_repository_bundle".into())
+    );
+}
+
+#[test]
+#[ignore = "requires Git"]
+fn binds_wiki_and_snippet_history_to_exported_project_ids() {
+    let mut snapshot = Snapshot::with_projects(1);
+    let root = snapshot.root.path().to_owned();
+    fs::create_dir_all(root.join("projects/42/snippets")).unwrap();
+    fs::create_dir_all(root.join("projects/42/tree")).unwrap();
+    snapshot.inventory[3]["records"] = json!({"wiki": 1, "snippets": 1});
+    snapshot.git(&["init", "-q", "-b", "main"]);
+    fs::write(root.join("Home.md"), "A page").unwrap();
+    snapshot.git(&["add", "Home.md"]);
+    snapshot.git(&["commit", "-qm", "Page"]);
+    snapshot.git(&["bundle", "create", "-q", BUNDLE, "--all"]);
+    let wiki = "projects/42/project.wiki.bundle";
+    let snippet = "projects/42/snippets/7.bundle";
+    let feature = "projects/42/tree/project_feature.ndjson";
+    let metadata = "projects/42/snippets.ndjson";
+    let file = |path: &str| {
+        let bytes = fs::read(root.join(path)).unwrap();
+        json!({"path": path, "size": bytes.len(), "sha256": sha256(&bytes)})
+    };
+    fs::copy(root.join(BUNDLE), root.join(wiki)).unwrap();
+    fs::copy(root.join(BUNDLE), root.join(snippet)).unwrap();
+    snapshot.entry("gitaly")["files"] = json!([file(BUNDLE), file(wiki), file(snippet)]);
+    let describe = |snapshot: &mut Snapshot, wiki_project: i64, snippet_id: i64| {
+        fs::write(
+            root.join(feature),
+            json!({"project_id": wiki_project, "wiki_access_level": 10}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            root.join(metadata),
+            json!({"id": snippet_id, "project_id": 42, "visibility": "private",
+            "author_id": 9, "title": "Private", "created_at": FROZEN, "updated_at": FROZEN})
+            .to_string(),
+        )
+        .unwrap();
+        snapshot.entry("postgresql")["files"] = json!([file(feature), file(metadata)]);
+    };
+    describe(&mut snapshot, 42, 7);
+    let (_, bytes) = snapshot.accepted("full.json");
+    let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+    let graph = manifest["repositories"].as_array().unwrap();
+    assert_eq!(graph.len(), 3);
+    assert_eq!(graph[1]["kind"], "wiki");
+    assert_eq!(graph[2]["kind"], "snippet");
+
+    describe(&mut snapshot, 42, 8);
+    assert!(
+        snapshot
+            .blocked()
+            .contains(&"repository_metadata_mismatch".into())
+    );
+    describe(&mut snapshot, 43, 7);
+    assert!(
+        snapshot
+            .blocked()
+            .contains(&"repository_metadata_mismatch".into())
+    );
+    describe(&mut snapshot, 42, 7);
+    snapshot.entry("gitaly")["files"] = json!([file(wiki), file(snippet)]);
+    assert!(
+        snapshot
+            .blocked()
+            .contains(&"missing_project_bundle".into())
+    );
+}
+
+#[test]
+fn file_inventory_binds_payload_project_storage_and_checkpoint() {
+    let mut snapshot = Snapshot::with_projects(1);
+    let root = snapshot.root.path().to_owned();
+    fs::create_dir_all(root.join("projects/42/secure")).unwrap();
+    snapshot.inventory[3]["records"] = json!({"secure_files": 1});
+    snapshot.inventory[3]["stores"] = json!({"secure_files": {"objects": 1, "bytes": 6}});
+    let name = "projects/42/secure/8.bin";
+    fs::write(root.join(name), b"sample").unwrap();
+    snapshot.record("secure_files", name);
+    let index = "projects/42/file-inventory.json";
+    let save = |snapshot: &mut Snapshot, id, backend, checksum| {
+        let row = json!({
+            "format_version": 1, "source_instance": "ce-lab", "project_id": 42,
+            "capture_sha256": sha256(b"approved source"),
+            "files": [{"project_id": id, "type": "secure_files", "id": 8, "owner": null,
+                       "package_id": null, "visibility": "protected", "size": 6, "sha256": checksum,
+                       "backend": backend, "path_sha256": sha256(name.as_bytes())}]
+        });
+        fs::write(root.join(index), row.to_string()).unwrap();
+        snapshot.record("postgresql", index);
+    };
+    save(&mut snapshot, 42, "secure_files-1", sha256(b"sample"));
+    snapshot.accepted("files.json");
+    for (id, backend, checksum) in [
+        (43, "secure_files-1", sha256(b"sample")),
+        (42, "other", sha256(b"sample")),
+        (42, "secure_files-1", sha256(b"damage")),
+    ] {
+        save(&mut snapshot, id, backend, checksum);
+        assert!(
+            snapshot
+                .blocked()
+                .contains(&"file_inventory_mismatch".into())
+        );
+    }
+}

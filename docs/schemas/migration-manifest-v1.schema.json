@@ -65,6 +65,35 @@
         }
       }
     },
+    "repositories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["storage", "source_project", "kind", "path", "default_branch", "refs", "reachable_objects", "object_format", "object_dependencies", "lfs"],
+        "properties": {
+          "storage": {"type": "string"},
+          "source_project": {"type": "integer", "minimum": 1},
+          "kind": {"enum": ["project", "wiki", "snippet"]},
+          "path": {"type": "string"},
+          "default_branch": {"type": "string", "minLength": 1},
+          "refs": {
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": {"pattern": "^refs/(heads|tags)/.+"},
+            "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+          },
+          "reachable_objects": {"$ref": "#/$defs/count"},
+          "object_format": {"const": "sha1"},
+          "object_dependencies": {"const": "self_contained"},
+          "lfs": {
+            "type": "object",
+            "propertyNames": {"pattern": "^[0-9a-f]{64}$"},
+            "additionalProperties": {"$ref": "#/$defs/count"}
+          }
+        }
+      }
+    },
     "namespaces": {
       "type": "array",
       "items": {

@@ -303,6 +303,7 @@ impl Command {
             Self::ImportProjectPolicies(options) => unless(options.read_only()),
             Self::ImportReleases(options) => unless(options.read_only()),
             Self::ImportMergeRequests(options) => unless(options.read_only()),
+            Self::ImportCiHistory(options) => unless(options.preflight),
             Self::AuditProjectExport(_) | Self::CheckLfs { .. } => RequireCurrent,
             Self::Backup { .. }
             | Self::Restore { .. }
@@ -334,7 +335,6 @@ impl Command {
             | Self::ImportProjectMembers(_)
             | Self::ImportCiVariables(_)
             | Self::ImportSecureFiles(_)
-            | Self::ImportCiHistory(_)
             | Self::ImportCiSchedules(_)
             | Self::ImportGenericPackages(_)
             | Self::ImportNpmPackages(_)
@@ -448,11 +448,11 @@ async fn run() -> Result<()> {
         return import_identities::run(options);
     }
     if let Command::PlanMigration(options) = &args.command {
-        return migration_plan::run(options);
+        return migration_plan::run(options).await;
     }
     let mut migration = None;
     if let Command::RunMigration(options) = &args.command {
-        let source = options.approve()?;
+        let source = options.approve().await?;
         if options.plan_only() {
             return migration_run::plan(&source);
         }
@@ -504,11 +504,11 @@ async fn run() -> Result<()> {
     );
     let offline_import = matches!(&args.command, Command::ImportRepository(options) if options.preserves_id())
         || matches!(&args.command, Command::ImportCiSchedules(options) if options.preserves_ids())
+        || matches!(&args.command, Command::ImportCiHistory(options) if !options.preflight)
         || matches!(
             &args.command,
             Command::ImportDeployKeys(_)
                 | Command::ImportProtectedBranches(_)
-                | Command::ImportCiHistory(_)
                 | Command::ImportProjectWebhooks(_)
                 | Command::RunMigration(_)
         );

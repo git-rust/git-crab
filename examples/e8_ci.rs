@@ -199,7 +199,9 @@ fn run(checkpoint: &Path, manifest: &Path, out: &Path) -> Result<()> {
         }
     }
     let mut rows = Vec::new();
+    let mut enriched = String::new();
     for p in &pipelines {
+        let mut import = p.clone();
         let jobs = p["jobs"].as_array().unwrap();
         let producer = jobs
             .iter()
@@ -235,7 +237,7 @@ fn run(checkpoint: &Path, manifest: &Path, out: &Path) -> Result<()> {
         if p["id"] == m["pipelines"]["last"] {
             ensure!(m["pipelines"]["last_artifact_sha256"] == expected);
         }
-        for job in jobs {
+        for (index, job) in jobs.iter().enumerate() {
             let id = number(&job["id"])?;
             let pending = live.contains(&id);
             let log = if pending {
@@ -263,6 +265,12 @@ fn run(checkpoint: &Path, manifest: &Path, out: &Path) -> Result<()> {
                     "unverified unarchived trace"
                 );
             }
+            if pending {
+                import["jobs"][index]["unarchived_trace"] = json!({
+                    "project_id":project, "partition_id":number(&p["partition_id"])?,
+                    "pipeline_id":number(&p["id"])?, "job_id":id, "sha256":sha, "size":data.len()
+                });
+            }
             let mut row = json!({"pipeline":p["id"],"iid":p["iid"],"sha":p["sha"],"id":id,"name":job["name"],"trace":sha,"pending":pending});
             if job["name"] == "consumer" {
                 ensure!(
@@ -275,8 +283,11 @@ fn run(checkpoint: &Path, manifest: &Path, out: &Path) -> Result<()> {
             }
             rows.push(row);
         }
+        enriched.push_str(&serde_json::to_string(&import)?);
+        enriched.push('\n');
     }
     ensure!(trace_hashes.is_none_or(|m| m.is_empty()));
+    fs::write(out.join("import.ndjson"), enriched)?;
     println!(
         "{}",
         json!({"project":project,"pipelines":pipelines.len(),"jobs":rows,"unarchived":live.len(),"supplemented":supplemented.len()})

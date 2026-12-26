@@ -83,6 +83,18 @@ fn global_notifications_keep_owner_levels_and_custom_events() {
         "/api/v4/projects",
         json!({"name":"inbox","namespace_id":group["id"],"visibility":"private"}),
     );
+    let overview = |credential: &str| {
+        request(
+            &base,
+            "/private-notifications/inbox",
+            &["--header", credential, "--header", "Accept: text/html"],
+        )
+    };
+    let (status, html) = overview(&owner);
+    assert_eq!(status, 200);
+    assert!(html.contains(r#"data-notification-level="global""#));
+    assert!(html.contains(r#"data-emails-disabled="false""#));
+
     let group_path = format!("/api/v4/groups/{}/notification_settings", group["id"]);
     let project_path = format!("/api/v4/projects/{}/notification_settings", project["id"]);
 
@@ -131,6 +143,10 @@ fn global_notifications_keep_owner_levels_and_custom_events() {
         serde_json::from_str::<Value>(&body).unwrap(),
         json!({"level":"watch"})
     );
+    let (status, html) = overview(&owner);
+    assert_eq!(status, 200);
+    assert!(html.contains(r#"data-notification-level="watch""#));
+    assert_eq!(overview(&other).0, 404);
     let (status, body) = request(&base, &group_path, &["--header", &owner]);
     assert_eq!(status, 200);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), scoped);
