@@ -128,7 +128,10 @@ struct UnarchivedTrace {
 
 impl UnarchivedTrace {
     fn bytes(&self, directory: &File) -> Result<Vec<u8>> {
-        ensure!(self.size <= TRACE_LIMIT, "unarchived CI trace is too large");
+        ensure!(
+            (1..=TRACE_LIMIT).contains(&self.size),
+            "invalid unarchived CI trace length"
+        );
         staged_bytes(
             directory,
             format!("{}.log", self.job_id),
