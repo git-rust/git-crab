@@ -340,6 +340,10 @@ class Capture(unittest.TestCase):
                 ("POST", False, "/play"): "play",
             }
             key = method, auth is None, path.removeprefix("/api/v4/projects/8/jobs/10")
+            if deleted and method == "GET" and path.endswith("/trace"):
+                actor = "anonymous" if auth is None else "outsider"
+                if fault == (actor, self.events.count("trace-retained")):
+                    return 200, history.TRACE
             if phase == "restored" and fault and unexpected.get(key) == fault:
                 return 200, b"unexpected access"
             if auth is None:
@@ -371,6 +375,14 @@ class Capture(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 self.exercise_target(fault)
             self.assertIn("delete", self.events)
+
+    def test_retained_trace_is_private_after_artifact_deletion_and_replay(self):
+        for actor in ("outsider", "anonymous"):
+            for read in (1, 2):
+                with self.subTest(actor=actor, read=read):
+                    with self.assertRaises(ValueError):
+                        self.exercise_target((actor, read))
+                    self.assertEqual(self.events.count("trace-retained"), read)
 
     def test_matched_receipt_cannot_hide_an_additional_delivery(self):
         with self.assertRaises(ValueError):

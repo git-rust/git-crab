@@ -288,6 +288,7 @@ proof:
             # Delete only after the isolated checkpoint and its files have been captured.
             api(archive_path, method="DELETE", expected=204)
             check_deleted(api, link)
+            check_private_reads(base, private["QA_PEER_TOKEN"], private["QA_PEER_USERNAME"], path, link)
             stage("ce.artifact-deletion", 1)
         return source, archive_id, data
     finally:
@@ -377,9 +378,11 @@ def target(directory, env, source, archive_id, archive):
                 with smoke.application(root, env) as base:
                     wire(base, owner, link + "/artifacts", method="DELETE", expected=204)
                     check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
+                    check_private_reads(base, outsider, "outsider", route, link)
                 receipt(source, json.loads(cli(*history).stdout), "matched")
                 with smoke.application(root, env) as base:
                     check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
+                    check_private_reads(base, outsider, "outsider", route, link)
                 require(totals() == b"1|1|0|0")
                 stage("gitcrab.artifact-deletion", 1)
             stage("gitcrab." + phase, 1)
