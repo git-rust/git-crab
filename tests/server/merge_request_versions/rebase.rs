@@ -41,14 +41,18 @@ fn files(tree: &Value) -> Option<BTreeMap<&str, &str>> {
     Some(files)
 }
 
-fn clean_replay(source: &Value, target: &Value, result: &Value) -> bool {
+fn clean_replay(source: &Value, target: &Value, result: &Value, ci: bool) -> bool {
     let (Some(source), Some(target), Some(result)) = (files(source), files(target), files(result))
     else {
         return false;
     };
-    source.keys().copied().eq(["README.md", "guide.txt"])
+    let mut expected = vec!["README.md", "guide.txt"];
+    if ci {
+        expected.insert(0, ".gitlab-ci.yml");
+    }
+    source.keys().copied().eq(expected)
         && target.keys().copied().eq(["README.md", "extra.txt"])
-        && result.len() == 3
+        && result.len() == source.len() + 1
         && source
             .iter()
             .chain(&target)
@@ -77,6 +81,18 @@ impl Client<'_> {
     }
     fn versions(&self, path: &str) -> Vec<Version> {
         serde_json::from_value(self.get(&format!("{path}/versions"))).unwrap()
+    }
+    fn topic_pipelines(&self) -> BTreeMap<i64, String> {
+        let rows = self.get("/pipelines?ref=topic");
+        let mut pipelines = BTreeMap::new();
+        for row in rows.as_array().unwrap() {
+            assert_eq!(row["ref"], "topic");
+            assert_eq!(row["source"], "push");
+            let id = row["id"].as_i64().unwrap();
+            let sha = row["sha"].as_str().unwrap().to_owned();
+            assert!(pipelines.insert(id, sha).is_none());
+        }
+        pipelines
     }
     fn diverge(&self, conflict: bool, ci: bool) -> (String, Value, Value) {
         let mut actions =
@@ -151,6 +167,10 @@ impl Client<'_> {
                 && versions[0]["base_commit_sha"] == target["id"])
                 .then_some(())
         });
+        let current = self.status(path);
+        assert_eq!(current["rebase_in_progress"], false);
+        assert_eq!(current["sha"], after["id"]);
+        assert_eq!(current["diff_refs"]["head_sha"], after["id"]);
         after["id"].clone()
     }
 }
@@ -158,7 +178,11 @@ impl Client<'_> {
 #[test]
 #[ignore = "requires local PostgreSQL, Git and curl or a disposable CE with two users"]
 fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
-    for conflict in [false, true] {
+    for (case, conflict, ci) in [
+        ("clean", false, false),
+        ("conflict", true, false),
+        ("ci", false, true),
+    ] {
         with_project(
             json!({"visibility":"private","default_branch":"main","initialize_with_readme":true}),
             |base, owner, peer, project| {
@@ -167,7 +191,16 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                     owner,
                     scope: format!("/api/v4/projects/{}", project["id"]),
                 };
-                let (path, source, target) = client.diverge(conflict, false);
+                let (path, source, target) = client.diverge(conflict, ci);
+                let pipelines = ci.then(|| {
+                    let rows = wait_for(45, "the original topic pipeline", || {
+                        let rows = client.topic_pipelines();
+                        (!rows.is_empty()).then_some(rows)
+                    });
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows.values().next().unwrap(), source["id"].as_str().unwrap());
+                    rows
+                });
                 let initial = client.versions(&path);
                 assert_eq!(source["id"], initial[0].head_commit_sha);
                 assert_eq!(target["id"], initial[0].start_commit_sha);
@@ -176,19 +209,34 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                     assert_eq!(client.tip("topic"), source["id"]);
                     assert_eq!(client.tip("development"), target["id"]);
                     assert_eq!(client.versions(&path), initial);
+                    let current = client.status(&path);
+                    assert_eq!(current["rebase_in_progress"], false);
+                    assert_eq!(current["sha"], source["id"]);
+                    if let Some(rows) = &pipelines {
+                        assert_eq!(&client.topic_pipelines(), rows);
+                    }
                 };
                 let tree = |branch: &str| client.get(&format!("/repository/tree?ref={branch}"));
                 let before = (!conflict).then(|| (tree("topic"), tree("development")));
                 let endpoint = format!("{}{path}/rebase", client.scope);
                 api(base, &endpoint, peer, "PUT", None, 404);
-                assert_eq!(client.status(&path)["rebase_in_progress"], false);
                 unchanged();
-                let case = if conflict { "conflict" } else { "clean" };
                 println!("\nCE_CASE rebase.{case}-denied");
-                client.enqueue(&path, true);
+                client.enqueue(&path, !ci);
                 if let Some((topic, development)) = before {
-                    client.verify_change(&path, &source, &target);
-                    assert!(clean_replay(&topic, &development, &tree("topic")));
+                    let head = client.verify_change(&path, &source, &target);
+                    assert!(clean_replay(&topic, &development, &tree("topic"), ci));
+                    if let Some(original) = &pipelines {
+                        let mut rows = wait_for(45, "the rebased topic pipeline", || {
+                            let rows = client.topic_pipelines();
+                            (rows.len() >= 2).then_some(rows)
+                        });
+                        for (id, sha) in original {
+                            assert_eq!(rows.remove(id).as_ref(), Some(sha));
+                        }
+                        assert_eq!(rows.len(), 1);
+                        assert_eq!(rows.values().next().unwrap(), head.as_str().unwrap());
+                    }
                 } else {
                     let failed = client.finish(&path);
                     assert!(
@@ -212,12 +260,18 @@ fn clean_replay_rejects_a_lost_changed_or_duplicated_file() {
     let extra = file("extra.txt", "target");
     let source = json!([readme, guide]);
     let target = json!([readme, extra]);
-    let check = |tree| clean_replay(&source, &target, &tree);
+    let check = |tree| clean_replay(&source, &target, &tree, false);
     assert!(check(json!([extra, guide, readme])));
     assert!(!check(json!([extra, guide])));
     assert!(!check(json!([extra, guide, file("README.md", "changed")])));
     assert!(!check(json!([extra, guide, readme, guide])));
     assert!(!check(json!([extra, guide, readme, file("other", "new")])));
+    let config = file(".gitlab-ci.yml", "config");
+    let with_ci = json!([readme, guide, config]);
+    let rebased = json!([extra, guide, readme, config]);
+    assert!(clean_replay(&with_ci, &target, &rebased, true));
+    assert!(!clean_replay(&with_ci, &target, &rebased, false));
+    assert!(!clean_replay(&source, &target, &rebased, true));
     let mut executable = guide.clone();
     executable["mode"] = json!("100755");
     assert!(!check(json!([extra, executable, readme])));
@@ -315,22 +369,45 @@ fn rebase_survives_restart_respects_policy_and_updates_ci_and_approvals_once() {
     );
     assert_eq!(pipeline_count(), 2);
 
-    // Hold the same gate as a competing push while the worker is preparing.
-    // Install a different source ref before releasing it. Neither the stale
-    // worker nor a duplicate request may overwrite the winning update.
+    // Hold the gate until the worker has computed its result against the
+    // original tips. This forces the race after the worker's initial checks.
+    let race = |branch: &str, old: &Value, winner: &Value| {
+        let gate = fs::File::open(repo.join("forge-ref-publication.lock")).unwrap();
+        gate.lock().unwrap();
+        client.enqueue(&path, false);
+        wait_for(10, "the prepared rebase waiting to publish", || {
+            let pending = checked(Command::new("psql").args([
+                "-XAtq",
+                "-v",
+                "ON_ERROR_STOP=1",
+                db.dsn.as_str(),
+                "-c",
+                "SELECT count(*) FROM review_rebases
+                 WHERE completed_at IS NULL AND result_sha IS NOT NULL",
+            ]));
+            (pending == b"1\n").then_some(())
+        });
+        checked(Command::new("git").current_dir(&repo).args([
+            "update-ref",
+            &format!("refs/heads/{branch}"),
+            winner.as_str().unwrap(),
+            old.as_str().unwrap(),
+        ]));
+        drop(gate);
+        assert!(client.finish(&path)["merge_error"].is_string());
+        assert_eq!(pipeline_count(), 2);
+    };
+
+    let topic = client.tip("topic");
+    let versions = client.versions(&path);
+    let stale = advance("stale.txt");
+    race("development", &stale["id"], &advanced["id"]);
+    assert_eq!(client.tip("topic"), topic);
+    assert_eq!(client.tip("development"), advanced["id"]);
+    assert_eq!(client.versions(&path), versions);
+
     let latest = advance("last.txt");
-    let gate = fs::File::open(repo.join("forge-ref-publication.lock")).unwrap();
-    gate.lock().unwrap();
-    client.enqueue(&path, true);
-    let winner = latest["id"].as_str().unwrap();
-    checked(Command::new("git").current_dir(&repo).args([
-        "update-ref",
-        "refs/heads/topic",
-        winner,
-    ]));
-    drop(gate);
-    assert!(client.finish(&path)["merge_error"].is_string());
-    assert_eq!(client.tip("topic"), winner);
-    assert_eq!(client.tip("development"), winner);
-    assert_eq!(pipeline_count(), 2);
+    race("topic", &topic, &latest["id"]);
+    assert_eq!(client.tip("topic"), latest["id"]);
+    assert_eq!(client.tip("development"), latest["id"]);
 }

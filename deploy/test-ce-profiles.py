@@ -62,6 +62,16 @@ class Paired(unittest.TestCase):
             self.assertFalse(profiles.evidence("rebase", "ce", bad, 0)["passed"])
         self.assertFalse(profiles.evidence("rebase", "ce", complete, 1)["passed"])
 
+    def test_old_rebase_report_cannot_qualify_the_new_ci_case(self):
+        old = ("CE_CASE rebase.clean-denied\nCE_CASE rebase.clean\n"
+               "CE_CASE rebase.conflict-denied\nCE_CASE rebase.conflict\n")
+        for side in ("ce", "forge"):
+            for extra, failed_at in (("", "rebase.ci-denied"), ("CE_CASE rebase.ci-denied\n", "rebase.ci")):
+                result = profiles.evidence("rebase", side, old + extra + SUMMARY, 0)
+                self.assertFalse(result["passed"])
+                self.assertEqual(result["expected"], 6)
+                self.assertEqual(result["failed_at"], failed_at)
+
     def test_matrix_checks_each_paired_readme_marker_once(self):
         log = markers("dom").encode().splitlines()
         for name in ("compat.project_summary.browser", "ce.project_summary.browser"):

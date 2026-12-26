@@ -33,7 +33,8 @@ CASES = {
     "summary": ("summary.empty", "summary.stars-topics", "summary.plain", "summary.markdown", "summary.fallback"),
     "dom": ("dom.empty", "dom.markdown-anonymous", "dom.markdown-reporter",
             "dom.plain-anonymous", "dom.plain-reporter", "dom.private", "dom.revoked"),
-    "rebase": ("rebase.clean-denied", "rebase.clean", "rebase.conflict-denied", "rebase.conflict"),
+    "rebase": ("rebase.clean-denied", "rebase.clean", "rebase.conflict-denied", "rebase.conflict",
+               "rebase.ci-denied", "rebase.ci"),
     "diff": DIFF,
     "graphql": (*DIFF, "graphql.operations"),
 }
