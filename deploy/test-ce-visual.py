@@ -33,6 +33,9 @@ class VisualEvidence(unittest.TestCase):
             path.mkdir()
             pair = {"side": side, "chromium": "same", "fixture": {"path": "rollbackpeer/interface-parity"},
                     "blocked_origins": []}
+            fixture = pair["fixture"] | {"issue": 1, "merge_request": 2, "wiki": "home"}
+            routes = {name: url for suite in ("frontend-contracts", "stock-repository")
+                      for name, url, *_ in capture.routes(fixture, suite)}
             doc = pair | {"settings": {"viewports": visual.VIEWPORTS, "masked_regions": []},
                           "account": {"username": visual.USER, "name": visual.USER},
                           "revision": visual.VERSION[0] if side == "ce" else REVISION, "executable_sha256": DIGEST,
@@ -47,9 +50,13 @@ class VisualEvidence(unittest.TestCase):
                                            "result": "observed", "destination": PRIVATE, "status": 200,
                                            "rgb_sha256": hashlib.sha256(image.tobytes()).hexdigest()})
                 for name, clicks in visual.FLOWS.items():
-                    journeys["results"].append({"viewport": size, "flow": name, "clicks": clicks,
-                                                "result": "passed", "destination": PRIVATE,
-                                                "deep_link_destination": PRIVATE})
+                    row = {"viewport": size, "flow": name, "result": "passed"}
+                    if name == "stock-navigation":
+                        row.update(entry=routes["project"], repository_destination=routes["tree-root"],
+                                   destination=routes["sign-in"], session_status=401)
+                    else:
+                        row.update(clicks=clicks, destination=PRIVATE, deep_link_destination=PRIVATE)
+                    journeys["results"].append(row)
             (path / "capture.json").write_text(json.dumps(doc))
             (path / "journeys.json").write_text(json.dumps(journeys))
 
@@ -93,6 +100,41 @@ class VisualEvidence(unittest.TestCase):
         self.assertFalse(gaps[1]["measured"])
         self.assertFalse(gaps[2]["same_navigation"])
         self.assertFalse(gaps[3]["forge_passed"])
+
+    def test_stock_navigation_compares_actual_destinations_without_printing_them(self):
+        for side in ("ce", "forge"):
+            with self.change("journeys", side) as doc:
+                stock = doc["results"][-1]
+                stock["repository_destination"] += "?ref_type=heads"
+            gaps = self.measure()
+            if side == "ce":
+                gap, = gaps
+                self.assertEqual((gap["viewport"], gap["flow"]), ("mobile", "stock-navigation"))
+                self.assertTrue(gap["ce_passed"] and gap["forge_passed"])
+                self.assertFalse(gap["same_navigation"])
+            else:
+                self.assertFalse(gaps)
+
+    def test_matching_but_invalid_stock_navigation_cannot_pass(self):
+        for key, value in (("entry", PRIVATE), ("repository_destination", None),
+                           ("repository_destination", "/wrong/project/-/tree/main"),
+                           ("repository_destination", "/rollbackpeer/interface-parity/-/tree/docs-update"),
+                           ("repository_destination", "/rollbackpeer/interface-parity/-/tree/main?ref_type=tags"),
+                           ("destination", "/dashboard"), ("session_status", 200)):
+            with self.subTest(key=key, value=value):
+                for side in ("ce", "forge"):
+                    with self.change("journeys", side) as doc:
+                        stock = doc["results"][-1]
+                        previous = stock[key]
+                        if value is None:
+                            stock.pop(key)
+                        else:
+                            stock[key] = value
+                gap, = self.measure()
+                self.assertFalse(gap["same_navigation"] or gap["ce_passed"] or gap["forge_passed"])
+                for side in ("ce", "forge"):
+                    with self.change("journeys", side) as doc:
+                        doc["results"][-1][key] = previous
 
     def test_identical_omissions_on_both_sides_do_not_qualify(self):
         for side in ("forge", "ce"):

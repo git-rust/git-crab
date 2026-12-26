@@ -57,8 +57,12 @@ def stock_navigation(ctx, base, project):
     step = 'open project'
     row = {'flow': 'stock-navigation', 'result': 'passed'}
     try:
-        page.goto(base + project, wait_until='domcontentloaded')
+        response = page.goto(base + project, wait_until='domcontentloaded')
+        if response.status != 200:
+            row.update(result='http-error', status=response.status)
+            return row
         page.get_by_test_id('user-menu-toggle').wait_for()
+        row['entry'] = relative(page.url)
         step = 'open project notification settings'
         page.get_by_test_id('notification-dropdown').get_by_role('combobox').press('Enter')
         mention = page.get_by_role('option').filter(has_text='On mention')
@@ -74,13 +78,17 @@ def stock_navigation(ctx, base, project):
         menu.locator('[data-testid="menu-section-button"][aria-label="Code"]').click()
         step = 'open Repository from Code'
         menu.get_by_role('link', name='Repository', exact=True).first.click()
-        page.wait_for_url(lambda url: '/-/tree/' in urlsplit(url).path)
+        page.wait_for_url(lambda url: urlsplit(url).path == project + '/-/tree/main')
         page.get_by_role('link', name='README.md', exact=True).first.wait_for()
+        row['repository_destination'] = relative(page.url)
         step = 'sign out from original user menu'
         page.get_by_test_id('user-menu-toggle').click()
         page.get_by_test_id('sign-out-link').click()
         page.wait_for_url(lambda url: urlsplit(url).path == '/users/sign_in')
-        if ctx.request.get(base + '/api/v4/user', max_redirects=0).status != 401:
+        page.locator('[name="user[password]"]').wait_for()
+        row['destination'] = relative(page.url)
+        row['session_status'] = ctx.request.get(base + '/api/v4/user', max_redirects=0).status
+        if row['session_status'] != 401:
             row.update(result='session-active-after-sign-out', failed_step=step)
     except TimeoutError:
         row.update(result='missing-link-or-content', failed_step=step, destination=relative(page.url))

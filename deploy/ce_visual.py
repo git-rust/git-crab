@@ -35,6 +35,16 @@ def indexed(report, field, names):
     return rows
 
 
+def stock_completed(row):
+    # The fixture has a second branch with the same README. The project root and
+    # main branch must match independently, even if both browsers got lost.
+    project = f"/{USER}/{fixture.NAME}"
+    tree = project + "/-/tree/main"
+    return (row["result"] == "passed" and row.get("entry") == project
+            and row.get("repository_destination") in (tree, tree + "?ref_type=heads")
+            and row.get("destination") == "/users/sign_in" and row.get("session_status") == 401)
+
+
 def evidence(root, revision, digest):
     """Only emit fixed identifiers and measurements. Even error strings can contain credentials."""
     journeys = {}
@@ -76,11 +86,14 @@ def evidence(root, revision, digest):
                    "passed": row["grade"] == "exact" and row["reference_status"] == row["candidate_status"] == 200}
         for name in FLOWS:
             ce, forge = (journeys[side][size, name] for side in ("ce", "forge"))
-            passed = [item["result"] == "passed" for item in (ce, forge)]
-            same = all(passed) if name == "stock-navigation" else (
-                bool(ce.get("destination")) and ce.get("clicks") == forge.get("clicks") == FLOWS[name]
-                and ce.get("destination") == ce.get("deep_link_destination")
-                == forge.get("destination") == forge.get("deep_link_destination"))
+            if name == "stock-navigation":
+                passed = [stock_completed(item) for item in (ce, forge)]
+                same = all(passed) and ce["repository_destination"] == forge["repository_destination"]
+            else:
+                passed = [item["result"] == "passed" for item in (ce, forge)]
+                same = (bool(ce.get("destination")) and ce.get("clicks") == forge.get("clicks") == FLOWS[name]
+                        and ce.get("destination") == ce.get("deep_link_destination")
+                        == forge.get("destination") == forge.get("deep_link_destination"))
             yield {"viewport": size, "flow": name, "ce_passed": passed[0], "forge_passed": passed[1],
                    "same_navigation": same, "passed": all(passed) and same}
 
