@@ -517,7 +517,8 @@ fn project_member_creator_masks_private_group_bot_name() {
     );
     let project = owner.post(
         "/api/v4/projects",
-        json!({"name":"sample","namespace_id":group["id"],"visibility":"private"}),
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private",
+            "default_branch":"main","initialize_with_readme":true}),
     );
     let issued = owner.post(
         &format!("/api/v4/groups/{}/access_tokens", group["id"]),
@@ -541,8 +542,34 @@ fn project_member_creator_masks_private_group_bot_name() {
     let from_project = reader.get(&path);
     assert_eq!(from_project["created_by"]["id"], issued["user_id"]);
     assert_eq!(from_project["created_by"]["name"], "****");
+
+    // A project grant and a merge by the same group bot follow the same visibility rule.
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let commit = owner.post(
+        &format!("{scope}/repository/commits"),
+        json!({
+            "branch":"topic","start_branch":"main","commit_message":"Add guide",
+            "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+        }),
+    );
+    let list = format!("{scope}/merge_requests");
+    let request = owner.post(
+        &list,
+        json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+    );
+    let detail = format!("{list}/{}", request["iid"]);
+    let merged = manager.put(&format!("{detail}/merge"), json!({"sha":commit["id"]}));
+    assert_eq!(merged["merge_user"], created["created_by"]);
+    let check_actor = |membership: &serde_json::Value| {
+        let row = reader.get(&detail);
+        assert_eq!(row["merge_user"], membership["created_by"]);
+        assert_eq!(row["merged_by"], row["merge_user"]);
+    };
+    check_actor(&from_project);
     owner.post(&format!("/api/v4/groups/{}/members", group["id"]), body);
-    assert_eq!(reader.get(&path)["created_by"]["name"], "Group manager");
+    let from_group = reader.get(&path);
+    assert_eq!(from_group["created_by"]["name"], "Group manager");
+    check_actor(&from_group);
 }
 
 #[tokio::test]

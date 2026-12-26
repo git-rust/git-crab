@@ -250,6 +250,8 @@ mod personal_access_tokens;
 mod planning;
 #[path = "server/preserve_project_id.rs"]
 mod preserve_project_id;
+#[path = "server/profile_activity.rs"]
+mod profile_activity;
 #[path = "server/profile_public_email.rs"]
 mod profile_public_email;
 #[path = "server/project_lifecycle.rs"]
@@ -488,6 +490,40 @@ impl Drop for Postgres {
     }
 }
 
+// The process may be between writes of the prefix, address and final newline.
+fn listener_address(log: &str, prefix: &str) -> Option<std::net::SocketAddr> {
+    log.split_inclusive('\n').find_map(|line| {
+        let value = line.strip_suffix('\n')?.strip_prefix(prefix)?;
+        let address = value
+            .split_whitespace()
+            .next()?
+            .parse::<std::net::SocketAddr>()
+            .ok()?;
+        (address.ip().is_loopback() && address.port() != 0).then_some(address)
+    })
+}
+
+#[test]
+fn listener_address_waits_for_complete_loopback_lines() {
+    let ssh = "SSH listening on 127.0.0.1:4201 (fingerprint)\n";
+    let http = "Listening on 127.0.0.1:4202\n";
+    let log = format!("{ssh}{http}");
+    for end in 0..log.len() {
+        assert!(listener_address(&log[..end], "Listening on ").is_none());
+    }
+    for end in 0..ssh.len() {
+        assert!(listener_address(&ssh[..end], "SSH listening on ").is_none());
+    }
+    let http = listener_address(&log, "Listening on ").unwrap();
+    let ssh = listener_address(&log, "SSH listening on ").unwrap();
+    assert_eq!(http.port(), 4202);
+    assert_eq!(ssh.port(), 4201);
+    for invalid in ["", "127.0.0.1", "127.0.0.1:0", "192.0.2.1:1234"] {
+        let line = format!("Listening on {invalid}\n");
+        assert!(listener_address(&line, "Listening on ").is_none());
+    }
+}
+
 fn serve(command: Command, root: &Path) -> (TestProcess, String) {
     serve_with_args(command, root, &[])
 }
@@ -505,11 +541,7 @@ fn serve_with_args(mut command: Command, root: &Path, args: &[&str]) -> (TestPro
     let address = wait_for(15, "the HTTP listener", || {
         let log = fs::read_to_string(&app_log).unwrap();
         assert!(app.0.try_wait().unwrap().is_none(), "{log}");
-        log.split_inclusive('\n').find_map(|line| {
-            line.strip_suffix('\n')?
-                .strip_prefix("Listening on ")
-                .map(str::to_owned)
-        })
+        listener_address(&log, "Listening on ")
     });
     (app, format!("http://{address}"))
 }

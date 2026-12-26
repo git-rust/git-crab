@@ -92,7 +92,17 @@ function signatures(response, kind) {
       if (!arg.name || args.has(arg.name) || !Object.hasOwn(arg, 'defaultValue')) {
         throw new Error('Invalid root argument');
       }
-      args.set(arg.name, { ...typeRef(arg.type), default: arg.defaultValue });
+      const signature = { ...typeRef(arg.type), default: arg.defaultValue };
+      // Archived captures predate these two fields. Unknown does not mean false.
+      if (Object.hasOwn(arg, 'isDeprecated') || Object.hasOwn(arg, 'deprecationReason')) {
+        if (typeof arg.isDeprecated !== 'boolean'
+          || (arg.deprecationReason !== null && typeof arg.deprecationReason !== 'string')) {
+          throw new Error('Invalid argument deprecation');
+        }
+        signature.deprecated = arg.isDeprecated;
+        signature.reason = arg.deprecationReason;
+      }
+      args.set(arg.name, signature);
     }
     fields.set(field.name, {
       ...typeRef(field.type), deprecated: field.isDeprecated, reason: field.deprecationReason,
@@ -136,6 +146,10 @@ function rootDiff(ce, forge) {
         else {
           compareType(a, b, arg + '.');
           if (a.default !== b.default) differences.push(arg + '.default');
+          if (a.deprecated !== undefined && b.deprecated !== undefined
+              && (a.deprecated !== b.deprecated || a.reason !== b.reason)) {
+            differences.push(arg + '.deprecation');
+          }
         }
       }
       if (!differences.length) sizes.matched++;
@@ -307,12 +321,14 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
         const roots = expected[op.name];
         const revoked = role === 'revoked';
         const missing = side === 'ce' && op.name === 'projectGenerateDescriptionPermissions';
+        const preferences = op.name === 'getUserWorkItemsPreferences';
         const flag = row.result?.data?.gitpodEnabled;
         const data = missing ? null : Object.fromEntries(roots.map((root) => {
           if (root === 'gitpodEnabled') return [root, flag];
           return [root, revoked && root !== 'currentUser' ? 'null' : 'present'];
         }));
         const error = missing ? 'ce_missing_field'
+          : revoked && preferences ? 'preferences_denied'
           : revoked && roots.includes('workItem') ? 'denied' : null;
         if (row.result?.error !== error || !isDeepStrictEqual(row.result.data, data)
           || (roots.includes('gitpodEnabled') && !['enabled', 'disabled'].includes(flag))
@@ -322,7 +338,7 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
             'missing_data', 'wrong_selection', 'wrong_visibility', 'pagination_contract'];
           return invalid(reasons.includes(row.result?.error) ? row.result.error : 'response_contract');
         }
-        if (row.result.pagination.length && (missing || roots.every((root) => data[root] !== 'present'))) {
+        if (row.result.pagination.length && (missing || preferences || roots.every((root) => data[root] !== 'present'))) {
           return invalid('pagination_contract');
         }
         for (const page of row.result.pagination) {

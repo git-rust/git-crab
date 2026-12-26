@@ -141,6 +141,19 @@ def check_queues(source, report):
                              report["rounds"][label][stage][side]["ci.pipeline"], expected)
 
 
+def check_generic_packages(source):
+    size = PROFILE["fixture"]["generic_package_bytes"]
+    for label in "AB":
+        for stage in ("warm", "load"):
+            expected = counts(stage)
+            for side in SIDES:
+                rows = source["rounds"][label]["raw"][side][stage]
+                for op in ("registry.generic.publish", "registry.generic.download"):
+                    sizes = [row.get("bytes") for row in rows if row.get("op") == op]
+                    require(len(sizes) == expected[op] and all(type(n) is int and n == size for n in sizes),
+                            f"{label}.{stage}.{side}.{op} wrong generic package payload")
+
+
 def operations(data, label, misses):
     for stage in ("warm", "load"):
         expected = counts(stage)
@@ -242,6 +255,13 @@ def resources(pair, obs, label, window, limits, misses):
               "database_includes_observer": observer}
     for side in SIDES:
         numbers = service_totals(pair[side], side)
+        if window == "load":
+            # registry.sh sends each package through edge.cjs and reads it back uncompressed.
+            proxy = pair[side]["services"]["proxy"]
+            for key, op in (("tcp_rx_bytes", "registry.generic.publish"),
+                            ("tcp_tx_bytes", "registry.generic.download")):
+                require(proxy[key] >= counts("load")[op] * PROFILE["fixture"]["generic_package_bytes"],
+                        f"{prefix}.{side} proxy {key} below generic package traffic")
         db = {k: number(obs["database"][side][k], integer=True) for k in DATABASE}
         require(db["samples"] == samples and not db["lost_samples"] and db["blocked_samples"] <= samples
                 and 0 < db["max_connections"]
@@ -264,6 +284,22 @@ def resources(pair, obs, label, window, limits, misses):
         offset, signal = min((v, k) for k, v in times.items())
         result["first_saturation"] = {"round": label, "window": window, "signal": signal, "offset_ms": offset}
     return result
+
+
+def check_checkpoint(report):
+    """Bind the evaluator's recovery summary to the same frozen pair as the measurements."""
+    exchange = report["exchange"]
+    fence, resume = exchange["checkpoint"], exchange["resume"]
+    require(exchange["round_b"] == "completed" and digest(fence["attempt"], 32) == resume["attempt"],
+            "incomplete or mismatched recovery attempt")
+    proof = report["recovery"]
+    manifests = {key: exchange[key]["direct"]["source_sha256"] for key in DIRECTIONS}
+    require(proof["verified_manifest_sql_sha256"] == manifests, "different source checkpoints")
+    start = number(fence["fence_start_ms"], minimum=1, integer=True)
+    for operation in ("reads", "writes"):
+        verified = number(resume[f"{operation}_verified_ms"], minimum=1, integer=True)
+        require(proof["interval"][f"fence_to_{operation}_ms"] == verified - start,
+                "recovery interval differs from observed timestamps")
 
 
 def recovery(report, record, misses):
@@ -299,6 +335,7 @@ def assess(report, record, source_sha):
     misses, measured, windows = set(), [], []
     try:
         limits = check_identity(report, record, source_sha)
+        check_checkpoint(report)
         for label in "AB":
             data = report["rounds"][label]
             budget = report["budgets"][label]
@@ -350,11 +387,13 @@ def evaluate(source, observations, evaluator):
         snapshot.write_bytes(raw)
         result = subprocess.run([evaluator.resolve(strict=True), snapshot], capture_output=True, timeout=90)
     report = json.loads(result.stdout, object_pairs_hook=unique)
-    require(report["run_id"] == source_data["run_id"] and report["environment"] == source_data["environment"],
+    require(all(key in source_data and report.get(key) == source_data[key]
+                for key in ("run_id", "environment", "exchange", "error")),
             "unrelated evaluator output")
     require(result.returncode in (0, 1) and (result.returncode == 0) == (report["passed"] is True),
             "inconsistent E8 exit status")
     check_queues(source_data, report)
+    check_generic_packages(source_data)
     return assess(report, record, source_sha)
 
 

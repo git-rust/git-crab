@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 #[derive(Deserialize)]
 struct Record {
     latest_merge_request_diff_id: i64,
+    diff_head_sha: Option<String>,
     #[serde(default, deserialize_with = "version_ids")]
     inline_diff_ids: Option<Vec<i64>>,
     inline_diffs: Vec<Version>,
@@ -55,18 +56,47 @@ impl Manifest {
     ) -> Result<()> {
         let Record {
             latest_merge_request_diff_id,
+            diff_head_sha,
             inline_diff_ids,
             inline_diffs,
         } = serde_json::from_slice(line).context("expected complete inline diff history")?;
         let latest = inline_diffs.last().context("missing inline diff history")?;
         ensure!(
-            review.archive.is_none()
-                && review.source_project.is_none()
-                && latest.id == latest_merge_request_diff_id
-                && latest.start_commit_sha == review.target_sha
-                && latest.head_commit_sha == review.source_sha,
-            "latest inline diff does not match the open source merge request"
+            review.source_project.is_none() && latest.id == latest_merge_request_diff_id,
+            "expected the latest inline diff of a same-project merge request"
         );
+        if let Some(history) = &review.archive {
+            // A deleted branch has no tip to compare. Require the complete,
+            // independently recorded final diff and the original inventory.
+            ensure!(
+                history.state == "closed"
+                    && history.merge_sha.is_none()
+                    && history.squash_sha.is_none()
+                    && history.metrics.merged_at.is_none()
+                    && history
+                        .metrics
+                        .latest_closed_at
+                        .is_some_and(|at| at >= latest.created_at)
+                    && inline_diff_ids.is_some()
+                    && history.refs.base_commit_sha.as_ref() == Some(&latest.base_commit_sha)
+                    && history.refs.start_commit_sha.as_ref() == Some(&latest.start_commit_sha)
+                    && history.refs.head_commit_sha.as_ref() == Some(&latest.head_commit_sha)
+                    && diff_head_sha
+                        .as_ref()
+                        .is_none_or(|sha| sha == &latest.head_commit_sha)
+                    && (review.source_sha.is_empty()
+                        || review.source_sha == latest.head_commit_sha)
+                    && (review.target_sha.is_empty()
+                        || review.target_sha == latest.start_commit_sha),
+                "incomplete or conflicting closed merge request history"
+            );
+        } else {
+            ensure!(
+                latest.start_commit_sha == review.target_sha
+                    && latest.head_commit_sha == review.source_sha,
+                "latest inline diff does not match the open source merge request"
+            );
+        }
         let expected = inline_diff_ids.unwrap_or_else(|| vec![latest_merge_request_diff_id]);
         ensure!(
             expected

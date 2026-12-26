@@ -468,11 +468,15 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     let mr = api.get(&format!("{scope}/merge_requests/15"));
     assert_ne!(mr["imported"], false);
     assert_ne!(mr["imported_from"], "none");
+    assert!(mr.get("closed_by").is_none());
     assert_eq!(mr["squash"], json!(true));
     assert_eq!(mr["squash_on_merge"], json!(true));
     assert_eq!(mr["draft"], json!(true));
+    assert!(mr.get("head_pipeline").is_none());
     assert_eq!(mr["title"], json!("Draft: Fix regression"));
     assert_eq!(mr["author"]["username"], json!("bob"));
+    assert!(mr.get("merge_user").is_none());
+    assert!(mr.get("merged_by").is_none());
     assert_eq!(mr["assignee"]["username"], json!("bob"));
     assert_eq!(mr["labels"], json!(["fix"]));
     assert_eq!(mr["milestone"]["iid"], json!(3));
@@ -590,8 +594,11 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     let restored_api = Api::new(&base2, &restored);
     let mr = restored_api.get(&format!("{scope}/merge_requests/15"));
     assert_eq!(mr["title"], json!("Ready"));
+    assert!(mr.get("head_pipeline").is_none());
     assert_eq!(mr["labels"], json!(["fix"]));
     assert_eq!(mr["milestone"]["iid"], json!(3));
+    assert!(mr.get("merge_user").is_none());
+    assert!(mr.get("merged_by").is_none());
     assert!(
         restored_api
             .get(&format!("{scope}/merge_requests/15/notes"))
@@ -619,4 +626,180 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
             .unwrap()
             .contains("0 merge requests imported, 1 previously imported")
     );
+
+    // Only a successful local acceptance supplies an actor for the imported review.
+    let path = format!("{scope}/merge_requests/15");
+    let current = restored_api.get(&path);
+    assert!(current.get("merge_user").is_none());
+    assert!(current.get("merged_by").is_none());
+    let actor = restored_api.get("/api/v4/user");
+    let head = current["sha"].as_str().unwrap();
+    let merged = restored_api.put(&format!("{path}/merge"), json!({"sha":head}));
+    for row in [merged, restored_api.get(&path)] {
+        assert_eq!(row["state"], "merged");
+        assert_eq!(row["author"]["username"], "bob");
+        assert_eq!(row["merge_user"]["id"], actor["id"]);
+        assert_eq!(row["merge_user"]["username"], "alice");
+        assert_eq!(row["merged_by"], row["merge_user"]);
+        assert!(row["merged_at"].is_string());
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (server, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let reader = GitAccount::create(&db, root, &base, "reader");
+    let outsider = GitAccount::create(&db, root, &base, "outsider");
+    let api = Api::new(&base, &owner);
+    let peer = Api::new(&base, &reader);
+    let project=api.post("/api/v4/projects",json!({
+        "name":"thread-links","visibility":"private","default_branch":"main","initialize_with_readme":true
+    }));
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    api.post(
+        &format!("{scope}/members"),
+        json!({"user_id":peer.get("/api/v4/user")["id"],"access_level":20}),
+    );
+    let main = api.get(&format!("{scope}/repository/commits/main"));
+    let head = api.post(
+        &format!("{scope}/repository/commits"),
+        json!({
+            "branch":"topic","start_branch":"main","commit_message":"Review",
+            "actions":[{"action":"create","file_path":"guide","content":"one"}]
+        }),
+    );
+    let users = root.join("users.tsv");
+    fs::write(&users, "1\towner\n20\treader\n").unwrap();
+    let source = root.join("reviews.ndjson");
+    let stamp = "2020-01-02T03:04:05Z";
+    let note = |id: i64, kind: Option<&str>, address: Option<&str>| {
+        json!({
+            "id":id,"project_id":8,"noteable_type":"MergeRequest","noteable_id":87,"author_id":20,
+            "type":kind,"discussion_id":address,"note":format!("Message {id}"),
+            "system":false,"created_at":stamp,"updated_at":stamp
+        })
+    };
+    let address = "a".repeat(40);
+    let nested = "b".repeat(40);
+    let explicit = "c".repeat(40);
+    let load = |first: &str, dry_run: bool, rejection: Option<&str>| {
+        let row = json!({
+            "source_project_id":8,"target_project_id":8,"author_id":1,"id":87,"iid":15,
+            "state":"opened","title":"Review","source_branch":"topic","source_branch_sha":head["id"],
+            "target_branch":"main","target_branch_sha":main["id"],"created_at":stamp,"updated_at":stamp,
+            "notes":[note(71,None,Some(first)),note(72,Some("DiscussionNote"),Some(&nested)),
+                  note(73,Some("Note"),Some(&explicit)),note(74,None,None)]
+        });
+        fs::write(&source, format!("{row}\n")).unwrap();
+        let mut cmd = db.forge();
+        cmd.arg("import-merge-requests");
+        if dry_run {
+            cmd.arg("--dry-run");
+        }
+        cmd.args([
+            "--owner",
+            "owner",
+            "--name",
+            "thread-links",
+            "--source-project",
+            "8",
+            "--users",
+        ])
+        .arg(&users)
+        .arg("--source")
+        .arg(&source)
+        .arg("--repos")
+        .arg(root.join("repos"));
+        // The push worker can still hold the branch policy lock after the commit response.
+        let output = wait_for(5, "the repository to become idle", || {
+            let output = cmd.output().unwrap();
+            if !output.status.success()
+                && String::from_utf8_lossy(&output.stderr)
+                    .contains("repository is busy; retry the import")
+            {
+                return None;
+            }
+            Some(output)
+        });
+        assert_eq!(
+            output.status.success(),
+            rejection.is_none(),
+            "dry_run={dry_run}, expected rejection={rejection:?}"
+        );
+        if let Some(reason) = rejection {
+            assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
+        }
+    };
+    let discussions = format!("{scope}/merge_requests/15/discussions");
+    let url = format!("{discussions}/{address}");
+    load(&address, true, None);
+    load("bad", true, Some("invalid source discussion ID"));
+    load(
+        &nested,
+        true,
+        Some("individual note conflicts with a source discussion"),
+    );
+    load(&explicit, true, Some("duplicate individual discussion ID"));
+    api.expect("GET", &url, None, 404);
+    load(&address, false, None);
+    let before = api.get(&discussions);
+    assert_eq!(before.as_array().unwrap().len(), 4);
+    let first = peer.get(&url);
+    assert_eq!(first["id"], address);
+    assert_eq!(first["individual_note"], true);
+    assert_eq!(first["notes"][0]["body"], "Message 71");
+    assert_eq!(first["notes"][0]["author"]["username"], "reader");
+    assert_eq!(first["notes"][0]["resolvable"], false);
+    assert_eq!(
+        api.get(&format!("{discussions}/{nested}"))["individual_note"],
+        false
+    );
+    assert_eq!(
+        api.get(&format!("{discussions}/{explicit}"))["individual_note"],
+        true
+    );
+    let fallback = before
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["notes"][0]["body"] == "Message 74")
+        .unwrap();
+    let generated = format!("{discussions}/{}", fallback["id"].as_str().unwrap());
+    assert_eq!(api.get(&generated)["individual_note"], true);
+    Api::new(&base, &outsider).expect("GET", &url, None, 404);
+    let changed = "d".repeat(40);
+    let replay = || {
+        load(&address, false, None);
+        load(&changed, false, Some("changed since import"));
+    };
+    replay();
+    assert_eq!(api.get(&discussions), before);
+    api.post(&format!("{url}/notes"), json!({"body":"Reply"}));
+    let after = peer.get(&url);
+    assert_eq!(after["id"], address);
+    assert_eq!(after["individual_note"], false);
+    assert_eq!(after["notes"].as_array().unwrap().len(), 2);
+    assert_eq!(after["notes"][0]["id"], first["notes"][0]["id"]);
+    assert_eq!(after["notes"][1]["body"], "Reply");
+    replay();
+    assert_eq!(peer.get(&url), after);
+    drop(server);
+    let (_server, restarted) = serve(db.forge(), root);
+    let restarted_api = Api::new(&restarted, &reader);
+    let saved = restarted_api.get(&url);
+    assert_eq!(saved["id"], address);
+    assert_eq!(saved["individual_note"], false);
+    assert_eq!(saved["notes"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["notes"][0]["id"], first["notes"][0]["id"]);
+    assert_eq!(saved["notes"][1]["body"], "Reply");
+    assert_eq!(
+        restarted_api.get(&generated)["notes"][0]["id"],
+        fallback["notes"][0]["id"]
+    );
+    Api::new(&restarted, &outsider).expect("GET", &url, None, 404);
 }
