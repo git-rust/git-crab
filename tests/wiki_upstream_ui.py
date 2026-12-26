@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
@@ -121,6 +122,18 @@ def headings(page, base, wiki, api, auth):
         expect(heading).to_be_in_viewport()
         expect(heading.get_by_role("link", name="Linked", exact=True)).to_have_attribute("href", "home")
         page.reload()
+    # The sidebar list and the article load separately, and either of them can answer last.
+    for pattern, first in (
+        (re.compile(r"/autocomplete_sources/wikis"), page.locator("#user-content-linked")),
+        (re.compile(r"[?&]render_html=true"), page.get_by_test_id("wiki-list").first),
+    ):
+        held = []
+        page.route(pattern, lambda route: held.append(route))
+        page.goto(wiki + "/Handbook")
+        expect(first).to_be_attached()
+        held.pop().continue_()
+        expect(entries).to_have_count(5)
+        page.unroute(pattern)
     assert smoke.api(base, api + "/Handbook", auth, "DELETE")[0] == 204
 
 
