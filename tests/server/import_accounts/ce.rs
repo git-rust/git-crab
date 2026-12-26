@@ -291,6 +291,14 @@ pub(super) fn verify(source: &Path) {
             assert_eq!(note["body"], expected["notes"][0]["note"]);
             assert_eq!(note["author"]["username"], PEER);
             assert_eq!(note["noteable_id"], saved["id"]);
+            let detail = format!("{issue}/notes/{}", note["id"]);
+            assert!(owner.get(&detail) == *note);
+            outside.expect("GET", &detail, None, 404);
+            if blocked {
+                actor.expect("GET", &detail, None, 403);
+            } else {
+                assert!(actor.get(&detail) == *note);
+            }
             for field in ["created_at", "updated_at"] {
                 assert_eq!(date(&note[field]), date(&expected["notes"][0][field]));
             }
