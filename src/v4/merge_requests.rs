@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+mod changes_count;
+
 #[derive(Clone, sqlx::FromRow)]
 pub(super) struct Row {
     has_imported_approvals: bool,
@@ -125,7 +127,7 @@ impl Row {
     }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {
         let status = self.status(app, repo).await?;
-        self.detail_at(app, project, repo, &status).await
+        self.render_detail(app, project, repo, &status, true).await
     }
     pub(super) async fn status(&self, app: &App, repo: &Repo) -> WebResult<reviews::Status> {
         reviews::status(
@@ -143,6 +145,16 @@ impl Row {
         project: &Project,
         repo: &Repo,
         status: &reviews::Status,
+    ) -> WebResult<Json<Value>> {
+        self.render_detail(app, project, repo, status, false).await
+    }
+    async fn render_detail(
+        &self,
+        app: &App,
+        project: &Project,
+        repo: &Repo,
+        status: &reviews::Status,
+        include_count: bool,
     ) -> WebResult<Json<Value>> {
         let mut body = self.json(
             app,
@@ -204,7 +216,14 @@ impl Row {
                 json!({"base_sha":h.base_sha,"head_sha":h.head_sha,"start_sha":h.start_sha});
         } else {
             body["closed_at"] = json!(status.closed_at(repo).await?);
+            // Fallback refs can refer to an unprepared push. Count only a saved version.
+            if include_count {
+                body["changes_count"] = Value::Null;
+            }
             if let Some(snapshot) = reviews::versions::current(&app.db, self.id, status).await? {
+                if include_count {
+                    body["changes_count"] = json!(changes_count::get(repo, &snapshot).await);
+                }
                 body["sha"] = json!(snapshot.head_sha);
                 body["diff_refs"] = json!(snapshot);
             } else if let Some(snapshot) = self
