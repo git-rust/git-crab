@@ -21,6 +21,24 @@ fn private_group_members_include_the_user_profile_url() {
     let members = api.get(&path);
     assert_eq!(members.as_array().unwrap().len(), 1);
     assert_eq!(members[0]["username"], "owner");
+    assert_eq!(members[0]["id"], api.get("/api/v4/user")["id"]);
+    let owner_avatar = format!("/api/v4/users/{}/avatar", members[0]["id"]);
+    assert_eq!(members[0]["avatar_url"], format!("{base}{owner_avatar}"));
+    let image = request(&base, &owner_avatar, &["--header", &owner.private]);
+    assert_eq!(image.0, 200);
+    assert!(image.1.starts_with("<svg"));
+    checked(Command::new("psql").args([
+        "-XAtq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        r#"UPDATE accounts SET profile_details='{"private_profile":true}' WHERE username='owner'"#,
+    ]));
+    assert_eq!(api.get("/api/v4/user")["private_profile"], true);
+    assert_eq!(api.get(&path), members);
+    assert_eq!(request(&base, &owner_avatar, &[]), image);
+    outside.expect("GET", &path, None, 404);
     let child = api.post(
         "/api/v4/groups",
         json!({"name":"Child","path":"child","parent_id":group["id"],"visibility":"private"}),
@@ -30,7 +48,14 @@ fn private_group_members_include_the_user_profile_url() {
     let id = other.get("/api/v4/user")["id"].clone();
     let direct = format!("{path}/{id}");
     let grant = api.post(&path, json!({"user_id":id,"access_level":20}));
+    let visible = other.get(&format!("{path}?query=owner"));
+    assert_eq!(visible[0]["avatar_url"], members[0]["avatar_url"]);
+    assert!(visible[0].get("private_profile").is_none());
     assert_eq!(grant["web_url"], format!("{base}/reader"));
+    assert_eq!(
+        grant["avatar_url"],
+        format!("{base}/api/v4/users/{id}/avatar")
+    );
     outside.expect("GET", &direct, None, 404);
     other.expect("PUT", &direct, Some(json!({"access_level":40})), 403);
     assert_eq!(api.get(&direct), grant);
@@ -46,10 +71,13 @@ fn private_group_members_include_the_user_profile_url() {
         let detail = api.get(&format!("{scope}/all/{id}"));
         assert_eq!(list[0]["web_url"], format!("{base}/reader"));
         assert_eq!(detail["web_url"], list[0]["web_url"]);
+        assert_eq!(list[0]["avatar_url"], grant["avatar_url"]);
+        assert_eq!(detail["avatar_url"], grant["avatar_url"]);
     }
     let updated = api.put(&direct, json!({"access_level":30}));
     assert_eq!(updated["access_level"], 30);
     assert_eq!(updated["web_url"], grant["web_url"]);
+    assert_eq!(updated["avatar_url"], grant["avatar_url"]);
     assert_eq!(api.get(&direct), updated);
     assert_eq!(members[0]["web_url"], format!("{base}/owner"));
 }
