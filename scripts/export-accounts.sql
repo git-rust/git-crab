@@ -29,6 +29,10 @@ SELECT json_build_object(
         'preferred_language', u.preferred_language,
         'private_profile', u.private_profile
     )::jsonb || jsonb_strip_nulls(jsonb_build_object(
+        'appearance', CASE u.layout
+            WHEN 0 THEN jsonb_build_object('layout', 'fixed')
+            WHEN 1 THEN jsonb_build_object('layout', 'fluid')
+        END,
         'achievements_enabled', p.achievements_enabled,
         'text_editor', CASE p.text_editor_type
             WHEN 0 THEN 'not_set'

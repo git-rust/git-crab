@@ -18,14 +18,16 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
     let setup="
         CREATE TEMP TABLE users(id bigint PRIMARY KEY, username text, name text, state text,
             user_type smallint, external boolean, confirmed_at timestamp, email text,
-            preferred_language text, private_profile boolean);
+            preferred_language text, private_profile boolean, layout integer);
         CREATE TEMP TABLE user_details(user_id bigint, bio text, location text,
             website_url text, company text, job_title text, pronouns text, pronunciation text,
             linkedin text, twitter text, discord text, bluesky text, mastodon text, github text, orcid text);
         CREATE TEMP TABLE user_preferences(user_id bigint PRIMARY KEY, text_editor_type smallint NOT NULL,
             achievements_enabled boolean DEFAULT true NOT NULL);
-        INSERT INTO users (id,username,name,state,user_type,external,preferred_language,private_profile)
-            SELECT n,'editor-'||n,'Editor '||n,'active',0,false,'en',false FROM generate_series(1,4) n;
+        INSERT INTO users (id,username,name,state,user_type,external,preferred_language,private_profile,layout)
+            SELECT n,'editor-'||n,'Editor '||n,'active',0,false,'en',false,
+                   CASE n WHEN 1 THEN 0 WHEN 2 THEN 1 WHEN 4 THEN 99 END
+            FROM generate_series(1,4) n;
         INSERT INTO user_preferences VALUES (3,2,DEFAULT),(1,0,false),(2,1,true);";
     let rows = checked(psql().args(["-c", setup, "-f", "scripts/export-accounts.sql"]));
     let snapshots = serde_json::Deserializer::from_slice(&rows)
@@ -34,6 +36,17 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
         .unwrap();
     let expected = ["not_set", "plain_text_editor", "rich_text_editor"];
     assert_eq!(snapshots.len(), 4);
+    assert_eq!(
+        snapshots[0]["profile"]["appearance"],
+        json!({"layout":"fixed"})
+    );
+    assert_eq!(
+        snapshots[1]["profile"]["appearance"],
+        json!({"layout":"fluid"})
+    );
+    for row in &snapshots[2..] {
+        assert!(row["profile"].get("appearance").is_none());
+    }
     for (row, editor) in snapshots.iter().zip(expected) {
         assert_eq!(row["profile"]["text_editor"], editor);
     }
@@ -64,6 +77,14 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
         assert_eq!(
             serde_json::from_slice::<Value>(&flags).unwrap(),
             json!([false, true, true, null])
+        );
+        let values = checked(psql().args([
+            "-c",
+            "SELECT json_agg(profile_details #>> '{appearance,layout}' ORDER BY username) FROM accounts WHERE username IN ('editor-1','editor-2','editor-3','editor-4')",
+        ]));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&values).unwrap(),
+            json!(["fixed", "fluid", null, null])
         );
     }
 }
