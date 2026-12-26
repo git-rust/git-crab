@@ -124,7 +124,12 @@ LFS payload, extra grant and duplicate delivery. Use the paired driver for
 inherited edits, deletions and durability after another restart.
 
 Keep credentials, `map.json`, `relations.json`, `push.map`, `queue-receipt` and
-the Registry map private. CE uses new passwords and PATs. Original sessions,
+the Registry map private. Keep each project's `.map` and `.project` files and
+the Git `projects` list alongside them. The receipt check compares these with
+the combined map, source project IDs and current CE routes on initial import
+and after restart. Run `bash tools/e8/test-reverse-project-maps.sh` and
+`python3 -B tools/e8/test_reverse_project_links.py` for the offline checks.
+CE uses new passwords and PATs. Original sessions,
 password hashes, token digests and host keys never grant access to CE.
 The [credential check](../revoke.sh) also requires the Developer's revoked
 token to remain visible. CE stores the revocation and last-use information

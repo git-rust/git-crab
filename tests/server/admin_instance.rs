@@ -181,6 +181,24 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
     api(&base, &block, &admin, "POST", None, 201);
     assert_eq!(get(&path)["state"], "blocked");
     assert_eq!(get("/api/v4/users?username=learner&active=true"), json!([]));
+    let by_name = |exclude: bool, total: &str| {
+        let path =
+            format!("/api/v4/users?username=learner&exclude_active={exclude}&per_page=1&page=1");
+        let (status, headers, body) = super::request_with_headers(
+            &base,
+            &path,
+            &["--header", &format!("@{}", owner.path().display())],
+            &root.join("directory.headers"),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(super::header_value(&headers, "x-total"), Some(total));
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()
+    };
+    let blocked = by_name(true, "1");
+    assert_eq!(blocked.as_array().unwrap().len(), 1);
+    assert_eq!(blocked[0]["id"], account["id"]);
+    assert_eq!(blocked[0]["state"], "blocked");
+    assert_eq!(by_name(false, "1"), blocked);
     assert_eq!(
         get("/api/v4/users?username=learner&blocked=true")[0]["state"],
         "blocked"
@@ -194,6 +212,11 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
     let unblock = format!("{path}/unblock");
     assert_eq!(api(&base, &unblock, &admin, "POST", None, 201), true);
     assert_eq!(api(&base, &unblock, &admin, "POST", None, 201), false);
+    let active = by_name(false, "1");
+    assert_eq!(active.as_array().unwrap().len(), 1);
+    assert_eq!(active[0]["id"], account["id"]);
+    assert_eq!(active[0]["state"], "active");
+    assert_eq!(by_name(true, "0"), json!([]));
     assert_eq!(
         api(&base, "/api/v4/user", &learner, "GET", None, 200)["state"],
         "active"
@@ -410,6 +433,108 @@ fn public_trial_accepts_only_unprivileged_username_signups() {
     sql(&db, "UPDATE instance_settings SET signup_enabled=false");
     assert_eq!(submit("closed", &base), 404);
     assert_eq!(request(&base, "/users/sign_up", &[]).0, 404);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn profile_creation_time_respects_viewer_and_visibility() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "operator");
+    let peer = auth_for(&db, "peer");
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    checked(db.forge().args(["create-user", "noaddress"]));
+    let (_app, base) = serve(db.forge(), root.path());
+    let profile = api(
+        &base,
+        USERS,
+        &admin,
+        "POST",
+        Some(json!({
+            "username": "fixture",
+            "name": "Fixture User",
+            "email": "fixture@example.invalid",
+            "force_random_password": true,
+            "skip_confirmation": true
+        })),
+        201,
+    );
+    assert_eq!(profile["is_admin"], false);
+    let path = format!("{USERS}/{}", profile["id"]);
+    let read = |who| api(&base, &path, who, "GET", None, 200);
+    sql(
+        &db,
+        "UPDATE accounts SET created_at=TIMESTAMPTZ '2024-01-02 03:04:05.123987+02' WHERE username='fixture'",
+    );
+    let expected = "2024-01-02T01:04:05.123Z";
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT primary_email IS NOT NULL AND primary_email_verified_at IS NOT NULL FROM accounts WHERE username='fixture'"
+        ).trim(), "t"
+    );
+    let card = read(&peer);
+    assert_eq!(card["username"], "fixture");
+    assert_eq!(card["created_at"], expected);
+    assert!(card.get("email").is_none());
+    assert_eq!(read(&peer)["created_at"], expected);
+    let own = api(&base, "/api/v4/user", &peer, "GET", None, 200);
+    let own_path = format!("{USERS}/{}", own["id"]);
+    let own_card = api(&base, &own_path, &peer, "GET", None, 200);
+    assert!(own_card["created_at"].is_string());
+    let no_address = api(
+        &base,
+        "/api/v4/users?username=noaddress",
+        &peer,
+        "GET",
+        None,
+        200,
+    );
+    assert_eq!(no_address[0]["username"], "noaddress");
+    let other_path = format!("{USERS}/{}", no_address[0]["id"]);
+    let other = api(&base, &other_path, &peer, "GET", None, 200);
+    assert_eq!(other["username"], "noaddress");
+    assert!(other.get("created_at").is_none());
+    assert!(api(&base, &other_path, &admin, "GET", None, 200)["created_at"].is_string());
+    let list = api(
+        &base,
+        "/api/v4/users?username=fixture",
+        &peer,
+        "GET",
+        None,
+        200,
+    );
+    assert_eq!(list[0]["id"], profile["id"]);
+    assert!(list[0].get("created_at").is_none());
+    sql(
+        &db,
+        "UPDATE accounts SET profile_details=jsonb_build_object('private_profile',true) WHERE username='fixture'",
+    );
+    assert!(read(&peer).get("created_at").is_none());
+    assert_eq!(read(&admin)["created_at"], expected);
+    sql(
+        &db,
+        "UPDATE accounts SET profile_details=jsonb_build_object('private_profile',false) WHERE username='fixture'",
+    );
+    assert_eq!(read(&peer)["created_at"], expected);
+    // Clear the timestamp separately. A primary-address update sets it via trigger.
+    sql(
+        &db,
+        "UPDATE accounts SET primary_email_verified_at=NULL WHERE username='fixture'",
+    );
+    assert_eq!(sql(&db, "SELECT primary_email IS NOT NULL AND primary_email_verified_at IS NULL FROM accounts WHERE username='fixture'").trim(), "t");
+    assert!(read(&peer).get("created_at").is_none());
+    assert_eq!(read(&admin)["created_at"], expected);
+    sql(
+        &db,
+        "UPDATE accounts SET primary_email_verified_at=statement_timestamp() WHERE username='fixture'",
+    );
+    assert_eq!(read(&peer)["created_at"], expected);
+    api(&base, &format!("{path}/block"), &admin, "POST", None, 201);
+    let blocked = read(&peer);
+    assert_eq!(blocked["state"], "blocked");
+    assert!(blocked.get("created_at").is_none());
+    assert_eq!(read(&admin)["created_at"], expected);
 }
 
 #[test]

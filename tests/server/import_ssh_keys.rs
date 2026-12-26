@@ -214,6 +214,7 @@ fn restores_imported_keys_and_enforces_usage_expiry_and_revocation_after_restore
     // Signing-only and expired keys never authenticate, even for a member.
     assert!(!ls_remote(&signing_key, &remote).status.success());
     assert!(!ls_remote(&expired_key, &remote).status.success());
+    let native = Api::new(&base, &credentials).get("/api/ssh-keys");
     let listed = Api::new(&base, &credentials)
         .get("/api/v4/user/keys")
         .as_array()
@@ -230,8 +231,18 @@ fn restores_imported_keys_and_enforces_usage_expiry_and_revocation_after_restore
             .find(|key| key["title"] == exported["title"])
             .unwrap();
         assert_eq!(listed["usage_type"], json!(usage));
+        assert!(listed.get("fingerprint").is_none());
+        let detail =
+            Api::new(&base, &credentials).get(&format!("/api/v4/user/keys/{}", listed["id"]));
+        assert_eq!(detail, *listed);
+        let original = native
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|key| key["title"] == exported["title"])
+            .unwrap();
         assert_eq!(
-            listed["fingerprint"],
+            original["fingerprint"],
             json!(format!(
                 "SHA256:{}",
                 exported["fingerprint_sha256"].as_str().unwrap()

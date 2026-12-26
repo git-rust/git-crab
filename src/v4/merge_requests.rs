@@ -133,7 +133,24 @@ impl Row {
     }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {
         let status = self.status(app, repo).await?;
-        self.detail_at(app, project, repo, &status).await
+        let Json(mut body) = self.detail_at(app, project, repo, &status).await?;
+        // This is the access of the viewer to the target branch, even for a closed MR.
+        let can_merge = !repo.actor.is_empty()
+            && !self.historical
+            && repo.permission >= crate::access::Permission::Write
+            && reviews::can_merge(repo, &self.target_branch, repo.permission)?
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT NOT archived AND deletion_marked_at IS NULL
+                    AND NOT forge_group_archived(namespace_id)
+                    AND NOT forge_group_pending_deletion(namespace_id)
+                 FROM projects WHERE id=$1",
+            )
+            .bind(project.id)
+            .fetch_one(&app.db)
+            .await
+            .map_err(internal)?;
+        body["user"] = json!({"can_merge":can_merge});
+        Ok(Json(body))
     }
     pub(super) async fn status(&self, app: &App, repo: &Repo) -> WebResult<reviews::Status> {
         reviews::status(
@@ -1051,6 +1068,7 @@ pub(super) async fn merge(
 
 #[derive(Default, Deserialize)]
 pub(super) struct List {
+    view: Option<String>,
     pub(super) scope: Option<String>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     pub(super) draft: Option<bool>,
@@ -1481,6 +1499,16 @@ async fn list_across(
     fixed: Option<i64>,
     group: Option<i64>,
 ) -> WebResult<Response> {
+    // Only the project, group and global collections declare CE's view parameter.
+    // Commit and milestone relations ignore it, even for an unknown value.
+    let simple = match q.view.as_deref() {
+        _ if fixed.is_some() || q.graphql.matching_reviews.is_some() => false,
+        None => false,
+        Some("simple") => true,
+        Some(_) => {
+            return Ok(super::parameter_error("view does not have a valid value").into_response());
+        }
+    };
     let page = q.pagination.validate()?;
     let Selection {
         rows,
@@ -1506,10 +1534,28 @@ async fn list_across(
             );
         }
     }
-    let result = rows
+    let mut result = rows
         .into_iter()
         .filter_map(|row| items.remove(&row.id))
         .collect::<Vec<_>>();
+    if simple {
+        const FIELDS: [&str; 9] = [
+            "id",
+            "iid",
+            "project_id",
+            "title",
+            "description",
+            "state",
+            "created_at",
+            "updated_at",
+            "web_url",
+        ];
+        for row in &mut result {
+            if let Some(fields) = row.as_object_mut() {
+                fields.retain(|name, _| FIELDS.contains(&name.as_str()));
+            }
+        }
+    }
     page.response(&app.origin, uri, result, total as u64)
 }
 

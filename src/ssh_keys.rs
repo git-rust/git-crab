@@ -42,7 +42,7 @@ pub(crate) const FIELDS: &str =
 impl Key {
     pub(crate) fn v4(self) -> serde_json::Value {
         serde_json::json!({"id":self.api_id,"title":self.title,"key":self.public_key,"created_at":self.created_at,
-        "last_used_at":self.last_used_at,"expires_at":self.expires_at,"usage_type":self.usage_type,"fingerprint":self.fingerprint})
+        "last_used_at":self.last_used_at,"expires_at":self.expires_at,"usage_type":self.usage_type})
     }
 }
 #[derive(Deserialize)]
