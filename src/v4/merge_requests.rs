@@ -794,11 +794,29 @@ pub(super) async fn changes(
         result => result,
     }
 }
+
+pub(super) struct CreateInput(pub(super) reviews::NewReview);
+impl<S: Send + Sync> FromRequest<S> for CreateInput {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        if super::input::is_form(&request) {
+            let NestedInput(input) =
+                NestedInput::<reviews::NewReview>::from_request(request, state).await?;
+            return Ok(Self(input));
+        }
+        let Json(input) = Json::<reviews::V4ReviewJson>::from_request(request, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        Ok(Self(input.into_review()))
+    }
+}
+
 pub(super) async fn create(
     State(app): State<App>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    NestedInput(input): NestedInput<reviews::NewReview>,
+    CreateInput(input): CreateInput,
 ) -> WebResult<(StatusCode, Json<Value>)> {
     let (_, repo) = repository(&app, &headers, &id).await?;
     let (_, digest) = crate::access::authenticated_v4(&app.db, &headers).await?;
