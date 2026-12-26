@@ -721,11 +721,11 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
 #[test]
 fn malformed_artifacts_keep_independent_numeric_blockers_without_exposing_source_fields() {
     let raw = json!({"id":8,"jobs":[{"id":9,"status":"success","finished_at":"2026-01-02T03:04:05Z",
-        "artifacts":[
-            {"id":11,"type":3,"store":2,"accessibility":2,"size":TRACE_LIMIT+1,
-             "filename":"private filename","sha256":null},
-            {"id":12,"type":99,"store":"private store","size":null,"accessibility":0}
-        ]}]});
+    "artifacts":[
+        {"id":11,"type":3,"store":2,"accessibility":2,"size":TRACE_LIMIT+1,
+         "filename":"private filename","sha256":null},
+        {"id":12,"type":99,"store":"private store","size":null,"accessibility":0}
+    ]}]});
     let mut check = Check::default();
     check.malformed(&serde_json::to_vec(&raw).unwrap(), None);
     assert_eq!(check.counts["artifacts"], 2);
