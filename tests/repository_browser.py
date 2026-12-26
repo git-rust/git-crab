@@ -76,7 +76,10 @@ def exercise(root):
             name = "line #1 <note>.txt"
             (clone / "docs").mkdir()
             (clone / "docs" / name).write_text("old\n")
-            (clone / "README.md").write_text("# Read me\n\nAn **example**\n")
+            (clone / "README.md").write_text(
+                "# Read me\n\nAn **example**\n\n[Install](#install)\n\n"
+                + "A paragraph.\n\n" * 60 + "## Install\n\nRun the installer.\n"
+            )
             git("add", ".")
             smoke.git(env | {"GIT_COMMITTER_DATE": "2020-01-01T10:00:00Z"},
                       "commit", "-m", "Add README and docs", cwd=clone)
@@ -192,6 +195,17 @@ def exercise(root):
             expect(table.get_by_role("link", name="docs", exact=True)).to_be_visible()
             readme = page.get_by_test_id("blob-viewer-content").locator(".file-content.js-markup-content.md")
             expect(readme.get_by_role("heading", name="Read me")).to_be_visible()
+            readme.get_by_role("link", name="Install", exact=True).click()
+            expect(page).to_have_url(url + "/#install")
+            heading = readme.locator("h2#user-content-install")
+            expect(heading).to_be_in_viewport()
+            bookmark = page.url
+            assert page.reload().status == 200
+            expect(heading).to_be_visible()
+            fresh = page.context.new_page()
+            assert fresh.goto(bookmark).status == 200
+            expect(fresh.locator("h2#user-content-install")).to_be_visible()
+            fresh.close()
             expect(table.get_by_text("Add README and docs").first).to_be_visible()
             table.get_by_role("link", name="Add README and docs").first.click()
             expect(page).to_have_url(url + "/-/commit/" + old)

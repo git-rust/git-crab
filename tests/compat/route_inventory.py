@@ -73,6 +73,10 @@ def forge_routes(root):
                 if args == "admin_accounts::instance_routes()":
                     visit(file.parent / "admin_accounts/instance.rs", prefix, "instance_routes")
                     continue
+                draft = re.fullmatch(r'"([^"]+)",\s*web_repository::stock_merge_request::draft_routes\(\),?', args)
+                if match[1] == "nest" and draft:
+                    visit(file.parent / "web_repository/stock_merge_request/drafts/rest.rs", prefix + draft[1])
+                    continue
                 if not child: raise ValueError(f"Unrecognized router in {file}: {args}")
                 modules = child[1].split("::")
                 if modules[0] == "crate":
@@ -128,6 +132,19 @@ def forge_routes(root):
                 if route != "base":
                     suffix = re.fullmatch(r'&format!\("\{base\}([^"]+)"\)', route)[1]
                     paths = [base + suffix.replace("{{", "{").replace("}}", "}") for base in paths]
+            elif file.name == "resource_events.rs":
+                route, handlers = args.split(",", 1)
+                feeds = re.search(r'for \(segment, parent, kind\) in \[([^]]+)\]', source)
+                root_format = re.search(r'let root = format!\("([^"]+)"\)', source)
+                suffix = re.fullmatch(r'&format!\("\{root\}([^"]+)"\)', route)
+                if not feeds or not root_format or (route != "&root" and not suffix):
+                    raise ValueError(f"Unrecognized event route in {file}: {route}")
+                pattern = root_format[1] + (suffix[1] if suffix else "")
+                feed = re.compile(r'\("([^"]+)",\s*Kind::\w+,\s*"([^"]+)"\)')
+                pairs = feed.findall(feeds[1])
+                if not pairs or feed.sub("", feeds[1]).replace(",", "").strip():
+                    raise ValueError(f"Unrecognized resource feeds in {file}")
+                paths = [pattern.format(segment=segment, kind=kind) for segment, kind in pairs]
             elif file.name=="issue_awards.rs":
                 pattern=re.search(r'let root = format!\("([^"]+)"\)',source)[1]
                 group=re.search(r'for \(segment, kind\) in \[([^]]+)\]',source)[1]
@@ -147,9 +164,10 @@ def forge_routes(root):
                          for name in re.findall(r'\("([^"]+)"', scopes)]
             else:
                 raise ValueError(f"Unrecognized route registration in {file}: {args[:70]}")
-            if file == root / "src/v4/mod.rs" and handlers.strip().rstrip(",") == "notes::issue_activity()":
+            notes = re.fullmatch(r'(?:super::)?notes::(issue_activity|issue_reply)\(\)', handlers.strip().rstrip(","))
+            if notes:
                 helper = (file.parent / "notes.rs").read_text()
-                handlers = re.search(r"fn issue_activity\(\) -> [^{]+\{(.*?)^\}", helper, re.S | re.M)[1]
+                handlers = re.search(rf"fn {notes[1]}\(\) -> [^{{]+\{{(.*?)^\}}", helper, re.S | re.M)[1]
             methods=re.findall(r"(?:^|\.|::|\s)(get|post|put|patch|delete|head|options)\s*\(",handlers)
             if not methods:
                 raise ValueError(f"Unrecognized handlers for {paths} in {file}")

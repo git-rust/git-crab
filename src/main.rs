@@ -741,6 +741,7 @@ async fn run() -> Result<()> {
                     "/{owner}/{project}/-/artifacts",
                     get(v4::web_repository::stock_artifacts::page),
                 )
+                .merge(v4::web_repository::commit_action_routes())
                 .merge(v4::web_repository::stock_merge_request::routes())
                 .nest("/{owner}/{repo}/info/lfs", lfs::routes())
                 .route("/api/account", get(ssh_keys::account))
@@ -818,6 +819,8 @@ async fn run() -> Result<()> {
                 .merge(v4::browser_email_routes())
                 .merge(ssh_keys::settings::routes())
                 .route("/{owner}/{project}", get(web::project))
+                // The CE router adds a slash when following a README fragment.
+                .route("/{owner}/{project}/", get(web::project))
                 .merge(v4::forks::browser_routes())
                 .merge(v4::members::browser_routes())
                 .route("/{owner}/{project}/-/commits", get(web::history_root))

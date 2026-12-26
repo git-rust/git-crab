@@ -61,10 +61,6 @@ impl Context {
             permission,
         })
     }
-    pub(super) async fn reader(app: &App, headers: &HeaderMap, id: &str) -> WebResult<Self> {
-        let actor = super::viewer(app, headers).await?;
-        Self::reader_for(app, actor, id).await
-    }
     pub(super) async fn reader_for(app: &App, actor: String, id: &str) -> WebResult<Self> {
         let project = super::find_from(app, &actor, id, super::READABLE_PROJECTS).await?;
         Self::with_project(actor, project)
@@ -201,7 +197,7 @@ pub(super) fn validate_text(value: &str, max: usize, required: bool) -> WebResul
     Ok(())
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, Deserialize)]
 pub(super) struct Issue {
     issue_type: String,
     imported_from: String,
@@ -252,6 +248,14 @@ impl Issue {
         can_set_metadata: bool,
         can_delete: bool,
     ) -> Value {
+        let mut body = self.entity(app, path, project_id);
+        body["user_permissions"] = json!({
+            "can_update":can_edit,"can_set_issue_metadata":can_set_metadata,"can_delete":can_delete
+        });
+        body
+    }
+
+    pub(super) fn entity(&self, app: &App, path: &str, project_id: i64) -> Value {
         let reference = format!("#{}", self.iid);
         let url = format!("{}{path}/-/issues/{}", app.origin, self.iid);
         let assignee = self
@@ -264,8 +268,7 @@ impl Issue {
             "description":(!self.description_is_null).then_some(&self.description),"issue_type":self.issue_type,"confidential":self.confidential,"upvotes":self.upvotes,"downvotes":self.downvotes,"state":if self.is_closed {"closed"} else {"opened"},
             "author":super::profiles::basic(app,self.author_id,&self.author),"created_at":self.created_at,"updated_at":self.updated_at,
             "start_date":self.start_date,"due_date":self.due_date,"closed_at":self.closed_at,"closed_by":self.closer_id.zip(self.closed_by.as_ref()).map(|(id,name)|super::profiles::basic(app,id,name)),
-            "web_url":url,"user_notes_count":self.note_count,"labels":self.labels,"milestone":self.milestone.clone().map(|m|super::milestones::body_at(app,path,m)),"assignee":assignee,"assignees":assignee.iter().collect::<Vec<_>>(),"references":{"short":reference,"full":format!("{path}{reference}")},
-            "user_permissions":{"can_update":can_edit,"can_set_issue_metadata":can_set_metadata,"can_delete":can_delete}})
+            "web_url":url,"user_notes_count":self.note_count,"labels":self.labels,"milestone":self.milestone.clone().map(|m|super::milestones::body_at(app,path,m)),"assignee":assignee,"assignees":assignee.iter().collect::<Vec<_>>(),"references":{"short":reference,"full":format!("{path}{reference}")}})
     }
 }
 

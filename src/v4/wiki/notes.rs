@@ -188,7 +188,7 @@ impl Scope {
     }
 
     async fn one(&mut self, app: &App, id: i64) -> WebResult<Json<Value>> {
-        let row: Note = sqlx::query_as(&format!("{SELECT} AND n.id=$3"))
+        let row: Note = sqlx::query_as(&format!("{} AND n.id=$3", select()))
             .bind(self.page)
             .bind(self.level >= 20)
             .bind(id)
@@ -200,14 +200,21 @@ impl Scope {
     }
 }
 
-const SELECT: &str =
-    "SELECT n.*,a.api_id AS author_id,coalesce(a.display_name,n.author) AS author_name,
+// Keep REST and GraphQL in sync, including resolved threads whose reply was deleted.
+pub(in crate::v4) const THREADED: &str =
+    "(n.resolved_at IS NOT NULL OR EXISTS (SELECT FROM wiki_notes reply
+    WHERE reply.discussion_id=n.discussion_id AND reply.page_id=n.page_id AND reply.id<>n.id))";
+
+fn select() -> String {
+    format!(
+        "SELECT n.*,a.api_id AS author_id,coalesce(a.display_name,n.author) AS author_name,
     p.api_id AS project,r.api_id AS resolver_id,
-    (n.resolved_at IS NOT NULL OR EXISTS (SELECT FROM wiki_notes reply
-        WHERE reply.discussion_id=n.discussion_id AND reply.id<>n.id)) AS threaded FROM wiki_notes n
+    {THREADED} AS threaded FROM wiki_notes n
     JOIN accounts a ON a.username=n.author JOIN projects p ON p.id=n.project_id
     LEFT JOIN accounts r ON r.username=n.resolved_by
-    WHERE n.page_id=$1 AND (NOT n.internal OR $2)";
+    WHERE n.page_id=$1 AND (NOT n.internal OR $2)"
+    )
+}
 
 #[derive(sqlx::FromRow)]
 struct Note {
@@ -282,7 +289,8 @@ async fn list(
     .await
     .map_err(internal)?;
     let rows: Vec<Note> = sqlx::query_as(&format!(
-        "{SELECT} ORDER BY n.{order} {direction},n.id {direction} LIMIT $3 OFFSET $4"
+        "{} ORDER BY n.{order} {direction},n.id {direction} LIMIT $3 OFFSET $4",
+        select()
     ))
     .bind(page)
     .bind(scope.level >= 20)

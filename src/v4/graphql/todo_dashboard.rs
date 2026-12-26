@@ -183,6 +183,7 @@ struct Row {
     author_name: String,
     author_display: String,
     note_id: Option<i64>,
+    graphql_note_id: Option<i64>,
     note_body: Option<String>,
     #[sqlx(flatten)]
     project: Project,
@@ -191,7 +192,8 @@ struct Row {
 const FIELDS: &str =
     "t.id AS todo_id,t.created_at,t.done_at,t.snoozed_until,i.title,i.iid,i.kind,t.action,
     u.api_id AS author_id,t.author_name,coalesce(u.display_name,u.username) AS author_display,
-    coalesce(note.id,c.id) AS note_id,coalesce(note.body,c.body) AS note_body";
+    coalesce(note.id,c.id) AS note_id,coalesce(note.id,c.legacy_graphql_id,c.id) AS graphql_note_id,
+    coalesce(note.body,c.body) AS note_body";
 
 #[derive(SimpleObject)]
 #[graphql(complex)]
@@ -325,7 +327,7 @@ impl Todo {
     async fn note(&self, ctx: &Context<'_>) -> Result<Option<TodoNote>> {
         let row = self.details(ctx).await?;
         Ok(row
-            .note_id
+            .graphql_note_id
             .zip(row.note_body.as_deref())
             .map(|(id, body)| TodoNote {
                 id: ID(format!("gid://gitlab/Note/{id}")),

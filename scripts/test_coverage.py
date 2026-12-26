@@ -15,6 +15,30 @@ class CoverageTest(unittest.TestCase):
                 package = tomllib.loads((coverage.ROOT / manifest).read_text())["package"]
                 self.assertEqual(package["name"], name)
 
+    def test_manual_bridge_uses_local_server_once(self):
+        with patch.object(coverage.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b'{"revocation_checked": true, "target_pipelines": 2}'
+            result = coverage.run_manual_bridge()
+            run.assert_called_once_with(
+                [coverage.sys.executable, "-E", "tests/compat/ci_manual_bridge_access.py"],
+                capture_output=True,
+            )
+            self.assertIn("manual bridge", result)
+            self.assertIn("seconds", result)
+
+    def test_manual_bridge_failure_hides_the_fixture(self):
+        with patch.object(coverage.subprocess, "run") as run:
+            for status, output in [(1, b"private fixture data"), (0, b"private fixture data"),
+                                   (0, b"{}"), (0, b'{"target_pipelines": 2}')]:
+                with self.subTest(status=status, output=output):
+                    run.return_value.returncode = status
+                    run.return_value.stdout = output
+                    run.return_value.stderr = b"private stderr"
+                    with self.assertRaises(RuntimeError) as error:
+                        coverage.run_manual_bridge()
+                    self.assertNotIn("private", str(error.exception))
+
     def test_round_trip_shared_lines(self):
         records = [
             f"SF:{coverage.ROOT}/src/shared.rs", "DA:7,0", "DA:9,0",
@@ -50,6 +74,21 @@ class CoverageTest(unittest.TestCase):
             self.assertIn("recover::retry", message)
             self.assertIn("tests/server/merge.rs:17:9", message)
             self.assertNotIn("private", message)
+
+    def test_child_coverage_requires_the_exercised_line_in_each_binary(self):
+        files = {}
+        for path, marker in coverage.CHILD_PROBES.items():
+            source = (coverage.ROOT / path).read_text().splitlines()
+            numbers = [i for i, line in enumerate(source, 1) if marker in line]
+            self.assertEqual(len(numbers), 1, path)
+            files[path] = {numbers[0]: 2, numbers[0] + 1: 1}
+        self.assertEqual(len(coverage.child_hits(files)), 4)
+        for path in coverage.CHILD_PROBES:
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(ValueError, path):
+                    coverage.child_hits(files | {path: {min(files[path]): 0, min(files[path]) + 1: 1}})
+                with self.assertRaisesRegex(ValueError, path):
+                    coverage.child_hits({k: v for k, v in files.items() if k != path})
 
     def test_no_production_files(self):
         with self.assertRaises(ValueError):

@@ -4,8 +4,8 @@ pub(in crate::v4) use rest::routes as rest_routes;
 use super::{View, enabled};
 use crate::{
     App,
-    access::{WebResult, authenticated_v4, internal, lock_token, missing},
-    v4::{bad_request, discussions, groups, issues, lifecycle, merge_request_access, profiles},
+    access::{WebResult, internal, missing},
+    v4::{bad_request, discussions, issues, profiles},
 };
 use axum::{
     Json,
@@ -85,45 +85,7 @@ pub(super) async fn editor(
     headers: &HeaderMap,
     view: &View,
 ) -> WebResult<Transaction<'static, Postgres>> {
-    let (actor, token) = authenticated_v4(&app.db, headers).await?;
-    if actor != view.repo.actor {
-        return Err(missing());
-    }
-    let mut tx = app.db.begin().await.map_err(internal)?;
-    groups::lock_shared(&mut tx).await?;
-    lifecycle::writable(&mut tx, view.project.id).await?;
-    sqlx::query("SELECT FROM projects WHERE id=$1 AND ready FOR SHARE")
-        .bind(view.project.id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(internal)?
-        .ok_or_else(missing)?;
-    let unchanged: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-            SELECT FROM forge_readable_projects($1) p WHERE p.id=$2 AND p.role=$3
-            AND forge_repository_code_readable(p.id,$1)
-        )",
-    )
-    .bind(&actor)
-    .bind(view.project.id)
-    .bind(&view.project.role)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(internal)?;
-    if !unchanged
-        || !merge_request_access::existing_access(&mut tx, view.project.id, &actor).await?
-    {
-        return Err(issues::forbidden());
-    }
-    sqlx::query("SELECT FROM reviews WHERE id=$1 AND project_id=$2 FOR UPDATE")
-        .bind(view.row.id)
-        .bind(view.project.id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(internal)?
-        .ok_or_else(missing)?;
-    lock_token(&mut tx, &actor, &token).await?;
-    Ok(tx)
+    discussions::editor(app, headers, &view.project, &view.repo.actor, view.row.id).await
 }
 
 #[derive(Deserialize)]
@@ -382,9 +344,11 @@ pub(super) async fn publish(
     State(app): State<App>,
     headers: HeaderMap,
     Path((owner, name, iid)): Path<(String, String, i64)>,
-    Json(input): Json<Publish>,
+    Json(mut input): Json<Publish>,
 ) -> WebResult<Response> {
     let view = open(&app, &headers, &owner, &name, iid).await?;
+    // The drawer sends an empty string when the optional review summary is blank.
+    input.note = input.note.filter(|note| !note.is_empty());
     let summary = publish_drafts(&app, &headers, &view, input).await?;
     crate::v4::json::response(&json!({"summary_note_id":summary}))
 }
@@ -400,7 +364,7 @@ async fn publish_drafts(
         || input
             .reviewer_state
             .as_deref()
-            .is_some_and(|state| state != "commented")
+            .is_some_and(|state| !matches!(state, "commented" | "reviewed"))
     {
         return Err(bad_request(
             "This draft action supports publishing comments only",

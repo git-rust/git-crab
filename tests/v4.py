@@ -91,7 +91,7 @@ def check(base, owner, reader, stranger, work, env, git, gitlab_client=False):
         tag=json.loads(request(refprefix+"tags/"+name,reader)[2])
         assert tag["target"]==git(env,"rev-parse",name if annotated else current,cwd=work).stdout.decode().strip()
         assert tag["commit"]["id"]==current
-        assert bool(tag["created_at"])==annotated and tag["message"]==("Release" if annotated else None)
+        assert bool(tag["created_at"])==annotated and tag["message"]==("Release" if annotated else "")
     ordered=json.loads(request(refprefix+"tags?order_by=name&sort=asc",reader)[2])
     assert [tag["name"] for tag in ordered]==["light","v1"]
     for ref in ["main","v1","qa/topic",current]:

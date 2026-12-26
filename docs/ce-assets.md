@@ -22,6 +22,10 @@ The original 19.6.2 wizard can omit installation and build steps when it reuses 
 
 The original 19.6.2 sidebar creates the table of contents mount only after its page list arrives. An article that renders first finds no mount, and its table of contents stays empty. In [the component adapter](../src/stock_ce_assets/page_adaptations.rs), the mount moves out of the list's loading condition and gets a key, so Vue keeps the same element while the list loads. [The browser test](../tests/wiki_upstream_ui.py) holds back each of the two responses in turn.
 
+### Basic Search branch filters
+
+The CE 19.6.2 dropdown assigns search results after a debounce without declaring them in Vue’s reactive state. [The component adapter](../src/stock_ce_assets/page_adaptations.rs) declares that state and reruns the filter if the branch list arrives after typing begins. [The browser test](../tests/search_browser.py) types into the source and target pickers and compares the applied filters with REST after a reload.
+
 ## Verify or refresh the embedded distribution
 
 Run `python3 scripts/package-ce.py` to check every path, byte count and SHA-256 digest. The package uses the manifests in `scripts/ce-19.6.2-*-assets.json` and the [pinned catalog](../src/stock_ce_assets/ce-19.6.2.json). It includes English and Russian, the two locales selected by the server, plus original Rspack and Sprockets manifests and redistribution notices. The extraction step checks the image ID and does not execute the GitLab application.
