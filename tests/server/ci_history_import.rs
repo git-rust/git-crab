@@ -54,7 +54,12 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     };
     checked(git().args(["init", "-b", "artifact-proof"]));
     fs::write(source_repo.join("child.yml"), "job: {script: echo child}\n").unwrap();
-    checked(git().args(["add", "child.yml"]));
+    fs::write(
+        source_repo.join(".gitlab-ci.yml"),
+        "fresh_job: {script: exit 1}\n",
+    )
+    .unwrap();
+    checked(git().args(["add", "child.yml", ".gitlab-ci.yml"]));
     for message in ["Previous branch tip", "Artifact proof"] {
         checked(git().args([
             "-c",
@@ -144,7 +149,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         command.env("FORGE_WEBHOOK_LOCAL_ORIGINS", hook_origin);
         serve(command, root)
     };
-    {
+    let hook_id = {
         let (_app, base) = serve_with_hooks();
         let body = json!({
             "url": format!("{hook_origin}/ci-history"), "pipeline_events": true, "job_events": true
@@ -166,7 +171,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         let hook: Value = serde_json::from_str(&reply).unwrap();
         assert_eq!(hook["pipeline_events"], true);
         assert_eq!(hook["job_events"], true);
-    }
+        hook["id"].as_i64().unwrap()
+    };
 
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file("proof.txt", zip::write::SimpleFileOptions::default())
@@ -636,6 +642,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         json!([{"key":"HISTORY_TEST","value":value,"variable_type":"env_var","raw":false}]);
     let mut snapshot = json!([{
         "project_id":93,"partition_id":100,"pipeline_id":11,"sha":sha,"variables":variables
+    }, {
+        "project_id":93,"partition_id":100,"pipeline_id":10,"sha":sha,"variables":variables
     }]);
     let write_variables = |row: &Value| fs::write(variable_file.path(), row.to_string()).unwrap();
     let import_variables = || {
@@ -660,7 +668,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     );
     assert_eq!(
         preview(&mut import_variables(), true)["counts"]["variable_snapshots"],
-        1
+        2
     );
     snapshot[0]["variables"][0]["value"] = json!("changed value");
     write_variables(&snapshot);
@@ -1137,4 +1145,58 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     );
     let (_app, base) = serve(restored.forge(), &fresh);
     observe(&base, &restored);
+
+    // Keep a readable historical snapshot on the same ref and commit as a
+    // deliberately new pipeline. Only inspect the coordinator response.
+    let history = format!("{project}/pipelines/{root_id}/variables");
+    assert!(json_get(&base, &history, &owner) == variables);
+    assert_eq!(request(&base, &history, &["-H", &reporter_auth]).0, 403);
+    assert_eq!(request(&base, &history, &["-H", &outsider]).0, 404);
+    let hook = format!("{project}/hooks/{hook_id}");
+    assert_eq!(
+        request(&base, &hook, &["-H", &owner, "-X", "DELETE"]).0,
+        204
+    );
+    let post = |path: &str, data: Value, expected| {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        serde_json::to_writer(&mut file, &data).unwrap();
+        let (status, body) = request(&base, path, &["-H", &owner, "--json", &header(&file)]);
+        assert_eq!(status, expected, "POST {path}");
+        assert!(!body.contains("HISTORY_TEST") && !body.contains(value));
+        if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&body).unwrap()
+        }
+    };
+    let runner = post(
+        "/api/v4/user/runners",
+        json!({"runner_type":"project_type","project_id":93,"run_untagged":true}),
+        201,
+    );
+    let claim = || json!({"token":runner["token"],"system_id":"s_restore_test"});
+    let jobs = "/api/v4/jobs/request";
+    post(jobs, claim(), 204);
+    let created = post(
+        &format!("{project}/pipeline"),
+        json!({"ref":"refs/heads/artifact-proof"}),
+        201,
+    );
+    assert_eq!(created["sha"], sha);
+    let pipeline = created["id"].as_i64().unwrap();
+    assert_ne!(pipeline, root_id);
+    let current = format!("{project}/pipelines/{pipeline}/variables");
+    assert!(json_get(&base, &current, &owner) == json!([]));
+    let fresh_job = post(jobs, claim(), 201);
+    assert_eq!(fresh_job["job_info"]["name"], "fresh_job");
+    assert_eq!(fresh_job["job_info"]["pipeline_id"], pipeline);
+    assert!(
+        fresh_job["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["key"] == "CI_JOB_ID")
+    );
+    let log = fs::read_to_string(fresh.join("app.log")).unwrap();
+    assert!(!log.contains("HISTORY_TEST") && !log.contains(value));
 }
