@@ -207,6 +207,15 @@ e8_paired_reads() {
     return "$failed"
 }
 
+# replay.sh records these IDs from the target GETs. Only these three marker
+# fields came from the response. The remaining fields describe round A.
+e8_restored_ids() {
+    jq -ce --slurpfile ui "$E7_ROOT/ui.json" --argjson git "$(<"$E7_ROOT/git/id")" \
+      --argjson registry "$(<"$E7_ROOT/registry/project")" --argjson ci "$(<"$E7_ROOT/ci/project")" \
+      '{projects:{git:$git,registry:$registry,ci:$ci,ui:$ui[0].id},marker:(.marker|{id,iid,project_id})}' \
+      "$E7_ROOT/marker.json"
+}
+
 # Read the retained group from A, even when B has also created a new team-b.
 # All four private projects belong to the same personal namespace.
 e8_namespace_ids() {

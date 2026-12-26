@@ -13,6 +13,8 @@ echo 21 > "$E7_ROOT/git/id"
 echo 22 > "$E7_ROOT/registry/project"
 echo 23 > "$E7_ROOT/ci/project"
 echo '{"id":24}' > "$E7_ROOT/ui.json"
+echo '{"marker":{"id":91,"iid":2,"project_id":24,"deleted":3,"retried":true}}' > "$E7_ROOT/marker.json"
+e8_restored_ids | jq -e '.=={projects:{git:21,registry:22,ci:23,ui:24},marker:{id:91,iid:2,project_id:24}}' >/dev/null
 
 e8_api() {
     [[ $1 == 200 && $2 == owner && $3 == GET ]] || return 1

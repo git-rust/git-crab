@@ -618,6 +618,13 @@ fn preflight(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
         "incomplete source manifest"
     );
     if direct {
+        ensure!(
+            proof["projects"] == a[src]["projects"]
+                && ["id", "iid", "project_id"]
+                    .iter()
+                    .all(|&key| proof["marker"][key] == a[src]["marker"][key]),
+            "missing or changed project or marker IDs before direct replay"
+        );
         let ids = &a[src]["namespace_ids"];
         ensure!(
             ["owner", "pending_group"]
@@ -1374,11 +1381,13 @@ mod tests {
                 extras["standalone_access"]["manifestRequiresAuth"] = json!(true);
                 extras["standalone_access"]["manifestTag"] = tag;
             }
+            let source = &input["rounds"]["A"]["state"][src];
             input["exchange"][format!("{src}_to_{dst}")] = json!({
                 "direct":{"projects":4,"passed":true,"restore":"passed","origins":[src],"source_sha256":"a".repeat(64)},
                 "converted":{"passed":false,"complete":true,"single_checkpoint":true,"version":1,"origin":src,"source_sha256":"a".repeat(64),
                     "checks":STORES.map(|s|(s, true)).into_iter().collect::<std::collections::BTreeMap<_,_>>()},
                 "proof":{"observed":src,"expected":src,"manifest_equal":true,"namespace_ids":namespaces,
+                "projects":source["projects"],"marker":{"id":12,"iid":2,"project_id":4},
                 "reads":READS.map(|s|(s, true)).into_iter().collect::<std::collections::BTreeMap<_,_>>(),
                 "client_verified":true,
                 "original_isolated":true,"restarted":true}});
@@ -1470,6 +1479,8 @@ mod tests {
             "/ce_to_forge/converted/source_sha256",
             "/ce_to_forge/direct/origins",
             "/forge_to_ce/proof/client_verified",
+            "/forge_to_ce/proof/projects",
+            "/forge_to_ce/proof/marker",
             "/forge_to_ce/proof/reads/ci_settings",
             "/ce_to_forge/proof/reads/ci_settings",
             "/ce_to_forge/proof/reads/ci_schedules",
@@ -1680,6 +1691,32 @@ mod tests {
     }
 
     #[test]
+    fn direct_replay_checks_restored_projects_and_marker_before_writes() {
+        let mut input = fixture();
+        input["rounds"]["B"] = Value::Null;
+        assert_eq!(admission(&input)["passed"], true);
+        for (src, dst) in TRANSFERS {
+            for pointer in [
+                "/projects/git",
+                "/projects/registry",
+                "/projects/ci",
+                "/projects/ui",
+                "/marker/id",
+                "/marker/iid",
+                "/marker/project_id",
+            ] {
+                let mut changed = input.clone();
+                let proof = &mut changed["exchange"][format!("{src}_to_{dst}")]["proof"];
+                *proof.pointer_mut(pointer).unwrap() = json!(101);
+                if pointer == "/projects/ui" {
+                    proof["marker"]["project_id"] = json!(101);
+                }
+                assert_eq!(admission(&changed)["passed"], false, "{dst}{pointer}");
+            }
+        }
+    }
+
+    #[test]
     fn direct_exchange_preserves_source_project_and_issue_ids() {
         let input = fixture();
         for (src, dst) in TRANSFERS {
@@ -1740,6 +1777,9 @@ mod tests {
         let path = &mut input["exchange"]["forge_to_ce"];
         path["direct"]["passed"] = json!(false);
         path["converted"]["passed"] = json!(true);
+        path["proof"]["projects"]["ui"] = json!(42);
+        path["proof"]["marker"]["project_id"] = json!(42);
+        path["proof"]["marker"]["id"] = json!(73);
         let target = &mut input["rounds"]["B"]["state"]["ce"];
         target["projects"]["ui"] = json!(42);
         target["marker"]["project_id"] = json!(42);
@@ -1749,6 +1789,8 @@ mod tests {
         input["rounds"]["A"]["state"]["forge"]["namespace_ids"] = Value::Null;
         input["rounds"]["B"]["state"]["ce"]["namespace_ids"] = Value::Null;
         input["exchange"]["forge_to_ce"]["proof"]["namespace_ids"] = Value::Null;
+        input["exchange"]["forge_to_ce"]["proof"]["projects"] = Value::Null;
+        input["exchange"]["forge_to_ce"]["proof"]["marker"] = Value::Null;
         assert_eq!(transfer(&input, "forge", "ce").unwrap(), "converted");
     }
 
