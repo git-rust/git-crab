@@ -534,11 +534,15 @@ pub(super) async fn diffs(
     Query(query): Query<DiffQuery>,
 ) -> WebResult<Response> {
     let page = query.pagination.validate()?;
-    let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let actor = super::viewer(&app, &headers).await?;
+    let project = super::readable_project(&app, &actor, &id, true)
+        .await
+        .map_err(super::project_error)?;
+    let (project, repo) = super::open_repository(&app, actor, project)?;
     let row = super::merge_requests::find_row(&app, project.id, iid)
         .await
         .map_err(|error| match error.0 {
-            StatusCode::NOT_FOUND if !repo.actor.is_empty() => super::issues::item_missing(),
+            StatusCode::NOT_FOUND => super::issues::item_missing(),
             _ => error,
         })?;
     let status = row.status(&app, &repo).await?;
