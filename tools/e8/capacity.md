@@ -189,6 +189,10 @@ The periodic phase must cover at least 60 seconds at idle. Under load the
 driver waits for both clients after each family. The evaluator sums the
 slower side's elapsed work for each family as a lower bound on that phase.
 It counts API group wall time once per concurrency level.
+The [API client](../../examples/e7/api.rs) writes each worker's requests together.
+Preserve row order. Within each group of one or four workers, the time
+spent on serial requests by any one worker must fit the shared wall time.
+An impossible interval invalidates that operation's throughput.
 
 Both collection and evaluation check the E7 process breakdown for every
 window. Each side must include the runner, edge proxy, registry and TCP
