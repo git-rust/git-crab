@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 #[derive(Clone, sqlx::FromRow)]
 pub(super) struct Row {
+    native_opened: bool,
     has_imported_approvals: bool,
     pub(super) historical: bool,
     pub(super) historical_merged_at: Option<DateTime<Utc>>,
@@ -64,7 +65,8 @@ const FROM: &str = "FROM review_details r JOIN reviews timestamps ON timestamps.
     LEFT JOIN review_reviewers reviewer ON reviewer.project_id=r.project_id AND reviewer.review_iid=r.iid
     LEFT JOIN accounts reviewer_user ON reviewer_user.username=reviewer.username
         AND EXISTS(SELECT FROM forge_readable_projects(reviewer.username) visible WHERE visible.id=r.project_id)";
-const COLUMNS: &str = "EXISTS(SELECT FROM gitlab_review_approvals a WHERE a.review_id=r.id) AS has_imported_approvals,(SELECT p.api_id FROM review_sources s JOIN projects p ON p.id=s.source_project_id WHERE s.review_id=r.id) AS source_api_id, h.review_id IS NOT NULL AS historical,
+const COLUMNS: &str = "EXISTS(SELECT FROM review_activity a WHERE a.review_id=r.id AND a.action='opened') AS native_opened,
+    EXISTS(SELECT FROM gitlab_review_approvals a WHERE a.review_id=r.id) AS has_imported_approvals,(SELECT p.api_id FROM review_sources s JOIN projects p ON p.id=s.source_project_id WHERE s.review_id=r.id) AS source_api_id, h.review_id IS NOT NULL AS historical,
     h.squash_sha AS historical_squash_sha,h.merge_sha AS historical_merge_sha,h.head_sha AS historical_head,h.merged_at AS historical_merged_at,timestamps.retarget_diff_refs,r.remove_source_branch,r.squash,forge_ready_title(r.title)<>r.title AS draft,r.id,r.api_id,r.iid,r.title,r.description,r.author,r.author_id,r.source_branch,r.target_branch,r.created_at,timestamps.updated_at,r.milestone,r.labels,r.assignee_id,r.assignee_name,assignee_user.display_name AS assignee_display_name,
     (SELECT resource_bot FROM accounts WHERE api_id=r.author_id) AS author_bot,
     timestamps.time_estimate,
@@ -113,7 +115,7 @@ impl Row {
             .reviewer_id
             .zip(self.reviewer_name.as_ref())
             .map(|(id, name)| super::profiles::basic(app, id, name));
-        json!({
+        let mut body = json!({
             "time_stats":super::graphql::time_tracking::Stats::totals(self.time_estimate, self.total_time_spent),
             "user_notes_count":self.user_notes_count,"upvotes":self.upvotes,"downvotes":self.downvotes,
             "reviewers":reviewers.iter().collect::<Vec<_>>(),"squash":self.squash,"squash_on_merge":project.squash_option.effective(self.squash),"force_remove_source_branch":self.remove_source_branch,"draft":self.draft,"work_in_progress":self.draft,"labels":self.labels,"assignee":assignee,"assignees":assignee.iter().collect::<Vec<_>>(),"id":self.api_id,"iid":self.iid,"project_id":project.api_id,"source_project_id":self.source_api_id.unwrap_or(project.api_id),
@@ -121,7 +123,13 @@ impl Row {
             "source_branch":self.source_branch,"target_branch":self.target_branch,"created_at":self.created_at,"updated_at":self.updated_at,
             "merge_when_pipeline_succeeds":self.auto_merge_enabled(),
             "task_completion_status":super::graphql::TaskCompletionStatus::from_description(&self.description),
-            "author":super::profiles::basic(app,self.author_id,&self.author),"state":state,"web_url":url})
+            "author":super::profiles::basic(app,self.author_id,&self.author),"state":state,"web_url":url});
+        // Only native creation records this event. An open import can lack an archive.
+        if self.native_opened && !self.historical {
+            body["imported"] = json!(false);
+            body["imported_from"] = json!("none");
+        }
+        body
     }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {
         let status = self.status(app, repo).await?;

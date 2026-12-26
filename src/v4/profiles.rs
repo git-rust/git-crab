@@ -340,6 +340,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     profile.website_url.get_or_insert_default();
     profile.organization.get_or_insert_default();
     profile.job_title.get_or_insert_default();
+    profile.twitter.get_or_insert_default();
     profile.private_profile.get_or_insert(false);
     profile
         .preferred_language
@@ -350,11 +351,14 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     Ok(profile_response(user))
 }
 
-// CE user_details.github is non-null and defaults to an empty string.
+// CE user_details.github and linkedin are non-null with empty string defaults.
 // Leave directory entries, admin writes and stored profile data unchanged.
 fn profile_response(mut user: Value) -> Json<Value> {
     if user.get("github").is_none() {
         user["github"] = json!("");
+    }
+    if user.get("linkedin").is_none() {
+        user["linkedin"] = json!("");
     }
     Json(user)
 }

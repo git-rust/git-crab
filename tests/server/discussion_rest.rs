@@ -21,6 +21,45 @@ fn with_project(run: impl FnOnce(Api, Api, &str)) {
     );
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn native_merge_request_reports_origin_across_state_changes() {
+    with_project(|owner, reader, project| {
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let created = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let detail = format!("{list}/{}", created["iid"]);
+        let check = |row: &Value, state: &str| {
+            assert_eq!(row["iid"], created["iid"]);
+            assert_eq!(row["state"], state);
+            assert_eq!(row["imported"], false);
+            assert_eq!(row["imported_from"], "none");
+        };
+        check(&created, "opened");
+        reader.expect("GET", &detail, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&detail), "opened");
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            check(&owner.put(&detail, json!({"state_event":event})), state);
+            check(&reader.get(&detail), state);
+            check(&owner.get(&detail), state);
+            check(&owner.get(&list)[0], state);
+        }
+    });
+}
+
 fn issue(api: Api, project: &str) -> String {
     let issues = format!("{project}/issues");
     let issue = api.post(&issues, json!({"title":"Question"}));
