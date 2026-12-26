@@ -20,7 +20,7 @@ def cases():
         body = dict.fromkeys(("slug", "active", "events", "properties", "redacted"), True)
         persisted = body.copy()
         if signature == client.ARTIFACT:
-            headers = {"type": "text/plain", "etag": "match"}
+            headers = {"type": "application/octet-stream", "etag": "match"}
             body, persisted = {"bytes": True}, {"archive": True}
         if signature == client.HEAD:
             headers = dict.fromkeys(inventory.FILE_HEADERS, "match")
@@ -104,6 +104,22 @@ class RouteObservations(unittest.TestCase):
                 rows = [{"method": method, "template": template} for method, template in cases()]
                 with self.assertRaises(ValueError):
                     inventory.apply_observations(rows, path, "a" * 40, False)
+
+    def test_by_ref_attachment_type_is_required_even_when_the_payload_matches(self):
+        candidate, reference = cases(), cases()
+        candidate[client.ARTIFACT]["headers"]["type"] = "text/plain"
+        data, code = self.compare(candidate, reference)
+        self.assertEqual(code, 1)
+        case = data["cases"][2]
+        self.assertEqual(inventory.behavior(case), "divergent")
+        probe, = case["probes"]
+        self.assertEqual(probe["different_headers"], ["type"])
+        self.assertEqual(probe["ce_failed"], [])
+        self.assertEqual(probe["forge_failed"], ["headers"])
+        # A broken reference cannot certify the same mistake on the candidate.
+        data, code = self.compare(candidate, candidate)
+        self.assertEqual(code, 1)
+        self.assertEqual(inventory.behavior(data["cases"][2]), "untested")
 
     def test_reference_failure_preserves_five_probes_and_independent_head(self):
         reference, candidate = cases(), cases()

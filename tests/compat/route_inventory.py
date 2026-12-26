@@ -298,7 +298,8 @@ def checks(probe, row):
         headers = dict.fromkeys(FILE_HEADERS, "match")
         body, persisted = {"empty": True}, {"status": 200, "unchanged": True}
     elif probe == "artifact":
-        headers = {"type": "text/plain", "etag": "match"}
+        # CE's by-ref handler sends a Workhorse attachment, including on private projects.
+        headers = {"type": "application/octet-stream", "etag": "match"}
         body, persisted = {"bytes": True}, {"status": 200, "archive": True}
     else:
         headers = {"type": "application/json"}

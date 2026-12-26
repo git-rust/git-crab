@@ -792,6 +792,24 @@ report_only:
     let entry = format!("{direct}/archive.txt");
     let tree = format!("{direct}/tree");
     let ref_entry = format!("{scope}/jobs/artifacts/main/raw/archive.txt?job=combined");
+    // The same text in a private archive has distinct CE media types by job ID and by ref.
+    for (path, media_type) in [
+        (&entry, "text/plain; charset=utf-8"),
+        (&ref_entry, "application/octet-stream"),
+    ] {
+        let (status, headers, body) = super::request_with_headers(
+            &base,
+            &format!("/api/v4{path}"),
+            &["-H", &owner],
+            &root.path().join("private-entry-headers"),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(body, "archive fixture\n");
+        assert_eq!(
+            super::header_value(&headers, "Content-Type"),
+            Some(media_type)
+        );
+    }
     let typed_reports = [
         (format!("{direct}?file_type=junit"), report.as_slice()),
         (
