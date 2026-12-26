@@ -13,6 +13,73 @@ fn date(value: &Value) -> i64 {
         .timestamp_millis()
 }
 
+// Database IDs can change. Match each API resource to the original CE record
+// through the private audit details, including after replay and restore.
+fn verify_receipts(
+    db: &Postgres,
+    users: &Path,
+    name: &str,
+    path: &Path,
+    source: &Value,
+    observed: [&Value; 3],
+) {
+    let rows = [
+        ("issues", &source["id"]),
+        ("issue_notes", &source["notes"][0]["id"]),
+        ("issue_state_events", &source["resource_state_events"][0]["id"]),
+    ];
+    let mut relations = json!({});
+    for (kind, id) in rows {
+        relations[kind] = crate::import_reconciliation::expected(&[&id.to_string()]);
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let tree = temp.path().join("tree");
+    let manifest = temp.path().join("manifest.json");
+    let details = temp.path().join("details.ndjson");
+    fs::create_dir(&tree).unwrap();
+    fs::copy(path, tree.join("issues.ndjson")).unwrap();
+    let project = json!({"source_project": source["project_id"], "relations": relations});
+    fs::write(
+        &manifest,
+        json!({"format_version": 1, "projects": [project]}).to_string(),
+    )
+    .unwrap();
+    let report: Value = serde_json::from_slice(&checked(
+        db.forge()
+            .args([
+                "audit-project-export",
+                "--owner",
+                "owner",
+                "--name",
+                name,
+                "--source-project",
+                &source["project_id"].to_string(),
+                "--users",
+            ])
+            .arg(users)
+            .arg("--source")
+            .arg(tree)
+            .arg("--manifest")
+            .arg(manifest)
+            .arg("--details")
+            .arg(&details),
+    ))
+    .unwrap();
+    assert_eq!(report["reconciliation"]["passed"], true);
+    let receipts: Vec<Value> = fs::read_to_string(details)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(receipts.len(), rows.len());
+    for ((kind, id), actual) in rows.into_iter().zip(observed) {
+        let receipt = receipts.iter().find(|row| row["object"] == kind).unwrap();
+        assert_eq!(receipt["action"], "verified");
+        assert_eq!(receipt["source_id"], id.to_string());
+        assert_eq!(receipt["target"]["id"], actual["id"].to_string());
+    }
+}
+
 pub(super) fn verify(source: &Path) {
     assert_eq!(
         Path::new(env!("CARGO_BIN_EXE_forge-server")),
@@ -116,14 +183,17 @@ pub(super) fn verify(source: &Path) {
         let actor = Api::new(&base, &peer);
         let outside = Api::new(&base, &outsider);
         actor.expect("GET", "/api/v4/user", None, if blocked { 403 } else { 200 });
-        for (_, scope, _, expected) in &fixtures {
+        for (name, scope, path, expected) in &fixtures {
             let issue = format!("{scope}/issues/{}", expected["iid"]);
             let saved = owner.get(&issue);
             for field in ["title", "confidential", "iid", "state"] {
                 assert_eq!(saved[field], expected[field]);
             }
             assert_eq!(saved["author"]["username"], PEER);
-            assert_eq!(date(&saved["created_at"]), date(&expected["created_at"]));
+            assert_eq!(saved["closed_by"]["username"], PEER);
+            for field in ["created_at", "updated_at", "closed_at"] {
+                assert_eq!(date(&saved[field]), date(&expected[field]));
+            }
             let notes = owner.get(&format!("{issue}/notes"));
             let [note] = notes.as_array().unwrap().as_slice() else {
                 panic!("expected exactly one internal note")
@@ -131,19 +201,22 @@ pub(super) fn verify(source: &Path) {
             assert_eq!(note["internal"], true);
             assert_eq!(note["body"], expected["notes"][0]["note"]);
             assert_eq!(note["author"]["username"], PEER);
-            assert_eq!(
-                date(&note["created_at"]),
-                date(&expected["notes"][0]["created_at"])
-            );
+            assert_eq!(note["noteable_id"], saved["id"]);
+            for field in ["created_at", "updated_at"] {
+                assert_eq!(date(&note[field]), date(&expected["notes"][0][field]));
+            }
             let events = owner.get(&format!("{issue}/resource_state_events"));
             assert_eq!(events.as_array().unwrap().len(), 1);
             assert_eq!(events[0]["state"], "closed");
             assert_eq!(events[0]["user"]["username"], PEER);
             assert_eq!(events[0]["resource_id"], saved["id"]);
+            assert_eq!(events[0].get("source_commit"), Some(&Value::Null));
+            assert_eq!(events[0].get("source_merge_request_id"), Some(&Value::Null));
             assert_eq!(
                 date(&events[0]["created_at"]),
                 date(&expected["resource_state_events"][0]["created_at"])
             );
+            verify_receipts(db, &users, name, path, expected, [&saved, note, &events[0]]);
             for suffix in ["", "/notes", "/resource_state_events"] {
                 let url = format!("{issue}{suffix}");
                 outside.expect("GET", &url, None, 404);
@@ -195,8 +268,11 @@ pub(super) fn verify(source: &Path) {
             .arg("--repos")
             .arg(root.join("repos")),
     );
+    // A replay could otherwise conceal missing records in the backup.
+    observe(&restored, root, true);
+    println!("\nCE_IMPORT restored");
     assert_eq!(account(&restored, "active"), mapping);
     import(&restored, root, false);
     observe(&restored, root, true);
-    println!("\nCE_IMPORT restored");
+    println!("\nCE_IMPORT restored-replay");
 }

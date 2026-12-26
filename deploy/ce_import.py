@@ -12,7 +12,7 @@ from ce_lab import VERSION, disposable, require, run
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/debug/forge-server"
 CASE = "import_accounts::imports_account_snapshot_membership_and_restored_git_access"
-MARKERS = ("package-negative", "active", "blocked", "stale-replay", "restored")
+MARKERS = ("package-negative", "active", "blocked", "stale-replay", "restored", "restored-replay")
 ACCOUNT_PASS = {
     "PASS: CE profile import, collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
     "PASS: Account import, username and email collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
@@ -57,13 +57,18 @@ def issue_pair(rows, actor):
     for key in ("project_id", "id", "title"):
         require(rows[0][key] != rows[1][key])
     for row in rows:
-        require(row["confidential"] is True and row["author_id"] == actor and row["state"] == "closed")
+        require(row["confidential"] is True and row["author_id"] == row["closed_by_id"] == actor
+                and row["state"] == "closed")
         note, = row["notes"]
         event, = row["resource_state_events"]
         require(note["author_id"] == actor and note["internal"] is True and note["system"] is False
                 and note["noteable_id"] == row["id"] and note["project_id"] == row["project_id"])
         require(event["user_id"] == actor and event["state"] == "closed" and event["issue_id"] == row["id"]
-                and event["source_commit"] is None and event["source_merge_request_id"] is None)
+                and event["source_commit"] is None and event["source_merge_request_id"] is None
+                and event["close_after_error_tracking_resolve"] is False
+                and event["close_auto_resolve_prometheus_alert"] is False)
+    for relation in ("notes", "resource_state_events"):
+        require(rows[0][relation][0]["id"] != rows[1][relation][0]["id"])
 
 
 def capture(directory, private, cid):

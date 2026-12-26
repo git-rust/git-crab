@@ -14,6 +14,9 @@ class ImportEvidence(unittest.TestCase):
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
         marks = "".join(f"CE_IMPORT {marker}\n" for marker in trial.MARKERS)
         self.assertEqual(trial.evidence(marks + summary)["confirmed"], len(trial.MARKERS))
+        for marker in ("restored", "restored-replay"):
+            with self.assertRaises(ValueError):
+                trial.evidence(marks.replace(f"CE_IMPORT {marker}\n", "") + summary)
         for bad in (summary, marks, marks + summary * 2, marks * 2 + summary,
                     marks + summary.replace("1 passed", "0 passed"),
                     marks + summary.replace("0 ignored", "1 ignored"),
@@ -35,17 +38,25 @@ class ImportEvidence(unittest.TestCase):
     def test_two_private_issues_must_have_distinct_ids_and_one_iid(self):
         def row(index):
             return {"id": index, "project_id": index + 10, "iid": 1, "author_id": 6, "confidential": True,
-                    "state": "closed", "title": f"Report {index}",
+                    "state": "closed", "title": f"Report {index}", "closed_by_id": 6,
                     "notes": [{"id": index + 100, "author_id": 6, "internal": True, "system": False,
                                "noteable_id": index, "project_id": index + 10}],
                     "resource_state_events": [{"id": index + 90, "state": "closed", "user_id": 6,
                                                "issue_id": index, "source_commit": None,
-                                               "source_merge_request_id": None}]}
+                                               "source_merge_request_id": None,
+                                               "close_after_error_tracking_resolve": False,
+                                               "close_auto_resolve_prometheus_alert": False}]}
         first, second = row(1), row(2)
         trial.issue_pair([first, second], 6)
-        for change in ({"project_id": 11}, {"id": 1}, {"iid": 2}, {"author_id": 7}, {"notes": []},
+        note, event = second["notes"][0], second["resource_state_events"][0]
+        for change in ({"project_id": 11}, {"id": 1}, {"iid": 2}, {"author_id": 7}, {"closed_by_id": 7}, {"notes": []},
                        {"confidential": False}, {"resource_state_events": []},
-                       {"notes": [second["notes"][0] | {"internal": False}]}):
+                       {"notes": [note | {"internal": False}]}, {"notes": [note | {"id": 101}]},
+                       {"resource_state_events": [event | {"id": 91}]},
+                       {"resource_state_events": [event | {"source_commit": "a" * 40}]},
+                       {"resource_state_events": [event | {"source_merge_request_id": 123}]},
+                       {"resource_state_events": [event | {"close_after_error_tracking_resolve": True}]},
+                       {"resource_state_events": [event | {"close_auto_resolve_prometheus_alert": True}]}):
             with self.assertRaises(ValueError):
                 trial.issue_pair([first, second | change], 6)
 
