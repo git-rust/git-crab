@@ -102,6 +102,22 @@ fn commit_discussions_include_flat_comments_and_keep_replies_together() {
         );
         let reply = post(&format!("{path}/notes"), json!({"body":"reply"}));
         let note = format!("{path}/notes/{}", reply["id"]);
+        let notes = format!("{path}/notes");
+        assert_eq!(get(&notes), json!([thread["notes"][0], reply]));
+        assert_eq!(get(&note), reply);
+        api(base, &notes, other, "GET", None, 404);
+        api(base, &note, other, "GET", None, 404);
+        let wrong = format!("{unrelated}/notes/{}", reply["id"]);
+        for method in ["GET", "DELETE"] {
+            api(base, &wrong, owner, method, None, 404);
+        }
+        let peer = api(base, "/api/v4/user", other, "GET", None, 200);
+        post(
+            &format!("{scope}/members"),
+            json!({"user_id":peer["id"],"access_level":20}),
+        );
+        api(base, &note, other, "DELETE", None, 403);
+        assert_eq!(get(&note), reply);
         let edited = api(
             base,
             &note,
@@ -115,6 +131,12 @@ fn commit_discussions_include_flat_comments_and_keep_replies_together() {
         assert_eq!(updated["notes"].as_array().unwrap().len(), 2);
         assert_eq!(updated["notes"][1], edited);
         assert_eq!(get(&format!("{url}?per_page=1&page=2")), json!([updated]));
+        assert_eq!(get(&note), edited);
+        api(base, &note, owner, "DELETE", None, 204);
+        api(base, &note, owner, "GET", None, 404);
+        api(base, &note, owner, "DELETE", None, 404);
+        assert_eq!(get(&notes), thread["notes"]);
+        assert_eq!(get(&path), thread);
     });
 }
 

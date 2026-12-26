@@ -300,11 +300,13 @@ pub fn routes(app: App) -> Router<App> {
         )
         .route(
             "/projects/{id}/repository/commits/{sha}/discussions/{thread}/notes",
-            axum::routing::post(commit_comments::threads::reply),
+            get(commit_comments::threads::notes).post(commit_comments::threads::reply),
         )
         .route(
             "/projects/{id}/repository/commits/{sha}/discussions/{thread}/notes/{note}",
-            axum::routing::put(commit_comments::threads::edit),
+            get(commit_comments::threads::note)
+                .put(commit_comments::threads::edit)
+                .delete(commit_comments::threads::remove),
         )
         .route(
             "/projects/{id}/repository/commits/{sha}/diff",
