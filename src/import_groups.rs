@@ -236,7 +236,7 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
         .map_err(|err| anyhow::anyhow!(err.1))?;
     import_accounts::lock(&mut tx).await?;
     ensure!(
-        !import_accounts::attribution_only(&mut tx, &options.owner).await?,
+        !import_accounts::grants_forbidden(&mut tx, &options.owner).await?,
         "account {} exists only as the author of imported records and cannot own a group",
         options.owner
     );
