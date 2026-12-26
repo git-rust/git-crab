@@ -373,6 +373,133 @@ fn equal_source_ids_of_two_instances_stay_distinct() {
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
+async fn group_membership_dates_preserve_local_access_and_compare_receipts_on_retry() {
+    use sqlx::{Connection, PgConnection};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut older = gitcrab_schema::migrator();
+    older.migrations.to_mut().retain(|m| m.version < 366);
+    older.run(&mut conn).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO accounts(username,token_digest) SELECT name,sha256(name::bytea)
+            FROM (VALUES ('owner'),('kept'),('renewed'),('fresh')) AS u(name);
+         INSERT INTO namespaces(kind,path,name) VALUES ('group','old-team','old-team');
+         INSERT INTO gitlab_member_imports(namespace_id,source_container,source_member,source_user,username,access_level)
+            SELECT id,5,1,1,'kept',20 FROM namespaces WHERE full_path='old-team';
+         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
+         INSERT INTO gitlab_member_imports(project_id,source_container,source_member,source_user,username,access_level)
+            SELECT id,6,1,1,'kept',20 FROM projects;",
+    ).execute(&mut conn).await.unwrap();
+
+    let tree = root.path().join("groups");
+    fs::create_dir_all(tree.join("10")).unwrap();
+    fs::write(tree.join("_all.ndjson"), "10\n").unwrap();
+    fs::write(
+        tree.join("10.json"),
+        r#"{"id":10,"path":"group-dates","name":"Group dates"}"#,
+    )
+    .unwrap();
+    let mut command = db.forge();
+    command
+        .args([
+            "import-groups",
+            "--owner",
+            "owner",
+            "--source-root",
+            "10",
+            "--source",
+        ])
+        .arg(&tree);
+    checked(&mut command);
+    let unchanged:bool=sqlx::query_scalar("SELECT count(*)=2 AND bool_and(group_source_created_at IS NULL AND source_created_at IS NULL) FROM gitlab_member_imports").fetch_one(&mut conn).await.unwrap();
+    assert!(unchanged);
+    for stmt in [
+        "UPDATE gitlab_member_imports SET source_created_at=now() WHERE namespace_id IS NOT NULL",
+        "UPDATE gitlab_member_imports SET group_source_created_at=now() WHERE project_id IS NOT NULL",
+    ] {
+        let error = sqlx::query(stmt).execute(&mut conn).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("23514")
+        );
+    }
+    sqlx::raw_sql(
+        "INSERT INTO group_members(namespace_id,username,access_level,created_at,expires_at)
+            SELECT id,'kept',30,'2020-01-01T00:00:00Z','2099-01-01' FROM namespaces WHERE full_path='group-dates';
+         INSERT INTO group_members(namespace_id,username,access_level,created_at,expires_at)
+            SELECT id,'renewed',30,'2001-01-01T00:00:00Z','2002-01-01' FROM namespaces WHERE full_path='group-dates';",
+    ).execute(&mut conn).await.unwrap();
+
+    let mapping = root.path().join("users.tsv");
+    fs::write(&mapping, "1\tkept\n2\trenewed\n3\tfresh\n").unwrap();
+    command.arg("--users").arg(mapping);
+    let write = |date: Value| {
+        let grant = |id| json!({"source_type":"Namespace","source_id":10,"id":id,"user_id":id,"access_level":20});
+        let mut kept = grant(1);
+        kept["created_at"] = json!("2022-01-02T03:04:05.123456Z");
+        let mut renewed = grant(2);
+        renewed["created_at"] = date;
+        let mut foreign = grant(4);
+        foreign["source_id"] = json!(11);
+        foreign["created_at"] = json!("not a date");
+        fs::write(
+            tree.join("10/members.ndjson"),
+            format!("{kept}\n{renewed}\n{}\n{foreign}\n", grant(3)),
+        )
+        .unwrap();
+    };
+    write(json!("2022-02-31T12:34:56Z"));
+    let invalid = command.output().unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("membership creation timestamp"));
+    write(json!("2022-01-02T05:04:05.123456+02:00"));
+    checked(&mut command);
+    write(json!("2022-01-02T03:04:05.123456Z"));
+    checked(&mut command);
+    let correct: bool=sqlx::query_scalar(
+        "SELECT count(*)=3 AND bool_and(x.source_created_at IS NULL AND x.access_level=20 AND CASE m.username
+            WHEN 'kept' THEN m.access_level=30 AND m.expires_at IS NOT DISTINCT FROM date '2099-01-01'
+                AND m.created_at='2020-01-01T00:00:00Z'
+                AND x.group_source_created_at IS NOT DISTINCT FROM timestamptz '2022-01-02T03:04:05.123456Z'
+            WHEN 'renewed' THEN m.access_level=20 AND m.expires_at IS NULL
+                AND m.created_at='2022-01-02T03:04:05.123456Z'
+                AND x.group_source_created_at IS NOT DISTINCT FROM m.created_at
+            WHEN 'fresh' THEN m.access_level=20 AND m.created_at IS NOT NULL AND x.group_source_created_at IS NULL
+            ELSE false END)
+         FROM group_members m JOIN gitlab_member_imports x USING (namespace_id,username)
+         WHERE x.source_container=10",
+    ).fetch_one(&mut conn).await.unwrap();
+    assert!(correct);
+    sqlx::query("DELETE FROM group_members WHERE username='renewed'")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    for (date, reason) in [
+        (json!("2022-01-02T03:04:05.123457Z"), "changed since import"),
+        (Value::Null, "changed since import"),
+        (
+            json!("2022-01-02T03:04:05.1234567Z"),
+            "microsecond precision",
+        ),
+    ] {
+        write(date);
+        let replay = command.output().unwrap();
+        assert!(!replay.status.success());
+        assert!(String::from_utf8_lossy(&replay.stderr).contains(reason));
+    }
+    write(json!("2022-01-02T03:04:05.123456Z"));
+    checked(&mut command);
+    let revoked: bool =
+        sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM group_members WHERE username='renewed')")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert!(revoked);
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
 async fn project_membership_dates_survive_upgrade_and_require_the_same_source_on_replay() {
     use sqlx::{Connection, PgConnection};
     let root = tempfile::tempdir().unwrap();
