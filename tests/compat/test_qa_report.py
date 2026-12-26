@@ -1,0 +1,210 @@
+"""Offline negative controls for pinned, per-example QA and schema evidence."""
+from contextlib import nullcontext
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import replacement_report as paired
+import native
+import qa_catalog
+import qa_report as qa
+from run import PIN, REST_SCHEMAS
+
+
+def declarations():
+    # Use the pinned inventory for paths and IDs. No row in this test came from a live run.
+    issues = iter([26, 42, 65, 80])
+    rows = {}
+    for key in qa.pinned_ids():
+        path = key.partition("[")[0].removeprefix("./")
+        line = next(issues) if path == native.ISSUE_SPEC else (22 if key.endswith("[1:1:1]") else 45)
+        rows[key] = {"id": key, "file": path, "line": line, "description": key,
+                     "execution": {"ce": "unknown", "forge": "unknown"}, "lab_dry_run": "selected"}
+    return rows
+
+
+def sample(plan, suite="api", target="ce", status="passed"):
+    results = [{"id": key, "full_description": key, "status": status if i == 0 else "passed"}
+               for i, key in enumerate(plan[suite])]
+    summary = {"example_count": len(results), "failure_count": int(status == "failed"),
+               "pending_count": int(status in ("pending", "skipped")), "errors_outside_of_examples_count": 0}
+    return {"results": results, "summary": summary, "upstream": PIN, "runner": qa_catalog.SUITE,
+            "target": target, "mode": "upstream_qa", "specs": native.SUITES[suite][0],
+            "exit": int(status == "failed"), "examples": [r["full_description"] for r in results],
+            "rspec_json_sha256": "a" * 64}
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        self.rows = declarations()
+        self.plan = qa.selection(self.rows)
+        self.api = self.plan["api"]
+
+    def verdicts(self, report, code=0):
+        return qa.native_cases(report, "ce", "api", self.rows, self.api, code)
+
+    def test_exact_pinned_selection(self):
+        self.assertEqual(len(self.rows), 368)
+        self.assertEqual(list(map(len, self.plan.values())), [2, 1, 1, 2, 2, 1])
+        self.assertEqual(set(self.verdicts(sample(self.plan)).values()), {"passed"})
+
+    def test_missing_dry_run_or_substituted_metadata(self):
+        with tempfile.TemporaryDirectory() as output:
+            root = Path(output)
+            with self.assertRaises(FileNotFoundError):
+                qa.declarations(root, None)
+            for name in qa_catalog.DIRECTORIES:
+                (root / f"{name}.metadata.json").write_text("[]")
+            with self.assertRaises(ValueError):
+                qa.declarations(root, None)
+
+    def test_rejects_overlapping_suites(self):
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            qa.selection(self.rows, ["issue-all", "issue-create"])
+
+    def test_pending_skipped_and_failed_keep_other_examples(self):
+        for status in ("pending", "skipped", "failed"):
+            with self.subTest(status=status):
+                report = sample(self.plan, status=status)
+                self.assertEqual(self.verdicts(report, 1), {self.api[0]: status, self.api[1]: "passed"})
+
+    def test_summary_without_json_cannot_grant_credit(self):
+        report = sample(self.plan)
+        report.pop("results")
+        report["rspec"] = ["2 examples, 0 failures"]
+        self.assertEqual(set(self.verdicts(report).values()), {"setup_error"})
+        with tempfile.TemporaryDirectory() as output:
+            fixture = Path(output) / "report.json"
+            fixture.write_text(json.dumps(report))
+            qa_catalog.record_execution(self.rows, [("ce", fixture)])
+        self.assertTrue(all(row["execution"]["ce"] != "passed" for row in self.rows.values()))
+
+    def test_duplicate_empty_or_substituted_result(self):
+        for issue in ("duplicate", "absent", "revision", "side", "unknown", "no_start", "setup", "counts"):
+            report = sample(self.plan)
+            if issue == "duplicate":
+                report["results"][1] = report["results"][0]
+            if issue == "absent":
+                report["results"] = []
+            if issue == "revision":
+                report["upstream"] = "0" * 40
+            if issue == "side":
+                report["target"] = "forge"
+            if issue == "unknown":
+                report["results"][0]["id"] = self.plan["browser"][0]
+            if issue == "no_start":
+                report["examples"] = []
+            if issue == "setup":
+                report["summary"]["errors_outside_of_examples_count"] = 1
+            if issue == "counts":
+                report["summary"]["example_count"] = 7
+            with self.subTest(issue=issue):
+                self.assertEqual(set(self.verdicts(report).values()), {"setup_error"})
+
+    def test_rspec_json_drops_sensitive_failure_details_and_recognizes_skips(self):
+        data = {"examples": [{"id": self.api[0], "full_description": "test", "status": "pending",
+                              "pending_message": "Temporarily skipped with xit", "exception": "SECRET"}],
+                "summary": {"example_count": 1}}
+        parsed = native.rspec_json(json.dumps(data).encode())
+        self.assertEqual(parsed["results"][0]["status"], "skipped")
+        self.assertNotIn("SECRET", json.dumps(parsed))
+
+    def test_schema_id_and_candidate_are_required(self):
+        candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64}
+        rows = [{"schema": name, "errors": [], "http": 200} for name in REST_SCHEMAS]
+        report = {"checks": rows, "gitlab_ce": PIN, "target": "forge", "forge": candidate["revision"],
+                  "binary_sha256": candidate["binary_sha256"], "source_dirty": False}
+        check = lambda: qa.schema_cases(report, "forge", candidate, 1)
+        rows[0]["errors"] = ["bad value"]
+        self.assertEqual(list(check().values()).count("passed"), 13)
+        self.assertEqual(check()[rows[0]["schema"]], "failed")
+        report["binary_sha256"] = "x" * 64
+        self.assertEqual(set(check().values()), {"setup_error"})
+        report["binary_sha256"] = candidate["binary_sha256"]
+        rows[-1] = rows[0]
+        self.assertEqual(set(check().values()), {"setup_error"})
+
+    def test_paired_commands_select_identical_ids_and_absent_report_blocks_only_its_suite(self):
+        candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64}
+        report = {"qa_plan": {"suites": self.plan, "declarations": self.rows},
+                  "results": [], "candidate": candidate}
+        commands = {"ce": [], "forge": []}
+
+        def synthetic(command, log, env, secrets):
+            label = command[command.index("--label") + 1]
+            directory = Path(command[command.index("--output") + 1])
+            directory.mkdir(parents=True)
+            log.write_text("synthetic log")
+            if "--suite" in command:
+                suite = command[command.index("--suite") + 1]
+                commands[label].append(suite)
+                if label == "forge" and suite == "browser":
+                    return 0
+                data = sample(self.plan, suite, label)
+            else:
+                checks = [{"schema": key, "http": 200, "errors": []} for key in REST_SCHEMAS]
+                data = {"target": label, "gitlab_ce": PIN, "checks": checks, "source_dirty": False,
+                        "forge": candidate["revision"], "binary_sha256": candidate["binary_sha256"]}
+            (directory / "report.json").write_text(json.dumps(data))
+            return 0
+
+        qa_cases, schemas = {}, {}
+        with tempfile.TemporaryDirectory() as output, patch.object(paired, "execute", synthetic), \
+                patch.object(paired, "qa_target", return_value=nullcontext(("synthetic", {}, ()))), \
+                patch("builtins.print"):
+            args = SimpleNamespace(ce_base="synthetic", ce_qa_group="qa", ce_qa_group_visibility="private",
+                                   upstream=Path(output), output=Path(output), performance=False)
+            for label in qa.TARGETS:
+                qa_cases[label], schemas[label] = paired.target_checks(args, label, {}, report, [])
+        joined = qa.join(self.rows, self.plan, qa_cases, schemas)
+        self.assertEqual(commands["ce"], commands["forge"])
+        self.assertEqual(sum(r["covered"] for r in joined["qa"].values()), 8)
+        self.assertEqual(joined["qa"][self.plan["browser"][0]]["forge"], "setup_error")
+        self.assertEqual(sum(r["covered"] for r in joined["schemas"].values()), 14)
+        self.assertEqual(sum(r["status"] == "failed" for r in report["results"]), 1)
+
+    def test_unknown_or_unselected_evidence_cannot_extend_the_plan(self):
+        for key in ("unknown", next(k for k in self.rows if k not in sum(self.plan.values(), []))):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                qa.join(self.rows, self.plan, {"ce": {key: "passed"}, "forge": {key: "passed"}}, {})
+        joined = qa.join(self.rows, self.plan, {"ce": dict.fromkeys(self.api, "passed")}, {})
+        self.assertFalse(any(row["covered"] for row in joined["qa"].values()))
+        self.assertFalse(any(row["covered"] for row in joined["schemas"].values()))
+
+    def test_unrecognized_catalog_example_invalidates_run(self):
+        report = sample(self.plan)
+        report["rspec"] = ["2 examples, 0 failures"]
+        report["results"][0]["id"] = "unknown"
+        with tempfile.TemporaryDirectory() as output:
+            fixture = Path(output) / "report.json"
+            fixture.write_text(json.dumps(report))
+            qa_catalog.record_execution(self.rows, [("ce", fixture)])
+        self.assertTrue(all(row["execution"]["ce"] != "passed" for row in self.rows.values()))
+
+    def test_unrecognized_fixture_or_wrong_candidate_does_not_pass(self):
+        candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64}
+        data = {"ce_upstream": PIN, "forge_binary_sha256": candidate["binary_sha256"],
+                "fixture_revision": candidate["revision"], "differences": {}}
+        self.assertFalse(paired.fixture_matches(data, candidate))
+        values = {"projects": {"public": {"git": "test"}, "private": {"git": "private"}},
+                  "groups": {"test": 1}, "private_group_outsider_http": 404, "private_ci_graph_outsider": None}
+        data.update(ce={"values": values}, forge={"values": values})
+        self.assertTrue(paired.fixture_matches(data, candidate))
+        data["fixture_revision"] = "0" * 40
+        self.assertFalse(paired.fixture_matches(data, candidate))
+
+    def test_one_sided_and_unselected_cases_are_in_sorted_expansion(self):
+        successful = dict.fromkeys(self.api, "passed")
+        pairs = {"ce": successful, "forge": {self.api[0]: "passed", self.api[1]: "pending"}}
+        result = qa.join(self.rows, self.plan, pairs, {"ce": {}, "forge": {}})
+        self.assertEqual(result["qa"][self.api[1]], {"ce": "passed", "forge": "pending", "covered": False})
+        self.assertEqual(result["qa"][self.plan["browser"][0]]["forge"], "setup_error")
+        self.assertEqual(result["remaining_qa"], sorted(set(self.rows) - {self.api[0]}))
+        self.assertFalse(any(row["covered"] for row in result["schemas"].values()))
+
+
+if __name__ == "__main__":
+    unittest.main()

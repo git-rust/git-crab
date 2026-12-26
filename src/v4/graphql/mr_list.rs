@@ -519,6 +519,48 @@ pub(super) async fn by_iid(
     )))
 }
 
+#[derive(InputObject)]
+pub(super) struct MergeRequestSetSubscriptionInput {
+    project_path: async_graphql::ID,
+    iid: String,
+    subscribed_state: bool,
+    client_mutation_id: Option<String>,
+}
+
+#[derive(SimpleObject)]
+pub(super) struct MergeRequestSetSubscriptionPayload {
+    merge_request: Option<MergeRequestObject>,
+    errors: Vec<String>,
+    client_mutation_id: Option<String>,
+}
+
+pub(super) async fn set_subscription(
+    ctx: &Context<'_>,
+    input: MergeRequestSetSubscriptionInput,
+) -> Result<MergeRequestSetSubscriptionPayload> {
+    let request = ctx.data::<ApiRequest>()?;
+    let iid = input
+        .iid
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v > 0)
+        .ok_or_else(|| Error::new(super::DENIED))?;
+    let id = crate::v4::notifications::set_review_subscription(
+        &request.app,
+        &request.headers,
+        input.project_path.as_str(),
+        iid,
+        input.subscribed_state,
+    )
+    .await
+    .map_err(graphql_error)?;
+    Ok(MergeRequestSetSubscriptionPayload {
+        merge_request: by_id(ctx, MergeRequestId(id)).await?,
+        errors: Vec::new(),
+        client_mutation_id: input.client_mutation_id,
+    })
+}
+
 pub(super) async fn by_id(
     ctx: &Context<'_>,
     id: MergeRequestId,
