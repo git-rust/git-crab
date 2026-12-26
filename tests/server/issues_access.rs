@@ -124,6 +124,10 @@ fn project_issue_relative_references_follow_the_issue_iid() {
             let path = project["path_with_namespace"].as_str().unwrap();
             let check = |row: &serde_json::Value| {
                 let short = format!("#{}", row["iid"].as_i64().unwrap());
+                assert_eq!(
+                    row["web_url"],
+                    format!("{base}/{path}/-/work_items/{}", row["iid"])
+                );
                 assert_eq!(row["references"]["relative"], short);
                 assert_eq!(row["references"]["short"], short);
                 assert_eq!(row["references"]["full"], format!("{path}{short}"));
