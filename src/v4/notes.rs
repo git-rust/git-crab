@@ -223,16 +223,17 @@ impl Thread {
     }
 
     fn select(self, show_internal: bool) -> String {
-        // Check the project's live receipts as a set. A local reply can have an
-        // imported parent, and deleted imports retain receipts with a NULL ID.
+        // A reply can be local even when its parent was imported. Limit each
+        // lookup to a single receipt so PostgreSQL need not hash the project's
+        // entire import history to render one page of notes.
         let receipt = match self {
             ISSUE => {
-                "n.id IN (SELECT note_id FROM gitlab_issue_note_imports
-                              WHERE target_project=$1 AND note_id IS NOT NULL)"
+                "coalesce((SELECT true FROM gitlab_issue_note_imports
+                           WHERE target_project=$1 AND note_id=n.id LIMIT 1),false)"
             }
             REVIEW => {
-                "n.id IN (SELECT comment_id FROM gitlab_review_note_imports
-                               WHERE target_project=$1 AND comment_id IS NOT NULL)"
+                "coalesce((SELECT true FROM gitlab_review_note_imports
+                           WHERE target_project=$1 AND comment_id=n.id LIMIT 1),false)"
             }
             ISSUE_DISCUSSION | ISSUE_ACTIVITY => "NULL::boolean",
         };
