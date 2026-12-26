@@ -711,6 +711,14 @@ fn issue_and_merge_request_progress_tracks_description_tasks() {
                     "- [x] Build\n- [x] Verify",
                     json!({"count":2,"completed_count":2}),
                 ),
+                (
+                    "| Done | Work |\n| --- | --- |\n| [ ] | Verify |\n| [x] | Build |",
+                    json!({"count":2,"completed_count":1}),
+                ),
+                (
+                    "| Done | Work |\n| --- | --- |\n| \\[x] | Escaped |\n| `[x]` | Code |",
+                    empty.clone(),
+                ),
                 ("No remaining checklist", empty.clone()),
             ] {
                 let changed = api.put(&parent, json!({"description":description}));
