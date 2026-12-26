@@ -29,6 +29,8 @@ def exercise(args, root, env, base, owner, token):
             }, 201)
             scope = f"/projects/{entry['id']}"
             cleanup.callback(call, scope, 'DELETE', expected=202)
+            assert entry['cicd_catalog_enabled'] is False
+            assert call(scope)['cicd_catalog_enabled'] is False
             return entry, scope
 
         def commit(work, message):
@@ -114,6 +116,7 @@ def exercise(args, root, env, base, owner, token):
               'Use a tag, branch, or commit SHA instead.')
         selected('9.1.0', original, 'pre_catalog', 'none')
         assert call(library_api, 'PUT', {'cicd_catalog_enabled': True})['cicd_catalog_enabled']
+        assert call(library_api)['cicd_catalog_enabled'] is True
         error('~latest', 'content not found')
 
         releases = {}
@@ -159,9 +162,11 @@ def exercise(args, root, env, base, owner, token):
         call(library_api + '/releases/v1.2.10', 'DELETE', expected=200)
         selected('1.2', *releases['1.2.9'])
         assert not call(library_api, 'PUT', {'cicd_catalog_enabled': False})['cicd_catalog_enabled']
+        assert call(library_api)['cicd_catalog_enabled'] is False
         error('1', 'The partial semantic version reference is not supported for non-catalog '
               'resources. Use a tag, branch, or commit SHA instead.')
         assert call(library_api, 'PUT', {'cicd_catalog_enabled': True})['cicd_catalog_enabled']
+        assert call(library_api)['cicd_catalog_enabled'] is True
         error('~latest', 'content not found')
         return {
             'matched_versions': matches,
