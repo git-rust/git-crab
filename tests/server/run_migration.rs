@@ -940,6 +940,30 @@ fn reports_fresh_namespace_id_collisions_offline() {
 
 #[test]
 #[ignore = "requires Git"]
+fn refuses_a_restricted_personal_owner_before_reporting_namespace_ids() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Source::create_with(
+        root.path(),
+        |snapshot| {
+            fs::remove_file(snapshot.join("existing-accounts.tsv")).unwrap();
+            Source::rows(
+                snapshot.join("accounts.ndjson"),
+                &[
+                    json!({"id":1,"username":"alice","state":"blocked"}),
+                    json!({"id":20,"username":"bob","state":"active"}),
+                ],
+            );
+        },
+        |_| {},
+    );
+    let output = namespace_plan(&source).output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("inactive namespace owner"));
+}
+
+#[test]
+#[ignore = "requires Git"]
 fn user_and_group_can_share_a_number_in_different_id_spaces() {
     let root = tempfile::tempdir().unwrap();
     let source = Source::create_with(

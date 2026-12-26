@@ -310,10 +310,11 @@ impl Source {
                     let pos = users
                         .binary_search_by_key(&owner, |entry| entry.0)
                         .map_err(|_| anyhow::anyhow!("missing personal namespace account"))?;
+                    let target = users[pos].1.as_deref().context("inactive namespace owner")?;
                     ensure!(
                         row.parent_id.is_none()
                             && owners.insert(owner)
-                            && row.target_path.as_deref() == Some(users[pos].1.as_str()),
+                            && row.target_path.as_deref() == Some(target),
                         "ambiguous personal namespace mapping"
                     );
                     report.personal_id_changes += usize::from(row.id != pos as i64 + 1);
