@@ -1094,11 +1094,21 @@ async fn readable_repository_for_route(
     report_guest_denial: bool,
 ) -> WebResult<(Project, Repo)> {
     let actor = viewer(app, headers).await?;
-    let project = match find_from(app, &actor, id, READABLE_PROJECTS).await {
+    let project = readable_project(app, &actor, id, report_guest_denial).await?;
+    open_repository(app, actor, project)
+}
+
+async fn readable_project(
+    app: &App,
+    actor: &str,
+    id: &str,
+    report_guest_denial: bool,
+) -> WebResult<Project> {
+    match find_from(app, actor, id, READABLE_PROJECTS).await {
         Err(error)
             if report_guest_denial && error.0 == StatusCode::NOT_FOUND && !actor.is_empty() =>
         {
-            let member = find_from(app, &actor, id, PROJECT_MEMBERSHIP).await?;
+            let member = find_from(app, actor, id, PROJECT_MEMBERSHIP).await?;
             let repository_enabled: bool =
                 sqlx::query_scalar("SELECT forge_repository_code_enabled($1)")
                     .bind(member.id)
@@ -1108,11 +1118,10 @@ async fn readable_repository_for_route(
             if !member.code_visible() && repository_enabled {
                 return Err(issues::forbidden());
             }
-            return Err(error);
+            Err(error)
         }
-        result => result?,
-    };
-    open_repository(app, actor, project)
+        result => result,
+    }
 }
 
 async fn readable_repository_for_content(

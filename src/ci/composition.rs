@@ -1,4 +1,6 @@
-use super::{PipelineSource, Revision, include_rules, inputs};
+mod resolver;
+
+use super::{PipelineSource, Revision, inputs};
 use crate::{
     App,
     repository::Repo,
@@ -1347,14 +1349,8 @@ async fn load_config(
         deadline: Instant::now() + std::time::Duration::from_secs(30),
     };
     let mut merged = Mapping::new();
-    let mut file_cache = HashMap::new();
-    let mut sources = HashMap::new();
-    let mut component_revisions = HashMap::new();
-    let mut predefined_variables = None;
-    let mut rules = include_rules::State::default();
+    let mut resolver = resolver::Resolver::default();
     let mut interpolation = inputs::Budget::default();
-    let mut input_variables = None;
-    let anonymous_variables = BTreeMap::new();
     let isolated_input_variables = BTreeMap::new();
     let mut active = HashSet::new();
     let mut stack = vec![Step::Load {
@@ -1513,7 +1509,7 @@ async fn load_config(
                     let variables = if isolated {
                         Some(&isolated_input_variables)
                     } else {
-                        input_variables.as_ref()
+                        resolver.input_variables.as_ref()
                     };
                     let arguments = if root {
                         context.root_inputs
@@ -1552,7 +1548,7 @@ async fn load_config(
                                 },
                                 includes,
                                 &mut limits,
-                                &mut sources,
+                                &mut resolver.sources,
                             )
                             .await
                             .map_err(|error| {
@@ -1567,11 +1563,11 @@ async fn load_config(
                         }
                         Err(error)
                             if !isolated
-                                && input_variables.is_none()
+                                && resolver.input_variables.is_none()
                                 && error.is::<inputs::VariablesNeeded>() =>
                         {
                             interpolation = checkpoint.clone();
-                            input_variables =
+                            resolver.input_variables =
                                 Some(interpolation_variables(app, repo, &mut context).await?);
                         }
                         result => break result,
@@ -1595,226 +1591,28 @@ async fn load_config(
                         error.context(format!("CI configuration {path}"))
                     }
                 })?;
-                let mut children = Vec::new();
-                if let Some(mut include) = map.remove("include") {
-                    // A plain submitted document has no spec header to rewrite these fields.
-                    let mut literal_project_refs = root && submitted_literals;
-                    if literal_project_refs {
-                        include_strings(&mut include, Some(&["project", "ref"]), |value| {
-                            literal_project_refs &= !value.contains(['$', '%']);
-                        });
-                    }
-                    let tree = (!location.template && (!anonymous || external_repo.is_some()))
-                        .then_some(child_sha)
-                        .flatten()
-                        .map(|sha| (source_repo, sha));
-                    let mut include = Value::Sequence(
-                        rules
-                            .filter(
+                let children = match map.remove("include") {
+                    Some(include) => {
+                        resolver
+                            .resolve(
                                 app,
                                 &mut context,
-                                include_rules::Source {
+                                resolver::Parent {
                                     root: repo,
-                                    tree,
-                                    isolated: anonymous || location.template,
                                     root_sha: revisions.root,
-                                },
-                                include_entries(include)?,
-                            )
-                            .await?,
-                    );
-                    let mut needs_expansion = false;
-                    include_strings(&mut include, None, |value| {
-                        needs_expansion |= value.contains(['$', '%'])
-                    });
-                    if needs_expansion {
-                        let values = if anonymous {
-                            &anonymous_variables
-                        } else if location.template {
-                            if predefined_variables.is_none() {
-                                predefined_variables = Some(
-                                    include_variables(app, repo, &mut context)
-                                        .await?
-                                        .into_iter()
-                                        .map(|(key, value)| {
-                                            (
-                                                key.to_owned(),
-                                                inputs::ExpansionVariable::Plain(value),
-                                            )
-                                        })
-                                        .collect(),
-                                );
-                            }
-                            predefined_variables.as_ref().unwrap()
-                        } else {
-                            if input_variables.is_none() {
-                                input_variables =
-                                    Some(interpolation_variables(app, repo, &mut context).await?);
-                            }
-                            input_variables.as_ref().unwrap()
-                        };
-                        expand_include_variables(&mut include, values)?;
-                    }
-                    let declarations = patterns(include);
-                    // Only the inline document can prove the requester already saw this project path.
-                    if literal_project_refs
-                        && let Err(error) = &declarations
-                        && let Some(EmptyProjectRef(project)) = error.downcast_ref()
-                    {
-                        let project = project.to_ascii_lowercase();
-                        project_repo(app, context.actor, &project).await?;
-                        anyhow::bail!("Project `{project}` reference `` does not exist!");
-                    }
-                    for declaration in declarations? {
-                        let arguments = declaration.inputs;
-                        match declaration.source {
-                            Include::Local(pattern) => {
-                                ensure!(
-                                    !anonymous || location.external.is_some(),
-                                    "Local file `{pattern}` has no project context"
-                                );
-                                if pattern.contains('*') {
-                                    let re = wildcard(&pattern)?;
-                                    let files = match file_cache.entry(location.external.clone()) {
-                                        std::collections::hash_map::Entry::Occupied(entry) => {
-                                            entry.into_mut()
-                                        }
-                                        std::collections::hash_map::Entry::Vacant(entry) => entry
-                                            .insert(match child_sha {
-                                                Some(sha) => paths(source_repo, sha).await?,
-                                                None => Vec::new(),
-                                            }),
-                                    };
-                                    for file in files
-                                        .iter()
-                                        .filter(|file| *file != path && re.is_match(file))
-                                    {
-                                        ensure!(
-                                            limits.count + children.len() < MAX_INCLUDES,
-                                            "too many CI includes"
-                                        );
-                                        children.push(IncludedFile {
-                                            location: Location {
-                                                path: file.clone(),
-                                                external: location.external.clone(),
-                                                template: false,
-                                                remote: None,
-                                                anonymous,
-                                                artifact_job: None,
-                                            },
-                                            project: None,
-                                            inputs: arguments.clone(),
-                                        });
-                                    }
-                                } else {
-                                    children.push(IncludedFile {
-                                        location: Location {
-                                            path: pattern,
-                                            external: location.external.clone(),
-                                            template: false,
-                                            remote: None,
-                                            anonymous,
-                                            artifact_job: None,
-                                        },
-                                        project: None,
-                                        inputs: arguments,
-                                    });
-                                }
-                            }
-                            Include::Template(path) => children.push(IncludedFile {
-                                location: Location {
-                                    path,
-                                    external: location.external.clone(),
-                                    template: true,
-                                    remote: None,
-                                    anonymous,
-                                    artifact_job: None,
-                                },
-                                project: None,
-                                inputs: arguments,
-                            }),
-                            Include::Remote(remote) => children.push(IncludedFile {
-                                location: Location {
-                                    path: remote.label().to_string(),
-                                    external: None,
-                                    template: false,
-                                    remote: Some(remote),
-                                    anonymous,
-                                    artifact_job: None,
-                                },
-                                project: None,
-                                inputs: arguments,
-                            }),
-                            Include::Component(address) => children.push(
-                                component_file(
-                                    app,
-                                    &mut context,
-                                    &mut component_revisions,
+                                    source_repo,
+                                    child_sha,
                                     location,
-                                    address,
-                                    arguments,
-                                )
-                                .await?,
-                            ),
-                            Include::Artifact { path, job } => {
-                                ensure!(
-                                    !anonymous,
-                                    "remote includes cannot access pipeline artifacts"
-                                );
-                                children.push(IncludedFile {
-                                    location: Location {
-                                        path,
-                                        external: location.external.clone(),
-                                        template: false,
-                                        remote: None,
-                                        anonymous,
-                                        artifact_job: Some(job),
-                                    },
-                                    project: None,
-                                    inputs: arguments,
-                                });
-                            }
-                            Include::Project {
-                                project,
-                                reference,
-                                files,
-                            } => {
-                                let reference = reference.unwrap_or_else(|| "HEAD".to_owned());
-                                let source = project_source(
-                                    app,
-                                    if anonymous { "" } else { context.actor },
-                                    &project,
-                                    &reference,
                                     anonymous,
-                                    &mut sources,
-                                )
-                                .await?;
-                                children.extend(files.into_iter().map(|file| IncludedFile {
-                                    location: Location {
-                                        path: file,
-                                        external: Some(source.clone()),
-                                        template: false,
-                                        remote: None,
-                                        anonymous,
-                                        artifact_job: None,
-                                    },
-                                    project: Some(ProjectDeclaration {
-                                        display_parent: location.external.clone().map(Box::new),
-                                        display_anonymous: anonymous,
-                                        reference: reference.clone(),
-                                        component: None,
-                                    }),
-                                    inputs: arguments.clone(),
-                                }));
-                            }
-                        }
-                        ensure!(
-                            limits.count + children.len() <= MAX_INCLUDES,
-                            "too many CI includes"
-                        );
+                                    literal_project_refs: root && submitted_literals,
+                                },
+                                include,
+                                &mut limits,
+                            )
+                            .await?
                     }
-                }
-                limits.count += children.len();
+                    None => Vec::new(),
+                };
                 stack.push(Step::Merge(location.clone(), map));
                 if !children.is_empty() {
                     // GitLab registers this group of includes before loading any child.
@@ -1837,7 +1635,7 @@ async fn load_config(
     Ok(Some(Document {
         map: merged,
         included,
-        includes_filtered: rules.filtered,
+        includes_filtered: resolver.rules.filtered,
     }))
 }
 
