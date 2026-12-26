@@ -396,16 +396,24 @@ fn preserves_sparse_group_ids_and_rejects_personal_collisions() {
     let nested = |path: &'static str| [strict[0], strict[1], strict[2], "--parent", path];
     assert!(import("tree", 501, 502, &nested("lower")).status.success());
     // Renaming the same destination keeps the attachment valid.
-    sql("UPDATE namespaces SET path=CASE WHEN id=19 THEN 'renamed' ELSE path END,
-         full_path=regexp_replace(full_path,'^lower','renamed') WHERE 19=ANY(traversal_ids)");
+    sql(
+        "UPDATE namespaces SET path=CASE WHEN id=19 THEN 'renamed' ELSE path END,
+         full_path=regexp_replace(full_path,'^lower','renamed') WHERE 19=ANY(traversal_ids)",
+    );
     let renamed = snapshot();
-    assert!(import("tree", 501, 502, &nested("renamed")).status.success());
+    assert!(
+        import("tree", 501, 502, &nested("renamed"))
+            .status
+            .success()
+    );
     assert_eq!(snapshot(), renamed);
     // Move the complete imported subtree to another group owned by the same user.
-    sql("UPDATE namespaces SET parent_id=CASE WHEN id=501 THEN 101 ELSE parent_id END,
+    sql(
+        "UPDATE namespaces SET parent_id=CASE WHEN id=501 THEN 101 ELSE parent_id END,
          full_path=regexp_replace(full_path,'^renamed/','free/'),
          traversal_ids=array_replace(traversal_ids,19::bigint,101::bigint)
-         WHERE 501=ANY(traversal_ids)");
+         WHERE 501=ANY(traversal_ids)",
+    );
     assert_eq!(
         sql("SELECT full_path,traversal_ids FROM namespaces WHERE id=502"),
         "free/tree/leaf|{101,501,502}"
