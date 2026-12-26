@@ -42,6 +42,7 @@ mod home;
 mod job_actions;
 mod label_update;
 mod mr_list;
+mod multipart;
 pub(super) mod web_connection;
 mod wiki;
 pub(super) use mr_list::item::TaskCompletionStatus;
@@ -98,7 +99,7 @@ pub(crate) fn routes() -> Router<App> {
             "/cable",
             axum::routing::get(cable::upgrade).layer(Extension(cable::Updates::default())),
         )
-        .layer(DefaultBodyLimit::max(128 * 1024))
+        .layer(DefaultBodyLimit::max(multipart::BODY_LIMIT))
         .layer(Extension(schema))
 }
 
@@ -129,7 +130,7 @@ async fn execute(
     State(app): State<App>,
     Extension(schema): Extension<ApiSchema>,
     headers: HeaderMap,
-    Json(mut request): Json<BatchRequest>,
+    multipart::Payload(mut request): multipart::Payload,
 ) -> crate::access::WebResult<impl IntoResponse> {
     if matches!(&request, BatchRequest::Batch(batch) if batch.len() > MAX_BATCH_OPERATIONS) {
         return Err(super::bad_request(
@@ -3293,6 +3294,17 @@ impl Mutation {
         personal_access_tokens::rotate(ctx, input).await
     }
 
+    async fn design_management_upload(
+        &self,
+        ctx: &Context<'_>,
+        input: work_items::detail::designs::upload::DesignManagementUploadInput,
+    ) -> Option<work_items::detail::designs::upload::DesignManagementUploadPayload> {
+        mutation_payload(
+            ctx,
+            work_items::detail::designs::upload::save(ctx, input).await,
+        )
+    }
+
     async fn update_note(
         &self,
         ctx: &Context<'_>,
@@ -3307,6 +3319,14 @@ impl Mutation {
         input: work_items::detail::notes::DestroyNoteInput,
     ) -> Option<work_items::detail::notes::DestroyNotePayload> {
         mutation_payload(ctx, work_items::detail::notes::destroy(ctx, input).await)
+    }
+
+    async fn merge_request_set_subscription(
+        &self,
+        ctx: &Context<'_>,
+        input: mr_list::MergeRequestSetSubscriptionInput,
+    ) -> Option<mr_list::MergeRequestSetSubscriptionPayload> {
+        mutation_payload(ctx, mr_list::set_subscription(ctx, input).await)
     }
 
     async fn merge_request_set_reviewers(

@@ -48,3 +48,29 @@ echo 'Verified the host and HTTPS configurations and rejected invalid revisions.
         (.environment | .GITCRAB_TRIAL_SIGNUP=="true" and .FORGE_SSH_PUBLIC_PORT=="2223" and
             .FORGE_SSH_LISTEN=="0.0.0.0:2222" and .FORGE_NPM_ALLOW_PACKAGES_IN_MULTIPLE_PROJECTS=="true" and
             .FORGE_PACKAGES_PROTECTED_PACKAGES_DELETE=="true"))' >/dev/null
+
+# Git transport alone must not enable trial registration or publish the database.
+export GITCRAB_SSH_PORT=12122 DEPLOY_SSH_PORT=2223
+unset GITCRAB_SSH_BIND GITCRAB_SSH_PUBLIC_PORT
+git_ssh=("${compose[@]}" -f compose.host-ssh.yaml)
+"${git_ssh[@]}" config --environment | awk -f deploy/check-ssh-ports.awk
+"${git_ssh[@]}" --profile https config --format json | jq -e '
+    .services.db.ports == null and (.services["gitcrab-web"] |
+        (.ports|length)==2 and
+        any(.ports[]; .published=="12122" and .target==2222 and .host_ip=="127.0.0.1") and
+        any(.ports[]; .published=="13030" and .target==3030 and .host_ip=="127.0.0.1") and
+        (.environment | .GITCRAB_TRIAL_SIGNUP==null and .FORGE_SSH_PUBLIC_PORT=="12122" and
+            .FORGE_SSH_LISTEN=="0.0.0.0:2222" and .FORGE_PUBLIC_URL=="https://code.example.test"))' >/dev/null
+export GITCRAB_SSH_BIND=192.0.2.10 GITCRAB_SSH_PUBLIC_PORT=32022
+docker compose --env-file /dev/null -p test -f compose.hub.yaml -f compose.hub-ssh.yaml config --format json |
+    jq -e '.services.db.ports == null and (.services.app |
+        (.ports|length)==2 and .environment.FORGE_SSH_PUBLIC_PORT=="32022" and
+        any(.ports[]; .published=="12122" and .target==2222 and .host_ip=="192.0.2.10"))' >/dev/null
+for invalid in '' 0 -1 65536 ssh 12122 32022; do
+    if DEPLOY_SSH_PORT="$invalid" "${git_ssh[@]}" config --environment |
+        awk -f deploy/check-ssh-ports.awk 2>/dev/null; then
+        echo 'Accepted an invalid administrative or conflicting Git SSH port' >&2
+        exit 1
+    fi
+done
+echo 'Verified the opt-in Git SSH listener, advertised port and administrative separation.'

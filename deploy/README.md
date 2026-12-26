@@ -53,7 +53,7 @@ install -d -m 700 /etc/gitcrab
 install -o root -g root -m 0755 deploy/gitcrab-deploy /usr/local/sbin/gitcrab-deploy
 ```
 
-The default test limits are 512 MiB for the app and 320 MiB for PostgreSQL. Check available memory, CPU and disk space first. Set `GITCRAB_APP_MEMORY` or `GITCRAB_DB_MEMORY` in the host file to adjust the limits. Set `GITCRAB_HTTP_PORT` if port 3030 is taken. The application leaves both administrative and Git SSH ports untouched.
+The default test limits are 512 MiB for the app and 320 MiB for PostgreSQL. Check available memory, CPU and disk space first. Set `GITCRAB_APP_MEMORY` or `GITCRAB_DB_MEMORY` in the host file to adjust the limits. Set `GITCRAB_HTTP_PORT` if port 3030 is taken. By default the application leaves both administrative and Git SSH ports untouched. To enable Git transport without trial registration, follow the [SSH routing, identity and rollback guide](git-ssh.md).
 
 The image includes the [GitLab CE frontend](../docs/ce-assets.md). For an external asset package, place it in `/opt/gitcrab/ce-web` and grant read access to UID 10001. Run `bash deploy/test-host.sh` to check both proxy modes with and without the external package.
 
@@ -117,6 +117,11 @@ If the old server supports the current schema, select the last working checkout 
 ```bash
 cd /var/lib/gitcrab-deploy/current
 files=(-f compose.host.yaml)
+if [[ -f /etc/gitcrab/git-ssh ]]; then
+  files+=(-f compose.host-ssh.yaml)
+elif [[ -f /etc/gitcrab/public-trial ]]; then
+  files+=(-f compose.host-trial.yaml)
+fi
 if [[ -d /opt/gitcrab/ce-web ]]; then
   export FORGE_STOCK_ASSETS_DIR=/opt/gitcrab/ce-web
   files+=(-f compose.host-assets.yaml)
