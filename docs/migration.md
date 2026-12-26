@@ -382,6 +382,8 @@ Check `container_expiration_policy.status` before removing `--dry-run`. Only `en
 
 Restore the external Registry's blobs and metadata database separately. GitCrab issues authorization tokens for the Registry. Verify the signing certificate, repository and tag lists and download manifests, configurations and layers by both tag and digest. Test an owner, a read-only Reporter, an outsider and an anonymous client. A matching tag list alone cannot prove blob availability.
 
+Use the [nested Registry restore rehearsal](../tools/e8/registry-checkpoint.md) to check a moved tag, shared layers and a deleted manifest. Keep cleanup paused until the storage check and both isolated OCI client phases pass. The offline storage verdict alone leaves client verification outstanding.
+
 ## Import project records
 
 ### Webhooks
@@ -403,6 +405,14 @@ Use `import-issues` with NDJSON containing original issue IDs and `--users` for 
 For `closed` and `reopened` events, include the original `id` and `issue_id` under `resource_state_events`. Include the original `source_commit` as a full 40-digit Git object ID for commit-driven closures and explicit `null` for manual events. GitCrab records the source's statement of origin. Verify reachability separately in the repository snapshot. Require `source_merge_request_id` to be explicit `null` and `close_after_error_tracking_resolve` and `close_auto_resolve_prometheus_alert` to be `false`. Leave unknown values unknown and review the skipped counts. Never fill these fields by inference. Replaying a verified export can add commit-driven closures to existing manual-only history while preserving local note removals.
 
 REST uses local event IDs. Map old event URLs and check ordering for equal timestamps. Backfill requires that the existing event IDs still match the old receipt and that nobody added local events. Verify that a replay avoids duplicates.
+
+### Design annotations
+
+Pass `--design-archive` to `import-issues` with the extracted project export directory. Keep `project.design.bundle`, `lfs-objects.json`, `lfs-objects/` and the issue rows from a single snapshot. Include each design author, commenter, editor and resolver in the user map. The map assigns authorship. Grant project access separately and verify a confidential issue with both an authorized reader and a Guest.
+
+GitCrab validates image [DiffNotes](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/import_export/project/import_export.yml#L35-42) nested under `designs[].notes` against the design path, revision, Git parent and visible file. Check both the current and original positions after re-export. Replies must share the same two positions and resolution. Equal creation times within a thread require original note IDs. The target allocates local note and discussion IDs.
+
+Import stops on internal or system notes, nested activity events, fractional coordinates, changed revisions or inconsistent replies. Keep these records for separate review. Export of annotated issues requires the design LFS objects, unlocked discussions, recorded original coordinates and a verified Git parent. Pins created before migration 0362 remain readable. Their original coordinates were never recorded, so they block portable export.
 
 ### External merge request diffs
 
@@ -591,6 +601,92 @@ For historical variables, take `GET /api/v4/projects/:id/pipelines/:pipeline_id/
 GitCrab encrypts values and import records with the CI key. Back up that key and test rotation and restore. Confirm that an unchanged replay succeeds and a changed snapshot fails. Test REST read permissions. Historical values must stay out of Runner jobs and scheduler inputs.
 
 After restore, compare schedule owner, ref, time zone, inputs, variables and history. Confirm that disabled schedules enqueue nothing. Enable one controlled test schedule, let it become due and verify one new pipeline on the expected SHA, the next IID and the expected job output. Check again for duplicates on the following scheduler pass.
+
+## Freeze and validate one GitCrab node
+
+Use the current binary on a dedicated, current GitCrab database with its own public schema and repository directory. Run as the table owner. Plan enough time and temporary PostgreSQL space for two complete scans and sorts of the rows and two reads of the stored bytes. Keep the approved origin, checkpoint, hashes and decision record with your private manifest.
+
+1. Fence every route to the source and target. Disable service auto-restart. Drain existing HTTP, SSH and Runner requests, record running jobs and accepted deliveries, then stop the service and all CLI writers. Stop any direct database and storage writers, including replication into this database. Independently fence CE and Sidekiq, Runners, OCI registry, Pages, object stores, exports, mail and webhook receivers. A local command cannot verify those external fences. Check that running jobs cannot publish results elsewhere.
+2. With the existing database and storage settings, run the following command only when those fences have been verified.
+
+```sh
+gitcrab cutover --repos "$FORGE_REPOS" freeze --public-url "$FORGE_PUBLIC_URL" --external-fences-confirmed
+```
+
+The command requires the exclusive database lease and storage lock. It waits for Git writers, installs statement guards against inserts, updates, deletes and truncation, then records a checkpoint UUID and two matching database, queue and storage scans in one transaction. If it fails, keep the external fences in place. The command reports a hold only after commit. Retrieve a lost checkpoint ID with `SELECT checkpoint FROM public.forge_cutover`. While held, restarting `serve` or running a write CLI fails before migrations, cleanup and recovery. No application write, token touch, schedule, export, package cleanup, mail or webhook delivery is permitted. An offline backup carries the hold to a restored copy.
+
+Database monitoring, planner statistics and offline backups may continue. The database scan includes logical sequence state and excludes the three transient browser credential tables omitted by backup. Those tables are still guarded. The storage scan ignores regenerated hook launchers and empty staging directories. Never change sequences, run DDL, disable triggers or allow a separate process to mount the same storage for writes. Any changed watermark blocks validation and resume. Investigate against the approved snapshot while both sides remain fenced.
+
+3. Assign the returned UUID to `CHECKPOINT`. Verify and start the isolated validation listener on the target.
+
+```sh
+gitcrab cutover --repos "$FORGE_REPOS" verify --checkpoint "$CHECKPOINT"
+gitcrab cutover --repos "$FORGE_REPOS" validate --checkpoint "$CHECKPOINT" --listen 127.0.0.1:3030
+```
+
+Only authenticated GET and HEAD requests to `/api/v4/user` and `/api/v4/projects/:numeric_id` are available. Check a current credential, a revoked credential and a user without private project access. Check the returned project and Git URLs. This listener has no browser sessions, Git transports, GraphQL, LFS, uploads, package, registry, Runner or worker routes. At the isolated edge check the planned DNS answers, TLS certificate chain, redirects, callback and Registry origins against the approved manifest. Match the reported SSH host fingerprint to the pinned identity if SSH is enabled. Keep the real listeners isolated during these checks.
+
+4. Stop the validation process and run `verify` again. Reconcile all external effects using the procedure below. Record which active administrator owns the decision and the single target authorized to accept writes. On that target only, with the old source isolated, run
+
+```sh
+gitcrab cutover --repos "$FORGE_REPOS" resume --checkpoint "$CHECKPOINT" \
+  --public-url "$FORGE_PUBLIC_URL" --owner "$CUTOVER_OWNER" --source-isolated --edge-verified \
+  --receipts "$PRIVATE_DIR/receipts.json"
+```
+
+The flags attest to checks performed outside GitCrab. A changed origin or checkpoint, inactive owner, missing guard or drift blocks this operation. Resume removes the database hold atomically. It does not start a service or change routing. Start the selected target with the same public origin and run the authorized probes below. Keep the old source and any other restored copies fenced.
+
+### Reconcile jobs and deliveries
+
+Keep the service stopped and the external fences in place. Capture the pending work and receipt history on each side under its own checkpoint. Use a private working directory outside the repositories.
+
+```sh
+umask 077
+gitcrab cutover --repos "$FORGE_REPOS" effects --checkpoint "$CHECKPOINT" > "$PRIVATE_DIR/effects.json"
+cp "$PRIVATE_DIR/effects.json" "$PRIVATE_DIR/receipts.json"
+```
+
+The report orders records by destination class, queue ID and part. `source_id` is the event UUID for hooks, the message or job ID for notifications and jobs, or the schedule ID and occurrence. The part identifies a recipient within an integration event. Compare this identity, object, state and digest to the corresponding source record and private sink logs. A `wire` SHA-256 covers the exact outbound body. A `queue` digest covers the stored work before rendering. Keep these separate. Before this feature was installed, the server did not retain the exact bytes for previously attempted webhooks and mail. Use the original private journals and receiver records for that history.
+
+In `receipts.json` preserve each record and its order. Replace its `receiver` value according to the table. Use independent evidence from the isolated receiver or Runner. Record the evidence and operator approval alongside the report. The CLI checks identity and digest correspondence. It cannot authenticate a receiver's logs.
+
+| State | Required evidence and action |
+| --- | --- |
+| `scheduled`, `retry` | Use `release` after confirming the work has not run elsewhere. Compare the due time and job ID with the source. |
+| `in_flight` | Use `accounted` after stopping the old Runner and accounting for its output. The original job remains in place. |
+| `uncertain` | Use `accepted` only for an exact match of ID and outbound digest. This suppresses the matching queue item or recipient. Use `not_received` only for a confirmed negative. Remaining queue rows become eligible again. A hook whose queue row is already gone is recorded as failed and requires an explicit manual resend from its journal. |
+| `delivered`, `failed` | Verify the recorded acknowledgement or rejection. Leave `receiver` null. |
+
+Each non-null `receiver` is an object containing `destination`, `queue_id`, `part`, `source_id`, `payload_sha256` and `outcome`. The first five fields must match the effect. Do not copy a receipt between events. If any identity, content or outcome is unknown, keep both sides fenced. On a rollback to an older checkpoint, compare against all later acknowledgements before approving any release. Reconcile already executed jobs and scheduled work on an isolated authoritative copy before resuming. Never clear a queue or overwrite the checkpoint to force a match.
+
+The command requires the complete receipts file if any work is pending or uncertain. It compares all entries before applying decisions in the same transaction that removes the hold. It never contacts an external recipient. A rejected file leaves the checkpoint intact. Re-run the export, compare the rejected evidence and repeat resume with the corrected file.
+
+Queued project and system hooks retain their idempotency key and wire digest across an interrupted handoff. A receiver must deduplicate by that key. Thread and integration mail use a separate durable claim before invoking sendmail. A positive handoff records delivery and an explicit rejection follows the bounded retry policy. A timeout, signal or interrupted commit parks that message until reconciliation. Password resets and other synchronous mail have no replay queue. Fence their transports independently. Keep external chat and issue-tracker services isolated until their own receiver histories have been checked.
+
+## Compare effective access
+
+Use a disposable private project in nested groups. Map anonymous, outsider, direct Guest, inherited Reporter, direct Developer, direct Maintainer, inherited Owner and blocked identities to the aliases printed by the plan. Include a normal issue with an internal note and a separate confidential issue. Preserve the baseline before changing membership, and replay the same mutations on each independent copy.
+
+```sh
+python3 scripts/compare-effective-access.py --plan
+python3 scripts/compare-effective-access.py --source ce.json --converted converted.json --restored restored.json
+```
+
+Record one JSON document per phase with `provider` set to `gitlab-foss-19.6.2` for the source and `gitcrab` for each target, plus an `observations` array. Use each plan row exactly once and add the following fields.
+
+| Field | Observation |
+| --- | --- |
+| `actual` | `allow` or `deny` based on access to the intended object. A GraphQL null can represent denial even at HTTP 200. |
+| `status` | Numeric HTTP status or Git process exit code. Investigate transport and server failures separately. |
+| `representation` | Use `object` for JSON, `bytes` for downloads, `refs` for Git, `html` for cookie requests, `dom` for browser actions and `empty` for a verified 204 write. Use `masked` for a GraphQL null, `login` for a sign-in prompt and `denied` for rejected requests. For a protected tag, only classify a 400 response as denied when it identifies the protection rule. |
+| `effect` | `visible` or `hidden` for reads. For writes, verify `persisted` or `unchanged` from an independent account. |
+| `observer` | Alias of the independent reader for writes, otherwise JSON null. |
+
+Keep credentials, cookies, URLs, payloads and private client logs out of the evidence. Reuse the previously issued session, token, deploy key and LFS URL for the denial probes. Exercise protected branches and tags with both Developer and Maintainer accounts. Remove the Developer grant before a second write and retry the unchanged membership import. Expire the Guest grant and transfer the project outside the Reporter’s group. Confirm direct Maintainer access survives. On the source, check the unchanged membership export after revocation without reapplying grants.
+
+The comparator blocks incomplete coverage, unexpected access, unexplained denials, inconsistent effects and inconclusive responses. It reports status and representation differences separately. Review the provenance of each capture independently.
+
+The local `migration_rehearsal::access::compares_converted_and_independently_restored_access` server test runs these probes against real local transports, including a cookie-based web request. Set `FORGE_ACCESS_EVIDENCE_DIR` to a new directory outside the checkout to retain sanitized local rows. Use `--local --converted converted.json --restored restored.json` for that comparison. Local evidence omits rendered-browser rows. Candidate approval requires independent CE evidence and all browser observations for each phase.
 
 ## Rehearse cutover and rollback
 

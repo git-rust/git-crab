@@ -290,6 +290,8 @@ async fn next(app: &App) -> Result<bool> {
     let delivery: Option<Delivery> = sqlx::query_as(
         "SELECT d.* FROM integration_deliveries d JOIN integrations i ON i.id=d.integration_id
          WHERE d.available_at<=clock_timestamp()
+            AND NOT EXISTS (SELECT FROM delivery_effects e WHERE e.destination='integration_mail'
+                AND e.queue_id=d.id AND e.part=d.channel_index AND e.state<>'retry')
             AND NOT EXISTS (SELECT FROM integration_deliveries prev
                             WHERE prev.integration_id=d.integration_id AND prev.id<d.id)
          ORDER BY d.available_at,d.id LIMIT 1

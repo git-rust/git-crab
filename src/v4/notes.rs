@@ -223,7 +223,25 @@ impl Thread {
     }
 
     fn select(self, show_internal: bool) -> String {
-        format!("SELECT {} {}", self.columns(), self.from(show_internal))
+        // A reply can be local even when its parent was imported. Limit each
+        // lookup to a single receipt so PostgreSQL need not hash the project's
+        // entire import history to render one page of notes.
+        let receipt = match self {
+            ISSUE => {
+                "coalesce((SELECT true FROM gitlab_issue_note_imports
+                           WHERE target_project=$1 AND note_id=n.id LIMIT 1),false)"
+            }
+            REVIEW => {
+                "coalesce((SELECT true FROM gitlab_review_note_imports
+                           WHERE target_project=$1 AND comment_id=n.id LIMIT 1),false)"
+            }
+            ISSUE_DISCUSSION | ISSUE_ACTIVITY => "NULL::boolean",
+        };
+        format!(
+            "SELECT {receipt} AS has_import_receipt, {} {}",
+            self.columns(),
+            self.from(show_internal)
+        )
     }
 
     pub(super) fn validate(self, body: &str) -> WebResult<()> {
@@ -253,6 +271,8 @@ impl Thread {
 pub(super) struct Note {
     attributes: Value,
     #[sqlx(default)]
+    has_import_receipt: Option<bool>,
+    #[sqlx(default)]
     pub(super) editor: Option<Value>,
     id: i64,
     body: String,
@@ -269,12 +289,18 @@ impl Note {
         self.with_author(thread, project, iid, user(self.author_id, &self.author))
     }
     fn rest(&self, app: &App, thread: Thread, project: i64, iid: i64) -> Value {
-        self.with_author(
+        let mut note = self.with_author(
             thread,
             project,
             iid,
             super::profiles::basic(app, self.author_id, &self.author),
-        )
+        );
+        // Import receipts don't retain the note's original CE import source.
+        if self.has_import_receipt == Some(false) {
+            note["imported"] = json!(false);
+            note["imported_from"] = json!("none");
+        }
+        note
     }
     fn collection_item(&self, app: &App, thread: Thread, project: i64, iid: i64) -> Value {
         let mut note = self.rest(app, thread, project, iid);
