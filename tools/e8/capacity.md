@@ -254,6 +254,25 @@ downtime decision. Exit 0 applies only to this measured profile and selected
 target. The separate `e8_passed` field preserves the full exchange verdict.
 A capacity comparison can succeed while other compatibility requirements fail.
 
+### Prepare a redacted comparison
+
+Use the [Markdown exporter](capacity_table.py) to recompute the comparison
+from the same private inputs. It produces 60 operation rows, eight process
+and eight database rows, four shared cgroup windows, recovery times and
+verified acknowledgment counts. It keeps the first saturation signal and
+all missed thresholds. The exit codes above also apply to this command.
+Keep the table on exit 1. Exit 2 produces no report.
+
+```sh
+python3 -B tools/e8/capacity_table.py --input "$E8_LAB/b/results/final.json" \
+  --record "$PRIVATE/capacity.json" --evaluator "$E8_EXE" > "$PRIVATE/capacity.md"
+```
+
+Review the candidate and profile digests before sharing the table. Add
+reviewed descriptions of the CPU, RAM, storage, network and client versions
+separately. The exporter omits free text, run IDs and private ledgers.
+Keep both JSON inputs and all original samples private.
+
 Export the measured rows without raw logs, actor names or project URLs.
 
 ```sh

@@ -1,13 +1,17 @@
 """Offline controls. Neither an exchange nor a measured server result."""
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+import io
 from itertools import product
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import capacity as c
+import capacity_table
 
 
 def sampled_services(side):
@@ -113,6 +117,49 @@ class Capacity(unittest.TestCase):
 
     def evaluate(self):
         return c.assess(self.report, self.record, "e" * 64)
+
+    @patch("capacity.subprocess.run")
+    def test_public_tables_recompute_both_rounds_and_retain_failures(self, runner):
+        self.report["environment"]["clients"]["git"] = self.record["host"]["storage"] = "private|text"
+        observation = self.record["rounds"]["B"]["load"]
+        observation["cgroup"]["cpu_throttled"] = 1
+        observation["first_ms"] = {"cpu_throttled": 4500}
+        runner.return_value.returncode = 1  # Other E8 requirements are still open.
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            source, record = root / "input.json", root / "record.json"
+            source.write_text(json.dumps(client_input(self.report)))
+            self.record["input_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+
+            def export(expected):
+                record.write_text(json.dumps(self.record))
+                runner.return_value.stdout = json.dumps(self.report)
+                out = io.StringIO()
+                args = ["capacity_table.py", "--input", str(source), "--record", str(record), "--evaluator", sys.executable]
+                with patch.object(sys, "argv", args), redirect_stdout(out), redirect_stderr(io.StringIO()):
+                    self.assertEqual(capacity_table.main(), expected)
+                return out.getvalue()
+
+            table = export(0)
+            for secret in ("private|text", self.report["run_id"], "f" * 64, "1" * 64, str(root)):
+                self.assertNotIn(secret, table)
+            for field in ("within_profile", "E8 evaluation failed", c.PROFILE_SHA, "c" * 64, self.record["input_sha256"],
+                          "B load was cpu_throttled at 4500 ms", "freeze_and_storage_ms", "Verified acknowledgments"):
+                self.assertIn(field, table)
+            rows = [line.strip("| ").split(" | ") for line in table.splitlines() if line.startswith(("| A ", "| B "))]
+            ops = [r for r in rows if r[1] in c.counts("load")]
+            self.assertCountEqual([tuple(r[:3]) for r in ops], product("AB", c.counts("load"), c.SIDES))
+            self.assertEqual(sum(r[1] == "ci.pipeline" and r[-1] == "2" for r in ops), 4)
+            resources = [r for r in rows if r[1] in c.WINDOWS]
+            self.assertCountEqual([tuple(r[:3]) for r in resources if r[2] in c.SIDES],
+                                  list(product("AB", c.WINDOWS, c.SIDES)) * 2)
+            self.assertCountEqual([tuple(r[:2]) for r in resources if r[2] not in c.SIDES], product("AB", c.WINDOWS))
+            self.record["target_ms"] = None
+            self.assertIn("open", export(1))
+            self.report["rounds"]["B"]["load"]["forge"]["git.https.clone"]["p95_ms"] = 12
+            self.assertIn("B.git.https.clone.p95_ms", export(1))
+            source.write_bytes(source.read_bytes() + b" ")
+            self.assertEqual(export(2), "")
 
     def test_profile_preserves_integer_types_and_accepts_browser_affinity(self):
         profile = self.report["environment"]["profile"]
