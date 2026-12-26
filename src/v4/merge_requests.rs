@@ -255,7 +255,12 @@ pub(super) async fn detail(
     Path((id, iid)): Path<(String, i64)>,
     Query(query): Query<DetailOptions>,
 ) -> WebResult<Json<Value>> {
-    let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let actor = super::viewer(&app, &headers).await?;
+    let project = match super::readable_project(&app, &actor, &id, true).await {
+        Err(error) if actor.is_empty() => return Err(super::project_error(error)),
+        result => result?,
+    };
+    let (project, repo) = super::open_repository(&app, actor, project)?;
     let row = find_row(&app, project.id, iid).await?;
     // Read the rebase state before the diff so a completed poll sees the
     // version recorded by the push worker.
