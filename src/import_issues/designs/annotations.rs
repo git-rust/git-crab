@@ -278,3 +278,48 @@ impl Thread {
         Ok(())
     }
 }
+
+#[test]
+fn portable_design_notes_without_ids_need_unambiguous_history() {
+    use serde_json::json;
+
+    let first = "2026-03-01T10:00:00Z";
+    let last = "2026-03-01T10:01:00Z";
+    let parent = "0".repeat(40);
+    let path = "designs/issue-5/image.png";
+    let position = json!({"position_type":"image","new_path":path,"old_path":null,
+        "head_sha":"c".repeat(40),"base_sha":parent,"start_sha":parent,
+        "x":12,"y":1,"width":100,"height":120});
+    let note = json!({"project_id":2,"noteable_type":"DesignManagement::Design",
+        "type":"DiffNote","author_id":1,"author":{"name":"Not a mapping"},
+        "system":false,"discussion_id":"e".repeat(40),"position":position,
+        "original_position":position,"created_at":first,"updated_at":last,"note":"First"});
+    let read = |reply: Value, event: &str| -> Result<Thread> {
+        let mut design: super::Design =
+            serde_json::from_value(json!({"iid":8,"project_id":2,"filename":"image.png"}))?;
+        let mut version: Version =
+            serde_json::from_value(json!({"sha":"c".repeat(40),"created_at":first,
+            "author_id":1,"actions":[{"event":event,"design":design}]}))?;
+        version.parent = parent.clone();
+        design.notes = vec![reply, note.clone()];
+        let mut threads = BTreeMap::new();
+        let users = BTreeMap::from([(1, "mapped".to_string())]);
+        Thread::collect(&mut design, 5, &users, &mut BTreeSet::new(), &mut threads)?;
+        let mut thread = threads.pop_first().unwrap().1;
+        thread.verify(&[version])?;
+        Ok(thread)
+    };
+    let mut reply = note.clone();
+    reply["note"] = json!("Reply");
+    assert!(read(reply.clone(), "creation").is_err());
+    reply["created_at"] = json!(last);
+    let thread = read(reply.clone(), "creation").unwrap();
+    assert_eq!(thread.notes[0].body, "First");
+    assert_eq!(thread.notes[0].author.username, "mapped");
+    assert_eq!(thread.notes[1].body, "Reply");
+    assert!(read(reply.clone(), "deletion").is_err());
+    reply["position"]["x"] = json!(17);
+    assert!(read(reply.clone(), "creation").is_err());
+    reply["position"]["x"] = json!(12.1);
+    assert!(read(reply, "creation").is_err());
+}
