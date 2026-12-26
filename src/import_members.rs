@@ -361,7 +361,7 @@ pub async fn apply(
                 let role=match level {20=>"reader",30=>"writer",40=>"maintainer",_=>bail!("unsupported project level")};
                 sqlx::query("INSERT INTO members(project_id,username,role,expires_at) SELECT $1,$2,$3,$4
                     WHERE NOT EXISTS(SELECT FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1 AND n.personal_owner=$2)
-                    ON CONFLICT(project_id,username) DO UPDATE SET role=excluded.role,expires_at=excluded.expires_at
+                    ON CONFLICT(project_id,username) DO UPDATE SET role=excluded.role,expires_at=excluded.expires_at,created_by_id=NULL
                     WHERE NOT forge_membership_active(members.expires_at)")
                     .bind(id).bind(&name).bind(role).bind(expires_at).execute(&mut *conn).await?
             }

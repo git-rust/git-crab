@@ -123,19 +123,32 @@ def project(client, ids, phase):
     if not valid or detail.get("builds_access_level") != "disabled":
         return None
     root = f"/projects/{pid}"
-    uid = ids.get("auth.reader")
+    uid, owner = ids.get("auth.reader"), ids.get("auth.owner")
+
+    def granted_by_owner(member):
+        creator = member.get("created_by")
+        return (positive(owner) and positive(uid) and uid != owner
+                and member.get("id") == uid and member.get("access_level") == 20
+                and isinstance(creator, dict) and positive(creator.get("id")) and creator["id"] == owner
+                and creator.get("username") == client.user and "email" not in creator and "is_admin" not in creator)
+
     if phase == "seed":
         client.api("projects.outsider", "GET", root, actor="reader", expect=(404,))
         client.api("issues.outsider", "POST", root + "/issues", actor="reader",
                    body={"title": "Denied"}, expect=(404,))
-        if positive(uid) and uid != ids.get("auth.owner"):
-            client.api("projects.grant", "POST", root + "/members", expect=(201,),
-                       body={"user_id": uid, "access_level": 20})
+        if positive(uid) and uid != owner:
+            granted = record(client, "projects.grant", "POST", root + "/members", expect=(201,),
+                             body={"user_id": uid, "access_level": 20})
+            client.check("projects.grant.creator", granted_by_owner(granted))
         else:
             client.skip("projects.grant", "Missing distinct reader ID")
     _, members = client.api("projects.members", "GET", root + "/members/all")
-    client.check("projects.reporter", positive(uid) and any(
-        m.get("id") == uid and m.get("access_level") == 20 for m in rows(members)))
+    reporters = [m for m in rows(members) if m.get("id") == uid]
+    inherited = [m for m in rows(members) if m.get("id") == owner]
+    client.check("projects.reporter", positive(uid) and len(reporters) == 1 and reporters[0].get("access_level") == 20)
+    client.check("projects.reporter.creator", len(reporters) == 1 and granted_by_owner(reporters[0]))
+    client.check("projects.owner.inherited", positive(owner) and len(inherited) == 1
+                 and inherited[0].get("access_level") == 50 and "created_by" not in inherited[0])
     reader = record(client, "projects.allowed", "GET", root, actor="reader")
     client.check("projects.reader.id", reader.get("id") == pid)
     client.api("projects.denied", "PUT", root, actor="reader", expect=(403,),

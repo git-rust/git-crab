@@ -38,7 +38,9 @@ class Fixture:
                               "description": workload.DESCRIPTION, "builds_access_level": "disabled"},
             "projects.allowed": {"id": 6},
             "projects.repeat": {"id": 6, "description": workload.DESCRIPTION},
-            "projects.members": [{"id": 2, "access_level": 20}],
+            "projects.grant": {"id": 2, "access_level": 20, "created_by": {"id": 1, "username": self.user}},
+            "projects.members": [{"id": 2, "access_level": 20, "created_by": {"id": 1, "username": self.user}},
+                                 {"id": 1, "access_level": 50}],
             "labels.create": {"id": 7},
             "labels.read": {"id": 7, "name": workload.LABEL, "color": "#336699"},
             "issues.next": {"iid": 2},
@@ -111,12 +113,19 @@ class TestWorkload(unittest.TestCase):
         self.assertEqual(manifest.read_bytes(), saved)
 
     def test_replay_flags_corruption_and_continues(self):
+        self.client.responses["projects.grant"]["created_by"] = None
         self.seed()
+        self.assertFalse(self.client.checks["projects.grant.creator"])
+        self.assertTrue(self.client.checks["projects.reporter.creator"])
         replay = Fixture()
+        replay.responses["projects.members"][0]["created_by"] = {"id": 2, "username": replay.reader}
+        replay.responses["projects.members"][1]["created_by"] = None
         replay.responses["issues.read"]["id"] = 32
         replay.responses["mr.note.inherited"] = []
         replay.responses["issues.page.2"] = [{"iid": 1}]
         workload.run(replay, self.workdir, "replay")
+        self.assertFalse(replay.checks["projects.reporter.creator"])
+        self.assertFalse(replay.checks["projects.owner.inherited"])
         self.assertFalse(replay.checks["issues.inherited"])
         self.assertFalse(replay.checks["mr.note.preserved"])
         self.assertFalse(replay.checks["issues.page.2.iid"])

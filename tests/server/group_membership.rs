@@ -173,6 +173,340 @@ fn project_member_dates_follow_direct_and_inherited_grants() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
+fn project_members_retain_the_granting_user_after_a_role_change() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let lead = GitAccount::create(&db, root.path(), &base, "lead");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let api = Api::new(&base, &owner);
+    let maintainer = Api::new(&base, &lead);
+    let peer = Api::new(&base, &reader);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Private group","path":"private-group","visibility":"private"}),
+    );
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private"}),
+    );
+    let path = format!("/api/v4/projects/{}/members", project["id"]);
+    let owner_id = api.get("/api/v4/user")["id"].clone();
+    let lead_id = maintainer.get("/api/v4/user")["id"].clone();
+    let id = peer.get("/api/v4/user")["id"].clone();
+    let member = format!("{path}/{id}");
+    let effective = format!("{path}/all/{id}");
+    let all = format!("{path}/all?query=reader");
+    let first = api.post(&path, json!({"user_id":lead_id,"access_level":40}));
+    peer.expect("GET", &all, None, 404);
+    let today = chrono::Utc::now().date_naive().to_string();
+    let dated = api.post(
+        &path,
+        json!({"user_id":id,"access_level":20,"expires_at":today}),
+    );
+    assert_eq!(dated["expires_at"], today);
+    assert_eq!(dated["created_by"]["id"], owner_id);
+    api.expect("GET", &member, None, 404);
+    api.expect("GET", &effective, None, 404);
+    peer.expect("GET", &all, None, 404);
+    let grant = maintainer.post(&path, json!({"user_id":id,"access_level":20}));
+    let listed = api.get(&all);
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    let edited = api.put(&member, json!({"access_level":30}));
+    let detail = peer.get(&effective);
+    assert_eq!(detail["access_level"], 30);
+    assert_eq!(first["created_by"]["id"], owner_id);
+    for row in [&grant, &listed[0], &edited, &detail, &api.get(&member)] {
+        assert_eq!(row["id"], id);
+        assert_eq!(row["created_by"]["id"], lead_id);
+        assert_eq!(row["created_by"]["username"], "lead");
+        assert_eq!(row["created_by"]["web_url"], format!("{base}/lead"));
+        assert!(row["created_by"].get("email").is_none());
+    }
+    let sql = |statement: &str| {
+        checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            statement,
+        ]));
+    };
+    sql(
+        "UPDATE accounts SET primary_email='lead@example.test',public_email='lead@example.test',
+         login_locked_until=statement_timestamp()+INTERVAL '1 hour' WHERE username='lead'",
+    );
+    let creator = &peer.get(&effective)["created_by"];
+    assert_eq!(creator["public_email"], "lead@example.test");
+    assert_eq!(creator["locked"], true);
+    sql("UPDATE accounts SET blocked=true,login_locked_until=NULL WHERE username='lead'");
+    assert!(api.get(&effective).get("created_by").is_none());
+    sql("UPDATE accounts SET blocked=false WHERE username='lead'");
+    assert_eq!(api.get(&member)["created_by"]["id"], lead_id);
+
+    sql("UPDATE members SET expires_at=CURRENT_DATE-1 WHERE username='reader'");
+    peer.expect("GET", &effective, None, 404);
+    let new = api.post(&path, json!({"user_id":id,"access_level":20}));
+    assert_eq!(new["created_by"]["id"], owner_id);
+    assert_eq!(api.get(&effective)["created_by"]["id"], owner_id);
+
+    api.expect("DELETE", &member, None, 204);
+    peer.expect("GET", &effective, None, 404);
+    let start = std::sync::Barrier::new(2);
+    let compete = |actor: Api<'_>| {
+        start.wait();
+        actor
+            .send("POST", &path, Some(json!({"user_id":id,"access_level":20})))
+            .0
+    };
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| compete(api));
+        let b = compete(maintainer);
+        (a.join().unwrap(), b)
+    });
+    let winner = match (a, b) {
+        (201, 409) => &owner_id,
+        (409, 201) => &lead_id,
+        status => panic!("unexpected grant statuses {status:?}"),
+    };
+    assert_eq!(&api.get(&effective)["created_by"]["id"], winner);
+
+    // In CE a higher group role overrides only the effective access level.
+    api.expect("DELETE", &member, None, 204);
+    let direct = maintainer.post(&path, json!({"user_id":id,"access_level":20}));
+    api.post(
+        &format!("/api/v4/groups/{}/members", group["id"]),
+        json!({"user_id":id,"access_level":40}),
+    );
+    assert_eq!(api.get(&member)["access_level"], 20);
+    for row in [&api.get(&effective), &api.get(&all)[0]] {
+        assert_eq!(row["access_level"], 40);
+        assert_eq!(row["created_by"]["id"], lead_id);
+        assert_eq!(row["created_at"], direct["created_at"]);
+    }
+    sql("UPDATE members SET expires_at=CURRENT_DATE-1 WHERE username='reader'");
+    api.expect("GET", &member, None, 404);
+    let inherited = api.get(&effective);
+    assert_eq!(inherited["access_level"], 40);
+    assert!(inherited.get("created_by").is_none());
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_member_creator_follows_grants_not_readers_or_editors() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let accounts =
+        ["owner", "editor", "reader"].map(|name| GitAccount::create(&db, root.path(), &base, name));
+    let [owner, editor, reader] = accounts.each_ref().map(|user| Api::new(&base, user));
+    let sql = |statement: &str| {
+        checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            statement,
+        ]));
+    };
+    sql("UPDATE accounts SET display_name='Original Grantor',
+         primary_email='hidden@example.test' WHERE username='owner'");
+    let group = owner.post(
+        "/api/v4/groups",
+        json!({"name":"Private group","path":"private-group","visibility":"private"}),
+    );
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private"}),
+    );
+    let members = format!("/api/v4/projects/{}/members", project["id"]);
+    let id = reader.get("/api/v4/user")["id"].clone();
+    let direct = format!("{members}/{id}");
+    let effective = format!("{members}/all/{id}");
+    let grant = json!({"user_id":id,"access_level":20});
+    reader.expect("GET", &direct, None, 404);
+    let added = owner.post(&members, grant.clone());
+    let creator = &added["created_by"];
+    assert_eq!(creator["id"], owner.get("/api/v4/user")["id"]);
+    assert_eq!(creator["name"], "Original Grantor");
+    assert_eq!(creator["username"], "owner");
+    assert_eq!(creator["web_url"], format!("{base}/owner"));
+    assert!(creator.get("email").is_none());
+    assert!(creator.get("is_admin").is_none());
+    assert!(creator["public_email"].is_null());
+    for path in [&members, &format!("{members}/all")] {
+        assert_eq!(reader.get(&format!("{path}?query=reader")), json!([added]));
+    }
+    assert_eq!(reader.get(&effective), added);
+    let edit = json!({"access_level":30});
+    reader.expect("PUT", &direct, Some(edit.clone()), 403);
+    owner.post(&members, json!({"username":"editor","access_level":40}));
+    editor.expect("POST", &members, Some(grant.clone()), 409);
+    assert_eq!(editor.get(&direct), added);
+    for _ in 0..2 {
+        let changed = editor.put(&direct, edit.clone());
+        assert_eq!(&changed["created_by"], creator);
+        assert_eq!(changed["created_at"], added["created_at"]);
+    }
+    let old_api = "/api/projects/private-group/sample/members/reader";
+    let level = json!({"role":"reader"});
+    editor.expect("PUT", old_api, Some(level.clone()), 204);
+    assert_eq!(&reader.get(&effective)["created_by"], creator);
+
+    editor.expect("DELETE", &direct, None, 204);
+    reader.expect("GET", &effective, None, 404);
+    let readded = editor.post(&members, grant);
+    assert_eq!(
+        readded["created_by"]["id"],
+        editor.get("/api/v4/user")["id"]
+    );
+    sql(
+        "UPDATE members SET expires_at='2000-01-01',created_at='1999-01-01T00:00:00Z'
+         WHERE username='reader'",
+    );
+    owner.expect("GET", &direct, None, 404);
+    owner.expect("PUT", old_api, Some(level), 204);
+    let renewed = reader.get(&direct);
+    assert_eq!(&renewed["created_by"], creator);
+    assert_ne!(renewed["created_at"], "1999-01-01T00:00:00.000Z");
+
+    // A row from a pre-attribution installation has no known grantor.
+    owner.expect("DELETE", &direct, None, 204);
+    sql("INSERT INTO members(project_id,username,role)
+         SELECT id,'reader','reader' FROM projects WHERE name='sample'");
+    assert!(editor.put(&direct, edit).get("created_by").is_none());
+    assert!(reader.get(&effective).get("created_by").is_none());
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_member_creator_masks_private_group_bot_name() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let accounts =
+        ["owner", "reader"].map(|name| GitAccount::create(&db, root.path(), &base, name));
+    let [owner, reader] = accounts.each_ref().map(|user| Api::new(&base, user));
+    let group = owner.post(
+        "/api/v4/groups",
+        json!({"name":"Private group","path":"private-group","visibility":"private"}),
+    );
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private"}),
+    );
+    let issued = owner.post(
+        &format!("/api/v4/groups/{}/access_tokens", group["id"]),
+        json!({"name":"Group manager","scopes":["api"],"access_level":40,
+            "expires_at":chrono::Utc::now().date_naive() + chrono::Days::new(7)}),
+    );
+    let manager = GitAccount::with_token(
+        root.path(),
+        &base,
+        "manager",
+        issued["token"].as_str().unwrap(),
+    );
+    let manager = Api::new(&base, &manager);
+    let members = format!("/api/v4/projects/{}/members", project["id"]);
+    let id = reader.get("/api/v4/user")["id"].clone();
+    let body = json!({"user_id":id,"access_level":20});
+    let created = manager.post(&members, body.clone());
+    assert_eq!(created["created_by"]["id"], issued["user_id"]);
+    assert_eq!(created["created_by"]["name"], "Group manager");
+    let path = format!("{members}/all/{id}");
+    let from_project = reader.get(&path);
+    assert_eq!(from_project["created_by"]["id"], issued["user_id"]);
+    assert_eq!(from_project["created_by"]["name"], "****");
+    owner.post(&format!("/api/v4/groups/{}/members", group["id"]), body);
+    assert_eq!(reader.get(&path)["created_by"]["name"], "Group manager");
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn project_members_upgrade_without_inventing_a_grantor() {
+    use sqlx::{Connection, PgConnection};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut older = gitcrab_schema::migrator();
+    older.migrations.to_mut().retain(|m| m.version < 364);
+    older.run(&mut conn).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO accounts(username,token_digest) SELECT name,sha256(name::bytea)
+            FROM (VALUES ('owner'), ('reader'), ('issuer')) AS u(name);
+         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
+         INSERT INTO members(project_id,username,role,created_at)
+            SELECT id,'reader','reader','2024-01-02T03:04:05Z' FROM projects;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let preview = db
+        .forge()
+        .args([
+            "import-repository",
+            "--owner",
+            "owner",
+            "--name",
+            "fixture",
+            "--source",
+        ])
+        .arg(root.path().join("nonexistent"))
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(!preview.status.success());
+    assert!(String::from_utf8_lossy(&preview.stderr).contains("target schema is missing"));
+    let pending: bool =
+        sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM _sqlx_migrations WHERE version=364)")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert!(pending);
+    checked(db.forge().args(["create-user", "fresh"]));
+    let intact = "SELECT created_by_id IS NULL AND created_at='2024-01-02T03:04:05Z'
+        AND role='reader' AND expires_at IS NULL FROM members WHERE username='reader'";
+    assert!(
+        sqlx::query_scalar::<_, bool>(intact)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+    );
+    sqlx::raw_sql(
+        "UPDATE members SET created_by_id=(SELECT api_id FROM accounts WHERE username='issuer');
+         DELETE FROM namespaces WHERE personal_owner='issuer';
+         UPDATE accounts SET username='changed' WHERE username='issuer';",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let issuer: String = sqlx::query_scalar(
+        "SELECT a.username FROM members m JOIN accounts a ON a.api_id=m.created_by_id",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(issuer, "changed");
+    sqlx::raw_sql(
+        "DELETE FROM accounts WHERE username='changed';
+         INSERT INTO accounts(username,token_digest) VALUES('issuer',sha256('issuer'::bytea));",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>(intact)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
 fn deleting_group_membership_cascades_unless_subresources_are_skipped() {
     let root = tempfile::Builder::new()
         .prefix("forge-membership-")

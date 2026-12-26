@@ -29,7 +29,7 @@ pub(super) fn basic(app: &App, id: i64, username: &str) -> Value {
         "avatar_url":format!("{}api/v4/users/{id}/avatar",app.origin),"web_url":format!("{}{username}",app.origin)})
 }
 
-fn public_account(
+pub(super) fn public_account(
     app: &App,
     id: i64,
     username: &str,
