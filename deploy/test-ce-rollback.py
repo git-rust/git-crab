@@ -19,7 +19,7 @@ import threading
 import time
 
 BASE = "migration_rehearsal::rollback::replay_confirmed_writes_after_a_crash"
-CASES = {"baseline": BASE}
+CASES = {"baseline": BASE, "expanded": BASE + "_two_projects"}
 PIN = "gitlab/gitlab-ce:19.6.2-ce.0@sha256:926ff73d53698c1e3724e65a8be5cc980bd18104f87db6d8d461c6f7a84d7bba"
 IMAGE = "sha256:f0e3d703314267518b87f9b46d8065c51e4023d7769f255c1471d16a15922831"
 VERSION = ("19.6.2", "1d622aeef06")
