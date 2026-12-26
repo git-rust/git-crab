@@ -112,6 +112,41 @@ fn snippet_comments_and_discussions_share_visibility_and_storage() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn non_incident_project_issues_report_unknown_severity() {
+    with_project(|owner, reader, project| {
+        let listing = format!("{project}/issues");
+        reader.expect("GET", &listing, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        for kind in ["issue", "task"] {
+            let created = owner.post(
+                &listing,
+                json!({"title":"Ordinary work","issue_type":kind,"severity":"high"}),
+            );
+            let path = format!("{listing}/{}", created["iid"]);
+            let check = |row: &Value| {
+                assert_eq!(row["id"], created["id"]);
+                assert_eq!(row["issue_type"], kind);
+                assert_eq!(row["severity"], "UNKNOWN");
+            };
+            check(&created);
+            check(&reader.get(&path));
+            check(&owner.put(&path, json!({"title":"Updated work","severity":"critical"})));
+            check(&reader.get(&path));
+        }
+        let rows = owner.get(&listing);
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row["severity"], "UNKNOWN");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_note_type_and_resolution_match_through_both_paths() {
     with_project(|api, _, project| {
         let issue = issue(api, project);
