@@ -3,30 +3,18 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
-import shlex
-import shutil
 import tempfile
 
 import gitlab
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
+
 import smoke
+from merge_support import merge_tree_gate, submit_merge
 from work_item_session import password, sign_in
 
 
 def exercise(root):
-    scripts=root/"bin"
-    scripts.mkdir()
-    arm,held,resume=(root/name for name in ("armed","held","release"))
-    q=lambda path:shlex.quote(str(path))
-    wrapper=scripts/"git"
-    wrapper.write_text(f"""#!/bin/sh
-if [ "$3" = merge-tree ] && [ -f {q(arm)} ]; then
-    touch {q(held)}
-    for i in $(seq 1 450); do [ -f {q(resume)} ] && break; sleep .025; done
-fi
-exec {q(shutil.which("git"))} "$@"
-""")
-    wrapper.chmod(0o700)
+    scripts, arm, held, resume = merge_tree_gate(root)
     env=os.environ|{"PATH":str(scripts)+":"+os.environ["PATH"],"GIT_AUTHOR_NAME":"A","GIT_COMMITTER_NAME":"A",
                     "GIT_AUTHOR_EMAIL":"a@test.invalid","GIT_COMMITTER_EMAIL":"a@test.invalid"}
     with smoke.cluster(root,env) as db:
@@ -81,31 +69,32 @@ exec {q(shutil.which("git"))} "$@"
             assert retained(explicit).squash_on_merge
             with sync_playwright() as playwright:
                 chromium=playwright.chromium.launch(executable_path=os.environ["CHROMIUM"])
-                page=chromium.new_page()
+                page=chromium.new_page(locale="en-US")
                 sign_in(page,base,"owner",password(env,"owner"))
                 page.goto(project.web_url+"/-/settings/merge_requests")
                 page.locator('label[for="project_project_setting_attributes_squash_option_always"]').click()
                 with page.expect_navigation():
                     page.get_by_test_id("save-merge-request-changes-button").click()
                 assert project.mergerequests.get(automatic.iid).squash_on_merge and admin.projects.get(project.id).squash_option=="always"
-                page.goto(explicit.web_url)
-                page.locator("#strategy-box").wait_for()
-                assert page.get_by_label("Merge method").input_value()=="squash"
-                assert page.get_by_label("Merge method").is_disabled()
-                page.get_by_label("Squash commit message").fill("Browser result")
-                page.get_by_role("button",name="Merge").click()
-                page.locator(".mr-detail-summary .mr-state-merged").wait_for()
+                expect(page.locator("#project_project_setting_attributes_squash_option_always")).to_be_checked()
+                submit_merge(page, explicit.web_url, head, squash=True, required=True, squash_message="Browser result")
                 chromium.close()
             merged=retained(explicit)
-            assert project.commits.get(merged.squash_commit_sha).title=="Browser result"
+            assert merged.state=="merged" and merged.squash_on_merge
+            assert project.branches.get("feature").commit["id"]==head
+            assert project.branches.get("preference").commit["id"]==merged.squash_commit_sha==merged.merge_commit_sha
+            commit=project.commits.get(merged.squash_commit_sha)
+            assert commit.title=="Browser result" and commit.parent_ids==[initial]
             assert accept(automatic,{"squash":False})[0]==405
             assert accept(automatic,{"strategy":"merge_commit"})[0]==405
-            arm.touch()
+            arm.write_text(f"{initial} {head}")
             with ThreadPoolExecutor(1) as threads:
                 pending=threads.submit(accept,automatic,{})
                 try:
                     smoke.wait_for(held.exists,service,root/"app.log")
+                    assert not pending.done() and project.branches.get("automatic").commit["id"]==initial
                     policy("never")
+                    assert not pending.done(), "merge returned before the policy change took effect"
                 finally:resume.touch()
                 assert pending.result()[0]==405
             assert project.branches.get("automatic").commit["id"]==initial and retained(automatic).state=="opened"

@@ -1,11 +1,14 @@
 """Offline behavior checks for the two phases of the REST workload."""
 
+from contextlib import nullcontext
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import bench
 import workload
 
 
@@ -38,19 +41,25 @@ class Fixture:
                               "description": workload.DESCRIPTION, "builds_access_level": "disabled"},
             "projects.allowed": {"id": 6},
             "projects.repeat": {"id": 6, "description": workload.DESCRIPTION},
-            "projects.members": [{"id": 2, "access_level": 20}],
+            "projects.grant": {"id": 2, "access_level": 20, "created_by": {"id": 1, "username": self.user}},
+            "projects.members": [{"id": 2, "access_level": 20, "created_by": {"id": 1, "username": self.user}},
+                                 {"id": 1, "access_level": 50}],
             "labels.create": {"id": 7},
             "labels.read": {"id": 7, "name": workload.LABEL, "color": "#336699"},
-            "issues.next": {"iid": 2},
+            "issues.next": {"id": 32, "iid": 2},
             "issues.page.1": [{"iid": 1}],
-            "issues.page.2": [{"iid": 2}],
+            "issues.page.2": [{"id": 32, "iid": 2}],
             "issues.page.3": [],
         })
+        for case in ("projects.create", "projects.read", "projects.allowed", "projects.repeat"):
+            self.responses[case].update(builds_access_level="disabled", jobs_enabled=False)
         for key, title in (("issues", "Verify guide"), ("mr", "Review guide")):
             item = {"id": 31, "iid": 1, "title": title, "project_id": 6, "state": "opened",
                     "labels": [workload.LABEL], "source_branch": "topic", "target_branch": "main"}
             for op in ("create", "read", "repeat", "reopen"):
                 self.responses[key + "." + op] = item.copy()
+            if key == "mr":
+                self.responses["mr.read"]["author"] = self.responses["auth.owner"].copy()
             self.responses[key + ".close"] = {"state": "closed"}
             note = {"id": 72, "body": "Confirmed before exchange", "author": {"username": self.reader}}
             self.responses[key + ".note.add"] = note
@@ -82,6 +91,32 @@ class TestWorkload(unittest.TestCase):
     def seed(self):
         workload.run(self.client, self.workdir, "seed")
 
+    def test_seed_pair_shares_pat_expiry_across_utc_midnight(self):
+        dates = {"ce": [], "rust": []}
+
+        def provision(base, admin, method, path, body, timeout):
+            if path == "/users":
+                return 201, {}, {"id": 1, "username": body["username"]}
+            dates[base].append(body["expires_at"])
+            return 201, {}, {"token": body["name"]}
+
+        def application(root, env, with_process):
+            (root / "app.log").write_text("SSH listening on 127.0.0.1:22\n")
+            return nullcontext(("rust", Mock()))
+
+        before = datetime(2027, 12, 31, 23, 59, tzinfo=timezone.utc)
+        after = datetime(2028, 1, 1, tzinfo=timezone.utc)
+        data = {"runs": {label: bench.record(phase) for phase, labels in bench.compare.PAIRS.items()
+                         for label in labels}}
+        with (patch("client.datetime.datetime") as clock, patch("client.request", provision),
+              patch("bench.smoke.cluster", return_value=nullcontext("dsn")),
+              patch("bench.smoke.run", return_value=Mock(stdout=b"seed")),
+              patch("bench.smoke.application", application), patch("bench.puma"), patch("bench.exercise"),
+              patch("bench.save"), patch("bench.exchange.fence"), patch("bench.run_b"), patch("bench.run_c")):
+            clock.now.side_effect = [before, after]
+            bench.run(Mock(url="ce"), self.workdir, "seed", 4, data)
+        self.assertEqual(dates, {"ce": ["2028-01-02"] * 3, "rust": ["2028-01-02"] * 3})
+
     def test_seed_and_replay(self):
         self.seed()
         self.git.assert_called_once_with(self.client, self.workdir, "swap-lab/sample", "seed")
@@ -108,20 +143,52 @@ class TestWorkload(unittest.TestCase):
         self.assertEqual([k for k, v in replay.checks.items() if not v], [])
         self.assertIn("auth.revoked.denied", replay.calls)
         self.assertFalse({"groups.create", "projects.grant", "auth.revoke", "issues.create"} & replay.calls.keys())
+
+        # Simulate a replacement row with the original project IID.
+        replaced = Fixture()
+        replaced.responses.update(replay.responses)
+        replaced.responses["issues.page.2"] = [{"id": 99, "iid": 2}]
+        workload.run(replaced, self.workdir, "replay")
+        self.assertEqual(replaced.calls, replay.calls)
+        self.assertEqual([k for k, v in replaced.checks.items() if not v], ["issues.page.2.iid"])
+        self.assertEqual(replaced.skips, {})
         self.assertEqual(manifest.read_bytes(), saved)
 
     def test_replay_flags_corruption_and_continues(self):
+        self.client.responses["projects.grant"]["created_by"] = None
         self.seed()
+        self.assertFalse(self.client.checks["projects.grant.creator"])
+        self.assertTrue(self.client.checks["projects.reporter.creator"])
         replay = Fixture()
+        replay.responses["projects.members"][0]["created_by"] = {"id": 2, "username": replay.reader}
+        replay.responses["projects.members"][1]["created_by"] = None
         replay.responses["issues.read"]["id"] = 32
         replay.responses["mr.note.inherited"] = []
         replay.responses["issues.page.2"] = [{"iid": 1}]
         workload.run(replay, self.workdir, "replay")
+        self.assertFalse(replay.checks["projects.reporter.creator"])
+        self.assertFalse(replay.checks["projects.owner.inherited"])
         self.assertFalse(replay.checks["issues.inherited"])
         self.assertFalse(replay.checks["mr.note.preserved"])
         self.assertFalse(replay.checks["issues.page.2.iid"])
         self.assertFalse(replay.checks["issues.sequence"])
         self.assertIn("mr.repeat", replay.calls)
+
+    def test_mr_reader_cannot_replace_the_owner_as_author(self):
+        reader_id = self.client.responses["auth.reader"]["id"]
+        self.client.responses["mr.read"]["author"]["id"] = reader_id
+        self.seed()
+        self.assertEqual(self.client.calls["mr.read"][3], "reader")
+        self.assertEqual([k for k, v in self.client.checks.items() if not v], ["mr.inherited"])
+        for author in ({"id": reader_id, "username": self.client.user},
+                       {"id": True, "username": self.client.user},
+                       {"id": 1, "username": self.client.reader}, None):
+            replay = Fixture()
+            replay.responses["mr.read"]["author"] = author
+            workload.run(replay, self.workdir, "replay")
+            self.assertFalse(replay.checks["mr.inherited"])
+            self.assertTrue(replay.checks["issues.inherited"])
+            self.assertTrue(replay.checks["mr.persisted"])
 
     def test_missing_manifest_is_not_a_new_seed(self):
         workload.run(self.client, self.workdir, "replay")
@@ -142,6 +209,22 @@ class TestWorkload(unittest.TestCase):
         self.seed()
         self.git.assert_not_called()
         self.assertIn("git", self.client.skips)
+
+    def test_disabled_jobs_must_be_explicit_for_every_project_response(self):
+        for phase in ("seed", "replay"):
+            for case in ("projects.create", "projects.read", "projects.allowed", "projects.repeat"):
+                if case == "projects.create" and phase == "replay":
+                    continue
+                for value in ("absent", True, None, 0, "false"):
+                    with self.subTest(phase=phase, case=case, value=value):
+                        client = Fixture()
+                        if value == "absent":
+                            del client.responses[case]["jobs_enabled"]
+                        else:
+                            client.responses[case]["jobs_enabled"] = value
+                        ids = {"auth.owner": 1, "auth.reader": 2, "groups.id": 5, "projects.id": 6}
+                        self.assertIsNone(workload.project(client, ids, phase))
+                        self.assertFalse(client.checks["projects.ci.disabled"])
 
     def test_missing_topic_does_not_skip_issues(self):
         self.git.return_value = False

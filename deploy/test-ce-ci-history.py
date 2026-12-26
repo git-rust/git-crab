@@ -1,8 +1,13 @@
 """Offline negative controls for isolated CI history capture and replay."""
+from contextlib import nullcontext
 from copy import deepcopy
+import gzip
 from hashlib import sha256
+import json
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +19,18 @@ def fixture():
     job = {"id": 10, "status": "success", "tag": True, "ref": history.TAG, "artifacts": [archive]}
     return {"project_id": 8, "partition_id": 100, "id": 11, "iid": 2, "tag": True, "sha": "a" * 40,
             "ref": history.TAG, "status": "success", "jobs": [job]}
+
+
+def junit_fixture():
+    source = fixture()
+    archive, = source["jobs"][0]["artifacts"]
+    archive["locked"] = 77
+    archive["expires_at"] = "2026-01-05T03:04:05.123456Z"
+    source["jobs"][0]["artifacts"].append({
+        "id": 15, "type": 4, "format": 3, "store": 1, "locked": 77, "expires_at": "2026-01-05T03:04:06Z",
+        "size": len(history.JUNIT), "sha256": sha256(history.JUNIT).hexdigest(),
+    })
+    return source
 
 
 class Capture(unittest.TestCase):
@@ -54,18 +71,80 @@ class Capture(unittest.TestCase):
             self.assertEqual((folder / "15.bin").read_bytes(), history.TRACE)
             self.assertNotIn("unarchived_trace", job)
 
+    def test_junit_must_match_the_export_and_stay_separate_from_the_missing_archive(self):
+        def stage(source, folder, body=history.JUNIT):
+            return history.stage_files(source, folder, 8, "a" * 40, 10, b"sample", history.TRACE, junit=body)
+
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            self.assertEqual(stage(junit_fixture(), folder), 14)
+            self.assertFalse((folder / "14.bin").exists())
+            self.assertEqual((folder / "15.bin").read_bytes(), history.JUNIT)
+            self.assertIn(b'<testcase ', gzip.decompress(history.JUNIT))
+            with self.assertRaises(ValueError):
+                stage(fixture(), folder)
+            with self.assertRaises(ValueError):
+                stage(junit_fixture(), folder, history.JUNIT[:-1] + b"!")
+            for bad in ({"format": 2}, {"sha256": "0" * 64}, {"id": 14}, {"expires_at": None},
+                        {"expires_at": "2026-01-05T03:04:05.123456Z"}):
+                source = junit_fixture()
+                source["jobs"][0]["artifacts"][1].update(bad)
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    stage(source, folder)
+
+    def test_coordinator_upload_keeps_the_archive_and_report_formats_distinct(self):
+        with patch.dict(sys.modules, smoke=SimpleNamespace()), \
+                patch.object(sys, "path", [str(history.ROOT / "tests"), *sys.path]):
+            from ci_job_protocol import upload_archive
+
+        for junit, payload, name, mime in (
+            (True, history.JUNIT, b'junit.xml.gz', b'application/gzip'),
+            (False, b'sample', b'artifacts.zip', b'application/zip'),
+        ):
+            with patch("urllib.request.urlopen", return_value=nullcontext(SimpleNamespace(status=201))) as send:
+                self.assertEqual(upload_archive("http://127.0.0.1:1", 10, "fixture", payload, junit=junit), 201)
+                request, = send.call_args.args
+                self.assertIn(b'filename="' + name + b'"\r\nContent-Type: ' + mime + b'\r\n\r\n' + payload,
+                              request.data)
+
     def test_missing_or_different_blocker_is_not_a_valid_control(self):
-        failed = {"passed": False, "counts": {"jobs": 1, "pipelines": 1, "artifacts": 1},
+        expected = {"jobs": 1, "pipelines": 1, "artifacts": 2, "new_pipelines": 1,
+                    "unarchived_traces": 1, "locked_artifacts": 2}
+        failed = {"passed": False, "counts": expected,
                   "blockers": {"missing_artifact": 1}, "examples": [{"reason": "missing_artifact", "source_id": 14}]}
-        history.check_preflight(failed, 1, 14, 1)
+        history.check_preflight(failed, 1, 14, expected)
         for key, value in (("passed", True), ("examples", []), ("blockers", {"wrong_source_project": 1}),
                            ("counts", {"jobs": 0})):
             with self.assertRaises(ValueError):
-                history.check_preflight(failed | {key: value}, 1, 14, 1)
+                history.check_preflight(failed | {key: value}, 1, 14, expected)
         accepted = failed | {"passed": True, "blockers": {}, "examples": []}
-        history.check_preflight(accepted, 0, None, 1)
+        history.check_preflight(accepted, 0, None, expected)
         with self.assertRaises(ValueError):
-            history.check_preflight(accepted, 1, None, 1)
+            history.check_preflight(accepted, 1, None, expected)
+
+    def test_preflight_matches_trace_metadata_and_retention_with_the_export(self):
+        codes = {"locked": 77, "unlocked": 1}
+        job, = junit_fixture()["jobs"]
+        job["artifacts"].extend([{"type": 2}, {"type": 3}])
+        expected = {"jobs": 1, "pipelines": 1, "new_pipelines": 1, "artifacts": 4,
+                    "archived_traces": 1, "skipped_metadata": 1, "locked_artifacts": 2}
+        self.assertEqual(history.preflight_counts(job, codes), expected)
+        report = {"passed": True, "counts": expected, "blockers": {}, "examples": []}
+        history.check_preflight(report, 0, None, expected)
+        for change in ({"jobs": True}, {"archived_traces": 0}, {"unarchived_traces": 1},
+                       {"skipped_metadata": 0}, {"locked_artifacts": 1}, {"new_pipelines": 0}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                history.check_preflight(report | {"counts": expected | change}, 0, None, expected)
+        job["artifacts"][0]["locked"] = 1
+        with self.assertRaises(ValueError):
+            history.preflight_counts(job, codes)
+        job["artifacts"][1]["locked"] = 1
+        job["artifacts"] = job["artifacts"][:2]
+        job["unarchived_trace"] = {}
+        self.assertEqual(history.preflight_counts(job, codes), {
+            "jobs": 1, "pipelines": 1, "new_pipelines": 1, "artifacts": 2,
+            "unarchived_traces": 1, "unlocked_artifacts": 2,
+        })
 
     def test_receipt_must_keep_source_ids_and_exact_counts(self):
         source = fixture()
@@ -77,6 +156,165 @@ class Capture(unittest.TestCase):
             edited["pipelines"][0][field] = None
             with self.assertRaises(ValueError):
                 history.receipt(source, edited, "matched")
+
+    def exercise_target(self, fault=None):
+        # The simulated importer can repair a damaged snapshot. A check only
+        # after a matched receipt would miss each of these restore failures.
+        source = junit_fixture()
+        source["jobs"][0]["unarchived_trace"] = {}
+        timestamp = "2026-01-02T03:04:05Z"
+        source.update(created_at=timestamp, updated_at=timestamp, started_at=timestamp, finished_at=timestamp)
+        job, = source["jobs"]
+        job.update(name="proof", stage="test", created_at=timestamp, started_at=timestamp,
+                   finished_at=timestamp, artifacts_expire_at="2026-01-05T03:04:06Z")
+        pipeline = {key: value for key, value in source.items() if key != "jobs"}
+        phase = None
+        deleted = False
+        self.events = []
+
+        def cli(command, *args, **kwargs):
+            nonlocal phase
+            if command == "psql":
+                if "ci_job_artifacts" in args[-1]:
+                    rows = [[10, "archive", "2026-01-05T04:04:05.123456+01:00", True, False],
+                            [10, "junit", "2026-01-05T03:04:06+00:00", True, False]]
+                    if phase == "restored" and fault == "lost_lock":
+                        rows[0][3] = False
+                    if phase == "restored" and fault == "released":
+                        rows[1][4] = True
+                    if phase == "restored" and fault == "archive_expiry":
+                        rows[0][2] = "2026-01-05T03:04:05.123455Z"
+                    if phase == "restored" and fault == "junit_expiry":
+                        rows[1][2] = None
+                    return SimpleNamespace(stdout=json.dumps(rows))
+                if phase == "matched" and fault == "delivery":
+                    return SimpleNamespace(stdout=b"1|1|1|0")
+                return SimpleNamespace(stdout=b"1|1|0|0" if phase else b"0|0|0|0")
+            if args[0] == "restore":
+                phase = "restored"
+            elif args[0] == "import-ci-history" and "--preflight" in args:
+                ready = (Path(work) / "files/14.bin").exists()
+                counts = {"jobs": 1, "pipelines": 1, "new_pipelines": 1, "artifacts": 2,
+                          "unarchived_traces": 1, "locked_artifacts": 2}
+                report = {"passed": ready, "counts": counts, "blockers": {} if ready else {"missing_artifact": 1},
+                          "examples": [] if ready else [{"reason": "missing_artifact", "source_id": 14}]}
+                return SimpleNamespace(stdout=json.dumps(report), returncode=0 if ready else 1)
+            elif args[0] == "import-ci-history":
+                phase = "matched" if phase else "imported"
+                self.events.append(phase)
+                row = {"source_id": 11, "target_id": 11, "action": phase, "jobs": {"10": 10}}
+                report = {"pipelines": [row], "skipped_junit": 0, "skipped_metadata": 0}
+                return SimpleNamespace(stdout=json.dumps(report))
+            return SimpleNamespace(stdout=b'{"snapshot_sha256":"fixture"}', returncode=0)
+
+        def wire(base, token, path, **kwargs):
+            nonlocal deleted
+            if kwargs.get("method") == "DELETE":
+                self.assertTrue(path.endswith("/jobs/10/artifacts"))
+                self.assertEqual(kwargs.get("expected"), 204)
+                self.events.append("delete")
+                deleted = True
+                return None
+            if deleted and "/artifacts" in path:
+                self.assertEqual(kwargs.get("expected"), 404)
+                if fault == "resurrected" and self.events.count("matched") == 3 and path.endswith("junit"):
+                    raise ValueError("report reappeared")
+                self.events.append("gone-" + path.split("/")[-1])
+                return b""
+            if path.endswith("/artifacts?file_type=junit"):
+                return b"incorrect" if phase == "restored" and fault == "junit" else history.JUNIT
+            if path.endswith("/artifacts"):
+                return b"corrupt" if phase == "restored" and fault == "archive" else b"sample"
+            if path.endswith("/trace"):
+                if deleted:
+                    self.events.append("trace-retained")
+                    return b"" if fault == "lost_trace" else history.TRACE
+                return b"" if phase == "restored" and fault == "trace" else history.TRACE
+            if path.endswith("/jobs"):
+                return [job | {"pipeline": pipeline}]
+            if path.endswith("/jobs/10"):
+                return job | {"pipeline": pipeline, "id": 11 if phase == "restored" and fault == "job_detail" else 10}
+            self.events.append("read-" + phase)
+            return pipeline | {"iid": 99} if phase == "restored" and fault == "identity" else pipeline
+
+        def api(base, path, auth=None, method="GET"):
+            if path == "/api/v4/user":
+                self.assertIsNotNone(auth)
+                if phase == "restored" and fault == "invalid_outsider":
+                    return 401, b""
+                if phase == "restored" and fault == "wrong_outsider":
+                    return 200, b'{"username":"owner"}'
+                return 200, b'{"username":"outsider"}'
+            unexpected = {
+                ("GET", False, ""): "outsider",
+                ("GET", False, "/artifacts?file_type=junit"): "outsider_junit",
+                ("GET", True, "/trace"): "anonymous_trace",
+                ("GET", True, "/artifacts"): "anonymous_zip",
+                ("GET", True, "/artifacts?file_type=junit"): "anonymous_junit",
+                ("POST", False, "/play"): "play",
+            }
+            key = method, auth is None, path.removeprefix("/api/v4/projects/8/jobs/10")
+            if phase == "restored" and fault and unexpected.get(key) == fault:
+                return 200, b"unexpected access"
+            if auth is None:
+                return 401, b""
+            return (404, b"") if method == "GET" else (403, b"Imported CI history cannot be executed")
+
+        smoke = SimpleNamespace(run=cli, api=api, cluster=lambda *_: nullcontext("fixture"),
+                                application=lambda *_: nullcontext("fixture"))
+        with tempfile.TemporaryDirectory() as work, patch("builtins.print"), \
+                patch.dict(sys.modules, ci_migration_drain=SimpleNamespace(smoke=smoke, wire=wire)):
+            (Path(work) / "files").mkdir()
+            (Path(work) / "files/artifact-locks.json").write_text('{"locked":77,"unlocked":1}')
+            history.target(Path(work), {}, source, 14, b"sample")
+
+    def test_inspect_before_replay_and_after_each_restart(self):
+        self.exercise_target()
+        absent = ["gone-artifacts", "gone-artifacts?file_type=junit", "trace-retained"]
+        self.assertEqual(self.events, ["imported", "read-imported", "matched", "read-matched",
+                                       "read-restored", "matched", "read-matched", "delete", *absent, "matched", *absent])
+        for fault in ("identity", "job_detail", "archive", "trace", "outsider", "play", "junit", "outsider_junit",
+                      "anonymous_junit", "anonymous_zip", "anonymous_trace", "invalid_outsider", "wrong_outsider",
+                      "archive_expiry", "junit_expiry", "lost_lock", "released"):
+            with self.subTest(fault=fault):
+                with self.assertRaises(ValueError):
+                    self.exercise_target(fault)
+                self.assertEqual(self.events[-1], "read-restored")
+                self.assertEqual(self.events.count("matched"), 1)
+        for fault in ("resurrected", "lost_trace"):
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                self.exercise_target(fault)
+            self.assertIn("delete", self.events)
+
+    def test_matched_receipt_cannot_hide_an_additional_delivery(self):
+        with self.assertRaises(ValueError):
+            self.exercise_target("delivery")
+        self.assertEqual(self.events, ["imported", "read-imported", "matched"])
+
+    def test_api_must_preserve_job_parent_dates_and_expiry(self):
+        created = "2026-01-02T03:04:05.123456+00:00"
+        finished = "2026-01-02T03:04:07Z"
+        source = fixture() | {"created_at": created, "updated_at": finished, "started_at": None,
+                              "finished_at": finished}
+        job, = source["jobs"]
+        job.update(name="proof", stage="test", created_at=created, started_at=created,
+                   finished_at=finished, artifacts_expire_at="2026-02-01T03:04:07Z")
+        pipeline = {key: value for key, value in source.items() if key != "jobs"}
+        saved = deepcopy(job) | {"pipeline": deepcopy(pipeline)}
+        pipeline["created_at"] = "2026-01-02T04:04:05.123456+01:00"
+        history.check_history(source, pipeline, saved)
+        for field, value in (("iid", 3), ("project_id", 9), ("tag", 1), ("started_at", created),
+                             ("created_at", "2026-01-02T03:04:05.123455Z"), ("updated_at", created)):
+            with self.assertRaises(ValueError):
+                history.check_history(source, pipeline | {field: value}, saved)
+        for field, value in (("status", "running"), ("started_at", None), ("artifacts_expire_at", None),
+                             ("finished_at", "2026-01-02T03:04:07"), ("pipeline", pipeline | {"id": 13})):
+            with self.assertRaises(ValueError):
+                history.check_history(source, pipeline, saved | {field: value})
+        job["artifacts_expire_at"] = None
+        history.check_history(source, pipeline, saved | {"artifacts_expire_at": None})
+        with self.assertRaises(ValueError):
+            history.check_history(source, pipeline, saved)
 
 
 if __name__ == "__main__":

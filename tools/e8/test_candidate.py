@@ -1,12 +1,39 @@
 """Small synthetic contracts exercise the decision without a live exchange."""
+from copy import deepcopy
+import hashlib
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import candidate
+
+
+def access_evidence(bound):
+    comparator = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/compare-effective-access.py"))
+    evidence = {"candidate": bound.copy()}
+    for phase in ("source", "converted", "restored"):
+        observations = []
+        for case, allowed in comparator["plan"]().items():
+            _, transport, action = case
+            row = comparator["expected"](phase, case, allowed)
+            git = transport in ("git_http", "ssh")
+            write = action in comparator["WRITES"]
+            status = (0 if allowed else 128) if git else (200 if allowed else 403)
+            if write and allowed and not git:
+                status = 201
+            observations.append(dict(row, actual=row["expected"], status=status,
+                                     representation=comparator["VISIBLE_FORM"][transport] if allowed else "denied",
+                                     effect=("persisted" if allowed else "unchanged") if write
+                                     else ("visible" if allowed else "hidden"),
+                                     observer="owner" if write else None))
+        provider = "gitlab-foss-19.6.2" if phase == "source" else "gitcrab"
+        evidence[phase] = {"provider": provider, "observations": observations}
+    return evidence
 
 
 class Evidence(unittest.TestCase):
@@ -15,28 +42,307 @@ class Evidence(unittest.TestCase):
             return {"state": {side: {"origin": name, "projects": [1], "marker": {"id": 2}}
                               for side, name in (("ce", ce), ("forge", forge))}}
 
+        manifests = {"ce_to_forge": "c" * 64, "forge_to_ce": "d" * 64}
+        exchange = {name: {"direct": {"source_sha256": sha}} for name, sha in manifests.items()}
+        exchange.update(checkpoint={"attempt": "e" * 32, "fence_start_ms": 1000, "freeze_and_storage_ms": 2,
+                                    "dump_and_direct_ms": 1, "conversion_ms": 1},
+                        resume={"attempt": "e" * 32, "reads_verified_ms": 1005, "writes_verified_ms": 1010,
+                                "conversion_and_restart_ms": 1}, round_b="completed")
         self.raw = {
+            "exchange": exchange, "error": "",
             "run_id": "e7aa55",
             "environment": {"ce": {"revision": candidate.CE},
                             "forge": {"revision": "a" * 40, "sha256": "b" * 64},
                             "clients": {"runner": "19.6.0"}},
             "rounds": {"A": state("left", "right"), "B": state("right", "left")}}
         self.bound = candidate.identity(self.raw)
+        self.recovery = {"target_ms": 10, "initial_copy_ms": 50}
+        for count, phase in enumerate(("before_writes", "after_writes"), 1):
+            ledgers = {}
+            for name in manifests:
+                ids = [candidate.digest([name, i]) for i in range(count)]
+                ledgers[name] = {key: ids.copy() for key in ("accepted", "recovered", "rolled_back")}
+            self.recovery[phase] = {"rollback_ms": count * 5, "acknowledgments": ledgers}
         self.receipt = {"candidate": self.bound, "input_sha256": candidate.digest(self.raw),
-                        "started": 1, "finished": 2, "expires": 4}
+                        "effective_access": access_evidence(self.bound),
+                        "started": 1, "finished": 2, "expires": 4, "recovery": self.recovery}
         self.report = {"run_id": "e7aa55", "failures": [], "passed": True,
+                       "error": "", "environment": deepcopy(self.raw["environment"]), "exchange": deepcopy(exchange),
                        "transfer_modes": {"ce_to_forge": "direct", "forge_to_ce": "direct"},
-                       "budgets": {"A": {"passed": True}, "B": {"passed": True}},
-                       "recovery": {"interval": {"ms": 5}, "verified_manifest_sql_sha256": {"ce": "c" * 64}},
-                       "coverage": {"missing": []}}
+                       "budgets": {key: {"passed": True, "misses": []} for key in "AB"},
+                       "recovery": {"interval": {"fence_to_reads_ms": 5, "fence_to_writes_ms": 10},
+                                    "verified_manifest_sql_sha256": manifests},
+                       "coverage": {"missing": [], "inventory": {"rest": {"contracts": {"GET /": {}}}}}}
         self.rows = [("rest", "GET /", "covered", "covered", "read", "guest", 200, "cli")]
 
     def admit(self, now=3):
         return candidate.check_identity(self.raw, self.receipt, now)
 
+    def verdict(self):
+        return candidate.summary(self.report, self.admit(), self.rows, self.rows, self.recovery,
+                                 self.receipt["effective_access"])
+
     def test_matched(self):
-        result = candidate.summary(self.report, self.admit(), self.rows, self.rows)
+        result = self.verdict()
         self.assertEqual(result["verdict"], "GO")
+        self.assertEqual(dict(result["rounds"]["B"]), {"covered": 1, "missing": 0, "failed": 0, "skipped": 0})
+        timing = result["recovery"]
+        self.assertEqual(timing["fence_to_writes_ms"], 10)
+        self.assertEqual(timing["before_writes"]["rollback_ms"], 5)
+        self.assertEqual(timing["after_writes"]["verified_acknowledgments"]["forge_to_ce"], 2)
+        self.assertNotIn(candidate.digest(["forge_to_ce", 0]), json.dumps(result))
+
+    def test_no_credit_for_legacy_receipt_or_unmeasured_target(self):
+        self.assertEqual(candidate.summary(self.report, self.bound, self.rows, self.rows,
+                                           access=self.receipt["effective_access"])["verdict"], "NO-GO")
+        for target, expected in ((None, "open"), (9, "missed")):
+            self.recovery["target_ms"] = target
+            result = self.verdict()
+            self.assertEqual(result["verdict"], "NO-GO")
+            self.assertEqual(result["recovery"]["downtime"], expected)
+
+    def test_missing_manifest_inconsistent_interval_or_wrong_checkpoint(self):
+        saved = self.report["recovery"]
+        for field, value in (
+            ("verified_manifest_sql_sha256", {"ce_to_forge": "c" * 64}),
+            ("verified_manifest_sql_sha256", {"ce_to_forge": "c" * 64, "forge_to_ce": "a" * 64}),
+            ("verified_manifest_sql_sha256", {"ce_to_forge": "d" * 64, "forge_to_ce": "c" * 64}),
+            ("interval", {"fence_to_reads_ms": 5, "fence_to_writes_ms": 5}),
+            ("interval", {"fence_to_reads_ms": True, "fence_to_writes_ms": 5}),
+            ("interval", None),
+        ):
+            self.report["recovery"] = {**saved, field: value}
+            self.assertEqual(self.verdict()["verdict"], "NO-GO")
+
+    def test_candidate_requires_the_same_attempt_and_observed_recovery_interval(self):
+        exchange = self.report["exchange"]
+        for field, change in (
+            ("checkpoint", {"attempt": "z" * 32}),
+            ("checkpoint", {"fence_start_ms": 999}),
+            ("resume", {"attempt": "f" * 32}),
+            ("resume", {"reads_verified_ms": 1006}),
+            ("resume", {"writes_verified_ms": 1011}),
+            ("resume", {"writes_verified_ms": None}),
+        ):
+            with self.subTest(field=field, change=change), patch.dict(exchange[field], change):
+                result = self.verdict()
+                self.assertEqual(result["verdict"], "NO-GO")
+                self.assertEqual(result["recovery"], {"downtime": "unverified"})
+        with patch.dict(exchange, {"round_b": "interrupted"}):
+            self.assertEqual(self.verdict()["verdict"], "NO-GO")
+
+    def test_driver_error_cannot_disappear_or_accompany_a_success(self):
+        self.raw["error"] = "driver-step"
+        self.receipt["input_sha256"] = candidate.digest(self.raw)
+        with self.assertRaises(ValueError):
+            self.evaluate_receipt()
+        self.report["error"] = self.raw["error"]
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertNotIn("driver-step", json.dumps(result))
+
+    def test_both_rollbacks_preserve_every_acknowledgment(self):
+        for phase in ("before_writes", "after_writes"):
+            for direction in ("ce_to_forge", "forge_to_ce"):
+                for key in ("accepted", "recovered", "rolled_back"):
+                    with self.subTest(phase=phase, direction=direction, key=key):
+                        broken = deepcopy(self.recovery)
+                        broken[phase]["acknowledgments"][direction][key].pop()
+                        result = candidate.summary(self.report, self.bound, self.rows, self.rows, broken,
+                                                   self.receipt["effective_access"])
+                        self.assertEqual(result["verdict"], "NO-GO")
+        # Even a self-consistent trial must retain the old writes and prove a new one.
+        trial = self.recovery["after_writes"]["acknowledgments"]["ce_to_forge"]
+        for values in trial.values():
+            values[0] = candidate.digest(["replacement"])
+        self.assertEqual(self.verdict()["verdict"], "NO-GO")
+        self.recovery["after_writes"] = deepcopy(self.recovery["before_writes"])
+        self.assertEqual(self.verdict()["verdict"], "NO-GO")
+
+    def test_same_logical_write_still_needs_two_independent_readbacks(self):
+        for phase in ("before_writes", "after_writes"):
+            for ledger in self.recovery[phase]["acknowledgments"].values():
+                for entries in ledger.values():
+                    entries[0] = candidate.digest({"id": "issue-1-title", "value": "Ready"})
+        self.assertEqual(self.verdict()["verdict"], "GO")
+        trial = self.recovery["after_writes"]["acknowledgments"]["forge_to_ce"]
+        trial["rolled_back"][0] = candidate.digest({"id": "issue-1-title", "value": "Draft"})
+        self.assertEqual(self.verdict()["verdict"], "NO-GO")
+
+    def test_an_absent_trial_or_rollback_time_blocks_recovery(self):
+        for phase in ("before_writes", "after_writes"):
+            for replacement in (None, {"rollback_ms": 0}, {"rollback_ms": False}):
+                trial = self.recovery[phase]
+                with patch.dict(self.recovery, {phase: None if replacement is None else {**trial, **replacement}}):
+                    self.assertEqual(self.verdict()["verdict"], "NO-GO")
+
+    def test_budget_miss_or_skipped_round_overrules_a_pass_bit(self):
+        for change in ({"misses": ["A.ci"]}, {"skipped": True}):
+            self.report["budgets"]["A"] = {"passed": True, "misses": [], **change}
+            self.assertEqual(self.verdict()["verdict"], "NO-GO")
+
+    def evaluate_receipt(self, times=(3, 3), access_log=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "final.json"
+            source.write_text(json.dumps(self.raw, indent=2) + "\n")
+            receipt = Path(tmp) / "receipt.json"
+            receipt.write_text(json.dumps(self.receipt))
+
+            def run(command, **options):
+                if command[-1] == "--inventory":
+                    return subprocess.CompletedProcess(command, 0, json.dumps({"kind": "inventory", "coverage": {}}))
+                self.assertEqual(Path(command[-1]).read_bytes(), source.read_bytes())
+                return subprocess.CompletedProcess(command, 0, json.dumps(self.report))
+
+            with patch("candidate.time.time", side_effect=times), patch("candidate.subprocess.run", side_effect=run):
+                return candidate.evaluate(source, receipt, Path(__file__), lambda *_: self.rows, {"rest": ["GET /"]},
+                                          access_log=access_log)
+
+    def test_evaluator_receives_exact_bytes_and_cannot_replace_a_run(self):
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "GO")
+        self.assertEqual(result["input_sha256"], self.receipt["input_sha256"])
+        for field in ("environment", "exchange"):
+            with patch.dict(self.report, {field: {"other": "private"}}), self.assertRaises(ValueError):
+                self.evaluate_receipt()
+
+    def test_decision_rechecks_expiry_after_the_evaluator_returns(self):
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.evaluate_receipt(times=(3, 4))
+
+    def workflow(self, change=None, mutate=None, timestamp=""):
+        docs = access_evidence(self.bound)
+        phases = ("source", "converted", "restored")
+        rows = [row for phase in phases for row in docs[phase]["observations"]]
+        result = candidate.effective_access(self.bound, docs)
+        result.update(phases=result.pop("phase_count"), ce="19.6.2", ce_revision=candidate.CE[:11],
+                      missing_per_phase=dict.fromkeys(phases, 0), candidate=self.bound["revision"],
+                      binary_sha256=self.bound["binary_sha256"])
+        if mutate:
+            mutate(rows)
+        lines = [{"stage": "source", "confirmed": 92}, *rows, result | (change or {})]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "step.txt"
+        path.write_text("Isolated CE cleanup verified\n" + "".join(timestamp + json.dumps(row) + "\n" for row in lines))
+        self.receipt["effective_access"] = {"candidate": deepcopy(self.bound),
+                                            "log_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        return path
+
+    def test_access_log_accepts_the_pinned_driver_output_only(self):
+        path = self.workflow(timestamp="2026-12-26T21:24:00.1234567Z ")
+        verdict = self.evaluate_receipt(access_log=path)
+        self.assertEqual(verdict["verdict"], "GO")
+        self.assertNotIn("revoked_token", json.dumps(verdict))
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        path.write_bytes(path.read_bytes() + b"\n")
+        with self.assertRaises(ValueError):
+            self.evaluate_receipt(access_log=path)
+        for field, value in (("ce_revision", candidate.CE[:10]), ("ce_revision", "a" * 11),
+                             ("candidate", "d" * 40), ("binary_sha256", "d" * 64),
+                             ("status_differences", 1), ("representation_differences", True)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.evaluate_receipt(access_log=self.workflow({field: value}))
+
+    def test_downloaded_access_step_keeps_runner_markers_and_exact_bytes(self):
+        path = self.workflow()
+        lines = ["##[group]Run export PATH=...", "\x1b[36;1mpython3 -B deploy/ce_access.py\x1b[0m",
+                 "shell: /usr/bin/bash -e {0}", "env:", "  LAB_ENVIRONMENT: github-hosted", "##[endgroup]",
+                 *path.read_text().splitlines(), "##[debug]Finishing: Compare one private project"]
+        log = "".join(f"2026-12-26T21:24:00.{index:07d}Z {line}\r\n" for index, line in enumerate(lines))
+        path.write_bytes(log.encode("utf-8-sig"))
+        self.receipt["effective_access"]["log_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(self.evaluate_receipt(access_log=path)["verdict"], "GO")
+        path.write_bytes(log.replace("\r\n", "\n").encode("utf-8-sig"))
+        with self.assertRaises(ValueError):
+            self.evaluate_receipt(access_log=path)
+
+    def test_access_log_cannot_override_a_revocation_or_fill_missing_rows(self):
+        def regrant(rows):
+            row = next(r for r in rows if r["phase"] == "restored" and r["action"] == "revoked_token")
+            row.update(actual="allow", status=200, representation="object", effect="visible")
+
+        for corrupt in (regrant, lambda rows: rows.pop(), lambda rows: rows.append(rows[0])):
+            with self.subTest(corrupt=corrupt), self.assertRaises(ValueError):
+                self.evaluate_receipt(access_log=self.workflow(mutate=corrupt))
+        path = self.workflow()
+        self.receipt["effective_access"]["candidate"]["run_id"] = "other"
+        with self.assertRaises(ValueError):
+            self.evaluate_receipt(access_log=path)
+
+    def test_requires_access_from_all_three_phases_on_the_same_candidate(self):
+        complete = self.receipt.pop("effective_access")
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        for key in ("run_id", "revision", "binary_sha256", "fixtures_sha256", "clients_sha256", "ce_revision"):
+            with self.subTest(key=key):
+                evidence = deepcopy(complete)
+                self.receipt["effective_access"] = evidence
+                evidence["candidate"][key] = "other"
+                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        for phase in ("source", "converted", "restored"):
+            with self.subTest(phase=phase):
+                evidence = deepcopy(complete)
+                self.receipt["effective_access"] = evidence
+                evidence[phase]["observations"].pop()
+                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+                del evidence[phase]
+                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+
+    def test_recomputes_revocation_without_publishing_private_observations(self):
+        rows = self.receipt["effective_access"]["restored"]["observations"]
+        row = next(r for r in rows if r["action"] == "revoked_token")
+        row.update(actual="allow", status=200, representation="object", effect="visible")
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertFalse(result["checks"]["effective_access"])
+        self.assertEqual(result["effective_access"]["extra_permissions"], 1)
+        self.assertNotIn("revoked_token", json.dumps(result))
+        row["role"] = "private-note"
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertNotIn("private-note", json.dumps(result))
+
+    def test_access_drift_is_counted_separately_from_a_changed_grant(self):
+        rows = self.receipt["effective_access"]["converted"]["observations"]
+        outsider = next(r for r in rows if r["actor"] == "outsider" and r["transport"] == "graphql")
+        outsider.update(status=200, representation="masked")
+        result = self.evaluate_receipt()
+        self.assertTrue(result["checks"]["effective_access"])
+        self.assertEqual(result["effective_access"]["cases_per_phase"], 92)
+        self.assertEqual(result["effective_access"]["phase_count"], 3)
+        for key in ("status_differences", "representation_differences"):
+            self.assertEqual(result["effective_access"][key], 1)
+        member = next(r for r in rows if r["role"] == "inherited_reporter")
+        member.update(actual="deny", status=403, representation="denied", effect="hidden")
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertEqual(result["effective_access"]["lost_permissions"], 1)
+
+    def test_public_blockers_prevent_approval_and_do_not_echo_private_text(self):
+        self.receipt["blocking_issues"] = [55, 53]
+        self.receipt["notes"] = "private-note"
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertEqual(result["blocking_issues"], [
+            "https://github.com/git-rust/git-crab/issues/53",
+            "https://github.com/git-rust/git-crab/issues/55",
+        ])
+        self.assertNotIn("private-note", json.dumps(result))
+        for invalid in (None, "private-note", [True], [0], [-1], [55, 55], ["private-note"]):
+            self.receipt["blocking_issues"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.evaluate_receipt()
+
+    def test_candidate_reports_a_skipped_qa_suite_separately_from_passing_rest(self):
+        qa = ("qa", "private-case", "covered", "skipped", "scenario", "owner", 200, "client")
+        rows = [*self.rows, qa]
+        result = candidate.summary(self.report, self.bound, rows, rows, self.recovery,
+                                   self.receipt["effective_access"])
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertEqual(result["families"]["qa"]["B"]["skipped"], 1)
+        self.assertEqual(result["families"]["qa"]["A"]["covered"], 1)
+        self.assertEqual(result["families"]["rest"]["B"]["covered"], 1)
+        self.assertNotIn("private-case", json.dumps(result))
 
     def test_stale_or_future(self):
         for now in (1, 4):
@@ -85,12 +391,13 @@ class Evidence(unittest.TestCase):
         for status in ("skipped", "failed", "missing"):
             row = self.rows[0]
             actual = [(*row[:3], status, *row[4:])]
-            result = candidate.summary(self.report, self.bound, self.rows, actual)
+            result = candidate.summary(self.report, self.bound, self.rows, actual, self.recovery,
+                                       self.receipt["effective_access"])
             self.assertEqual(result["verdict"], "NO-GO")
 
     def test_conversion_is_distinct_from_direct_boot(self):
         self.report["transfer_modes"] = dict.fromkeys(self.report["transfer_modes"], "converted")
-        result = candidate.summary(self.report, self.bound, self.rows, self.rows)
+        result = self.verdict()
         self.assertTrue(result["checks"]["conversion"])
         self.assertFalse(result["checks"]["direct_boot"])
         self.assertEqual(result["verdict"], "NO-GO")

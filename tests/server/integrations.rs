@@ -178,7 +178,7 @@ fn integrations_group_defaults_and_local_overrides() {
     for slug in ["apple-app-store", "google-play", "jenkins"] {
         let invalid = format!("/api/v4/groups/team/integrations/{slug}");
         assert_eq!(request(&base, &invalid, &["-X", "PUT"]).0, 401);
-        for method in ["GET", "DELETE"] {
+        for method in ["GET", "PUT", "DELETE"] {
             api(&base, &invalid, &owner, method, None, 400);
         }
     }

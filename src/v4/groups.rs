@@ -177,7 +177,9 @@ pub(super) fn web_url(app: &App, kind: &str, path: &str) -> String {
 }
 impl Namespace {
     pub(super) fn can_push_initial_commit(&self) -> bool {
-        !self.archived && !self.pending_deletion && self.access_level >= 30
+        !self.archived
+            && !self.pending_deletion
+            && self.access_level >= i32::from(crate::access::Permission::Maintain.level())
     }
 
     fn json(&self, app: &App) -> Value {
@@ -718,8 +720,9 @@ async fn create(
         .map_err(internal)?;
     }
     let group = lookup(&mut tx, &actor, &id.to_string(), true).await?;
+    let response = shares::detail(&app, &mut tx, &actor, &group).await?;
     tx.commit().await.map_err(internal)?;
-    Ok((StatusCode::CREATED, Json(group.json(&app))))
+    Ok((StatusCode::CREATED, response))
 }
 async fn edit(
     State(app): State<App>,
@@ -834,13 +837,32 @@ pub(super) struct Member {
     id: i64,
     username: String,
     name: String,
+    public_email: Option<String>,
     access_level: i32,
     state: String,
+    locked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     created_at: Option<String>,
     expires_at: Option<chrono::NaiveDate>,
 }
-const MEMBER: &str = "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u.username) AS name,g.access_level,'active'::text AS state";
+fn member_email() -> &'static str {
+    static EMAIL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "CASE WHEN NOT u.resource_bot THEN {} END",
+            super::profiles::PUBLIC_EMAIL
+        )
+    });
+    EMAIL.as_str()
+}
+fn member_select(all: bool) -> String {
+    format!(
+        "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u.username) AS name,
+         {} AS public_email,g.access_level,'active'::text AS state,
+         coalesce(u.login_locked_until>statement_timestamp(),false) AS locked,{}",
+        member_email(),
+        member_dates(all)
+    )
+}
 const DIRECT_DATES: &str = r#"to_char(g.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,g.expires_at"#;
 fn member_dates(all: bool) -> &'static str {
     if all {
@@ -855,8 +877,8 @@ fn member_dates(all: bool) -> &'static str {
 }
 async fn member_row(db: &mut PgConnection, group: i64, user: i64, all: bool) -> WebResult<Member> {
     sqlx::query_as(&format!(
-        "{MEMBER}, {} {} AND u.api_id=$2",
-        member_dates(all),
+        "{} {} AND u.api_id=$2",
+        member_select(all),
         member_from(all)
     ))
     .bind(group)
@@ -871,11 +893,13 @@ struct ListedMember {
     #[serde(flatten)]
     member: Member,
     web_url: String,
+    avatar_url: String,
 }
 impl Member {
     fn with_profile(self, app: &App) -> ListedMember {
         ListedMember {
             web_url: format!("{}{}", app.origin, self.username),
+            avatar_url: format!("{}api/v4/users/{}/avatar", app.origin, self.id),
             member: self,
         }
     }
@@ -919,11 +943,19 @@ async fn members(
     let page = q.pagination.validate()?;
     let mut tx = issues::snapshot(&app.db).await?;
     let ns = visible_members_group(&mut tx, &actor, &id).await?;
+    let search = q.query.unwrap_or_default();
+    // CE User.search matches only a complete public address. Keep ordinary
+    // name and username searches independent of email verification lookups.
+    let email_match = if search.contains('@') {
+        format!(" OR lower({})=lower($2)", member_email())
+    } else {
+        String::new()
+    };
     let filter = format!(
-        "{} AND (strpos(lower(u.username),lower($2))>0 OR strpos(lower(u.display_name),lower($2))>0)",
+        "{} AND (strpos(lower(u.username),lower($2))>0
+            OR strpos(lower(u.display_name),lower($2))>0{email_match})",
         member_from(all)
     );
-    let search = q.query.unwrap_or_default();
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
         .bind(ns.id)
         .bind(&search)
@@ -931,8 +963,8 @@ async fn members(
         .await
         .map_err(internal)?;
     let rows: Vec<Member> = sqlx::query_as(&format!(
-        "{MEMBER}, {} {filter} ORDER BY u.username LIMIT $3 OFFSET $4",
-        member_dates(all)
+        "{} {filter} ORDER BY u.username LIMIT $3 OFFSET $4",
+        member_select(all)
     ))
     .bind(ns.id)
     .bind(search)
@@ -1152,8 +1184,9 @@ pub(super) async fn change_membership(
         None
     } else {
         let row = sqlx::query_as(&format!(
-            "{MEMBER},{DIRECT_DATES} FROM group_members g JOIN accounts u ON u.username=g.username
+            "{} FROM group_members g JOIN accounts u ON u.username=g.username
              WHERE g.namespace_id=$1 AND u.api_id=$2",
+            member_select(false),
         ))
         .bind(ns.id)
         .bind(user)

@@ -183,16 +183,9 @@ fn project_deploy_key_grants_gate_git_over_ssh() {
     let (base, ssh_address) = wait_for(15, "Forge HTTP and SSH listeners", || {
         assert!(app.0.try_wait().unwrap().is_none());
         let log = fs::read_to_string(&log_path).unwrap();
-        let http = log
-            .lines()
-            .find_map(|line| line.strip_prefix("Listening on "))?;
-        let ssh = log
-            .lines()
-            .find_map(|line| line.strip_prefix("SSH listening on "))?;
-        Some((
-            format!("http://{http}"),
-            ssh.split_whitespace().next()?.to_owned(),
-        ))
+        let http = super::listener_address(&log, "Listening on ")?;
+        let ssh = super::listener_address(&log, "SSH listening on ")?;
+        Some((format!("http://{http}"), ssh.to_string()))
     });
 
     let mut project_ids = Vec::new();
@@ -579,16 +572,9 @@ fn imports_deploy_key_grants_offline_without_resurrecting_local_removals() {
         let (base, ssh) = wait_for(15, "Forge HTTP and SSH listeners", || {
             assert!(app.0.try_wait().unwrap().is_none());
             let log = fs::read_to_string(&log_path).unwrap();
-            let http = log
-                .lines()
-                .find_map(|line| line.strip_prefix("Listening on "))?;
-            let ssh = log
-                .lines()
-                .find_map(|line| line.strip_prefix("SSH listening on "))?;
-            Some((
-                format!("http://{http}"),
-                ssh.split_whitespace().next()?.to_owned(),
-            ))
+            let http = super::listener_address(&log, "Listening on ")?;
+            let ssh = super::listener_address(&log, "SSH listening on ")?;
+            Some((format!("http://{http}"), ssh.to_string()))
         });
         (app, base, ssh)
     };

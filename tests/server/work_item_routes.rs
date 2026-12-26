@@ -278,6 +278,94 @@ fn work_item_aliases_preserve_queries_and_private_namespace_access() {
 }
 
 #[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl or a disposable local CE pair"]
+fn project_issue_rest_does_not_add_client_permission_hints() {
+    use super::{deploy_keys::api, paired::with_project};
+
+    if let Ok(url) = std::env::var("FORGE_TEST_CE_URL") {
+        assert!(
+            url.trim_end_matches('/')
+                .strip_prefix("http://127.0.0.1:")
+                .and_then(|port| port.parse::<u16>().ok())
+                .is_some_and(|port| port > 0)
+        );
+    }
+
+    with_project(
+        json!({"visibility":"private","issues_access_level":"enabled"}),
+        |base, owner, peer, project| {
+            let path = format!("/api/v4/projects/{}/issues", project["id"]);
+            let post = |title: &str| {
+                api(
+                    base,
+                    &path,
+                    owner,
+                    "POST",
+                    Some(json!({"title":title})),
+                    201,
+                )
+            };
+            let check = |row: &Value| {
+                assert!(row["iid"].is_i64() && row["title"].is_string());
+                assert!(row.get("user_permissions").is_none());
+            };
+            let first = post("Verify guide");
+            check(&first);
+            let detail = format!("{path}/{}", first["iid"]);
+            api(base, &detail, peer, "GET", None, 404);
+            let reader = api(base, "/api/v4/user", peer, "GET", None, 200);
+            api(
+                base,
+                &format!("/api/v4/projects/{}/members", project["id"]),
+                owner,
+                "POST",
+                Some(json!({"user_id":reader["id"],"access_level":20})),
+                201,
+            );
+            check(&api(base, &detail, peer, "GET", None, 200));
+            for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+                let item = api(
+                    base,
+                    &detail,
+                    owner,
+                    "PUT",
+                    Some(json!({"state_event":event})),
+                    200,
+                );
+                check(&item);
+                assert_eq!(item["state"], state);
+            }
+            let current = api(base, &detail, owner, "GET", None, 200);
+            check(&current);
+            assert_eq!(current["state"], "opened");
+            let second = post("Check permissions");
+            check(&second);
+            let mut observed = Vec::new();
+            for page in [1, 2] {
+                let items = api(
+                    base,
+                    &format!("{path}?scope=all&per_page=1&page={page}"),
+                    owner,
+                    "GET",
+                    None,
+                    200,
+                );
+                assert_eq!(items.as_array().unwrap().len(), 1);
+                check(&items[0]);
+                observed.push(items[0]["id"].as_i64().unwrap());
+            }
+            observed.sort_unstable();
+            let mut expected = [
+                first["id"].as_i64().unwrap(),
+                second["id"].as_i64().unwrap(),
+            ];
+            expected.sort_unstable();
+            assert_eq!(observed, expected);
+        },
+    );
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
 fn issue_edits_recheck_reporter_access_and_public_authorship() {
     let root = tempfile::Builder::new()
@@ -560,11 +648,12 @@ fn issue_edits_recheck_reporter_access_and_public_authorship() {
         assert_eq!(saved["issue_type"], "issue");
         assert_eq!(saved["labels"], json!([]));
         assert!(saved["assignee"].is_null() && saved["due_date"].is_null());
-        let access = call(&direct, "GET", &target, None, 200)["user_permissions"].clone();
-        assert_eq!(
-            access,
-            json!({"can_update":true,"can_set_issue_metadata":false,"can_delete":false})
-        );
+        // The author can still change text but cannot set metadata or delete the issue.
+        // Check the actual operation after removal from the project.
+        call(&direct, "DELETE", &target, None, 404);
+        let after = call(&direct, "GET", &target, None, 200);
+        assert!(after.get("user_permissions").is_none());
+        assert_eq!(after["title"], "Author edit");
     }
     call(&owner, "GET", &member, None, 404);
 }

@@ -24,6 +24,40 @@ FILE = "qa/qa/fixtures/designs/testfile.png"
 BROWSER_IMAGE = "banana_sample.gif"
 BINARY = ROOT / "target/debug/forge-server"
 
+# Line numbers in SPEC at PIN. Both nested factories run on the same line.
+FAILURE_STEPS = {
+    "7": "image-fixture", "11": "issue-setup", "13": "group-or-project-setup", "18": "sign-in",
+    "22": "visit-issue", "24": "load-work-item", "25": "upload", "26": "open-design",
+    "27": "add-annotation", "29": "check-annotation",
+}
+HOOK_STEPS = {"83": "user-setup", "112": "request-check", "113": "page-check",
+              "158": "user-reset", "163": "browser-reset"}
+MULTIPLE = "RSpec::Core::MultipleExceptionError"
+FAILURE_KINDS = {
+    MULTIPLE: "multiple-errors",
+    "QA::Support::PageErrorChecker::PageError": "page-error",
+    "QA::Runtime::Browser::NotRespondingError": "browser-response",
+    "QA::Runtime::User::InvalidTokenError": "authentication",
+    "QA::Page::Base::ElementNotFound": "missing-element",
+    "Net::ReadTimeout": "network-timeout",
+    "Errno::ENOENT": "missing-file",
+    "Errno::EACCES": "access-denied",
+    "Selenium::WebDriver::Error::NoSuchDriverError": "browser-driver",
+    "Selenium::WebDriver::Error::SessionNotCreatedError": "browser-session",
+    "Selenium::WebDriver::Error::WebDriverError": "browser-driver",
+    "Selenium::WebDriver::Error::JavascriptError": "browser-script",
+    "Selenium::WebDriver::Error::ElementClickInterceptedError": "browser-click",
+    "QA::Resource::Errors::ResourceFabricationFailedError": "resource-creation",
+    "QA::Resource::Errors::ResourceNotFoundError": "resource-not-found",
+    "QA::Runtime::User::InvalidCredentialsError": "authentication",
+    "QA::Runtime::User::ExpiredPasswordError": "authentication",
+    "QA::Page::Base::NoRequiredElementsError": "page-elements",
+    "Capybara::ElementNotFound": "missing-element",
+    "Capybara::ExpectationNotMet": "expectation",
+    "RSpec::Expectations::ExpectationNotMetError": "expectation",
+    "Selenium::WebDriver::Error::TimeoutError": "browser-timeout",
+}
+
 
 def require(condition):
     if not condition:
@@ -58,11 +92,15 @@ def prepare(bundle):
     return json.loads(documents), image, revision
 
 
+def loopback_port(base):
+    url = urlsplit(base)
+    require(url.port and base == f"http://127.0.0.1:{url.port}")
+    return url.port
+
+
 def request(base, token, path, body=None, content_type="application/json", created=False):
     # Never follow a redirect with the private token.
-    url = urlsplit(base)
-    require(url.scheme == "http" and base == f"http://127.0.0.1:{url.port}")
-    client = HTTPConnection("127.0.0.1", url.port, timeout=60)
+    client = HTTPConnection("127.0.0.1", loopback_port(base), timeout=60)
     try:
         if isinstance(body, dict):
             body = json.dumps(body).encode()
@@ -129,7 +167,34 @@ def replay(base, token, documents, image):
     return project["id"]
 
 
-def verify_example(raw, console, code):
+def failure_categories(exception, primary):
+    # RSpec 3.13 formats backtraces relative to the QA working directory.
+    # Keep only the innermost pinned spec or hook. Never inspect the message.
+    details = exception if isinstance(exception, dict) else {}
+    if details.get("class") == MULTIPLE and primary:
+        try:
+            first = json.loads(primary)
+        except ValueError:
+            first = None
+        if (isinstance(first, dict) and first.get("id") == EXAMPLE
+                and isinstance(first.get("class"), str) and isinstance(first.get("backtrace"), list)):
+            details = first
+    kind = details.get("class")
+    frames = details.get("backtrace")
+    step = "unknown"
+    if isinstance(frames, list):
+        for frame in frames:
+            if isinstance(frame, str) and frame.startswith(SPEC + ":"):
+                step = FAILURE_STEPS.get(frame.split(":", 2)[1], "unknown")
+                break
+            if isinstance(frame, str) and frame.startswith("./qa/specs/spec_helper.rb:"):
+                step = HOOK_STEPS.get(frame.split(":", 2)[1], "unknown")
+                break
+    return {"failure_step": step,
+            "failure_kind": FAILURE_KINDS.get(kind, "unknown") if isinstance(kind, str) else "unknown"}
+
+
+def verify_example(raw, console, code, primary=b""):
     report = json.loads(raw)
     example, = report["examples"]
     status = example["status"]
@@ -142,11 +207,13 @@ def verify_example(raw, console, code):
     log = re.sub(r"\x1b\[[0-9;]*m", "", console.decode(errors="replace"))
     started = re.findall(r"Starting test: ([^\r\n]+)", log)
     require(started == [example["full_description"]] or (not started and status == "pending"))
+    categories = failure_categories(example.get("exception"), primary) if status == "failed" else {}
     return {"status": status, "started": len(started), "rspec_sha256": hashlib.sha256(raw).hexdigest(),
-            **counts}
+            **counts, **categories}
 
 
 def browser(bundle, root, base, user, password, token):
+    loopback_port(base)
     # QA writes per-run artifacts in its checkout. Keep each side in its own local clone.
     checkout = root / "source"
     env = environment(root)
@@ -154,19 +221,24 @@ def browser(bundle, root, base, user, password, token):
                    capture_output=True, check=True, env=env, timeout=120)
     subprocess.run(["git", "-C", checkout, "checkout", "--detach", PIN],
                    capture_output=True, check=True, env=env, timeout=300)
+    # The pinned example creates a public subgroup and project. Only the
+    # synthetic browser sandbox on this disposable instance needs that visibility.
     name = "design-qa-" + secrets.token_hex(8)
-    group = request(base, token, "/api/v4/groups", {"name": name, "path": name, "visibility": "private"},
+    group = request(base, token, "/api/v4/groups", {"name": name, "path": name, "visibility": "public"},
                     created=True)
-    require(group["visibility"] == "private" and group["path"] == name)
+    require(group["visibility"] == "public" and group["path"] == name)
     qa = checkout / "qa"
     env.update(GIT_CONFIG_GLOBAL=str(root / ".gitconfig"), GIT_ALLOW_PROTOCOL="file:http",
                GITLAB_USERNAME=user, GITLAB_PASSWORD=password, GITLAB_QA_ACCESS_TOKEN=token,
-               GITLAB_SANDBOX_NAME=name, QA_GROUP_VISIBILITY="private", QA_NO_ADMIN_ENV="true",
+               GITLAB_SANDBOX_NAME=name, QA_NO_ADMIN_ENV="true",
                QA_CREATE_UNIQUE_TEST_USERS="false", WEBDRIVER_HEADLESS="true",
                BUNDLE_GEMFILE=str(qa / "Gemfile"), BUNDLE_FROZEN="true", BUNDLE_PATH=str(bundle / "gems"))
     evidence = root / "rspec.json"
+    primary = root / "primary.json"
     command = ["bundle", "exec", "ruby", "bin/qa", "Test::Instance::All", base, "--", "--seed", "20261",
-               "--format", "progress", "--format", "json", "--out", evidence, EXAMPLE]
+               "--format", "progress", "--format", "json", "--out", evidence,
+               "--require", ROOT / "deploy/ce_design_failures.rb",
+               "--format", "GitCrabDesignFailures", "--out", primary, EXAMPLE]
     with subprocess.Popen(command, cwd=qa, env=env, start_new_session=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         try:
@@ -175,13 +247,16 @@ def browser(bundle, root, base, user, password, token):
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
             raise
-    return group, verify_example(evidence.read_bytes(), console, proc.returncode)
+    return group, verify_example(evidence.read_bytes(), console, proc.returncode,
+                                 primary.read_bytes() if primary.exists() else b"")
 
 
 def annotated(base, token, query, group):
     # Only the fresh browser group's own issue can satisfy this check.
     project, = request(base, token, f"/api/v4/groups/{group['id']}/projects?include_subgroups=true")
-    require(project["path_with_namespace"].startswith(group["path"] + "/") and project["visibility"] == "private")
+    sandbox, subgroup, name = project["path_with_namespace"].split("/")
+    require(sandbox == group["path"] and re.fullmatch(r"design-management-[0-9a-f]{8}", subgroup)
+            and name and project["visibility"] == "public")
     issue, = request(base, token, f"/api/v4/projects/{project['id']}/issues")
     item = single(designs(base, token, query, issue), BROWSER_IMAGE)
     require(type(item["notesCount"]) is int and item["notesCount"] > 0)
@@ -201,6 +276,7 @@ def candidate(root):
 
 def measure(side, bundle, documents, image, target):
     base, owner_token, user, password, token = target
+    loopback_port(base)
     row = {"side": side, "expected_uploads": 2, "qa": {"status": "missing"}, "annotated": False}
     projects = set()
     for _ in range(row["expected_uploads"]):

@@ -72,6 +72,10 @@ impl Appearance {
             .unwrap_or(THEMES[0])
     }
 
+    pub(crate) fn theme_id(&self) -> u8 {
+        self.theme().id
+    }
+
     pub(crate) fn classes(&self) -> String {
         format!("{} {}", self.mode().css_class, self.theme().css_class)
     }
