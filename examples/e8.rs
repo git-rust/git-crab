@@ -663,6 +663,17 @@ fn transfer(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
         a[src]["origin"] == b[dst]["origin"],
         "round B lost the inherited origin"
     );
+    // A direct restore has no converter to remap the source IDs.
+    if mode == "direct" {
+        ensure!(
+            a[src]["projects"] == b[dst]["projects"]
+                && a[src]["work_item"] == b[dst]["work_item"]
+                && ["id", "iid", "deleted"]
+                    .iter()
+                    .all(|&key| a[src]["marker"][key] == b[dst]["marker"][key]),
+            "direct restore changed a project or issue ID"
+        );
+    }
     ensure!(
         b[dst]["durable_edit"] == true && b[dst]["durable_delete"] == true,
         "inherited modification or deletion missing after restart"
@@ -1645,6 +1656,45 @@ mod tests {
         assert_eq!(evaluate(&input)["budgets"]["B"]["skipped"], true);
         input["exchange"]["forge_to_ce"]["proof"]["manifest_equal"] = json!(false);
         assert!(transfer(&input, "forge", "ce").is_err());
+    }
+
+    #[test]
+    fn direct_exchange_preserves_source_project_and_issue_ids() {
+        let input = fixture();
+        for (src, dst) in TRANSFERS {
+            for pointer in [
+                "/projects/git",
+                "/projects/registry",
+                "/projects/ci",
+                "/projects/ui",
+                "/work_item",
+                "/marker/id",
+                "/marker/iid",
+                "/marker/deleted",
+            ] {
+                let mut changed = input.clone();
+                let state = &mut changed["rounds"]["B"]["state"][dst];
+                *state.pointer_mut(pointer).unwrap() = json!(101);
+                if pointer == "/projects/ui" {
+                    state["marker"]["project_id"] = json!(101);
+                }
+                assert!(manifest(state));
+                assert!(transfer(&changed, src, dst).is_err(), "{dst}{pointer}");
+            }
+        }
+    }
+
+    #[test]
+    fn conversion_can_remap_global_ids() {
+        let mut input = fixture();
+        let path = &mut input["exchange"]["forge_to_ce"];
+        path["direct"]["passed"] = json!(false);
+        path["converted"]["passed"] = json!(true);
+        let target = &mut input["rounds"]["B"]["state"]["ce"];
+        target["projects"]["ui"] = json!(42);
+        target["marker"]["project_id"] = json!(42);
+        target["marker"]["id"] = json!(73);
+        assert_eq!(transfer(&input, "forge", "ce").unwrap(), "converted");
     }
 
     #[test]
