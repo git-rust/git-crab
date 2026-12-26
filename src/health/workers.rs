@@ -35,6 +35,17 @@ pub(crate) struct Workers {
     pub webhook: Heartbeat,
     pub system_webhook: Heartbeat,
     pub rebase: Heartbeat,
+    pub ci_child: Heartbeat,
+    pub ci_delayed: Heartbeat,
+    pub ci_merge_request: Heartbeat,
+    pub schedule: Heartbeat,
+    pub mail: Heartbeat,
+    pub integration: Heartbeat,
+    pub export: Heartbeat,
+    pub housekeeping: Heartbeat,
+    pub removal: Heartbeat,
+    pub package_cleanup: Heartbeat,
+    pub registry_cleanup: Heartbeat,
     pub lease: Heartbeat,
     snapshot: Mutex<Option<(Instant, Value)>>,
     disk: Arc<Mutex<()>>,
@@ -65,12 +76,22 @@ impl Heartbeat {
         }
     }
 
+    pub(crate) fn observe<T, E>(&self, result: Result<T, E>) -> Result<T, E> {
+        self.record(result.is_ok());
+        result
+    }
+
     fn summary(&self, sample: &Sample, now: i64, grace: i64, truncated: bool) -> Value {
         let success = self.success.load(Relaxed);
         let last = (success != 0).then_some(success);
         let age = now.saturating_sub(last.unwrap_or(self.started)).max(0);
         let state = if age > grace {
             "stalled"
+        } else if sample
+            .oldest_uncertain_age_seconds
+            .is_some_and(|age| age > 60)
+        {
+            "reconcile"
         } else if sample
             .oldest_pending_age_seconds
             .is_some_and(|age| age > 300)
@@ -82,8 +103,10 @@ impl Heartbeat {
             }
         } else if last.is_none() {
             "starting"
-        } else if sample.depth > 0 {
+        } else if sample.depth > 0 || sample.uncertain > 0 {
             "pending"
+        } else if sample.running > 0 {
+            "running"
         } else if truncated {
             "partial"
         } else {
@@ -92,6 +115,9 @@ impl Heartbeat {
         json!({
             "state":state,
             "depth":sample.depth,
+            "running":sample.running,
+            "uncertain":sample.uncertain,
+            "oldest_uncertain_age_seconds":sample.oldest_uncertain_age_seconds,
             "oldest_pending_age_seconds":sample.oldest_pending_age_seconds,
             "retries":sample.retries,
             "terminal_failures":sample.terminal_failures,
@@ -106,6 +132,9 @@ impl Heartbeat {
 struct Sample {
     queue: String,
     depth: i64,
+    running: i64,
+    uncertain: i64,
+    oldest_uncertain_age_seconds: Option<i64>,
     oldest_pending_age_seconds: Option<i64>,
     retries: i64,
     terminal_failures: i64,
@@ -175,7 +204,7 @@ fn push_sample(root: &Path) -> io::Result<(Sample, bool)> {
 }
 
 pub(crate) enum Mode {
-    Serving(usize),
+    Serving { transfers: usize, registry: bool },
     Frozen(Uuid),
 }
 
@@ -188,10 +217,12 @@ impl Workers {
             return Ok(value.clone());
         }
         let mut tx = db.begin().await.map_err(internal)?;
-        sqlx::query("SET LOCAL statement_timeout='750ms'")
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
+        sqlx::query(
+            "SELECT set_config('statement_timeout','750ms',true),set_config('jit','off',true)",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
         let samples: Vec<Sample> = sqlx::query_as(include_str!("workers.sql"))
             .fetch_all(&mut *tx)
             .await
@@ -215,13 +246,33 @@ impl Workers {
                 "webhook" => (&self.webhook, 60),
                 "system_webhook" => (&self.system_webhook, 60),
                 "rebase" => (&self.rebase, 120),
+                "ci_child" => (&self.ci_child, 120),
+                "ci_delayed" => (&self.ci_delayed, 90),
+                "ci_merge_request" => (&self.ci_merge_request, 120),
+                "schedule" => (&self.schedule, 90),
+                "mail" => (&self.mail, 60),
+                "integration" => (&self.integration, 60),
+                "export" => (&self.export, 300),
+                "housekeeping" => (&self.housekeeping, 300),
+                "removal" => (&self.removal, 180),
+                "package_cleanup" => (&self.package_cleanup, 180),
+                "registry_cleanup" => (&self.registry_cleanup, 180),
                 _ => return Err(BUSY),
             };
-            queues[&sample.queue] = beat.summary(&sample, now, grace, sample.depth > 1000);
+            let truncated = sample.depth > 1000 || sample.uncertain > 1000 || sample.running > 1000;
+            queues[&sample.queue] = beat.summary(&sample, now, grace, truncated);
         }
         let lease = self.lease.success.load(Relaxed);
         let (phase, checkpoint, transfers, limit) = match mode {
-            Mode::Serving(active) => ("serving", None, active, TRANSFER_LIMIT),
+            Mode::Serving {
+                transfers,
+                registry,
+            } => {
+                if !registry {
+                    queues["registry_cleanup"]["state"] = json!("disabled");
+                }
+                ("serving", None, transfers, TRANSFER_LIMIT)
+            }
             Mode::Frozen(id) => {
                 for queue in queues
                     .as_object_mut()
@@ -258,13 +309,63 @@ pub(crate) async fn response(app: &App) -> WebResult<Response> {
     let transfers = TRANSFER_LIMIT.saturating_sub(app.transfers.available_permits());
     app.probe
         .workers
-        .response(&app.db, &app.repos, Mode::Serving(transfers))
+        .response(
+            &app.db,
+            &app.repos,
+            Mode::Serving {
+                transfers,
+                registry: app.registry_signer.is_some() && app.registry_api_url.is_some(),
+            },
+        )
         .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inflight_delivery_is_distinct_from_an_aging_unresolved_claim() {
+        let beat = Heartbeat::default();
+        let now = beat.started;
+        beat.success.store(now, Relaxed);
+        let mut sample = Sample {
+            uncertain: 1,
+            oldest_uncertain_age_seconds: Some(60),
+            ..Sample::default()
+        };
+        assert_eq!(beat.summary(&sample, now, 60, false)["state"], "pending");
+        sample.oldest_uncertain_age_seconds = Some(61);
+        assert_eq!(beat.summary(&sample, now, 60, false)["state"], "reconcile");
+        assert_eq!(
+            beat.summary(&sample, now + 61, 60, false)["state"],
+            "stalled"
+        );
+        let jobs = Sample {
+            running: 1,
+            ..Sample::default()
+        };
+        assert_eq!(beat.summary(&jobs, now, 60, false)["state"], "running");
+        assert!(beat.observe(Err::<(), _>("temporary")).is_err());
+        assert_eq!(beat.summary(&jobs, now, 60, false)["cycle_errors"], 1);
+    }
+
+    #[test]
+    fn receipt_scan_stops_at_the_directory_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root
+            .path()
+            .join(format!("{}.git", Uuid::new_v4()))
+            .join(crate::push_events::PENDING);
+        fs::create_dir_all(&dir).unwrap();
+        for _ in 0..MAX_ENTRIES {
+            fs::write(dir.join(Uuid::new_v4().to_string()), b"private").unwrap();
+        }
+        let (sample, truncated) = push_sample(root.path()).unwrap();
+        assert!(truncated);
+        assert_eq!(sample.depth, MAX_ENTRIES as i64 - 1);
+        assert!(sample.oldest_pending_age_seconds.is_some());
+    }
+
     #[test]
     fn idle_worker_runner_wait_and_stopped_worker_are_distinct() {
         let beat = Heartbeat::default();

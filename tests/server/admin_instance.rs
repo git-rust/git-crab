@@ -504,10 +504,14 @@ fn worker_status_separates_lag_from_readiness_and_recovers_after_lease_loss() {
     let sample = status();
     let queues = &sample["queues"];
     assert_eq!(sample["phase"], "serving");
+    assert_eq!(sample["workers_paused"], false);
+    assert!(sample["checkpoint"].is_null());
+    assert_eq!(queues["registry_cleanup"]["state"], "disabled");
     assert_eq!(queues["push"]["state"], "stalled");
     assert!(queues["push"]["depth"].as_i64().unwrap() >= 1);
     assert_eq!(queues["ci"]["state"], "runner_wait");
     assert_eq!(queues["webhook"]["depth"], 1);
+    assert_eq!(queues["webhook"]["uncertain"], 1);
     assert!(sample["lease_last_success_unix_seconds"].is_i64());
     for name in [
         "ordinary",
@@ -538,6 +542,7 @@ fn worker_status_separates_lag_from_readiness_and_recovers_after_lease_loss() {
         let queues = &sample["queues"];
         (queues["push"]["state"] == "idle"
             && queues["webhook"]["depth"] == 0
+            && queues["webhook"]["uncertain"] == 0
             && queues["webhook"]["terminal_failures"] == 1)
             .then_some(())
     });
@@ -556,5 +561,76 @@ fn worker_status_separates_lag_from_readiness_and_recovers_after_lease_loss() {
     let recovered = api(&base, STATUS, &admin, "GET", None, 200);
     assert_eq!(recovered["queues"]["push"]["depth"], 0);
     assert_eq!(recovered["queues"]["webhook"]["terminal_failures"], 1);
+    assert_eq!(recovered["queues"]["webhook"]["uncertain"], 0);
     assert_eq!(request(&base, "/health/ready", &[]).0, 200);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn worker_status_bounds_unconfirmed_mail_and_recovers_from_a_sampling_timeout() {
+    const STATUS: &str = "/api/v4/admin/worker_status";
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "operator");
+    let ordinary = auth_for(&db, "guest");
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    // No receiver or actual queue row. Simulate a lost acknowledgement,
+    // including orphaned claims and more history than a single sample.
+    sql(&db, "INSERT INTO delivery_effects(destination,queue_id,source_id,object_kind,payload_sha256,state,updated_at,receipt)
+        SELECT 'mail',i,'private-source','private-kind',sha256('private-body'::bytea),
+          CASE WHEN i<1100 THEN 'uncertain' ELSE 'failed' END, now()-interval '10 minutes','private-response'
+        FROM generate_series(1,2200) i");
+    let (app, base) = serve(db.forge(), root.path());
+    let status = || api(&base, STATUS, &admin, "GET", None, 200);
+    let sample = status();
+    let mail = &sample["queues"]["mail"];
+    assert_eq!(mail["state"], "reconcile");
+    assert_eq!(mail["depth"], 0);
+    assert_eq!(mail["uncertain"], 1001);
+    assert_eq!(mail["terminal_failures"], 1000);
+    assert_eq!(mail["truncated"], true);
+    assert!(mail["oldest_uncertain_age_seconds"].as_i64().unwrap() >= 600);
+    assert!(!sample.to_string().contains("private-"));
+    api(&base, STATUS, &ordinary, "GET", None, 403);
+
+    // Block the monitoring query itself. Readiness must remain independent.
+    let blocker = super::TestProcess::start(
+        Command::new("psql").args([
+            "-XAt",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            "BEGIN; LOCK TABLE delivery_effects IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(45)",
+        ]),
+        &root.path().join("hold-monitor.log"),
+    );
+    let pid = wait_for(10, "the monitoring lock", || {
+        sql(
+            &db,
+            "SELECT pid FROM pg_locks WHERE relation='delivery_effects'::regclass
+             AND mode='AccessExclusiveLock' AND granted",
+        )
+        .parse::<u32>()
+        .ok()
+    });
+    let auth = format!("@{}", admin.path().display());
+    wait_for(12, "a bounded unavailable sample", || {
+        let (code, body) = request(&base, STATUS, &["-H", &auth]);
+        assert!(!body.contains("private-"));
+        (code == 503).then_some(())
+    });
+    assert_eq!(request(&base, "/health/ready", &[]).0, 200);
+    assert_eq!(
+        sql(&db, &format!("SELECT pg_terminate_backend({pid},10000)")),
+        "t"
+    );
+    drop(blocker);
+    let recovered = status();
+    assert_eq!(recovered["queues"]["mail"]["state"], "reconcile");
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    let restarted = api(&base, STATUS, &admin, "GET", None, 200);
+    assert_eq!(restarted["queues"]["mail"]["uncertain"], 1001);
+    assert_eq!(restarted["queues"]["mail"]["state"], "reconcile");
 }

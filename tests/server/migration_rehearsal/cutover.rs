@@ -154,6 +154,8 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         assert_eq!(held["checkpoint"], id);
         assert_eq!(held["active_transfers"], 0);
         assert_eq!(held["queues"]["system_webhook"]["depth"], 1);
+        assert_eq!(held["queues"]["schedule"]["depth"], 1);
+        assert_eq!(held["queues"]["ci"]["running"], 1);
         assert!(
             held["queues"]
                 .as_object()
