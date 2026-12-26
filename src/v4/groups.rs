@@ -854,11 +854,13 @@ struct ListedMember {
     #[serde(flatten)]
     member: Member,
     web_url: String,
+    avatar_url: String,
 }
 impl Member {
     fn with_profile(self, app: &App) -> ListedMember {
         ListedMember {
             web_url: format!("{}{}", app.origin, self.username),
+            avatar_url: format!("{}api/v4/users/{}/avatar", app.origin, self.id),
             member: self,
         }
     }
