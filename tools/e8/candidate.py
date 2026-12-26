@@ -67,13 +67,10 @@ def check_identity(raw, record, now):
 
 def recovery(report, record):
     """Validate both isolated rollback trials and expose only counts and durations."""
-    if record is None:
+    if record is None or report.get("error") != "":
         return {"downtime": "unverified"}
     try:
-        exchange = report["exchange"]
-        manifests = {key: exchange[key]["direct"]["source_sha256"] for key in capacity.DIRECTIONS}
-        if exchange["round_b"] != "completed" or report["recovery"]["verified_manifest_sql_sha256"] != manifests:
-            raise ValueError("unverified source checkpoint")
+        capacity.check_checkpoint(report)
         result = {}
         previous = {}
         for phase in ("before_writes", "after_writes"):
@@ -159,7 +156,7 @@ def evaluate(source, record, evaluator, rows, ids):
     planned = json.loads(inventory.stdout, object_pairs_hook=unique)
     report = json.loads(result.stdout, object_pairs_hook=unique)
     if (planned["kind"] != "inventory" or result.returncode not in (0, 1)
-            or any(report[key] != raw[key] for key in ("environment", "exchange"))
+            or any(key not in raw or report.get(key) != raw[key] for key in ("environment", "exchange", "error"))
             or (result.returncode == 0) != (report["passed"] is True)):
         raise ValueError("inconsistent evaluator output")
     for family, keys in ids.items():
