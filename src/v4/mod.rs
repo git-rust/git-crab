@@ -855,6 +855,7 @@ impl Page {
         prev: Option<u64>,
     ) -> WebResult<Response> {
         let current = u64::from(self.number);
+        let prev = prev.filter(|_| current <= pages);
         let next = (current < pages).then_some(current + 1);
         for (header, value) in [
             ("x-page", current.to_string()),

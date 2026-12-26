@@ -388,3 +388,40 @@ fn merge_request_pipeline_responses_include_status_and_nullable_timing() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn environment_pages_link_only_to_available_results() {
+    project("", |owner, reader, p| {
+        let list = format!("{p}/environments");
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let check = |page, total: &str, pages: &str, count: usize, previous: &str, next: &str| {
+            let (status, headers, body) = super::request_with_headers(
+                reader.base,
+                &format!("{list}?per_page=2&page={page}"),
+                &["--header", &reader.user.private],
+                file.path(),
+            );
+            assert_eq!(status, 200);
+            let rows = serde_json::from_str::<Vec<Value>>(&body).unwrap();
+            assert_eq!(rows.len(), count);
+            assert_eq!(super::header_value(&headers, "x-total"), Some(total));
+            assert_eq!(super::header_value(&headers, "x-total-pages"), Some(pages));
+            assert_eq!(super::header_value(&headers, "x-prev-page"), Some(previous));
+            assert_eq!(super::header_value(&headers, "x-next-page"), Some(next));
+            let links = super::header_value(&headers, "link").unwrap();
+            assert!(links.contains(r#"page=1>; rel="first""#));
+            assert!(links.contains(&format!(r#"page={pages}>; rel="last""#)));
+            assert_eq!(links.contains(r#"rel="prev""#), !previous.is_empty());
+            assert_eq!(links.contains(r#"rel="next""#), !next.is_empty());
+        };
+        check(2, "0", "1", 0, "", "");
+        for name in ["review/river", "staging", "review/ridge", "production"] {
+            owner.post(&list, json!({"name":name}));
+        }
+        check(1, "4", "2", 2, "", "2");
+        check(2, "4", "2", 2, "1", "");
+        check(3, "4", "2", 0, "", "");
+        check(4, "4", "2", 0, "", "");
+    });
+}
