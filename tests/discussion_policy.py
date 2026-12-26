@@ -16,9 +16,11 @@ def check(root, env):
     shim = root/"shim"
     shim.mkdir()
     wrapper = shim/"git"
+    armed, stopped, released = (shlex.quote(str(path)) for path in (gate, paused, resume))
     wrapper.write_text(f'''#!/bin/sh
-if [ "$3" = merge-base ] && [ "$4" = --is-ancestor ] && mv {gate} {paused} 2>/dev/null; then
-  while test ! -e {resume}; do sleep 0.02; done
+if [ "$3" = merge-base ] && [ "$4" = --is-ancestor ] &&
+   [ -f {armed} ] && [ "$(cat {armed})" = "$5 $6" ] && mv {armed} {stopped} 2>/dev/null; then
+  while test ! -e {released}; do sleep 0.02; done
 fi
 exec {shlex.quote(shutil.which("git"))} "$@"
 ''')
@@ -32,7 +34,9 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         owner = smoke.auth("owner",tokens["owner"])
         with smoke.application(root,env) as base:
             gl = gitlab.Gitlab(base,private_token=tokens["owner"])
-            project = gl.projects.create({"name":"checks",flag:True,"initialize_with_readme":True})
+            # Only fast-forward publication checks this ancestor pair and publishes head itself.
+            project = gl.projects.create({"name":"checks",flag:True,"initialize_with_readme":True,"merge_method":"ff"})
+            assert project.merge_method == "ff"
             assert project.attributes[flag] and gl.projects.list()[0].attributes[flag]
             api = f"/api/v4/projects/{project.id}"
             native = "/api/projects/owner/checks"
@@ -62,17 +66,20 @@ exec {shlex.quote(shutil.which("git"))} "$@"
             for change_setting in [False, True]:
                 if change_setting:
                     setattr(project,flag,False); project.save()
-                gate.touch()
+                gate.write_text(f"{old} {head}")
                 with ThreadPoolExecutor(1) as pool:
                     result=pool.submit(smoke.api,base,path+"/merge",owner,"PUT",{"sha":head})
                     try:
                         deadline=time.monotonic()+8
-                        while not paused.exists() and time.monotonic()<deadline: time.sleep(0.02)
-                        assert paused.exists()
+                        while not paused.exists() and not result.done() and time.monotonic()<deadline:
+                            time.sleep(0.02)
+                        assert paused.exists() and not result.done(), "merge did not pause before publication"
+                        assert git("ls-remote","origin","main").split()[0] == old
                         thread=mr.discussions.create({"body":"Please review"})
                         if change_setting:
                             assert project.mergerequests.get(mr.iid).blocking_discussions_resolved
                             setattr(project,flag,True); project.save()
+                        assert not result.done(), "merge returned before the policy change took effect"
                     finally:
                         resume.touch()
                     assert result.result()[0]==405
