@@ -58,6 +58,7 @@ impl Review<'_> {
             && row.resolvable
             && (self.ctx.permission >= Permission::Write || self.ctx.actor == self.author);
         WorkItemDiscussion {
+            design_id: None,
             id: ID(format!("gid://gitlab/Discussion/{}", row.discussion_id)),
             reply_id: ID(format!("gid://gitlab/Discussion/{}", row.discussion_id)),
             resolvable: row.resolvable,
@@ -116,7 +117,7 @@ impl Review<'_> {
             ),
             award_emoji: AwardEmojiConnection::new(false, false),
             system_note_metadata: None,
-            discussion: Some(Box::new(discussion)),
+            discussion: Some(Arc::new(discussion)),
         }
     }
 }
