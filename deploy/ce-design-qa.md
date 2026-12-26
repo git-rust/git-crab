@@ -31,13 +31,30 @@ use the disposable GitCrab owner and CE's built-in owner.
 
 Separately, each side runs the unmodified
 [upstream annotation example](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/qa/qa/specs/features/browser_ui/2_plan/design_management/add_design_content_spec.rb#L20-30)
-through `bin/qa Test::Instance::All`. A regular account owns a fresh private
-QA group. Require one started and passed RSpec example with the pinned ID,
+through `bin/qa Test::Instance::All`. Its [group](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/qa/qa/resource/group.rb#L28-34)
+and [project](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/qa/qa/resource/project.rb#L62-67)
+factories default to public visibility. A private parent would prevent
+subgroup creation. A regular account owns a new public QA group inside
+each disposable instance for this synthetic example only. The driver
+requires an HTTP origin on `127.0.0.1` with an explicit port before creating
+fixtures or running the browser. The two PNG projects stay private.
+
+Require one started and passed RSpec example with the pinned ID,
 zero failures, skips, pending examples and errors outside examples. After
-QA, the group's project must still expose the example's `banana_sample.gif`
+QA, the public project under the new group's `design-management-<8 hex digits>`
+subgroup must still expose the example's `banana_sample.gif`
 with a positive note count in a new design-list response. The separate API
 replay uses `testfile.png`. An absent project, even due to
 upstream cleanup, leaves this postcondition unverified and fails the job.
+
+For a failed RSpec example, `qa.failure_step` identifies the innermost
+frame from the pinned spec and `qa.failure_kind` classifies
+the exception. The group and project factories share a source line, so
+`group-or-project-setup` cannot distinguish them. An unknown location
+or exception class yields `unknown` in the corresponding field. These
+categories do not establish the cause. No paths, stack frames, exception
+text or class names are published. A failed example skips the separate
+annotation readback and leaves `annotated=false`.
 
 Accept only a zero exit with both side records showing `verified_uploads=2`,
 `qa.status=passed`, `annotated=true` and verified CE cleanup. Keep the

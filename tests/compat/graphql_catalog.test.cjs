@@ -87,10 +87,49 @@ test('root contracts compare defaults, wrappers, optional args and deprecation s
     .rows['Query.project'].status, 'match');
 });
 
+test('a shared GraphQL type name does not hide a different return or argument kind', () => {
+  function issue(kind, input) {
+    const state = { name: 'state', type: wrapped('LIST', { name: 'IssueState', kind: input }), defaultValue: null };
+    return snapshot([field('issue', wrapped('NON_NULL', { name: 'Issue', kind }), [state])]);
+  }
+  const diff = rootDiff(issue('OBJECT', 'ENUM'), issue('INTERFACE', 'SCALAR'));
+  const row = diff.rows['Query.issue'];
+  assert.equal(diff.totals.query.matched, 0);
+  assert.deepEqual(row.differences, ['kind', 'state.kind']);
+  assert.equal(row.ce.type, 'Issue!');
+  assert.equal(row.ce.kind, 'OBJECT');
+  assert.equal(row.forge.arguments.state.type, '[IssueState]');
+  assert.equal(row.forge.arguments.state.kind, 'SCALAR');
+});
+
+test('compare argument deprecation and preserve earlier captures without that metadata', () => {
+  function schema(metadata) {
+    const arg = { name: 'organizationId', type: scalar('ID'), defaultValue: null, ...metadata };
+    return snapshot([field('topics', scalar('String'), [arg])]);
+  }
+  const ce = schema({ isDeprecated: true, deprecationReason: 'Experiment' });
+  const compare = (metadata) => rootDiff(ce, schema(metadata)).rows['Query.topics'];
+  for (const metadata of [
+    { isDeprecated: true, deprecationReason: 'Retired' },
+    { isDeprecated: false, deprecationReason: null },
+  ]) {
+    const row = compare(metadata);
+    assert.deepEqual(row.differences, ['organizationId.deprecation']);
+    assert.equal(row.ce.arguments.organizationId.reason, 'Experiment');
+    assert.equal(row.forge.arguments.organizationId.deprecated, metadata.isDeprecated);
+  }
+  assert.equal(compare({}).status, 'match');
+  assert.equal(compare({}).forge.arguments.organizationId.deprecated, undefined);
+  assert.throws(() => compare({ isDeprecated: false }), /deprecation/);
+  assert.throws(() => compare({ deprecationReason: null }), /deprecation/);
+  assert.throws(() => compare({ isDeprecated: true, deprecationReason: 42 }), /deprecation/);
+});
+
 test('missing introspection, incomplete wrappers and partial responses fail closed', () => {
   const good = snapshot([field('group', scalar('String'))]);
   for (const bad of [{}, { ...good, errors: [{ message: 'denied' }] },
     snapshot([field('group', { kind: 'NON_NULL' })]),
+    snapshot([field('group', { name: 'Group' })]),
     snapshot([field('group', scalar('String')), field('group', scalar('ID'))])]) {
     assert.throws(() => rootDiff(good, bad));
   }
@@ -120,10 +159,12 @@ function pairedFixture() {
       for (const role of ['owner', 'revoked']) {
         const [root] = roots[name];
         const missing = side === 'ce' && name === 'projectGenerateDescriptionPermissions';
+        const preferencesDenied = role === 'revoked' && name === 'getUserWorkItemsPreferences';
         const hidden = role === 'revoked' && ['workItem', 'mergeRequest', 'project', 'namespace'].includes(root);
         rows.push({ name, role, variables: { path: 'String', fullPath: 'ID!' }, result: {
           data: missing ? null : { [root]: root === 'gitpodEnabled' ? 'disabled' : hidden ? 'null' : 'present' },
-          error: missing ? 'ce_missing_field' : hidden && root === 'workItem' ? 'denied' : null,
+          error: missing ? 'ce_missing_field' : preferencesDenied ? 'preferences_denied'
+            : hidden && root === 'workItem' ? 'denied' : null,
           pagination: [],
         } });
       }
@@ -142,6 +183,30 @@ test('complete paired evidence separates upstream missing field and pagination d
   assert.equal(report.differences, 0);
   forge.rows[4].result.pagination = [{ hasNextPage: true, endCursor: true, nodes: 1 }];
   assert.equal(compareResponses(docs, ce, forge, run, candidate).differences, 1);
+});
+
+test('the revoked actor keeps currentUser and both namespace preferences are denied', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const compare = () => compareResponses(docs, ce, forge, run, candidate);
+  const preferences = (side) => side.rows.filter((row) => row.name === 'getUserWorkItemsPreferences');
+  assert.deepEqual(preferences(compare()).map((row) => row.status), ['match', 'match']);
+  for (const side of [ce, forge]) {
+    const [owner, revoked] = preferences(side);
+    for (const error of [null, 'denied', 'unexpected_graphql_errors']) {
+      revoked.result.error = error;
+      assert.throws(compare, /revoked getUserWorkItemsPreferences/);
+    }
+    revoked.result.error = 'preferences_denied';
+    owner.result.error = 'preferences_denied';
+    assert.throws(compare, /owner getUserWorkItemsPreferences/);
+    owner.result.error = null;
+    revoked.result.data.currentUser = 'null';
+    assert.throws(compare, /response_contract/);
+    revoked.result.data.currentUser = 'present';
+    revoked.result.pagination = [{ hasNextPage: false }];
+    assert.throws(compare, /pagination_contract/);
+    revoked.result.pagination = [];
+  }
 });
 
 test('application flag differences count for both roles without accepting arbitrary response values', () => {
@@ -241,6 +306,46 @@ test('diagnostic comparison retains every rejected role without passing or copyi
   assert.ok(!JSON.stringify(result).includes(raw));
   forge.rows.pop();
   assert.throws(measure, /Incomplete/);
+});
+
+test('rebuild the nested list signatures in the pinned CE introspection', {
+  skip: !process.env.GRAPHQL_MODULE,
+}, () => {
+  const gql = require(process.env.GRAPHQL_MODULE);
+  const source = readFileSync(join(__dirname, 'graphql_introspection.graphql'), 'utf8');
+  // buildClientSchema checks all fields, including types outside the selected browser queries.
+  const schema = gql.buildSchema(`
+    type Query { gitpodEnabled: Boolean }
+    type SearchBlobLine { highlights: [[Int!]!] }
+    type VulnerabilityDetailCodeFlows { items: [[VulnerabilityDetailCodeFlowNode!]!]! }
+    type VulnerabilityDetailCodeFlowNode { label: String }
+  `);
+  const result = gql.graphqlSync({ schema, source, operationName: 'IntrospectionQuery' });
+  assert.equal(result.errors, undefined);
+  const rebuilt = gql.buildClientSchema(result.data);
+  for (const [name, field] of [['SearchBlobLine', 'highlights'], ['VulnerabilityDetailCodeFlows', 'items']]) {
+    assert.equal(String(rebuilt.getType(name).getFields()[field].type),
+      String(schema.getType(name).getFields()[field].type));
+  }
+});
+
+test('retain deprecated arguments and input types whose last field was deprecated', {
+  skip: !process.env.GRAPHQL_MODULE,
+}, () => {
+  const gql = require(process.env.GRAPHQL_MODULE);
+  const source = readFileSync(join(__dirname, 'graphql_introspection.graphql'), 'utf8');
+  const schema = gql.buildSchema(`
+    directive @legacy(size: Int @deprecated(reason: "old directive")) on FIELD
+    type Query { projects(legacy: LegacyInput @deprecated(reason: "old argument")): Boolean }
+    input LegacyInput { limit: Int @deprecated(reason: "old input") }
+  `);
+  const result = gql.graphqlSync({ schema, source, operationName: 'IntrospectionQuery' });
+  assert.equal(result.errors, undefined);
+  const rebuilt = gql.buildClientSchema(result.data);
+  assert.deepEqual(gql.validateSchema(rebuilt), []);
+  assert.equal(rebuilt.getDirective('legacy').args[0].deprecationReason, 'old directive');
+  assert.equal(rebuilt.getType('LegacyInput').getFields().limit.deprecationReason, 'old input');
+  assert.equal(rebuilt.getQueryType().getFields().projects.args[0].deprecationReason, 'old argument');
 });
 
 test('live schema validation separates root signatures, 67 documents and zero browser requests', {
