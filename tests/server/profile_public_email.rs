@@ -50,6 +50,8 @@ fn published_email_requires_browser_opt_in_and_clears_on_address_change() {
     let unselected = json_get(&user_path, &peer);
     assert!(unselected["public_email"].is_null());
     assert!(unselected.get("email").is_none());
+    assert_eq!(account["github"], "");
+    assert_eq!(unselected["github"], "");
     let (status, token_page) = request(&base, PROFILE, &["--header", &owner]);
     assert_eq!(status, 200);
     assert!(!token_page.contains(PRIMARY));
@@ -124,6 +126,36 @@ fn published_email_requires_browser_opt_in_and_clears_on_address_change() {
         );
         assert_eq!(response.0, 200);
         assert_defaults(&json_get("/api/v4/user", &owner), bio);
+    }
+
+    // A profile with only a bio still has no saved GitHub handle.
+    assert_eq!(json_get("/api/v4/user", &owner)["github"], "");
+    assert_eq!(json_get(&user_path, &peer)["github"], "");
+    for handle in ["fixture-dev", "fixture-new", ""] {
+        let response = request(
+            &base,
+            PROFILE,
+            &[
+                "--cookie",
+                jar,
+                "--header",
+                &origin,
+                "--header",
+                "Accept: application/json",
+                "--data",
+                "_method=put",
+                "--data-urlencode",
+                &format!("user[github]={handle}"),
+            ],
+        );
+        assert_eq!(response.0, 200);
+        assert_eq!(json_get("/api/v4/user", &owner)["github"], handle);
+        let visible = json_get(&user_path, &peer);
+        assert_eq!(visible["github"], handle);
+        assert!(visible.get("email").is_none());
+        let list = json_get("/api/v4/users?username=owner", &peer);
+        assert_eq!(list[0]["id"], account["id"]);
+        assert!(list[0].get("github").is_none());
     }
 
     let update = |email, bio, origin| {
