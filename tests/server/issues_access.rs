@@ -3,7 +3,7 @@ use super::{
     deploy_keys::{api, auth_for},
     request, serve,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::net::TcpListener;
 
 #[test]
