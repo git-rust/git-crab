@@ -115,6 +115,41 @@ pub(in crate::v4) async fn publish_pack(
     new: &str,
     pack: &[u8],
 ) -> WebResult<()> {
+    publish_update(
+        app,
+        repo,
+        digest,
+        Update {
+            full,
+            old,
+            new,
+            pack,
+        },
+        None,
+    )
+    .await
+}
+
+pub(in crate::v4) struct Update<'a> {
+    pub full: &'a str,
+    pub old: &'a str,
+    pub new: &'a str,
+    pub pack: &'a [u8],
+}
+
+pub(in crate::v4) async fn publish_update(
+    app: &App,
+    repo: &Repo,
+    digest: [u8; 32],
+    update: Update<'_>,
+    rebase: Option<&crate::v4::rebase::Job>,
+) -> WebResult<()> {
+    let Update {
+        full,
+        old,
+        new,
+        pack,
+    } = update;
     let mut request = packet(&format!("{old} {new} {full}\0report-status\n"));
     request.extend_from_slice(b"0000");
     if new != ZERO {
@@ -134,6 +169,9 @@ pub(in crate::v4) async fn publish_pack(
     command
         .current_dir(&repo.path)
         .env("FORGE_API_REF_UPDATE", "1");
+    if let Some(job) = rebase {
+        job.configure(&mut command);
+    }
     let (status, report) = repo
         .run_with_stdin(
             command,

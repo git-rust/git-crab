@@ -243,16 +243,34 @@ pub(super) async fn revision_context_for_project(
     Ok((repo, row.id, status))
 }
 
+#[derive(Default, Deserialize)]
+pub(super) struct DetailOptions {
+    #[serde(default, deserialize_with = "super::boolean")]
+    include_rebase_in_progress: bool,
+}
+
 pub(super) async fn detail(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, iid)): Path<(String, i64)>,
+    Query(query): Query<DetailOptions>,
 ) -> WebResult<Json<Value>> {
-    let (project, repo) = readable_repository(&app, &headers, &id).await?;
-    find_row(&app, project.id, iid)
-        .await?
-        .detail(&app, &project, &repo)
-        .await
+    let actor = super::viewer(&app, &headers).await?;
+    let project = match super::readable_project(&app, &actor, &id, true).await {
+        Err(error) if actor.is_empty() => return Err(super::project_error(error)),
+        result => result?,
+    };
+    let (project, repo) = super::open_repository(&app, actor, project)?;
+    let row = find_row(&app, project.id, iid).await?;
+    // Read the rebase state before the diff so a completed poll sees the
+    // version recorded by the push worker.
+    let (pending, failed) = super::rebase::status(&app, row.id).await?;
+    let Json(mut body) = row.detail(&app, &project, &repo).await?;
+    if query.include_rebase_in_progress {
+        body["rebase_in_progress"] = json!(pending);
+    }
+    body["merge_error"] = json!(failed.then_some("Rebase failed. Please rebase locally."));
+    Ok(Json(body))
 }
 
 pub(super) async fn locked_review(

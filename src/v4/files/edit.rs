@@ -92,7 +92,7 @@ impl Content {
     }
 }
 
-fn validate_commit(
+pub(in crate::v4) fn validate_commit(
     message: &str,
     author_name: Option<&str>,
     author_email: Option<&str>,

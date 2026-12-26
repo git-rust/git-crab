@@ -40,6 +40,17 @@ The comparison target is [GitLab FOSS CE 19.6.2](upstream.md). A checked box cov
 - [ ] Compare [desktop and mobile captures](../tests/visual/README.md) with the pinned CE version. The inventory identifies the upstream page behind each supported workflow. Its coverage excludes CE features without a GitCrab counterpart. Check navigation and persisted changes for empty, populated and denied states.
 - [ ] Run [REST, GraphQL and upstream QA comparisons](../tests/compat/README.md) against both systems. The [pinned inventory](../tests/fixtures/ce-19.6.2/) contains 1,544 REST routes, 991 GraphQL operations, 953 root fields and 368 QA examples. An endpoint returning HTTP 200 can still expose the wrong fields or permissions.
 
+### Merge request rebase
+
+`PUT /api/v4/projects/:id/merge_requests/:iid/rebase` queues a same-project rebase.
+Poll the merge request with `include_rebase_in_progress=true` until
+`rebase_in_progress` is false and check `merge_error`. A conflict or a changed
+branch leaves the competing update intact. Retry after inspecting both tips.
+`skip_ci=true` suppresses pipelines for this publication. An already-current
+source needs no new commit. Protected sources require both push and force-push access.
+
+- [ ] Run the [paired test](../tests/server/merge_request_versions/rebase.rs) on the pinned CE and GitCrab revisions. The route inventory records the probe only. Cold and warm CE results, fork rebases and option parity remain unverified. GitCrab rejects fork and imported-history rebases. Use a local rebase for non-linear histories or more than 256 commits.
+
 ## 5. CI/CD, publishing and integrations
 
 - [x] Tests exercise [CI includes](../tests/server/ci_include_rules.rs), [job artifacts and JUnit reports](../tests/server/ci_junit_artifacts.rs), [deployment controls](../tests/server/ci_forward_deployments.rs) and the [Pages lifecycle](../tests/server/pages.rs).

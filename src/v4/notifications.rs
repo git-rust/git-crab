@@ -197,7 +197,15 @@ pub(super) async fn change(
     tx.commit().await.map_err(internal)?;
     let detail = match kind {
         Kind::Issue => issues::detail(State(app), headers, Path((id, iid))).await?,
-        Kind::Review => merge_requests::detail(State(app), headers, Path((id, iid))).await?,
+        Kind::Review => {
+            merge_requests::detail(
+                State(app),
+                headers,
+                Path((id, iid)),
+                axum::extract::Query(Default::default()),
+            )
+            .await?
+        }
     };
     Ok((StatusCode::CREATED, detail).into_response())
 }
