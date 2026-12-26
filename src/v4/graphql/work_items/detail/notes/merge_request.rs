@@ -59,7 +59,7 @@ impl Review<'_> {
             && (self.ctx.permission >= Permission::Write || self.ctx.actor == self.author);
         WorkItemDiscussion {
             id: ID(format!("gid://gitlab/Discussion/{}", row.discussion_id)),
-            reply_id: ID(row.discussion_id.clone()),
+            reply_id: ID(format!("gid://gitlab/Discussion/{}", row.discussion_id)),
             resolvable: row.resolvable,
             resolved: row.resolved_at.is_some(),
             resolved_at: row.resolved_at.map(Time::millis),
@@ -334,4 +334,40 @@ pub(super) async fn update(
     )
     .await?;
     editor.saved(note).await.map(Some)
+}
+
+pub(super) async fn resolve(
+    req: &ApiRequest,
+    thread: &str,
+    resolve: bool,
+) -> WebResult<WorkItemDiscussion> {
+    // Imported thread IDs are unique only within a review. Never pick an
+    // arbitrary review if an ID occurs in multiple imports.
+    let parents: Vec<i64> = sqlx::query_scalar(
+        "SELECT r.api_id FROM review_threads t JOIN reviews r ON r.id=t.review_id
+         WHERE t.id=$1 LIMIT 2",
+    )
+    .bind(thread)
+    .fetch_all(&req.app.db)
+    .await
+    .map_err(internal)?;
+    let [id] = parents.as_slice() else {
+        return Err(missing());
+    };
+    let mut editor = Editor::open(req, *id).await?;
+    discussions::set_resolved(&mut editor.tx, &editor.ctx, &editor.parent, thread, resolve).await?;
+    // Match the CE page cap for notes nested under Discussion.
+    let rows: Vec<Comment> = sqlx::query_as(&format!(
+        "{SELECT} AND c.thread_id=$2 ORDER BY c.created_at NULLS FIRST,c.id LIMIT 200"
+    ))
+    .bind(editor.parent.id)
+    .bind(thread)
+    .fetch_all(&mut *editor.tx)
+    .await
+    .map_err(internal)?;
+    let review = editor.review();
+    let mut discussion = review.discussion(rows.first().ok_or_else(missing)?);
+    discussion.notes = NoteConnection::all(rows.into_iter().map(|row| review.note(row)).collect());
+    editor.tx.commit().await.map_err(internal)?;
+    Ok(discussion)
 }

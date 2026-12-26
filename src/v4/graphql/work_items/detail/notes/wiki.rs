@@ -424,40 +424,12 @@ pub(in crate::v4::graphql::work_items::detail) async fn toggle(
     Ok(added)
 }
 
-struct DiscussionId(String);
-#[Scalar(name = "DiscussionID")]
-impl ScalarType for DiscussionId {
-    fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::String(s) => Ok(Self(s)),
-            v => Err(InputValueError::expected_type(v)),
-        }
-    }
-    fn to_value(&self) -> Value {
-        Value::String(self.0.clone())
-    }
-}
-
-#[derive(InputObject)]
-pub(in crate::v4::graphql) struct DiscussionToggleResolveInput {
-    id: DiscussionId,
+pub(super) async fn resolve(
+    req: &ApiRequest,
+    id: &str,
     resolve: bool,
-    client_mutation_id: Option<String>,
-}
-
-#[derive(SimpleObject)]
-pub(in crate::v4::graphql) struct DiscussionToggleResolvePayload {
-    discussion: WorkItemDiscussion,
-    errors: Vec<String>,
-    client_mutation_id: Option<String>,
-}
-
-pub(in crate::v4::graphql) async fn resolve(
-    ctx: &Context<'_>,
-    input: DiscussionToggleResolveInput,
-) -> Result<DiscussionToggleResolvePayload> {
-    let req = ctx.data::<ApiRequest>()?;
-    let thread = discussion_id(&input.id.0)?;
+) -> Result<WorkItemDiscussion> {
+    let thread = discussion_id(id)?;
     let page = sqlx::query_scalar("SELECT page_id FROM wiki_notes WHERE discussion_id=$1 LIMIT 1")
         .bind(thread)
         .fetch_optional(&req.app.db)
@@ -474,7 +446,7 @@ pub(in crate::v4::graphql) async fn resolve(
              resolved_by=CASE WHEN $1 THEN $2::text END
          WHERE n.discussion_id=$3 AND n.page_id=$4 AND {THREADED}",
     ))
-    .bind(input.resolve)
+    .bind(resolve)
     .bind(&req.actor)
     .bind(thread)
     .bind(page)
@@ -500,9 +472,5 @@ pub(in crate::v4::graphql) async fn resolve(
         .await
         .map_err(internal)
         .map_err(graphql_error)?;
-    Ok(DiscussionToggleResolvePayload {
-        discussion,
-        errors: vec![],
-        client_mutation_id: input.client_mutation_id,
-    })
+    Ok(discussion)
 }

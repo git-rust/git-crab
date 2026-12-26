@@ -287,3 +287,63 @@ fn update_note_edits_only_the_authorized_rest_comment() {
         assert_eq!(item["notes"]["nodes"][0]["body"], "Revised by REST");
     });
 }
+
+const RESOLVE: &str = include_str!(
+    "../../../frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/discussion_toggle_resolve.mutation.graphql"
+);
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn resolve_and_reopen_rest_discussions_with_the_graphql_id() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let iid = api.get(&mr)["iid"].to_string();
+        let thread = discussion(api, &mr);
+        api.post(&format!("{thread}/notes"), json!({"body":"Second"}));
+        let initial = api.get(&thread);
+        let id = format!(
+            "gid://gitlab/Discussion/{}",
+            initial["id"].as_str().unwrap()
+        );
+        let read = || query_notes(api, &iid, json!({"first":10}));
+        assert_eq!(read()["notes"]["nodes"][0]["discussion"]["id"], id);
+        let input = |resolved: bool| json!({"id":id,"resolve":resolved});
+        denied(other, RESOLVE, input(true));
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":other.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        denied(other, RESOLVE, input(true));
+        assert_eq!(api.get(&thread), initial);
+        assert_eq!(read()["resolvedDiscussionsCount"], 0);
+        for resolved in [true, true, false] {
+            let result = data(api, RESOLVE, json!({"input":input(resolved)}));
+            let payload = &result["discussionToggleResolve"];
+            assert_eq!(payload["errors"], json!([]));
+            let discussion = &payload["discussion"];
+            assert_eq!(discussion["id"], id);
+            assert_eq!(discussion["replyId"], id);
+            assert_eq!(discussion["resolvable"], true);
+            assert_eq!(discussion["resolved"], resolved);
+            let fresh = api.get(&thread);
+            let mr = read();
+            assert_eq!(mr["resolvableDiscussionsCount"], 1);
+            assert_eq!(mr["resolvedDiscussionsCount"], i32::from(resolved));
+            for i in 0..2 {
+                let note = &fresh["notes"][i];
+                assert_eq!(note["resolved"], resolved);
+                let node = &discussion["notes"]["nodes"][i];
+                assert_eq!(node["id"], format!("gid://gitlab/Note/{}", note["id"]));
+                assert_eq!(node["url"], mr["notes"]["nodes"][i]["webUrl"]);
+                let group = &mr["notes"]["nodes"][i]["discussion"];
+                assert_eq!(group["resolved"], resolved);
+                assert_eq!(group["resolvedBy"]["username"] == "owner", resolved);
+            }
+        }
+        api.post(&format!("{mr}/notes"), json!({"body":"Standalone"}));
+        let plain = &read()["notes"]["nodes"][2]["discussion"];
+        assert_eq!(plain["resolvable"], false);
+        denied(api, RESOLVE, json!({"id":plain["id"],"resolve":true}));
+        assert_eq!(read()["resolvedDiscussionsCount"], 0);
+    });
+}

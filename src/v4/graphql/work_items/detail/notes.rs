@@ -737,3 +737,52 @@ pub(in crate::v4::graphql) async fn destroy(
         client_mutation_id: input.client_mutation_id,
     })
 }
+
+struct DiscussionId(String);
+#[Scalar(name = "DiscussionID")]
+impl ScalarType for DiscussionId {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        match value {
+            Value::String(s) => Ok(Self(s)),
+            v => Err(InputValueError::expected_type(v)),
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+#[derive(InputObject)]
+pub(in crate::v4::graphql) struct DiscussionToggleResolveInput {
+    id: DiscussionId,
+    resolve: bool,
+    client_mutation_id: Option<String>,
+}
+
+#[derive(SimpleObject)]
+pub(in crate::v4::graphql) struct DiscussionToggleResolvePayload {
+    discussion: WorkItemDiscussion,
+    errors: Vec<String>,
+    client_mutation_id: Option<String>,
+}
+
+pub(in crate::v4::graphql) async fn resolve(
+    ctx: &Context<'_>,
+    input: DiscussionToggleResolveInput,
+) -> Result<DiscussionToggleResolvePayload> {
+    let req = ctx.data::<ApiRequest>()?;
+    let id = &input.id.0;
+    let discussion = match id.strip_prefix("gid://gitlab/Discussion/") {
+        Some(thread) if thread.len() == 40 && thread.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            merge_request::resolve(req, thread, input.resolve)
+                .await
+                .map_err(graphql_error)?
+        }
+        _ => wiki::resolve(req, id, input.resolve).await?,
+    };
+    Ok(DiscussionToggleResolvePayload {
+        discussion,
+        errors: vec![],
+        client_mutation_id: input.client_mutation_id,
+    })
+}
