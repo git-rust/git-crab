@@ -108,6 +108,22 @@ class Capacity(unittest.TestCase):
     def evaluate(self):
         return c.assess(self.report, self.record, "e" * 64)
 
+    def test_profile_preserves_integer_types_and_accepts_browser_affinity(self):
+        profile = self.report["environment"]["profile"]
+        profile["concurrency"] = {"other": 1, "api": [1, 4]}
+        for ui in ({"affinity": "inherited", "nice_adjustment": 0},
+                   {"affinity": "per_client", "cpus": [0, 1], "nice_adjustment": 10}):
+            profile["ui_clients"] = ui
+            self.assertEqual(self.evaluate()["status"], "within_profile")
+        for changed in ({"concurrency": {"other": True, "api": [1, 4]}},
+                        {"concurrency": {"other": 1, "api": [True, 4]}},
+                        {"concurrency": {"other": 1, "api": [1.0, 4.0]}},
+                        {"git": profile["git"] | {"commits": 64.0}}, {"projects": 4.0}):
+            with self.subTest(changed=changed), patch.dict(profile, changed), self.assertRaisesRegex(
+                ValueError, "different workload"
+            ):
+                self.evaluate()
+
     @patch("capacity.subprocess.run")
     def test_recomputes_frozen_input_and_refuses_replaced_bytes_or_report(self, runner):
         with tempfile.TemporaryDirectory() as output:
