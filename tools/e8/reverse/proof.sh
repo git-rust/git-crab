@@ -16,6 +16,8 @@ project_sequence target_sql ce saved-view | cmp "$FBASE/saved-view-sequence" -
 source "$base/../callouts.sh"
 callout_rows ce target_sql | cmp "$FBASE/callouts" -
 bash "$base/issues.sh" verify-edit
+bash "$base/reviews.sh" verify
+bash "$base/estimates.sh" verify
 bash "$base/relations.sh"
 bash "$base/sequences.sh"
 if [[ -s $FBASE/revoked-pat ]]; then
@@ -47,7 +49,7 @@ while read -r uuid id project; do
     [[ $code == 404 ]]
     git ls-remote --refs "$CE_REVERSE_URL/$project.git" 'refs/heads/*' 'refs/tags/*' |cmp - "$id.refs" >&2
     api_id=$(jq -er --arg u "$uuid" '.projects[$u].api_id' "$MAP")
-    api owner GET "projects/$id/members/all?per_page=100" | jq -r --arg id "$api_id" '.[]|[$id,.username,.access_level]|@tsv'
+    api owner GET "projects/$id/members/all?per_page=100" | jq -er --arg id "$api_id" -f "$base/project-grants.jq"
 done <projects >observed.unsorted
 LC_ALL=C sort observed.unsorted >observed.grants
 ui=$(jq -er .id ui.project)

@@ -300,7 +300,16 @@ fn summary(first: Sample, last: Sample, mem: &[u64], hz: u64, elapsed: u64) -> R
     ))
 }
 
-fn report(samples: &[Snapshot], hz: u64, elapsed: u64) -> Result<String> {
+fn report(
+    samples: &[Snapshot],
+    hz: u64,
+    elapsed: u64,
+    periodic_ms: u64,
+    offsets: &[u64],
+) -> Result<String> {
+    if offsets.len() + 1 != samples.len() || offsets.is_empty() {
+        return Err("missing process snapshot offsets".into());
+    }
     let first = &samples[0];
     let last = samples.last().unwrap();
     let mut results = BTreeMap::new();
@@ -327,7 +336,7 @@ fn report(samples: &[Snapshot], hz: u64, elapsed: u64) -> Result<String> {
         .collect::<Vec<_>>()
         .join(",");
     Ok(format!(
-        r#"{{"elapsed_ms":{elapsed},"samples":{},"clock_ticks_per_second":{hz},"total":{total},"services":{{{services}}}}}"#,
+        r#"{{"elapsed_ms":{elapsed},"periodic_ms":{periodic_ms},"periodic_offsets_ms":{offsets:?},"samples":{},"clock_ticks_per_second":{hz},"total":{total},"services":{{{services}}}}}"#,
         samples.len()
     ))
 }
@@ -403,17 +412,22 @@ fn measure(forge: bool, seconds: u64) -> Result<()> {
     barrier("resources.ready", "resources.start")?;
     let start = Instant::now();
     let mut samples = vec![];
-    let elapsed = loop {
-        let done = STOP.load(Relaxed) || (seconds != 0 && start.elapsed().as_secs() >= seconds);
-        if done {
+    let mut offsets = vec![];
+    let (periodic_ms, elapsed) = loop {
+        let poll = start.elapsed();
+        let done = STOP.load(Relaxed) || (seconds != 0 && poll.as_secs() >= seconds);
+        let now = if done {
             // One observer can still be collecting a sample when the other
             // sees SIGUSR1. Rendezvous before requesting the last snapshot.
             barrier("resources.ending", "resources.stop")?;
-        }
-        let now = start.elapsed();
+            start.elapsed()
+        } else {
+            offsets.push(poll.as_millis() as u64);
+            poll
+        };
         samples.push(snapshot(&roots, &mut observers, edge, &mut zombies)?);
         if done {
-            break now.as_millis() as u64;
+            break (poll.as_millis() as u64, now.as_millis() as u64);
         }
         let next = start + Duration::from_secs(now.as_secs() + 1);
         while Instant::now() < next && !STOP.load(Relaxed) {
@@ -434,7 +448,7 @@ fn measure(forge: bool, seconds: u64) -> Result<()> {
     if elapsed == 0 || samples.len() < 2 {
         return Err("invalid interval".into());
     }
-    println!("{}", report(&samples, hz, elapsed)?);
+    println!("{}", report(&samples, hz, elapsed, periodic_ms, &offsets)?);
     Ok(())
 }
 
@@ -490,6 +504,16 @@ mod tests {
         });
         assert_eq!(bytes[0].load(Relaxed), 5);
         assert_eq!(bytes[1].load(Relaxed), 6);
+    }
+
+    #[test]
+    fn periodic_offsets_exclude_the_final_barrier_snapshot() -> Result<()> {
+        let samples = vec![Snapshot::from([("total".into(), Sample::default())]); 3];
+        let result = report(&samples, 100, 3100, 2005, &[0, 1008])?;
+        assert!(result.contains(r#""elapsed_ms":3100,"periodic_ms":2005"#));
+        assert!(result.contains(r#""periodic_offsets_ms":[0, 1008],"samples":3"#));
+        assert!(report(&samples, 100, 3100, 2005, &[0]).is_err());
+        Ok(())
     }
 
     #[test]
