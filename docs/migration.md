@@ -198,7 +198,9 @@ Commands with `--dry-run` or `--verify-target`, `audit-project-export` and `chec
 
 A preview leaves rows, ID sequences, Git refs and the repository storage unchanged when it succeeds, fails or gets killed. It copies repositories into `TMPDIR`, which needs enough free space and must be outside the source and target storage. A killed preview can leave a `forge-preview-*` directory there. Remove it by hand.
 
-A merge request preview locks the review and comment tables until it finishes, so comments on a running server wait for it. Preview large imports with GitCrab offline. For `import-repository --dry-run`, a database role with `SELECT` on `namespaces`, `projects` and `_sqlx_migrations` is enough.
+A merge request preview locks the review and comment tables until it finishes, so comments on a running server wait for it. Preview large imports with GitCrab offline.
+
+For `import-repository --dry-run`, grant the preview role `SELECT` on `namespaces`, `projects` and `_sqlx_migrations`. To preserve project IDs with `--preserve-source-instance` and `--preserve-source-project-id`, also grant `SELECT` on `gitlab_repository_import_projects`. The preview checks this table for existing ID reservations.
 
 ## Import a repository
 
@@ -708,3 +710,95 @@ Run both [isolated CE jobs](../CONTRIBUTING.md#integration-and-browser-tests) on
 Before changing the archived destination, the replay checks every observed object against its checkpoint and confirmed state. It applies only missing operations, refuses divergent records and never generates a second external delivery. A second comparison must produce an empty plan. The test verifies a fresh authenticated write and read at the same client endpoint and reports elapsed milliseconds to verified recovery.
 
 This replay supports only its named synthetic operations. It is not a general reverse converter. A missing operation, stale journal, uncertain identity, unverified receiver receipt, divergent edit, failed cleanup or nonzero lost acknowledgement count blocks release. Outside this lab, require independent source and target checkpoint IDs, exact version and access mappings, reconciled receiver histories, proof of exclusive write ownership, a verified external storage inventory, and client probes through the real isolated edge including DNS, TLS and SSH. Compare the measured recovery time to the approved downtime budget. Preserve these records privately. Publish only test counts, digests and timings.
+
+## Disposable CE account and history import
+
+Run [Isolated CE import and restore](../.github/workflows/ce-import.yml)
+manually on `main`. There are no endpoint, account or credential inputs.
+The [lab](../deploy/ce_lab.py) verifies the pinned CE 19.6.2 image and
+revision, creates two test accounts including the initial administrator,
+and publishes no container ports. The source server, volumes and network
+are removed before the candidate starts. A cleanup failure stops the run.
+
+The [fixture](../deploy/ce_import.py) exports one ordinary account with
+`scripts/export-accounts.sql` before and after the administrator blocks it.
+Two private projects have distinct confidential issues with the same IID,
+each with a manual closure and an internal note by that account. The first
+project also supplies a Generic package with a known payload. All records
+come from this disposable source. The capture excludes primary email and
+credentials. It is a scoped rehearsal, with separate read-only SQL snapshots
+for the account transitions and the issue histories. It does not attest
+to a production write freeze.
+
+The job runs `tests/import_accounts.py --ce-snapshot` before the exact
+`import_accounts::imports_account_snapshot_membership_and_restored_git_access`
+test. The [additional checks](../tests/server/import_accounts/ce.rs) run
+only with the private fixture directory supplied by this workflow. The
+workflow requires all five checkpoints including a missing package file,
+active access, blocked access, stale inventory replay and fresh restore.
+It checks issue and note attribution, dates, outsider denial and package
+bytes by numeric project ID and renamed project path. Source and target
+issue database IDs can differ. The report exposes counts, revisions and a
+binary digest. The runner retains no raw fixture or credential artifacts.
+
+Run `python3 -B deploy/test-ce-import.py` for offline guard tests. These
+controls alone provide no CE evidence. This scenario does not cover fork
+reviews, commit-triggered closure, SSH rotation, upload and secure-file
+extraction, npm, or an installation-wide access matrix.
+
+### Tag pipeline and archived output
+
+[Isolated CE tag pipeline import](../.github/workflows/ce-ci-history.yml)
+is an independent manual workflow on `main`. Its
+[driver](../deploy/ce_ci_history.py) first requires the native CI history
+regression to pass. It creates a private branch and tag with the same name
+on different commits in a fresh pinned CE lab. The coordinator client
+claims one job and uploads a known trace and ZIP. No external runner,
+shell executor or user-supplied script runs. The job compares the API
+payloads with the SQL snapshot, captures the Git bundle and records
+the installed artifact lock codes. An unarchived trace is reported to
+the importer as a staged log with its own digest.
+
+The target must reject the missing ZIP in read-only preflight, accept
+the complete capture and leave job and delivery counts unchanged in
+both checks. The workflow verifies one imported job, the original
+project, pipeline and job URLs, tag SHA, trace and ZIP bytes, outsider
+denial and rejection of retries. It repeats these checks after restoring
+into a new cluster. The summary counts skipped index records separately.
+A result covers this single tag pipeline. It leaves bridges, JUnit,
+variable snapshots and production retention policies for separate runs.
+Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
+
+### Private uploads, secure files and packages
+
+Run [Isolated CE project file import](../.github/workflows/ce-package-import.yml)
+manually on `main`. Its [driver](../deploy/ce_package_import.py) requires
+the native upload recovery and npm import regressions before opening
+a fresh pinned CE lab. It creates a private project, two same-name
+attachments, one secure file, one Generic package and two npm versions
+with different tags. All six downloads must match the original bytes.
+The sole publishing account supplies ownership where the API omits it.
+The private checkpoint covers the lab's bounded API read window. No other
+client writes files during capture. It cannot certify a production
+freeze or inventory other projects and storage backends.
+
+After CE cleanup the workflow imports the prepared files under the
+original numeric project ID. The first npm import lacks its last staged
+tarball and must leave no npm records. A new process retries with the
+original bytes. The workflow repeats all imports, renames the project
+and restores a backup to a fresh cluster. Secure file replay must fail
+while the key is withheld. Package and file mappings must survive replay.
+
+The workflow checks a second account on CE, the renamed candidate and
+the restored copy. On each server the account must be denied before
+joining, read every file as Maintainer, then lose access to the same
+URLs on removal while its token remains valid and the owner can still read.
+GitCrab also checks numeric web links and both project paths. Each npm
+install uses an empty cache and disables lifecycle scripts. The final
+replay checks that a deleted attachment and secure file stay deleted
+and the other attachment still works.
+
+Run `python3 -B deploy/test-ce-package-import.py` and
+`python3 -B scripts/test_prepare_migration_files.py` for offline failure
+controls. Only the manual job can supply the paired evidence. It prints
+counts and revision information, and keeps no raw file artifacts.

@@ -951,3 +951,70 @@ fn feature_flags_restrict_audience_links_and_rollback_invalid_edits() {
         owner.expect("DELETE", &users, None, 204);
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn feature_flags_validate_encoded_parameters_before_saving_strategies() {
+    project("", |owner, reader, p| {
+        let flags = format!("{p}/feature_flags");
+        let item = format!("{flags}/targeted");
+        let duplicate = r#"{"userIds":"red","userIds":"blue"}"#;
+        let create = |params: &str| json!({"name":"targeted","strategies":[{"name":"userWithId","parameters":params}]});
+        reader.expect("POST", &flags, Some(create(duplicate)), 403);
+        owner.expect("POST", &flags, Some(create(duplicate)), 400);
+        assert_eq!(owner.get(&flags), json!([]));
+        let users = json!({"userIds":"red,blue"});
+        let saved = owner.post(&flags, create(&users.to_string()));
+        let strategy = &saved["strategies"][0];
+        assert_eq!(strategy["parameters"], users);
+
+        let update = |params: &str| json!({"active":false,"strategies":[{"id":strategy["id"],"parameters":params}]});
+        reader.expect("PUT", &item, Some(update(duplicate)), 403);
+        for params in [duplicate, r#"{"userIds":"red,red"}"#, r#"{"userIds":[]}"#] {
+            owner.expect("PUT", &item, Some(update(params)), 400);
+            assert_eq!(owner.get(&item), saved);
+        }
+
+        let edited = owner.put(&item, update(r#"{"userIds":"blue"}"#));
+        assert_eq!(edited["active"], false);
+        assert_eq!(
+            edited["strategies"][0]["parameters"],
+            json!({"userIds":"blue"})
+        );
+        let retry = owner.put(&item, json!({"strategies":[{"id":strategy["id"]}]}));
+        assert_eq!(retry["strategies"], edited["strategies"]);
+        assert_eq!(owner.get(&item), retry);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn feature_flags_accept_rack_forms_with_encoded_parameters() {
+    project("", |owner, _, p| {
+        let flags = format!("{p}/feature_flags");
+        let params = json!({"groupId":"beta","percentage":"20"});
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("name", "targeted")
+            .append_pair("strategies[][name]", "gradualRolloutUserId")
+            .append_pair("strategies[][parameters]", &params.to_string())
+            .finish();
+        let (status, body) = super::request(
+            owner.base,
+            &flags,
+            &["--header", &owner.user.private, "--data-raw", &form],
+        );
+        assert_eq!(status, 201);
+        let saved: Value = serde_json::from_str(&body).unwrap();
+        let strategy = &saved["strategies"][0];
+        assert_eq!(strategy["parameters"], params);
+
+        let item = format!("{flags}/targeted");
+        let edit = json!({"id":strategy["id"],"name":"default"});
+        owner.expect("PUT", &item, Some(json!({"strategies":[edit]})), 400);
+        assert_eq!(owner.get(&item), saved);
+        let reset = json!({"id":strategy["id"],"name":"default","parameters":"{}"});
+        let updated = owner.put(&item, json!({"strategies":[reset]}));
+        assert_eq!(updated["strategies"][0]["parameters"], json!({}));
+        assert_eq!(owner.get(&item), updated);
+    });
+}

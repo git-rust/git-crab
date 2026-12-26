@@ -12,6 +12,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use chrono::{DateTime, SecondsFormat, Utc};
 pub(super) use page::{Navigation, is_page, overview, redirect, routes};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -262,6 +263,7 @@ pub(super) async fn list(
 #[derive(FromRow)]
 struct CurrentAccount {
     api_id: i64,
+    created_at: DateTime<Utc>,
     name: String,
     primary_email: Option<String>,
     selected_commit_email: Option<String>,
@@ -284,7 +286,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
             _ => error,
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
-        "SELECT api_id,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
+        "SELECT api_id,created_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
                 {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details
          FROM accounts u WHERE username=$1"
     ))
@@ -293,6 +295,11 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     .await
     .map_err(internal)?;
     let mut user = basic(&app, account.api_id, &actor);
+    user["created_at"] = Value::String(
+        account
+            .created_at
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+    );
     user["is_admin"] = Value::Bool(account.instance_admin);
     user["bot"] = Value::Bool(account.resource_bot);
     user["projects_limit"] = json!(account.projects_limit);
@@ -320,13 +327,23 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     profile.website_url.get_or_insert_default();
     profile.organization.get_or_insert_default();
     profile.job_title.get_or_insert_default();
-    profile.twitter.get_or_insert_default();
     profile.private_profile.get_or_insert(false);
     profile
         .preferred_language
         .get_or_insert_with(|| "en".into());
     profile.fill_entity(&mut user, true);
-    Ok(Json(user))
+    Ok(profile_response(user))
+}
+
+// These CE user_details handles default to empty strings on both full reads.
+// Leave directory entries, admin writes and stored profile data unchanged.
+fn profile_response(mut user: Value) -> Json<Value> {
+    for handle in ["github", "linkedin", "twitter"] {
+        if user.get(handle).is_none() {
+            user[handle] = json!("");
+        }
+    }
+    Json(user)
 }
 
 #[derive(FromRow)]
@@ -344,14 +361,25 @@ struct VisibleAccount {
     profile_details: Option<SqlJson<Profile>>,
 }
 
+#[derive(FromRow)]
+struct ProfileRead {
+    #[sqlx(flatten)]
+    account: VisibleAccount,
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 pub(super) async fn get(
     State(app): State<App>,
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> WebResult<Json<Value>> {
     let viewer = identify_v4(&app.db, &headers).await?;
-    let account: VisibleAccount = sqlx::query_as(&format!(
+    let profile: ProfileRead = sqlx::query_as(&format!(
         "SELECT u.username,coalesce(u.display_name,u.username) AS name,
+         CASE WHEN me.instance_admin OR me.api_id=u.api_id OR (
+             u.primary_email IS NOT NULL AND u.primary_email_verified_at IS NOT NULL
+             AND NOT u.blocked AND NOT coalesce((u.profile_details->>'private_profile')::boolean,false)
+         ) THEN u.created_at END AS created_at,
          CASE WHEN me.instance_admin THEN u.primary_email END AS email,
          {PUBLIC_EMAIL} AS public_email,
          CASE WHEN me.instance_admin THEN u.instance_admin END AS admin,u.blocked,u.projects_limit,u.can_create_group,forge_personal_project_allowed(u.username) AS can_create_project,u.external,u.profile_details
@@ -363,11 +391,12 @@ pub(super) async fn get(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    let mut user = visible_account(&app, id, account);
-    if user.get("twitter").is_none() {
-        user["twitter"] = json!("");
+    let mut user = visible_account(&app, id, profile.account);
+    if let Some(created) = profile.created_at {
+        user["created_at"] =
+            Value::String(created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     }
-    Ok(Json(user))
+    Ok(profile_response(user))
 }
 
 pub(super) async fn admin_account(
