@@ -177,6 +177,7 @@ fn integrations_group_defaults_and_local_overrides() {
     let project_path = "/api/v4/projects/team%2Fdemo/integrations/mattermost";
     for slug in ["apple-app-store", "google-play", "jenkins"] {
         let invalid = format!("/api/v4/groups/team/integrations/{slug}");
+        assert_eq!(request(&base, &invalid, &["-X", "PUT"]).0, 401);
         for method in ["GET", "DELETE"] {
             api(&base, &invalid, &owner, method, None, 400);
         }
@@ -210,6 +211,26 @@ fn integrations_group_defaults_and_local_overrides() {
     );
     assert_eq!(parent["inherited"], false);
     assert!(parent["properties"].get("group_mention_channel").is_none());
+    // CE registers literal PUT routes. GET still matches the generic slug route.
+    for prefix in [
+        "/api/v4/groups/team/integrations",
+        "/api/v4/projects/team%2Fdemo/integrations",
+        "/api/v4/projects/team%2Fdemo/services",
+    ] {
+        let unknown = format!("{prefix}/not-a-fixture-integration");
+        let (status, body) = request(&base, &unknown, &["-X", "PUT"]);
+        assert_eq!(status, 404);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            json!({"error": "404 Not Found"})
+        );
+        api(&base, &unknown, &owner, "PUT", Some(json!({})), 404);
+        api(&base, &unknown, &owner, "GET", None, 400);
+        assert_eq!(request(&base, &unknown, &[]).0, 401);
+        let known = format!("{prefix}/asana");
+        assert_eq!(request(&base, &known, &["-X", "PUT"]).0, 401);
+    }
+    assert_eq!(parent, api(&base, group_path, &owner, "GET", None, 200));
     let inherited = api(&base, project_path, &maintainer, "GET", None, 200);
     assert_eq!(inherited["inherited"], true);
     assert_eq!(inherited["properties"]["username"], "shared");

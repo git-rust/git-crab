@@ -289,8 +289,13 @@ def behavior(case):
             return "untested"
     if not 200 <= ce["status"] < 300 or ce["denied"] not in (401, 403, 404):
         return "untested"
+    probes = case.get("probes", [])
+    if "probes" in case and (not probes or any(probe.get("ce_failed") != [] for probe in probes)):
+        return "untested"
     if forge["status"] in (405, 501):
         return "unsupported"
+    if any(probe.get("passed") is not True for probe in probes):
+        return "divergent"
     # JSON comparison distinguishes false, zero and null, including inside the response.
     return "verified" if json.dumps(ce, sort_keys=True) == json.dumps(forge, sort_keys=True) else "divergent"
 
