@@ -4,7 +4,7 @@ const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { readFileSync, writeFileSync } = require('node:fs');
 const { dirname, join, posix, resolve } = require('node:path');
-const { parseArgs } = require('node:util');
+const { parseArgs, isDeepStrictEqual } = require('node:util');
 
 const PIN = '1d622aeef067af01274e9569ac3760c8c15c7e1d';
 const FRONTEND = 'app/assets/javascripts';
@@ -248,6 +248,100 @@ function browserOperations(gql, upstream) {
     if (row.kind !== 'query') throw new Error('Expected a read-only operation: ' + row.name);
     return read(row);
   });
+}
+
+const SIDEBAR = {
+  source: FRONTEND + '/sidebar/queries/update_merge_request_subscription.mutation.graphql',
+  name: 'mergeRequestSetSubscription', kind: 'mutation',
+};
+
+function pairedDocuments(gql, upstream) {
+  return [...browserOperations(gql, upstream), operationLoader(gql, upstream)(SIDEBAR)];
+}
+
+// Read the documents from pinned Git objects again instead of trusting the
+// contents of a caller-supplied bundle. Never echo values from a failed run.
+function compareResponses(docs, ce, forge, run, candidate) {
+  const { browser_roots: expected } = require('../fixtures/ce-19.6.2/api-contracts.json');
+  const hash = digest(JSON.stringify(docs) + '\n');
+  const queries = docs.slice(0, -1);
+  const mutation = docs.at(-1);
+  const count = 2 * queries.length + 4;
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(run)
+      || !/^[0-9a-f]{40}$/.test(candidate) || !/^[0-9a-f]{64}$/.test(forge.binary_sha256)
+      || mutation?.name !== SIDEBAR.name ||
+      !isDeepStrictEqual(queries.map((doc) => doc.name).sort(), Object.keys(expected).sort())) {
+    throw new Error('Expected the complete pinned browser documents and a run ID');
+  }
+  function check(report, side) {
+    if (report.side !== side || report.run !== run || report.upstream !== PIN
+        || report.candidate !== candidate || report.binary_sha256 !== forge.binary_sha256
+        || report.bundle_sha256 !== hash || report.page_queries !== queries.length
+        || report.requests_executed !== count || report.rows?.length !== count) {
+      throw new Error('Incomplete or unrelated ' + side + ' browser evidence');
+    }
+    const rows = [];
+    function consume(op, role, result) {
+      const row = report.rows[rows.length];
+      const id = role + ' ' + op.name;
+      if (row?.name !== op.name || row.role !== role || !row.variables) {
+        throw new Error('Missing or out-of-order ' + side + ' operation ' + id);
+      }
+      const variables = Object.fromEntries(Object.entries(op.variables).filter(([key, type]) =>
+        type.endsWith('!') || ['id', 'path', 'targetBranch', 'pageSize'].includes(key)));
+      if (!isDeepStrictEqual(row.variables, variables)) throw new Error('Wrong variable shape for ' + id);
+      if (result) {
+        if (!isDeepStrictEqual(row.result, result)) throw new Error('Unexpected mutation outcome for ' + id);
+      } else {
+        const roots = expected[op.name];
+        const revoked = role === 'revoked';
+        const missing = side === 'ce' && op.name === 'projectGenerateDescriptionPermissions';
+        const data = missing ? null : Object.fromEntries(roots.map((root) => [
+          root, revoked && !['currentUser', 'gitpodEnabled'].includes(root) ? 'null' : 'present',
+        ]));
+        const error = missing ? 'ce_missing_field'
+          : revoked && roots.includes('workItem') ? 'denied' : null;
+        if (row.result?.error !== error || !isDeepStrictEqual(row.result.data, data)
+          || !isDeepStrictEqual(Object.keys(row.result).sort(), ['data', 'error', 'pagination'])
+          || !Array.isArray(row.result.pagination)) {
+          throw new Error('Unexpected GraphQL response for ' + id);
+        }
+        for (const page of row.result.pagination) {
+          if (page === null) continue;
+          if (!page || typeof page !== 'object' || Array.isArray(page)
+            || Object.entries(page).some(([field, value]) => ['nodes', 'edges'].includes(field)
+              ? value !== null && !(Number.isSafeInteger(value) && value >= 0)
+              : !['hasNextPage', 'hasPreviousPage', 'startCursor', 'endCursor'].includes(field)
+                || typeof value !== 'boolean')) {
+            throw new Error('Invalid pagination summary for ' + id);
+          }
+        }
+      }
+      rows.push({ name: op.name, role, variables, result: row.result });
+    }
+    for (const desired of [true, false, true]) {
+      consume(mutation, 'reporter', { error: null, desired, persisted: desired, owner_unchanged: true });
+    }
+    consume(mutation, 'revoked', { error: 'denied', desired: false, persisted: true, owner_unchanged: true });
+    for (const doc of queries) {
+      consume(doc, 'owner');
+      consume(doc, 'revoked');
+    }
+    return rows;
+  }
+  const left = check(ce, 'ce');
+  const right = check(forge, 'forge');
+  const rows = left.map((row, i) => {
+    const { name, role, variables, result } = row;
+    const target = right[i].result;
+    const status = result.error === 'ce_missing_field' ? 'known_ce_missing_field'
+      : isDeepStrictEqual(result, target) ? 'match' : 'different';
+    return { name, role, variables, status, ce: result, forge: target };
+  });
+  return { upstream: PIN, run, candidate, binary_sha256: forge.binary_sha256,
+    bundle_sha256: hash, page_queries: queries.length,
+    mutations: 1, requests_executed: { ce: left.length, forge: right.length },
+    differences: rows.filter((row) => row.status === 'different').length, rows };
 }
 
 // Validate the server documents only. This never executes a mutation or
@@ -635,12 +729,16 @@ function inventory(gql, ts, compiler, upstream, target, ceIntrospection, browser
   };
 }
 
-module.exports = { operationLoader, rootDiff };
+module.exports = { operationLoader, rootDiff, compareResponses };
 if (require.main !== module) return;
 
 const args = parseArgs({ options: {
   upstream: { type: 'string' },
   'browser-operations': { type: 'boolean' },
+  paired: { type: 'boolean' },
+  'compare-responses': { type: 'boolean' },
+  'ce-responses': { type: 'string' },
+  'forge-responses': { type: 'string' },
   'compare-roots': { type: 'boolean' },
   'validate-operations': { type: 'string' },
   'graphql-module': { type: 'string' },
@@ -667,8 +765,17 @@ if (args['validate-operations']) {
   console.log(JSON.stringify({ missingRoots: result.missing.length, ...result.totals }));
   process.exit(0);
 }
+if (args['compare-responses']) {
+  const result = compareResponses(pairedDocuments(gql, resolve(args.upstream)),
+    JSON.parse(readFileSync(args['ce-responses'])), JSON.parse(readFileSync(args['forge-responses'])),
+    process.env.FORGE_TEST_GRAPHQL_RUN, process.env.E8_FORGE_SHA);
+  writeFileSync(args.output, JSON.stringify(result) + '\n');
+  console.log(JSON.stringify({ requests: result.requests_executed, differences: result.differences }));
+  process.exit(result.differences ? 1 : 0);
+}
 if (args['browser-operations']) {
-  writeFileSync(args.output, JSON.stringify(browserOperations(gql, resolve(args.upstream))) + '\n');
+  const generate = args.paired ? pairedDocuments : browserOperations;
+  writeFileSync(args.output, JSON.stringify(generate(gql, resolve(args.upstream))) + '\n');
   process.exit(0);
 }
 const ts = args['typescript-module'] && require(resolve(args['typescript-module']));
