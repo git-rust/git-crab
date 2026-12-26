@@ -1,10 +1,12 @@
 """Exercise the native profile form on disposable Forge PostgreSQL and Chromium."""
 
+from datetime import datetime
 import os
 from pathlib import Path
 import re
 import tempfile
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -78,6 +80,21 @@ def capture(page, form, name):
                         mask=[form.locator("input:not([type=hidden]), textarea, .avatar-image")])
 
 
+def saved_zone_profile(owner, base):
+    def clock(at):
+        suffix = "AM" if at.hour < 12 else "PM"
+        return f"{at.hour % 12 or 12}:{at.minute:02d} {suffix}"
+
+    zone = ZoneInfo("America/New_York")
+    before = datetime.now(zone)
+    response = owner.request.get(base + "/api/v4/user")
+    after = datetime.now(zone)
+    assert response.status == 200
+    profile = response.json()
+    assert profile["local_time"] in (clock(before), clock(after))
+    return profile
+
+
 def exercise(root, env):
     with smoke.cluster(root, env) as dsn:
         env = env | {"DATABASE_URL": dsn}
@@ -95,6 +112,7 @@ def exercise(root, env):
                 work_item_session.sign_in(page, base, "alice", password)
                 form = open_form(page, base)
                 capture(page, form, "desktop")
+                assert owner.request.get(base + "/api/v4/user").json()["local_time"] is None
                 assert field(form, "name").input_value() == "alice"
                 assert not field(form, "id").is_editable()
                 identifier = int(field(form, "id").input_value())
@@ -117,7 +135,7 @@ def exercise(root, env):
                 expect(private).to_be_checked()
                 assert save(page, form, base)["message"] == "Profile was successfully updated"
                 expect(page.get_by_text("Profile was successfully updated", exact=True)).to_be_visible()
-                own = owner.request.get(base + "/api/v4/user").json()
+                own = saved_zone_profile(owner, base)
                 for name in ("name", "pronouns", "website_url", "location", "job_title", "bio", "discord"):
                     assert own[name] == CHANGE[name], name
                 assert own["organization"] == CHANGE["company"]
@@ -137,7 +155,7 @@ def exercise(root, env):
                 partial = owner.request.put(base + SETTINGS, form={"user[location]": "Updated city"},
                                             headers={"Origin": base, "Accept": "application/json"})
                 assert partial.status == 200 and partial.json()["message"] == "Profile was successfully updated"
-                reread = owner.request.get(base + "/api/v4/user").json()
+                reread = saved_zone_profile(owner, base)
                 assert reread["location"] == "Updated city"
                 assert (reread["name"], reread["bio"], reread["organization"], reread["private_profile"]) == (
                     CHANGE["name"], CHANGE["bio"], CHANGE["company"], True,
@@ -182,6 +200,10 @@ def exercise(root, env):
                     expect(field(view, name)).to_have_value("")
                 expect(view.get_by_role("checkbox", name=re.compile("Don't display activity"))).not_to_be_checked()
                 assert page.locator(".profile-settings").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+                view.get_by_label("Time zone", exact=True).select_option("")
+                assert save(page, view, base)["message"] == "Profile was successfully updated"
+                expect(open_form(page, base).get_by_label("Time zone", exact=True)).to_have_value("")
+                assert mobile.request.get(base + "/api/v4/user").json()["local_time"] is None
             assert not external, external
             browser.close()
     print("PASS: native profile form desktop/mobile, keyboard/status, profile persistence and clearing, public API, validation and account isolation")
