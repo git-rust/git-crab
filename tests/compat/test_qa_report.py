@@ -78,6 +78,42 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 qa.declarations(root, None)
 
+    def test_dry_run_matches_declarations_and_the_rspec_summary(self):
+        with tempfile.TemporaryDirectory() as output:
+            root = Path(output)
+            for suite in qa_catalog.DIRECTORIES:
+                specs = [{"id": f"./qa/specs/features/{suite}/fixture_spec.rb[1:{index}]",
+                          "full_description": name, "declared_tags": []}
+                         for index, name in enumerate(("active", "pending", "excluded"), 1)]
+                dry = {"examples": [specs[0] | {"status": "passed"},
+                                    specs[1] | {"status": "pending", "pending_message": "lab fixture"}],
+                       "summary": {"example_count": 2, "failure_count": 0, "pending_count": 1,
+                                   "errors_outside_of_examples_count": 0}}
+                (root / f"{suite}.metadata.json").write_text(json.dumps(specs))
+                (root / f"{suite}.json").write_text(json.dumps(dry))
+            rows, _ = qa_catalog.examples(root, {}, {})
+            self.assertCountEqual([row["lab_dry_run"] for row in rows.values()],
+                                  ["selected", "pending", "excluded"] * len(qa_catalog.DIRECTORIES))
+            pending = [row["selection_reason"] for row in rows.values() if row["lab_dry_run"] == "pending"]
+            self.assertEqual(pending, ["lab fixture"] * len(qa_catalog.DIRECTORIES))
+            path = root / "api.json"
+            original = path.read_text()
+            for change in (
+                lambda d: d["examples"][0].update(full_description="unrelated"),
+                lambda d: d["examples"][0].update(status="unknown"),
+                lambda d: d["examples"][0].update(status="failed"),
+                lambda d: d.pop("summary"),
+                lambda d: d["summary"].update(example_count=1),
+                lambda d: d["summary"].update(failure_count=1),
+                lambda d: d["summary"].update(pending_count=True),
+                lambda d: d["summary"].update(errors_outside_of_examples_count=1),
+            ):
+                changed = json.loads(original)
+                change(changed)
+                path.write_text(json.dumps(changed))
+                with self.subTest(mutation=change), self.assertRaises(ValueError):
+                    qa_catalog.examples(root, {}, {})
+
     def test_rejects_overlapping_suites(self):
         with self.assertRaisesRegex(ValueError, "overlap"):
             qa.selection(self.rows, ["issue-all", "issue-create"])

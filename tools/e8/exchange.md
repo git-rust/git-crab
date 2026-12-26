@@ -118,6 +118,11 @@ Keep credentials, requests, logs, dumps, screenshots, service configurations and
 6. **Converted interchange.** After the schema probes, restore the frozen databases again on private sockets. [Convert CE to Forge](forward.md) and [convert Forge to CE](reverse/README.md) in parallel. Both conversions start with clean targets and separate credentials. Record both original SQL digests. Keep the first subset diagnostic separate from the converted results. The paired driver rejects a partial proof, a different database size or live trace recovery from another checkpoint.
 7. **Round B.** [Start new client connections](resume.sh) and require two opposite markers, both conversion reports, the original role denials and the inherited object reads. Only then issue keys and enroll runners. Update a marker and delete a snippet created by the other stack. Work on fresh branches and package versions, keep the inherited histories, and check that the issue timeline grows from 44 to 88 transitions. After restarting both applications, verify the changes, old and new deletions and exactly one new webhook response.
 
+For a direct swap, the evaluator compares the four project IDs, work item IID,
+marker ID and IID, and the deleted issue IID with the opposite source in A.
+A change invalidates the round B measurements. A converter can remap global
+IDs using its own verified links.
+
 For a separate two-version merge request rehearsal with a target branch update and a post-restore push, follow [the history check](review-history.md). It uses fresh copies so the measured Git workloads keep their original refs.
 
 ## Check write revocation
@@ -408,6 +413,8 @@ Every catalog ID is required for a full replacement. An unassigned ID has no map
 | `started`, `finished`, `expires` | Integer UTC epoch seconds from the operator clock and the approved evidence window |
 | `blocking_issues` | Optional list of unique positive issue numbers in the public git-rust/git-crab repository |
 | `input_sha256` | Canonical JSON digest of the sealed round B `results/final.json` |
+| `effective_access.candidate` | Run, revisions, binary, client and fixture identity recorded independently with the access evidence. Must match the complete `candidate` object. |
+| `effective_access.source`, `effective_access.converted`, `effective_access.restored` | Three private [access comparison documents](../../docs/migration.md#compare-effective-access) from this run |
 | `recovery.target_ms`, `recovery.initial_copy_ms` | Approved maximum fence-to-write time and measured initial storage copy duration |
 | `recovery.before_writes`, `recovery.after_writes` | Independent rollback trials, each with `rollback_ms` and `acknowledgments` |
 
@@ -419,6 +426,21 @@ python3 -B tools/e8/contract-report.py --candidate "$E8_LAB/receipt.json" \
 ```
 
 Use `final.json` because [resume.sh](resume.sh) adds the second round and verified read and write times during cleanup. The separate [capacity report](capacity.md) hashes the original file bytes. Keep that digest separate from the canonical JSON digest above.
+
+For the same approved build and lab run, collect the 92 access decisions on
+CE, on the converted copy and on an independent restore. Keep each complete
+document with its `provider` and `observations` in the matching field above.
+Capture the identity with those observations and leave earlier evidence
+attached to its original run. The trusted operator verifies provenance.
+The evaluator replays [the access comparator](../../scripts/compare-effective-access.py)
+on all 276 observations. A missing phase, a mismatched identity, a lost
+grant or a revoked credential regaining access forces NO-GO. A local
+two-phase check or an aggregate pass flag cannot satisfy this requirement.
+
+The public `effective_access` summary separates authorization failures
+from status and representation differences. Review both kinds of drift
+and list unresolved differences in `blocking_issues`. Keep observation rows,
+sessions and raw responses out of the public record.
 
 Run each rollback on an independent copy of the fenced stores. Keep the
 [acknowledgment ledgers](capacity.md) for `ce_to_forge` and `forge_to_ce`

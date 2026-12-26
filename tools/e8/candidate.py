@@ -3,6 +3,7 @@ from collections import Counter
 import hashlib
 import json
 import re
+import runpy
 import subprocess
 import tempfile
 import time
@@ -93,7 +94,27 @@ def recovery(report, record):
         return {"downtime": "unverified"}
 
 
-def summary(report, bound, planned, measured, rollback=None):
+def effective_access(bound, evidence):
+    """Recheck the three phase documents. Only aggregate counts can leave the lab."""
+    if (not isinstance(evidence, dict) or set(evidence) != {"candidate", "source", "converted", "restored"}
+            or evidence["candidate"] != bound):
+        return {"candidate_passed": False, "reason": "missing_or_unbound"}
+    script = Path(__file__).resolve().parents[2] / "scripts/compare-effective-access.py"
+    result = runpy.run_path(str(script))["compare"](evidence)
+    failures = result["blockers"]
+    return {
+        "candidate_passed": result["candidate_passed"],
+        "phase_count": result["phase_count"],
+        "cases_per_phase": result["cases_per_phase"],
+        "blockers": len(failures),
+        "extra_permissions": sum(row[-1] == "extra_permission" for row in failures),
+        "lost_permissions": sum(row[-1] == "lost_permission" for row in failures),
+        "status_differences": len(result["status_differences"]),
+        "representation_differences": len(result["representation_differences"]),
+    }
+
+
+def summary(report, bound, planned, measured, rollback=None, access=None):
     # The catalog comes independently from the compiled evaluator. Require every
     # ID, including any result that is absent from both observed rounds.
     def index(rows):
@@ -121,10 +142,12 @@ def summary(report, bound, planned, measured, rollback=None):
     parity = not gaps and all(c["covered"] == len(planned) for c in counts.values())
     modes = [report["transfer_modes"][direction] for direction in capacity.DIRECTIONS]
     timing = recovery(report, rollback)
+    decisions = effective_access(bound, access)
     checks = {
         "direct_boot": modes == ["direct", "direct"],
         "conversion": modes == ["converted", "converted"],
         "recovery": timing["downtime"] == "met",
+        "effective_access": decisions["candidate_passed"],
         "functional_parity": parity,
         "resource_budgets": all(report["budgets"][k]["passed"] is True
                                 and report["budgets"][k].get("skipped", False) is False
@@ -132,9 +155,9 @@ def summary(report, bound, planned, measured, rollback=None):
     }
     # Even successful conversions do not certify a direct database swap.
     passed = (report["passed"] is True and not report["failures"] and checks["direct_boot"]
-              and checks["recovery"] and parity and checks["resource_budgets"])
+              and checks["recovery"] and checks["effective_access"] and parity and checks["resource_budgets"])
     return {"version": 1, "candidate": bound, "scope": "full CE replacement", "checks": checks,
-            "recovery": timing,
+            "recovery": timing, "effective_access": decisions,
             "contracts": len(planned), "rounds": counts, "capability_gaps": gaps,
             "families": {name: round_counts(rows) for name, rows in families.items()},
             "verdict": "GO" if passed else "NO-GO"}
@@ -167,7 +190,7 @@ def evaluate(source, record, evaluator, rows, ids):
         if set(group["contracts"]) != set(keys):
             raise ValueError("incomplete evaluator output")
     verdict = summary(report, bound, list(rows(planned["coverage"], ids)),
-                      list(rows(report["coverage"], ids)), receipt.get("recovery"))
+                      list(rows(report["coverage"], ids)), receipt.get("recovery"), receipt.get("effective_access"))
     # The inventory and evaluation processes can outlive the receipt.
     if not receipt["finished"] <= time.time() < receipt["expires"]:
         raise ValueError("candidate evidence expired during evaluation")

@@ -23,13 +23,17 @@ fn merged_at_is_explicit_and_survives_repeated_reads() {
         let path = format!("{list}/{}", mr["iid"]);
         let unmerged = |row: &Value, state: &str| {
             assert_eq!(row["state"], state);
-            assert_eq!(row.get("merged_at"), Some(&Value::Null));
+            for key in ["merged_at", "merge_user", "merged_by"] {
+                assert_eq!(row.get(key), Some(&Value::Null), "{key}");
+            }
         };
         unmerged(&mr, "opened");
         reader.expect("GET", &path, None, 404);
+        let owner_id = owner.get("/api/v4/user")["id"].as_i64().unwrap();
+        let reader_id = reader.get("/api/v4/user")["id"].as_i64().unwrap();
         owner.post(
             &format!("{project}/members"),
-            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+            json!({"user_id":reader_id,"access_level":20}),
         );
         unmerged(&reader.get(&path), "opened");
         for (event, state) in [("close", "closed"), ("reopen", "opened")] {
@@ -44,6 +48,77 @@ fn merged_at_is_explicit_and_survives_repeated_reads() {
         for row in [owner.get(&path), reader.get(&path), owner.get(&path)] {
             assert_eq!(row["state"], "merged");
             assert_eq!(row["merged_at"], merged["merged_at"]);
+            assert_eq!(row["merge_user"]["id"], owner_id);
+            assert_eq!(row["merged_by"], row["merge_user"]);
+        }
+        owner.expect(
+            "DELETE",
+            &format!("{project}/members/{reader_id}"),
+            None,
+            204,
+        );
+        reader.expect("GET", &path, None, 404);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn native_merge_user_is_the_actor_who_accepted_the_request() {
+    with_project(|owner, developer, project| {
+        let merger = owner.get("/api/v4/user");
+        let author = developer.get("/api/v4/user");
+        assert_ne!(merger["id"], author["id"]);
+        let commit = owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        developer.expect("GET", &list, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":author["id"],"access_level":30}),
+        );
+        let mr = developer.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        assert_eq!(mr["author"]["id"], author["id"]);
+        let path = format!("{list}/{}", mr["iid"]);
+        let pending = |row: &Value, state: &str| {
+            assert_eq!(row["state"], state);
+            for key in ["merge_user", "merged_by"] {
+                assert_eq!(row.get(key), Some(&Value::Null), "{key}");
+            }
+        };
+        pending(&mr, "opened");
+        pending(&owner.get(&path), "opened");
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            pending(&owner.put(&path, json!({"state_event":event})), state);
+            pending(&developer.get(&path), state);
+        }
+        let merged = owner.put(&format!("{path}/merge"), json!({"sha":commit["id"]}));
+        for row in [
+            merged,
+            developer.get(&path),
+            owner.get(&path),
+            developer.get(&path),
+        ] {
+            assert_eq!(row["state"], "merged");
+            assert!(row["merged_at"].is_string());
+            assert_eq!(row["author"]["id"], author["id"]);
+            let user = &row["merge_user"];
+            assert_eq!(user, &row["merged_by"]);
+            assert_eq!(user["id"], merger["id"]);
+            assert_eq!(user["username"], merger["username"]);
+            assert_eq!(user["state"], "active");
+            assert_eq!(user["locked"], false);
+            assert!(user.get("public_email").is_some());
+            for private in ["email", "last_sign_in_at", "current_sign_in_at"] {
+                assert!(user.get(private).is_none());
+            }
         }
     });
 }
@@ -63,6 +138,132 @@ fn with_project(run: impl FnOnce(Api, Api, &str)) {
         Api::new(&base, &other),
         &format!("/api/v4/projects/{}", project["id"]),
     );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn native_mr_creation_distinguishes_null_from_an_empty_string() {
+    with_project(|owner, reader, project| {
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let list = format!("{project}/merge_requests");
+        for (branch, description) in [
+            ("null-description", Value::Null),
+            ("empty-description", json!("")),
+        ] {
+            owner.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":branch,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":"work","content":branch}]
+                }),
+            );
+            let mr = owner.post(
+                &list,
+                json!({
+                    "title":"Review","description":description,
+                    "source_branch":branch,"target_branch":"main"
+                }),
+            );
+            assert_eq!(mr.get("description"), Some(&description));
+            let path = format!("{list}/{}", mr["iid"]);
+            for api in [reader, owner] {
+                assert_eq!(api.get(&path).get("description"), Some(&description));
+            }
+            let rows = reader.get(&format!("{list}?scope=all&state=all"));
+            let hit = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == mr["id"])
+                .unwrap();
+            assert_eq!(hit.get("description"), Some(&description));
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn native_mr_preserves_an_omitted_description_until_text_is_supplied() {
+    with_project(|owner, reader, project| {
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let list = format!("{project}/merge_requests");
+        let create = |branch: &str, description: Option<&str>| {
+            owner.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":branch,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":"work","content":branch}]
+                }),
+            );
+            let mut params =
+                json!({"title":"Review","source_branch":branch,"target_branch":"main"});
+            if let Some(text) = description {
+                params["description"] = json!(text);
+            }
+            owner.post(&list, params)
+        };
+        let mr = create("topic", None);
+        let path = format!("{list}/{}", mr["iid"]);
+        let check = |row: &Value, expected: Value| {
+            assert_eq!(row.get("description"), Some(&expected));
+            let items = reader.get(&format!("{list}?scope=all&state=all"));
+            let hit = items
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == mr["id"])
+                .unwrap();
+            assert_eq!(hit.get("description"), Some(&expected));
+            for api in [owner, reader, owner] {
+                assert_eq!(api.get(&path).get("description"), Some(&expected));
+            }
+        };
+        check(&mr, Value::Null);
+        check(
+            &owner.put(&path, json!({"state_event":"close"})),
+            Value::Null,
+        );
+        check(
+            &owner.put(&path, json!({"state_event":"reopen"})),
+            Value::Null,
+        );
+        check(&owner.put(&path, json!({"title":"New title"})), Value::Null);
+        check(
+            &owner.put(&path, json!({"description":"Initial review"})),
+            json!("Initial review"),
+        );
+        check(
+            &owner.put(&path, json!({"title":"Other title"})),
+            json!("Initial review"),
+        );
+        check(&owner.put(&path, json!({"description":""})), json!(""));
+        check(
+            &owner.put(&path, json!({"description":"Second edit"})),
+            json!("Second edit"),
+        );
+        reader.expect("PUT", &path, Some(json!({"description":null})), 403);
+        check(&owner.get(&path), json!("Second edit"));
+        check(&owner.put(&path, json!({"description":null})), Value::Null);
+        check(
+            &owner.put(&path, json!({"title":"After clear"})),
+            Value::Null,
+        );
+        check(&owner.put(&path, json!({"description":""})), json!(""));
+        let empty = create("empty", Some(""));
+        assert_eq!(empty.get("description"), Some(&json!("")));
+        assert_eq!(
+            reader
+                .get(&format!("{list}/{}", empty["iid"]))
+                .get("description"),
+            Some(&json!(""))
+        );
+    });
 }
 
 #[test]
@@ -286,6 +487,32 @@ fn issue_reply_paths_check_the_thread_and_share_edits_and_deletes() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn ordinary_issues_include_an_explicit_null_service_desk_reply_address() {
+    with_project(|owner, reader, project| {
+        let listing = format!("{project}/issues");
+        let row = owner.post(&listing, json!({"title":"Ordinary issue"}));
+        let issue = format!("{listing}/{}", row["iid"]);
+        let check = |value: &Value| {
+            assert_eq!(value["id"], row["id"]);
+            assert_eq!(value.get("service_desk_reply_to"), Some(&Value::Null));
+        };
+        check(&row);
+        reader.expect("GET", &issue, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&issue));
+        for event in ["close", "reopen"] {
+            check(&owner.put(&issue, json!({"state_event":event})));
+            check(&reader.get(&issue));
+            check(&owner.get(&listing)[0]);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_discussion_resolution_persists_for_every_reply() {
     with_project(|api, other, project| {
         let thread = discussion(api, &issue(api, project));
@@ -304,6 +531,52 @@ fn issue_discussion_resolution_persists_for_every_reply() {
                 assert_eq!(note["resolved_by"]["username"] == "owner", resolved);
             }
         }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn private_mr_reports_null_head_pipeline_to_members_when_ci_is_disabled() {
+    with_project(|owner, reader, project| {
+        let settings = owner.put(project, json!({"builds_access_level":"disabled"}));
+        assert_eq!(settings["builds_access_level"], "disabled");
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        assert_eq!(mr.get("head_pipeline"), Some(&Value::Null));
+        reader.expect("GET", &path, None, 404);
+        let id = reader.get("/api/v4/user")["id"].as_i64().unwrap();
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":id,"access_level":20}),
+        );
+        reader.post(&format!("{path}/notes"), json!({"body":"Review note"}));
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            let row = owner.put(&path, json!({"state_event":event}));
+            assert_eq!(row["state"], state);
+            assert_eq!(row.get("head_pipeline"), Some(&Value::Null));
+            assert_eq!(reader.get(&path).get("head_pipeline"), Some(&Value::Null));
+        }
+        for actor in [owner, reader] {
+            assert_eq!(actor.get(&format!("{path}/pipelines")), json!([]));
+            for _ in 0..2 {
+                let row = actor.get(&path);
+                assert_eq!(row["iid"], mr["iid"]);
+                assert_eq!(row.get("head_pipeline"), Some(&Value::Null));
+            }
+        }
+        owner.expect("DELETE", &format!("{project}/members/{id}"), None, 204);
+        reader.expect("GET", &path, None, 404);
     });
 }
 
@@ -1228,6 +1501,50 @@ fn owner_can_delete_a_merge_request_without_deleting_the_branch() {
             api.get(&format!("{project}/repository/branches/topic"))["name"],
             "topic"
         );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn native_unmerged_mr_has_no_merge_time_branch_removal_choice() {
+    with_project(|owner, reader, project| {
+        let commit = owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Review guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        let check = |row: &Value, state: &str| {
+            assert_eq!(row["id"], mr["id"]);
+            assert_eq!(row["state"], state);
+            assert_eq!(row["merge_when_pipeline_succeeds"], false);
+            assert_eq!(row.get("should_remove_source_branch"), Some(&Value::Null));
+        };
+        check(&mr, "opened");
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&path), "opened");
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            check(&owner.put(&path, json!({"state_event":event})), state);
+            check(&reader.get(&path), state);
+            check(&owner.get(&path), state);
+        }
+        let preference = owner.put(&path, json!({"remove_source_branch":true}));
+        assert_eq!(preference["force_remove_source_branch"], true);
+        check(&preference, "opened");
+        check(&reader.get(&path), "opened");
+        let branch = owner.get(&format!("{project}/repository/branches/topic"));
+        assert_eq!(branch["commit"]["id"], commit["id"]);
     });
 }
 

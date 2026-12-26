@@ -37,7 +37,11 @@ def fixture():
               "transfer_modes": dict.fromkeys(c.DIRECTIONS, "converted"),
               "recovery": {"interval": {"fence_to_reads_ms": 1000, "fence_to_writes_ms": 1200},
                            "verified_manifest_sql_sha256": {k: str(i) * 64 for i, k in enumerate(c.DIRECTIONS, 1)}},
-              "exchange": {"checkpoint": {"freeze_and_storage_ms": 300}}, "rounds": {}, "budgets": {}}
+              "exchange": {"checkpoint": {"freeze_and_storage_ms": 300, "fence_start_ms": 3100, "attempt": "a" * 32},
+                           "resume": {"reads_verified_ms": 4100, "writes_verified_ms": 4300, "attempt": "a" * 32},
+                           "round_b": "completed"}, "rounds": {}, "budgets": {}}
+    for name, sha in report["recovery"]["verified_manifest_sql_sha256"].items():
+        report["exchange"][name] = {"direct": {"source_sha256": sha}}
     record = c.template()
     record.update(input_sha256="e" * 64, candidate=candidate, target_ms=1200)
     record["host"].update(cpu_model="synthetic", ram_bytes=16 * 1024**3, storage="synthetic NVMe", network="loopback")
@@ -72,7 +76,7 @@ def fixture():
 
 def ci_input(report):
     # The paired E8 executable (mocked here) checks the full operation list.
-    source = {key: report[key] for key in ("run_id", "environment")}
+    source = {key: report[key] for key in ("run_id", "environment", "exchange", "error")}
     source["rounds"] = {}
     pipeline = {"op": "ci.pipeline", "ms": 8, "submit_ms": 1, "ok": True, "bytes": 65536,
                 "producer_queue_ms": 0.999, "consumer_queue_ms": 1.001, "queue_ms": 2}
@@ -125,9 +129,12 @@ class Capacity(unittest.TestCase):
                 c.evaluate(source, observations, executable)
             runner.assert_called_once()
             source.write_bytes(raw)
-            runner.return_value.stdout = json.dumps(self.report | {"run_id": "unrelated"})
-            with self.assertRaisesRegex(ValueError, "unrelated"):
-                c.evaluate(source, observations, executable)
+            exchange = self.report["exchange"]
+            for changed in ({"run_id": "unrelated"}, {"error": "interrupted"},
+                            {"exchange": exchange | {"round_b": "interrupted"}}):
+                runner.return_value.stdout = json.dumps(self.report | changed)
+                with self.subTest(field=next(iter(changed))), self.assertRaisesRegex(ValueError, "unrelated"):
+                    c.evaluate(source, observations, executable)
 
             data = client_input(self.report)
             data["rounds"]["B"]["raw"]["forge"]["load"][-1]["queue_ms"] = 0
@@ -149,6 +156,18 @@ class Capacity(unittest.TestCase):
             observations.write_text(json.dumps(self.record))
             with self.assertRaisesRegex(ValueError, "generic package"):
                 c.evaluate(source, observations, executable)
+
+    def test_recovery_must_match_the_completed_checkpoint_and_resume(self):
+        exchange = self.report["exchange"]
+        resume = exchange["resume"]
+        for change in ({"round_b": "interrupted"},
+                       {"ce_to_forge": exchange["forge_to_ce"], "forge_to_ce": exchange["ce_to_forge"]},
+                       {"resume": resume | {"attempt": "b" * 32}},
+                       {"resume": resume | {"reads_verified_ms": 4101}},
+                       {"resume": resume | {"writes_verified_ms": 10_000}}):
+            self.report["exchange"] = exchange | change
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.evaluate()
 
     def test_each_generic_package_has_the_profile_payload(self):
         data = client_input(self.report)

@@ -1,5 +1,6 @@
 """Measure the pinned CE browser contract, then repeat it without a running CE."""
 from contextlib import contextmanager
+import base64
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlencode
 
 from PIL import Image
 
@@ -35,14 +37,30 @@ def indexed(report, field, names):
     return rows
 
 
-def stock_completed(row):
+def render_check(result, status):
+    # Manifest strings and exception messages may include private browser data.
+    if result == "observed":
+        return "observed" if status == 200 else "http-error"
+    if result in ("http-error", "content-mismatch", "login-redirect", "incomplete-render",
+                  "no-browser-document", "stock-shell-mismatch", "stock-project-mismatch"):
+        return result
+    return "unknown-render"
+
+
+def stock_check(row):
     # The fixture has a second branch with the same README. The project root and
     # main branch must match independently, even if both browsers got lost.
     project = f"/{USER}/{fixture.NAME}"
     tree = project + "/-/tree/main"
-    return (row["result"] == "passed" and row.get("entry") == project
-            and row.get("repository_destination") in (tree, tree + "?ref_type=heads")
-            and row.get("destination") == "/users/sign_in" and row.get("session_status") == 401)
+    if row.get("entry") != project:
+        return False, "unexpected-entry"
+    if row.get("destination") != "/users/sign_in" or row.get("session_status") != 401:
+        return False, "sign-out-mismatch"
+    if row.get("repository_destination") == tree:
+        return True, "tree"
+    if row.get("repository_destination") == tree + "?ref_type=heads":
+        return True, "tree-explicit-heads"
+    return False, "unexpected-repository"
 
 
 def click_targets(metadata):
@@ -60,10 +78,40 @@ def click_targets(metadata):
     }
 
 
-def click_completed(row, targets):
+def issue_drawer(row, canonical):
+    # Build the pinned UI's payload from the fixture and independent REST read.
+    # Never treat the contents of the browser's show parameter as an expected ID.
+    issue_id = row.get("issue_api_id")
+    if type(issue_id) is not int or issue_id <= 0:
+        return False
+    project, iid = canonical.rsplit("/-/work_items/", 1)
+    values = {"iid": iid, "full_path": project.removeprefix("/"), "id": issue_id}
+    show = base64.b64encode(json.dumps(values, separators=(",", ":")).encode()).decode()
+    query = urlencode({"sort": "created_date", "state": "opened", "first_page_size": 20, "show": show})
+    return row.get("destination") == f"{project}/-/work_items?{query}"
+
+
+def journey_check(row, targets):
+    if row["result"] != "passed":
+        if row["result"] in ("http-error", "deep-link-http-error", "missing-link-or-content",
+                             "no-browser-document", "session-active-after-sign-out"):
+            return False, row["result"]
+        return False, "unknown-journey"
+    if row["flow"] == "stock-navigation":
+        return stock_check(row)
     entry, destinations = targets[row["flow"]]
-    return (row["result"] == "passed" and row.get("entry") == entry and row.get("clicks") == FLOWS[row["flow"]]
-            and row.get("destination") in destinations and row.get("deep_link_destination") == row["destination"])
+    if row.get("entry") != entry:
+        return False, "unexpected-entry"
+    if row.get("clicks") != FLOWS[row["flow"]]:
+        return False, "unexpected-clicks"
+    check = "passed"
+    if row.get("destination") not in destinations:
+        if row["flow"] != "open-issue" or not issue_drawer(row, destinations[1]):
+            return False, "unexpected-destination"
+        check = "issue-drawer"
+    if row.get("deep_link_destination") != row["destination"]:
+        return False, "deep-link-mismatch"
+    return True, check
 
 
 def evidence(root, revision, digest):
@@ -96,27 +144,29 @@ def evidence(root, revision, digest):
     for size, (width, height) in VIEWPORTS.items():
         for page in PAGES:
             row = pages[size, page]
+            ce = render_check(row["reference_result"], row["reference_status"])
+            forge = render_check(row["candidate_result"], row["candidate_status"])
+            view = {"viewport": size, "page": page, "ce_rendered": ce == "observed",
+                    "forge_rendered": forge == "observed", "ce_check": ce, "forge_check": forge}
             if "different_pixels" not in row:
-                yield {"viewport": size, "page": page, "ce_rendered": row["reference_result"] == "observed",
-                       "forge_rendered": row["candidate_result"] == "observed", "measured": False, "passed": False}
+                yield view | {"measured": False, "passed": False}
                 continue
             require(row["dimensions_match"] and row["pixels"] == width * height)
-            yield {"viewport": size, "page": page, "ce_rendered": row["reference_result"] == "observed"
-                   and row["reference_status"] == 200, "forge_rendered": row["candidate_result"] == "observed"
-                   and row["candidate_status"] == 200, "same_destination": row["matching_url"],
-                   "different_pixels": row["different_pixels"], "pixels": row["pixels"],
-                   "pixels_over_16": row["pixels_over_16"], "over_16_percent": row["over_16_percent"],
-                   "passed": row["grade"] == "exact" and row["reference_status"] == row["candidate_status"] == 200}
+            yield view | {"same_destination": row["matching_url"], "different_pixels": row["different_pixels"],
+                          "pixels": row["pixels"], "pixels_over_16": row["pixels_over_16"],
+                          "over_16_percent": row["over_16_percent"],
+                          "passed": row["grade"] == "exact" and ce == forge == "observed"}
         for name in FLOWS:
             ce, forge = (journeys[side][size, name] for side in ("ce", "forge"))
-            if name == "stock-navigation":
-                passed = [stock_completed(item) for item in (ce, forge)]
-                same = all(passed) and ce["repository_destination"] == forge["repository_destination"]
-            else:
-                passed = [click_completed(ce, targets["ce"]), click_completed(forge, targets["forge"])]
-                same = all(passed) and ce["destination"] == forge["destination"]
-            yield {"viewport": size, "flow": name, "ce_passed": passed[0], "forge_passed": passed[1],
-                   "same_navigation": same, "passed": all(passed) and same}
+            ce_ok, ce_check = journey_check(ce, targets["ce"])
+            forge_ok, forge_check = journey_check(forge, targets["forge"])
+            key = "repository_destination" if name == "stock-navigation" else "destination"
+            same = ce_ok and forge_ok and ce[key] == forge[key]
+            journey = {"viewport": size, "flow": name, "ce_passed": ce_ok, "forge_passed": forge_ok,
+                       "ce_check": ce_check, "forge_check": forge_check, "same_navigation": same, "passed": same}
+            if ce_check == forge_check == "issue-drawer":
+                journey["same_issue_id"] = ce["issue_api_id"] == forge["issue_api_id"]
+            yield journey
 
 
 def browser(script, args, env, config=None):

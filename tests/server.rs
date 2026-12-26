@@ -250,6 +250,8 @@ mod personal_access_tokens;
 mod planning;
 #[path = "server/preserve_project_id.rs"]
 mod preserve_project_id;
+#[path = "server/profile_activity.rs"]
+mod profile_activity;
 #[path = "server/profile_public_email.rs"]
 mod profile_public_email;
 #[path = "server/project_lifecycle.rs"]
@@ -293,6 +295,8 @@ mod run_migration;
 mod snippets;
 #[path = "server/time_tracking.rs"]
 mod time_tracking;
+#[path = "server/user_preferences.rs"]
+mod user_preferences;
 #[path = "server/webhook_queue.rs"]
 mod webhook_queue;
 

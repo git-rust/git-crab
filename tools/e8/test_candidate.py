@@ -1,6 +1,7 @@
 """Small synthetic contracts exercise the decision without a live exchange."""
 from copy import deepcopy
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,29 @@ from pathlib import Path
 from unittest.mock import patch
 
 import candidate
+
+
+def access_evidence(bound):
+    comparator = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/compare-effective-access.py"))
+    evidence = {"candidate": bound.copy()}
+    for phase in ("source", "converted", "restored"):
+        observations = []
+        for case, allowed in comparator["plan"]().items():
+            _, transport, action = case
+            row = comparator["expected"](phase, case, allowed)
+            git = transport in ("git_http", "ssh")
+            write = action in comparator["WRITES"]
+            status = (0 if allowed else 128) if git else (200 if allowed else 403)
+            if write and allowed and not git:
+                status = 201
+            observations.append(dict(row, actual=row["expected"], status=status,
+                                     representation=comparator["VISIBLE_FORM"][transport] if allowed else "denied",
+                                     effect=("persisted" if allowed else "unchanged") if write
+                                     else ("visible" if allowed else "hidden"),
+                                     observer="owner" if write else None))
+        provider = "gitlab-foss-19.6.2" if phase == "source" else "gitcrab"
+        evidence[phase] = {"provider": provider, "observations": observations}
+    return evidence
 
 
 class Evidence(unittest.TestCase):
@@ -36,6 +60,7 @@ class Evidence(unittest.TestCase):
                 ledgers[name] = {key: ids.copy() for key in ("accepted", "recovered", "rolled_back")}
             self.recovery[phase] = {"rollback_ms": count * 5, "acknowledgments": ledgers}
         self.receipt = {"candidate": self.bound, "input_sha256": candidate.digest(self.raw),
+                        "effective_access": access_evidence(self.bound),
                         "started": 1, "finished": 2, "expires": 4, "recovery": self.recovery}
         self.report = {"run_id": "e7aa55", "failures": [], "passed": True,
                        "environment": deepcopy(self.raw["environment"]), "exchange": deepcopy(exchange),
@@ -50,7 +75,8 @@ class Evidence(unittest.TestCase):
         return candidate.check_identity(self.raw, self.receipt, now)
 
     def verdict(self):
-        return candidate.summary(self.report, self.admit(), self.rows, self.rows, self.recovery)
+        return candidate.summary(self.report, self.admit(), self.rows, self.rows, self.recovery,
+                                 self.receipt["effective_access"])
 
     def test_matched(self):
         result = self.verdict()
@@ -63,7 +89,8 @@ class Evidence(unittest.TestCase):
         self.assertNotIn(candidate.digest(["forge_to_ce", 0]), json.dumps(result))
 
     def test_no_credit_for_legacy_receipt_or_unmeasured_target(self):
-        self.assertEqual(candidate.summary(self.report, self.bound, self.rows, self.rows)["verdict"], "NO-GO")
+        self.assertEqual(candidate.summary(self.report, self.bound, self.rows, self.rows,
+                                           access=self.receipt["effective_access"])["verdict"], "NO-GO")
         for target, expected in ((None, "open"), (9, "missed")):
             self.recovery["target_ms"] = target
             result = self.verdict()
@@ -90,7 +117,8 @@ class Evidence(unittest.TestCase):
                     with self.subTest(phase=phase, direction=direction, key=key):
                         broken = deepcopy(self.recovery)
                         broken[phase]["acknowledgments"][direction][key].pop()
-                        result = candidate.summary(self.report, self.bound, self.rows, self.rows, broken)
+                        result = candidate.summary(self.report, self.bound, self.rows, self.rows, broken,
+                                                   self.receipt["effective_access"])
                         self.assertEqual(result["verdict"], "NO-GO")
         # Even a self-consistent trial must retain the old writes and prove a new one.
         trial = self.recovery["after_writes"]["acknowledgments"]["ce_to_forge"]
@@ -150,6 +178,54 @@ class Evidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "expired"):
             self.evaluate_receipt(times=(3, 4))
 
+    def test_requires_access_from_all_three_phases_on_the_same_candidate(self):
+        complete = self.receipt.pop("effective_access")
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        for key in ("run_id", "revision", "binary_sha256", "fixtures_sha256", "clients_sha256", "ce_revision"):
+            with self.subTest(key=key):
+                evidence = deepcopy(complete)
+                self.receipt["effective_access"] = evidence
+                evidence["candidate"][key] = "other"
+                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        for phase in ("source", "converted", "restored"):
+            with self.subTest(phase=phase):
+                evidence = deepcopy(complete)
+                self.receipt["effective_access"] = evidence
+                evidence[phase]["observations"].pop()
+                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+                del evidence[phase]
+                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+
+    def test_recomputes_revocation_without_publishing_private_observations(self):
+        rows = self.receipt["effective_access"]["restored"]["observations"]
+        row = next(r for r in rows if r["action"] == "revoked_token")
+        row.update(actual="allow", status=200, representation="object", effect="visible")
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertFalse(result["checks"]["effective_access"])
+        self.assertEqual(result["effective_access"]["extra_permissions"], 1)
+        self.assertNotIn("revoked_token", json.dumps(result))
+        row["role"] = "private-note"
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertNotIn("private-note", json.dumps(result))
+
+    def test_access_drift_is_counted_separately_from_a_changed_grant(self):
+        rows = self.receipt["effective_access"]["converted"]["observations"]
+        outsider = next(r for r in rows if r["actor"] == "outsider" and r["transport"] == "graphql")
+        outsider.update(status=200, representation="masked")
+        result = self.evaluate_receipt()
+        self.assertTrue(result["checks"]["effective_access"])
+        self.assertEqual(result["effective_access"]["cases_per_phase"], 92)
+        self.assertEqual(result["effective_access"]["phase_count"], 3)
+        for key in ("status_differences", "representation_differences"):
+            self.assertEqual(result["effective_access"][key], 1)
+        member = next(r for r in rows if r["role"] == "inherited_reporter")
+        member.update(actual="deny", status=403, representation="denied", effect="hidden")
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertEqual(result["effective_access"]["lost_permissions"], 1)
+
     def test_public_blockers_prevent_approval_and_do_not_echo_private_text(self):
         self.receipt["blocking_issues"] = [55, 53]
         self.receipt["notes"] = "private-note"
@@ -168,7 +244,8 @@ class Evidence(unittest.TestCase):
     def test_candidate_reports_a_skipped_qa_suite_separately_from_passing_rest(self):
         qa = ("qa", "private-case", "covered", "skipped", "scenario", "owner", 200, "client")
         rows = [*self.rows, qa]
-        result = candidate.summary(self.report, self.bound, rows, rows, self.recovery)
+        result = candidate.summary(self.report, self.bound, rows, rows, self.recovery,
+                                   self.receipt["effective_access"])
         self.assertEqual(result["verdict"], "NO-GO")
         self.assertEqual(result["families"]["qa"]["B"]["skipped"], 1)
         self.assertEqual(result["families"]["qa"]["A"]["covered"], 1)
@@ -222,7 +299,8 @@ class Evidence(unittest.TestCase):
         for status in ("skipped", "failed", "missing"):
             row = self.rows[0]
             actual = [(*row[:3], status, *row[4:])]
-            result = candidate.summary(self.report, self.bound, self.rows, actual, self.recovery)
+            result = candidate.summary(self.report, self.bound, self.rows, actual, self.recovery,
+                                       self.receipt["effective_access"])
             self.assertEqual(result["verdict"], "NO-GO")
 
     def test_conversion_is_distinct_from_direct_boot(self):

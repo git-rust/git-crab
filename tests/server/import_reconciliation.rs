@@ -335,6 +335,43 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
         export.import(relation);
     }
     export.passes();
+    let members = export.tree.join("project_members.ndjson");
+    let undated = fs::read_to_string(&members).unwrap();
+    let mut rows: Vec<Value> = undated
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    rows[1]["created_at"] = json!(TIME);
+    export.write("project_members", &rows);
+    let date_reason = |reason: &str| {
+        let output = export.audit(None, &[]);
+        assert!(output.status.success());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["relations"]["project_members"]["reasons"][reason], 1);
+    };
+    date_reason("source_creation_time_differs");
+    assert_eq!(
+        export.problems(),
+        ["project_members/unexplained_outcome/changed/source_changed_since_import"]
+    );
+    sql(
+        &export.db,
+        &format!(
+            "UPDATE gitlab_member_imports SET source_created_at='{TIME}' WHERE username='bob'"
+        ),
+    );
+    date_reason("target_creation_time_differs");
+    assert_eq!(
+        export.problems(),
+        ["project_members/unexplained_outcome/changed/live_content_differs"]
+    );
+    sql(
+        &export.db,
+        "UPDATE gitlab_member_imports SET source_created_at=NULL WHERE username='bob'",
+    );
+    fs::write(&members, undated).unwrap();
+    export.passes();
+
     let labels = export.tree.join("labels.ndjson");
     let original = fs::read_to_string(&labels).unwrap();
 
@@ -403,14 +440,23 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
         &export.db,
         "UPDATE issue_notes SET body='A comment' WHERE body='edited'",
     );
-    sql(
-        &export.db,
-        "UPDATE members SET role='maintainer' WHERE username='bob'",
-    );
-    assert_eq!(
-        export.problems(),
-        ["project_members/unexplained_outcome/changed/live_content_differs"]
-    );
+    for role in ["maintainer", "guest", "planner"] {
+        sql(
+            &export.db,
+            &format!("UPDATE members SET role='{role}' WHERE username='bob'"),
+        );
+        let output = export.audit(None, &[]);
+        assert!(output.status.success());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let reasons = &report["relations"]["project_members"]["reasons"];
+        assert_eq!(reasons["target_access_differs"], 1, "{role}");
+        assert!(reasons.get("imported_target_deleted").is_none());
+        assert_eq!(
+            export.problems(),
+            ["project_members/unexplained_outcome/changed/live_content_differs"],
+            "{role}"
+        );
+    }
     sql(
         &export.db,
         "UPDATE members SET role='writer' WHERE username='bob'",
@@ -443,6 +489,18 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
             format!("merge_request_links/{deleted}"),
         ]
     );
+    sql(&export.db, "DELETE FROM members WHERE username='bob'");
+    let output = export.audit(None, &[]);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let reasons = &report["relations"]["project_members"]["reasons"];
+    assert_eq!(reasons["imported_target_deleted"], 1);
+    assert!(reasons.get("target_access_differs").is_none());
+    assert!(
+        export
+            .problems()
+            .contains(&format!("project_members/{deleted}"))
+    );
 }
 
 #[test]
@@ -450,6 +508,10 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
 fn strict_audit_notices_every_edited_or_added_detail() {
     let root = tempfile::tempdir().unwrap();
     let export = Export::create(root.path());
+    let requests = export.tree.join("merge_requests.ndjson");
+    let mut request: Value = serde_json::from_str(&fs::read_to_string(&requests).unwrap()).unwrap();
+    request["notes"][0]["discussion_id"] = json!("a".repeat(40));
+    export.write("merge_requests", &[request]);
     for relation in IMPORTS {
         export.import(relation);
     }
@@ -480,6 +542,15 @@ fn strict_audit_notices_every_edited_or_added_detail() {
          SELECT id,'local','#123456' FROM projects",
     );
     let cases = [
+        (
+            "merge_request_notes",
+            edit(
+                "review_comments",
+                "imported_discussion_id",
+                "repeat('b',40)",
+                "repeat('a',40)",
+            ),
+        ),
         (
             "issue_notes",
             edit("issue_notes", "internal", "true", "false"),

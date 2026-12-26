@@ -180,7 +180,7 @@ impl Source {
         let member = |project: i64, id: i64, user: i64, level: i64| {
             json!({
                 "id": id, "source_id": project, "source_type": "Project", "user_id": user,
-                "access_level": level,
+                "access_level": level, "created_at": TIME,
             })
         };
         write(
@@ -612,6 +612,22 @@ fn refuses_to_resume_on_changed_inputs_or_targets() {
         &target.db,
         "UPDATE members SET role='writer' WHERE username='bob'",
     );
+    for (table, field) in [
+        ("members", "created_at"),
+        ("gitlab_member_imports", "source_created_at"),
+    ] {
+        let update = |value: &str| {
+            sql(
+                &target.db,
+                &format!(
+                    "UPDATE {table} SET {field}={value} WHERE username='bob' AND project_id IS NOT NULL"
+                ),
+            );
+        };
+        update(&format!("{field}+INTERVAL '1 microsecond'"));
+        refuses("ProjectMembers records of project 42 are Changed");
+        update(&format!("'{TIME}'"));
+    }
     sql(&target.db, "UPDATE issues SET title='edited'");
     refuses("Issues records of project 42 are Changed");
     sql(
@@ -673,6 +689,52 @@ fn refuses_to_resume_on_changed_inputs_or_targets() {
         "started with a different repository storage",
     );
     target.refuses(&mut wrong_digest, "differs from the approved digest");
+    target.completes("restored.json");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and Git"]
+fn verified_group_grant_dates_must_match_the_snapshot_and_the_live_role() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Source::create_with(
+        root.path(),
+        |snapshot| {
+            Source::rows(
+                snapshot.join("groups/2/3/members.ndjson"),
+                &[json!({
+                    "id":9,"source_id":3,"source_type":"Namespace","user_id":20,"access_level":30,
+                    "created_at":"2024-01-02T02:00:00.123456+02:00"
+                })],
+            );
+        },
+        |_| {},
+    );
+    let target = Target::with_bob(&source, root.path(), "a");
+    target.completes("initial.json");
+    for (table, field, reason) in [
+        (
+            "group_members",
+            "created_at",
+            "direct grants differ from the import, first bob in group 3",
+        ),
+        (
+            "gitlab_member_imports",
+            "group_source_created_at",
+            "imported memberships differ from the approved snapshot, first bob in group 3",
+        ),
+    ] {
+        let update = |value: &str| {
+            sql(
+                &target.db,
+                &format!(
+                    "UPDATE {table} SET {field}={value} WHERE username='bob' AND namespace_id IS NOT NULL"
+                ),
+            );
+        };
+        update(&format!("{field}+INTERVAL '1 microsecond'"));
+        target.refuses(&mut target.command(&format!("{table}.json")), reason);
+        update("'2024-01-02T00:00:00.123456Z'");
+    }
     target.completes("restored.json");
 }
 

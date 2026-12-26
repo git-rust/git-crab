@@ -113,6 +113,18 @@ def examples(directory, flag_states, services, upstream=None):
         all_rows = by_id(extended)
         if active.keys() - all_rows.keys() or result.keys() & all_rows.keys():
             raise ValueError(f"Inconsistent RSpec metadata for {directory_name}")
+        # Only the extended metadata is byte-pinned. Reconcile the lab-specific
+        # RSpec dry run before using it to classify selected and pending examples.
+        if any(row.get("full_description") != all_rows[key]["full_description"]
+               or row.get("status") not in ("passed", "pending") for key, row in active.items()):
+            raise ValueError(f"Inconsistent RSpec dry-run example for {directory_name}")
+        expected = {"example_count": len(active), "failure_count": 0,
+                    "pending_count": sum(row["status"] == "pending" for row in active.values()),
+                    "errors_outside_of_examples_count": 0}
+        summary = selected.get("summary")
+        if not isinstance(summary, dict) or any(type(summary.get(key)) is not int or summary[key] != value
+                                                for key, value in expected.items()):
+            raise ValueError(f"Inconsistent RSpec dry-run summary for {directory_name}")
         sources[directory_name] = {"default_dry_run_sha256": selected_hash, "extended_metadata_sha256": extended_hash}
         source_services = {}
         for example_id, row in all_rows.items():

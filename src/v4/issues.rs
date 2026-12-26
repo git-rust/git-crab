@@ -280,6 +280,8 @@ impl Issue {
         // API::Entities::Issue omits the client-specific user_permissions extension.
         let path = format!("{}/{}", ctx.project.owner, ctx.project.name);
         let mut body = self.entity(app, &path, ctx.project.api_id);
+        // CE's presenter returns null when no Service Desk sender is stored.
+        body["service_desk_reply_to"] = Value::Null;
         body["task_completion_status"] = json!(
             super::graphql::TaskCompletionStatus::from_description(&self.description)
         );
