@@ -53,7 +53,7 @@ def checked(base, token, path, method="GET", data=None, expected=(200,)):
     return result
 
 
-def integration(base, token, scope, group=False):
+def integration(base, token, scope, side="forge", group=False):
     key = secrets.token_hex(18)
     option = "group" if group else BRANCHES
     body = {SECRET: key, OPTION: option, "push_events": not group}
@@ -83,6 +83,7 @@ def integration(base, token, scope, group=False):
     if not group:
         # CE has no PUT registration for an unknown slug. Keep its negative
         # observation with the concrete project route, never invent a signature.
+        checkpoint(side, "unknown_slug")
         unknown = scope + "/integrations/not-a-fixture-integration"
         code, error_headers, error = put(unknown, token, body)
         forbidden, _, rejected = put(unknown, None, body)
@@ -96,36 +97,50 @@ def integration(base, token, scope, group=False):
     return result
 
 
-def setup_job(base, token, project, scope, label):
+def checkpoint(side, step):
+    # Fixed identifiers only. The compatibility driver discards all other output.
+    print("ROUTE_STEP", side, step, flush=True)
+
+
+def setup_job(base, token, project, scope, label, side):
     pipeline = definition("produce", label, CONTENT.decode().strip())
+    checkpoint(side, "commit")
     commit = checked(base, token, scope + "/repository/commits", "POST", {
         "branch": BRANCH, "start_branch": project["default_branch"], "commit_message": "Route fixture",
         "actions": [{"action": "create", "file_path": path, "content": value}
                     for path, value in [(FILE, CONTENT.decode()), (".gitlab-ci.yml", pipeline)]],
     }, (201,))
+    checkpoint(side, "runner")
     runner = checked(base, token, "/user/runners", "POST", {
         "runner_type": "project_type", "project_id": project["id"],
         "tag_list": [label], "run_untagged": False,
     }, (201,))
     try:
         search = scope + "/pipelines?" + urlencode({"ref": BRANCH, "sha": commit["id"]})
+        checkpoint(side, "pipeline")
         runs = wait_for(lambda: checked(base, token, search), "pipeline")
         assert len(runs) == 1
         path = scope + f"/pipelines/{runs[0]['id']}"
+        checkpoint(side, "jobs")
         jobs = wait_for(lambda: checked(base, token, path + "/jobs"), "job")
         assert len(jobs) == 1 and jobs[0]["name"] == "produce"
+        checkpoint(side, "claim")
         job = claim_job(base, runner["token"], "s_" + secrets.token_hex(6))
         assert job["id"] == jobs[0]["id"]
         archive = io.BytesIO()
         with ZipFile(archive, "w") as data:
             data.writestr(FILE, CONTENT)
         payload = archive.getvalue()
+        checkpoint(side, "upload")
         assert upload_archive(base, job["id"], job["token"], payload,
                               "?artifact_type=archive&artifact_format=zip") == 201
+        checkpoint(side, "finish")
         status, _ = smoke.api(base, f"/api/v4/jobs/{job['id']}", None, "PUT",
                               {"token": job["token"], "state": "success"})
         assert status in (200, 202)
+        checkpoint(side, "completion")
         wait_for(lambda: checked(base, token, path)["status"] == "success", "pipeline completion")
+        checkpoint(side, "runner_cleanup")
         return commit["id"], job["id"], payload
     finally:
         checked(base, token, f"/runners/{runner['id']}", "DELETE", expected=(204,))
@@ -163,14 +178,16 @@ def file_head(base, token, scope, commit):
             "persisted": {"status": read, "unchanged": before == after}}
 
 
-def observe(base, token):
+def observe(base, token, side):
     label = "routes-" + secrets.token_hex(8)
     with ExitStack() as cleanup:
+        checkpoint(side, "group_create")
         group = checked(base, token, "/groups", "POST", {
             "name": label, "path": label, "visibility": "private",
         }, (201,))
         group_scope = f"/groups/{group['id']}"
         cleanup.callback(checked, base, token, group_scope, "DELETE", expected=(202, 204))
+        checkpoint(side, "project_create")
         project = checked(base, token, "/projects", "POST", {
             "name": label, "visibility": "private", "initialize_with_readme": True,
             "auto_devops_enabled": False,
@@ -178,34 +195,63 @@ def observe(base, token):
         scope = f"/projects/{project['id']}"
         cleanup.callback(checked, base, token, scope, "DELETE", expected=(202, 204))
         assert group["visibility"] == project["visibility"] == "private"
-        commit, job, archive = setup_job(base, token, project, scope, label)
+        commit, job, archive = setup_job(base, token, project, scope, label, side)
         # Activate push integrations only after the fixture's last commit.
-        return {HEAD: file_head(base, token, scope, commit),
-                ARTIFACT: artifact(base, token, scope, job, archive),
-                PROJECT: integration(base, token, scope),
-                GROUP: integration(base, token, group_scope, group=True)}
+        checkpoint(side, "file_head")
+        head = file_head(base, token, scope, commit)
+        checkpoint(side, "artifact")
+        entry = artifact(base, token, scope, job, archive)
+        checkpoint(side, "project")
+        project_settings = integration(base, token, scope, side)
+        checkpoint(side, "group")
+        group_settings = integration(base, token, group_scope, side, group=True)
+        checkpoint(side, "cleanup")
+        return {HEAD: head, ARTIFACT: entry, PROJECT: project_settings, GROUP: group_settings}
 
 
-def valid(signature, result):
-    if result["status"] != 200 or result["denied"] not in DENIED or not result["denial_redacted"]:
-        return False
-    if signature == HEAD:
-        return (result["headers"] == dict.fromkeys(FILE_HEADERS, "match")
-                and result["response"] == {"empty": True}
-                and result["persisted"] == {"status": 200, "unchanged": True})
-    if signature == ARTIFACT:
-        return (result["headers"] == {"type": "text/plain", "etag": "match"}
-                and result["response"] == {"bytes": True}
-                and result["persisted"] == {"status": 200, "archive": True})
-    if signature == PROJECT:
-        control = result["unknown_slug"]
-        if (control["status"] not in (400, 404) or control["denied"] not in DENIED
-                or control["persisted"]["lookup"] not in (400, 404)
-                or not control["response"]["redacted"] or not control["persisted"]["unchanged"]):
-            return False
-    settings = dict.fromkeys(("slug", "active", "events", "properties", "redacted"), True)
-    return (result["headers"]["type"] == "application/json"
-            and result["response"] == settings and result["persisted"] == settings | {"status": 200})
+def checks(probe, row):
+    """Report each strict control separately, without echoing any measured value."""
+    if probe == "unknown_slug":
+        return {"status": row["status"] in (400, 404), "denied": row["denied"] in DENIED,
+                "response": row["response"]["redacted"] is True,
+                "persisted": row["persisted"]["lookup"] in (400, 404) and row["persisted"]["unchanged"] is True}
+    required = {"status": row["status"] == 200, "denied": row["denied"] in DENIED,
+                "denial_redacted": row["denial_redacted"] is True}
+    if probe == "file_head":
+        headers = dict.fromkeys(FILE_HEADERS, "match")
+        body, persisted = {"empty": True}, {"status": 200, "unchanged": True}
+    elif probe == "artifact":
+        headers = {"type": "text/plain", "etag": "match"}
+        body, persisted = {"bytes": True}, {"status": 200, "archive": True}
+    else:
+        headers = {"type": "application/json"}
+        body = dict.fromkeys(("slug", "active", "events", "properties", "redacted"), True)
+        persisted = body | {"status": 200}
+    # Keep JSON booleans distinct from integers, including in the read-back.
+    return required | {"headers": row["headers"] == headers,
+                       "response": same(row["response"], body),
+                       "persisted": same(row["persisted"], persisted)}
+
+
+def same(first, second):
+    return json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+
+
+def probe_result(name, forge, ce):
+    def failures(row):
+        return [field for field, ok in checks(name, row).items() if not ok]
+
+    result = {"name": name, "forge_failed": failures(forge)}
+    if ce is not None:
+        result["ce_failed"] = failures(ce)
+        fields = ("status", "response", "headers", "denied", "denial_redacted", "persisted")
+        result["different"] = [field for field in fields if not same(ce.get(field), forge.get(field))]
+        if "headers" in result["different"]:
+            result["different_headers"] = [key for key in sorted(FILE_HEADERS | {"type", "etag"})
+                                           if ce["headers"].get(key) != forge["headers"].get(key)]
+    result["passed"] = not any(result.get(key) for key in ("ce_failed", "forge_failed", "different"))
+    print("PASS" if result["passed"] else "FAIL", name, flush=True)
+    return result
 
 
 def clean_revision():
@@ -227,26 +273,32 @@ def reference(base, token, username):
     if (version["version"] != "19.6.2" or version["revision"] not in (PIN, PIN[:11])
             or version["enterprise"] is not False or checked(base, token, "/user")["username"] != username):
         raise ValueError("wrong CE revision, edition or account")
-    return observe(base, token)
+    return observe(base, token, "ce")
 
 
 def compare(forge, ce, revision, digest):
     cases = []
     failed = False
-    for signature in (PROJECT, GROUP, ARTIFACT, HEAD):
+    for name, signature in (("project", PROJECT), ("group", GROUP), ("artifact", ARTIFACT), ("file_head", HEAD)):
         method, template = signature
         case = {"method": method, "template": template, "forge": forge[signature]}
-        passed = valid(signature, forge[signature])
-        if ce is not None:
-            if not valid(signature, ce[signature]):
-                raise ValueError("reference missed a required control")
+        current = forge[signature].copy()
+        reference = ce[signature].copy() if ce is not None else None
+        if reference is not None:
             case["ce"] = ce[signature]
-            passed = passed and behavior(case) == "verified"
-        cases.append(case)
-        failed |= not passed
-        print("PASS" if passed else "FAIL", method, template, flush=True)
         if signature == PROJECT:
-            print("PASS" if passed else "FAIL", "unknown integration slug control", flush=True)
+            unknown = current.pop("unknown_slug")
+            expected = reference.pop("unknown_slug") if reference is not None else None
+        probes = [probe_result(name, current, reference)]
+        if signature == PROJECT:
+            probes.append(probe_result("unknown_slug", unknown, expected))
+        case["probes"] = probes
+        cases.append(case)
+        # A failed reference blocks credit for its own route. Keep measuring
+        # independent routes and retain every failed comparison in the report.
+        failed |= any(not probe["passed"] for probe in probes)
+        if reference is not None:
+            failed |= behavior(case) != "verified"
     return {"forge_revision": revision, "forge_binary_sha256": digest,
             "ce_revision": PIN if ce is not None else None, "cases": cases}, int(failed)
 
@@ -261,14 +313,19 @@ def main():
     request.install_opener(request.build_opener(request.ProxyHandler({}), NoRedirect()))
     # Keep CE credentials out of local cluster and server subprocesses.
     token, username = os.environ.pop("QA_TOKEN", ""), os.environ.pop("QA_USERNAME", "")
+    checkpoint("forge", "startup")
     revision = clean_revision() if args.disposable_ce else None
     digest = binary_digest()
     with disposable_server(None, prefix="routes-") as (_, _, base, _, owner):
-        forge = observe(base, owner)
+        forge = observe(base, owner, "forge")
+    if args.disposable_ce:
+        checkpoint("ce", "identity")
     ce = reference(args.disposable_ce, token, username) if args.disposable_ce else None
     if digest != binary_digest() or (revision and clean_revision() != revision):
         raise ValueError("changed candidate")
+    checkpoint("both", "compare")
     report, status = compare(forge, ce, revision, digest)
+    checkpoint("both", "report")
     with args.output.open("x", encoding="utf-8") as output:
         json.dump(report, output, indent=2)
         output.write("\n")
