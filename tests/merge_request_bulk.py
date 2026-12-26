@@ -105,7 +105,8 @@ def exercise(root, env):
                         page.keyboard.press("Escape")
                 with page.expect_response(lambda r: urlsplit(r.url).path == action) as response:
                     button.click()
-                assert response.value.status == 204, response.value.status
+                assert response.value.status == 200, response.value.status
+                assert response.value.json() == {"notice": "2 merge_requests updated"}
                 expect(panel).not_to_be_visible(timeout=20000)
 
             change(False)
