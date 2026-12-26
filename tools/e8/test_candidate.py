@@ -227,6 +227,19 @@ class Evidence(unittest.TestCase):
             with self.subTest(change=changes), patch.dict(section, changes):
                 self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
 
+    def test_independent_ledger_order_does_not_change_the_decision(self):
+        record = self.attach_capacity()
+        after = record["acknowledgments"]["ce_to_forge"]
+        for key in ("accepted", "recovered", "rolled_back"):
+            after[key].reverse()
+            self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        after["rolled_back"].append(after["rolled_back"][0])
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        after["rolled_back"].pop()
+        for values in after.values():
+            values[0] = "0" * 64
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+
     def test_changed_raw_queue_needs_independent_verification(self):
         record = self.attach_capacity()
         rows = self.raw["rounds"]["B"]["raw"]["forge"]["load"]

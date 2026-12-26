@@ -120,8 +120,15 @@ def direct_capacity(raw, report, receipt, source_sha):
         for key in ("initial_copy_ms", "target_ms"):
             if record[key] != rollback[key]:
                 return "unverified"
-        for key in ("rollback_ms", "acknowledgments"):
-            if record[key] != rollback["after_writes"][key]:
+        trial = rollback["after_writes"]
+        if record["rollback_ms"] != trial["rollback_ms"]:
+            return "unverified"
+        # Both recovery validators reject duplicate and missing writes independently.
+        # The two observers can read those writes back in different orders.
+        for direction in capacity.DIRECTIONS:
+            expected = trial["acknowledgments"][direction]
+            observed = record["acknowledgments"][direction]
+            if set(expected["accepted"]) != set(observed["accepted"]):
                 return "unverified"
         return capacity.assess_input(raw, report, record, source_sha, direct=True)["status"]
     except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):

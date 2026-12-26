@@ -491,8 +491,8 @@ sessions and raw responses out of the public record.
 
 For a direct swap, include the full supplemental record under
 `capacity`. Use the same target, initial copy duration, post-write
-rollback time and acknowledgment lists as the independent recovery
-record. The candidate check replays the profile against the direct
+rollback time and set of acknowledged writes per direction as the
+independent recovery record. Readback order may differ. The candidate check replays the profile against the direct
 transfer in both directions. It checks the original queue and registry
 samples, process counters, cgroup events and database observations.
 The standalone capacity command still requires two converted stores.
