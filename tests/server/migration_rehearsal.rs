@@ -1,3 +1,5 @@
+#[path = "migration_rehearsal/companions.rs"]
+mod companions;
 #[path = "migration_rehearsal/rollback.rs"]
 mod rollback;
 
@@ -203,6 +205,8 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
             .success()
     );
 
+    let wiki = companions::History::create(root.path(), "Home.md");
+    let snippet = companions::History::create(root.path(), "snippet.txt");
     let users = root.path().join("users.tsv");
     fs::write(&users, "1\towner\n2\treader\n").unwrap();
     let issue_file = root.path().join("issues.ndjson");
@@ -218,6 +222,10 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
     fs::write(&issue_file, format!("{issue}\n")).unwrap();
 
     let backup = root.path().join("snapshot");
+    let verify_history = |base: &str, owner: &GitAccount, outsider: &GitAccount| {
+        wiki.verify(base, ".wiki", owner, outsider);
+        snippet.verify(base, "/snippets/43", owner, outsider);
+    };
     let verify_project = |base: &str, reader: &GitAccount, outsider: &str| {
         reader.bind_git(base);
         let get = |path: &str| {
@@ -450,9 +458,13 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
             String::from_utf8_lossy(&checked(&mut import_lfs()))
                 .contains("0 copied, 1 already verified")
         );
+        wiki.import_wiki(&db, &repos);
+        snippet.import_snippet(&db, &repos);
+        verify_history(&base, &owner, &outsider);
         let identities = verify_project(&base, &reader, &outsider.basic);
         drop(app);
         let (app, base) = serve(db.forge(), live.path());
+        verify_history(&base, &owner, &outsider);
         assert_eq!(verify_project(&base, &reader, &outsider.basic), identities);
         drop(app);
         checked(
@@ -470,7 +482,7 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         ))
         .unwrap();
         assert_eq!(report["git_fsck"], true);
-        assert_eq!(report["repositories"], 1);
+        assert_eq!(report["repositories"], 2);
         (owner, reader, outsider, owner_key, reader_key, identities)
     };
 
@@ -558,6 +570,7 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
     );
     let root = restored.path();
     let (_app, base) = serve_with_args(db.forge(), root, &["--ssh-listen", "127.0.0.1:0"]);
+    verify_history(&base, &owner, &outsider);
     assert_eq!(verify_project(&base, &reader, &outsider.basic), identities);
 
     let (_proxy, tls) = https(root, &base);
