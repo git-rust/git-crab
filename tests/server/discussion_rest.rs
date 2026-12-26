@@ -112,6 +112,65 @@ fn snippet_comments_and_discussions_share_visibility_and_storage() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_issue_time_stats_follow_edits_logs_and_resets() {
+    with_project(|owner, reader, project| {
+        let collection = format!("{project}/issues");
+        let first = owner.post(&collection, json!({"title":"First"}));
+        let other = owner.post(&collection, json!({"title":"Second"}));
+        let path = format!("{collection}/{}", first["iid"]);
+        let empty = json!({
+            "time_estimate":0,"total_time_spent":0,
+            "human_time_estimate":null,"human_total_time_spent":null
+        });
+        assert_eq!(first["time_stats"], empty);
+        assert_eq!(other["time_stats"], empty);
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let check = |expected: &Value| {
+            assert_eq!(&reader.get(&format!("{path}/time_stats")), expected);
+            for actor in [reader, owner] {
+                assert_eq!(&actor.get(&path)["time_stats"], expected);
+            }
+            let rows = reader.get(&format!("{collection}?order_by=created_at&sort=asc"));
+            assert_eq!(rows[0]["id"], first["id"]);
+            assert_eq!(&rows[0]["time_stats"], expected);
+            assert_eq!(rows[1]["id"], other["id"]);
+            assert_eq!(rows[1]["time_stats"], empty);
+            let page = reader.get(&format!(
+                "{collection}?order_by=created_at&sort=desc&per_page=1&page=2"
+            ));
+            assert_eq!(page[0]["id"], first["id"]);
+            assert_eq!(&page[0]["time_stats"], expected);
+        };
+        check(&empty);
+        let write = |action: &str, body: Value, status: u16| {
+            let response = owner.expect("POST", &format!("{path}/{action}"), Some(body), status);
+            serde_json::from_str::<Value>(&response).unwrap()
+        };
+        let estimate = write("time_estimate", json!({"duration":"1d"}), 200);
+        assert_eq!(estimate["time_estimate"], 28800);
+        write("add_spent_time", json!({"duration":"1h30m"}), 201);
+        let actual = write("add_spent_time", json!({"duration":"-15m"}), 201);
+        assert_eq!(actual["total_time_spent"], 4500);
+        assert_eq!(actual["human_total_time_spent"], "1h 15m");
+        check(&actual);
+        for event in ["close", "reopen"] {
+            let changed = owner.put(&path, json!({"state_event":event}));
+            assert_eq!(changed["time_stats"], actual);
+        }
+        check(&actual);
+        assert_eq!(write("reset_spent_time", json!({}), 200), estimate);
+        check(&estimate);
+        assert_eq!(write("reset_time_estimate", json!({}), 200), empty);
+        check(&empty);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_note_type_and_resolution_match_through_both_paths() {
     with_project(|api, _, project| {
         let issue = issue(api, project);
