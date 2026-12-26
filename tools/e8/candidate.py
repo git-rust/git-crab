@@ -8,6 +8,11 @@ import tempfile
 import time
 from pathlib import Path
 
+if __package__:
+    from . import capacity
+else:
+    import capacity
+
 
 CE = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 SIDES = ("ce", "forge")
@@ -60,7 +65,35 @@ def check_identity(raw, record, now):
     return bound
 
 
-def summary(report, bound, planned, measured):
+def recovery(report, record):
+    """Validate both isolated rollback trials and expose only counts and durations."""
+    if record is None:
+        return {"downtime": "unverified"}
+    try:
+        exchange = report["exchange"]
+        manifests = {key: exchange[key]["direct"]["source_sha256"] for key in capacity.DIRECTIONS}
+        if exchange["round_b"] != "completed" or report["recovery"]["verified_manifest_sql_sha256"] != manifests:
+            raise ValueError("unverified source checkpoint")
+        result = {}
+        previous = {}
+        for phase in ("before_writes", "after_writes"):
+            trial = record[phase]
+            inputs = {"initial_copy_ms": record["initial_copy_ms"], "target_ms": record.get("target_ms"),
+                      "rollback_ms": trial["rollback_ms"], "acknowledgments": trial["acknowledgments"]}
+            timing = capacity.recovery(report, inputs, set())
+            for direction in capacity.DIRECTIONS:
+                accepted = set(inputs["acknowledgments"][direction]["accepted"])
+                if direction in previous and not previous[direction] < accepted:
+                    raise ValueError("round B lost prior writes or added no acknowledged write")
+                previous[direction] = accepted
+            result[phase] = {key: timing.pop(key) for key in ("rollback_ms", "verified_acknowledgments")}
+            result.update(timing)
+        return result
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return {"downtime": "unverified"}
+
+
+def summary(report, bound, planned, measured, rollback=None):
     # The catalog comes independently from the compiled evaluator. Require every
     # ID, including any result that is absent from both observed rounds.
     def index(rows):
@@ -73,45 +106,55 @@ def summary(report, bound, planned, measured):
         raise ValueError("changed contract or scenario")
     if report["run_id"] != bound["run_id"]:
         raise ValueError("wrong evaluator output")
-    counts = {key: Counter(row[i] for row in measured) for i, key in enumerate(ROUNDS, 2)}
+    counts = {}
+    for column, key in enumerate(ROUNDS, 2):
+        counts[key] = Counter(dict.fromkeys(("covered", "failed", "skipped", "missing"), 0))
+        counts[key].update(row[column] for row in measured)
     gaps = len(report["coverage"]["missing"])
     parity = not gaps and all(c["covered"] == len(planned) for c in counts.values())
-    modes = [report["transfer_modes"][direction] for direction in ("ce_to_forge", "forge_to_ce")]
-    recovery = report["recovery"]
+    modes = [report["transfer_modes"][direction] for direction in capacity.DIRECTIONS]
+    timing = recovery(report, rollback)
     checks = {
         "direct_boot": modes == ["direct", "direct"],
         "conversion": modes == ["converted", "converted"],
-        "recovery": bool(recovery["verified_manifest_sql_sha256"] and recovery["interval"]),
+        "recovery": timing["downtime"] == "met",
         "functional_parity": parity,
-        "resource_budgets": all(report["budgets"][k]["passed"] is True for k in ROUNDS),
+        "resource_budgets": all(report["budgets"][k]["passed"] is True
+                                and report["budgets"][k].get("skipped", False) is False
+                                and report["budgets"][k]["misses"] == [] for k in ROUNDS),
     }
     # Even successful conversions do not certify a direct database swap.
     passed = (report["passed"] is True and not report["failures"] and checks["direct_boot"]
               and checks["recovery"] and parity and checks["resource_budgets"])
-    return {"candidate": bound, "scope": "full CE replacement", "checks": checks,
+    return {"version": 1, "candidate": bound, "scope": "full CE replacement", "checks": checks,
+            "recovery": timing,
             "contracts": len(planned), "rounds": counts, "capability_gaps": gaps,
             "verdict": "GO" if passed else "NO-GO"}
 
 
 def evaluate(source, record, evaluator, rows, ids):
-    raw = json.loads(source.read_bytes(), object_pairs_hook=unique)
+    data = source.read_bytes()
+    raw = json.loads(data, object_pairs_hook=unique)
     receipt = json.loads(record.read_bytes(), object_pairs_hook=unique)
     bound = check_identity(raw, receipt, time.time())
     # Evaluate the same bytes we checked, without opening the operator's path twice.
     with tempfile.TemporaryDirectory() as tmp:
         snapshot = Path(tmp) / "input.json"
-        snapshot.write_text(json.dumps(raw, allow_nan=False))
+        snapshot.write_bytes(data)
         tool = evaluator.resolve(strict=True)
         inventory = subprocess.run([tool, "--inventory"], capture_output=True, check=True, timeout=60)
         result = subprocess.run([tool, snapshot], capture_output=True, timeout=60)
     planned = json.loads(inventory.stdout, object_pairs_hook=unique)
     report = json.loads(result.stdout, object_pairs_hook=unique)
     if (planned["kind"] != "inventory" or result.returncode not in (0, 1)
+            or any(report[key] != raw[key] for key in ("environment", "exchange"))
             or (result.returncode == 0) != (report["passed"] is True)):
         raise ValueError("inconsistent evaluator output")
     for family, keys in ids.items():
         group = report["coverage"]["inventory"][family]
         if set(group["contracts"]) != set(keys):
             raise ValueError("incomplete evaluator output")
-    return summary(report, bound, list(rows(planned["coverage"], ids)),
-                   list(rows(report["coverage"], ids)))
+    verdict = summary(report, bound, list(rows(planned["coverage"], ids)),
+                      list(rows(report["coverage"], ids)), receipt.get("recovery"))
+    verdict["input_sha256"] = receipt["input_sha256"]
+    return verdict
