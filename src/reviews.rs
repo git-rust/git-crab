@@ -1377,7 +1377,8 @@ impl Mergeability {
                 let Some(refs) = closed_refs else {
                     return Ok("unchecked");
                 };
-                let (Some(base), Some(head)) = (refs["start_sha"].as_str(), refs["head_sha"].as_str())
+                let (Some(base), Some(head)) =
+                    (refs["start_sha"].as_str(), refs["head_sha"].as_str())
                 else {
                     return Ok("unchecked");
                 };
