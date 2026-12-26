@@ -56,6 +56,11 @@ class RouteInventory(unittest.TestCase):
                     "denied": 403, "persisted": True}
         result = dict(case, ce=observed, forge=dict(observed))
         self.assertEqual(inventory.behavior(result), "verified")
+        for key, invalid in [("headers", {}), ("headers", {"type": None}), ("persisted", None),
+                             ("response", None), ("denied", False), ("status", "200")]:
+            with self.subTest(key=key):
+                incomplete = observed | {key: invalid}
+                self.assertEqual(inventory.behavior(case | {"ce": incomplete, "forge": incomplete}), "untested")
         result["forge"]["persisted"] = False
         self.assertEqual(inventory.behavior(result), "divergent")
         result["forge"] = {}

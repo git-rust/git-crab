@@ -279,7 +279,13 @@ def behavior(case):
     for result in (ce, forge):
         if not isinstance(result, dict) or not required <= result.keys():
             return "untested"
-        if not isinstance(result["headers"], dict) or not isinstance(result["status"], int):
+        if any(type(result[key]) is not int or not 100 <= result[key] <= 599 for key in ("status", "denied")):
+            return "untested"
+        if (result["persisted"] is None or not isinstance(result["headers"], dict)
+                or not result["headers"]
+                or not all(isinstance(value, str) and value for value in result["headers"].values())):
+            return "untested"
+        if result["response"] is None and case["method"] != "HEAD" and result["status"] != 204:
             return "untested"
     if not 200 <= ce["status"] < 300 or ce["denied"] not in (401, 403, 404):
         return "untested"
@@ -292,7 +298,15 @@ def behavior(case):
 def apply_observations(rows, artifact, revision, dirty):
     if not artifact:
         return
-    data = json.loads(artifact.read_text())
+    def unique(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError("Repeated key in paired observations")
+        return values
+
+    data = json.loads(artifact.read_text(), object_pairs_hook=unique)
+    if not isinstance(data.get("cases"), list) or not data["cases"]:
+        raise ValueError("Expected at least one paired case")
     if dirty or data["ce_revision"] != CE_REVISION or data["forge_revision"] != revision:
         raise ValueError("Paired contract evidence must match both clean revisions")
     lookup = {(row["method"], row["template"]): row for row in rows}
@@ -387,7 +401,9 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
     forge_route_status = subprocess.check_output(
         ["git", "-C", tree, "status", "--porcelain", "--", "src/v4"], text=True,
     )
-    apply_observations(rows, paired, forge_revision, bool(forge_route_status))
+    if paired:
+        status = subprocess.check_output(["git", "-C", tree, "status", "--porcelain"], text=True)
+        apply_observations(rows, paired, forge_revision, bool(status))
     outcomes = Counter(row["behavior"] for row in rows)
     return {
         "format": 3,
@@ -441,6 +457,8 @@ if __name__=="__main__":
     parser.add_argument("--ce-checkout", type=Path, help="Git repository containing the pinned CE docs and request specs")
     parser.add_argument("--ce-browser-capture", type=Path, help="CE frontend-contracts controls.json from the disposable fixture")
     args=parser.parse_args()
+    if args.paired and not args.catalog:
+        parser.error("--paired requires --catalog")
     source_bytes = args.ce.read_bytes()
     source = json.loads(source_bytes)
     sets = route_sets(source, args.forge)
