@@ -272,6 +272,7 @@ pub(crate) fn prepare() -> Result<()> {
                 metadata.merge_request.clone()
             },
             skip_ci: metadata.skip_ci,
+            suppress_pipelines: std::env::var("FORGE_REBASE_SKIP_CI").as_deref() == Ok("1"),
             skip_ref_webhook: false,
             webhook_changes: None,
         };

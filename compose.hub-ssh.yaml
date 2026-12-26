@@ -1,0 +1,11 @@
+# Opt-in Git transport. No login shell or administrative service runs here.
+services:
+  app:
+    environment:
+      FORGE_SSH_LISTEN: "0.0.0.0:2222"
+      FORGE_SSH_PUBLIC_PORT: "${GITCRAB_SSH_PUBLIC_PORT:-${GITCRAB_SSH_PORT:?Set GITCRAB_SSH_PORT}}"
+    ports:
+      - target: 2222
+        published: "${GITCRAB_SSH_PORT:?Set GITCRAB_SSH_PORT}"
+        host_ip: "${GITCRAB_SSH_BIND:-127.0.0.1}"
+        protocol: tcp

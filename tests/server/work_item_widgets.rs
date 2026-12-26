@@ -1244,6 +1244,147 @@ fn work_item_state_events_follow_issue_permissions() {
 }
 
 #[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
+fn multipart_work_item_designs_persist_and_keep_prior_images_private() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    // Include the CE design, discussion, note and version selections. A
+    // mutation that only accepts a subset of the fragments cannot serve the UI.
+    const UPLOAD: &str = r#"
+      mutation uploadWorkItemDesign($files:[Upload!]!, $projectPath:ID!, $iid:ID!) {
+        designManagementUpload(input:{projectPath:$projectPath,iid:$iid,files:$files}){
+          designs {
+            ...DesignItem
+            versions { nodes { ...VersionListItem } }
+          }
+          skippedDesigns { id filename }
+          errors
+        }
+      }
+      fragment DesignItem on Design {
+        ...DesignFile fullPath imported diffRefs { ...DesignDiffRefs }
+        discussions { nodes {
+          id replyId ...ResolvedStatus notes { nodes { ...DesignNote } }
+        } }
+      }
+      fragment DesignFile on Design {
+        id event filename notesCount image imageV432x230 description descriptionHtml fullPath
+        currentUserTodos(state:pending) { nodes { id } }
+        diffRefs { ...DesignDiffRefs }
+      }
+      fragment DesignDiffRefs on DiffRefs { baseSha startSha headSha }
+      fragment ResolvedStatus on Discussion {
+        id resolvable resolved resolvedAt resolvedBy { id name webUrl }
+      }
+      fragment DesignNote on Note {
+        id author { ...Author } body bodyHtml createdAt resolved imported
+        awardEmoji { nodes { name user { id name } } }
+        position { diffRefs { ...DesignDiffRefs } x y height width }
+        userPermissions { ...DesignNotePermissions }
+        discussion { id notes { nodes { id } } }
+      }
+      fragment Author on User { id avatarUrl name username webUrl webPath }
+      fragment DesignNotePermissions on NotePermissions { adminNote repositionNote awardEmoji }
+      fragment VersionListItem on DesignVersion { id sha createdAt author { id name avatarUrl } }
+    "#;
+    let blue=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgqP8PAAIBAX+15rfNAAAAAElFTkSuQmCC").unwrap();
+    let red=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438EAAAQRAYhxoDirAAAAAElFTkSuQmCC").unwrap();
+    with_project(
+        json!({"visibility":"private","initialize_with_readme":true}),
+        |base, owner, peer, project| {
+            let client = Client {
+                base,
+                auth: Some(owner),
+            };
+            let scope = format!("/api/v4/projects/{}", project["id"]);
+            let issue = client.post(
+                &format!("{scope}/issues"),
+                json!({"title":"Synthetic design review"}),
+            );
+            let list =
+                || client.item(DESIGNS, &issue)["features"]["designs"]["designCollection"].clone();
+            assert_eq!(list()["designs"]["nodes"], json!([]));
+            let file = NamedTempFile::new().unwrap();
+            let send = |user: &NamedTempFile, image: &[u8], index: u8, expected: u16| {
+                std::fs::write(file.path(), image).unwrap();
+                let operations = json!({"query":UPLOAD,"variables":{
+                    "projectPath":project["path_with_namespace"],"iid":issue["iid"].to_string(),"files":[null]
+                }});
+                let (status, result) = request(
+                    base,
+                    "/api/graphql",
+                    &[
+                        "-H",
+                        &format!("@{}", user.path().display()),
+                        "--form-string",
+                        &format!("operations={operations}"),
+                        "--form-string",
+                        &format!(r#"map={{"0":["variables.files.{index}"]}}"#),
+                        "--form",
+                        &format!(
+                            "0=@{};filename=testfile.png;type=image/png",
+                            file.path().display()
+                        ),
+                    ],
+                );
+                assert_eq!(status, expected, "{result}");
+                if status == 200 {
+                    serde_json::from_str::<Value>(&result).unwrap()
+                } else {
+                    Value::Null
+                }
+            };
+            let upload = |image: &[u8]| {
+                let result = send(owner, image, 0, 200);
+                assert!(result.get("errors").is_none(), "{result}");
+                let payload = result["data"]["designManagementUpload"].clone();
+                assert_eq!(payload["errors"], json!([]));
+                payload
+            };
+            send(owner, &blue, 1, 400);
+            assert!(send(peer, &blue, 0, 200).get("errors").is_some());
+            assert_eq!(list()["designs"]["nodes"], json!([]));
+            let first = upload(&blue);
+            let design = &first["designs"][0];
+            assert_eq!(design["filename"], "testfile.png");
+            assert_eq!(design["event"], "CREATION");
+            assert_eq!(design["imported"], false);
+            assert_eq!(design["discussions"]["nodes"], json!([]));
+            let version = &design["versions"]["nodes"][0];
+            assert_eq!(version["sha"], design["diffRefs"]["headSha"]);
+            for _ in 0..2 {
+                let current = list();
+                assert_eq!(current["designs"]["nodes"][0]["id"], design["id"]);
+                assert_eq!(current["designs"]["nodes"][0]["filename"], "testfile.png");
+                assert_eq!(current["versions"]["nodes"], json!([version]));
+            }
+            let skipped = upload(&blue);
+            assert_eq!(skipped["designs"], json!([]));
+            assert_eq!(skipped["skippedDesigns"][0]["id"], design["id"]);
+            assert_eq!(list()["versions"]["nodes"].as_array().unwrap().len(), 1);
+            let revision = upload(&red);
+            let current = &revision["designs"][0];
+            assert_eq!(current["event"], "MODIFICATION");
+            assert_eq!(current["id"], design["id"]);
+            assert_eq!(current["versions"]["nodes"].as_array().unwrap().len(), 2);
+            for (row, image) in [(design, &blue), (current, &red)] {
+                let path = row["image"].as_str().unwrap().strip_prefix(base).unwrap();
+                let header = format!("@{}", owner.path().display());
+                assert_eq!(
+                    super::request_bytes(base, path, &["-H", &header]),
+                    (200, image.clone())
+                );
+                assert_eq!(super::request_bytes(base, path, &[]).0, 404);
+            }
+            let old = client.data(DESIGNS, json!({"id":gid(&issue),"atVersion":version["id"]}));
+            assert_eq!(
+                old["workItem"]["features"]["designs"]["designCollection"]["designs"]["nodes"][0]["image"],
+                design["image"]
+            );
+        },
+    );
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL, Git and curl or a disposable CE with mail delivery disabled"]
 fn widget_resources_hierarchy_and_discussion_locks_follow_access() {
     with_project(

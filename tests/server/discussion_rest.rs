@@ -169,6 +169,29 @@ fn merge_request(api: Api, project: &str, description: &str) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn plain_issue_and_merge_request_notes_return_empty_commands_changes() {
+    with_project(|api, outsider, project| {
+        for parent in [issue(api, project), merge_request(api, project, "")] {
+            let path = format!("{parent}/notes");
+            let created = api.post(&path, json!({"body":"Checked the guide"}));
+            outsider.expect("GET", &path, None, 404);
+            let notes = api.get(&path);
+            let listed = notes
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|note| note["id"] == created["id"])
+                .unwrap();
+            for note in [&created, listed] {
+                assert_eq!(note["body"], "Checked the guide");
+                assert_eq!(note["commands_changes"], json!({}), "{path}");
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_discussion_returns_all_notes_even_at_page_boundary() {
     with_project(|api, _, project| {
         let mr = merge_request(api, project, "");
@@ -299,6 +322,50 @@ fn review_drawer_publishes_two_drafts_without_a_summary_or_approval() {
             let note = rows.iter().find(|row| row["body"] == body).unwrap();
             assert_eq!(note["author"]["username"], "owner");
         }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_counters_follow_published_notes_and_parent_votes() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let check = |row: &Value, notes: i64, up: i64, down: i64| {
+            assert_eq!(row["user_notes_count"], notes);
+            assert_eq!(row["upvotes"], up);
+            assert_eq!(row["downvotes"], down);
+        };
+        check(&api.get(&mr), 0, 0, 0);
+        let drafts = format!("{mr}/draft_notes");
+        let draft = api.post(&drafts, json!({"note":"Unpublished"}));
+        let thread = discussion(api, &mr);
+        api.post(&format!("{thread}/notes"), json!({"body":"Reply"}));
+        let awards = format!("{mr}/award_emoji");
+        api.post(&awards, json!({"name":"heart"}));
+        let up = api.post(&awards, json!({"name":"thumbsup"}));
+        other.expect("GET", &mr, None, 404);
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":other.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&other.get(&mr), 2, 1, 0);
+        let note = other.post(&format!("{mr}/notes"), json!({"body":"Standalone"}));
+        let note = format!("{mr}/notes/{}", note["id"]);
+        api.post(&format!("{note}/award_emoji"), json!({"name":"thumbsup"}));
+        other.post(&awards, json!({"name":"thumbsdown"}));
+        check(&api.get(&format!("{project}/merge_requests"))[0], 3, 1, 1);
+        check(&api.put(&mr, json!({"state_event":"close"})), 3, 1, 1);
+        check(&api.put(&mr, json!({"state_event":"reopen"})), 3, 1, 1);
+        api.expect("DELETE", &format!("{awards}/{}", up["id"]), None, 204);
+        other.expect("DELETE", &note, None, 204);
+        check(&api.get(&mr), 2, 0, 1);
+        api.expect(
+            "PUT",
+            &format!("{drafts}/{}/publish", draft["id"]),
+            None,
+            204,
+        );
+        check(&other.get(&mr), 3, 0, 1);
     });
 }
 
@@ -469,6 +536,37 @@ fn owner_can_delete_a_merge_request_without_deleting_the_branch() {
             api.get(&format!("{project}/repository/branches/topic"))["name"],
             "topic"
         );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn rejected_auto_merge_keeps_the_merge_request_unscheduled() {
+    with_project(|api, other, project| {
+        api.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let requests = format!("{project}/merge_requests");
+        let created = api.post(
+            &requests,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        assert_eq!(created["merge_when_pipeline_succeeds"], false);
+        let path = format!("{requests}/{}", created["iid"]);
+        other.expect("GET", &path, None, 404);
+        for options in [
+            json!({"auto_merge":true}),
+            json!({"merge_when_pipeline_succeeds":true}),
+        ] {
+            api.expect("PUT", &format!("{path}/merge"), Some(options), 400);
+            let saved = api.get(&path);
+            assert_eq!(saved["state"], "opened");
+            assert_eq!(saved["merge_when_pipeline_succeeds"], false);
+        }
     });
 }
 

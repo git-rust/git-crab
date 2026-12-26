@@ -118,14 +118,21 @@ fn issue_discussions_keep_reply_order_and_current_visibility() {
         api(&owner, "POST", &notes, Some(json!({})), 400),
         json!({"error":"body is missing"})
     );
-    let ordinary = api(
+    let mut ordinary = api(
         &owner,
         "POST",
         &notes,
         Some(json!({"body":"Ordinary root"})),
         201,
     );
+    // Creation reports quick-action effects. Compare the no-op update
+    // against the complete stored note, including the original timestamps.
+    assert_eq!(
+        ordinary.as_object_mut().unwrap().remove("commands_changes"),
+        Some(json!({}))
+    );
     let note_url = format!("{notes}/{}", ordinary["id"]);
+    assert_eq!(api(&owner, "GET", &note_url, None, 200), ordinary);
     assert_eq!(
         api(&owner, "PUT", &note_url, Some(json!({"body":""})), 400),
         json!({"error":"body is empty"})

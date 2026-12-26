@@ -78,6 +78,7 @@ impl Scope {
             system: false,
             internal: row.internal,
             imported: false,
+            resolved: row.resolved_at.is_some(),
             system_note_icon_name: None,
             created_at: Some(Time::millis(row.created_at)),
             updated_at: Some(Time::millis(row.updated_at)),
@@ -108,6 +109,7 @@ impl Scope {
             ),
             award_emoji,
             user_permissions: NotePermissions {
+                reposition_note: false,
                 admin_note: self.writable && (row.author == req.actor || self.level >= 40),
                 create_note: self.writable,
                 resolve_note: row.threaded && self.writable && self.level >= 20,

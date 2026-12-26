@@ -5,10 +5,11 @@ on:
     paths:
       - .github/workflows/deploy.yml
       - compose.host*.yaml
-      - compose.hub.yaml
+      - compose.hub*.yaml
       - compose.ce-assets.yaml
       - deploy/gitcrab-deploy
       - deploy/test-host.sh
+      - deploy/check-ssh-ports.awk
       - deploy/check-https.sh
       - deploy/Caddyfile.host
   workflow_dispatch:

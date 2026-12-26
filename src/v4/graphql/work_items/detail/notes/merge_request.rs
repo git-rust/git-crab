@@ -91,6 +91,7 @@ impl Review<'_> {
             system: false,
             internal: false,
             imported: false,
+            resolved: discussion.resolved,
             system_note_icon_name: None,
             created_at: row.created_at.map(Time::millis),
             updated_at: row.updated_at.map(Time::millis),
@@ -101,6 +102,7 @@ impl Review<'_> {
             external_author: None,
             last_edited_by: None,
             user_permissions: NotePermissions {
+                reposition_note: false,
                 admin_note: self.writable && self.ctx.may_edit_note(&row.author),
                 create_note: self.writable,
                 resolve_note: discussion.user_permissions.resolve_note,

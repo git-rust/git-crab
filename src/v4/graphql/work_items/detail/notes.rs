@@ -238,6 +238,7 @@ fn note_object(
         system: row.system,
         internal: row.internal,
         imported: row.imported,
+        resolved: false,
         system_note_icon_name,
         created_at: Some(Time::millis(row.created_at)),
         updated_at: Some(Time::millis(row.updated_at)),
@@ -254,6 +255,7 @@ fn note_object(
         author,
         award_emoji: AwardEmojiConnection::new(false, false),
         user_permissions: NotePermissions {
+            reposition_note: false,
             admin_note: !row.system && editable,
             create_note: false,
             resolve_note: false,
@@ -425,6 +427,13 @@ struct DiffPosition {
     new_path: String,
     old_line: Option<i32>,
     new_line: Option<i32>,
+    // Repository positions omit the image coordinates from CE design queries.
+    #[serde(skip)]
+    diff_refs: Option<super::designs::DiffRefs>,
+    x: Option<i32>,
+    y: Option<i32>,
+    width: Option<i32>,
+    height: Option<i32>,
 }
 
 #[derive(SimpleObject)]
@@ -436,6 +445,7 @@ pub(in crate::v4::graphql) struct WorkItemNote {
     system: bool,
     internal: bool,
     imported: bool,
+    resolved: bool,
     system_note_icon_name: Option<&'static str>,
     created_at: Option<Time>,
     updated_at: Option<Time>,
@@ -455,6 +465,7 @@ pub(in crate::v4::graphql) struct WorkItemNote {
 
 #[derive(SimpleObject)]
 struct NotePermissions {
+    reposition_note: bool,
     admin_note: bool,
     create_note: bool,
     resolve_note: bool,

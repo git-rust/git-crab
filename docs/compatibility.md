@@ -40,6 +40,17 @@ The comparison target is [GitLab FOSS CE 19.6.2](upstream.md). A checked box cov
 - [ ] Compare [desktop and mobile captures](../tests/visual/README.md) with the pinned CE version. The inventory identifies the upstream page behind each supported workflow. Its coverage excludes CE features without a GitCrab counterpart. Check navigation and persisted changes for empty, populated and denied states.
 - [ ] Run [REST, GraphQL and upstream QA comparisons](../tests/compat/README.md) against both systems. The [pinned inventory](../tests/fixtures/ce-19.6.2/) contains 1,544 REST routes, 991 GraphQL operations, 953 root fields and 368 QA examples. An endpoint returning HTTP 200 can still expose the wrong fields or permissions.
 
+### Merge request rebase
+
+`PUT /api/v4/projects/:id/merge_requests/:iid/rebase` queues a same-project rebase.
+Poll the merge request with `include_rebase_in_progress=true` until
+`rebase_in_progress` is false and check `merge_error`. A conflict or a changed
+branch leaves the competing update intact. Retry after inspecting both tips.
+`skip_ci=true` suppresses pipelines for this publication. An already-current
+source needs no new commit. Protected sources require both push and force-push access.
+
+- [ ] Run the [paired test](../tests/server/merge_request_versions/rebase.rs) on the pinned CE and GitCrab revisions. The route inventory records the probe only. Cold and warm CE results, fork rebases and option parity remain unverified. GitCrab rejects fork and imported-history rebases. Use a local rebase for non-linear histories or more than 256 commits.
+
 ## 5. CI/CD, publishing and integrations
 
 - [x] Tests exercise [CI includes](../tests/server/ci_include_rules.rs), [job artifacts and JUnit reports](../tests/server/ci_junit_artifacts.rs), [deployment controls](../tests/server/ci_forward_deployments.rs) and the [Pages lifecycle](../tests/server/pages.rs).
@@ -51,7 +62,7 @@ The comparison target is [GitLab FOSS CE 19.6.2](upstream.md). A checked box cov
 
 - [x] [Portable exports](../tests/server/portable_export.rs) can resume after a restart. The server checks access again before download. The [import guide](migration.md) covers selected data types and their prerequisites.
 - [ ] **Direct exchange is blocked by schema differences.** Record direct startup and conversion results separately in each direction. Keep originals isolated. Never run these checks against live data.
-- [ ] Complete [one paired benchmark](../tools/e8/exchange.md) on synthetic data. Run CE and GitCrab in parallel, exchange their databases with matching storage, then repeat the same operations. Verify the other system's writes, IDs, files and deletions before creating new data.
+- [ ] Follow the [candidate scope and recorded blockers](ce-rehearsal.md). Complete [one paired benchmark](../tools/e8/exchange.md) on synthetic data. Run CE and GitCrab in parallel, exchange their databases with matching storage, then repeat the same operations. Verify the other system's writes, IDs, files and deletions before creating new data.
 - [ ] Require zero lost data, access errors, failed samples and unexplained UI differences. Reconcile all required contracts in both rounds. Report skipped and missing cases separately.
 - [ ] For equal workloads require p95 latency, CI queue p95, CPU time, mean and peak PSS memory no higher than CE, and throughput no lower. Report disk and network traffic separately.
 - [ ] Rehearse rollback after new writes, including the [separate crash replay](../CONTRIBUTING.md#integration-and-browser-tests). The routine Quality run skips that CE-dependent test.
