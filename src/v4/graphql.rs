@@ -3328,9 +3328,9 @@ impl Mutation {
     async fn discussion_toggle_resolve(
         &self,
         ctx: &Context<'_>,
-        input: work_items::detail::notes::wiki::DiscussionToggleResolveInput,
-    ) -> Result<work_items::detail::notes::wiki::DiscussionToggleResolvePayload> {
-        work_items::detail::notes::wiki::resolve(ctx, input).await
+        input: work_items::detail::notes::DiscussionToggleResolveInput,
+    ) -> Result<work_items::detail::notes::DiscussionToggleResolvePayload> {
+        work_items::detail::notes::resolve(ctx, input).await
     }
 
     async fn create_note(

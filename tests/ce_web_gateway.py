@@ -6,6 +6,7 @@ import hashlib
 import gzip
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import subprocess
 import tempfile
 from threading import Event, Thread
 from urllib.parse import urlsplit
+import zipfile
 
 
 @contextmanager
@@ -117,6 +119,99 @@ class Upstream(BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+class PipelineUpstream(Upstream):
+    """Loopback CE identity and Forge API for one bound pipeline."""
+    user = {'id': 8, 'username': 'owner'}
+    pipeline = {'id': 42, 'project_id': 9, 'user': user, 'ref': 'main', 'source': 'web',
+                'tag': False, 'sha': 'a' * 40, 'status': 'success'}
+
+    def send_json(self, data):
+        self.reply(200, json.dumps(data).encode(), [('Content-Type', 'application/json')])
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if (self.path != '/api/graphql' or payload['variables']['path'] != 'group/demo'
+                or self.headers.get('Cookie') != '_session=fixture' or 'private-token' in self.headers):
+            return self.reply(403)
+        return self.send_json({'data': {
+            'currentUser': {'id': 'gid://gitlab/User/1', 'username': 'owner'},
+            'project': {'id': 'gid://gitlab/Project/2', 'fullPath': 'group/demo',
+                        'userPermissions': {'createPipeline': True}},
+        }})
+
+    def do_GET(self):
+        if self.headers.get('private-token') != 'fixture' or 'Cookie' in self.headers:
+            return self.reply(403)
+        if self.path == '/api/v4/user':
+            return self.send_json(self.user)
+        if self.path == '/api/v4/projects/9/pipelines/42':
+            return self.send_json(self.pipeline)
+        match = re.fullmatch(r'/api/v4/projects/9/jobs/(11|12|13|14)(/artifacts)?', self.path)
+        if not match:
+            return self.reply(404)
+        job = int(match[1])
+        if not match[2]:
+            # Job 12 belongs to another pipeline. Job 13 has an expired archive.
+            pipeline = self.pipeline if job != 12 else dict(self.pipeline, id=43)
+            return self.send_json({'id': job, 'name': 'package', 'pipeline': pipeline,
+                                   'status': 'success', 'artifacts': [{'file_type': 'archive'}]})
+        if job == 13:
+            return self.reply(404)
+        if self.headers.get('If-None-Match') == '*':
+            return self.reply(304)
+        if job == 14:
+            return self.reply(200, b'not a zip', [('Content-Type', 'text/html')])
+        return self.reply(200, self.server.archive, [('Content-Type', 'application/zip')])
+
+
+def assert_job_artifacts(binary, public):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, 'w') as package:
+        package.writestr('result.txt', b'fixture\n')
+    with ThreadingHTTPServer(('127.0.0.1', 0), PipelineUpstream) as origin, tempfile.TemporaryDirectory() as work:
+        origin.archive = archive.getvalue()
+        base = f'http://127.0.0.1:{origin.server_port}'
+        binding = Path(work) / 'binding.json'
+        binding.touch(mode=0o600)
+        binding.write_text(json.dumps({
+            'forge_origin': base, 'project_path': 'group/demo', 'username': 'owner',
+            'ce_user_id': 1, 'ce_project_id': 2, 'forge_project_id': 9, 'forge_token': 'fixture',
+            'submit': {'forge_user_id': 8, 'ref': 'main'}, 'result': {'ce_pipeline_id': 3, 'ce_job_id': 4},
+        }))
+        serving = Thread(target=origin.serve_forever, daemon=True)
+        serving.start()
+        try:
+            with gateway(binary, base, public, pipeline_inputs_binding=binding) as (port, _):
+                def get(path, expected):
+                    status, headers, body = request(port, public, path, headers={'Cookie': '_session=fixture'})
+                    assert status == expected, (path, status)
+                    assert headers['Cache-Control'] == 'no-store'
+                    return headers, body
+
+                jobs = '/group/demo/-/forge-pipelines/42/jobs/'
+                suffix = '/artifacts/download'
+                headers, body = get(jobs + '11.json', 200)
+                assert headers['X-Forge-Web'] == 'forge-job-details'
+                details = json.loads(body)
+                assert (details['id'], details['name'], details['pipeline']['id']) == (11, 'package', 42)
+                path = details['artifact']['download_path']
+                assert path == jobs + '11' + suffix
+                headers, body = get(path, 200)
+                assert body == origin.archive
+                assert headers['Content-Type'] == 'application/zip'
+                assert headers['Content-Disposition'] == 'attachment; filename="artifacts.zip"'
+                assert headers['X-Content-Type-Options'] == 'nosniff'
+                for job, status in [('12', 404), ('13', 200)]:
+                    _, body = get(jobs + job + '.json', status)
+                    assert 'artifact' not in json.loads(body)
+                    get(jobs + job + suffix, 404)
+                _, body = get(jobs + '14' + suffix, 502)
+                assert b'not a zip' not in body
+        finally:
+            origin.shutdown()
+            serving.join()
+
+
 def assert_websocket(port):
     with socket.create_connection(('127.0.0.1', port), timeout=5) as connection:
         connection.sendall(b'GET /actioncable HTTP/1.1\r\nHost: gitlab.test\r\nUpgrade: websocket\r\n'
@@ -166,6 +261,7 @@ def assert_graceful_stop(origin, proc, port, public):
 
 def exercise(binary):
     public = 'http://gitlab.test'
+    assert_job_artifacts(binary, public)
     with ThreadingHTTPServer(('127.0.0.1', 0), Upstream) as origin:
         origin.finish_stream = Event()
         serving = Thread(target=origin.serve_forever, daemon=True)
@@ -244,4 +340,4 @@ if __name__ == '__main__':
     parser.add_argument('binary', type=Path)
     args = parser.parse_args()
     exercise(args.binary.resolve(strict=True))
-    print('PASS: exact path, streaming, cookies, redirects, trusted peer IP, WebSockets, local assets and graceful SIGTERM')
+    print('PASS: job artifacts, exact path, streaming, cookies, redirects, trusted peer IP, WebSockets, local assets and graceful SIGTERM')

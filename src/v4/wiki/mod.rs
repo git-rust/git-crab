@@ -240,9 +240,25 @@ async fn detail(
     } else {
         None
     };
-    let row = page(&mut db, repo.id, &slug, version)
-        .await?
-        .ok_or_else(missing)?;
+    let row = if version.is_some() {
+        page(&mut db, repo.id, &slug, version).await?
+    } else {
+        // A rename writes a removal and a replacement at the same sequence.
+        // Follow the page identity, never an unrelated page reusing its new slug.
+        sqlx::query_as::<_, Page>(&format!(
+            "SELECT {FIELDS} FROM wiki_edits WHERE project_id=$1 AND page_id=(
+                SELECT page_id FROM wiki_edits WHERE project_id=$1 AND slug=$2
+                ORDER BY seq DESC LIMIT 1)
+             ORDER BY seq DESC,removed ASC LIMIT 1"
+        ))
+        .bind(repo.id)
+        .bind(&slug)
+        .fetch_optional(&mut *db)
+        .await
+        .map_err(internal)?
+        .filter(|row| !row.removed)
+    }
+    .ok_or_else(missing)?;
     let mut result = row.data(true);
     if q.render_html {
         let base = web::path(&app, &project.owner, &project.name, None)?;

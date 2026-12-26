@@ -51,6 +51,21 @@ class CoverageTest(unittest.TestCase):
             self.assertIn("tests/server/merge.rs:17:9", message)
             self.assertNotIn("private", message)
 
+    def test_child_coverage_requires_the_exercised_line_in_each_binary(self):
+        files = {}
+        for path, marker in coverage.CHILD_PROBES.items():
+            source = (coverage.ROOT / path).read_text().splitlines()
+            numbers = [i for i, line in enumerate(source, 1) if marker in line]
+            self.assertEqual(len(numbers), 1, path)
+            files[path] = {numbers[0]: 2, numbers[0] + 1: 1}
+        self.assertEqual(len(coverage.child_hits(files)), 4)
+        for path in coverage.CHILD_PROBES:
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(ValueError, path):
+                    coverage.child_hits(files | {path: {min(files[path]): 0, min(files[path]) + 1: 1}})
+                with self.assertRaisesRegex(ValueError, path):
+                    coverage.child_hits({k: v for k, v in files.items() if k != path})
+
     def test_no_production_files(self):
         with self.assertRaises(ValueError):
             coverage.report(Path("."), {})

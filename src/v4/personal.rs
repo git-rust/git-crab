@@ -135,19 +135,42 @@ pub(super) struct Todo {
     kind: String,
     created_at: DateTime<Utc>,
     done_at: Option<DateTime<Utc>>,
+    project_slug: String,
+    project_description: Option<String>,
+    project_created_at: DateTime<Utc>,
+    namespace_full_name: String,
+    issue: Option<sqlx::types::Json<issues::Issue>>,
     #[sqlx(flatten)]
     target: Target,
 }
 
 impl Todo {
     fn json(&self, app: &App) -> Value {
-        let mut target_url = self.target.url(app);
+        let target = if let Some(issue) = &self.issue {
+            let mut body = issue.entity(app, &self.target.project_path, self.target.project_number);
+            let project = format!(
+                "{}api/v4/projects/{}",
+                app.origin, self.target.project_number
+            );
+            let url = format!("{project}/issues/{}", issue.iid);
+            body["_links"] = json!({
+                "self":url, "notes":format!("{url}/notes"),
+                "award_emoji":format!("{url}/award_emoji"), "project":project,
+                "closed_as_duplicate_of":null
+            });
+            body
+        } else {
+            self.target.json(app)
+        };
+        let mut target_url = target["web_url"].as_str().unwrap_or_default().to_owned();
         if let Some(note) = self.note_id {
             target_url.push_str(&format!("#note_{note}"));
         }
         json!({"id":self.id,"project":{"id":self.target.project_number,"name":self.target.project_name,
-            "path_with_namespace":self.target.project_path},"author":super::profiles::basic(app,self.author_id,&self.author_name),
-            "action_name":self.action,"target_type":self.kind,"target":self.target.json(app),
+            "path_with_namespace":self.target.project_path,"path":self.project_slug,
+            "name_with_namespace":format!("{} / {}",self.namespace_full_name,self.target.project_name),
+            "description":self.project_description,"created_at":self.project_created_at},"author":super::profiles::basic(app,self.author_id,&self.author_name),
+            "action_name":self.action,"target_type":self.kind,"target":target,
             "target_url":target_url,"body":self.note_body.as_ref().unwrap_or(&self.target.title),
             "state":if self.done_at.is_some() {"done"} else {"pending"},
             "created_at":self.created_at,"updated_at":self.done_at.unwrap_or(self.created_at)})
@@ -157,11 +180,19 @@ impl Todo {
 pub(super) const TODO_FROM: &str = "FROM personal_todos t JOIN accounts u ON u.username=t.author_name
     JOIN LATERAL forge_visible_projects(t.username) p ON p.id=t.project_id
     JOIN namespaces n ON n.id=p.namespace_id
+    JOIN projects todo_project ON todo_project.id=t.project_id
     LEFT JOIN issue_notes note ON note.id=t.issue_note_id LEFT JOIN review_comments c ON c.id=t.review_note_id
     JOIN personal_targets i ON i.project_id=t.project_id AND
         ((i.kind='Issue' AND i.iid=t.issue_iid) OR (i.kind='MergeRequest' AND i.iid=t.review_iid))
     WHERE t.username=$1 AND forge_thread_visible($1,t.project_id,t.issue_iid,t.review_iid,t.issue_note_id)";
-const TODO_FIELDS: &str = "t.id,t.author_name,u.api_id AS author_id,t.action,i.kind,t.created_at,t.done_at,coalesce(note.id,c.id) AS note_id,coalesce(note.body,c.body) AS note_body";
+const TODO_FIELDS: &str = "t.id,t.author_name,u.api_id AS author_id,t.action,i.kind,t.created_at,t.done_at,coalesce(note.id,c.id) AS note_id,coalesce(note.body,c.body) AS note_body,
+    p.name AS project_slug,todo_project.created_at AS project_created_at,
+    CASE WHEN NOT todo_project.description_is_null THEN p.description END AS project_description,
+    (SELECT string_agg(ancestor.name,' / ' ORDER BY k.ordinality)
+     FROM unnest(n.traversal_ids) WITH ORDINALITY k(id,ordinality)
+     JOIN namespaces ancestor ON ancestor.id=k.id) AS namespace_full_name,
+    (SELECT to_jsonb(d) FROM forge_readable_issues($1,t.project_id) d
+     WHERE t.issue_iid IS NOT NULL AND d.iid=t.issue_iid) AS issue";
 
 pub(super) async fn notify(
     conn: &mut sqlx::PgConnection,
