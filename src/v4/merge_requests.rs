@@ -127,7 +127,9 @@ impl Row {
     }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {
         let status = self.status(app, repo).await?;
-        let Json(mut body) = self.render_detail(app, project, repo, &status, true).await?;
+        let Json(mut body) = self
+            .render_detail(app, project, repo, &status, true)
+            .await?;
         // This is the access of the viewer to the target branch, even for a closed MR.
         let can_merge = !repo.actor.is_empty()
             && !self.historical
