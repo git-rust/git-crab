@@ -230,6 +230,14 @@ A merge request preview locks the review and comment tables until it finishes, s
 
 For `import-repository --dry-run`, grant the preview role `SELECT` on `namespaces`, `projects` and `_sqlx_migrations`. To preserve project IDs with `--preserve-source-instance` and `--preserve-source-project-id`, also grant `SELECT` on `gitlab_repository_import_projects`. The preview checks this table for existing ID reservations.
 
+## Preserve group IDs during a direct import
+
+By default `import-groups` assigns local namespace IDs. To keep every source group ID, stop GitCrab and add `--preserve-source-group-ids --source-instance ce-lab` to the direct import. Use a stable label for the frozen source and retry with the same options. Record the source label and the ID map separately. This option does not change `run-migration` or assign personal namespace IDs.
+
+Rehearse on a clean target after importing accounts. Personal namespaces and groups share the same ID space. An occupied ID, a prior import of a source ID or an ID that leaves no room for the next allocation stops the entire tree. Do not renumber a personal namespace or overwrite a remapped import. Use the normal mapping mode if the ranges overlap.
+
+A retry verifies the tree receipt, owner access, paths and IDs, even without `--users`. The fingerprint includes the source label and the destination parent ID for a nested import. If that parent was renamed, pass its current path to `--parent`. Moving the tree to another parent invalidates the receipt. A successful retry also advances a lagging namespace sequence past the highest occupied ID. The receipt is removed if the group is deleted, so it cannot reserve a deleted ID. Keep the target offline through verification and use a clean target after deletion or conflicting receipts.
+
 ## Import a repository
 
 Use a trusted `project.bundle` or a self-contained local bare copy. Create the owner with `gitcrab create-user alice` if needed. Store the returned credential securely. Keep GitCrab offline during writes to the target and leave PostgreSQL running.
