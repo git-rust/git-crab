@@ -66,7 +66,7 @@ If the Registry uses external object storage, verify a separate bucket snapshot 
 
 ### Check the snapshot and write a manifest
 
-`plan-migration` checks the frozen snapshot before anything touches the target. It reads local files, needs no `DATABASE_URL` and writes nothing except the two files you name. Describe the snapshot in `capture.json` and place the captured files next to it or below that directory.
+`plan-migration` checks the frozen snapshot before anything touches the target. It reads local files, needs no `DATABASE_URL` and keeps only the output files you name. Repository checks use temporary Git directories. Describe the snapshot in `capture.json` and place the captured files next to it or below that directory.
 
 ```json
 {
@@ -282,6 +282,33 @@ gitcrab import-project-policies --owner alice --name demo \
 Check `fields.lfs_enabled` for a boolean source value and `matched` status. The full REST snapshot pins the effective value as a project override. It cannot distinguish an inherited result from an explicit setting. Without a project override, check the group default. Stop on a missing setting, conflicting import record or changed target value.
 
 For `import-lfs` with the default client layout, store the object at `<first two hex digits>/<next two>/<full SHA-256>`. Shared GitLab storage uses the remaining digits as the filename. Select `--layout gitlab` and pass a project-scoped TSV from [export-lfs-manifest.sql](../scripts/export-lfs-manifest.sql) via `--manifest`. Run `check-lfs` against reachable pointers. Check [LFS transfers](../tests/server/lfs_policy.rs) as an owner, a Reporter and an outsider, including previously issued object URLs after disabling LFS or revoking access.
+
+### Prepare a checkpoint of project files
+
+[prepare_migration_files.py](../scripts/prepare_migration_files.py) converts local exports into the input layout for `run-migration`. Run it against a frozen, disposable CE snapshot. It needs no credentials or network access. Allow room for a second copy of the listed files. Use the SHA-256 of the capture approved at the freeze.
+
+List `inventory.ndjson` and each `project-files/ID/metadata.json` in the PostgreSQL store of the original `capture.json`. Include every project, even one with no files. The metadata is a JSON object with `source_instance`, `project_id`, project `visibility`, optional `package_registry_access_level` and the following fields. Collect every page from the same frozen source. Use empty arrays for absent types.
+
+| Field | Local export | Captured file under `project-files/ID/` |
+| --- | --- | --- |
+| `uploads` | Upload rows with the original URL secret, filename, ID, upload time and `uploaded_by` ID or user object | `uploads/UPLOAD_ID.bin` in the uploads store |
+| `secure_files` | Secure-file API rows with checksum and algorithm | Authenticated downloads in `secure_files/FILE_ID.bin` in the secure-files store |
+| `packages` | All package types and versions with their `files` arrays. Include Terraform modules separately if the default listing omits them. Preserve the registry `path` for nested Generic files. | `packages/FILE_ID.bin` in the packages store |
+| `npm` | Object keyed by exact npm name, including the scope, with the registry's `versions` and `dist-tags` | The same package file downloads |
+
+Keep all other project inputs in their ordinary coordinator locations. Use one opaque location per storage backend. Put counts of uploads, secure files and package versions in the project inventory and check the object totals and bytes per store. The [synthetic fixture](../scripts/test_prepare_migration_files.py) shows the shape of the input.
+
+```sh
+umask 077
+python3 scripts/prepare_migration_files.py --capture frozen/capture.json \
+  --approved-sha256 "$FROZEN_CAPTURE_SHA256" --output prepared --report file-report.json
+gitcrab plan-migration --capture prepared/capture.json --inventory prepared/inventory.ndjson \
+  --output migration-manifest.json --details plan-details.json
+```
+
+Preparation verifies the captured bytes and writes a new private directory only on success. Each `file-inventory.json` binds source project, record ID, type, visibility, owner when available, size, digest and storage location to that checkpoint. The report lists counts and bytes per package family. Installed Maven, NuGet, PyPI, Helm, Terraform and unrecognized families block preparation. The original snapshot stays unchanged. Resolve each blocker before retrying with a new report name.
+
+Use `prepared` as the coordinator snapshot. After import, run `--verify-only` with the approved manifest and each accepted finding. Recheck old numeric upload links, both project paths after a rename, secure downloads, Generic file IDs and npm versions and tags using the protocol clients. Remove a member in the disposable rehearsal and confirm those reads fail for that member. Keep credentials, raw snapshots, reports and file inventories out of version control.
 
 ### Uploads and secure files
 

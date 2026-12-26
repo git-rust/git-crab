@@ -814,3 +814,41 @@ fn binds_wiki_and_snippet_history_to_exported_project_ids() {
             .contains(&"missing_project_bundle".into())
     );
 }
+
+#[test]
+fn file_inventory_binds_payload_project_storage_and_checkpoint() {
+    let mut snapshot = Snapshot::with_projects(1);
+    let root = snapshot.root.path().to_owned();
+    fs::create_dir_all(root.join("projects/42/secure")).unwrap();
+    snapshot.inventory[3]["records"] = json!({"secure_files": 1});
+    snapshot.inventory[3]["stores"] = json!({"secure_files": {"objects": 1, "bytes": 6}});
+    let name = "projects/42/secure/8.bin";
+    fs::write(root.join(name), b"sample").unwrap();
+    snapshot.record("secure_files", name);
+    let index = "projects/42/file-inventory.json";
+    let save = |snapshot: &mut Snapshot, id, backend, checksum| {
+        let row = json!({
+            "format_version": 1, "source_instance": "ce-lab", "project_id": 42,
+            "capture_sha256": sha256(b"approved source"),
+            "files": [{"project_id": id, "type": "secure_files", "id": 8, "owner": null,
+                       "package_id": null, "visibility": "protected", "size": 6, "sha256": checksum,
+                       "backend": backend, "path_sha256": sha256(name.as_bytes())}]
+        });
+        fs::write(root.join(index), row.to_string()).unwrap();
+        snapshot.record("postgresql", index);
+    };
+    save(&mut snapshot, 42, "secure_files-1", sha256(b"sample"));
+    snapshot.accepted("files.json");
+    for (id, backend, checksum) in [
+        (43, "secure_files-1", sha256(b"sample")),
+        (42, "other", sha256(b"sample")),
+        (42, "secure_files-1", sha256(b"damage")),
+    ] {
+        save(&mut snapshot, id, backend, checksum);
+        assert!(
+            snapshot
+                .blocked()
+                .contains(&"file_inventory_mismatch".into())
+        );
+    }
+}

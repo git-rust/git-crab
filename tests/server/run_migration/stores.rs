@@ -385,6 +385,17 @@ fn checks_pending_inputs_and_never_uses_verification_to_import() {
         "1"
     );
     sql(&target.db, "DELETE FROM projects WHERE name='other'");
+    let staged = source.snapshot.join("projects/42/generic-files/11.bin");
+    fs::remove_file(&staged).unwrap();
+    target.refuses(
+        &mut target.command("missing-package.json"),
+        "missing or a link",
+    );
+    assert_eq!(
+        sql(&target.db, "SELECT count(*) FROM migration_checkpoints"),
+        "0"
+    );
+    fs::write(&staged, DATA).unwrap();
     let payload = source.snapshot.join("projects/42/ci-history-files/6.bin");
     fs::write(&payload, b"tampered").unwrap();
     target.refuses(

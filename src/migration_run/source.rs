@@ -145,6 +145,16 @@ impl Source {
                 .map(|file| (file.path.clone(), file.clone()))
                 .collect(),
         };
+        crate::migration_plan::files::check(
+            &source.root,
+            &source.instance,
+            &document.stores,
+            source
+                .projects
+                .iter()
+                .map(|(id, project)| (*id, &project.records))
+                .collect(),
+        )?;
         source
             .verify_repositories(&document.stores, &document.repositories)
             .await?;

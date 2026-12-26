@@ -2,6 +2,7 @@
 //! Reads local files only. It never opens a database or the repository storage.
 
 mod capture;
+pub(crate) mod files;
 mod inventory;
 mod manifest;
 pub(crate) mod repositories;
@@ -160,29 +161,37 @@ pub(crate) async fn run(options: &Options) -> Result<()> {
     capture.check_required(&inventory, &mut findings);
     // A storage inventory can still be planned before any project exports exist.
     let mut graph = Vec::new();
-    if findings.blocked_code().is_none()
-        && capture
-            .stores()
-            .iter()
-            .flat_map(|store| &store.files)
-            .any(|file| repositories::is_bundle(&file.path))
-    {
+    if findings.blocked_code().is_none() {
         let capture_path = std::path::absolute(&options.capture)?;
         let root = capture_path
             .parent()
             .context("missing capture directory")?
             .canonicalize()?;
-        graph = repositories::inspect(
-            &root,
-            capture.stores(),
+        let projects = || {
             inventory
                 .projects
                 .iter()
                 .map(|(id, project)| (*id, &project.records))
-                .collect(),
-            &mut findings,
+                .collect()
+        };
+        if files::check(
+            &root,
+            capture.source().source_instance,
+            capture.stores(),
+            projects(),
         )
-        .await;
+        .is_err()
+        {
+            findings.blocked("file_inventory_mismatch", "file inventory", "Prepare all file inventories and payloads from the same frozen capture and check project identities, counts and digests");
+        }
+        if capture
+            .stores()
+            .iter()
+            .flat_map(|store| &store.files)
+            .any(|file| repositories::is_bundle(&file.path))
+        {
+            graph = repositories::inspect(&root, capture.stores(), projects(), &mut findings).await;
+        }
     }
     let mut manifest = manifest::Manifest::new(&capture, inventory, &mut findings);
     manifest.repositories = graph;
