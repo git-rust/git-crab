@@ -250,6 +250,8 @@ mod personal_access_tokens;
 mod planning;
 #[path = "server/preserve_project_id.rs"]
 mod preserve_project_id;
+#[path = "server/profile_activity.rs"]
+mod profile_activity;
 #[path = "server/profile_public_email.rs"]
 mod profile_public_email;
 #[path = "server/project_lifecycle.rs"]
