@@ -215,6 +215,8 @@ def issues(client, ids, phase, root):
     iid = new.get("iid")
     if phase == "seed":
         identity(client, ids, phase, "issues.second", iid)
+        if positive(new.get("id")):
+            ids["issues.second.id"] = new["id"]
     else:
         client.check("issues.sequence", positive(iid) and positive(ids.get("issues.second"))
                      and iid > ids["issues.second"])
@@ -227,8 +229,12 @@ def issues(client, ids, phase, root):
         if page > len(expected):
             client.check(case + ".empty", result == [])
         else:
-            client.check(case + ".iid", positive(number) and len(rows(result)) == 1
-                         and result[0].get("iid") == number)
+            same = positive(number) and len(rows(result)) == 1 and result[0].get("iid") == number
+            if page == 2:
+                # The original issue must retain its database ID as well as its project IID.
+                same = (same and positive(result[0].get("id"))
+                        and result[0]["id"] == ids.get("issues.second.id"))
+            client.check(case + ".iid", same)
 
 
 def run(client, workdir, phase):
