@@ -57,8 +57,15 @@ def exercise(root, env):
             mr=gl["writer"].projects.get(project.id).mergerequests.create({"title":"Feature","source_branch":"feature","target_branch":"main"})
             managed=project.mergerequests.get(mr.iid)
             managed.title="Maintainer edit";managed.save()
-            managed.merge(sha=managed.sha)
-            assert git("ls-remote","origin","main").stdout.split()[0].decode()==managed.sha
+            source=git("rev-parse","HEAD").stdout.decode().strip()
+            target=git("rev-parse","refs/heads/main").stdout.decode().strip()
+            assert project.merge_method=="merge" and managed.sha==source
+            managed.merge(sha=source)
+            saved=project.mergerequests.get(mr.iid)
+            assert saved.state=="merged" and saved.sha==source
+            assert git("ls-remote","origin","refs/heads/main").stdout.split()[0].decode()==saved.merge_commit_sha
+            git("fetch","origin","main")
+            assert git("show","-s","--format=%P",saved.merge_commit_sha).stdout.decode().split()==[target,source]
             assert api(f"/groups/{group.id}","maint","PUT",{"project_creation_level":"developer"})[0]==403
             owner_group=gl["owner"].groups.get(group.id)
             assert owner_group.project_creation_level=="maintainer" and owner_group.subgroup_creation_level=="owner"
