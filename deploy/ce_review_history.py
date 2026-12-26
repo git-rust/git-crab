@@ -51,6 +51,12 @@ def push(git, checkout, base, index, previous=""):
     return head
 
 
+def check_remaining_refs(branches, tags, target, base):
+    """The disposable fixture has only its unchanged default branch after deletion."""
+    require(isinstance(branches, list) and len(branches) == 1 and tags == [])
+    require(branches[0]["name"] == target and branches[0]["commit"]["id"] == base)
+
+
 def check_versions(row, versions, details, base, heads, author):
     """Match the two CE version endpoints to the regular SQL versions and the Git pushes."""
     first, last = row["inline_diff_ids"]
@@ -95,9 +101,10 @@ def check_closure(row, review, created, events, saved_events, project, actor, ad
             and actor != admin and review["closed_by"]["id"] == admin)
     for key in ("created_at", "updated_at"):
         require(milliseconds(row[key]) == milliseconds(review[key]))
-    require(milliseconds(created["created_at"]) == milliseconds(row["created_at"])
-            <= milliseconds(review["closed_at"]))
     latest = row["inline_diffs"][-1]
+    version_time = milliseconds(latest["created_at"])
+    require(milliseconds(created["created_at"]) == milliseconds(row["created_at"])
+            <= version_time <= milliseconds(review["closed_at"]))
     require(review["sha"] == latest["head_commit_sha"])
     for ref in ("base", "head", "start"):
         require(review["diff_refs"][ref + "_sha"] == latest[ref + "_commit_sha"])
@@ -106,7 +113,7 @@ def check_closure(row, review, created, events, saved_events, project, actor, ad
     require(saved["merge_request_id"] == event["resource_id"] == row["id"] and saved["issue_id"] is None
             and event["resource_type"] == "MergeRequest" and saved["state"] == event["state"] == "closed"
             and saved["user_id"] == event["user"]["id"] == admin and saved["id"] == event["id"] > 0
-            and milliseconds(saved["created_at"]) == milliseconds(event["created_at"])
+            and version_time <= milliseconds(saved["created_at"]) == milliseconds(event["created_at"])
             and saved["close_after_error_tracking_resolve"] is False
             and saved["close_auto_resolve_prometheus_alert"] is False)
     for key in ("source_commit", "source_merge_request_id"):
@@ -176,6 +183,8 @@ def capture(directory, private, owner, peer, sql, project, actor, admin):
     owner(branches + SOURCE, "DELETE", expected=204)
     owner(branches + SOURCE, expected=404, raw=True)
     require(owner(branches + quote(target, safe=""))["commit"]["id"] == base)
+    check_remaining_refs(owner(scope + "/repository/branches?per_page=100"),
+                         owner(scope + "/repository/tags?per_page=100"), target, base)
     events = path + "/resource_state_events"
     wait_for(lambda: owner(events), "manual CE review closure")
     snapshot = run(*sql, "-v", f"project_id={project}", "-v", f"review_id={created['id']}",
