@@ -4,14 +4,55 @@ use super::super::{
     paired::with_project,
     serve, wait_for,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{fs, process::Command};
+use std::{collections::BTreeMap, fs, process::Command};
 use tempfile::NamedTempFile;
 
 struct Client<'a> {
     base: &'a str,
     owner: &'a NamedTempFile,
     scope: String,
+}
+
+// Ignore asynchronous diff statistics. A refused or conflicting rebase
+// must preserve both branch tips and every version's identity and refs.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct Version {
+    id: i64,
+    base_commit_sha: String,
+    start_commit_sha: String,
+    head_commit_sha: String,
+}
+
+fn files(tree: &Value) -> Option<BTreeMap<&str, &str>> {
+    let mut files = BTreeMap::new();
+    for row in tree.as_array()? {
+        let path = row["path"].as_str()?;
+        let id = row["id"].as_str()?;
+        if row["type"] != "blob"
+            || row["mode"] != "100644"
+            || id.is_empty()
+            || files.insert(path, id).is_some()
+        {
+            return None;
+        }
+    }
+    Some(files)
+}
+
+fn clean_replay(source: &Value, target: &Value, result: &Value) -> bool {
+    let (Some(source), Some(target), Some(result)) = (files(source), files(target), files(result))
+    else {
+        return false;
+    };
+    source.keys().copied().eq(["README.md", "guide.txt"])
+        && target.keys().copied().eq(["README.md", "extra.txt"])
+        && result.len() == 3
+        && source
+            .iter()
+            .chain(&target)
+            .all(|(path, id)| result.get(*path) == Some(id))
 }
 
 impl Client<'_> {
@@ -33,6 +74,9 @@ impl Client<'_> {
     }
     fn tip(&self, branch: &str) -> Value {
         self.get(&format!("/repository/branches/{branch}"))["commit"]["id"].clone()
+    }
+    fn versions(&self, path: &str) -> Vec<Version> {
+        serde_json::from_value(self.get(&format!("{path}/versions"))).unwrap()
     }
     fn diverge(&self, conflict: bool, ci: bool) -> (String, Value, Value) {
         let mut actions =
@@ -83,9 +127,12 @@ impl Client<'_> {
         let row = self.finish(path);
         assert_eq!(row.get("merge_error"), Some(&Value::Null));
         let after = self.get("/repository/commits/topic");
+        assert!(after["id"].as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(self.tip("topic"), after["id"]);
         assert_ne!(after["id"], source["id"]);
         assert_eq!(after["parent_ids"], json!([target["id"]]));
         for field in ["title", "author_name", "author_email", "authored_date"] {
+            assert!(source[field].as_str().is_some_and(|s| !s.is_empty()));
             assert_eq!(after[field], source[field], "{field}");
         }
         assert_eq!(self.tip("development"), target["id"]);
@@ -93,11 +140,14 @@ impl Client<'_> {
             let at = |reference: &str| {
                 self.get(&format!("/repository/files/{file}?ref={reference}"))["content"].clone()
             };
-            assert_eq!(at("topic"), at(original.as_str().unwrap()));
+            let content = at(original.as_str().unwrap());
+            assert!(content.as_str().is_some_and(|s| !s.is_empty()));
+            assert_eq!(at("topic"), content);
         }
         wait_for(30, "the rebased merge request version", || {
             let versions = self.get(&format!("{path}/versions"));
             (versions[0]["head_commit_sha"] == after["id"]
+                && versions[0]["start_commit_sha"] == target["id"]
                 && versions[0]["base_commit_sha"] == target["id"])
                 .then_some(())
         });
@@ -118,28 +168,59 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                     scope: format!("/api/v4/projects/{}", project["id"]),
                 };
                 let (path, source, target) = client.diverge(conflict, false);
+                let initial = client.versions(&path);
+                assert_eq!(source["id"], initial[0].head_commit_sha);
+                assert_eq!(target["id"], initial[0].start_commit_sha);
+                assert_eq!(client.tip("main"), initial[0].base_commit_sha);
+                let unchanged = || {
+                    assert_eq!(client.tip("topic"), source["id"]);
+                    assert_eq!(client.tip("development"), target["id"]);
+                    assert_eq!(client.versions(&path), initial);
+                };
+                let tree = |branch: &str| client.get(&format!("/repository/tree?ref={branch}"));
+                let before = (!conflict).then(|| (tree("topic"), tree("development")));
                 let endpoint = format!("{}{path}/rebase", client.scope);
                 api(base, &endpoint, peer, "PUT", None, 404);
                 assert_eq!(client.status(&path)["rebase_in_progress"], false);
+                unchanged();
                 let case = if conflict { "conflict" } else { "clean" };
                 println!("\nCE_CASE rebase.{case}-denied");
                 client.enqueue(&path, true);
-                if conflict {
+                if let Some((topic, development)) = before {
+                    client.verify_change(&path, &source, &target);
+                    assert!(clean_replay(&topic, &development, &tree("topic")));
+                } else {
                     let failed = client.finish(&path);
                     assert!(
                         failed["merge_error"]
                             .as_str()
                             .is_some_and(|error| error.to_lowercase().contains("rebase"))
                     );
-                    assert_eq!(client.tip("topic"), source["id"]);
-                    assert_eq!(client.tip("development"), target["id"]);
-                } else {
-                    client.verify_change(&path, &source, &target);
+                    unchanged();
                 }
                 println!("\nCE_CASE rebase.{case}");
             },
         );
     }
+}
+
+#[test]
+fn clean_replay_rejects_a_lost_changed_or_duplicated_file() {
+    let file = |path: &str, id: &str| json!({"path":path,"id":id,"type":"blob","mode":"100644"});
+    let readme = file("README.md", "base");
+    let guide = file("guide.txt", "source");
+    let extra = file("extra.txt", "target");
+    let source = json!([readme, guide]);
+    let target = json!([readme, extra]);
+    let check = |tree| clean_replay(&source, &target, &tree);
+    assert!(check(json!([extra, guide, readme])));
+    assert!(!check(json!([extra, guide])));
+    assert!(!check(json!([extra, guide, file("README.md", "changed")])));
+    assert!(!check(json!([extra, guide, readme, guide])));
+    assert!(!check(json!([extra, guide, readme, file("other", "new")])));
+    let mut executable = guide.clone();
+    executable["mode"] = json!("100755");
+    assert!(!check(json!([extra, executable, readme])));
 }
 
 #[test]
