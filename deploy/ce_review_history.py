@@ -1,0 +1,191 @@
+"""Source-only checks for the disposable CE merge request with a rewritten branch."""
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from urllib.parse import quote
+
+from ce_lab import require, run
+
+VERSIONS = Path(__file__).resolve().parents[1] / "tools/e8/forward-reviews.sql"
+SOURCE = "review-source"
+FILE = "review.txt"
+MESSAGES = ("First change", "Rewritten change")
+CLOSURE = b"""
+SELECT json_build_object(
+    'id',e.id,'merge_request_id',e.merge_request_id,'issue_id',e.issue_id,'user_id',e.user_id,
+    'created_at',e.created_at::timestamptz,'state',CASE WHEN e.state=2 THEN 'closed' END,
+    'source_commit',e.source_commit,'source_merge_request_id',e.source_merge_request_id,
+    'close_after_error_tracking_resolve',e.close_after_error_tracking_resolve,
+    'close_auto_resolve_prometheus_alert',e.close_auto_resolve_prometheus_alert)
+FROM resource_state_events e WHERE e.merge_request_id=:'review_id'::bigint ORDER BY e.id;
+"""
+
+
+def milliseconds(value):
+    require(isinstance(value, str))
+    date = datetime.fromisoformat(value)
+    require(date.tzinfo is not None)
+    # Match CE REST precision while retaining the SQL timestamps for import.
+    return date.replace(microsecond=date.microsecond // 1000 * 1000)
+
+
+def check_denied(paths, status):
+    # MR, event list, version list and two distinct detail endpoints.
+    require(len(set(paths)) == len(paths) == 5)
+    for path in paths:
+        require(status(path) in (401, 403, 404))
+
+
+def push(git, checkout, base, index, previous=""):
+    """Both proposals start at the initial target. Only replace our own first push."""
+    git("switch", "-C", SOURCE, base)
+    (checkout / FILE).write_text(MESSAGES[index] + "\n")
+    git("add", FILE)
+    git("commit", "-m", MESSAGES[index])
+    head = git("rev-parse", "HEAD")
+    ref = "refs/heads/" + SOURCE
+    git("push", f"--force-with-lease={ref}:{previous}", "origin", f"HEAD:{ref}")
+    return head
+
+
+def check_versions(row, versions, details, base, heads, author):
+    """Match the two CE version endpoints to the regular SQL versions and the Git pushes."""
+    first, last = row["inline_diff_ids"]
+    require(0 < first < last == row["latest_merge_request_diff_id"])
+    require([item["id"] for item in row["inline_diffs"]] == [first, last]
+            and [item["id"] for item in versions] == [last, first])
+    require(len(heads) == 2 and len({base, *heads}) == 3 and row["source_branch_sha"] == heads[1]
+            and row["target_branch_sha"] == base and all(re.fullmatch("[a-f0-9]{40}", sha) for sha in [base, *heads]))
+    previous = milliseconds(row["created_at"])
+    for saved, summary, detail, head, message in zip(row["inline_diffs"], reversed(versions), reversed(details),
+                                                     heads, MESSAGES, strict=True):
+        require(saved["project_id"] == row["target_project_id"] and saved["merge_request_id"] == row["id"]
+                and saved["diff_type"] == 1 and saved["stored_externally"] is False
+                and saved["state"] == "collected" and saved["real_size"] == "1"
+                and saved["files_count"] == saved["commits_count"] == 1
+                and saved["base_commit_sha"] == saved["start_commit_sha"] == base
+                and saved["head_commit_sha"] == head and saved["commits"] == [head]
+                and re.fullmatch("[a-f0-9]{64}", saved["patch_id_sha"]))
+        for key in ("id", "merge_request_id", "state", "real_size", "base_commit_sha",
+                    "start_commit_sha", "head_commit_sha", "patch_id_sha"):
+            require(summary[key] == saved[key])
+        require(previous <= milliseconds(saved["created_at"]) == milliseconds(summary["created_at"]))
+        previous = milliseconds(saved["created_at"])
+        require({k: v for k, v in detail.items() if k not in ("diffs", "commits")} == summary
+                and detail["diffs"] == saved["files"])
+        file, = saved["files"]
+        commit, = detail["commits"]
+        require(file["new_file"] is True and file["new_path"] == FILE
+                and file["diff"] == f"@@ -0,0 +1 @@\n+{message}\n")
+        require(commit["id"] == head and commit["title"] == message and commit["author_name"] == author)
+    require(versions[0]["patch_id_sha"] != versions[1]["patch_id_sha"])
+
+
+def check_closure(row, review, created, events, saved_events, project, actor, admin):
+    """The E8 export describes open MRs only. Verify a manual close separately."""
+    for key in ("id", "iid", "source_project_id", "target_project_id", "source_branch", "target_branch", "title"):
+        require(row[key] == review[key] == created[key])
+    require(created["state"] == "opened" and review["state"] == "closed"
+            and review["project_id"] == row["source_project_id"] == row["target_project_id"] == project
+            and row["source_branch"] == SOURCE and row["source_branch"] != row["target_branch"]
+            and created["author"]["id"] == review["author"]["id"] == row["author_id"] == actor
+            and actor != admin and review["closed_by"]["id"] == admin)
+    for key in ("created_at", "updated_at"):
+        require(milliseconds(row[key]) == milliseconds(review[key]))
+    require(milliseconds(created["created_at"]) == milliseconds(row["created_at"])
+            <= milliseconds(review["closed_at"]))
+    latest = row["inline_diffs"][-1]
+    require(review["sha"] == latest["head_commit_sha"])
+    for ref in ("base", "head", "start"):
+        require(review["diff_refs"][ref + "_sha"] == latest[ref + "_commit_sha"])
+    event, = events
+    saved, = saved_events
+    require(saved["merge_request_id"] == event["resource_id"] == row["id"] and saved["issue_id"] is None
+            and event["resource_type"] == "MergeRequest" and saved["state"] == event["state"] == "closed"
+            and saved["user_id"] == event["user"]["id"] == admin and saved["id"] == event["id"] > 0
+            and milliseconds(saved["created_at"]) == milliseconds(event["created_at"])
+            and saved["close_after_error_tracking_resolve"] is False
+            and saved["close_auto_resolve_prometheus_alert"] is False)
+    for key in ("source_commit", "source_merge_request_id"):
+        require(saved[key] is None and event[key] is None)
+
+
+def capture(directory, private, owner, peer, sql, project, actor, admin):
+    from ci_migration_drain import smoke, wait_for
+
+    origin = private["FORGE_TEST_CE_URL"]
+    require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", origin))
+    scope = f"/projects/{project}"
+    project_info = owner(scope)
+    require(project_info["id"] == project and project_info["visibility"] == "private"
+            and project_info["path_with_namespace"] == "root/source-first")
+    target = project_info["default_branch"]
+    branches = scope + "/repository/branches/"
+    base = owner(branches + quote(target, safe=""))["commit"]["id"]
+    require(re.fullmatch("[a-f0-9]{40}", base) and owner(scope + f"/members/{actor}")["access_level"] == 30)
+    user = peer("/user")
+    require(user["id"] == actor and user["username"] == "rollbackpeer")
+    author = user["name"]
+
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        checkout = Path(work) / "clone"
+        env = dict(PATH=private["PATH"], HOME=work, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                   GIT_TERMINAL_PROMPT="0", NO_PROXY="*", no_proxy="*", GIT_AUTHOR_NAME=author,
+                   GIT_COMMITTER_NAME=author, GIT_AUTHOR_EMAIL="rollbackpeer@example.invalid",
+                   GIT_COMMITTER_EMAIL="rollbackpeer@example.invalid")
+
+        def git(*args):
+            auth = smoke.auth("rollbackpeer", private["QA_PEER_TOKEN"]) if args[0] in ("clone", "push") else None
+            return smoke.git(env, "-c", "http.followRedirects=false", *args, credentials=auth,
+                             cwd=checkout if args[0] != "clone" else work).stdout.decode().strip()
+
+        git("clone", origin + "/" + project_info["path_with_namespace"] + ".git", checkout)
+        require(git("rev-parse", "HEAD") == base)
+        first = push(git, checkout, base, 0)
+        created = peer(scope + "/merge_requests", "POST", {
+            "title": "Rewritten proposal", "source_branch": SOURCE, "target_branch": target,
+        }, 201)
+        path = scope + f"/merge_requests/{created['iid']}"
+        versions = path + "/versions"
+
+        def collected(count, head):
+            items = owner(versions)
+            require(len(items) <= count)
+            if (len(items) == count and items[0]["state"] == "collected"
+                    and items[0]["head_commit_sha"] == head and items[0]["patch_id_sha"]):
+                return items
+
+        initial, = wait_for(lambda: collected(1, first), "first CE version")
+        initial_detail = owner(versions + f"/{initial['id']}")
+        last = push(git, checkout, base, 1, first)
+        listing = wait_for(lambda: collected(2, last), "rewritten CE version")
+        require(listing[1] == initial and owner(branches + SOURCE)["commit"]["id"] == last)
+        heads = [first, last]
+        details = [owner(versions + f"/{item['id']}") for item in listing]
+        require(details[1] == initial_detail)
+        for head, version in zip(heads, reversed(details), strict=True):
+            parent, authored, committed = git("show", "-s", "--format=%P%n%aI%n%cI", head).splitlines()
+            commit, = version["commits"]
+            require(parent == base and milliseconds(commit["authored_date"]) == milliseconds(authored)
+                    and milliseconds(commit["committed_date"]) == milliseconds(committed))
+
+    require(owner(path, "PUT", {"state_event": "close"})["state"] == "closed")
+    owner(branches + SOURCE, "DELETE", expected=204)
+    owner(branches + SOURCE, expected=404, raw=True)
+    require(owner(branches + quote(target, safe=""))["commit"]["id"] == base)
+    events = path + "/resource_state_events"
+    wait_for(lambda: owner(events), "manual CE review closure")
+    snapshot = run(*sql, "-v", f"project_id={project}", "-v", f"review_id={created['id']}",
+                   data=b"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL TIME ZONE 'UTC';\n"
+                        + VERSIONS.read_bytes() + b"\n" + CLOSURE + b"COMMIT;\n")
+    row, event = map(json.loads, snapshot.splitlines())
+    require(row["target_branch"] == target)
+    endpoints = [versions + f"/{item['id']}" for item in listing]
+    for api in (owner, peer):
+        check_closure(row, api(path), created, api(events), [event], project, actor, admin)
+        require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
+    check_versions(row, listing, details, base, heads, author)
+    return [path, events, versions, *endpoints]

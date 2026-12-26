@@ -734,6 +734,18 @@ rehearsal, with separate read-only SQL snapshots
 for the account transitions and the issue histories. It does not attest
 to a production write freeze.
 
+The [source-only MR check](../deploy/ce_review_history.py) uses the existing
+Developer in the first project. It waits for the first version, pushes a
+replacement commit with the same parent using an explicit Git lease, then
+waits for the second version. The administrator closes the MR and removes
+the source branch. Both users must still see both versions. The check matches
+the [regular diff inventory](../tools/e8/forward-reviews.sql), SHA triples,
+commit identities, patch bytes and the manual closure event with CE REST.
+Anonymous and blocked reads must fail. The separate `ce.review_source_only`
+report lists `closed_mr_inline_history` under `not_imported`. The current
+inline importer requires an open same-project MR. The GitCrab import and
+restore checkpoints below exclude this MR.
+
 The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
 test. The [additional checks](../tests/server/import_accounts/ce.rs) run
