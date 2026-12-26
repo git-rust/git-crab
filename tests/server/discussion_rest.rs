@@ -1,3 +1,6 @@
+#[path = "discussion_rest/merge_request_graphql.rs"]
+mod merge_request_graphql;
+
 use super::{Api, GitAccount, Postgres, serve};
 use serde_json::{Value, json};
 

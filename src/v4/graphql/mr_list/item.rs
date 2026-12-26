@@ -940,6 +940,14 @@ impl MergeRequestObject {
         TaskCompletionStatus::from_description(&self.row.description)
     }
 
+    async fn mergeable_discussions_state(&self, ctx: &Context<'_>) -> Result<bool> {
+        let request = ctx.data::<ApiRequest>()?;
+        let blocked = crate::discussion_policy::blocked(&request.app.db, self.row.id)
+            .await
+            .map_err(graphql_error)?;
+        Ok(!blocked)
+    }
+
     async fn resolvable_discussions_count(&self, ctx: &Context<'_>) -> Result<i32> {
         self.discussion_counts(ctx.data::<ApiRequest>()?)
             .await
