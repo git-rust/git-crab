@@ -276,7 +276,7 @@ struct Tag {
     name: String,
     target: String,
     commit: Option<Arc<Value>>,
-    message: Option<String>,
+    message: String,
     created_at: Option<String>,
     protected: bool,
 }
@@ -488,11 +488,11 @@ async fn tag_values(app: &App, repo: &Repo, items: Vec<Reference>) -> WebResult<
                 .await?
                 .map(|v| String::from_utf8_lossy(&v).trim().to_owned());
             let date = git_tag_date(&raw[..sep]);
-            (commit, Some(message), date)
+            (commit, message, date)
         } else {
             (
                 (item.kind == "commit").then(|| item.oid.clone()),
-                None,
+                String::new(),
                 None,
             )
         };

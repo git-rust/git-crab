@@ -231,6 +231,12 @@ fn original_release_mutations_preserve_authorization_and_writes() {
         assert_eq!(&saved_tag["commit"]["id"], original_commit);
         assert_eq!(metadata["description"], "Release notes");
         assert_eq!(metadata["milestones"][0]["id"], milestones["id"]);
+        let tag_url = format!("/api/v4{scope}/repository/tags/{tag}");
+        assert_eq!(request(&base, &tag_url, &["--header", &outsider]).0, 404);
+        if tag == "existing%2Fone" {
+            assert_eq!(saved_tag["message"], "");
+            assert_eq!(&saved_tag["target"], original_commit);
+        }
         if tag == "new%2Fannotated" {
             assert_eq!(
                 saved_tag["message"].as_str().unwrap().trim(),
