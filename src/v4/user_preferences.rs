@@ -1,12 +1,13 @@
 use crate::{
     App,
-    access::{WebResult, identify_v4, internal, missing},
+    access::{WebResult, internal, missing, profile_actor},
 };
 use axum::{Json, extract::State, http::HeaderMap};
 use serde_json::Value;
 
 pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebResult<Json<Value>> {
-    let actor = identify_v4(&app.db, &headers).await?;
+    // CE's API::Users allows read_user on GET and HEAD, including preferences.
+    let actor = profile_actor(&app.db, &headers).await?;
     // CE User#user_preference builds an unsaved preference when none exists.
     // Its id is null. A GET must neither allocate an id nor change settings.
     let prefs = sqlx::query_scalar::<_, Value>(
