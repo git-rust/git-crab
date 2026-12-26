@@ -1,6 +1,7 @@
 """Offline controls for the synthetic paired REST client. No servers or credentials."""
 from contextlib import redirect_stdout
 from copy import deepcopy
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -22,13 +23,13 @@ def cases():
             headers = {"type": "text/plain", "etag": "match"}
             body, persisted = {"bytes": True}, {"archive": True}
         if signature == client.HEAD:
-            headers = dict.fromkeys(client.FILE_HEADERS, "match")
+            headers = dict.fromkeys(inventory.FILE_HEADERS, "match")
             body, persisted = {"empty": True}, {"unchanged": True}
         report[signature] = {"status": 200, "response": body, "headers": headers,
                              "denied": 404, "denial_redacted": True, "persisted": persisted | {"status": 200}}
     report[client.PROJECT]["unknown_slug"] = {
         "status": 404, "headers": {"type": "application/json"}, "denied": 401,
-        "response": {"redacted": True}, "persisted": {"lookup": 400, "unchanged": True},
+        "response": {"empty": False, "redacted": True}, "persisted": {"lookup": 400, "unchanged": True},
     }
     return report
 
@@ -59,7 +60,9 @@ class RouteObservations(unittest.TestCase):
                 self.assertEqual(code, int(bool(change)))
                 path.write_text(json.dumps(data))
                 observed = deepcopy(rows)
-                inventory.apply_observations(observed, path, "a" * 40, False)
+                binding = inventory.apply_observations(observed, path, "a" * 40, False)
+                self.assertEqual(binding, {"scenario": "ce.route_observations", "forge_binary_sha256": "b" * 64,
+                                           "observations_sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
                 self.assertEqual(sum(row["behavior"] == "verified" for row in observed), 3 if change else 4)
                 self.assertEqual(inventory.digest_routes([(r["method"], r["template"]) for r in observed]), before)
                 self.assertEqual(len(observed), 4)
@@ -77,6 +80,30 @@ class RouteObservations(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(inventory.behavior(report["cases"][0]), "untested")
         self.assertEqual([inventory.behavior(case) for case in report["cases"][1:]], ["verified"] * 3)
+
+        # A stale PASS label cannot authorize a different pair of observations.
+        original, _ = self.compare(cases(), cases())
+        for index, change in (
+            (0, lambda row: row.pop("unknown_slug")),
+            (0, lambda row: row["unknown_slug"]["persisted"].update(unchanged=False)),
+            (1, lambda row: row.update(denial_redacted=False)),
+            (2, lambda row: row["persisted"].update(archive=False)),
+            (3, lambda row: row["headers"].update(size="different")),
+        ):
+            case = deepcopy(original["cases"][index])
+            for side in ("ce", "forge"):
+                change(case[side])
+            self.assertEqual(inventory.behavior(case), "untested")
+        project = original["cases"][0]
+        self.assertEqual(inventory.behavior(project | {"probes": project["probes"][:1]}), "untested")
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "ce.route_observations.json"
+            for change in ({"forge_binary_sha256": "invalid"}, {"cases": original["cases"][:-1]},
+                           {"cases": original["cases"][::-1]}):
+                path.write_text(json.dumps(original | change))
+                rows = [{"method": method, "template": template} for method, template in cases()]
+                with self.assertRaises(ValueError):
+                    inventory.apply_observations(rows, path, "a" * 40, False)
 
     def test_reference_failure_preserves_five_probes_and_independent_head(self):
         reference, candidate = cases(), cases()

@@ -210,9 +210,12 @@ class Paired(unittest.TestCase):
         catalog = {"ce": ce, "forge": forge, "routes": rows, "totals": totals}
         report = {"ce_revision": profiles.UPSTREAM, "forge_revision": forge["revision"],
                   "forge_binary_sha256": "c" * 64, "cases": cases}
+        paired = {"scenario": profiles.ROUTES, "forge_binary_sha256": "c" * 64,
+                  "observations_sha256": hashlib.sha256(json.dumps(report).encode()).hexdigest()}
+        catalog["paired"] = paired
 
         def verify(data, inventory):
-            return profiles.route_evidence(data, inventory, forge["revision"], "c" * 64)
+            return profiles.route_evidence(json.dumps(data).encode(), inventory, forge["revision"], "c" * 64)
 
         self.assertTrue(verify(report, catalog)["passed"])
         for update in ({"ce_revision": "a" * 40}, {"forge_revision": "d" * 40}, {"forge_binary_sha256": "e" * 64},
@@ -221,6 +224,9 @@ class Paired(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(report | update, catalog)
         for update in ({"ce": ce | {"registry_sha256": "d" * 64}}, {"forge": forge | {"v4_source_dirty": True}},
+                       {"paired": None}, {"paired": paired | {"scenario": "compat.route_observations"}},
+                       {"paired": paired | {"forge_binary_sha256": "d" * 64}},
+                       {"paired": paired | {"observations_sha256": "e" * 64}},
                        {"routes": rows[:-1]}, {"routes": [rows[0] | {"evidence": "unknown"}] + rows[1:]}):
             with self.assertRaises(ValueError):
                 verify(report, catalog | update)
