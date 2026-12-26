@@ -28,6 +28,12 @@ pub struct Options {
     preserve_source_user_ids: bool,
 }
 
+impl Options {
+    pub(crate) fn preserves_ids(&self) -> bool {
+        self.preserve_source_user_ids
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportedAccount {

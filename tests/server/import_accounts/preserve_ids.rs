@@ -68,7 +68,7 @@ fn account(id: i64, name: &str) -> Value {
 }
 
 #[test]
-#[ignore = "requires local PostgreSQL executables"]
+#[ignore = "requires local PostgreSQL executables and Git"]
 fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
     let root = tempfile::tempdir().unwrap();
     let mut db = Postgres::start(root.path());
@@ -118,6 +118,15 @@ fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
         assert!(result.status.success());
         assert_eq!(result.stdout, expected.as_bytes());
     };
+    // The same valid import can proceed only after the serving lease is released.
+    {
+        let (_app, _) = crate::serve(db.forge(), root.path());
+        let before = state(&db);
+        let busy = import(&db, "ce-lab", &rows, Some(local), true);
+        assert!(!busy.status.success());
+        assert!(busy.stdout.is_empty());
+        assert_eq!(state(&db), before);
+    }
     replay(&db);
     assert_eq!(sql(&db,"SELECT a.username,a.api_id,a.blocked,a.external,i.restricted
        FROM accounts a JOIN gitlab_account_imports i ON a.username=i.username AND a.api_id=i.source_user

@@ -142,7 +142,7 @@ For a dedicated target that needs the same numeric user URLs, run
 `gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson --preserve-source-user-ids`.
 Use the same option on every retry. By default GitCrab allocates local numbers and records a source mapping.
 
-The option locks out account writes during the transaction. It preserves the source number for new users and restricted authors. Every prior or explicit mapping must already have the requested number.
+Stop GitCrab and its workers before using this option. It requires the exclusive maintenance lease and blocks account writes during the transaction. It preserves the source number for new users and restricted authors. Every prior or explicit mapping must already have the requested number.
 Choose a valid local name with `--existing` for restricted authors without a usable name.
 A collision, a mismatched mapping or an exhausted sequence stops the entire import before it emits a mapping.
 Existing accounts keep their numbers. The next local allocation stays above the highest stored user ID.
