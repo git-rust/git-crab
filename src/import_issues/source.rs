@@ -81,6 +81,7 @@ struct Exported {
     author_id: i64,
     closed_at: Option<DateTime<Utc>>,
     closed_by_id: Option<i64>,
+    start_date: Option<NaiveDate>,
     due_date: Option<NaiveDate>,
     milestone_id: Option<i64>,
     milestone: Option<Related>,
@@ -252,6 +253,9 @@ pub(super) struct Issue {
     pub updated_at: DateTime<Utc>,
     pub closed_at: Option<DateTime<Utc>>,
     pub closed_by: Option<Actor>,
+    // Keep the receipt fingerprint of issues without a start date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_date: Option<NaiveDate>,
     pub due_date: Option<NaiveDate>,
     pub milestone: Option<i64>,
     pub labels: BTreeSet<i64>,
@@ -395,6 +399,10 @@ pub(super) fn read(
             closed || (row.closed_at.is_none() && row.closed_by_id.is_none()),
             "open issue has conflicting closure metadata"
         );
+        ensure!(
+            row.start_date.zip(row.due_date).is_none_or(|(a, b)| a <= b),
+            "issue due date precedes start date"
+        );
         let mut assignee = row.assignee_id;
         for a in row.issue_assignees {
             ensure!(
@@ -446,6 +454,7 @@ pub(super) fn read(
             updated_at: row.updated_at,
             closed_at: row.closed_at,
             closed_by: row.closed_by_id.map(|id| actor(&users, id)).transpose()?,
+            start_date: row.start_date,
             due_date: row.due_date,
             milestone: relation(
                 project,
