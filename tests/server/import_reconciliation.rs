@@ -574,6 +574,12 @@ fn strict_audit_notices_records_imported_with_another_user_mapping() {
     let requests = export.tree.join("merge_requests.ndjson");
     let mut request: Value = serde_json::from_str(&fs::read_to_string(&requests).unwrap()).unwrap();
     request["state"] = json!("closed");
+    // The topic still points at main, so its complete archived patch is empty.
+    request["merge_request_diff"] = json!({
+        "base_commit_sha":request["target_branch_sha"],
+        "start_commit_sha":request["target_branch_sha"],
+        "head_commit_sha":request["source_branch_sha"],
+    });
     export.write("merge_requests", &[request]);
     let members = export.tree.join("project_members.ndjson");
     let mut text = fs::read_to_string(&members).unwrap();
@@ -640,6 +646,15 @@ fn strict_audit_notices_records_imported_with_another_user_mapping() {
         );
         assert!(audit().status.success(), "{relation}");
     }
+    // A missing archive is a different failure from a changed identity mapping.
+    sql(&export.db, "UPDATE gitlab_review_history SET patch=NULL");
+    let missing = audit();
+    assert!(!missing.status.success());
+    let report: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(
+        report["reconciliation"]["relations"]["merge_requests"]["outcomes"]["changed"]["incomplete_archived_history"],
+        1
+    );
 }
 
 /// Records of every type from a second export, which the reviewed source does not mention.
