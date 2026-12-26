@@ -556,6 +556,10 @@ For the prepared example above, use `--snapshot ./prepared` in the function and 
 
 `--plan` prints the ordered steps with target paths and prerequisites without opening the database. After an interruption repeat the import with a new report name. The coordinator verifies the build, storage path, approved files, mappings, refs, aliases, grants, receipts and completed imports before starting the next step. It checks bytes as well as metadata. A change to a completed step requires investigation. Never delete checkpoints to force a retry.
 
+To check whether personal namespace allocations would conflict with source group IDs, run `migrate --plan --check-namespace-ids`. This optional check reads the approved account export and namespace inventory without opening the target. It models a pristine target where all accounts, including restricted authors, are provisioned in source user ID order before any groups. Existing account mappings require a separate check on a copy of the target.
+
+The command prints only counts. `group_collisions` counts group IDs occupied by a generated personal namespace. `personal_id_changes` counts declared personal namespaces that would receive a different ID. `unlisted_accounts` counts accounts with no personal namespace in the inventory. Any positive count produces a nonzero exit. Zero counts cover only these ID checks. The command never reserves IDs or changes the import policy.
+
 The report lists decisions from the manifest, for example webhooks that require new secrets or a fork whose parent is outside the plan. It also identifies skipped direct group memberships by source group and membership ID. For `unmapped_group_member`, review the account: its mapping may be missing, or the target keeps it blocked although the snapshot calls it active. For `restricted_group_member`, review the role or eligibility. Accepting a loss grants no access. Repeat every accepted decision on each invocation.
 
 ```sh

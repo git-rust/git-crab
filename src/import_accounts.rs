@@ -429,6 +429,23 @@ fn load(path: &Path) -> Result<BTreeMap<i64, ExportedAccount>> {
     Ok(rows)
 }
 
+/// One personal namespace per provisioned account, including restricted authors.
+/// On an empty target, the insert trigger allocates these in source user ID order.
+pub(crate) fn fresh_namespace_owners(path: &Path) -> Result<Vec<(i64, String)>> {
+    let mut names = BTreeSet::new();
+    load(path)?
+        .into_values()
+        .map(|row| {
+            let name = row.username.context("missing source username")?;
+            ensure!(
+                row.id < i64::MAX && access::valid_name(&name) && names.insert(name.clone()),
+                "account needs an explicit mapping"
+            );
+            Ok((row.id, name))
+        })
+        .collect()
+}
+
 /// Source IDs the accounts step must map before it can finish.
 pub(crate) fn active_ids(path: &Path) -> Result<BTreeSet<i64>> {
     Ok(load(path)?

@@ -894,6 +894,86 @@ fn refuses_to_resume_on_unexpected_access_or_a_lost_source_project() {
     target.completes("complete.json");
 }
 
+fn namespace_plan(source: &Source) -> Command {
+    let mut plan = Command::new(env!("CARGO_BIN_EXE_forge-server"));
+    plan.env_remove("DATABASE_URL")
+        .args([
+            "run-migration",
+            "--plan",
+            "--check-namespace-ids",
+            "--manifest",
+        ])
+        .arg(&source.manifest)
+        .args(["--approved-sha256", &source.approved, "--snapshot"])
+        .arg(&source.snapshot);
+    plan
+}
+
+#[test]
+#[ignore = "requires Git"]
+fn reports_fresh_namespace_id_collisions_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Source::create_with(
+        root.path(),
+        |snapshot| {
+            fs::remove_file(snapshot.join("existing-accounts.tsv")).unwrap();
+            let file = snapshot.join("accounts.ndjson");
+            let blocked = json!({"id":30,"username":"former","state":"blocked"});
+            let active = fs::read_to_string(&file).unwrap();
+            fs::write(&file, format!("{blocked}\n{active}")).unwrap();
+        },
+        |_| {},
+    );
+    let output = namespace_plan(&source).output().unwrap();
+    assert!(!output.status.success());
+    // Personal namespace IDs 1, 2 and 3 would occupy both the root and its subgroup.
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({"group_collisions":2,"personal_id_changes":2,"unlisted_accounts":1})
+    );
+    fs::write(source.snapshot.join("accounts.ndjson"), "").unwrap();
+    let changed = namespace_plan(&source).output().unwrap();
+    assert!(!changed.status.success());
+    assert!(changed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("changed since the manifest"));
+}
+
+#[test]
+#[ignore = "requires Git"]
+fn user_and_group_can_share_a_number_in_different_id_spaces() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Source::create_with(
+        root.path(),
+        |snapshot| {
+            fs::remove_file(snapshot.join("existing-accounts.tsv")).unwrap();
+            let tree = snapshot.join("groups/20");
+            fs::rename(snapshot.join("groups/2"), &tree).unwrap();
+            fs::rename(tree.join("2.json"), tree.join("20.json")).unwrap();
+            fs::write(tree.join("_all.ndjson"), "20\n3\n").unwrap();
+            for (file, field) in [("20.json", "id"), ("3.json", "parent_id")] {
+                let path = tree.join(file);
+                let mut group: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                group[field] = json!(20);
+                fs::write(path, group.to_string()).unwrap();
+            }
+        },
+        |rows| {
+            // User 20 owns namespace 2. Group 20 is a different resource.
+            rows[0]["id"] = json!(1);
+            rows[1]["id"] = json!(2);
+            rows[2]["id"] = json!(20);
+            rows[3]["parent_id"] = json!(20);
+            rows[4]["namespace_id"] = json!(1);
+            rows[6]["namespace_id"] = json!(2);
+        },
+    );
+    let output = checked(&mut namespace_plan(&source));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output).unwrap(),
+        json!({"group_collisions":0,"personal_id_changes":0,"unlisted_accounts":0})
+    );
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables and Git"]
 fn stops_on_an_occupied_project_id_and_prints_a_plan_offline() {
@@ -923,6 +1003,11 @@ fn stops_on_an_occupied_project_id_and_prints_a_plan_offline() {
         sql(&target.db, "SELECT name FROM projects WHERE api_id=43"),
         "taken"
     );
+
+    let unknown = namespace_plan(&source).output().unwrap();
+    assert!(!unknown.status.success());
+    assert!(unknown.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("existing accounts require"));
 
     let plan = checked(
         Command::new(env!("CARGO_BIN_EXE_forge-server"))

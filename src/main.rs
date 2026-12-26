@@ -462,7 +462,7 @@ async fn run() -> Result<()> {
     if let Command::RunMigration(options) = &args.command {
         let source = options.approve().await?;
         if options.plan_only() {
-            return migration_run::plan(&source);
+            return options.print_plan(&source);
         }
         migration = Some(source);
     }
