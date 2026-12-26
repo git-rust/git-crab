@@ -67,6 +67,7 @@ def exercise(root,old):
             future=(dt.datetime.now(dt.timezone.utc)+dt.timedelta(days=14)).date().isoformat()
             created=keys.create({"title":"RSA key","key":rsa_pub,"expires_at":future,"usage_type":"auth"})
             assert created.expires_at.startswith(future+"T00:00:00") and created.created_at and created.usage_type=="auth"
+            assert "fingerprint" not in created.attributes
             assert created.key==" ".join(rsa_pub.split()[:2])
             ed=keys.create({"title":"ECDSA","key":ec_pub})
             only_sign=keys.create({"title":"Signing","key":sign_pub,"usage_type":"signing"})
