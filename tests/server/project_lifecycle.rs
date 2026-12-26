@@ -228,3 +228,48 @@ fn purge_preserves_reclaimed_routes_and_rechecks_ownership_after_restart() {
     assert!(api(&base, &recent, &owner, "GET", None, 200)["marked_for_deletion_on"].is_string());
     api(&base, &replacement, &owner, "GET", None, 200);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL, Git and curl"]
+fn project_creation_omits_permissions_but_authenticated_reads_include_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Postgres::start(dir.path());
+    let owner = auth_for(&db, "owner");
+    let (_app, base) = serve(db.forge(), dir.path());
+    let group = api(
+        &base,
+        "/api/v4/groups",
+        &owner,
+        "POST",
+        Some(json!({"name":"Team", "path":"team", "visibility":"private"})),
+        201,
+    );
+    let created = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"sample", "namespace_id":group["id"], "visibility":"private"})),
+        201,
+    );
+    assert!(created.get("permissions").is_none());
+    let path = format!("/api/v4/projects/{}", created["id"]);
+    let detail = api(&base, &path, &owner, "GET", None, 200);
+    let list = api(
+        &base,
+        "/api/v4/projects?search=sample",
+        &owner,
+        "GET",
+        None,
+        200,
+    );
+    for row in [&detail, &list[0]] {
+        assert_eq!(row["id"], created["id"]);
+        assert_eq!(row["permissions"]["group_access"]["access_level"], 50);
+        assert_eq!(
+            row["permissions"].get("project_access"),
+            Some(&serde_json::Value::Null)
+        );
+    }
+    assert_eq!(super::request(&base, &path, &[]).0, 404);
+}
