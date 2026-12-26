@@ -33,6 +33,7 @@ mod resource_credentials;
 pub(crate) mod resource_events;
 pub(crate) use environments::stop_for_deleted_branch;
 mod events;
+mod feature_flags;
 pub(crate) mod files;
 pub(crate) mod forks;
 mod freeze_periods;
@@ -182,6 +183,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(coordinator::routes())
         .merge(environments::routes())
         .merge(freeze_periods::routes())
+        .merge(feature_flags::routes())
         .merge(deploy_keys::routes())
         .merge(resource_credentials::routes())
         .merge(crate::oauth::applications::routes())

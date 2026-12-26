@@ -757,3 +757,31 @@ fn topic_search_and_detail_use_stable_ids_and_visible_project_counts() {
         assert_eq!(owner.get(&topic), hits[0]);
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn feature_flags_settings_enforce_current_role_and_privileged_changes() {
+    project("", |owner, member, p| {
+        let path = format!("{p}/feature_flags_settings");
+        let membership = format!("{p}/members/{}", member.get("/api/v4/user")["id"]);
+        let role = |name: &str| json!({"minimum_role":name});
+        member.expect("GET", &path, None, 403);
+        assert_eq!(owner.get(&path), role("developer"));
+        owner.put(&membership, json!({"access_level":30}));
+        assert_eq!(member.get(&path), role("developer"));
+        member.expect("PUT", &path, Some(role("maintainer")), 403);
+        assert_eq!(owner.put(&path, role("maintainer")), role("maintainer"));
+        for invalid in [json!({}), role("guest"), role("bogus")] {
+            owner.expect("PUT", &path, Some(invalid), 400);
+        }
+        assert_eq!(member.get(&path), role("maintainer"));
+        owner.put(&membership, json!({"access_level":40}));
+        assert_eq!(member.put(&path, role("developer")), role("developer"));
+        for privileged in ["owner", "no_one_allowed"] {
+            owner.put(&path, role(privileged));
+            member.expect("PUT", &path, Some(role("developer")), 403);
+            assert_eq!(owner.get(&path), role(privileged));
+        }
+        assert_eq!(owner.put(&path, role("developer")), role("developer"));
+    });
+}
