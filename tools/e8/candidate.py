@@ -1,0 +1,117 @@
+"""Bind a recomputed E8 run to a separate, time-limited lab record."""
+from collections import Counter
+import hashlib
+import json
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+
+CE = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
+SIDES = ("ce", "forge")
+ROUNDS = ("A", "B")
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate key")
+    return obj
+
+
+def digest(obj):
+    raw = json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def identity(raw):
+    env = raw["environment"]
+    clients = env["clients"]
+    state = raw["rounds"]["A"]["state"]
+    fixtures = {side: {key: state[side][key] for key in ("origin", "projects", "marker")}
+                for side in SIDES}
+    return {
+        "run_id": raw["run_id"], "revision": env["forge"]["revision"],
+        "binary_sha256": env["forge"]["sha256"], "ce_revision": env["ce"]["revision"],
+        "clients_sha256": digest(clients), "fixtures_sha256": digest(fixtures),
+    }
+
+
+def check_identity(raw, record, now):
+    bound = identity(raw)
+    if (not all(type(record[k]) is int for k in ("started", "finished", "expires"))
+            or bound != record["candidate"] or bound["ce_revision"] != CE
+            or not re.fullmatch(r"[a-z0-9]{1,48}", bound["run_id"])
+            or not re.fullmatch(r"[0-9a-f]{40}", bound["revision"])
+            or not re.fullmatch(r"[0-9a-f]{64}", bound["binary_sha256"])
+            or not 0 < record["started"] <= record["finished"] <= now < record["expires"]
+            or record["input_sha256"] != digest(raw)):
+        raise ValueError("unexpected build, expired evidence or incorrect run identity")
+    rounds = raw["rounds"]
+    if set(rounds) != set(ROUNDS):
+        raise ValueError("expected exactly two rounds")
+    a, b = [rounds[key]["state"] for key in ROUNDS]
+    origins = [a[s]["origin"] for s in SIDES]
+    if (not all(isinstance(item, str) and item for item in origins)
+            or origins[0] == origins[1] or [b[s]["origin"] for s in SIDES] != origins[::-1]):
+        raise ValueError("invalid origin exchange")
+    return bound
+
+
+def summary(report, bound, planned, measured):
+    # The catalog comes independently from the compiled evaluator. Require every
+    # ID, including any result that is absent from both observed rounds.
+    def index(rows):
+        table = {(r[0], r[1]): r[4:] for r in rows}
+        if not table or len(table) != len(rows):
+            raise ValueError("missing or duplicate contracts")
+        return table
+
+    if index(planned) != index(measured):
+        raise ValueError("changed contract or scenario")
+    if report["run_id"] != bound["run_id"]:
+        raise ValueError("wrong evaluator output")
+    counts = {key: Counter(row[i] for row in measured) for i, key in enumerate(ROUNDS, 2)}
+    gaps = len(report["coverage"]["missing"])
+    parity = not gaps and all(c["covered"] == len(planned) for c in counts.values())
+    modes = [report["transfer_modes"][direction] for direction in ("ce_to_forge", "forge_to_ce")]
+    recovery = report["recovery"]
+    checks = {
+        "direct_boot": modes == ["direct", "direct"],
+        "conversion": modes == ["converted", "converted"],
+        "recovery": bool(recovery["verified_manifest_sql_sha256"] and recovery["interval"]),
+        "functional_parity": parity,
+        "resource_budgets": all(report["budgets"][k]["passed"] is True for k in ROUNDS),
+    }
+    # Even successful conversions do not certify a direct database swap.
+    passed = (report["passed"] is True and not report["failures"] and checks["direct_boot"]
+              and checks["recovery"] and parity and checks["resource_budgets"])
+    return {"candidate": bound, "scope": "full CE replacement", "checks": checks,
+            "contracts": len(planned), "rounds": counts, "capability_gaps": gaps,
+            "verdict": "GO" if passed else "NO-GO"}
+
+
+def evaluate(source, record, evaluator, rows, ids):
+    raw = json.loads(source.read_bytes(), object_pairs_hook=unique)
+    receipt = json.loads(record.read_bytes(), object_pairs_hook=unique)
+    bound = check_identity(raw, receipt, time.time())
+    # Evaluate the same bytes we checked, without opening the operator's path twice.
+    with tempfile.TemporaryDirectory() as tmp:
+        snapshot = Path(tmp) / "input.json"
+        snapshot.write_text(json.dumps(raw, allow_nan=False))
+        tool = evaluator.resolve(strict=True)
+        inventory = subprocess.run([tool, "--inventory"], capture_output=True, check=True, timeout=60)
+        result = subprocess.run([tool, snapshot], capture_output=True, timeout=60)
+    planned = json.loads(inventory.stdout, object_pairs_hook=unique)
+    report = json.loads(result.stdout, object_pairs_hook=unique)
+    if (planned["kind"] != "inventory" or result.returncode not in (0, 1)
+            or (result.returncode == 0) != (report["passed"] is True)):
+        raise ValueError("inconsistent evaluator output")
+    for family, keys in ids.items():
+        group = report["coverage"]["inventory"][family]
+        if set(group["contracts"]) != set(keys):
+            raise ValueError("incomplete evaluator output")
+    return summary(report, bound, list(rows(planned["coverage"], ids)),
+                   list(rows(report["coverage"], ids)))
