@@ -1,3 +1,4 @@
+pub(in crate::v4::graphql) mod upload;
 use super::{
     ApiRequest, PipelineUser, Time, TodoConnection, TodoState, WidgetType, graphql_error, internal,
     resources::page,
@@ -71,7 +72,7 @@ struct DesignVersion {
 }
 
 #[derive(SimpleObject)]
-struct DiffRefs {
+pub(super) struct DiffRefs {
     base_sha: Option<String>,
     head_sha: String,
     start_sha: String,
@@ -81,7 +82,10 @@ struct DiffRefs {
 #[graphql(complex)]
 pub(in crate::v4::graphql) struct Design {
     #[graphql(skip)]
-    issue_id: i64,
+    scope: WorkItemWidgetDesigns,
+    #[graphql(skip)]
+    design_id: i64,
+    imported: bool,
     id: ID,
     event: DesignVersionEvent,
     filename: String,
@@ -102,7 +106,33 @@ impl Design {
     }
 
     async fn issue(&self, ctx: &Context<'_>) -> Result<Option<super::WorkItem>> {
-        super::read_global(ctx, self.issue_id).await
+        super::read_global(ctx, self.scope.issue).await
+    }
+
+    async fn discussions(&self) -> super::notes::DiscussionConnection {
+        super::notes::DiscussionConnection::empty()
+    }
+
+    async fn versions(
+        &self,
+        ctx: &Context<'_>,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<OpaqueCursor<i64>, DesignVersion>> {
+        self.scope
+            .versions(
+                ctx,
+                Some(self.design_id),
+                Pagination {
+                    after,
+                    before,
+                    first,
+                    last,
+                },
+            )
+            .await
     }
 
     async fn current_user_todos(
@@ -124,6 +154,7 @@ struct DesignRow {
     sha: String,
     base_sha: String,
     path: String,
+    imported: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -152,24 +183,74 @@ impl DesignCollection {
         last: Option<i32>,
     ) -> Result<Connection<OpaqueCursor<i64>, Design>> {
         let request = ctx.data::<ApiRequest>()?;
+        let designs = self
+            .0
+            .load(request, at_version.map(|id| id.0), None)
+            .await?;
+        page(
+            designs,
+            Pagination {
+                after,
+                before,
+                first,
+                last,
+            },
+        )
+    }
+
+    async fn versions(
+        &self,
+        ctx: &Context<'_>,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<OpaqueCursor<i64>, DesignVersion>> {
+        self.0
+            .versions(
+                ctx,
+                None,
+                Pagination {
+                    after,
+                    before,
+                    first,
+                    last,
+                },
+            )
+            .await
+    }
+}
+
+impl WorkItemWidgetDesigns {
+    async fn load(
+        self,
+        request: &ApiRequest,
+        at_version: Option<i64>,
+        ids: Option<&[i64]>,
+    ) -> Result<Vec<Design>> {
         let rows: Vec<DesignRow> = sqlx::query_as(
-            "SELECT d.*,p.owner||'/'||p.name AS path
+            "SELECT d.*,original.imported,p.owner||'/'||p.name AS path
             FROM forge_issue_designs($1,$2,$3,$4) d JOIN projects p ON p.id=$2
-            ORDER BY d.position_value,d.design_id",
+            JOIN issue_designs original ON original.id=d.design_id
+            WHERE ($5::bigint[] IS NULL OR d.design_id=ANY($5))
+            ORDER BY array_position($5,d.design_id),d.position_value,d.design_id",
         )
         .bind(&request.actor)
-        .bind(self.0.project)
-        .bind(self.0.issue)
-        .bind(at_version.map(|id| id.0))
+        .bind(self.project)
+        .bind(self.issue)
+        .bind(at_version)
+        .bind(ids)
         .fetch_all(&request.app.db)
         .await
         .map_err(internal)
         .map_err(graphql_error)?;
         let origin = request.app.origin.origin().ascii_serialization();
-        let designs = rows
+        Ok(rows
             .into_iter()
             .map(|row| Design {
-                issue_id: self.0.issue,
+                scope: self,
+                design_id: row.design_id,
+                imported: row.imported,
                 id: ID(format!(
                     "gid://gitlab/DesignManagement::Design/{}",
                     row.design_id
@@ -195,31 +276,22 @@ impl DesignCollection {
                     head_sha: row.sha,
                 },
             })
-            .collect();
-        page(
-            designs,
-            Pagination {
-                after,
-                before,
-                first,
-                last,
-            },
-        )
+            .collect())
     }
-
     async fn versions(
         &self,
         ctx: &Context<'_>,
-        after: Option<String>,
-        before: Option<String>,
-        first: Option<i32>,
-        last: Option<i32>,
+        design: Option<i64>,
+        pagination: Pagination,
     ) -> Result<Connection<OpaqueCursor<i64>, DesignVersion>> {
         let request = ctx.data::<ApiRequest>()?;
         let rows:Vec<VersionRow>=sqlx::query_as("SELECT v.id,v.sha,v.created_at,a.api_id,a.username,coalesce(a.display_name,a.username) AS name
             FROM forge_readable_issues($1,$2) i JOIN issue_design_versions v ON v.issue_id=i.id
-            JOIN accounts a ON a.username=v.author WHERE i.id=$3 ORDER BY v.id DESC")
-            .bind(&request.actor).bind(self.0.project).bind(self.0.issue)
+            JOIN accounts a ON a.username=v.author WHERE i.id=$3
+            AND ($4::bigint IS NULL OR EXISTS (SELECT FROM issue_design_actions da
+                WHERE da.design_id=$4 AND da.version_id=v.id))
+            ORDER BY v.id DESC")
+            .bind(&request.actor).bind(self.project).bind(self.issue).bind(design)
             .fetch_all(&request.app.db).await.map_err(internal).map_err(graphql_error)?;
         let versions = rows
             .into_iter()
@@ -230,14 +302,6 @@ impl DesignCollection {
                 author: PipelineUser::account(&request.app, row.api_id, row.username, row.name),
             })
             .collect();
-        page(
-            versions,
-            Pagination {
-                after,
-                before,
-                first,
-                last,
-            },
-        )
+        page(versions, pagination)
     }
 }

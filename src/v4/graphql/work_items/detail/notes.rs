@@ -238,6 +238,8 @@ fn note_object(
         system: row.system,
         internal: row.internal,
         imported: row.imported,
+        resolved: false,
+        position: None,
         system_note_icon_name,
         created_at: Some(Time::millis(row.created_at)),
         updated_at: Some(Time::millis(row.updated_at)),
@@ -254,6 +256,7 @@ fn note_object(
         author,
         award_emoji: AwardEmojiConnection::new(false, false),
         user_permissions: NotePermissions {
+            reposition_note: false,
             admin_note: !row.system && editable,
             create_note: false,
             resolve_note: false,
@@ -436,6 +439,8 @@ pub(in crate::v4::graphql) struct WorkItemNote {
     system: bool,
     internal: bool,
     imported: bool,
+    resolved: bool,
+    position: Option<DiffPosition>,
     system_note_icon_name: Option<&'static str>,
     created_at: Option<Time>,
     updated_at: Option<Time>,
@@ -454,7 +459,17 @@ pub(in crate::v4::graphql) struct WorkItemNote {
 }
 
 #[derive(SimpleObject)]
+struct DiffPosition {
+    diff_refs: super::designs::DiffRefs,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+#[derive(SimpleObject)]
 struct NotePermissions {
+    reposition_note: bool,
     admin_note: bool,
     create_note: bool,
     resolve_note: bool,
