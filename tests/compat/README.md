@@ -31,6 +31,24 @@ python3 tests/compat/run.py . "$CE_CHECKOUT" --output "$OUT/forge-schemas"
 python3 tests/compat/run.py . "$CE_CHECKOUT" --base "$CE_URL" --label ce --output "$OUT/ce-schemas"
 ```
 
+## Project summary and README
+
+Run the API contract with the local PostgreSQL tools on `PATH`. It checks the empty project, stars, topics, README URL, Markdown precedence, plain text fallback, file contents and local activity timestamp. The Rust `project_summary_links_load_safe_markdown_and_plain_readme_viewers` regression in Quality follows the URL into the blob viewer and checks escaping.
+
+```sh
+python3 -B tests/compat/project_summary.py
+python3 -B tests/compat/project_summary.py --base "$CE_URL"
+```
+
+The [packaged browser tier](../../CONTRIBUTING.md#integration-and-browser-tests) needs Playwright and Chromium. Run it against the default embedded archive and repeat with `FORGE_STOCK_ASSETS_DIR` for an external repository asset package. For CE, supply the disposable project owner's `QA_USERNAME` and `QA_TOKEN` and a second ordinary account's `QA_PEER_USERNAME`, `QA_PEER_PASSWORD` and `QA_PEER_TOKEN` in the environment. The script creates a public project, adds the second account as Reporter, changes visibility to private, revokes the grant and schedules project deletion.
+
+```sh
+python3 -B tests/compat/project_summary.py --browser
+python3 -B tests/compat/project_summary.py --browser --base "$CE_URL"
+```
+
+The blob page loads its viewer after navigation. Compare the signed-out and Reporter results for the empty page, heading, body, file selection, navigation and script safety inside the viewer. Check private denial after removal separately. A pass of the API contract leaves the browser comparison open.
+
 ## REST routes
 
 Set `CE_CONTAINER` to the running CE container and `CE_CAPTURE` to the [Chromium capture](../visual/README.md#ce-page-contracts) at `contracts-ce/controls.json`. Export the Grape route registrations and match them to GitCrab handlers, upstream docs, request specs and browser traffic. Compare the raw and normalized registry checksums between runs.
@@ -43,6 +61,20 @@ python3 tests/compat/route_inventory.py "$OUT/ce-rest-routes.json" --forge . \
   --ce-checkout "$CE_CHECKOUT" --ce-browser-capture "$CE_CAPTURE" \
   --catalog "$OUT/ce-rest-catalog.json"
 ```
+
+### Public follow-ups
+
+Catalog format 3 preserves the method, template, subsystem and evidence fields from format 2. Use `tracking.key` for ownership. Both `tracking.issue` and `tests[].issue` are now nullable. A null value means no scoped public issue is assigned. Each test has its own `key`. Old bare numbers referred to a different tracker. Regenerate reports before following links.
+
+Run `python3 tests/compat/public_tracking.py` to resolve web states and the missing list from the exchange rehearsal in `tools/e8/coverage.json`. Web work belongs to [#20](https://github.com/git-rust/git-crab/issues/20). Native QA and schema integration belong to [#43](https://github.com/git-rust/git-crab/issues/43). The exchange report keeps its list of strings. The separate tracking report maps each label to a key and an optional public issue. Its web keys are the original family and state joined by a slash.
+
+```sh
+python3 tests/compat/test_tracking.py
+python3 tests/compat/test_route_inventory.py
+python3 tests/compat/public_tracking.py --online > "$OUT/public-tracking.json"
+```
+
+The optional online check compares the public issue number and title and rejects pull requests. Verify the scope before changing a destination in `public_tracking.py`.
 
 ## Upstream GitLab QA
 

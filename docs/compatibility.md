@@ -51,7 +51,7 @@ The comparison target is [GitLab FOSS CE 19.6.2](upstream.md). A checked box cov
 
 - [x] [Portable exports](../tests/server/portable_export.rs) can resume after a restart. The server checks access again before download. The [import guide](migration.md) covers selected data types and their prerequisites.
 - [ ] **Direct exchange is blocked by schema differences.** Record direct startup and conversion results separately in each direction. Keep originals isolated. Never run these checks against live data.
-- [ ] Complete [one paired benchmark](../tools/e8/exchange.md) on synthetic data. Run CE and GitCrab in parallel, exchange their databases with matching storage, then repeat the same operations. Verify the other system's writes, IDs, files and deletions before creating new data.
+- [ ] Follow the [candidate scope and recorded blockers](ce-rehearsal.md). Complete [one paired benchmark](../tools/e8/exchange.md) on synthetic data. Run CE and GitCrab in parallel, exchange their databases with matching storage, then repeat the same operations. Verify the other system's writes, IDs, files and deletions before creating new data.
 - [ ] Require zero lost data, access errors, failed samples and unexplained UI differences. Reconcile all required contracts in both rounds. Report skipped and missing cases separately.
 - [ ] For equal workloads require p95 latency, CI queue p95, CPU time, mean and peak PSS memory no higher than CE, and throughput no lower. Report disk and network traffic separately.
 - [ ] Rehearse rollback after new writes, including the [separate crash replay](../CONTRIBUTING.md#integration-and-browser-tests). The routine Quality run skips that CE-dependent test.

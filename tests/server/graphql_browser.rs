@@ -2,7 +2,7 @@ use super::{deploy_keys::api, paired::with_project};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 use tempfile::NamedTempFile;
 
@@ -13,11 +13,66 @@ fn browser_queries_on_private_project() {
         json!({
             "visibility":"private","default_branch":"main","initialize_with_readme":true
         }),
-        |base, owner, _, project| exercise(base, owner, project),
+        exercise,
     );
 }
 
-fn exercise(base: &str, owner: &NamedTempFile, project: &Value) {
+struct ExpectedDiff<'a> {
+    review: i64,
+    iid: i64,
+    project: i64,
+    base: &'a str,
+    head: &'a str,
+}
+
+impl ExpectedDiff<'_> {
+    // Poll the REST diff snapshot, independently of the GraphQL blob filter.
+    fn ready(&self, row: &Value) -> bool {
+        let refs = &row["diff_refs"];
+        row["id"] == self.review
+            && row["iid"] == self.iid
+            && row["project_id"] == self.project
+            && row["sha"] == self.head
+            && refs["base_sha"] == self.base
+            && refs["start_sha"] == self.base
+            && refs["head_sha"] == self.head
+    }
+
+    fn wait(
+        &self,
+        timeout: Duration,
+        mut observe: impl FnMut() -> Value,
+        elapsed: impl Fn() -> Duration,
+        mut pause: impl FnMut(Duration),
+    ) -> Result<Duration, &'static str> {
+        let mut delay = Duration::from_millis(50);
+        while elapsed() < timeout {
+            let row = observe();
+            let now = elapsed();
+            if now >= timeout {
+                break;
+            }
+            if self.ready(&row) {
+                return Ok(now);
+            }
+            pause(delay.min(timeout - now));
+            delay = (delay * 2).min(Duration::from_secs(1));
+        }
+        Err("timed out waiting for the expected REST merge request and diff_refs SHAs")
+    }
+
+    fn check_blobs(&self, mut by_file: impl FnMut(&str) -> Value) {
+        assert_eq!(
+            by_file("example.txt"),
+            json!({"count":1,"nodes":[{"id":format!("gid://gitlab/MergeRequest/{}",self.review),
+                "title":"Fixture review","sourceBranch":"topic"}]}),
+            "wrong GraphQL blob matches for a ready diff"
+        );
+        assert_eq!(by_file("README.md"), json!({"count":0,"nodes":[]}));
+    }
+}
+
+fn exercise(base: &str, owner: &NamedTempFile, peer: &NamedTempFile, project: &Value) {
     let path = format!("/api/v4/projects/{}", project["id"]);
     let create = |suffix: &str, body| {
         api(
@@ -41,7 +96,7 @@ fn exercise(base: &str, owner: &NamedTempFile, project: &Value) {
             Some(&next)
         );
     }
-    create(
+    let change = create(
         "repository/commits",
         json!({"branch":"topic","start_branch":"main","commit_message":"Add a fixture",
         "actions":[{"action":"create","file_path":"example.txt","content":"Fixture\n"}]}),
@@ -52,10 +107,37 @@ fn exercise(base: &str, owner: &NamedTempFile, project: &Value) {
         "description":format!("Closes #{}",issue["iid"])}),
     );
     assert_eq!(issue["iid"], review["iid"]);
+    let expected = ExpectedDiff {
+        review: review["id"].as_i64().unwrap(),
+        iid: review["iid"].as_i64().unwrap(),
+        project: project["id"].as_i64().unwrap(),
+        base: change["parent_ids"][0].as_str().unwrap(),
+        head: change["id"].as_str().unwrap(),
+    };
+    let review_path = format!("{path}/merge_requests/{}", expected.iid);
+    let began = Instant::now();
+    let elapsed = expected
+        .wait(
+            Duration::from_secs(45),
+            || {
+                api(base, &review_path, peer, "GET", None, 404);
+                let denied = project_query(base, peer, project, "id");
+                assert!(denied.get("errors").is_none());
+                assert_eq!(denied["data"].get("project"), Some(&Value::Null));
+                api(base, &review_path, owner, "GET", None, 200)
+            },
+            || began.elapsed(),
+            std::thread::sleep,
+        )
+        .unwrap_or_else(|message| panic!("{message} after {:?}", began.elapsed()));
+    println!(
+        "REST merge request diff ready in {} ms",
+        elapsed.as_millis()
+    );
     let full_path = &project["path_with_namespace"];
     let week_ago =
         chrono::DateTime::<chrono::Utc>::from(SystemTime::now() - Duration::from_secs(7 * 86400));
-    let by_file = |file| {
+    expected.check_blobs(|file| {
         let reply = api(
             base,
             "/api/graphql",
@@ -76,13 +158,7 @@ fn exercise(base: &str, owner: &NamedTempFile, project: &Value) {
         );
         assert!(reply.get("errors").is_none(), "{reply}");
         reply["data"]["project"]["mergeRequests"].clone()
-    };
-    assert_eq!(
-        by_file("example.txt"),
-        json!({"count":1,"nodes":[{"id":format!("gid://gitlab/MergeRequest/{}",review["id"]),
-            "title":"Fixture review","sourceBranch":"topic"}]})
-    );
-    assert_eq!(by_file("README.md"), json!({"count":0,"nodes":[]}));
+    });
     let invalid = project_query(
         base,
         owner,
@@ -388,4 +464,66 @@ fn commit_reference_limits_apply_to_branches_and_tags() {
             }
         },
     )
+}
+
+fn diff_fixture() -> (ExpectedDiff<'static>, Value) {
+    (
+        ExpectedDiff {
+            review: 6,
+            iid: 1,
+            project: 9,
+            base: "base",
+            head: "head",
+        },
+        json!({"id":6,"iid":1,"project_id":9,"sha":"head","diff_refs":{"base_sha":"base","start_sha":"base","head_sha":"head"}}),
+    )
+}
+
+#[test]
+fn diff_readiness_waits_for_the_expected_request_and_all_shas() {
+    let (expected, ready) = diff_fixture();
+    let mut stale = ready.clone();
+    stale["diff_refs"]["head_sha"] = json!("old");
+    let mut other = ready.clone();
+    other["id"] = json!(7);
+    let mut pending = ready.clone();
+    pending["diff_refs"] = Value::Null;
+    let mut replies = [pending, other, stale, ready].into_iter();
+    let clock = std::cell::Cell::new(Duration::ZERO);
+    let elapsed = expected
+        .wait(
+            Duration::from_secs(1),
+            || replies.next().unwrap(),
+            || clock.get(),
+            |delay| clock.set(clock.get() + delay),
+        )
+        .unwrap();
+    assert_eq!(elapsed, Duration::from_millis(350));
+    assert!(replies.next().is_none());
+}
+
+#[test]
+fn diff_readiness_timeout_stops_without_a_graphql_retry() {
+    let (expected, mut stale) = diff_fixture();
+    stale["diff_refs"]["start_sha"] = json!("not the target");
+    let clock = std::cell::Cell::new(Duration::ZERO);
+    let timeout = Duration::from_millis(301);
+    let error = expected
+        .wait(
+            timeout,
+            || stale.clone(),
+            || clock.get(),
+            |delay| clock.set(clock.get() + delay),
+        )
+        .unwrap_err();
+    assert_eq!(clock.get(), timeout);
+    assert!(error.contains("timed out") && error.contains("diff_refs"));
+}
+
+#[test]
+#[should_panic(expected = "wrong GraphQL blob matches for a ready diff")]
+fn diff_readiness_does_not_accept_an_empty_blob_result() {
+    let (expected, ready) = diff_fixture();
+    assert!(expected.ready(&ready));
+    expected.check_blobs(|_| json!({"count":0,"nodes":[]}));
 }

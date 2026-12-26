@@ -347,3 +347,204 @@ verify: {{script: echo verify}}
         before
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn include_resolution_preserves_order_inputs_ref_snapshots_and_public_errors() {
+    use super::{Api, GitAccount, wait_for};
+    use std::collections::BTreeMap;
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let peer = GitAccount::create(&db, root.path(), &base, "peer");
+    let api = Api::new(&base, &owner);
+    let peer = Api::new(&base, &peer);
+    let create = |name: &str| {
+        let project = api.post(
+            "/api/v4/projects",
+            json!({
+                "name":name,"visibility":"private","initialize_with_readme":true
+            }),
+        );
+        format!("/api/v4/projects/{}", project["id"])
+    };
+    let consumer = create("consumer");
+    let library = create("library");
+    api.post(
+        &format!("{consumer}/members"),
+        json!({"user_id":peer.get("/api/v4/user")["id"],"access_level":30}),
+    );
+    let commit = |path: &str, actions: Value| {
+        let row = api.post(
+            &format!("{path}/repository/commits"),
+            json!({
+                "branch":"main","commit_message":"Characterize CI includes","actions":actions
+            }),
+        );
+        row["id"].as_str().unwrap().to_owned()
+    };
+    let pinned = commit(
+        &library,
+        json!([
+            {"action":"create","file_path":"outer.yml","content":concat!(
+                "spec:\n  inputs:\n    label: {}\n---\n",
+                "include:\n  - local: inner.yml\n    inputs: {label: '$[[ inputs.label ]]'}\n"
+            )},
+            {"action":"create","file_path":"inner.yml","content":concat!(
+                "spec:\n  inputs:\n    label: {}\n---\n",
+                "inner: {script: 'echo pinned-$[[ inputs.label ]]'}\n"
+            )},
+            {"action":"create","file_path":"templates/check.yml","content":"include: {local: component-job.yml}\n"},
+            {"action":"create","file_path":"component-job.yml","content":"component_old: {script: echo old}\n"}
+        ]),
+    );
+    let config=json!({
+        "include":[
+            {"local":"configs/*.yml"},
+            {"project":"owner/library","ref":pinned,"file":"/outer.yml","inputs":{"label":"nested"}},
+            {"component":"$CI_SERVER_FQDN/owner/library/check@main"}
+        ],
+        "overlap":{"script":"echo root"}
+    }).to_string();
+    let root_sha = commit(
+        &consumer,
+        json!([
+            {"action":"create","file_path":"configs/10.yml","content":"overlap: {script: echo first}\nordered: {script: echo first}\n"},
+            {"action":"create","file_path":"configs/20.yml","content":"overlap: {script: echo second}\nordered: {script: echo second}\n"},
+            {"action":"create","file_path":"cycle.yml","content":"include: {local: cycle.yml}\n"},
+            {"action":"create","file_path":"header.yml","content":"inputs:\n  value: {default: included}\n"},
+            {"action":"create","file_path":"child.yml","content":config},
+            {"action":"create","file_path":".gitlab-ci.yml","content":concat!(
+                "workflow:\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == \"api\"'\n",
+                "bridge:\n  trigger:\n    include: [{local: child.yml}]\n"
+            )}
+        ]),
+    );
+    let lint = |actor: Api<'_>, content: &str| -> Value {
+        let body = actor.expect(
+            "POST",
+            &format!("{consumer}/ci/lint"),
+            Some(json!({"content":content,"include_jobs":true})),
+            200,
+        );
+        serde_json::from_str(&body).unwrap()
+    };
+    // Normalize only the dynamic SHA and origin. Both lint snapshots must
+    // retain the same order, caller context and precedence for duplicate jobs.
+    let check = |revision: &str, version: &str| {
+        let result = lint(api, &config);
+        assert_eq!(result["valid"], true, "{}", result["errors"]);
+        let includes = result["includes"].as_array().unwrap();
+        assert_eq!(includes.len(), 6);
+        for (row, (kind, file, context, selected)) in includes.iter().zip([
+            (
+                "local",
+                "configs/10.yml",
+                root_sha.as_str(),
+                root_sha.as_str(),
+            ),
+            (
+                "local",
+                "configs/20.yml",
+                root_sha.as_str(),
+                root_sha.as_str(),
+            ),
+            ("file", "outer.yml", root_sha.as_str(), pinned.as_str()),
+            (
+                "component",
+                "templates/check.yml",
+                root_sha.as_str(),
+                revision,
+            ),
+            ("local", "inner.yml", pinned.as_str(), pinned.as_str()),
+            ("local", "component-job.yml", revision, revision),
+        ]) {
+            assert_eq!(row["type"], kind);
+            assert_eq!(row["context_sha"], context);
+            assert!(
+                row["blob"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("/-/blob/{selected}/{file}")),
+                "{row}"
+            );
+        }
+        let jobs = result["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| {
+                (
+                    job["name"].as_str().unwrap().to_owned(),
+                    job["script"].clone(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            jobs,
+            BTreeMap::from([
+                ("inner".to_owned(), json!(["echo pinned-nested"])),
+                ("ordered".to_owned(), json!(["echo second"])),
+                ("overlap".to_owned(), json!(["echo root"])),
+                (
+                    format!("component_{version}"),
+                    json!([format!("echo {version}")])
+                ),
+            ])
+        );
+        jobs.into_keys().collect::<Vec<_>>()
+    };
+    check(&pinned, "old");
+    let current = commit(
+        &library,
+        json!([
+            {"action":"update","file_path":"inner.yml","content":"unwanted: {script: echo moved}\n"},
+            {"action":"update","file_path":"component-job.yml","content":"component_new: {script: echo new}\n"}
+        ]),
+    );
+    assert_ne!(pinned, current);
+    let expected_jobs = check(&current, "new");
+    for (actor, content, expected) in [
+        (
+            api,
+            "include: {local: cycle.yml}\n",
+            "circular include in cycle.yml",
+        ),
+        (
+            api,
+            "spec:\n  include: [{local: header.yml}]\n  inputs:\n    value: {default: inline}\n---\nverify: {script: echo test}\n",
+            "Duplicate input keys found: value. Input keys must be unique across all included files and inline specifications.",
+        ),
+        (
+            peer,
+            config.as_str(),
+            "Project `owner/library` not found or access denied! Make sure any includes in the pipeline configuration are correctly defined.",
+        ),
+    ] {
+        let invalid = lint(actor, content);
+        assert_eq!(invalid["valid"], false);
+        assert_eq!(invalid["jobs"], json!([]));
+        assert_eq!(invalid["errors"], json!([expected]));
+        assert!(invalid["includes"].is_null());
+    }
+    let parent = api.post(&format!("{consumer}/pipeline"), json!({"ref":"main"}));
+    let child = wait_for(30, "the local child configuration", || {
+        let rows = api.get(&format!("{consumer}/pipelines/{}/bridges", parent["id"]));
+        let bridge = &rows[0];
+        assert_ne!(bridge["status"], "failed", "{}", bridge["failure_reason"]);
+        bridge["downstream_pipeline"]["id"].as_i64()
+    });
+    let child = format!("{consumer}/pipelines/{child}");
+    assert_eq!(api.get(&child)["sha"], root_sha);
+    let rows = api.get(&format!("{child}/jobs"));
+    let mut names = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["name"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, expected_jobs);
+}

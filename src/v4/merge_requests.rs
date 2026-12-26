@@ -46,6 +46,7 @@ pub(super) struct Row {
     pub(super) description: String,
     pub(super) author: String,
     pub(super) author_id: i64,
+    author_bot: bool,
     pub(super) source_api_id: Option<i64>,
     pub(super) source_branch: String,
     pub(super) target_branch: String,
@@ -60,6 +61,7 @@ const FROM: &str = "FROM review_details r JOIN reviews timestamps ON timestamps.
         AND EXISTS(SELECT FROM forge_readable_projects(reviewer.username) visible WHERE visible.id=r.project_id)";
 const COLUMNS: &str = "EXISTS(SELECT FROM gitlab_review_approvals a WHERE a.review_id=r.id) AS has_imported_approvals,(SELECT p.api_id FROM review_sources s JOIN projects p ON p.id=s.source_project_id WHERE s.review_id=r.id) AS source_api_id, h.review_id IS NOT NULL AS historical,
     h.squash_sha AS historical_squash_sha,h.merge_sha AS historical_merge_sha,h.head_sha AS historical_head,h.merged_at AS historical_merged_at,timestamps.retarget_diff_refs,r.remove_source_branch,r.squash,forge_ready_title(r.title)<>r.title AS draft,r.id,r.api_id,r.iid,r.title,r.description,r.author,r.author_id,r.source_branch,r.target_branch,r.created_at,timestamps.updated_at,r.milestone,r.labels,r.assignee_id,r.assignee_name,assignee_user.display_name AS assignee_display_name,
+    (SELECT resource_bot FROM accounts WHERE api_id=r.author_id) AS author_bot,
     reviewer_user.username AS reviewer_name,reviewer_user.api_id AS reviewer_id,r.project_id";
 impl Row {
     pub(super) fn default_merge_commit_message(
@@ -130,6 +132,7 @@ impl Row {
                 status.state
             },
         );
+        body["author"]["bot"] = json!(self.author_bot);
         body["subscribed"] = json!(
             super::notifications::subscribed(
                 &app.db,
@@ -248,7 +251,12 @@ pub(super) async fn detail(
     headers: HeaderMap,
     Path((id, iid)): Path<(String, i64)>,
 ) -> WebResult<Json<Value>> {
-    let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let actor = super::viewer(&app, &headers).await?;
+    let project = match super::readable_project(&app, &actor, &id, true).await {
+        Err(error) if actor.is_empty() => return Err(super::project_error(error)),
+        result => result?,
+    };
+    let (project, repo) = super::open_repository(&app, actor, project)?;
     find_row(&app, project.id, iid)
         .await?
         .detail(&app, &project, &repo)
