@@ -150,6 +150,20 @@ impl Row {
             .await
             .map_err(internal)?;
         body["user"] = json!({"can_merge":can_merge});
+        // Reporter and higher can read pipeline metadata even when internal CI
+        // is disabled. A missing pipeline must not change who can read an object.
+        if body.get("head_pipeline").is_none()
+            && !self.historical
+            && self.source_api_id.is_none_or(|id| id == project.api_id)
+            && !repo.actor.is_empty()
+            && project.code_visible()
+            && project
+                .direct_level
+                .max(project.group_level)
+                .is_some_and(|level| level >= 20)
+        {
+            body["head_pipeline"] = Value::Null;
+        }
         Ok(Json(body))
     }
     pub(super) async fn status(&self, app: &App, repo: &Repo) -> WebResult<reviews::Status> {
