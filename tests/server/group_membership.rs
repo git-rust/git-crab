@@ -1,6 +1,27 @@
-use super::{Postgres, checked, request, serve};
+use super::{Api, GitAccount, Postgres, checked, request, serve};
 use serde_json::{Value, json};
 use std::{fs, process::Command};
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn private_group_members_include_the_user_profile_url() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let outsider = GitAccount::create(&db, root.path(), &base, "outsider");
+    let api = Api::new(&base, &owner);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Private group","path":"private-group","visibility":"private"}),
+    );
+    let path = format!("/api/v4/groups/{}/members", group["id"]);
+    Api::new(&base, &outsider).expect("GET", &path, None, 404);
+    let members = api.get(&path);
+    assert_eq!(members.as_array().unwrap().len(), 1);
+    assert_eq!(members[0]["username"], "owner");
+    assert_eq!(members[0]["web_url"], format!("{base}/owner"));
+}
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
