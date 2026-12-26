@@ -258,31 +258,36 @@ fn imports_account_snapshot_membership_and_restored_git_access() {
         ),
     )
     .unwrap();
-    let mut import_members = postgres.forge();
-    import_members.args([
-        "import-project-members",
-        "--owner",
-        "owner",
-        "--name",
-        "identity-test",
-        "--source-project",
-        "20",
-        "--source",
-    ]);
-    import_members.arg(&members).args(["--users"]).arg(&mapping);
+    let import_members = |db: &Postgres| {
+        let mut command = db.forge();
+        command.args([
+            "import-project-members",
+            "--owner",
+            "owner",
+            "--name",
+            "identity-test",
+            "--source-project",
+            "20",
+            "--source",
+        ]);
+        command.arg(&members).args(["--users"]).arg(&mapping);
+        command
+    };
     let member = format!("{grants}/{}", source_api.get("/api/v4/user")["id"]);
     let verify_grant = |api: Api<'_>| {
         let grant = api.get(&member);
         assert_eq!(grant["username"], username);
         assert_eq!(grant["access_level"], 20);
         assert_eq!(grant["created_at"], "2022-01-02T03:04:05.123Z");
+        assert!(grant.get("created_by").is_none());
         let kept = api.get(&existing);
         assert_eq!(kept["access_level"], 30);
         assert_eq!(kept["created_at"], local["created_at"]);
+        assert_eq!(kept["created_by"]["id"], local["created_by"]["id"]);
     };
-    checked(&mut import_members);
+    checked(&mut import_members(&postgres));
     verify_grant(owner_api);
-    checked(&mut import_members);
+    checked(&mut import_members(&postgres));
     verify_grant(owner_api);
     let tip = String::from_utf8(checked(source_account.git(root).args([
         "ls-remote",
@@ -318,7 +323,10 @@ fn imports_account_snapshot_membership_and_restored_git_access() {
     let restored_source = GitAccount::with_token(&restored, &base2, username, &token);
     let restored_api = Api::new(&base2, &restored_source);
     verify_profile(restored_api, Api::new(&base2, &owner));
-    verify_grant(Api::new(&base2, &owner));
+    let restored_owner = Api::new(&base2, &owner);
+    verify_grant(restored_owner);
+    checked(&mut import_members(&restored_db));
+    verify_grant(restored_owner);
     let recovered_origin = format!("{base2}/owner/identity-test.git");
     let recovered = String::from_utf8(checked(restored_source.git(&restored).args([
         "ls-remote",
@@ -331,6 +339,13 @@ fn imports_account_snapshot_membership_and_restored_git_access() {
     .unwrap()
     .to_owned();
     assert_eq!(recovered, tip);
+
+    let edited = restored_owner.put(&member, json!({"access_level":30}));
+    checked(&mut import_members(&restored_db));
+    assert_eq!(restored_owner.get(&member), edited);
+    restored_owner.expect("DELETE", &member, None, 204);
+    checked(&mut import_members(&restored_db));
+    restored_owner.expect("GET", &member, None, 404);
 }
 
 #[test]
@@ -354,4 +369,97 @@ fn equal_source_ids_of_two_instances_stay_distinct() {
         assert_eq!(import("ce-lab", "first-user"), "7\tfirst-user\n");
         assert_eq!(import("ce.lab_2", "second-user"), "7\tsecond-user\n");
     }
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn project_membership_dates_survive_upgrade_and_require_the_same_source_on_replay() {
+    use sqlx::{Connection, PgConnection};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut older = gitcrab_schema::migrator();
+    older.migrations.to_mut().retain(|m| m.version < 365);
+    older.run(&mut conn).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO accounts(username,token_digest) SELECT name,sha256(name::bytea)
+            FROM (VALUES ('owner'),('legacy'),('renewed'),('fresh')) AS u(name);
+         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
+         INSERT INTO members(project_id,username,role,created_at)
+            SELECT id,'legacy','writer','2021-01-01T00:00:00Z' FROM projects;
+         INSERT INTO gitlab_member_imports(project_id,source_container,source_member,source_user,username,access_level)
+            SELECT id,20,1,1,'legacy',20 FROM projects;
+         INSERT INTO members(project_id,username,role,created_at,created_by_id,expires_at)
+            SELECT p.id,'renewed','writer','2001-01-01T00:00:00Z',a.api_id,'2002-01-01'
+            FROM projects p CROSS JOIN accounts a WHERE a.username='owner';",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+
+    let mapping = root.path().join("users.tsv");
+    fs::write(&mapping, "1\tlegacy\n2\trenewed\n3\tfresh\n").unwrap();
+    let source = root.path().join("members.ndjson");
+    let mut command = db.forge();
+    command.args([
+        "import-project-members",
+        "--owner",
+        "owner",
+        "--name",
+        "fixture",
+        "--source-project",
+        "20",
+        "--source",
+    ]);
+    command.arg(&source).arg("--users").arg(&mapping);
+    let write = |date: Value| {
+        let grant = |id| {
+            json!({"source_type":"Project","source_id":20,"id":id,"user_id":id,"access_level":20})
+        };
+        let mut dated = grant(2);
+        dated["created_at"] = date;
+        fs::write(&source, format!("{}\n{}\n{dated}\n", grant(1), grant(3))).unwrap();
+    };
+    write(json!("2022-02-31T12:34:56Z"));
+    let invalid = command.output().unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("membership creation timestamp"));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM gitlab_member_imports")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+
+    write(json!("2022-01-02T03:04:05.123456Z"));
+    checked(&mut command);
+    write(json!("2022-01-02T05:04:05.123456+02:00"));
+    checked(&mut command);
+    for (date, reason) in [
+        (json!("2022-01-02T03:04:05.123457Z"), "changed since import"),
+        (Value::Null, "changed since import"),
+        (json!("not a date"), "membership creation timestamp"),
+        (json!("2022-01-02T03:04:05.1234567Z"), "microsecond precision"),
+        (json!("2022-01-02T03:04:05.1234560001Z"), "microsecond precision"),
+    ] {
+        write(date);
+        let replay = command.output().unwrap();
+        assert!(!replay.status.success());
+        assert!(String::from_utf8_lossy(&replay.stderr).contains(reason));
+    }
+    let intact: bool = sqlx::query_scalar(
+        "SELECT count(*)=3 AND bool_and(CASE m.username
+            WHEN 'legacy' THEN m.created_at='2021-01-01T00:00:00Z' AND m.role='writer'
+                AND x.source_created_at IS NULL
+            WHEN 'renewed' THEN m.created_at='2022-01-02T03:04:05.123456Z' AND m.role='reader'
+                AND m.created_by_id IS NULL AND m.expires_at IS NULL
+                AND x.source_created_at IS NOT DISTINCT FROM m.created_at
+            WHEN 'fresh' THEN m.created_at IS NOT NULL AND m.role='reader'
+                AND x.source_created_at IS NULL
+            ELSE false END)
+         FROM members m JOIN gitlab_member_imports x USING (project_id,username)",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(intact);
 }

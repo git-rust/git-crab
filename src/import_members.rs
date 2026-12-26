@@ -112,19 +112,38 @@ impl Export {
         })
     }
 }
+/// Parse only eligible project grants. Group exports and skipped rows may carry unrelated metadata.
+pub(crate) fn project_created_at(value: Option<&Value>) -> Result<Option<DateTime<Utc>>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let invalid = "expected a GitLab project membership creation timestamp";
+    let text = value.as_str().context(invalid)?;
+    let instant = DateTime::parse_from_rfc3339(text)
+        .context(invalid)?
+        .with_timezone(&Utc);
+    // Chrono discards digits past nanoseconds. Inspect the input before comparing receipts.
+    let extra_precision = text.split_once('.').is_some_and(|(_, fraction)| {
+        fraction
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .skip(6)
+            .any(|digit| digit != b'0')
+    });
+    ensure!(
+        instant.timestamp_subsec_nanos() < 1_000_000_000 && !extra_precision,
+        "membership creation time must have PostgreSQL microsecond precision"
+    );
+    Ok(Some(instant))
+}
+
 enum Candidate {
     Restricted {
         /// The source user, if this grant belongs to the owner of a personal project.
         personal_owner: Option<i64>,
     },
     Unmapped(i64),
-    Mapped {
-        source_user: i64,
-        username: String,
-        level: i32,
-        created_at: Option<Value>,
-        expires_at: Option<NaiveDate>,
-    },
+    Mapped(Grant),
 }
 /// A direct membership that the importers can apply.
 #[derive(PartialEq, Eq, sqlx::FromRow)]
@@ -133,6 +152,7 @@ pub(crate) struct Grant {
     pub username: String,
     pub access_level: i32,
     pub expires_at: Option<NaiveDate>,
+    pub source_created_at: Option<DateTime<Utc>>,
 }
 #[derive(Default)]
 pub struct Batch {
@@ -183,11 +203,15 @@ impl Batch {
                 restricted
             } else if let (Some(source_user), Some(level)) = (member.user_id, member.access_level) {
                 match users.get(&source_user) {
-                    Some(user) => Candidate::Mapped {
+                    Some(user) => Candidate::Mapped(Grant {
                         source_user,
                         username: user.clone(),
-                        level,
-                        created_at: member.created_at,
+                        access_level: level,
+                        source_created_at: if group {
+                            None
+                        } else {
+                            project_created_at(member.created_at.as_ref())?
+                        },
                         expires_at: member
                             .expires_at
                             .map(serde_json::from_value)
@@ -195,7 +219,7 @@ impl Batch {
                             .context(
                                 "expected a GitLab membership expiration date in YYYY-MM-DD format",
                             )?,
-                    },
+                    }),
                     None => Candidate::Unmapped(source_user),
                 }
             } else {
@@ -218,7 +242,7 @@ impl Batch {
             .filter_map(|(&id, candidate)| match candidate {
                 Candidate::Restricted { .. } => Some((id, None)),
                 Candidate::Unmapped(user) => Some((id, Some(*user))),
-                Candidate::Mapped { .. } => None,
+                Candidate::Mapped(_) => None,
             })
     }
 
@@ -227,21 +251,7 @@ impl Batch {
         self.entries
             .into_iter()
             .filter_map(|(id, candidate)| match candidate {
-                Candidate::Mapped {
-                    source_user,
-                    username,
-                    level,
-                    expires_at,
-                    ..
-                } => Some((
-                    id,
-                    Grant {
-                        source_user,
-                        username,
-                        access_level: level,
-                        expires_at,
-                    },
-                )),
+                Candidate::Mapped(grant) => Some((id, grant)),
                 Candidate::Restricted { .. } | Candidate::Unmapped(_) => None,
             })
             .collect()
@@ -292,17 +302,15 @@ pub async fn apply(
     struct Receipt {
         source_member: i64,
         source_container: i64,
-        source_user: i64,
-        username: String,
-        access_level: i32,
-        expires_at: Option<NaiveDate>,
+        #[sqlx(flatten)]
+        grant: Grant,
     }
     let today: NaiveDate =
         sqlx::query_scalar("SELECT (statement_timestamp() AT TIME ZONE 'UTC')::date")
             .fetch_one(&mut *conn)
             .await?;
     let receipts: Vec<Receipt> = sqlx::query_as(
-        "SELECT source_member,source_container,source_user,username,access_level,expires_at
+        "SELECT source_member,source_container,source_user,username,access_level,expires_at,source_created_at
          FROM gitlab_member_imports WHERE namespace_id=$1 OR project_id=$2",
     )
     .bind(group)
@@ -315,11 +323,11 @@ pub async fn apply(
             receipt.source_container == source,
             "target already has memberships from a different source"
         );
-        previous.insert(receipt.source_member, receipt);
+        previous.insert(receipt.source_member, receipt.grant);
     }
     report.foreign += batch.foreign.len();
     for (member, candidate) in batch.entries {
-        let (user, name, level, expires_at, created_at) = match candidate {
+        let grant = match candidate {
             Candidate::Restricted { .. } => {
                 ensure!(
                     !previous.contains_key(&member),
@@ -332,27 +340,23 @@ pub async fn apply(
                 report.unmapped += 1;
                 continue;
             }
-            Candidate::Mapped {
-                source_user,
-                username,
-                level,
-                expires_at,
-                created_at,
-            } => (source_user, username, level, expires_at, created_at),
+            Candidate::Mapped(grant) => grant,
         };
         if let Some(old) = previous.get(&member) {
             ensure!(
-                (
-                    old.source_user,
-                    &old.username,
-                    old.access_level,
-                    old.expires_at
-                ) == (user, &name, level, expires_at),
+                old == &grant,
                 "membership {member} changed since import; review the local grant"
             );
             report.previous += 1;
             continue;
         }
+        let Grant {
+            source_user: user,
+            username: name,
+            access_level: level,
+            expires_at,
+            source_created_at: created_at,
+        } = grant;
         if expires_at.is_some_and(|day| day <= today) {
             report.expired += 1;
             continue;
@@ -364,21 +368,32 @@ pub async fn apply(
                 .bind(id).bind(&name).bind(level).bind(expires_at).execute(&mut *conn).await?,
             Target::Project(id)=>{
                 let role=match level {20=>"reader",30=>"writer",40=>"maintainer",_=>bail!("unsupported project level")};
-                // Receipts do not store creation time. Keep local dates on retries and conflicts.
-                let created_at = created_at
-                    .map(serde_json::from_value::<DateTime<Utc>>)
-                    .transpose()
-                    .context("expected a GitLab project membership creation timestamp")?;
                 sqlx::query("INSERT INTO members(project_id,username,role,expires_at,created_at)
                     SELECT $1,$2,$3,$4,coalesce($5,statement_timestamp())
                     WHERE NOT EXISTS(SELECT FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1 AND n.personal_owner=$2)
-                    ON CONFLICT(project_id,username) DO UPDATE SET role=excluded.role,expires_at=excluded.expires_at,created_by_id=NULL
+                    ON CONFLICT(project_id,username) DO UPDATE SET role=excluded.role,expires_at=excluded.expires_at,
+                        created_at=excluded.created_at,created_by_id=NULL
                     WHERE NOT forge_membership_active(members.expires_at)")
                     .bind(id).bind(&name).bind(role).bind(expires_at).bind(created_at).execute(&mut *conn).await?
             }
         };
-        sqlx::query("INSERT INTO gitlab_member_imports(namespace_id,project_id,source_container,source_member,source_user,username,access_level,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(group).bind(project).bind(source).bind(member).bind(user).bind(&name).bind(level).bind(expires_at).execute(&mut *conn).await.context("record mapped membership; each local account must have one source membership per target")?;
+        sqlx::query(
+            "INSERT INTO gitlab_member_imports(namespace_id,project_id,source_container,
+                source_member,source_user,username,access_level,expires_at,source_created_at)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        )
+        .bind(group)
+        .bind(project)
+        .bind(source)
+        .bind(member)
+        .bind(user)
+        .bind(&name)
+        .bind(level)
+        .bind(expires_at)
+        .bind(created_at)
+        .execute(&mut *conn)
+        .await
+        .context("record mapped membership; each local account must have one source membership per target")?;
         if added.rows_affected() == 1 {
             report.imported += 1;
         } else {
@@ -438,11 +453,12 @@ pub(crate) async fn reconcile(
     #[derive(sqlx::FromRow)]
     struct Row {
         source_member: i64,
-        source_user: i64,
-        username: String,
+        #[sqlx(flatten)]
+        grant: Grant,
         account: i64,
+        created_at: Option<DateTime<Utc>>,
         level: Option<i32>,
-        expires_at: Option<NaiveDate>,
+        live_expires_at: Option<NaiveDate>,
     }
     let parsed = filtered_mapping(db, users, false).await.and_then(|users| {
         let batch = Batch::read(source, project, false, &users, &mut Budget::default())?;
@@ -468,7 +484,8 @@ pub(crate) async fn reconcile(
     .fetch_one(&mut *db)
     .await?;
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT x.source_member,x.source_user,x.username,a.api_id AS account,m.expires_at,
+        "SELECT x.source_member,x.source_user,x.username,x.access_level,x.expires_at,x.source_created_at,
+                a.api_id AS account,m.created_at,m.expires_at AS live_expires_at,
                 CASE m.role WHEN 'reader' THEN 20 WHEN 'writer' THEN 30 WHEN 'maintainer' THEN 40 END level
          FROM gitlab_member_imports x JOIN accounts a ON a.username=x.username
          LEFT JOIN members m ON m.project_id=x.project_id AND m.username=x.username
@@ -493,22 +510,18 @@ pub(crate) async fn reconcile(
                 }
             }
             Candidate::Unmapped(_) => (Action::Unsupported, UNMAPPED_USER),
-            Candidate::Mapped { expires_at, .. }
-                if expires_at.is_some_and(|day| day <= today) && !rows.contains_key(&id) =>
+            Candidate::Mapped(grant)
+                if grant.expires_at.is_some_and(|day| day <= today) && !rows.contains_key(&id) =>
             {
                 (Action::Skipped, "source_membership_expired")
             }
-            Candidate::Mapped {
-                source_user,
-                username,
-                level,
-                expires_at,
-                ..
-            } => {
+            Candidate::Mapped(grant) => {
                 let receipt = rows.remove(&id).map(|row| Receipt {
-                    source_matches: (row.source_user, &row.username) == (source_user, &username),
+                    source_matches: row.grant == grant,
                     live: row.level.map(|live| {
-                        let matches = (live, row.expires_at) == (level, expires_at);
+                        let matches = live == grant.access_level
+                            && row.live_expires_at == grant.expires_at
+                            && grant.source_created_at.is_none_or(|date| Some(date) == row.created_at);
                         (import_outcomes::Target::new(row.account, None), matches)
                     }),
                 });
