@@ -173,6 +173,9 @@ def exercise(root, browser):
             assert raw(base,target+"from-job",job=credential)==(200,b"job")
             api(base,f"{scope}/jobs/{job['id']}/cancel","POST",status=201)
             assert raw(base,target+"from-job",job=credential)[0] in (401,403,404)
+        # A fresh server must reproduce the file-ID map, including the shared filename.
+        with smoke.application(original,env) as base:
+            check_blobs(base,scope,snapshots,pkg)
         smoke.run(smoke.BINARY,"backup","--repos",original/"repos","--destination",backup,env=env)
         smoke.run(smoke.BINARY,"verify-backup","--source",backup,"--git-fsck",env=env)
     with smoke.cluster(restored,env) as db:
@@ -183,7 +186,14 @@ def exercise(root, browser):
             assert raw(base,public_scope)==(200,b"release notes")
             assert raw(base,target+"from-job",job=credential)[0] in (401,403,404)
             assert raw(base,target+"after-restore","writer","PUT",b"new")[0]==403
-    print("PASS: public and private access, six simultaneous uploads, file IDs and bytes, live role and job-token expiry, verified offline restore")
+            assert smoke.api(base, member + "reader", smoke.auth("owner", tokens["owner"]), "DELETE")[0] == 204
+            for file_id, expected in snapshots.items():
+                path = f"{scope}/packages/{pkg}/package_files/{file_id}/download"
+                assert raw(base, path, "reader")[0] in (403, 404)
+                assert raw(base, path, "owner") == (200, expected)
+            assert raw(base, target + "storage/archive.bin", "reader")[0] in (403, 404)
+            assert raw(base, target + "storage/archive.bin", "owner") == (200, stored)
+    print("PASS: public and private access, six simultaneous uploads, file IDs and bytes, live role and job-token expiry, verified offline restore and membership removal")
     if browser:
         print("PASS: Chromium followed the package permalink and downloaded the exact nested binary")
 

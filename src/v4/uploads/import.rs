@@ -2,6 +2,7 @@ mod metadata;
 
 use super::storage::{LIMIT, Writer};
 use anyhow::{Context, Result, ensure};
+use futures_util::TryStreamExt;
 use rustix::fs::{Dir, Mode, OFlags, openat};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -45,6 +46,58 @@ fn child(parent: &File, name: &str, kind: OFlags) -> Result<File> {
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK | kind,
         Mode::empty(),
     )?))
+}
+
+/// A receipt proves which snapshot was imported. Re-read the stored chunks
+/// before reporting a match, even when the cached checksum is unchanged.
+async fn verify_stored(
+    db: &mut sqlx::PgConnection,
+    project: Uuid,
+    id: i64,
+    secret: &str,
+    name: &str,
+    size: u64,
+    digest: &[u8],
+) -> Result<()> {
+    let header: Vec<u8> = sqlx::query_scalar(
+        "SELECT file_header FROM project_uploads
+         WHERE id=$1 AND project_id=$2 AND secret=$3 AND filename=$4 AND size=$5 AND sha256=$6
+         FOR SHARE",
+    )
+    .bind(id)
+    .bind(project)
+    .bind(secret)
+    .bind(name)
+    .bind(size as i64)
+    .bind(digest)
+    .fetch_optional(&mut *db)
+    .await?
+    .context("stored upload metadata differs from the export")?;
+    let mut rows = sqlx::query_as::<_, (i32, Vec<u8>)>(
+        "SELECT chunk_no,contents FROM project_upload_chunks
+         WHERE upload_id=$1 ORDER BY chunk_no FOR SHARE",
+    )
+    .bind(id)
+    .fetch(db);
+    let mut hash = Sha256::new();
+    let mut prefix = Vec::with_capacity(16);
+    let mut bytes = 0;
+    let mut next = 0;
+    while let Some((number, chunk)) = rows.try_next().await? {
+        bytes += chunk.len() as u64;
+        ensure!(
+            bytes <= size && number == next,
+            "stored upload chunk sequence differs from the export"
+        );
+        next += 1;
+        prefix.extend_from_slice(&chunk[..chunk.len().min(16 - prefix.len())]);
+        hash.update(chunk);
+    }
+    ensure!(
+        bytes == size && prefix == header && hash.finalize().as_slice() == digest,
+        "stored upload bytes differ from the export"
+    );
+    Ok(())
 }
 
 pub(crate) async fn run(db: &PgPool, opts: Options) -> Result<()> {
@@ -114,7 +167,8 @@ pub(crate) async fn run(db: &PgPool, opts: Options) -> Result<()> {
                     count <= LIMIT as u64 && hash.finalize().as_slice() == expected,
                     "Previously imported attachment differs from export"
                 );
-                if id.is_some() {
+                if let Some(id) = id {
+                    verify_stored(&mut tx, project, id, &secret, &name, count, &expected).await?;
                     matched += 1
                 } else {
                     deleted += 1

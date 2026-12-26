@@ -24,17 +24,34 @@ pub fn mapping(path: &Path) -> Result<BTreeMap<i64, String>> {
     Ok(users)
 }
 
-/// The mapping without accounts that exist only as authors. They must not receive access.
+/// Filter both source restrictions and current local blocks before granting
+/// access. The read-only reconciliation transaction uses its own snapshot.
 pub(crate) async fn access_mapping(
     conn: &mut PgConnection,
     path: &Path,
 ) -> Result<BTreeMap<i64, String>> {
+    filtered_mapping(conn, path, true).await
+}
+
+async fn filtered_mapping(
+    conn: &mut PgConnection,
+    path: &Path,
+    granting: bool,
+) -> Result<BTreeMap<i64, String>> {
     let mut users = mapping(path)?;
-    let restricted: Vec<String> =
-        sqlx::query_scalar("SELECT username FROM gitlab_account_imports WHERE restricted")
-            .fetch_all(conn)
-            .await?;
-    let restricted: BTreeSet<_> = restricted.into_iter().collect();
+    let lock = if granting { "FOR SHARE" } else { "" };
+    let accounts: Vec<(String, bool)> = sqlx::query_as(&format!(
+        "SELECT a.username,a.blocked OR EXISTS(SELECT FROM gitlab_account_imports i
+            WHERE i.username=a.username AND i.restricted)
+         FROM accounts a WHERE a.username=ANY($1) ORDER BY a.username {lock}"
+    ))
+    .bind(users.values().cloned().collect::<Vec<_>>())
+    .fetch_all(conn)
+    .await?;
+    let restricted: BTreeSet<_> = accounts
+        .into_iter()
+        .filter_map(|(name, denied)| denied.then_some(name))
+        .collect();
     users.retain(|_, username| !restricted.contains(username));
     Ok(users)
 }
@@ -416,7 +433,7 @@ pub(crate) async fn reconcile(
         level: Option<i32>,
         expires_at: Option<NaiveDate>,
     }
-    let parsed = access_mapping(db, users).await.and_then(|users| {
+    let parsed = filtered_mapping(db, users, false).await.and_then(|users| {
         let batch = Batch::read(source, project, false, &users, &mut Budget::default())?;
         Ok((users, batch))
     });
