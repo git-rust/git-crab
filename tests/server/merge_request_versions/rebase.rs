@@ -121,6 +121,8 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                 let endpoint = format!("{}{path}/rebase", client.scope);
                 api(base, &endpoint, peer, "PUT", None, 404);
                 assert_eq!(client.status(&path)["rebase_in_progress"], false);
+                let case = if conflict { "conflict" } else { "clean" };
+                println!("\nCE_CASE rebase.{case}-denied");
                 client.enqueue(&path, true);
                 if conflict {
                     let failed = client.finish(&path);
@@ -134,6 +136,7 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                 } else {
                     client.verify_change(&path, &source, &target);
                 }
+                println!("\nCE_CASE rebase.{case}");
             },
         );
     }

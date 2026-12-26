@@ -4,6 +4,29 @@ Run commands from the GitCrab root. Use a clean checkout of [GitLab FOSS CE 19.6
 
 For clean instances, bidirectional PostgreSQL and Git storage exchange, and a per-case report, see the [direct database benchmark](db_swap/README.md).
 
+## Manual isolated profiles
+
+Run the [isolated CE compatibility workflow](../../.github/workflows/paired-ce.yml)
+manually on `main`. It accepts no address or credentials. Each matrix job starts
+a separate pinned CE 19.6.2 instance on an internal network through the
+[rollback lab](../../deploy/ce_lab.py). The runner reaches it over a private
+loopback relay. The job creates its own accounts and projects, disables
+outgoing mail and removes its own Compose resources at the end. Use the job
+summary lines to check the candidate revision, binary digest, actual case
+counts and the last confirmed stage. Raw logs and responses stay private.
+
+- `readme` runs the API contract and then the Chromium contract on both
+  systems. There are five API checkpoints per side and an additional
+  GitCrab activity check. Each browser has seven checkpoints including
+  signed-out and reporter navigation, private content and revocation.
+- `rebase` runs the exact paired Rust test on each side. Both the clean
+  and conflicting branch histories must reject the outsider before the
+  owner attempts a rebase. All four checkpoints must be present.
+
+Run `python3 -B deploy/test-ce-profiles.py` and
+`python3 -B deploy/test-rollback-evidence.py` to check the guards offline.
+These checks do not start a lab or provide CE evidence.
+
 ## Set up the CE helpers
 
 GitCrab builds and runs without Ruby. REST schema checks, Rails exports, the named QA launcher, Gitaly labs and exchange rehearsals use [git-crab-compat](https://github.com/git-rust/git-crab-compat). Fetch the pinned revision before running them and repeat after switching GitCrab revisions.
