@@ -20,7 +20,23 @@ pub(crate) enum Access {
 
 pub(crate) async fn prepare(db: &PgPool, access: Access) -> Result<()> {
     match access {
-        Access::Migrate => Ok(MIGRATOR.run(db).await?),
+        Access::Migrate => {
+            // SQLx creates its ledger before running migration 1. Its transaction
+            // cannot undo that write if an existing CE table conflicts.
+            let mut conn = db.acquire().await?;
+            let foreign: bool = sqlx::query_scalar(
+                "SELECT to_regclass('_sqlx_migrations') IS NULL AND
+                 (to_regclass('projects') IS NOT NULL OR to_regclass('accounts') IS NOT NULL
+                  OR to_regclass('members') IS NOT NULL)",
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+            ensure!(
+                !foreign,
+                "not a GitCrab database: existing tables conflict with initial migration"
+            );
+            Ok(MIGRATOR.run(&mut *conn).await?)
+        }
         Access::RequireCurrent => require_current(db).await,
         Access::Unmanaged => Ok(()),
     }

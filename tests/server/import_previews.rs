@@ -123,6 +123,42 @@ fn read_only_commands(root: &Path) -> Vec<Vec<String>> {
     ]
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn foreign_database_rejected_before_migration_table_creation() {
+    for command in ["serve", "create-user"] {
+        let root = tempfile::tempdir().unwrap();
+        let db = Postgres::start(root.path());
+        sql(
+            &db,
+            "CREATE TABLE projects(id bigint PRIMARY KEY); INSERT INTO projects VALUES (42)",
+        );
+        let before = database(&db);
+        for _ in 0..2 {
+            let mut invocation = db.forge();
+            invocation.arg(command);
+            if command == "serve" {
+                invocation
+                    .args([
+                        "--listen",
+                        "127.0.0.1:0",
+                        "--ssh-listen",
+                        "127.0.0.1:0",
+                        "--repos",
+                    ])
+                    .arg(root.path().join("repos"));
+            } else {
+                invocation.arg("alice");
+            }
+            rejected(&invocation.output().unwrap(), "not a GitCrab database");
+            assert!(
+                database(&db) == before,
+                "{command} changed a foreign database"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
 async fn read_only_commands_never_create_or_upgrade_a_schema() {
