@@ -1,0 +1,39 @@
+name: Isolated native CE QA and REST schemas
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the reviewed source and evidence guards offline
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          python3 -B tests/compat/test_qa_report.py
+          python3 -B deploy/test-ce-native-qa.py
+      - name: Build this checkout's candidate
+        run: cargo build --locked --package forge-server --bin forge-server
+      - name: Prepare the locked QA and schema tools before starting CE
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libyaml-dev libssl-dev libffi-dev libgmp-dev libpq-dev libcurl4-openssl-dev zlib1g-dev
+          bash deploy/prepare-ce-qa.sh native
+      - name: Run stock RSpec and REST validation against both private targets
+        run: |
+          export PATH="$RUNNER_TEMP/paired-native/ruby/bin:/usr/lib/postgresql/16/bin:$PATH"
+          python3 -B deploy/ce_native_qa.py
