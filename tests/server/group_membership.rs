@@ -24,6 +24,55 @@ fn private_group_members_include_the_user_profile_url() {
 }
 
 #[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn direct_group_members_show_the_original_grant_date() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let api = Api::new(&base, &owner);
+    let other = Api::new(&base, &reader);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Private group","path":"private-group","visibility":"private"}),
+    );
+    let members = format!("/api/v4/groups/{}/members", group["id"]);
+    other.expect("GET", &members, None, 404);
+    let id = other.get("/api/v4/user")["id"].clone();
+    let path = format!("{members}/{id}");
+    let grant = api.post(&members, json!({"user_id":id,"access_level":20}));
+    assert!(grant["created_at"].is_string());
+    assert_eq!(api.get(&path)["created_at"], grant["created_at"]);
+
+    checked(Command::new("psql").args([
+        "-Xq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        "UPDATE group_members SET created_at='2022-01-02T05:04:05.123456+02:00' WHERE username='reader'",
+    ]));
+    let expected = "2022-01-02T03:04:05.123Z";
+    let listed = api.get(&format!("{members}?query=reader&per_page=1"));
+    assert_eq!(listed[0]["id"], id);
+    assert_eq!(listed[0]["created_at"], expected);
+    other.expect("PUT", &path, Some(json!({"access_level":40})), 403);
+    let saved = api.get(&path);
+    assert_eq!(saved["access_level"], 20);
+    assert_eq!(saved["created_at"], expected);
+    let updated = api.put(&path, json!({"access_level":30,"expires_at":"2099-01-01"}));
+    assert_eq!(updated["created_at"], expected);
+    assert_eq!(updated["expires_at"], "2099-01-01");
+    assert_eq!(api.get(&path), updated);
+    assert!(
+        api.get(&format!("{members}/all/{id}"))
+            .get("created_at")
+            .is_none()
+    );
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_member_dates_follow_direct_and_inherited_grants() {
     let root = tempfile::tempdir().unwrap();
