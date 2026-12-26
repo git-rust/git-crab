@@ -167,6 +167,22 @@ python3 tests/import_ssh_keys.py --synthetic
 cargo test --locked --test server -- --ignored restricted_accounts::
 ```
 
+### Account profile example
+
+Start with the active synthetic account `profile-a` on GitLab FOSS CE 19.6.2 and a fresh GitCrab target. Configure the libpq service `ce_snapshot` for the source and `DATABASE_URL` for the separate target. In a private working directory, set `SCRIPTS` to the absolute path of the checkout’s `scripts` directory. Run the import twice and compare the mappings.
+
+```sh
+set -eu
+umask 077
+psql service=ce_snapshot -XAtq -v username=profile-a -f "$SCRIPTS/export-accounts.sql" > accounts.ndjson
+test -s accounts.ndjson
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > users.tsv
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > replay.tsv
+cmp users.tsv replay.tsv
+```
+
+Profile data can identify users. Protect the snapshot and mapping files. The exporter includes saved pronunciation, LinkedIn, Twitter, Discord, Bluesky, Mastodon, GitHub and ORCID values and omits these optional keys when empty. It exports a saved editor choice as `not_set`, `plain_text_editor` or `rich_text_editor` and omits `text_editor` for missing or unknown preferences. The importer validates these values when provisioning active accounts. Replaying a previous mapping preserves local edits, so repeating an old import cannot recover fields omitted from the original snapshot.
+
 ### Accounts and credentials
 
 Passwords, second factors and tokens stay on the source. Go through this list for the rehearsal and repeat it after the cutover and after each restore. Record names, counts and results only.
