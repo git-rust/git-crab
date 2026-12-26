@@ -1816,6 +1816,75 @@ pub(super) async fn load_list(
     })
 }
 
+/// A visible issue may have no closing reviews visible to this reader.
+pub(super) async fn closed_by(
+    State(app): State<App>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Path((id, iid)): Path<(String, i64)>,
+    Query(pagination): Query<Pagination>,
+) -> WebResult<Response> {
+    let actor = super::viewer(&app, &headers).await?;
+    let ctx = super::issues::Context::issue_reader_for(&app, actor, &id).await?;
+    let page = pagination.validate()?;
+    let mut tx = super::issues::snapshot(&app.db).await?;
+    let issue = ctx.readable_issue_id(&mut tx, iid).await?;
+    let project_id = ctx.project.id;
+    let available = if ctx.actor.is_empty() {
+        super::merge_request_access::anonymous_public_access(&mut tx, project_id).await?
+    } else {
+        super::merge_request_access::existing_access(&mut tx, project_id, &ctx.actor).await?
+    };
+    if !available || !ctx.project.code_visible() {
+        return page.response(&app.origin, &uri, Vec::<Value>::new(), 0);
+    }
+    // A settled merge uses only confirmed links. Mentions and issue text
+    // are not evidence of a closing relationship.
+    const CLOSING: &str = "WHERE r.project_id=$1 AND forge_repository_code_readable($1,$3)
+        AND r.id IN (
+            SELECT l.review_id FROM merge_closing_links l WHERE l.issue_id=$2
+            UNION
+            SELECT c.review_id FROM review_closing_candidates c
+            WHERE c.issue_id=$2 AND NOT EXISTS (
+                SELECT FROM review_activity a WHERE a.review_id=c.review_id AND a.action='accepted'
+            )
+        )";
+    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM reviews r {CLOSING}"))
+        .bind(project_id)
+        .bind(issue)
+        .bind(&ctx.actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+    if page.offset() >= total as u64 {
+        return page.response(&app.origin, &uri, Vec::<Value>::new(), total as u64);
+    }
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} {FROM} {CLOSING} ORDER BY r.api_id DESC LIMIT $4 OFFSET $5"
+    ))
+    .bind(project_id)
+    .bind(issue)
+    .bind(&ctx.actor)
+    .bind(i64::from(page.size))
+    .bind(page.offset() as i64)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    let (project, repo) = super::open_repository(&app, ctx.actor, ctx.project)?;
+    let states = states(&app.db, &repo).await?;
+    let items = list_items(
+        &app,
+        &project,
+        &repo,
+        &rows.iter().collect::<Vec<_>>(),
+        &states,
+        None,
+    )
+    .await?;
+    page.response(&app.origin, &uri, items, total as u64)
+}
+
 pub(super) async fn related(
     State(app): State<App>,
     headers: HeaderMap,
