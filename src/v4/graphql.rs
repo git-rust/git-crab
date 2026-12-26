@@ -232,6 +232,10 @@ struct Query;
 
 #[Object]
 impl Query {
+    async fn design_management(&self) -> work_items::detail::designs::DesignManagement {
+        work_items::detail::designs::DesignManagement
+    }
+
     async fn container_repository(
         &self,
         ctx: &Context<'_>,
@@ -3292,6 +3296,28 @@ impl Mutation {
         input: personal_access_tokens::PersonalAccessTokenRotateInput,
     ) -> Result<personal_access_tokens::PersonalAccessTokenRotatePayload> {
         personal_access_tokens::rotate(ctx, input).await
+    }
+
+    async fn create_image_diff_note(
+        &self,
+        ctx: &Context<'_>,
+        input: work_items::detail::notes::design::CreateImageDiffNoteInput,
+    ) -> Option<work_items::detail::notes::design::CreateImageDiffNotePayload> {
+        mutation_payload(
+            ctx,
+            work_items::detail::notes::design::create(ctx, input).await,
+        )
+    }
+
+    async fn reposition_image_diff_note(
+        &self,
+        ctx: &Context<'_>,
+        input: work_items::detail::notes::design::RepositionImageDiffNoteInput,
+    ) -> Option<work_items::detail::notes::design::RepositionImageDiffNotePayload> {
+        mutation_payload(
+            ctx,
+            work_items::detail::notes::design::reposition(ctx, input).await,
+        )
     }
 
     async fn design_management_upload(

@@ -1,3 +1,5 @@
+mod design_annotations;
+
 use super::{paired::with_project, request};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
