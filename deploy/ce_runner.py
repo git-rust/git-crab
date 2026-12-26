@@ -174,7 +174,7 @@ def queued(rows):
     return jobs
 
 
-def evidence(base, owner, peer, state):
+def evidence(base, owner, peer, state, *, converted):
     scope, sha, pipeline, jobs, runner, old, mask, archive, traces = state
     verify_credential(base, old, 403)
     row, = api(base, owner, scope + "/pipelines?sha=" + sha)
@@ -196,7 +196,13 @@ def evidence(base, owner, peer, state):
 
     for row in rows:
         check_job(row, row["name"])
+    # A missing or expired credential cannot establish a non-member's access.
+    status, profile = request(base, peer, "/api/v4/user")
+    require(status == 200 and json.loads(profile)["username"] == ("reader" if converted else "rollbackpeer"))
     require(request(base, peer, path)[0] == 404)
+    canceled = scope + f"/jobs/{jobs['untagged']}"
+    check_job(api(base, owner, canceled), "untagged")
+    require(request(base, peer, canceled)[0] == 404)
     result = {"pipeline_id": pipeline, "job_ids": jobs, "statuses": statuses}
     for job, marker in (("producer", "produced-"), ("consumer", "consumed-")):
         path = scope + f"/jobs/{jobs[job]}"
@@ -292,7 +298,7 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
         wait_for(lambda: api(base, owner, scope + f"/pipelines/{pipeline['id']}")["status"] == "canceled",
                  "canceled pipeline")
         state = scope, sha, pipeline["id"], jobs, runner, old, mask, policy.artifact, traces
-        return state, evidence(base, owner, peer, state), route, recovered
+        return state, evidence(base, owner, peer, state, converted=phase == "converted"), route, recovered
     except Exception:
         api(base, owner, route, "DELETE", expected=204)
         raise
@@ -395,7 +401,7 @@ def converted(directory, env, identity, source, archive, sha, archived, ce_runne
         with smoke.application(root, env, binary=BINARY) as base:
             for runner in ce_runners:
                 verify_credential(base, runner, 403)
-            require(evidence(base, owner, peer, state) == before)
+            require(evidence(base, owner, peer, state, converted=True) == before)
             require(archive_evidence(base, owner, peer, source, archive, converted=True, live=before) == archived)
             idle(base, state[4])
             api(base, owner, route, "DELETE", expected=204)

@@ -941,11 +941,14 @@ driver checks that the queues stay empty, the archived job cannot retry,
 and CE rejects both the drained registration and the worker registration
 when revoked. GitCrab must reject both registrations after import and
 again after restart. The restart must also preserve the job IDs, statuses,
-project and pipeline IDs, stages, tags, trace digests and artifact digests. The canceled untagged job must have no
-start time, Runner or Runner manager. The
-`archived_tag` report covers the single historical job. The top-level
-pipeline, job, delivery and trace recovery counts cover only the two new
-pushes. The converted inventory includes both pipelines and all four jobs.
+project and pipeline IDs, stages, tags, trace digests and artifact digests.
+On CE, after conversion and after restart, both the job list and the owner's
+job detail must show the untagged job as canceled with no start time,
+Runner or Runner manager. The non-member must read their own profile and
+receive 404 for that job. The `archived_tag` report covers the single
+historical job. The top-level pipeline, job, delivery and trace recovery
+counts cover only the two new pushes. The converted inventory includes
+both pipelines and all four jobs.
 
 Use `python3 -B deploy/test-ce-ci-history.py` and
 `python3 -B deploy/test-ce-runner.py` for offline controls. They

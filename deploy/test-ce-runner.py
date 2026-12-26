@@ -268,6 +268,9 @@ class Gate(unittest.TestCase):
         rows[2].update(runner=None, runner_manager=None, started_at=None)
         details = {str(row["id"]): deepcopy(row) | {"commit": {"id": SHA}, "runner": {"id": 9},
                    "runner_manager": {"version": "19.6.0", "system_id": "test"}} for row in rows[:2]}
+        details["15"] = deepcopy(rows[2])
+        profile = {"username": "reader"}
+        profile_status, canceled_access = 200, 404
         traces = {"producer": ("produced-" + SHA + "\ntest-value=[MASKED]\n").encode(),
                   "consumer": ("consumed-" + SHA + "\n").encode()}
         report = {name: sha256(trace).hexdigest() for name, trace in traces.items()}
@@ -284,18 +287,42 @@ class Gate(unittest.TestCase):
             return details[path.rsplit("/", 1)[1]]
 
         def request(base, token, path):
+            if path == "/api/v4/user":
+                self.assertEqual(token, "outsider")
+                return profile_status, json.dumps(profile).encode()
             if token == "outsider":
+                if path == "/api/v4/projects/8/jobs/15":
+                    return canceled_access, b""
                 return 404, b""
             if path.endswith("/artifacts"):
                 return 200, archive.getvalue()
             return 200, traces["producer" if "/jobs/13/" in path else "consumer"]
 
+        def inspect(*, converted=True):
+            return lab.evidence(BASE, "owner", "outsider", state, converted=converted)
+
         with patch.object(lab, "verify_credential"), patch.object(lab, "api", side_effect=api), \
                 patch.object(lab, "request", side_effect=request):
-            result = lab.evidence(BASE, "owner", "outsider", state)
+            result = inspect()
             self.assertEqual(result["job_ids"], jobs)
             self.assertEqual(result["artifact"], sha256(archive.getvalue()).hexdigest())
+            with self.subTest(converted=False, username="reader"), self.assertRaises(ValueError):
+                inspect(converted=False)
+            with patch.dict(profile, username="rollbackpeer"):
+                self.assertEqual(inspect(converted=False), result)
+            profile_status = 401
+            with self.subTest(profile_status=profile_status), self.assertRaises(ValueError):
+                inspect()
+            profile_status = 200
+            for canceled_access in (200, 401, 403):
+                with self.subTest(canceled_access=canceled_access), self.assertRaises(ValueError):
+                    inspect()
+            canceled_access = 404
             for row, field, changed in (
+                    (profile, "username", "root"), (profile, "username", "rollbackpeer"),
+                    (details["15"], "status", "running"), (details["15"], "id", 13),
+                    (details["15"], "runner", {"id": 9}), (details["15"], "runner_manager", {"id": 1}),
+                    (details["15"], "started_at", "started"), (details["15"]["pipeline"], "id", 12),
                     (details["13"], "id", 14), (details["14"], "name", "producer"),
                     (details["14"], "status", "running"), (details["13"]["pipeline"], "id", 12),
                     (rows[0]["pipeline"], "sha", "f" * 40), (rows[0]["pipeline"], "project_id", 7),
@@ -303,18 +330,18 @@ class Gate(unittest.TestCase):
                     (rows[2], "tag_list", [lab.TAG]), (rows[2], "runner", {"id": 9}),
                     (rows[2], "runner_manager", {"system_id": "test"}), (rows[2], "started_at", "started")):
                 with self.subTest(field=field), patch.dict(row, {field: changed}), self.assertRaises(ValueError):
-                    lab.evidence(BASE, "owner", "outsider", state)
+                    inspect()
             live["status"] = "running"
             with self.assertRaises(ValueError):
-                lab.evidence(BASE, "owner", "outsider", state)
+                inspect()
             live["status"] = "canceled"
             traces["producer"] += b"extra bytes"
             with self.assertRaises(ValueError):
-                lab.evidence(BASE, "owner", "outsider", state)
+                inspect()
             report["producer"] = sha256(traces["producer"]).hexdigest()
             rows.append(rows[0])
             with self.assertRaises(ValueError):
-                lab.evidence(BASE, "owner", "outsider", state)
+                inspect()
 
     def test_history_stays_distinct_from_the_followup_push(self):
         saved = {"id": 9, "iid": 3, "project_id": 8, "sha": "c" * 40, "ref": lab.history.TAG,
