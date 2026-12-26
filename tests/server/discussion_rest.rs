@@ -23,6 +23,76 @@ fn with_project(run: impl FnOnce(Api, Api, &str)) {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn native_mr_preserves_an_omitted_description_until_text_is_supplied() {
+    with_project(|owner, reader, project| {
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let list = format!("{project}/merge_requests");
+        let create = |branch: &str, description: Option<&str>| {
+            owner.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":branch,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":"work","content":branch}]
+                }),
+            );
+            let mut params =
+                json!({"title":"Review","source_branch":branch,"target_branch":"main"});
+            if let Some(text) = description {
+                params["description"] = json!(text);
+            }
+            owner.post(&list, params)
+        };
+        let mr = create("topic", None);
+        let path = format!("{list}/{}", mr["iid"]);
+        let check = |row: &Value, expected: Value| {
+            assert_eq!(row.get("description"), Some(&expected));
+            let items = reader.get(&format!("{list}?scope=all&state=all"));
+            let hit = items
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == mr["id"])
+                .unwrap();
+            assert_eq!(hit.get("description"), Some(&expected));
+            for api in [owner, reader, owner] {
+                assert_eq!(api.get(&path).get("description"), Some(&expected));
+            }
+        };
+        check(&mr, Value::Null);
+        check(
+            &owner.put(&path, json!({"state_event":"close"})),
+            Value::Null,
+        );
+        check(
+            &owner.put(&path, json!({"state_event":"reopen"})),
+            Value::Null,
+        );
+        check(&owner.put(&path, json!({"title":"New title"})), Value::Null);
+        check(
+            &owner.put(&path, json!({"description":"Initial review"})),
+            json!("Initial review"),
+        );
+        check(
+            &owner.put(&path, json!({"title":"Other title"})),
+            json!("Initial review"),
+        );
+        check(&owner.put(&path, json!({"description":""})), json!(""));
+        let empty = create("empty", Some(""));
+        assert_eq!(empty.get("description"), Some(&json!("")));
+        assert_eq!(
+            reader
+                .get(&format!("{list}/{}", empty["iid"]))
+                .get("description"),
+            Some(&json!(""))
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn native_merge_request_reports_origin_across_state_changes() {
     with_project(|owner, reader, project| {
         owner.post(
