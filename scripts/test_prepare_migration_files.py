@@ -116,15 +116,15 @@ class Rehearsal(unittest.TestCase):
             row = json.loads(line)
             self.assertEqual(row['id'], number)
             self.assertEqual(row['source_metadata_sha256'], expected)
-            self.assertFalse('secret' in row)
+            self.assertNotIn('secret', row)
         self.assertEqual(len(rows), 2)
         for original in self.metadata['uploads']:
             token = original['secret']
-            self.assertTrue(token in frozen.read_text())
+            self.assertIn(token, frozen.read_text())
             for path in [self.report, *self.output.rglob('*')]:
-                self.assertFalse(token in path.name)
+                self.assertNotIn(token, path.name)
                 if path.is_file():
-                    self.assertFalse(token.encode() in path.read_bytes())
+                    self.assertNotIn(token.encode(), path.read_bytes())
 
     def test_repeated_upload_link_blocks_publication(self):
         uploads = self.metadata['uploads']
