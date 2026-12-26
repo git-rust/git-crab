@@ -273,7 +273,9 @@ async fn process(app: &App) -> Result<bool> {
 // One worker runs under the server's exclusive database and storage lease.
 pub(crate) async fn worker(app: App) {
     loop {
-        match process(&app).await {
+        let cycle = process(&app).await;
+        app.probe.workers.rebase.record(cycle.is_ok());
+        match cycle {
             Ok(true) => continue,
             Ok(false) => {}
             Err(_) => eprintln!("merge request rebase queue unavailable"),

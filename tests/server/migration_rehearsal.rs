@@ -40,6 +40,10 @@ fn sql(db: &Postgres, statement: &str) -> String {
     .to_owned()
 }
 
+fn worker_phase(db: &Postgres) -> Value {
+    serde_json::from_slice(&checked(db.forge().arg("worker-status"))).unwrap()
+}
+
 fn objects(path: &Path) -> Vec<String> {
     let git = || {
         let mut git = Command::new("git");
@@ -537,6 +541,10 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         sql(&db, waiting).parse::<u32>().ok()
     });
     assert!(repos.is_dir());
+    let phase = worker_phase(&db);
+    assert_eq!(phase["phase"], "restore");
+    assert_eq!(phase["workers_paused"], true);
+    assert!(phase["checkpoint"].is_null());
     expect_failure(restore().arg("--resume"), "database is busy");
     assert_eq!(
         sql(&db, &format!("SELECT pg_terminate_backend({pid},10000)")),
@@ -544,6 +552,9 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
     );
     assert!(!process.0.wait().unwrap().success());
     gate.rollback().await.unwrap();
+    let interrupted = worker_phase(&db);
+    assert_eq!(interrupted["phase"], "stopped");
+    assert_eq!(interrupted["workers_paused"], false);
     assert_eq!(
         sql(
             &db,
@@ -574,6 +585,7 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
     );
     let root = restored.path();
     let (_app, base) = serve_with_args(db.forge(), root, &["--ssh-listen", "127.0.0.1:0"]);
+    assert_eq!(worker_phase(&db)["phase"], "serving");
     verify_history(&base, &owner, &outsider);
     assert_eq!(verify_project(&base, &reader, &outsider.basic), identities);
 

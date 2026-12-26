@@ -1,21 +1,45 @@
 //! Deliberately separate from Serve. No App creation, migration, key generation,
 //! staging cleanup, recovery, SSH listener, Runner routes or queue workers.
-use crate::access::{WebResult, internal, missing, validation_actor};
+use crate::{
+    access::{WebError, WebResult, internal, missing, validation_actor},
+    health::workers::{Mode, Workers},
+};
 use anyhow::Result;
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
+    response::Response,
     routing::get,
 };
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use uuid::Uuid;
 
 #[derive(Clone)]
 struct ReadOnly {
     db: PgPool,
     origin: String,
+    repos: Arc<PathBuf>,
+    workers: Arc<Workers>,
+    checkpoint: Uuid,
+}
+
+async fn worker_status(State(state): State<ReadOnly>, headers: HeaderMap) -> WebResult<Response> {
+    // All credential and account rows are immutable under the validation
+    // lease. Use the same non-touching API authentication as project reads.
+    let actor = validation_actor(&state.db, &headers).await?;
+    let admin:bool=sqlx::query_scalar(
+      "SELECT EXISTS(SELECT FROM accounts WHERE username=$1 AND instance_admin AND NOT blocked AND NOT resource_bot)"
+    ).bind(actor).fetch_one(&state.db).await.map_err(internal)?;
+    if !admin {
+        return Err(WebError(StatusCode::FORBIDDEN, "403 Forbidden"));
+    }
+    state
+        .workers
+        .response(&state.db, &state.repos, Mode::Frozen(state.checkpoint))
+        .await
 }
 
 async fn user(State(state): State<ReadOnly>, headers: HeaderMap) -> WebResult<Json<Value>> {
@@ -50,14 +74,21 @@ pub(super) async fn listen(
     lease: &mut PgConnection,
     listen: SocketAddr,
     origin: String,
+    repos: PathBuf,
+    checkpoint: Uuid,
 ) -> Result<()> {
     let socket = tokio::net::TcpListener::bind(listen).await?;
+    let workers = Arc::new(Workers::default());
     let router = Router::new()
+        .route("/api/v4/admin/worker_status", get(worker_status))
         .route("/api/v4/user", get(user))
         .route("/api/v4/projects/{id}", get(project))
         .with_state(ReadOnly {
             db: db.clone(),
             origin,
+            repos: Arc::new(repos),
+            workers: workers.clone(),
+            checkpoint,
         });
     eprintln!("Listening on {}", socket.local_addr()?);
     let monitor = async {
@@ -67,6 +98,7 @@ pub(super) async fn listen(
                 sqlx::query("SELECT 1").execute(&mut *lease),
             )
             .await??;
+            workers.lease.record(true);
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     };

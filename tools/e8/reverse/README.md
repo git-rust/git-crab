@@ -27,6 +27,12 @@ After restart, verify that CE has one [system note](../issue-edit.sql)
 with the original author and timestamp. Earlier Forge snapshots lack this
 history, so recovery keeps the final title without recreating a note.
 
+Recover each issue's creation and modification times in UTC with the state
+events. A retry verifies these timestamps. If the stored times differ or an
+older relations receipt lacks modification times, start a fresh disposable
+target from the original checkpoint. The [SQL regression](../test-issue-times.sql)
+exercises recovery and retry on temporary tables.
+
 [Repository checks](repository-state.sql) supplement the fixed counts. A
 completed measurement or a pending refresh must cover each populated repository.
 CE recomputes all three. The original 79 pushes grow to 81 when the revocation
