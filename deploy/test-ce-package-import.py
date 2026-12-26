@@ -143,10 +143,31 @@ class Controls(unittest.TestCase):
         with self.assertRaises(ValueError):
             files.attachments(rows, posted, 9)
 
+    def test_capture_does_not_follow_an_existing_metadata_root(self):
+        meta, objects = fixture()
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            other = root / "other"
+            other.mkdir()
+            (root / "frozen").symlink_to(other, target_is_directory=True)
+            with self.assertRaises(FileExistsError):
+                files.prepare(root, meta, objects, TIME, TIME, 8)
+            self.assertFalse(any(other.iterdir()))
+
     def test_real_preparation_binds_all_six_records_and_private_bytes(self):
         meta, objects = fixture()
         with tempfile.TemporaryDirectory() as work:
-            folder = files.prepare(Path(work), meta, objects, TIME, TIME, 8)
+            root = Path(work)
+            folder = files.prepare(root, meta, objects, TIME, TIME, 8)
+            inputs = files.upload_inputs(root, folder)
+            frozen = inputs[inputs.index("--upload-metadata-root") + 1]
+            self.assertEqual(frozen.resolve(strict=True), root / "frozen")
+            self.assertEqual(frozen.stat().st_mode & 0o777, 0o700)
+            source = frozen / "project-files/13/metadata.json"
+            self.assertEqual(source.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(json.loads(source.read_bytes()) == meta)
+            self.assertEqual(inputs[inputs.index("--metadata") + 1], folder / "uploads.ndjson")
+            self.assertEqual(inputs[inputs.index("--source") + 1], folder / "uploads")
             index = json.loads((folder / "file-inventory.json").read_text())
             self.assertEqual(len(index["files"]), 6)
             self.assertTrue(all(row["owner"] == 8 and row["project_id"] == 13 for row in index["files"]))

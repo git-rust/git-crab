@@ -126,12 +126,15 @@ def prepare(directory, meta, objects, start, end, actor):
     # This read window belongs only to the six files created by the lab.
     project = number(meta["project_id"])
     prefix = f"project-files/{project}"
+    require(directory.resolve(strict=True) == directory)
+    frozen = directory / "frozen"
+    frozen.mkdir(mode=0o700)
     stores = {}
 
     def put(kind, path, data):
-        file = directory / path
+        file = frozen / path
         file.parent.mkdir(parents=True, exist_ok=True)
-        with file.open("xb") as output:
+        with open(file, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as output:
             output.write(data)
         store = stores.setdefault(kind, {"kind": kind, "location": "ce-local-" + kind, "state": "captured",
                                           "captured_at": end, "files": []})
@@ -149,7 +152,7 @@ def prepare(directory, meta, objects, start, end, actor):
     put("postgresql", prefix + "/metadata.json", json.dumps(meta).encode())
     capture = {"format_version": 1, "source_instance": INSTANCE, "edition": "ce", "version": VERSION[0],
                "freeze": {"started_at": start, "ended_at": end}, "stores": list(stores.values())}
-    source = directory / "capture.json"
+    source = frozen / "capture.json"
     source.write_text(json.dumps(capture))
     expected = sha256(source.read_bytes()).hexdigest()
     prepared = directory / "prepared"
@@ -415,6 +418,12 @@ def missing_tarball(command, rows, folder, env):
     stage("converted.missing-tarball", 1)
 
 
+def upload_inputs(directory, folder):
+    # Only import-uploads and its replays need the original source metadata.
+    return ["--source", folder / "uploads", "--metadata", folder / "uploads.ndjson",
+            "--upload-metadata-root", directory / "frozen"]
+
+
 def target(directory, env, folder, meta, objects):
     from run import smoke
 
@@ -433,8 +442,7 @@ def target(directory, env, folder, meta, objects):
         name = ["--owner", "root", "--name", "original" if phase == "converted" else "renamed"]
         common = [*name, "--source-project", project]
         storage = [*common, "--source-instance", INSTANCE, "--repos", repos]
-        uploads = ["import-uploads", *common, "--source", folder / "uploads", "--metadata",
-                   folder / "uploads.ndjson", "--users", users]
+        uploads = ["import-uploads", *common, *upload_inputs(directory, folder), "--users", users]
         secure = ["import-secure-files", *storage, "--source", folder / "secure-files.json",
                   "--files", folder / "secure"]
 
