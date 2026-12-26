@@ -166,7 +166,7 @@ class Controls(unittest.TestCase):
             self.assertEqual(frozen.stat().st_mode & 0o777, 0o700)
             source = frozen / "project-files/13/metadata.json"
             self.assertEqual(source.stat().st_mode & 0o777, 0o600)
-            self.assertTrue(json.loads(source.read_bytes()) == meta)
+            self.assertEqual(json.loads(source.read_bytes()), meta)
             self.assertEqual(inputs[inputs.index("--metadata") + 1], folder / "uploads.ndjson")
             self.assertEqual(inputs[inputs.index("--source") + 1], folder / "uploads")
             index = json.loads((folder / "file-inventory.json").read_text())
