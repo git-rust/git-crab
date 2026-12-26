@@ -107,9 +107,15 @@ fields and input identity below and save the complete record as
   `cpu.max`, `memory.max` and `cpuset.cpus.effective` strings as
   `cpu_max`, `memory_max` and `cpus` on both sides. Confirm shared
   limits before recording `shared: true`. Both sides must match the E8
-  environment. Count `samples` and record `lost_samples` explicitly.
-- Sample the common cgroup at the E8 boundaries and approximately once a
-  second. Record deltas for `memory.events` fields `oom`, `oom_kill`
+  environment. Record `elapsed_ms` from the shared stop timestamp minus the
+  shared start timestamp. The collector retains this interval from each
+  private window file. If an older record lacks the interval, reassemble
+  it with a fresh template and the original files. Keep the existing host
+  and recovery evidence. Never estimate the interval from a sample count.
+- Sample the common cgroup at the E8 boundaries and every whole second
+  strictly between them. For example, 60000 ms gives 61 samples and
+  60001 ms gives 62 samples. Count `samples` and record `lost_samples`
+  explicitly. Record deltas for `memory.events` fields `oom`, `oom_kill`
   and `high` (as `memory_high`), `cpu.stat` field `nr_throttled`
   (as `cpu_throttled`) and `io.pressure` full-stall total microseconds
   (as `io_full_us`). Reject resets, gaps or missing counters. Shared
@@ -154,6 +160,22 @@ It validates [E7 operation budgets](../../examples/e7/report.rs) and
 It retains nearest-rank p50, p95 and p99, successful throughput, pipeline
 queue p95, CPU, mean and peak PSS, disk and TCP counters, and database
 pressure. The [resource guide](../e7/resources.md) defines the IO boundary.
+
+The evaluator checks each raw `ci.pipeline` row against the
+[client](../e7/ci.sh) contract. For each round and side it requires two
+warm-ups and 20 timed pipelines. Each `queue_ms` must equal the sum of
+the producer and consumer queue times at microsecond precision, even
+when a wrong value would leave the p95 unchanged. It recomputes the three
+nearest-rank queue percentiles independently for each series. Only the
+timed queue p95 enters the comparison.
+
+The cgroup observer and both databases must cover every scheduled slot.
+Their shared interval and the two E7 process intervals must differ by less
+than 100 ms. Process samplers stop periodic polling before the final
+barrier. The evaluator bounds their counts using the 60-second idle phase
+or the longer of the two totals for timed work. It uses API group wall
+time once per concurrency level. These aggregates cannot identify gaps
+during unreported client setup or the wait for the final barrier.
 
 Both collection and evaluation check the E7 process breakdown for every
 window. Each side must include the runner, edge proxy, registry and TCP

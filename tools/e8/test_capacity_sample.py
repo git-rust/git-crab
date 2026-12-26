@@ -44,7 +44,7 @@ class Sampling(unittest.TestCase):
         window.observe(2032, lambda: mid | {'memory_high': 12, 'cpu_throttled': 23},
                        {'ce': lambda: session(active=4, temp_bytes=50000), 'forge': lambda: session(deadlocks=6)})
         data = window.data
-        self.assertEqual(set(data), set(c.template()['rounds']['A']['load']))
+        self.assertEqual(set(data) | {'elapsed_ms'}, set(c.template()['rounds']['A']['load']))
         self.assertEqual(data['samples'], 3)
         self.assertEqual(data['first_ms'], {'memory_high': 1004, 'io_full_us': 1004, 'cpu_throttled': 2032,
                                            'ce.db_full': 2032})
@@ -52,7 +52,10 @@ class Sampling(unittest.TestCase):
                                           'io_full_us': 49, 'lost_samples': 0})
         self.assertEqual(data['database']['ce'], {'max_connections': 4, 'peak_active': 4, 'blocked_samples': 1,
                                                  'temp_bytes': 10000, 'deadlocks': 0, 'samples': 3, 'lost_samples': 0})
-        self.record['rounds']['A']['load'] = data
+        for i in range(3, 61):
+            window.observe(i * 1000, lambda: window.last['cgroup'],
+                           {side: lambda side=side: window.last[side] for side in c.SIDES})
+        self.record['rounds']['A']['load'] = dict(data, elapsed_ms=60000)
         result = c.assess(self.report, self.record, 'e' * 64)
         self.assertEqual(result['misses'], ['A.load.forge.deadlocks'])
         self.assertEqual(result['first_saturation']['offset_ms'], 1004)
@@ -202,15 +205,14 @@ echo '{"fixture":true}'
             results.mkdir(parents=True)
             for name in c.WINDOWS:
                 obs = self.record['rounds'][label][name]
-                obs['samples'] = 62
+                elapsed = obs.pop('elapsed_ms')
                 bound = sample.binding(label, name, self.report['run_id'], env)
                 hashes = {}
                 for side in c.SIDES:
-                    obs['database'][side]['samples'] = 62
                     raw = json.dumps(self.report['rounds'][label]['resources'][name][side]).encode()
                     (results / f'{side}-{name}.json').write_bytes(raw)
                     hashes[side] = hashlib.sha256(raw).hexdigest()
-                bound.update(observation=obs, status='complete', elapsed_ms=60010, e7_sha256=hashes)
+                bound.update(observation=obs, status='complete', elapsed_ms=elapsed, e7_sha256=hashes)
                 file = results / f'capacity-{name}.json'
                 file.write_text(json.dumps(bound))
         final = self.root / 'b/results/final.json'
@@ -218,11 +220,13 @@ echo '{"fixture":true}'
         manual = self.record | {key: c.template()[key] for key in ('candidate', 'input_sha256', 'rounds')}
         record = sample.collect(self.root, manual)
         self.assertEqual(record['input_sha256'], hashlib.sha256(final.read_bytes()).hexdigest())
+        self.assertEqual(record['rounds']['B']['load']['elapsed_ms'], 60010)
         self.assertEqual(c.assess(self.report, record, record['input_sha256'])['status'], 'within_profile')
         with self.assertRaisesRegex(ValueError, 'overwrite'):
             sample.collect(self.root, record)
         for change in ({'status': 'blocked'}, {'round': 'A'}, {'window': 'idle'}, {'candidate': {}},
-                       {'elapsed_ms': 10000}, {'e7_sha256': dict.fromkeys(c.SIDES, '0' * 64)}):
+                       {'elapsed_ms': 10000}, {'elapsed_ms': 60000}, {'observation': obs | {'elapsed_ms': 60000}},
+                       {'e7_sha256': dict.fromkeys(c.SIDES, '0' * 64)}):
             file.write_text(json.dumps(bound | change))
             with self.assertRaises(ValueError):
                 sample.collect(self.root, c.template())

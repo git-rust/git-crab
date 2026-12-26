@@ -49,21 +49,40 @@ def fixture():
             observation["limits"] = {side: limits.copy() for side in c.SIDES}
             observation["cgroup"] = dict.fromkeys(c.CGROUP, 0)
             observation["first_ms"] = {}
-            observation["samples"] = 61
+            observation.update(elapsed_ms=60010, samples=62)
             data["resources"][window] = {}
             for side in c.SIDES:
                 observation["database"][side] = dict.fromkeys(c.DATABASE, 0)
-                observation["database"][side].update(max_connections=40, peak_active=3, samples=60)
+                observation["database"][side].update(max_connections=40, peak_active=3, samples=62)
                 data["resources"][window][side] = sampled_services(side)
         for side in c.SIDES:
             for stage in ("warm", "load"):
                 stats = data[stage][side] = {}
                 for op, count in c.counts(stage).items():
                     stats[op] = {"n": count, "errors": 0, "timeouts": 0, "ops_per_second": 100,
-                                 "p50_ms": 8, "p95_ms": 11, "p99_ms": 14}
+                                 "active_ms": count * 10, "p50_ms": 8, "p95_ms": 11, "p99_ms": 14}
                     if op == "ci.pipeline":
-                        stats[op]["queue_ms"] = {"p95_ms": 2}
+                        stats[op].update(active_ms=count * 8, ops_per_second=125, p95_ms=8, p99_ms=8)
+                        stats[op]["queue_ms"] = {"p50_ms": 2, "p95_ms": 2, "p99_ms": 2}
     return report, record
+
+
+def ci_input(report):
+    # Only the pipeline rows are interpreted here. The paired E8 executable
+    # (mocked in these controls) validates the full workload independently.
+    source = {key: report[key] for key in ("run_id", "environment")}
+    source["rounds"] = {}
+    pipeline = {"op": "ci.pipeline", "ms": 8, "submit_ms": 1, "ok": True, "bytes": 65536,
+                "producer_queue_ms": 0.999, "consumer_queue_ms": 1.001, "queue_ms": 2}
+    for label in "AB":
+        raw = {}
+        source["rounds"][label] = {"raw": raw}
+        for side in c.SIDES:
+            raw[side] = {
+                stage: [{"op": "git.https.clone"}] + [pipeline.copy() for _ in range(c.counts(stage)["ci.pipeline"])]
+                for stage in ("warm", "load")
+            }
+    return source
 
 
 class Capacity(unittest.TestCase):
@@ -80,7 +99,7 @@ class Capacity(unittest.TestCase):
             source, observations = root / "input.json", root / "supplemental.json"
             executable = root / "trusted-e8"
             executable.touch()
-            raw = json.dumps({key: self.report[key] for key in ("run_id", "environment")}).encode()
+            raw = json.dumps(ci_input(self.report)).encode()
             source.write_bytes(raw)
             self.record["input_sha256"] = hashlib.sha256(raw).hexdigest()
             observations.write_text(json.dumps(self.record))
@@ -97,6 +116,58 @@ class Capacity(unittest.TestCase):
             runner.return_value.stdout = json.dumps(self.report | {"run_id": "unrelated"})
             with self.assertRaisesRegex(ValueError, "unrelated"):
                 c.evaluate(source, observations, executable)
+
+            data = ci_input(self.report)
+            data["rounds"]["B"]["raw"]["forge"]["load"][-1]["queue_ms"] = 0
+            raw = json.dumps(data).encode()
+            source.write_bytes(raw)
+            self.record["input_sha256"] = hashlib.sha256(raw).hexdigest()
+            observations.write_text(json.dumps(self.record))
+            runner.return_value.stdout = json.dumps(self.report)
+            with self.assertRaisesRegex(ValueError, "inconsistent CI queue"):
+                c.evaluate(source, observations, executable)
+
+    def test_raw_ci_samples_must_include_both_queue_times(self):
+        for label in "AB":
+            for side in c.SIDES:
+                for stage in ("warm", "load"):
+                    data = ci_input(self.report)
+                    samples = data["rounds"][label]["raw"][side][stage]
+                    # In a timed series one low value does not change any reported percentile.
+                    samples[-1]["queue_ms"] = 0
+                    with self.subTest(label=label, side=side, stage=stage), self.assertRaises(ValueError):
+                        c.check_queues(data, self.report)
+        for key, value in (("queue_ms", None), ("consumer_queue_ms", -1), ("producer_queue_ms", True),
+                           ("queue_ms", 2.0001), ("submit_ms", 9), ("ms", 60000), ("ok", False)):
+            data = ci_input(self.report)
+            data["rounds"]["B"]["raw"]["forge"]["load"][1][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                c.check_queues(data, self.report)
+        for key in ("queue_ms", "producer_queue_ms", "consumer_queue_ms"):
+            data = ci_input(self.report)
+            del data["rounds"]["A"]["raw"]["ce"]["warm"][1][key]
+            with self.subTest(absent=key), self.assertRaises(ValueError):
+                c.check_queues(data, self.report)
+        data = ci_input(self.report)
+        rows = data["rounds"]["B"]["raw"]["forge"]["load"]
+        rows.pop()
+        with self.assertRaises(ValueError):
+            c.check_queues(data, self.report)
+
+    def test_raw_queue_nearest_rank_per_side_and_round(self):
+        data = ci_input(self.report)
+        rows = data["rounds"]["B"]["raw"]["forge"]["load"]
+        rows[1].update(consumer_queue_ms=0, producer_queue_ms=0, queue_ms=0)
+        rows[-1].update(consumer_queue_ms=1.002, queue_ms=2.001)
+        with self.assertRaises(ValueError):
+            c.check_queues(data, self.report)
+        self.report["rounds"]["B"]["load"]["forge"]["ci.pipeline"]["queue_ms"]["p99_ms"] = 2.001
+        c.check_queues(data, self.report)
+        self.assertEqual(self.evaluate()["status"], "within_profile")
+        rows[-2].update(consumer_queue_ms=1.002, queue_ms=2.001)
+        self.report["rounds"]["B"]["load"]["forge"]["ci.pipeline"]["queue_ms"]["p95_ms"] = 2.001
+        c.check_queues(data, self.report)
+        self.assertIn("B.ci.queue.p95_ms", self.evaluate()["misses"])
 
     def test_duplicate_keys_cannot_overwrite_oom(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):
@@ -223,6 +294,57 @@ class Capacity(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         self.evaluate()
+
+    def test_exact_observer_slots_and_database_cadence(self):
+        for label in "AB":
+            for window in c.WINDOWS:
+                obs = self.record["rounds"][label][window]
+                # Exactly 60 seconds has both boundaries and 59 internal slots.
+                obs.update(elapsed_ms=60000, samples=61)
+                for side in c.SIDES:
+                    obs["database"][side]["samples"] = 61
+                self.assertEqual(self.evaluate()["status"], "within_profile")
+                for elapsed, samples in ((60000, 2), (60000, 62), (60001, 61), (60110, 62), (None, 61)):
+                    obs.update(elapsed_ms=elapsed, samples=samples)
+                    for side in c.SIDES:
+                        obs["database"][side]["samples"] = samples
+                    with self.subTest(label=label, window=window, elapsed=elapsed, count=samples):
+                        with self.assertRaises(ValueError):
+                            self.evaluate()
+                obs.update(elapsed_ms=60000, samples=61)
+                obs["cgroup"]["lost_samples"] = 1
+                with self.assertRaises(ValueError):
+                    self.evaluate()
+                obs["cgroup"]["lost_samples"] = 0
+                obs["cgroup"]["memory_high"] = 1
+                obs["first_ms"] = {"memory_high": 60001}
+                with self.assertRaisesRegex(ValueError, "outside observation window"):
+                    self.evaluate()
+                obs["first_ms"]["memory_high"] = 60000
+                self.assertEqual(self.evaluate()["status"], "within_profile")
+                for side in c.SIDES:
+                    db = obs["database"][side]
+                    for key, value in (("samples", 60), ("samples", 62), ("blocked_samples", 62), ("lost_samples", 1)):
+                        old, db[key] = db[key], value
+                        with self.subTest(side=side, field=key, value=value), self.assertRaises(ValueError):
+                            self.evaluate()
+                        db[key] = old
+
+    def test_process_samples_cover_idle_and_serial_timed_work(self):
+        for side in c.SIDES:
+            data = self.report["rounds"]["B"]
+            for window in c.WINDOWS:
+                row = data["resources"][window][side]
+                for count in (2, 63):
+                    row["samples"] = count
+                    with self.subTest(window=window, side=side, count=count), self.assertRaises(ValueError):
+                        self.evaluate()
+                row["samples"] = 61
+            op = data["load"][side]["api.history.c4"]
+            active, op["active_ms"] = op["active_ms"], 60000
+            with self.assertRaises(ValueError):
+                self.evaluate()
+            op["active_ms"] = active
 
     def test_signals_are_ordered_by_measurement_and_require_offsets(self):
         obs = self.record["rounds"]["A"]["load"]

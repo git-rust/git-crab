@@ -67,6 +67,7 @@ def cgroup(root):
 class Window:
     def __init__(self, budget):
         self.data = c.template()['rounds']['A']['idle']
+        del self.data['elapsed_ms']  # Stored alongside the observation until collection.
         self.data.update(samples=0, limits={side: budget.copy() for side in c.SIDES}, first_ms={})
         for row in [self.data['cgroup'], *self.data['database'].values()]:
             row['lost_samples'] = 0
@@ -298,16 +299,13 @@ def collect(lab, record):
             c.require(item['status'] == 'complete' and all(item[key] == val for key, val in expected.items()),
                       'incorrect capacity window')
             pair = data['rounds'][label]['resources'][name]
-            observation = item['observation']
+            c.require('elapsed_ms' not in item['observation'], 'duplicate observation duration')
+            observation = dict(item['observation'], elapsed_ms=item['elapsed_ms'])
             c.resources(pair, observation, label, name, env['limits'], set())
-            elapsed = c.number(item['elapsed_ms'], minimum=1, integer=True)
-            c.require(observation['samples'] == (elapsed - 1) // 1000 + 2, 'missing observation')
             for side in c.SIDES:
                 source = (results / f'{side}-{name}.json').read_bytes()
                 c.require(hashlib.sha256(source).hexdigest() == item['e7_sha256'][side]
-                          and read_json(source) == pair[side]
-                          and abs(pair[side]['elapsed_ms'] - item['elapsed_ms']) < 100
-                          and observation['database'][side]['samples'] == observation['samples'],
+                          and read_json(source) == pair[side],
                           'mismatched E7 resource samples')
             blank['rounds'][label][name] = observation
     return dict(record, rounds=blank['rounds'], input_sha256=hashlib.sha256(raw).hexdigest(),

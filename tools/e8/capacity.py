@@ -38,7 +38,7 @@ def template():
         "acknowledgments": {key: dict.fromkeys(("accepted", "recovered", "rolled_back")) for key in DIRECTIONS},
         "rounds": {key: {window: {
             "limits": {side: dict.fromkeys(("cpu_max", "memory_max", "cpus", "shared")) for side in SIDES},
-            "samples": None, "cgroup": dict.fromkeys(CGROUP), "first_ms": None,
+            "elapsed_ms": None, "samples": None, "cgroup": dict.fromkeys(CGROUP), "first_ms": None,
             "database": {side: dict.fromkeys(DATABASE) for side in SIDES},
         } for window in WINDOWS} for key in "AB"},
     }
@@ -100,6 +100,42 @@ def check_identity(report, record, source_sha):
             and re.fullmatch(r"[1-9]\d*|max", limits["memory_max"])
             and re.fullmatch(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*", limits["cpus"]), "invalid cgroup budget")
     return limits
+
+
+def queue_series(raw, metrics, expected):
+    # ci.sh rounds each queued_duration and the sum to whole microseconds.
+    def micros(value):
+        us = round(number(value) * 1000)
+        require(us / 1000 == value, "invalid CI timing precision")
+        return us
+
+    require(isinstance(raw, list) and all(isinstance(row, dict) for row in raw), "invalid client data")
+    totals, active = [], 0
+    for row in raw:
+        if row.get("op") != "ci.pipeline":
+            continue
+        elapsed = micros(row.get("ms"))
+        require(row.get("ok") is True and row.get("timeout", False) is False
+                and elapsed > 0 and micros(row.get("submit_ms")) <= elapsed, "invalid CI sample")
+        total = micros(row.get("producer_queue_ms")) + micros(row.get("consumer_queue_ms"))
+        require(total == micros(row.get("queue_ms")), "inconsistent CI queue")
+        totals.append(total)
+        active += elapsed
+    require(len(totals) == expected, "incomplete CI series")
+    require(active == round(number(metrics["active_ms"]) * 1000), "inconsistent CI duration")
+    totals.sort()
+    for p in (50, 95, 99):
+        rank = (p * expected + 99) // 100
+        require(micros(metrics["queue_ms"][f"p{p}_ms"]) == totals[rank - 1], "inconsistent CI queue percentile")
+
+
+def check_queues(source, report):
+    for label in "AB":
+        for stage in ("warm", "load"):
+            expected = counts(stage)["ci.pipeline"]
+            for side in SIDES:
+                queue_series(source["rounds"][label]["raw"][side][stage],
+                             report["rounds"][label][stage][side]["ci.pipeline"], expected)
 
 
 def operations(data, label, misses):
@@ -175,34 +211,39 @@ def resources(pair, obs, label, window, limits, misses):
     prefix = f"{label}.{window}"
     require(obs["limits"] == dict.fromkeys(SIDES, limits)
             and all(obs["limits"][side]["shared"] is True for side in SIDES), f"{prefix} unmatched cgroups")
-    elapsed = [number(pair[side]["elapsed_ms"], minimum=60000) for side in SIDES]
-    require(abs(elapsed[0] - elapsed[1]) < 100, f"{prefix} mismatched windows")
+    elapsed = [number(pair[side]["elapsed_ms"], minimum=60000, integer=True) for side in SIDES]
+    barrier_ms = number(obs["elapsed_ms"], minimum=1, integer=True)
+    require(max(*elapsed, barrier_ms) - min(*elapsed, barrier_ms) < 100, f"{prefix} mismatched windows")
     require(pair["ce"]["clock_ticks_per_second"] == pair["forge"]["clock_ticks_per_second"],
             f"{prefix} inconsistent clock frequency")
-    number(obs["samples"], minimum=2, integer=True)
+    # Both boundaries count, with one observation at each whole second strictly between them.
+    samples = number(obs["samples"], integer=True)
+    require(samples == (barrier_ms - 1) // 1000 + 2, f"{prefix} incomplete observer coverage")
     cg = {k: number(obs["cgroup"][k], integer=True) for k in CGROUP}
     require(not cg["lost_samples"], f"{prefix} missing cgroup samples")
     if cg["oom"] or cg["oom_kill"]:
         misses.add(f"{prefix}.oom")
     signals = {k for k in ("cpu_throttled", "memory_high", "io_full_us") if cg[k]}
-    result = {"round": label, "window": window, "cgroup": cg}
+    result = {"round": label, "window": window, "elapsed_ms": barrier_ms, "samples": samples, "cgroup": cg}
     for side in SIDES:
         numbers = service_totals(pair[side], side)
         db = {k: number(obs["database"][side][k], integer=True) for k in DATABASE}
-        require(db["samples"] >= 2 and not db["lost_samples"] and 0 < db["max_connections"]
+        require(db["samples"] == samples and not db["lost_samples"] and db["blocked_samples"] <= samples
+                and 0 < db["max_connections"]
                 and db["peak_active"] <= db["max_connections"], "invalid database sampling")
         if db["peak_active"] == db["max_connections"]:
             signals.add(f"{side}.db_full")
         if db["deadlocks"]:
             misses.add(f"{prefix}.{side}.deadlocks")
-        result[side] = {**numbers, "database": db, "elapsed_ms": pair[side]["elapsed_ms"]}
+        result[side] = {**numbers, "database": db, "elapsed_ms": pair[side]["elapsed_ms"],
+                        "samples": pair[side]["samples"]}
     for key in ("cpu_ms", "mean_pss_bytes", "peak_pss_bytes"):
         if result["forge"][key] > result["ce"][key]:
             misses.add(f"{prefix}.{key}")
     times = obs["first_ms"]
     require(isinstance(times, dict) and set(times) == signals, "incomplete first saturation evidence")
     for offset in times.values():
-        require(number(offset) <= max(elapsed), "signal outside observation window")
+        require(number(offset) <= min(max(elapsed), barrier_ms), "signal outside observation window")
     if times:
         offset, signal = min((v, k) for k, v in times.items())
         result["first_saturation"] = {"round": label, "window": window, "signal": signal, "offset_ms": offset}
@@ -249,9 +290,22 @@ def assess(report, record, source_sha):
             if budget["passed"] is not True or budget["misses"] != []:
                 misses.add(f"{label}.e8_budget")
             measured.extend(operations(data, label, misses))
+            # E7 runs the families serially within each side. API active_ms is wall time
+            # for the whole client group. Both monitors continue until the slower side ends.
+            active = max(math.fsum(number(row["active_ms"]) for row in data["load"][side].values())
+                         for side in SIDES)
             for window in WINDOWS:
-                windows.append(resources(data["resources"][window], record["rounds"][label][window],
-                                         label, window, limits, misses))
+                result = resources(data["resources"][window], record["rounds"][label][window],
+                                   label, window, limits, misses)
+                # Process samplers stop periodic polling before the final barrier.
+                # Only bound the cadence during the known work, not the barrier wait.
+                duration = 60000 if window == "idle" else active
+                for side in SIDES:
+                    measured_ms = result[side]["elapsed_ms"]
+                    require(0 < duration <= measured_ms
+                            and math.ceil(duration / 1000) + 1 <= result[side]["samples"] <= measured_ms // 1000 + 2,
+                            "incomplete process window")
+                windows.append(result)
         timing = recovery(report, record, misses)
     except (KeyError, TypeError, AttributeError, OverflowError) as error:
         raise ValueError("incomplete or invalid evidence") from error
@@ -285,6 +339,7 @@ def evaluate(source, observations, evaluator):
             "unrelated evaluator output")
     require(result.returncode in (0, 1) and (result.returncode == 0) == (report["passed"] is True),
             "inconsistent E8 exit status")
+    check_queues(source_data, report)
     return assess(report, record, source_sha)
 
 
