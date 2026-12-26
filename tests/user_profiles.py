@@ -34,8 +34,13 @@ def exercise(root,env):
             visible=call(profile,"reader")
             assert visible["web_url"]==base+"/alice" and "email" not in visible and "is_admin" not in visible
             assert all(author[key]==value for key,value in visible.items())
-            author=visible
-            reader=call("/api/v4/users/"+str(reader["id"]))
+            reader_profile=call("/api/v4/users/"+str(reader["id"]))
+            # Embedded authors use the basic directory representation.
+            [author] = call("/api/v4/users?username=alice", "reader")
+            [reader] = call("/api/v4/users?username=reader")
+            for basic, detail in ((author, visible), (reader, reader_profile)):
+                assert "twitter" not in basic
+                assert detail == basic | {"twitter": ""}
             call(profile,None,expected=401)
             call("/api/v4/users/999999",expected=404)
             p=call("/api/v4/projects",method="POST",data={"name":"handbook","initialize_with_readme":True},expected=201)

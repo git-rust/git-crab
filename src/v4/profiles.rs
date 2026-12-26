@@ -363,7 +363,11 @@ pub(super) async fn get(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    Ok(Json(visible_account(&app, id, account)))
+    let mut user = visible_account(&app, id, account);
+    if user.get("twitter").is_none() {
+        user["twitter"] = json!("");
+    }
+    Ok(Json(user))
 }
 
 pub(super) async fn admin_account(
