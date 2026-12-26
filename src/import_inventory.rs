@@ -37,6 +37,9 @@ pub struct Options {
     /// TSV mapping source project IDs to local paths, as used to import fork merge requests.
     #[arg(long, requires = "manifest")]
     projects: Option<PathBuf>,
+    /// External diff manifest and sibling blobs used for the merge request import.
+    #[arg(long, requires = "manifest")]
+    external_diffs: Option<PathBuf>,
     /// New private NDJSON file for the identity map and the outcome of each record.
     #[arg(long, requires = "manifest")]
     details: Option<PathBuf>,
@@ -440,6 +443,7 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
                 project: options.source_project,
                 users,
                 projects: projects.as_ref(),
+                external_diffs: options.external_diffs.as_deref(),
             };
             let mut ledger = source.reconcile(&mut tx, project).await?;
             strict::policies(&policy_report, &mut ledger);

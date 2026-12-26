@@ -28,6 +28,7 @@ fi
 # CE's on-disk artifact paths depend on the storage backend. Match the bytes to the
 # scoped SQL digests. The importer independently verifies their length and SHA-256.
 mkdir "$work/files"
+if [[ -f $source/artifact-locks.json ]]; then cp "$source/artifact-locks.json" "$work/files/"; fi
 find "$shared/artifacts" -type f -print0 | xargs -0r sha256sum > "$work/index"
 jq -r '.jobs[].artifacts[] | select(.type != 2) | [.id,.sha256] | @tsv' "$source/pipelines" > "$work/wanted"
 while read -r id sha; do
