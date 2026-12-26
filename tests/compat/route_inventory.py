@@ -259,6 +259,7 @@ def candidate(signature, forge, slugs):
     slug = re.fullmatch(r"(/projects/:/(?:integrations|services)|/groups/:/integrations)/([a-z0-9-]+)", path)
     if method == "PUT" and slug and (method, slug[1] + "/:") in forge and slug[2] in slugs:
         return {"kind": "integration_slug", "route": slug[1] + "/:", "slug": slug[2],
+                "scope_allowed": not (path.startswith("/groups/") and slugs[slug[2]].get("project_only", False)),
                 "handler": "src/v4/integrations.rs#update",
                 "catalog": "src/v4/integrations/catalog.json", "guard": "src/v4/integrations/catalog.rs#spec"}
     prefix = "/projects/:/jobs/artifacts/"
@@ -430,6 +431,7 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
             "scope": "explicit v4 registrations; signature match does not establish behavior",
         },
         "evidence_policy": {
+            "scope_allowed": "integration scope guard only; does not establish authorization or behavior",
             "required": "selected by an exact checked-in client scenario or observed in the CE browser fixture",
             "documented_ce": "explicit method/path example in pinned CE API documentation",
             "request_spec": "explicit method/path reference in a pinned CE request spec",

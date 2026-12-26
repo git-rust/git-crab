@@ -15,6 +15,87 @@ fn header(value: &str) -> tempfile::NamedTempFile {
 
 #[test]
 #[ignore = "requires PostgreSQL, curl and Git"]
+fn directory_excludes_humans_before_counting_and_paging() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let (_app, base) = serve(db.forge(), root.path());
+    let get = |q: &str| {
+        let (status, headers, body) = super::request_with_headers(
+            &base,
+            &format!("/api/v4/users?{q}"),
+            &["--header", &format!("@{}", owner.path().display())],
+            &root.path().join("directory.headers"),
+        );
+        assert_eq!(status, 200);
+        let total = super::header_value(&headers, "x-total")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let data = serde_json::from_str::<Vec<serde_json::Value>>(&body).unwrap();
+        (total, data)
+    };
+    let ordinary = get("username=owner");
+    assert_eq!(ordinary.0, 1);
+    assert_eq!(ordinary.1[0]["username"], "owner");
+    for flag in ["0", "false"] {
+        assert_eq!(
+            get(&format!("username=owner&exclude_humans={flag}")),
+            ordinary
+        );
+    }
+    for flag in ["1", "true"] {
+        assert_eq!(
+            get(&format!(
+                "username=owner&exclude_humans={flag}&per_page=1&page=1"
+            )),
+            (0, vec![])
+        );
+    }
+    api(
+        &base,
+        "/api/v4/users?exclude_humans=invalid",
+        &owner,
+        "GET",
+        None,
+        400,
+    );
+
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"directory","visibility":"private","initialize_with_readme":true})),
+        201,
+    );
+    let path = format!("/api/v4/projects/{}/access_tokens", project["id"]);
+    let bot = api(
+        &base,
+        &path,
+        &owner,
+        "POST",
+        Some(json!({
+            "name":"Contributor", "scopes":["api"], "access_level":30,
+            "expires_at":Utc::now().date_naive() + Days::new(7)
+        })),
+        201,
+    )["user_id"]
+        .as_i64()
+        .unwrap();
+    let all = get("order_by=id&sort=asc&per_page=1");
+    assert_eq!(all.0, 2);
+    assert_eq!(all.1, ordinary.1);
+    let query = "exclude_humans=true&order_by=id&sort=asc&per_page=1";
+    let first = get(query);
+    assert_eq!(first.0, 1);
+    assert_eq!(first.1.len(), 1);
+    assert_eq!(first.1[0]["id"], bot);
+    assert_eq!(get(&format!("{query}&page=2")), (1, vec![]));
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, curl and Git"]
 fn merge_request_author_bot_flag_follows_the_author() {
     let root = tempfile::tempdir().unwrap();
     let postgres = Postgres::start(root.path());
