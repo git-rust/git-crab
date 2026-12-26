@@ -30,6 +30,20 @@ def fixture(job="producer"):
 
 
 class Gate(unittest.TestCase):
+    def test_ce_only_allows_the_assigned_loopback_receiver(self):
+        cid = "a" * 64
+        with patch.object(lab, "run") as call:
+            for origin in ("http://example.invalid:12345", BASE + "/redirect",
+                           "http://127.0.0.1:65536", "http://127.0.0.1:0"):
+                with self.assertRaises(ValueError):
+                    lab.allow_receiver(cid, origin)
+            call.assert_not_called()
+            lab.allow_receiver(cid, BASE)
+            call.assert_called_once()
+            self.assertIn("LAB_RECEIVER=127.0.0.1:12345", call.call_args.args)
+            self.assertIn(b"outbound_local_requests_whitelist: [ENV.fetch('LAB_RECEIVER')]",
+                          call.call_args.kwargs["data"])
+
     def test_requires_hosted_main_and_one_native_regression(self):
         valid = {"GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
                  "LAB_ENVIRONMENT": "github-hosted", "GITHUB_SHA": SHA, "GITHUB_WORKSPACE": str(lab.ROOT)}
