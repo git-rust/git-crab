@@ -279,6 +279,8 @@ struct CurrentAccount {
     external: Option<bool>,
     use_primary_commit_email: bool,
     profile_details: Option<SqlJson<Profile>>,
+    last_sign_in_at: Option<DateTime<Utc>>,
+    sign_ins_tracked_from_creation: bool,
 }
 
 pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebResult<Json<Value>> {
@@ -291,7 +293,8 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     let account: CurrentAccount = sqlx::query_as(&format!(
         "SELECT api_id,created_at,current_sign_in_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
                 {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details,
-                EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1) AS imported
+                EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1) AS imported,
+                last_sign_in_at,sign_ins_tracked_from_creation
          FROM accounts u WHERE username=$1"
     ))
     .bind(&actor)
@@ -312,6 +315,18 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         user["current_sign_in_at"] = json!(
             account
                 .current_sign_in_at
+                .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))
+        );
+    }
+    // Unknown histories stay absent until a real prior sign-in is available.
+    if account.last_sign_in_at.is_some()
+        || (account.sign_ins_tracked_from_creation
+            && !account.imported
+            && account.current_sign_in_at.is_none())
+    {
+        user["last_sign_in_at"] = json!(
+            account
+                .last_sign_in_at
                 .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))
         );
     }
