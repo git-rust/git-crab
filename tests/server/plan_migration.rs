@@ -746,3 +746,71 @@ fn rejects_incremental_private_and_unsupported_repository_bundles() {
             .contains(&"invalid_repository_bundle".into())
     );
 }
+
+#[test]
+#[ignore = "requires Git"]
+fn binds_wiki_and_snippet_history_to_exported_project_ids() {
+    let mut snapshot = Snapshot::with_projects(1);
+    let root = snapshot.root.path().to_owned();
+    fs::create_dir_all(root.join("projects/42/snippets")).unwrap();
+    fs::create_dir_all(root.join("projects/42/tree")).unwrap();
+    snapshot.inventory[3]["records"] = json!({"wiki": 1, "snippets": 1});
+    snapshot.git(&["init", "-q", "-b", "main"]);
+    fs::write(root.join("Home.md"), "A page").unwrap();
+    snapshot.git(&["add", "Home.md"]);
+    snapshot.git(&["commit", "-qm", "Page"]);
+    snapshot.git(&["bundle", "create", "-q", BUNDLE, "--all"]);
+    let wiki = "projects/42/project.wiki.bundle";
+    let snippet = "projects/42/snippets/7.bundle";
+    let feature = "projects/42/tree/project_feature.ndjson";
+    let metadata = "projects/42/snippets.ndjson";
+    let file = |path: &str| {
+        let bytes = fs::read(root.join(path)).unwrap();
+        json!({"path": path, "size": bytes.len(), "sha256": sha256(&bytes)})
+    };
+    fs::copy(root.join(BUNDLE), root.join(wiki)).unwrap();
+    fs::copy(root.join(BUNDLE), root.join(snippet)).unwrap();
+    snapshot.entry("gitaly")["files"] = json!([file(BUNDLE), file(wiki), file(snippet)]);
+    let describe = |snapshot: &mut Snapshot, wiki_project: i64, snippet_id: i64| {
+        fs::write(
+            root.join(feature),
+            json!({"project_id": wiki_project, "wiki_access_level": 10}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            root.join(metadata),
+            json!({"id": snippet_id, "project_id": 42, "visibility": "private",
+            "author_id": 9, "title": "Private", "created_at": FROZEN, "updated_at": FROZEN})
+            .to_string(),
+        )
+        .unwrap();
+        snapshot.entry("postgresql")["files"] = json!([file(feature), file(metadata)]);
+    };
+    describe(&mut snapshot, 42, 7);
+    let (_, bytes) = snapshot.accepted("full.json");
+    let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+    let graph = manifest["repositories"].as_array().unwrap();
+    assert_eq!(graph.len(), 3);
+    assert_eq!(graph[1]["kind"], "wiki");
+    assert_eq!(graph[2]["kind"], "snippet");
+
+    describe(&mut snapshot, 42, 8);
+    assert!(
+        snapshot
+            .blocked()
+            .contains(&"repository_metadata_mismatch".into())
+    );
+    describe(&mut snapshot, 43, 7);
+    assert!(
+        snapshot
+            .blocked()
+            .contains(&"repository_metadata_mismatch".into())
+    );
+    describe(&mut snapshot, 42, 7);
+    snapshot.entry("gitaly")["files"] = json!([file(wiki), file(snippet)]);
+    assert!(
+        snapshot
+            .blocked()
+            .contains(&"missing_project_bundle".into())
+    );
+}

@@ -216,6 +216,79 @@ pub(crate) fn is_bundle(name: &str) -> bool {
         })
 }
 
+pub(crate) fn is_metadata(name: &str) -> bool {
+    name.strip_prefix("projects/")
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(_, file)| matches!(file, "snippets.ndjson" | "tree/project_feature.ndjson"))
+}
+
+/// Match both directions. An extra bundle without a metadata row would otherwise be
+/// ignored, and a row without its bundle would fail only after importing the project.
+fn check_metadata(
+    root: &Path,
+    id: i64,
+    records: &BTreeMap<String, u64>,
+    files: &BTreeSet<String>,
+) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Wiki {
+        project_id: i64,
+        wiki_access_level: i64,
+    }
+    #[derive(Deserialize)]
+    struct Snippet {
+        project_id: i64,
+        id: i64,
+        visibility: String,
+    }
+
+    if files.contains(&format!("projects/{id}/project.wiki.bundle")) {
+        let path = format!("projects/{id}/tree/project_feature.ndjson");
+        ensure!(
+            files.contains(&path) && records.get("wiki") == Some(&1),
+            "missing wiki metadata"
+        );
+        let mut found = false;
+        crate::import_export::read_rows(&root.join(path), |bytes, _| {
+            let row: Wiki = serde_json::from_slice(bytes)?;
+            ensure!(
+                !found && row.project_id == id && matches!(row.wiki_access_level, 0 | 10 | 20),
+                "invalid wiki feature"
+            );
+            found = true;
+            Ok(())
+        })?;
+        ensure!(found, "empty wiki feature");
+    }
+
+    let path = format!("projects/{id}/snippets.ndjson");
+    let prefix = format!("projects/{id}/snippets/");
+    let mut bundles: BTreeSet<_> = files
+        .range(prefix.clone()..)
+        .take_while(|name| name.starts_with(&prefix))
+        .map(String::as_str)
+        .collect();
+    if files.contains(&path) {
+        ensure!(
+            records.get("snippets") == Some(&(bundles.len() as u64)),
+            "snippet count mismatch"
+        );
+        crate::import_export::read_rows(&root.join(path), |bytes, _| {
+            let row: Snippet = serde_json::from_slice(bytes)?;
+            let bundle = format!("{prefix}{}.bundle", row.id);
+            ensure!(
+                row.project_id == id
+                    && row.visibility == "private"
+                    && bundles.remove(bundle.as_str()),
+                "invalid snippet metadata"
+            );
+            Ok(())
+        })?;
+    }
+    ensure!(bundles.is_empty(), "unmatched snippet history");
+    Ok(())
+}
+
 pub(crate) async fn inspect(
     root: &Path,
     stores: &[Store],
@@ -225,29 +298,33 @@ pub(crate) async fn inspect(
     let mut graph = Vec::new();
     let mut objects = BTreeMap::new();
     let mut missing: BTreeSet<_> = projects.keys().copied().collect();
-    let mut seen = BTreeSet::new();
+    let mut files = BTreeSet::new();
     for store in stores {
         for file in &store.files {
             let name = &file.path;
-            if name.starts_with("projects/") && name.split('/').nth(2) == Some("lfs") {
-                if store.kind != StoreKind::Lfs
+            if (is_bundle(name) || is_metadata(name)) && !files.insert(name.clone()) {
+                findings.blocked("duplicate_file", name, "Assign each file to one store");
+                continue;
+            }
+            if name.starts_with("projects/")
+                && name.split('/').nth(2) == Some("lfs")
+                && (store.kind != StoreKind::Lfs
                     || objects
                         .insert(name.clone(), (file.sha256.as_str(), file.size))
-                        .is_some()
-                {
-                    findings.blocked(
-                        "repository_lfs_mismatch",
-                        name,
-                        "List each project-local object exactly once under its LFS store",
-                    );
-                }
+                        .is_some())
+            {
+                findings.blocked(
+                    "repository_lfs_mismatch",
+                    name,
+                    "List each project-local object exactly once under its LFS store",
+                );
             }
             if !is_bundle(name) {
                 continue;
             }
-            let Some((id, kind)) = identify(name).filter(|(id, _)| {
-                store.kind == StoreKind::Gitaly && projects.contains_key(id) && seen.insert(name)
-            }) else {
+            let Some((id, kind)) = identify(name)
+                .filter(|(id, _)| store.kind == StoreKind::Gitaly && projects.contains_key(id))
+            else {
                 findings.blocked(
                     "unknown_repository",
                     name,
@@ -272,6 +349,9 @@ pub(crate) async fn inspect(
     }
     for repo in graph.iter().filter(|repo| repo.kind == Kind::Project) {
         let id = repo.source_project;
+        if check_metadata(root, id, projects[&id], &files).is_err() {
+            findings.blocked("repository_metadata_mismatch", id, "Match wiki features and private snippet IDs to their source project, inventory counts and bundles");
+        }
         let expected = projects[&id]
             .get("lfs_objects")
             .copied()

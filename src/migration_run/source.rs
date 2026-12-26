@@ -157,11 +157,9 @@ impl Source {
         stores: &[Store],
         approved: &[repositories::Repository],
     ) -> Result<()> {
-        for file in self
-            .files
-            .values()
-            .filter(|file| repositories::is_bundle(&file.path))
-        {
+        for file in self.files.values().filter(|file| {
+            repositories::is_bundle(&file.path) || repositories::is_metadata(&file.path)
+        }) {
             self.verify(file)?;
         }
         for id in self.projects.keys() {
