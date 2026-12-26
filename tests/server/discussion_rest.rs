@@ -249,7 +249,12 @@ fn merge_request_detail_replaces_the_closer_after_reopening() {
             &author_id,
         );
         closed(&owner.get(&path), &author_id);
-        owner.expect("DELETE", &format!("{project}/members/{author_id}"), None, 204);
+        owner.expect(
+            "DELETE",
+            &format!("{project}/members/{author_id}"),
+            None,
+            204,
+        );
         author.expect("GET", &path, None, 404);
         closed(&owner.get(&path), &author_id);
     });
