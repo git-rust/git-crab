@@ -290,11 +290,19 @@ fn setup(db: &Postgres, root: &Path) -> Fixture {
             .arg(cache),
     );
     let identities = root.join("users.tsv");
-    fs::write(&identities, "1\towner\n2\tdeveloper\n3\tmaintainer\n").unwrap();
+    fs::write(
+        &identities,
+        "1\towner\n2\tdeveloper\n3\tmaintainer\n4\tguest\n5\toutsider\n",
+    )
+    .unwrap();
     let member = |id: i64, level: i64| json!({"id":id,"source_id":93,"source_type":"Project","user_id":id,"access_level":level});
+    let mut guest = member(4, 10);
+    guest["expires_at"] = json!("2099-12-31");
+    let mut expired = member(5, 10);
+    expired["expires_at"] = json!("2000-01-01");
     fs::write(
         root.join("members.ndjson"),
-        format!("{}\n{}\n", member(2, 30), member(3, 40)),
+        format!("{}\n{}\n{guest}\n{expired}\n", member(2, 30), member(3, 40)),
     )
     .unwrap();
     replay_members(db, root);
@@ -373,21 +381,17 @@ fn setup(db: &Postgres, root: &Path) -> Fixture {
     );
     let (app, base) = serve(db.forge(), root);
     let owner = Api::new(&base, &accounts["owner"]);
-    for user in ["guest", "blocked"] {
-        let id = Api::new(&base, &accounts[user]).get("/api/v4/user")["id"].clone();
-        owner.post(
-            &format!("{PROJECT}/members"),
-            json!({"user_id":id,"access_level":10,"expires_at":"2099-12-31"}),
-        );
-        if user == "blocked" {
-            Api::new(&base, &accounts["operator"]).expect(
-                "POST",
-                &format!("/api/v4/users/{id}/block"),
-                None,
-                201,
-            );
-        }
-    }
+    let id = Api::new(&base, &accounts["blocked"]).get("/api/v4/user")["id"].clone();
+    owner.post(
+        &format!("{PROJECT}/members"),
+        json!({"user_id":id,"access_level":10,"expires_at":"2099-12-31"}),
+    );
+    Api::new(&base, &accounts["operator"]).expect(
+        "POST",
+        &format!("/api/v4/users/{id}/block"),
+        None,
+        201,
+    );
     owner.post(
         &format!("{PROJECT}/protected_branches"),
         json!({"name":"locked-*","push_access_level":40,"merge_access_level":40}),
@@ -523,6 +527,12 @@ impl Fixture {
                 .filter(|row| row["phase"] == phase)
                 .collect(),
         );
+        let guest = Api::new(&base, &users["guest"]).get("/api/v4/user");
+        let grant = owner.get(&format!("{PROJECT}/members/{}", guest["id"]));
+        assert_eq!(grant["access_level"], 10);
+        assert_eq!(grant["expires_at"], "2099-12-31");
+        let expired = "SELECT count(*) FROM gitlab_member_imports WHERE username='outsider'";
+        assert_eq!(sql(db, expired), "0");
         let project = owner.get(PROJECT);
         let remote = project["http_url_to_repo"].as_str().unwrap();
         let lfs = format!("/{ROUTE}.git/info/lfs/objects/{}", self.oid);
@@ -810,6 +820,7 @@ impl Fixture {
             db,
             "UPDATE members SET expires_at=current_date-1 WHERE username='guest'",
         );
+        replay_members(db, &self.root);
         let status = request(&base, PROJECT, &["-H", &users["guest"].private]).0;
         observed.record(
             ("guest", "rest", "expired_grant"),
