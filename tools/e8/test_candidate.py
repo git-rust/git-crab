@@ -122,7 +122,7 @@ class Evidence(unittest.TestCase):
             self.report["budgets"]["A"] = {"passed": True, "misses": [], **change}
             self.assertEqual(self.verdict()["verdict"], "NO-GO")
 
-    def test_evaluator_receives_exact_bytes_and_cannot_replace_a_run(self):
+    def evaluate_receipt(self, times=(3, 3)):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "final.json"
             source.write_text(json.dumps(self.raw, indent=2) + "\n")
@@ -135,16 +135,45 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(Path(command[-1]).read_bytes(), source.read_bytes())
                 return subprocess.CompletedProcess(command, 0, json.dumps(self.report))
 
-            with patch("candidate.time.time", return_value=3), patch("candidate.subprocess.run", side_effect=run):
-                def evaluate():
-                    return candidate.evaluate(source, receipt, Path(__file__), lambda *_: self.rows, {"rest": ["GET /"]})
+            with patch("candidate.time.time", side_effect=times), patch("candidate.subprocess.run", side_effect=run):
+                return candidate.evaluate(source, receipt, Path(__file__), lambda *_: self.rows, {"rest": ["GET /"]})
 
-                result = evaluate()
-                self.assertEqual(result["verdict"], "GO")
-                self.assertEqual(result["input_sha256"], self.receipt["input_sha256"])
-                for field in ("environment", "exchange"):
-                    with patch.dict(self.report, {field: {"other": "private"}}), self.assertRaises(ValueError):
-                        evaluate()
+    def test_evaluator_receives_exact_bytes_and_cannot_replace_a_run(self):
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "GO")
+        self.assertEqual(result["input_sha256"], self.receipt["input_sha256"])
+        for field in ("environment", "exchange"):
+            with patch.dict(self.report, {field: {"other": "private"}}), self.assertRaises(ValueError):
+                self.evaluate_receipt()
+
+    def test_decision_rechecks_expiry_after_the_evaluator_returns(self):
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.evaluate_receipt(times=(3, 4))
+
+    def test_public_blockers_prevent_approval_and_do_not_echo_private_text(self):
+        self.receipt["blocking_issues"] = [55, 53]
+        self.receipt["notes"] = "private-note"
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertEqual(result["blocking_issues"], [
+            "https://github.com/git-rust/git-crab/issues/53",
+            "https://github.com/git-rust/git-crab/issues/55",
+        ])
+        self.assertNotIn("private-note", json.dumps(result))
+        for invalid in (None, "private-note", [True], [0], [-1], [55, 55], ["private-note"]):
+            self.receipt["blocking_issues"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.evaluate_receipt()
+
+    def test_candidate_reports_a_skipped_qa_suite_separately_from_passing_rest(self):
+        qa = ("qa", "private-case", "covered", "skipped", "scenario", "owner", 200, "client")
+        rows = [*self.rows, qa]
+        result = candidate.summary(self.report, self.bound, rows, rows, self.recovery)
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertEqual(result["families"]["qa"]["B"]["skipped"], 1)
+        self.assertEqual(result["families"]["qa"]["A"]["covered"], 1)
+        self.assertEqual(result["families"]["rest"]["B"]["covered"], 1)
+        self.assertNotIn("private-case", json.dumps(result))
 
     def test_stale_or_future(self):
         for now in (1, 4):

@@ -106,10 +106,17 @@ def summary(report, bound, planned, measured, rollback=None):
         raise ValueError("changed contract or scenario")
     if report["run_id"] != bound["run_id"]:
         raise ValueError("wrong evaluator output")
-    counts = {}
-    for column, key in enumerate(ROUNDS, 2):
-        counts[key] = Counter(dict.fromkeys(("covered", "failed", "skipped", "missing"), 0))
-        counts[key].update(row[column] for row in measured)
+    def round_counts(rows):
+        totals = {}
+        for column, key in enumerate(ROUNDS, 2):
+            totals[key] = Counter(dict.fromkeys(("covered", "failed", "skipped", "missing"), 0))
+            totals[key].update(row[column] for row in rows)
+        return totals
+
+    counts = round_counts(measured)
+    families = {}
+    for row in measured:
+        families.setdefault(row[0], []).append(row)
     gaps = len(report["coverage"]["missing"])
     parity = not gaps and all(c["covered"] == len(planned) for c in counts.values())
     modes = [report["transfer_modes"][direction] for direction in capacity.DIRECTIONS]
@@ -129,6 +136,7 @@ def summary(report, bound, planned, measured, rollback=None):
     return {"version": 1, "candidate": bound, "scope": "full CE replacement", "checks": checks,
             "recovery": timing,
             "contracts": len(planned), "rounds": counts, "capability_gaps": gaps,
+            "families": {name: round_counts(rows) for name, rows in families.items()},
             "verdict": "GO" if passed else "NO-GO"}
 
 
@@ -137,6 +145,10 @@ def evaluate(source, record, evaluator, rows, ids):
     raw = json.loads(data, object_pairs_hook=unique)
     receipt = json.loads(record.read_bytes(), object_pairs_hook=unique)
     bound = check_identity(raw, receipt, time.time())
+    issues = receipt.get("blocking_issues", [])
+    if (not isinstance(issues, list) or any(type(n) is not int or n <= 0 for n in issues)
+            or len(set(issues)) != len(issues)):
+        raise ValueError("expected unique positive issue numbers")
     # Evaluate the same bytes we checked, without opening the operator's path twice.
     with tempfile.TemporaryDirectory() as tmp:
         snapshot = Path(tmp) / "input.json"
@@ -156,5 +168,11 @@ def evaluate(source, record, evaluator, rows, ids):
             raise ValueError("incomplete evaluator output")
     verdict = summary(report, bound, list(rows(planned["coverage"], ids)),
                       list(rows(report["coverage"], ids)), receipt.get("recovery"))
+    # The inventory and evaluation processes can outlive the receipt.
+    if not receipt["finished"] <= time.time() < receipt["expires"]:
+        raise ValueError("candidate evidence expired during evaluation")
     verdict["input_sha256"] = receipt["input_sha256"]
+    verdict["blocking_issues"] = [f"https://github.com/git-rust/git-crab/issues/{n}" for n in sorted(issues)]
+    if issues:
+        verdict["verdict"] = "NO-GO"
     return verdict

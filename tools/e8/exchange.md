@@ -400,6 +400,7 @@ Every catalog ID is required for a full replacement. An unassigned ID has no map
 | `candidate.clients_sha256` | Digest of the expected `environment.clients` object including versions |
 | `candidate.fixtures_sha256` | Digest of the initial manifest containing `ce` and `forge`, each restricted to `origin`, `projects` and `marker` from round A |
 | `started`, `finished`, `expires` | Integer UTC epoch seconds from the operator clock and the approved evidence window |
+| `blocking_issues` | Optional list of unique positive issue numbers in the public git-rust/git-crab repository |
 | `input_sha256` | Canonical JSON digest of the sealed round B `results/final.json` |
 | `recovery.target_ms`, `recovery.initial_copy_ms` | Approved maximum fence-to-write time and measured initial storage copy duration |
 | `recovery.before_writes`, `recovery.after_writes` | Independent rollback trials, each with `rollback_ms` and `acknowledgments` |
@@ -440,6 +441,14 @@ recovery intervals, rollback durations and verified write counts. An absent
 trial, a missing acknowledgment or a legacy receipt without recovery data
 keeps the decision at NO-GO. Leave an unapproved `target_ms` null. The
 summary reports an open downtime objective until one is approved and met.
+
+Read `families` for the covered, failed, skipped and missing counts in each
+round of each contract family. Check `qa` separately from REST and GraphQL.
+The receipt must remain valid through the end of evaluation. Any issue in
+`blocking_issues` forces NO-GO even when all measurements pass. The summary
+links those numbers to the public repository without copying notes or URLs
+from the receipt. The evaluator runs offline. It cannot discover additional
+issues or verify their current status.
 
 The command recomputes the original paired input with the trusted evaluator. It checks all rows against a second, static export. It returns 2 for invalid evidence, 1 for a measured NO-GO and 0 only for full direct replacement. A successful conversion has a separate flag and cannot approve a direct swap. A limited pilot requires its own approved scope and decision outside this command. Publish only the redacted summary with reviewed run IDs. Keep all raw data private.
 
