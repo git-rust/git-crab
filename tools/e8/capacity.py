@@ -70,7 +70,7 @@ def text(value):
     require(isinstance(value, str) and value.strip() and len(value) < 1024, "missing lab metadata")
 
 
-def check_identity(report, record, source_sha):
+def check_identity(report, record, source_sha, *, direct=False):
     env = report["environment"]
     candidate = record["candidate"]
     require(record["profile_sha256"] == PROFILE_SHA and record["input_sha256"] == digest(source_sha),
@@ -81,7 +81,8 @@ def check_identity(report, record, source_sha):
                               "binary_sha256": digest(env["forge"]["sha256"])}
             and env["forge"]["require_ce_assets"] is True, "candidate or driver mismatch")
     require(env["ce"]["revision"] == CE and env["ce"]["image"] == IMAGE and env["ce"]["version"] == "19.6.2"
-            and report["transfer_modes"] == dict.fromkeys(DIRECTIONS, "converted"), "unverified transfer or CE")
+            and report["transfer_modes"] == dict.fromkeys(DIRECTIONS, "direct" if direct else "converted"),
+            "unverified transfer or CE")
     clients = env["clients"]
     require(clients["runner"] == "19.6.0" and clients["registry"] == "v4.43.0-gitlab"
             and clients["qa"]["revision"] == CE and clients["qa"]["mode"] == "upstream_qa"
@@ -362,10 +363,10 @@ def recovery(report, record, misses):
             "rollback_ms": number(record["rollback_ms"], minimum=1, integer=True)}
 
 
-def assess(report, record, source_sha):
+def assess(report, record, source_sha, *, direct=False):
     misses, measured, windows = set(), [], []
     try:
-        limits = check_identity(report, record, source_sha)
+        limits = check_identity(report, record, source_sha, direct=direct)
         check_checkpoint(report)
         for label in "AB":
             data = report["rounds"][label]
@@ -423,9 +424,13 @@ def evaluate(source, observations, evaluator):
             "unrelated evaluator output")
     require(result.returncode in (0, 1) and (result.returncode == 0) == (report["passed"] is True),
             "inconsistent E8 exit status")
+    return assess_input(source_data, report, record, source_sha)
+
+
+def assess_input(source_data, report, record, source_sha, *, direct=False):
     check_queues(source_data, report)
     check_registry(source_data)
-    return assess(report, record, source_sha)
+    return assess(report, record, source_sha, direct=direct)
 
 
 def main():

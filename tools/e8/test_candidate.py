@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import candidate
+import test_capacity
 
 
 def access_evidence(bound):
@@ -80,7 +81,7 @@ class Evidence(unittest.TestCase):
 
     def verdict(self):
         return candidate.summary(self.report, self.admit(), self.rows, self.rows, self.recovery,
-                                 self.receipt["effective_access"])
+                                 self.receipt["effective_access"], capacity_status="within_profile")
 
     def test_matched(self):
         result = self.verdict()
@@ -181,6 +182,67 @@ class Evidence(unittest.TestCase):
             self.report["budgets"]["A"] = {"passed": True, "misses": [], **change}
             self.assertEqual(self.verdict()["verdict"], "NO-GO")
 
+    def attach_capacity(self):
+        # Use the capacity suite's full synthetic channels, including the raw
+        # queue and Registry samples. The evaluator itself stays mocked.
+        measured, observations = test_capacity.fixture()
+        measured.update(run_id=self.raw["run_id"], exchange=self.raw["exchange"])
+        measured["environment"]["forge"].update(self.raw["environment"]["forge"])
+        client = test_capacity.client_input(measured)
+        for key in "AB":
+            self.raw["rounds"][key].update(client["rounds"][key])
+        self.raw["environment"] = measured["environment"]
+        self.report.update(rounds=measured["rounds"], environment=deepcopy(self.raw["environment"]))
+        self.bound = candidate.identity(self.raw)
+        self.receipt.update(candidate=self.bound, input_sha256=candidate.digest(self.raw),
+                            effective_access=access_evidence(self.bound))
+        observations.update(input_sha256=hashlib.sha256((json.dumps(self.raw, indent=2) + "\n").encode()).hexdigest(),
+                            candidate={k: self.bound[k] for k in ("run_id", "revision", "binary_sha256")},
+                            target_ms=self.recovery["target_ms"], initial_copy_ms=self.recovery["initial_copy_ms"],
+                            **deepcopy(self.recovery["after_writes"]))
+        self.receipt["capacity"] = observations
+        return observations
+
+    def test_clean_budget_flags_cannot_replace_supplemental_observations(self):
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        self.receipt["capacity"] = {"status": "within_profile"}
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        record = self.attach_capacity()
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "GO")
+        self.assertEqual(result["capacity"], "within_profile")
+        self.assertNotIn("synthetic NVMe", json.dumps(result))
+        with self.assertRaisesRegex(ValueError, "unverified transfer"):
+            candidate.capacity.assess(self.report, record, record["input_sha256"])
+        for section, changes in [
+            (record["acknowledgments"], {"ce_to_forge": record["acknowledgments"]["forge_to_ce"]}),
+            (record, {"input_sha256": "a" * 64}), (record, {"profile_sha256": "f" * 64}),
+            (record, {"initial_copy_ms": 1}), (record, {"target_ms": 1000}), (record, {"rollback_ms": 1}),
+            (record["rounds"]["A"]["idle"]["cgroup"], {"lost_samples": 1}),
+            (record["rounds"]["B"]["load"]["cgroup"], {"oom_kill": 1}),
+            (record["rounds"]["B"]["load"]["database"]["forge"], {"lost_samples": 1}),
+            (record["rounds"], {"B": None}),
+            (self.report["transfer_modes"], {"ce_to_forge": "converted", "forge_to_ce": "converted"}),
+        ]:
+            with self.subTest(change=changes), patch.dict(section, changes):
+                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+
+    def test_changed_raw_queue_needs_independent_verification(self):
+        record = self.attach_capacity()
+        rows = self.raw["rounds"]["B"]["raw"]["forge"]["load"]
+        next(row for row in rows if row["op"] == "ci.pipeline")["queue_ms"] = 99
+        self.receipt["input_sha256"] = candidate.digest(self.raw)
+        record["input_sha256"] = hashlib.sha256((json.dumps(self.raw, indent=2) + "\n").encode()).hexdigest()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+
+    def test_regression_in_one_round_blocks_the_full_decision(self):
+        self.attach_capacity()
+        self.report["rounds"]["B"]["load"]["forge"]["git.https.clone"]["p95_ms"] = 12
+        result = self.evaluate_receipt()
+        self.assertTrue(result["checks"]["resource_budgets"])
+        self.assertEqual(result["capacity"], "failed")
+        self.assertEqual(result["verdict"], "NO-GO")
+
     def evaluate_receipt(self, times=(3, 3), access_log=None):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "final.json"
@@ -199,6 +261,7 @@ class Evidence(unittest.TestCase):
                                           access_log=access_log)
 
     def test_evaluator_receives_exact_bytes_and_cannot_replace_a_run(self):
+        self.attach_capacity()
         result = self.evaluate_receipt()
         self.assertEqual(result["verdict"], "GO")
         self.assertEqual(result["input_sha256"], self.receipt["input_sha256"])
@@ -230,6 +293,7 @@ class Evidence(unittest.TestCase):
         return path
 
     def test_access_log_accepts_the_pinned_driver_output_only(self):
+        self.attach_capacity()
         path = self.workflow(timestamp="2026-12-26T21:24:00.1234567Z ")
         verdict = self.evaluate_receipt(access_log=path)
         self.assertEqual(verdict["verdict"], "GO")
@@ -245,6 +309,7 @@ class Evidence(unittest.TestCase):
                 self.evaluate_receipt(access_log=self.workflow({field: value}))
 
     def test_downloaded_access_step_keeps_runner_markers_and_exact_bytes(self):
+        self.attach_capacity()
         path = self.workflow()
         lines = ["##[group]Run export PATH=...", "\x1b[36;1mpython3 -B deploy/ce_access.py\x1b[0m",
                  "shell: /usr/bin/bash -e {0}", "env:", "  LAB_ENVIRONMENT: github-hosted", "##[endgroup]",
@@ -319,6 +384,7 @@ class Evidence(unittest.TestCase):
         self.assertEqual(result["effective_access"]["lost_permissions"], 1)
 
     def test_public_blockers_prevent_approval_and_do_not_echo_private_text(self):
+        self.attach_capacity()
         self.receipt["blocking_issues"] = [55, 53]
         self.receipt["notes"] = "private-note"
         result = self.evaluate_receipt()

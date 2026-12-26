@@ -436,6 +436,7 @@ Every catalog ID is required for a full replacement. An unassigned ID has no map
 | `effective_access.candidate` | Run, revisions, binary, client and fixture identity recorded independently with the access evidence. Must match the complete `candidate` object. |
 | `effective_access.source`, `effective_access.converted`, `effective_access.restored` | Three private [access comparison documents](../../docs/migration.md#compare-effective-access) from this run when supplying observations inline |
 | `effective_access.log_sha256` | SHA-256 of the approved comparison step output when supplying observations via `--access-log` |
+| `capacity` | Completed private [capacity record](capacity.md) for these exact input bytes, including both observation windows in both rounds |
 | `recovery.target_ms`, `recovery.initial_copy_ms` | Approved maximum fence-to-write time and measured initial storage copy duration |
 | `recovery.before_writes`, `recovery.after_writes` | Independent rollback trials, each with `rollback_ms` and `acknowledgments` |
 
@@ -487,6 +488,20 @@ The public `effective_access` summary separates authorization failures
 from status and representation differences. Review both kinds of drift
 and list unresolved differences in `blocking_issues`. Keep observation rows,
 sessions and raw responses out of the public record.
+
+For a direct swap, include the full supplemental record under
+`capacity`. Use the same target, initial copy duration, post-write
+rollback time and acknowledgment lists as the independent recovery
+record. The candidate check replays the profile against the direct
+transfer in both directions. It checks the original queue and registry
+samples, process counters, cgroup events and database observations.
+The standalone capacity command still requires two converted stores.
+Neither result substitutes for the other.
+
+The public summary includes only the capacity status. Missing observations,
+a changed input file or a different rollback trial leave it `unverified`.
+A missed operation budget leaves it `failed`. Only `within_profile`
+can qualify for GO. Keep the host details and write ledgers private.
 
 Run each rollback on an independent copy of the fenced stores. Keep the
 [acknowledgment ledgers](capacity.md) for `ce_to_forge` and `forge_to_ce`
