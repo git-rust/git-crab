@@ -1,5 +1,7 @@
 #[path = "import_accounts/ce.rs"]
 mod ce;
+#[path = "import_accounts/preserve_ids.rs"]
+mod preserve_ids;
 
 use crate::{Api, GitAccount, Postgres, checked, serve};
 use serde_json::{Value, json};

@@ -202,6 +202,18 @@ Passwords, second factors and tokens stay on the source. Go through this list fo
 - Register a new OAuth client, update the integration's client ID and secret and repeat consent. Check callback `state`, PKCE S256, single-use codes, restricted scopes, refresh and revocation.
 - Drain active CI jobs or let the job tokens expire. Create a new runner with `POST /api/v4/user/runners` and register it in a separate configuration. Match tags, project scope and `run_untagged`. Test `POST /api/v4/runners/verify` with old, new and revoked credentials. Confirm the official Runner checks out the expected commit and produces the expected trace.
 
+### Preserve public user IDs on an offline target
+
+For a dedicated target that needs the same numeric user URLs, run
+`gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson --preserve-source-user-ids`.
+Use the same option on every retry. By default GitCrab allocates local numbers and records a source mapping.
+
+Stop GitCrab and its workers before using this option. It requires the exclusive maintenance lease and blocks account writes during the transaction. It preserves the source number for new users and restricted authors. Every prior or explicit mapping must already have the requested number.
+Choose a valid local name with `--existing` for restricted authors without a usable name.
+A collision, a mismatched mapping or an exhausted sequence stops the entire import before it emits a mapping.
+Existing accounts keep their numbers. The next local allocation stays above the highest stored user ID.
+This option affects the standalone account conversion command only. Direct database exchange still requires compatible schemas.
+
 ## Preview without changing the target
 
 Commands with `--dry-run` or `--verify-target`, `audit-project-export` and `check-lfs` never create or upgrade the target schema. They require a database at exactly the schema version of the GitCrab build you run and stop with an explanation otherwise.
