@@ -24,11 +24,34 @@ fn sql(db: &Postgres, statement: &str) -> String {
     String::from_utf8(output).unwrap().trim().to_owned()
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires local PostgreSQL executables and curl"]
-fn self_color_scheme_captures_the_instance_default_on_creation() {
+async fn self_color_scheme_captures_the_instance_default_on_creation() {
+    use sqlx::{Connection, PgConnection};
+
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut older = gitcrab_schema::migrator();
+    older.migrations.to_mut().retain(|m| m.version < 373);
+    older.run(&mut conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO accounts(username,token_digest) VALUES ('existing',sha256(gen_random_uuid()::text::bytea))",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    gitcrab_schema::migrator().run(&mut conn).await.unwrap();
+    drop(conn);
+
+    let token = checked(db.forge().args(["rotate-token", "existing"]));
+    let mut existing = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        existing,
+        "Private-Token: {}",
+        std::str::from_utf8(&token).unwrap().trim()
+    )
+    .unwrap();
     let owner = auth_for(&db, "owner");
     let me = "/api/v4/user";
     {
@@ -59,9 +82,9 @@ fn self_color_scheme_captures_the_instance_default_on_creation() {
     assert_eq!(
         sql(
             &db,
-            "SELECT color_scheme_id IS NULL FROM accounts WHERE username='legacy'"
+            "SELECT count(*) FROM accounts WHERE username IN ('existing','legacy') AND color_scheme_id IS NULL"
         ),
-        "t"
+        "2"
     );
     let (_app, base) = serve(db.forge(), root.path());
     let read = |who: &tempfile::NamedTempFile| api(&base, me, who, "GET", None, 200);
@@ -83,11 +106,7 @@ fn self_color_scheme_captures_the_instance_default_on_creation() {
     assert_eq!(entries[0]["id"], account["id"]);
     assert!(detail.get("color_scheme_id").is_none());
     assert!(entries[0].get("color_scheme_id").is_none());
-    sql(
-        &db,
-        "UPDATE accounts SET color_scheme_id=NULL WHERE username='reader'",
-    );
-    assert!(read(&reader).get("color_scheme_id").is_none());
+    assert!(read(&existing).get("color_scheme_id").is_none());
 }
 
 #[test]
