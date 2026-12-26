@@ -474,7 +474,11 @@ async fn find(
             "Select a variable by environment scope",
         ));
     }
-    rows.pop().ok_or_else(missing)
+    rows.pop().ok_or_else(|| match owner {
+        Owner::Project(_) => WebError(StatusCode::NOT_FOUND, "404 Variable Not Found"),
+        Owner::Group(_) => WebError(StatusCode::NOT_FOUND, "404 GroupVariable Not Found"),
+        Owner::Instance => missing(),
+    })
 }
 async fn detail(
     State(app): State<App>,

@@ -330,7 +330,7 @@ async fn detail(
             .fetch_optional(&mut *db)
             .await
             .map_err(internal)?
-            .ok_or_else(missing)?;
+            .ok_or_else(issues::item_missing)?;
     let mut value = row.value();
     value["last_deployment"] = super::deployments::last_success(&app, &mut db, ctx, row.id).await?;
     db.commit().await.map_err(internal)?;

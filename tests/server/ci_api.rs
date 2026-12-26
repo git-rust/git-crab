@@ -594,3 +594,71 @@ fn environment_review_app_preview_is_scoped_repeatable_and_read_only() {
         );
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn deleted_resources_return_scoped_rest_messages() {
+    project("", |owner, reader, p| {
+        let missing = |user: Api<'_>, path: &str, message: &str| {
+            let response = user.expect("GET", path, None, 404);
+            assert_eq!(
+                serde_json::from_str::<Value>(&response).unwrap(),
+                json!({"message":message})
+            );
+        };
+        let [project_vars, group_vars] = variable_scopes(owner, p);
+        owner.post(
+            &format!("{}/members", group_vars.strip_suffix("/variables").unwrap()),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        for (collection, message) in [
+            (project_vars, "404 Variable Not Found"),
+            (group_vars, "404 GroupVariable Not Found"),
+        ] {
+            owner.post(&collection, json!({
+                "key":"QA_SHAPE","value":"square","description":"shape","variable_type":"file","raw":true
+            }));
+            let item = format!("{collection}/QA_SHAPE");
+            reader.expect("GET", &item, None, 403);
+            assert_eq!(owner.get(&item)["value"], "square");
+            owner.expect("DELETE", &item, None, 204);
+            reader.expect("GET", &item, None, 403);
+            for _ in 0..2 {
+                missing(owner, &item, message);
+            }
+        }
+
+        let snippet = owner.post("/api/v4/snippets", json!({
+            "title":"Paper","visibility":"private","files":[{"file_path":"paper.txt","content":"One line"}]
+        }));
+        let item = format!("/api/v4/snippets/{}", snippet["id"]);
+        let raw = format!("{item}/raw");
+        assert_eq!(owner.get(&item)["title"], "Paper");
+        assert_eq!(owner.expect("GET", &raw, None, 200), "One line");
+        for path in [&item, &raw] {
+            missing(reader, path, "404 Snippet Not Found");
+        }
+        owner.expect("DELETE", &item, None, 204);
+        for _ in 0..2 {
+            for path in [&item, &raw] {
+                missing(owner, path, "404 Snippet Not Found");
+            }
+        }
+
+        let list = format!("{p}/environments");
+        let environment = owner.post(&list, json!({"name":"review/river"}));
+        let item = format!("{list}/{}", environment["id"]);
+        owner.expect(
+            "POST",
+            &format!("{item}/stop"),
+            Some(json!({"force":true})),
+            200,
+        );
+        reader.expect("DELETE", &item, None, 403);
+        assert_eq!(reader.get(&item)["state"], "stopped");
+        owner.expect("DELETE", &item, None, 204);
+        for _ in 0..2 {
+            missing(owner, &item, "404 Not found");
+        }
+    });
+}
