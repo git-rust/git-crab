@@ -80,6 +80,39 @@ def exercise(root, env, base, user, token, peer_token, cleanup, *, forge_ui=Fals
         id playable canPlayJob detailedStatus { action { icon } }
       } } } } } }
     } } }'''
+    job_ids = {rest_job['id'], graphql_job['id']}
+    assert len(job_ids) == 2
+
+    def bridges():
+        rows = call('GET', route)
+        assert len(rows) == 2 and {row['id'] for row in rows} == job_ids
+        return {row['id']: row for row in rows}
+
+    def target_ids():
+        return {row['id'] for row in call('GET', dest + '/pipelines')}
+
+    initial = target_ids()
+
+    def unchanged():
+        assert all(job['status'] == 'manual' and job['downstream_pipeline'] is None
+                   for job in bridges().values())
+        assert target_ids() == initial
+
+    def play_rest():
+        code, _ = api(base, peer_token, f"{src}/jobs/{rest_job['id']}/play", 'POST')
+        return code
+
+    def play_graphql(allowed):
+        payload = peer_json('/api/graphql', {
+            'query': 'mutation($id: CiProcessableID!) { jobPlay(input:{id:$id}) { job { id } errors } }',
+            'variables': {'id': gid},
+        })
+        mutation = payload.get('data', {}).get('jobPlay')
+        if allowed:
+            assert mutation == {'job': {'id': gid}, 'errors': []}, payload
+        else:
+            assert mutation is None and payload.get('errors'), payload
+
     outcome = {}
     for role, level in (('none', None), ('reporter', 20), ('developer', 30), ('maintainer', 40)):
         if level == 20:
@@ -94,6 +127,7 @@ def exercise(root, env, base, user, token, peer_token, cleanup, *, forge_ui=Fals
         stages = projection['data']['project']['pipeline']['stages']['nodes']
         jobs = [job for stage in stages for group in stage['groups']['nodes'] for job in group['jobs']['nodes']]
         assert len(jobs) == 2, jobs
+        assert {job['id'] for job in jobs} == {f"gid://gitlab/Ci::Bridge/{key}" for key in job_ids}
         for job in jobs:
             assert job['playable'] and job['canPlayJob'] is allowed, job
             action = job['detailedStatus']['action']
@@ -105,23 +139,43 @@ def exercise(root, env, base, user, token, peer_token, cleanup, *, forge_ui=Fals
             stages = peer_json(ui + f"/pipelines/{pipeline['id']}/stages")
             assert stages['can_manage'] and len(stages['jobs']) == 2
             assert all(job['playable'] is allowed for job in stages['jobs'])
-        code, _ = api(base, peer_token, f"{src}/jobs/{rest_job['id']}/play", 'POST')
-        payload = peer_json('/api/graphql', {
-            'query': 'mutation($id: CiProcessableID!) { jobPlay(input:{id:$id}) { job { id } errors } }',
-            'variables': {'id': gid},
-        })
-        mutation = payload.get('data', {}).get('jobPlay')
         if allowed:
-            assert code == 200 and mutation == {'job': {'id': gid}, 'errors': []}, (code, payload)
-        else:
-            assert code == 403 and mutation is None and payload.get('errors'), (role, code, payload)
-            assert all(job['status'] == 'manual' and job['downstream_pipeline'] is None
-                       for job in call('GET', route))
-        outcome[role] = code
-    wait(lambda: all(job['downstream_pipeline'] for job in call('GET', route)))
-    target_pipelines = call('GET', dest + '/pipelines?' + urlencode({'ref': 'restricted', 'source': 'pipeline'}))
-    assert len(target_pipelines) == 2
-    return {'statuses': outcome, 'target_pipelines': len(target_pipelines), 'projection_checked': True}
+            # Both IDs were just listed as playable. A client can retain them
+            # while an administrator independently revokes the target grant.
+            call('DELETE', dest + f"/members/{peer['id']}", expected=204)
+            role = 'revoked'
+        outcome[role] = play_rest()
+        assert outcome[role] == 403, role
+        unchanged()
+        play_graphql(False)
+        unchanged()
+
+    call('POST', dest + '/members', {'user_id': peer['id'], 'access_level': 40}, 201)
+    linked = {}
+
+    def check_link(played):
+        child = wait(lambda: bridges()[played['id']]['downstream_pipeline'])
+        assert child['id'] not in initial and child['id'] not in linked.values()
+        linked[played['id']] = child['id']
+        assert target_ids() == initial | set(linked.values())
+        for job_id, job in bridges().items():
+            if job_id not in linked:
+                assert job['status'] == 'manual' and job['downstream_pipeline'] is None
+                continue
+            downstream = job['downstream_pipeline']
+            assert downstream['id'] == linked[job_id]
+            target_row = call('GET', dest + f"/pipelines/{linked[job_id]}")
+            for row in (downstream, target_row):
+                assert (row['id'], row['project_id'], row['ref'], row['source']) == (
+                    linked[job_id], target['id'], 'restricted', 'pipeline')
+
+    outcome['maintainer'] = play_rest()
+    assert outcome['maintainer'] == 200
+    check_link(rest_job)
+    play_graphql(True)
+    check_link(graphql_job)
+    return {'statuses': outcome, 'target_pipelines': len(linked), 'projection_checked': True,
+            'revocation_checked': True}
 
 
 def main():
