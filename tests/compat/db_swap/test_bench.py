@@ -253,6 +253,30 @@ class Regression(unittest.TestCase):
                                                       **dict.fromkeys(regression.MEASURES, 5))}
                               for target in compare.TARGETS})
         self.assertTrue(regression.compare_runs(complete, complete)["verified"])
+        for field, value in (("samples", -4), ("samples", 6), ("samples", True), ("samples", 4.0),
+                             ("failures", False), ("scope", " "), ("rps", -1), ("rps", "5"), ("p95_ms", True),
+                             ("p99_ms", float("nan")), ("rps", float("inf")), ("rps", 10**400), ("mean_mib", 6),
+                             ("p50_ms", 6), ("p99_ms", 4)):
+            # Two matching invalid summaries must not look like a stable measurement.
+            with self.subTest(field=field, value=value):
+                invalid = copy.deepcopy(complete)
+                invalid["runs"]["C"]["metrics"][field] = value
+                for pair in ((invalid, invalid), (complete, invalid), (invalid, complete)):
+                    report = regression.compare_runs(*pair)
+                    self.assertFalse(report["verified"])
+                    self.assertIsNone(report["metrics"]["C"])
+        for old, new in ((1e-320, 5), (5, 1e308)):
+            with self.subTest(old=old, new=new):
+                before, after = copy.deepcopy(complete), copy.deepcopy(complete)
+                before["runs"]["C"]["metrics"]["rps"] = old
+                after["runs"]["C"]["metrics"]["rps"] = new
+                report = regression.compare_runs(before, after)
+                self.assertFalse(report["verified"])
+                self.assertIsNone(report["metrics"]["C"])
+                json.dumps(report, allow_nan=False)
+        absent = copy.deepcopy(complete)
+        del absent["runs"]["C"]["metrics"]
+        self.assertIsNone(regression.compare_runs(complete, absent)["metrics"]["C"])
         for kind in ("missing", "blocked", "skipped"):
             after = copy.deepcopy(complete)
             after["pairs"]["seed"]["cases"]["a"]["result"] = kind
