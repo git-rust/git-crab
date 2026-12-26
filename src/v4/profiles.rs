@@ -173,6 +173,8 @@ pub(super) struct Directory {
     external: bool,
     #[serde(default, deserialize_with = "super::boolean")]
     exclude_external: bool,
+    #[serde(default, deserialize_with = "super::boolean")]
+    exclude_active: bool,
 }
 
 pub(super) async fn list(
@@ -216,10 +218,12 @@ pub(super) async fn list(
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
+    // Blocked entries are the only non-active state in this directory.
+    let inactive = query.blocked || query.exclude_active;
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
         .bind(&query.username)
         .bind(term)
-        .bind(query.blocked)
+        .bind(inactive)
         .bind(public_email)
         .bind(query.external)
         .bind(query.exclude_external)
@@ -236,7 +240,7 @@ pub(super) async fn list(
     let rows: Vec<Entry> = sqlx::query_as(&statement)
         .bind(&query.username)
         .bind(term)
-        .bind(query.blocked)
+        .bind(inactive)
         .bind(public_email)
         .bind(query.external)
         .bind(query.exclude_external)
