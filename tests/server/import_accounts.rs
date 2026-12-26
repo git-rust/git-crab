@@ -46,11 +46,12 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
         assert_eq!(row.get("verified_primary_email"), Some(&Value::Null));
     }
     let select = |vars: &[&str]| {
-        let row = checked(
-            psql()
-                .args(vars)
-                .args(["-c", setup, "-f", "scripts/export-accounts.sql"]),
-        );
+        let row =
+            checked(
+                psql()
+                    .args(vars)
+                    .args(["-c", setup, "-f", "scripts/export-accounts.sql"]),
+            );
         serde_json::from_slice::<Value>(&row).unwrap()
     };
     assert_eq!(select(&["-v", "username=editor-2"]), snapshots[1]);
@@ -61,11 +62,21 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
     let mut verified = snapshots[1].clone();
     verified["verified_primary_email"] = json!("editor-2@example.invalid");
     assert_eq!(
-        select(&["-v", "username=editor-2", "-v", "include_verified_email=true"]),
+        select(&[
+            "-v",
+            "username=editor-2",
+            "-v",
+            "include_verified_email=true"
+        ]),
         verified
     );
     assert_eq!(
-        select(&["-v", "username=editor-3", "-v", "include_verified_email=true"]),
+        select(&[
+            "-v",
+            "username=editor-3",
+            "-v",
+            "include_verified_email=true"
+        ]),
         snapshots[2]
     );
     let snapshot = root.path().join("accounts.ndjson");
