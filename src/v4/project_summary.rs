@@ -186,21 +186,22 @@ pub(super) async fn page(
         coalesce(reg.settings || jsonb_build_object('next_run_at',reg.next_run_at), receipt.container_expiration_policy) AS container_expiration_policy
         FROM projects p JOIN namespaces n ON n.id=p.namespace_id
         LEFT JOIN LATERAL (
-            SELECT gm.access_level,
-                   CASE WHEN count(DISTINCT coalesce(pref.level,'global'))=1
-                        THEN min(coalesce(pref.level,'global')) END AS level
+            SELECT gm.access_level,coalesce(pref.level,'global') AS level
             FROM group_members gm LEFT JOIN account_scoped_notification_settings pref
               ON pref.username=gm.username AND pref.namespace_id=gm.namespace_id AND pref.project_id IS NULL
-            WHERE n.kind='group' AND gm.username=$2 AND gm.namespace_id=ANY(n.traversal_ids)
-              AND forge_membership_active(gm.expires_at)
-            GROUP BY gm.access_level ORDER BY gm.access_level DESC LIMIT 1
+            WHERE NOT $3 AND $2<>'' AND n.kind='group' AND gm.username=$2
+              AND gm.namespace_id=ANY(n.traversal_ids) AND forge_membership_active(gm.expires_at)
+            -- CE selects one strongest grant. Break ties like the members API.
+            ORDER BY gm.access_level DESC,(gm.namespace_id=n.id) DESC,
+                     gm.expires_at DESC NULLS FIRST,gm.created_at,gm.namespace_id
+            LIMIT 1
         ) group_preference ON true
         LEFT JOIN account_scoped_notification_settings notifications ON notifications.username=$2
             AND notifications.project_id=p.id AND notifications.namespace_id IS NULL
         LEFT JOIN gitlab_project_policy_imports receipt ON receipt.target_project=p.id
         LEFT JOIN container_registry_expiration_policies reg ON reg.project_id=p.id
         WHERE p.id=ANY($1)")
-        .bind(&ids).bind(viewer).fetch_all(&app.db).await.map_err(internal)?;
+        .bind(&ids).bind(viewer).bind(simple).fetch_all(&app.db).await.map_err(internal)?;
     let mut by_id: HashMap<_, _> = metadata.into_iter().map(|m| (m.id, m)).collect();
     let mut shares = if simple || ids.is_empty() {
         HashMap::new()
@@ -235,7 +236,7 @@ pub(super) async fn page(
             row["snippets_access_level"] = json!(meta.snippets_level);
             if !viewer.is_empty() {
                 row["releases_access_level"] = json!(meta.releases_access_level);
-                // A shared grant or conflicting equal-level ancestors can lack a unique source.
+                // A shared grant may not have a matching namespace membership.
                 if let Some(level) = meta.group_notification_level.as_deref()
                     && p.group_level.is_some()
                     && p.group_level == meta.group_notification_source_level

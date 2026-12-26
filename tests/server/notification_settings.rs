@@ -66,7 +66,7 @@ fn global_notifications_keep_owner_levels_and_custom_events() {
     assert_eq!(put(200, "--data", "level=custom"), updated);
     assert_eq!(read(&other), original_other);
 
-    let create = |path, data: Value| {
+    let create = |path: &str, data: Value| {
         let (status, body) = request(
             &base,
             path,
@@ -98,12 +98,19 @@ fn global_notifications_keep_owner_levels_and_custom_events() {
     let group_path = format!("/api/v4/groups/{}/notification_settings", group["id"]);
     let project_path = format!("/api/v4/projects/{}/notification_settings", project["id"]);
 
+    let project_url = format!("/api/v4/projects/{}", project["id"]);
+    let get = |actor: &str, url: &str| {
+        let (status, body) = request(&base, url, &["--header", actor]);
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
     let check_group = |level: i32| {
-        let detail = format!("/api/v4/projects/{}", project["id"]);
-        for url in [detail.as_str(), "/api/v4/projects?search=inbox"] {
-            let (status, body) = request(&base, url, &["--header", &owner]);
-            assert_eq!(status, 200);
-            let value: Value = serde_json::from_str(&body).unwrap();
+        for url in [
+            project_url.as_str(),
+            "/api/v4/projects/private-notifications%2Finbox",
+            "/api/v4/projects?search=inbox",
+        ] {
+            let value = get(&owner, url);
             let row = if value.is_array() { &value[0] } else { &value };
             assert_eq!(row["id"], project["id"]);
             assert_eq!(
@@ -173,12 +180,6 @@ fn global_notifications_keep_owner_levels_and_custom_events() {
 
     // ProjectAccess carries the viewer's project preference, never a delivery address
     // or a level resolved from the account, group, or another user.
-    let project_url = format!("/api/v4/projects/{}", project["id"]);
-    let get = |actor: &str, url: &str| {
-        let (status, body) = request(&base, url, &["--header", actor]);
-        assert_eq!(status, 200);
-        serde_json::from_str::<Value>(&body).unwrap()
-    };
     let other_id = get(&other, "/api/v4/user")["id"].clone();
     assert_eq!(
         request(
@@ -236,4 +237,87 @@ fn global_notifications_keep_owner_levels_and_custom_events() {
     let simple = get(&other, "/api/v4/projects?search=inbox&simple=true");
     assert_eq!(simple[0]["id"], project["id"]);
     assert!(simple[0].get("permissions").is_none());
+
+    // A grant from an ancestor uses that group's setting until a stronger
+    // direct membership in the subgroup takes precedence.
+    create(
+        &format!("/api/v4/groups/{}/members", group["id"]),
+        json!({"user_id":other_id,"access_level":30}),
+    );
+    assert_eq!(
+        request(
+            &base,
+            &group_path,
+            &["--header", &other, "-X", "PUT", "--data", "level=mention"]
+        )
+        .0,
+        200
+    );
+    let mixed = get(&other, &project_url);
+    assert_eq!(
+        mixed["permissions"]["project_access"],
+        json!({"access_level":20,"notification_level":3})
+    );
+    assert_eq!(
+        mixed["permissions"]["group_access"],
+        json!({"access_level":30,"notification_level":4})
+    );
+    let child = create(
+        "/api/v4/groups",
+        json!({"name":"Child","path":"child","parent_id":group["id"],"visibility":"private"}),
+    );
+    let nested = create(
+        "/api/v4/projects",
+        json!({"name":"nested","namespace_id":child["id"],"visibility":"private"}),
+    );
+    let nested_url = format!("/api/v4/projects/{}", nested["id"]);
+    let check_nested = |access: i32, level: i32| {
+        let detail = get(&other, &nested_url);
+        let list = get(&other, "/api/v4/projects?search=nested");
+        assert_eq!(list[0]["id"], nested["id"]);
+        for row in [&detail, &list[0]] {
+            assert_eq!(
+                row["permissions"]["group_access"],
+                json!({"access_level":access,"notification_level":level})
+            );
+            assert!(row["permissions"]["project_access"].is_null());
+        }
+    };
+    check_nested(30, 4);
+    create(
+        &format!("/api/v4/groups/{}/members", child["id"]),
+        json!({"user_id":other_id,"access_level":40,"expires_at":"2099-01-01"}),
+    );
+    check_nested(40, 3);
+
+    // On a tie, prefer the project's own group even if the parent grant lasts longer.
+    let (status, _) = request(
+        &base,
+        &format!("/api/v4/groups/{}/members/{other_id}", group["id"]),
+        &[
+            "--header",
+            &owner,
+            "-X",
+            "PUT",
+            "--json",
+            r#"{"access_level":40}"#,
+        ],
+    );
+    assert_eq!(status, 200);
+    check_nested(40, 3);
+
+    // On a leaf neither grant is direct, so the permanent parent grant wins.
+    let leaf = create(
+        "/api/v4/groups",
+        json!({"name":"Leaf","path":"leaf","parent_id":child["id"],"visibility":"private"}),
+    );
+    let deep = create(
+        "/api/v4/projects",
+        json!({"name":"deep","namespace_id":leaf["id"],"visibility":"private"}),
+    );
+    let detail = get(&other, &format!("/api/v4/projects/{}", deep["id"]));
+    assert_eq!(
+        detail["permissions"]["group_access"],
+        json!({"access_level":40,"notification_level":4})
+    );
 }
