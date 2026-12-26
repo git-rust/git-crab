@@ -12,6 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use chrono::{DateTime, Utc};
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -184,6 +185,7 @@ pub(super) async fn page(
         super::project_shares::visible(app, viewer, &ids).await?
     };
     let mut rows = Vec::with_capacity(projects.len());
+    let mut guests = Vec::new();
     for p in projects {
         let mut row = p.json(app);
         let meta = by_id.remove(&p.id).ok_or_else(missing)?;
@@ -228,9 +230,8 @@ pub(super) async fn page(
                     && !p.code_visible()
                     && p.visibility == "private"
                     && p.direct_level.max(p.group_level) == Some(10)
-                    && let Some(empty) = Repo::guest_empty_repo(app, p.id).await
                 {
-                    row["empty_repo"] = json!(empty);
+                    guests.push((rows.len(), p.id));
                 }
             }
             if !viewer.is_empty()
@@ -302,6 +303,20 @@ pub(super) async fn page(
             }
         }
         rows.push(row);
+    }
+    if guests.is_empty() {
+        return Ok(rows);
+    }
+    // Limit a page to four concurrent probes. Each still takes its own transfer
+    // permit, and a failed probe omits only the marker on its row.
+    let width = app.transfers.available_permits().clamp(1, 4);
+    let mut probes = stream::iter(guests)
+        .map(|(index, id)| async move { (index, Repo::guest_empty_repo(app, id).await) })
+        .buffered(width);
+    while let Some((index, empty)) = probes.next().await {
+        if let Some(empty) = empty {
+            rows[index]["empty_repo"] = json!(empty);
+        }
     }
     Ok(rows)
 }
