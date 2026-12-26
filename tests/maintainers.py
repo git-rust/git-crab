@@ -77,7 +77,7 @@ def exercise(root, env):
             child=gl["maint"].groups.create({"path":"owned","name":"Owned","parent_id":group.id})
             assert child.members.get(ids["maint"]).access_level==50
             assert api(f"/groups/{group.id}","owner","PUT",{"subgroup_creation_level":"developer"})[0]==400
-            group.members.get(ids["maint"]).delete()
+            group.members.get(ids["maint"]).delete(query_parameters={"skip_subresources":"true"})
             assert gl["maint"].groups.get(child.id).access_level==50
             assert gl["maint"].projects.create({"name":"still-owned","namespace_id":child.id}).namespace["id"]==child.id
             assert api(prefix,"maint")[0]==404 and git("ls-remote","origin",check=False).returncode
