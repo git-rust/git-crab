@@ -303,3 +303,35 @@ pub(super) async fn create(
         client_mutation_id: input.client_mutation_id,
     })
 }
+
+pub(super) async fn update(
+    req: &ApiRequest,
+    input: &UpdateNoteInput,
+) -> WebResult<Option<WorkItemNote>> {
+    let target: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT r.api_id,c.id FROM review_comments c JOIN reviews r ON r.id=c.review_id
+         WHERE c.legacy_graphql_id=$1 OR (c.legacy_graphql_id IS NULL AND c.id=$1)",
+    )
+    .bind(input.id.0)
+    .fetch_optional(&req.app.db)
+    .await
+    .map_err(internal)?;
+    let Some((id, note)) = target else {
+        return Ok(None);
+    };
+    let mut editor = Editor::open(req, id).await?;
+    if input.confidential == Some(true) {
+        return Err(bad_request("Internal merge request notes are unsupported"));
+    }
+    discussions::edit_review_note(
+        &req.app,
+        &mut editor.tx,
+        &editor.ctx,
+        editor.parent.id,
+        editor.iid,
+        note,
+        &input.body,
+    )
+    .await?;
+    editor.saved(note).await.map(Some)
+}

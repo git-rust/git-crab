@@ -238,3 +238,52 @@ fn create_note_uses_the_returned_merge_request_id_and_persists_in_rest() {
         assert_eq!(api.get(&comments).as_array().unwrap().len(), 2);
     });
 }
+
+const UPDATE: &str = include_str!(
+    "../../../frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/update_note.mutation.graphql"
+);
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn update_note_edits_only_the_authorized_rest_comment() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let comments = format!("{mr}/notes");
+        let issue = super::issue(api, project);
+        let issue_note = api.post(&format!("{issue}/notes"), json!({"body":"Keep this"}));
+        let note = api.post(&comments, json!({"body":"Rest note"}));
+        let url = format!("{comments}/{}", note["id"]);
+        let gid = format!("gid://gitlab/Note/{}", note["id"]);
+        let input = json!({"id":gid,"body":"Revised by GraphQL"});
+        assert_ne!(issue_note["id"], note["id"]);
+        denied(other, UPDATE, input.clone());
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":other.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        denied(other, UPDATE, input.clone());
+        denied(api, UPDATE, json!({"id":gid,"body":" "}));
+        denied(
+            api,
+            UPDATE,
+            json!({"id":gid,"body":"Hidden","confidential":true}),
+        );
+        assert_eq!(api.get(&url)["body"], "Rest note");
+        for _ in 0..2 {
+            let result = data(api, UPDATE, json!({"input":input}));
+            assert_eq!(result["updateNote"]["errors"], json!([]));
+            let edited = &result["updateNote"]["note"];
+            assert_eq!(edited["id"], gid);
+            assert!(edited["discussion"]["id"].is_string());
+            let saved = api.get(&url);
+            assert_eq!(saved["id"], note["id"]);
+            assert_eq!(saved["author"], note["author"]);
+            assert_eq!(saved["body"], "Revised by GraphQL");
+        }
+        assert_eq!(api.get(&format!("{issue}/notes"))[0]["body"], "Keep this");
+        api.put(&url, json!({"body":"Revised by REST"}));
+        let iid = api.get(&mr)["iid"].to_string();
+        let item = query_notes(api, &iid, json!({"first":1}));
+        assert_eq!(item["notes"]["nodes"][0]["body"], "Revised by REST");
+    });
+}

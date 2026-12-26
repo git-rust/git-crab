@@ -657,6 +657,17 @@ pub(in crate::v4::graphql) async fn update(
     if let Some(page) = wiki::note_page(request, input.id.0).await? {
         return wiki::update(request, page, input).await;
     }
+    if let Some(note) = merge_request::update(request, &input)
+        .await
+        .map_err(graphql_error)?
+    {
+        return Ok(UpdateNotePayload {
+            note: Some(note),
+            quick_actions_status: None,
+            errors: vec![],
+            client_mutation_id: input.client_mutation_id,
+        });
+    }
     let (project, iid) = note_path(request, input.id).await?;
     let (issue, note) = issue_notes::update(
         &request.app,

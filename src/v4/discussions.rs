@@ -490,6 +490,48 @@ pub(super) async fn publish_review_note(
         row.note.json(notes::REVIEW, ctx.project.api_id, iid),
     ))
 }
+pub(super) async fn edit_review_note(
+    app: &App,
+    db: &mut PgConnection,
+    ctx: &Context,
+    review: Uuid,
+    iid: i64,
+    note: i64,
+    body: &str,
+) -> WebResult<String> {
+    let (author, discussion): (String, String) = sqlx::query_as(
+        "SELECT c.author,d.discussion_id FROM review_comments c
+         JOIN review_comment_details d ON d.id=c.id
+         WHERE c.review_id=$1 AND c.id=$2 FOR UPDATE OF c",
+    )
+    .bind(review)
+    .bind(note)
+    .fetch_optional(&mut *db)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    if !ctx.may_edit_note(&author) {
+        return Err(issues::forbidden());
+    }
+    notes::REVIEW.validate(body)?;
+    let changed = sqlx::query(
+        "UPDATE review_comments SET body=$3,updated_at=now()
+         WHERE review_id=$1 AND id=$2 AND body<>$3",
+    )
+    .bind(review)
+    .bind(note)
+    .bind(body)
+    .execute(&mut *db)
+    .await
+    .map_err(internal)?
+    .rows_affected()
+        != 0;
+    if changed {
+        notes::webhook::review(app, db, ctx.project.id, iid, note, Some(&ctx.actor)).await?;
+    }
+    Ok(discussion)
+}
+
 async fn create(
     State(app): State<App>,
     headers: HeaderMap,
