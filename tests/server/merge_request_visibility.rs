@@ -168,6 +168,58 @@ fn check_graphql_batch(postgres: &Postgres, root: &Path, base: &str, full_path: 
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn anonymous_merge_request_detail_hides_the_private_project() {
+    use super::{Api, GitAccount};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reporter = GitAccount::create(&db, root.path(), &base, "reporter");
+    let owner = Api::new(&base, &owner);
+    let reporter = Api::new(&base, &reporter);
+    let group = owner.post(
+        "/api/v4/groups",
+        json!({"name":"Team","path":"team","visibility":"private"}),
+    );
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private",
+               "initialize_with_readme":true}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    owner.post(
+        &format!("{scope}/members"),
+        json!({"user_id":reporter.get("/api/v4/user")["id"],"access_level":20}),
+    );
+    owner.post(
+        &format!("{scope}/repository/files/change"),
+        json!({"branch":"topic","start_branch":"main","content":"change","commit_message":"Start a review"}),
+    );
+    let collection = format!("{scope}/merge_requests");
+    let mr = owner.post(
+        &collection,
+        json!({"title":"Sample change","source_branch":"topic","target_branch":"main"}),
+    );
+    let detail = format!("{collection}/{}", mr["iid"]);
+    assert_eq!(reporter.get(&detail)["id"], mr["id"]);
+    let missing = reporter.expect("GET", &format!("{collection}/999"), None, 404);
+    assert_eq!(
+        serde_json::from_str::<Value>(&missing).unwrap(),
+        json!({"message":"Not found"})
+    );
+    for path in [&scope, &detail] {
+        let (status, body) = request(&base, path, &[]);
+        assert_eq!(status, 404);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"message":"404 Project Not Found"})
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_merge_request_visibility_controls_direct_and_related_reads() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();

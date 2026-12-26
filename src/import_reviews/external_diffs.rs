@@ -117,6 +117,36 @@ pub(super) struct Snapshot {
     metadata: Metadata,
 }
 
+impl Snapshot {
+    fn take_blob(&mut self, directory: &Path) -> Result<Vec<u8>> {
+        let blob = if let Some(bytes) = self.inline_blob.take() {
+            bytes
+        } else {
+            let path = directory.join(&self.blob);
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&path)
+                .with_context(|| format!("open external diff blob {}", path.display()))?;
+            let info = file.metadata()?;
+            ensure!(
+                info.is_file() && info.len() == self.size,
+                "external diff blob size or file type changed"
+            );
+            let mut blob = Vec::new();
+            file.take(self.size + 1).read_to_end(&mut blob)?;
+            blob
+        };
+        let digest = Sha256::digest(&blob);
+        ensure!(
+            blob.len() as u64 == self.size
+                && format!("{digest:x}").eq_ignore_ascii_case(&self.sha256),
+            "external diff blob checksum mismatch"
+        );
+        Ok(blob)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Manifest {
     directory: PathBuf,
@@ -241,30 +271,8 @@ impl Manifest {
             );
         }
         for mut row in rows {
-            let blob = if let Some(bytes) = row.inline_blob.take() {
-                bytes
-            } else {
-                let path = self.directory.join(&row.blob);
-                let file = OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(&path)
-                    .with_context(|| format!("open external diff blob {}", path.display()))?;
-                let info = file.metadata()?;
-                ensure!(
-                    info.is_file() && info.len() == row.size,
-                    "external diff blob size or file type changed"
-                );
-                let mut blob = Vec::new();
-                file.take(row.size + 1).read_to_end(&mut blob)?;
-                blob
-            };
+            let blob = row.take_blob(&self.directory)?;
             let digest = Sha256::digest(&blob);
-            ensure!(
-                blob.len() as u64 == row.size
-                    && format!("{digest:x}").eq_ignore_ascii_case(&row.sha256),
-                "external diff blob checksum mismatch"
-            );
             let fingerprint = import_export::fingerprint(&row)?;
             if inline {
                 row.metadata.commits = row
@@ -338,5 +346,93 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredVersion {
+    fingerprint: Vec<u8>,
+    sha256: Vec<u8>,
+    blob: Vec<u8>,
+    metadata: Value,
+    base_commit_sha: String,
+    start_commit_sha: String,
+    head_commit_sha: String,
+    created_at: DateTime<Utc>,
+}
+
+impl Manifest {
+    pub(super) fn include_external(&mut self, path: &Path, project: i64) -> Result<()> {
+        let other = Self::read(path, project)?;
+        self.directory = other.directory;
+        for (review, versions) in other.snapshots {
+            ensure!(
+                self.snapshots.insert(review, versions).is_none(),
+                "multiple diff sources for the same merge request"
+            );
+        }
+        Ok(())
+    }
+
+    /// Check only imported snapshots. A push after import creates a version
+    /// without a receipt and cannot stand in for a missing source version.
+    pub(super) async fn problem(
+        &mut self,
+        db: &mut PgConnection,
+        source: i64,
+        review: Uuid,
+        latest: Option<i64>,
+        ids: &[i64],
+    ) -> Result<Option<&'static str>> {
+        let mut versions = self.snapshots.remove(&source).unwrap_or_default();
+        versions.sort_by_key(|v| v.version_id);
+        if versions.is_empty() && (!ids.is_empty() || latest.is_some()) {
+            return Ok(Some("missing_diff_manifest"));
+        }
+        if !versions
+            .iter()
+            .map(|v| v.version_id)
+            .eq(ids.iter().copied())
+            || latest.is_some_and(|id| ids.last() != Some(&id))
+        {
+            return Ok(Some("diff_version_set_differs"));
+        }
+        for mut version in versions {
+            let inline = version.inline_blob.is_some();
+            let Ok(bytes) = version.take_blob(&self.directory) else {
+                return Ok(Some("missing_or_invalid_external_diff_blob"));
+            };
+            // Keep at most one external blob in memory, even for long-lived reviews.
+            let stored: Option<StoredVersion> = sqlx::query_as(
+                "SELECT d.fingerprint,d.sha256,d.blob,d.metadata,v.base_commit_sha,
+                        v.start_commit_sha,v.head_commit_sha,v.created_at
+                 FROM review_diff_versions v JOIN gitlab_review_external_diffs d ON d.version_id=v.id
+                 WHERE v.review_id=$1 AND v.id=$2",
+            ).bind(review).bind(version.version_id).fetch_optional(&mut *db).await?;
+            let Some(mut stored) = stored else {
+                return Ok(Some("missing_diff_version"));
+            };
+            if inline {
+                // Inline Git commits are enriched on import. The exported IDs and
+                // their order remain authoritative.
+                if let Some(commits) = stored.metadata["commits"].as_array_mut() {
+                    for commit in commits {
+                        *commit = json!({"id":commit["id"]});
+                    }
+                }
+            }
+            if stored.fingerprint != import_export::fingerprint(&version)?
+                || stored.created_at != version.created_at
+                || stored.base_commit_sha != version.base_commit_sha
+                || stored.start_commit_sha != version.start_commit_sha
+                || stored.head_commit_sha != version.head_commit_sha
+                || stored.sha256 != Sha256::digest(&bytes).as_slice()
+                || stored.blob != bytes
+                || stored.metadata != serde_json::to_value(&version.metadata)?
+            {
+                return Ok(Some("diff_version_content_differs"));
+            }
+        }
+        Ok(None)
     }
 }

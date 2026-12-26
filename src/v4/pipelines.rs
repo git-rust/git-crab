@@ -381,8 +381,10 @@ pub(super) async fn by_id(app: &App, project: uuid::Uuid, number: i64) -> WebRes
         'user',jsonb_build_object('id',u.api_id,'username',u.username,'name',u.username))
         FROM ci_pipelines c JOIN projects p ON p.id=c.project_id JOIN accounts u ON u.username=c.actor
         CROSS JOIN LATERAL (
-            SELECT min(j.started_at) AS started_at,
-                CASE WHEN c.status IN ('success','failed','skipped','canceled')
+            SELECT CASE WHEN c.history_finished_at IS NOT NULL THEN c.history_started_at
+                        ELSE min(j.started_at) END AS started_at,
+                CASE WHEN c.history_finished_at IS NOT NULL THEN c.history_finished_at
+                    WHEN c.status IN ('success','failed','skipped','canceled')
                     THEN coalesce(max(j.finished_at),c.updated_at) END AS finished_at,
                 range_agg(tstzrange(j.started_at,coalesce(j.finished_at,now()),'[)')) FILTER (
                     WHERE j.started_at IS NOT NULL AND coalesce(j.finished_at,now())>j.started_at
