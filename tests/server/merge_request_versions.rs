@@ -647,6 +647,11 @@ fn prepared_mr_reports_the_latest_diff_file_count_for_both_roles() {
             );
             assert_ne!(first["id"], second["id"]);
             verify(&second, 2);
+            let poll = format!("{path}?include_rebase_in_progress=true");
+            let polled = api(base, &poll, peer, "GET", None, 200);
+            assert_eq!(polled["rebase_in_progress"], false);
+            assert_eq!(polled["diff_refs"]["head_sha"], second["id"]);
+            assert_eq!(polled["changes_count"], "2");
             // A previously authorized reader must not see the warm entry.
             api(
                 base,
@@ -657,6 +662,7 @@ fn prepared_mr_reports_the_latest_diff_file_count_for_both_roles() {
                 204,
             );
             api(base, &path, peer, "GET", None, 404);
+            api(base, &poll, peer, "GET", None, 404);
             let final_row = api(base, &path, owner, "GET", None, 200);
             assert_eq!(final_row["changes_count"].as_str(), Some("2"));
         },
