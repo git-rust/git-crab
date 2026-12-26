@@ -106,14 +106,30 @@ def capture(upstream, work, env, base):
     dry = env | {"QA_RSPEC_DRY_RUN": "true", "BUNDLE_GEMFILE": str(qa / "Gemfile")}
     for suite in qa_catalog.DIRECTORIES:
         specs = "qa/specs/features/" + suite
-        for options in (
-            ["--", specs, "--dry-run", "--seed", "20261", "--format", "QA::Support::JsonFormatter",
-             "--out", work / f"{suite}.json"],
-            ["--test-metadata-only", "--", specs, "--seed", "20261", "--require", metadata,
-             "--format", "GitRustQAMetadata", "--out", work / f"{suite}.metadata.json"],
-        ):
-            subprocess.run([*args, *options], cwd=qa, env=dry, check=True, capture_output=True, timeout=300)
+        steps = {
+            "dry-run": ["--", specs, "--dry-run", "--seed", "20261", "--format", "QA::Support::JsonFormatter",
+                        "--out", work / f"{suite}.json"],
+            "metadata": ["--test-metadata-only", "--", specs, "--seed", "20261", "--require", metadata,
+                         "--format", "GitRustQAMetadata", "--out", work / f"{suite}.metadata.json"],
+        }
+        for step, options in steps.items():
+            label = f"QA inventory {suite} {step}"
+            print(label, "started", flush=True)
+            try:
+                subprocess.run([*args, *options], cwd=qa, env=dry, check=True, capture_output=True, timeout=300)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+                # The command, paths and captured streams may contain private lab data.
+                if isinstance(error, subprocess.TimeoutExpired):
+                    category = "timeout"
+                elif isinstance(error, subprocess.CalledProcessError):
+                    category = "exit"
+                else:
+                    category = "start"
+                print(label, f"failed ({category})", flush=True)
+                raise
+    print("Checking pinned QA inventory digests and example IDs", flush=True)
     declarations, sources = qa_report.declarations(work, upstream)
+    print("Checking QA suite selectors and counts", flush=True)
     suites = qa_report.selection(declarations)
     require({name: len(ids) for name, ids in suites.items()} == SUITES)
     return {"declarations": declarations, "declaration_sources": sources, "suites": suites}
@@ -139,6 +155,21 @@ def measure(target, root, source, env, report, group, base=None):
     return qa, schemas
 
 
+def verify_record(row, cases):
+    expected = [{"id": key, "status": cases[key]} for key in sorted(cases)]
+    passed = all(status == "passed" for status in cases.values())
+    require(type(row.get("expected")) is int and row["expected"] == len(cases)
+            and row.get("cases") == expected and row.get("status") == ("passed" if passed else "failed"))
+    # Timeouts and missing reports produce setup errors even if a wrapper exited zero.
+    require(type(row.get("command_exit")) is int
+            and ("setup_error" in cases.values() or row["command_exit"] == int(not passed)))
+
+
+def counts(observations):
+    totals = Counter(observations.values())
+    return {state: totals[state] for state in sorted(OUTCOMES)}
+
+
 def summarize(report, qa, schemas):
     # Emit only predeclared IDs, statuses, numeric totals and evidence digests.
     plan = report["qa_plan"]["suites"]
@@ -162,13 +193,20 @@ def summarize(report, qa, schemas):
     result = {"candidate": candidate, "round": report["round"], "dry_run": dry_run,
               "expected_per_side": {"qa": SUITES, "schemas": len(REST_SCHEMAS)},
               "qa": outcomes, "schemas": joined["schemas"], "remaining_qa": joined["remaining_qa"],
-              "counts": {target: dict(Counter(qa[target].values())) for target in qa_report.TARGETS},
+              "counts": {target: counts(qa[target]) for target in qa_report.TARGETS},
+              "schema_counts": {target: counts(schemas[target]) for target in qa_report.TARGETS},
               "evidence": {}, "rspec_sha256": {}}
-    expected = {"schemas", *("qa_native_" + name for name in SUITES)}
+    records = [row for row in report["results"] if row["mode"] != "performance"]
+    require(all(row["target"] in qa_report.TARGETS for row in records))
     for target in qa_report.TARGETS:
-        rows = [row for row in report["results"] if row["target"] == target and row["mode"] in expected]
-        require(len(rows) == len(expected) and {row["mode"] for row in rows} == expected)
-        require(all(re.fullmatch("[a-f0-9]{64}", row["evidence_sha256"]) for row in rows))
+        expected = {"schemas": schemas[target]}
+        for suite, ids in plan.items():
+            expected["qa_native_" + suite] = {key: qa[target][key] for key in ids}
+        rows = [row for row in records if row["target"] == target]
+        require(len(rows) == len(expected) and {row["mode"] for row in rows} == expected.keys())
+        for row in rows:
+            verify_record(row, expected[row["mode"]])
+            require(re.fullmatch("[a-f0-9]{64}", row["evidence_sha256"]))
         result["evidence"][target] = {row["mode"]: row["evidence_sha256"] for row in rows}
         result["rspec_sha256"][target] = {}
         for suite, ids in plan.items():
@@ -211,13 +249,16 @@ def exercise():
             require(code == 201 and created["path"] == group and created["visibility"] == "private")
             print("Checking pinned QA declarations and dry-run selection", flush=True)
             report["qa_plan"] = capture(sources["ce"], root, env, base)
+            print("Checking CE schemas and native examples", flush=True)
             qa["ce"], schemas["ce"] = measure("ce", root, sources["ce"], env, report, group, base)
+        print("Checking GitCrab schemas and native examples", flush=True)
         qa["forge"], schemas["forge"] = measure("forge", root, sources["forge"], common, report, group)
         require(trusted_revision() == revision and digest(binary) == report["candidate"]["binary_sha256"])
         summary, passed = summarize(report, qa, schemas)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
             print("## Native QA and REST contracts\n\n```json", json.dumps(summary, indent=2), "```", sep="\n", file=file)
-        print(json.dumps({"qa": summary["counts"], "remaining_qa": len(summary["remaining_qa"]),
+        print(json.dumps({"qa": summary["counts"], "schemas": summary["schema_counts"],
+                          "remaining_qa": len(summary["remaining_qa"]),
                           "paired_schemas": sum(row["covered"] for row in summary["schemas"].values())}), flush=True)
         require(passed)
 

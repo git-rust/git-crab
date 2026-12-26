@@ -24,6 +24,24 @@ FILE = "qa/qa/fixtures/designs/testfile.png"
 BROWSER_IMAGE = "banana_sample.gif"
 BINARY = ROOT / "target/debug/forge-server"
 
+# Line numbers in SPEC at PIN. Both nested factories run on the same line.
+FAILURE_STEPS = {
+    "7": "image-fixture", "11": "issue-setup", "13": "group-or-project-setup", "18": "sign-in",
+    "22": "visit-issue", "24": "load-work-item", "25": "upload", "26": "open-design",
+    "27": "add-annotation", "29": "check-annotation",
+}
+FAILURE_KINDS = {
+    "QA::Resource::Errors::ResourceFabricationFailedError": "resource-creation",
+    "QA::Resource::Errors::ResourceNotFoundError": "resource-not-found",
+    "QA::Runtime::User::InvalidCredentialsError": "authentication",
+    "QA::Runtime::User::ExpiredPasswordError": "authentication",
+    "QA::Page::Base::NoRequiredElementsError": "page-elements",
+    "Capybara::ElementNotFound": "missing-element",
+    "Capybara::ExpectationNotMet": "expectation",
+    "RSpec::Expectations::ExpectationNotMetError": "expectation",
+    "Selenium::WebDriver::Error::TimeoutError": "browser-timeout",
+}
+
 
 def require(condition):
     if not condition:
@@ -129,6 +147,22 @@ def replay(base, token, documents, image):
     return project["id"]
 
 
+def failure_categories(exception):
+    # RSpec 3.13 formats backtraces relative to the QA working directory.
+    # Keep only the innermost frame from this spec. Never inspect the message.
+    details = exception if isinstance(exception, dict) else {}
+    kind = details.get("class")
+    frames = details.get("backtrace")
+    step = "unknown"
+    if isinstance(frames, list):
+        for frame in frames:
+            if isinstance(frame, str) and frame.startswith(SPEC + ":"):
+                step = FAILURE_STEPS.get(frame.split(":", 2)[1], "unknown")
+                break
+    return {"failure_step": step,
+            "failure_kind": FAILURE_KINDS.get(kind, "unknown") if isinstance(kind, str) else "unknown"}
+
+
 def verify_example(raw, console, code):
     report = json.loads(raw)
     example, = report["examples"]
@@ -142,8 +176,9 @@ def verify_example(raw, console, code):
     log = re.sub(r"\x1b\[[0-9;]*m", "", console.decode(errors="replace"))
     started = re.findall(r"Starting test: ([^\r\n]+)", log)
     require(started == [example["full_description"]] or (not started and status == "pending"))
+    categories = failure_categories(example.get("exception")) if status == "failed" else {}
     return {"status": status, "started": len(started), "rspec_sha256": hashlib.sha256(raw).hexdigest(),
-            **counts}
+            **counts, **categories}
 
 
 def browser(bundle, root, base, user, password, token):
