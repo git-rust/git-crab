@@ -98,6 +98,23 @@ fn global_notifications_keep_owner_levels_and_custom_events() {
     let group_path = format!("/api/v4/groups/{}/notification_settings", group["id"]);
     let project_path = format!("/api/v4/projects/{}/notification_settings", project["id"]);
 
+    let check_group = |level: i32| {
+        let detail = format!("/api/v4/projects/{}", project["id"]);
+        for url in [detail.as_str(), "/api/v4/projects?search=inbox"] {
+            let (status, body) = request(&base, url, &["--header", &owner]);
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_str(&body).unwrap();
+            let row = if value.is_array() { &value[0] } else { &value };
+            assert_eq!(row["id"], project["id"]);
+            assert_eq!(
+                row["permissions"]["group_access"],
+                json!({"access_level":50,"notification_level":level})
+            );
+            assert_eq!(row["permissions"]["project_access"], Value::Null);
+        }
+    };
+    check_group(3);
+
     for scope in [&group_path, &project_path] {
         let (status, body) = request(&base, scope, &["--header", &owner]);
         assert_eq!(status, 200);
@@ -130,6 +147,7 @@ fn global_notifications_keep_owner_levels_and_custom_events() {
     assert_eq!(status, 200, "{body}");
     let scoped: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(scoped["level"], "custom");
+    check_group(5);
     assert_eq!(scoped["events"]["new_note"], true);
     assert_eq!(scoped["events"]["moved_project"], true);
     assert!(scoped.get("notification_email").is_none());
@@ -146,6 +164,7 @@ fn global_notifications_keep_owner_levels_and_custom_events() {
     let (status, html) = overview(&owner);
     assert_eq!(status, 200);
     assert!(html.contains(r#"data-notification-level="watch""#));
+    check_group(5);
     assert_eq!(overview(&other).0, 404);
     let (status, body) = request(&base, &group_path, &["--header", &owner]);
     assert_eq!(status, 200);

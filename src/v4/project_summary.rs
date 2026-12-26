@@ -47,6 +47,8 @@ pub(super) fn topics(input: Vec<String>) -> WebResult<Vec<String>> {
 #[derive(sqlx::FromRow)]
 struct Meta {
     description: Option<String>,
+    group_notification_source_level: Option<i32>,
+    group_notification_level: Option<String>,
     issues_access_level: super::ci_visibility::Level,
     open_issues_count: Option<i64>,
     wiki_level: super::wiki::Level,
@@ -58,7 +60,7 @@ struct Meta {
     packages_enabled: bool,
     package_registry_level: crate::package_policy::Level,
     container_expiration_policy: Option<Value>,
-    project_notification_level: Option<i32>,
+    project_notification_level: String,
     container_registry_access_level: super::ci_visibility::Level,
     pipeline_variable_role: crate::ci::OverrideRole,
     ci_allow_fork_pipelines_to_run_in_parent_project: bool,
@@ -78,6 +80,19 @@ struct Meta {
     last_activity_at: DateTime<Utc>,
     star_count: i64,
     forks_count: i64,
+}
+
+// Match CE's NotificationSetting.levels for the membership source.
+fn notification_level(level: &str) -> Value {
+    match level {
+        "disabled" => json!(0),
+        "participating" => json!(1),
+        "watch" => json!(2),
+        "global" => json!(3),
+        "mention" => json!(4),
+        "custom" => json!(5),
+        _ => Value::Null,
+    }
 }
 
 impl Meta {
@@ -159,9 +174,9 @@ pub(super) async fn page(
         p.issues_access_level,coalesce(p.lfs_enabled,n.lfs_enabled) AS lfs_enabled,
         CASE WHEN $2<>'' THEN forge_project_open_issues_count(p.id,$2) END AS open_issues_count,
         CASE WHEN NOT p.description_is_null THEN p.description END AS description,
-        CASE coalesce(notifications.level,'global')
-            WHEN 'disabled' THEN 0 WHEN 'participating' THEN 1 WHEN 'watch' THEN 2
-            WHEN 'global' THEN 3 WHEN 'mention' THEN 4 WHEN 'custom' THEN 5 END AS project_notification_level,
+        group_preference.access_level AS group_notification_source_level,
+        group_preference.level AS group_notification_level,
+        coalesce(notifications.level,'global') AS project_notification_level,
         (SELECT count(*) FROM project_stars s WHERE s.project_id=p.id) AS star_count,
         (SELECT count(*) FROM project_forks f JOIN forge_readable_projects($2) child ON child.id=f.project_id
          WHERE f.parent_id=p.id) AS forks_count,
@@ -170,6 +185,16 @@ pub(super) async fn page(
         p.keep_latest_artifact AND (SELECT keep_latest_artifact FROM ci_artifact_settings WHERE singleton) AS keep_latest_artifact,
         coalesce(reg.settings || jsonb_build_object('next_run_at',reg.next_run_at), receipt.container_expiration_policy) AS container_expiration_policy
         FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+        LEFT JOIN LATERAL (
+            SELECT gm.access_level,
+                   CASE WHEN count(DISTINCT coalesce(pref.level,'global'))=1
+                        THEN min(coalesce(pref.level,'global')) END AS level
+            FROM group_members gm LEFT JOIN account_scoped_notification_settings pref
+              ON pref.username=gm.username AND pref.namespace_id=gm.namespace_id AND pref.project_id IS NULL
+            WHERE n.kind='group' AND gm.username=$2 AND gm.namespace_id=ANY(n.traversal_ids)
+              AND forge_membership_active(gm.expires_at)
+            GROUP BY gm.access_level ORDER BY gm.access_level DESC LIMIT 1
+        ) group_preference ON true
         LEFT JOIN account_scoped_notification_settings notifications ON notifications.username=$2
             AND notifications.project_id=p.id AND notifications.namespace_id IS NULL
         LEFT JOIN gitlab_project_policy_imports receipt ON receipt.target_project=p.id
@@ -210,9 +235,17 @@ pub(super) async fn page(
             row["snippets_access_level"] = json!(meta.snippets_level);
             if !viewer.is_empty() {
                 row["releases_access_level"] = json!(meta.releases_access_level);
+                // A shared grant or conflicting equal-level ancestors can lack a unique source.
+                if let Some(level) = meta.group_notification_level.as_deref()
+                    && p.group_level.is_some()
+                    && p.group_level == meta.group_notification_source_level
+                {
+                    row["permissions"]["group_access"]["notification_level"] =
+                        notification_level(level);
+                }
                 if p.direct_level.is_some() {
                     row["permissions"]["project_access"]["notification_level"] =
-                        json!(meta.project_notification_level);
+                        notification_level(&meta.project_notification_level);
                 }
             }
             if !viewer.is_empty()
