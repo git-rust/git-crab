@@ -46,6 +46,19 @@ def inventory(ids):
     return {"records": len(ids), "identities_sha256": sha256(lines.encode()).hexdigest()}
 
 
+def reader_ids(base, owner, peer, outsider):
+    """Distinguish a real non-member denial from a rejected credential."""
+    from ce_package_import import api
+
+    ids = []
+    for token, name in ((owner, "owner"), (peer, "rollbackpeer"), (outsider, "outside")):
+        user = api(base, token, "/api/v4/user")
+        require(user["username"] == name and type(user["id"]) is int and user["id"] > 0)
+        ids.append(user["id"])
+    require(len(set(ids)) == 3)
+    return tuple(ids)
+
+
 def observe(base, token, scope, row):
     from ce_package_import import api
 
@@ -136,8 +149,8 @@ def target(directory, env, binary):
                     project_row = api(base, owner, "/api/v4/projects/owner%2Freview-control")
                     require(project_row["visibility"] == "private")
                     scope = f"/api/v4/projects/{project_row['id']}"
-                    actor = api(base, peer, "/api/v4/user")["id"]
-                    api(base, owner, scope + "/members", "POST", {"user_id": actor, "access_level": 30}, 201)
+                    readers = reader_ids(base, owner, peer, outsider)
+                    api(base, owner, scope + "/members", "POST", {"user_id": readers[1], "access_level": 30}, 201)
                 cli(*load, "--dry-run")
                 cli(*load)
                 audit(omit=True)
@@ -148,6 +161,7 @@ def target(directory, env, binary):
                     cli(*load)
                 audit()
                 with smoke.application(root, env, binary=binary) as base:
+                    require(reader_ids(base, owner, peer, outsider) == readers)
                     for token in (owner, peer):
                         ids, paths = observe(base, token, scope, row)
                         if expected is None:

@@ -424,6 +424,30 @@ class ReviewSource(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare(row, event | {"merge_request_id": 12}, discussion)
 
+    def test_tagged_control_requires_three_authenticated_readers_after_restore(self):
+        from ce_review_control import reader_ids
+
+        users = ["owner", "rollbackpeer", "outside"]
+        profiles = [{"id": i, "username": name} for i, name in enumerate(users, 11)]
+
+        def check(rows, status=200):
+            replies = [(status if i == 2 else 200, json.dumps(row).encode()) for i, row in enumerate(rows)]
+            with patch("ce_package_import.request", side_effect=replies) as get:
+                result = reader_ids("unused", "first", "second", "third")
+                self.assertEqual([call.args[:3] for call in get.call_args_list],
+                                 [("unused", token, "/api/v4/user") for token in ("first", "second", "third")])
+                return result
+
+        self.assertEqual(check(profiles), (11, 12, 13))
+        with self.assertRaises(ValueError):
+            check(profiles, 401)
+        for index in range(3):
+            for change in ({"username": "other"}, {"id": 0}, {"id": profiles[(index + 1) % 3]["id"]}):
+                altered = deepcopy(profiles)
+                altered[index].update(change)
+                with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                    check(altered)
+
     def test_tagged_target_checks_mapped_patch_and_thread_after_restore(self):
         from ce_review_control import observe
 
