@@ -482,6 +482,8 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
         .map(|note| note["body"].as_str().unwrap())
         .collect();
     assert_eq!(bodies, ["Check this change"]);
+    assert_ne!(notes[0]["imported"], false);
+    assert_ne!(notes[0]["imported_from"], "none");
     // Merging a draft is rejected; once ready the stale SHA is rejected.
     assert_eq!(
         api.send(
@@ -499,6 +501,13 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
         None,
         204,
     );
+    // A deleted import leaves a receipt with no comment ID.
+    let path = format!("{scope}/merge_requests/15/notes");
+    let local = api.post(&path, json!({"body":"New comment on an imported review"}));
+    assert_eq!(local["imported"], false);
+    assert_eq!(local["imported_from"], "none");
+    assert_eq!(api.get(&path), json!([local]));
+    api.expect("DELETE", &format!("{path}/{}", local["id"]), None, 204);
     api.expect(
         "PUT",
         &format!("{scope}/merge_requests/15"),

@@ -24,9 +24,28 @@ The service stores its unencrypted Ed25519 host key in `.forge-ssh-host-key` und
 
 Record the old Git service's trusted SHA256 fingerprint and retain its exact key securely before cutover. To preserve identity, install the authorized Git service key offline at the above path before opening the route. Use OpenSSH Ed25519 format, owner UID 10001 in the image and mode 0600. Keep management keys separate. If the old key is shared with administrative SSH, unavailable, incompatible or suspect, plan a deliberate rotation. With the service stopped and the previous identity secured, install a fresh service key and capture its public fingerprint through the trusted console. Publish the change through a trusted channel before changing clients. Never log private keys or store them in the checkout.
 
+## Reproduce the packaged image test
+
+On pull requests changing `deploy/`, the [Docker Hub workflow](../.github/workflows/dockerhub.yml) tests the local native image on GitHub-hosted Linux amd64 and arm64 runners. The pull request jobs use disposable Compose projects and synthetic keys. Manual dispatch of that workflow is reserved for publication.
+
+To reproduce the test on a disposable Linux host with Docker Compose, Git, OpenSSH clients, Python, jq, OpenSSL and curl, run these commands from a clean checkout of the reviewed commit.
+
+```sh
+revision=$(git rev-parse HEAD)
+export GITCRAB_IMAGE="gitcrab-ssh-check:$revision"
+docker build --target native --provenance=false --tag "$GITCRAB_IMAGE" \
+  --label "org.opencontainers.image.revision=$revision" .
+docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$GITCRAB_IMAGE"
+bash deploy/test-image.sh
+```
+
+The test checks the actual published ports for the HTTP-only and SSH profiles. Both leave PostgreSQL internal. It creates accounts through the CLI without changing registration settings. The SSH probe checks the UI and REST URLs, a wrong pin, permitted and denied pushes and both nested repository paths after a rename. Revoked and expired user and deploy keys must fail. After independent restore a surviving read-only deploy key must clone the pushed commit into a fresh client and pass `git fsck`.
+
+In the PR record the tested commit, platform and job links. Compare the URL, fingerprint and fetched commit on the `renamed`, `replaced` and `restored` lines within each job. Each run uses different keys and ports. Keep credentials, private keys and backups out of the report.
+
 ## Check the published path independently
 
-The native image job runs `GITCRAB_IMAGE=<local-tag> bash deploy/test-image.sh` against disposable loopback HTTP and SSH projects. It checks user and deploy credentials, denied writes, expired and revoked keys, a wrong pin, old and new nested paths, container replacement and independent restore. The log shows the advertised URL and fingerprint at each checkpoint. This leaves public DNS, forwarding and the published image digest to verify separately.
+A local image test leaves public DNS, forwarding and the published image digest to verify separately.
 
 On an authorized test deployment, verify the release digest and run `bash deploy/check-https.sh code.example.org "$revision"` from the client network with the reviewed 40-character commit. For a private synthetic project, compare its **Code** menu's SSH clone URL with `ssh_url_to_repo` from authenticated `GET /api/v4/projects/:id`. Expect a URL such as `ssh://git@code.example.org:2223/lab/child/demo.git`. Check the expected fingerprint and port against the trusted console and TLS-verified `/help/instance_configuration` or authenticated `GET /api/account` (`ssh.fingerprint` and `ssh.port`).
 

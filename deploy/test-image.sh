@@ -10,8 +10,14 @@ GITCRAB_DB_PASSWORD=$(openssl rand -hex 32)
 unset COMPOSE_PROFILES GITCRAB_PUBLIC_URL
 project="gitcrab-smoke-$(openssl rand -hex 10)"
 compose=(docker compose --env-file /dev/null -p "$project" -f compose.hub.yaml)
+published() {
+    docker inspect --format '{{json .NetworkSettings.Ports}}' "$("${compose[@]}" ps -q "$1")"
+}
 start() {
     "${compose[@]}" up -d --no-build --wait --wait-timeout 180
+    published db | jq -e 'all(.[]; length == 0)' >/dev/null
+    published app | jq -e 'with_entries(select(.value | length > 0)) ==
+        {"3030/tcp":[{"HostIp":"127.0.0.1","HostPort":env.GITCRAB_HTTP_PORT}]}' >/dev/null
     curl -fsS "$base/health/ready" | jq -e '.database == true and .storage == true'
     curl -fsS -c "$tmp/cookies" "$base/users/sign_in" > "$tmp/login"
     grep -q 'data-testid="login-page"' "$tmp/login"

@@ -127,6 +127,39 @@ fn check_tree(src: &Path, dest: Option<&Path>) -> Result<[u8; 32]> {
     Ok(tree.finalize().into())
 }
 
+/// Hash all durable files, including unregistered bytes. Hooks are regenerated
+/// from the running executable and empty staging directories carry no data.
+pub(crate) fn storage_watermark(root: &Path) -> Result<String> {
+    let mut entries = fs::read_dir(root)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    let mut tree = Sha256::new();
+    for entry in entries {
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        let (tag, digest) = if kind.is_dir() {
+            if path == crate::protection::hook_path(root) {
+                continue;
+            }
+            if path.extension().is_some_and(|v| v == "git") {
+                // A receive-pack child can outlive its HTTP or SSH process.
+                fs::File::open(&path)?.lock()?;
+                ensure!(path.join("HEAD").is_file(), "incomplete repository");
+            } else if fs::read_dir(&path)?.next().is_none() {
+                continue;
+            }
+            (b'd', check_tree(&path, None)?)
+        } else {
+            (b'f', digest_file(&path)?)
+        };
+        let name = entry.file_name();
+        tree.update([tag]);
+        tree.update((name.as_bytes().len() as u64).to_be_bytes());
+        tree.update(name.as_bytes());
+        tree.update(digest);
+    }
+    Ok(hex(&tree.finalize()))
+}
+
 // libpq parses a URI passed to --dbname. Keep the password out of the child argument list.
 fn postgres_tool(name: &str, dsn: &str) -> Result<Command> {
     let mut url = Url::parse(dsn).context("invalid PostgreSQL URL")?;

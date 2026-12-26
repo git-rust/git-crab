@@ -226,6 +226,8 @@ impl WorkItem {
             author: PipelineUser::account(&request.app, row.author_id, row.author, row.author_name),
             work_item_type: WorkItemType::for_kind(&row.issue_type, writable && level >= 10),
             user_permissions: WorkItemPermissions {
+                create_design: can_plan,
+                update_design: can_plan,
                 admin_parent_link: member && can_update_kind,
                 admin_work_item_link: member && can_update_kind,
                 create_note: writable
@@ -331,6 +333,10 @@ impl WorkItem {
 
 #[ComplexObject]
 impl WorkItem {
+    async fn participants(&self, ctx: &Context<'_>) -> Result<WorkItemParticipantConnection> {
+        self.features.participants.participants(ctx).await
+    }
+
     pub(in crate::v4::graphql) async fn name(&self) -> &str {
         &self.title
     }
@@ -410,6 +416,8 @@ struct CommentTemplatePath {
 
 #[derive(SimpleObject)]
 struct WorkItemPermissions {
+    create_design: bool,
+    update_design: bool,
     admin_parent_link: bool,
     admin_work_item_link: bool,
     create_note: bool,

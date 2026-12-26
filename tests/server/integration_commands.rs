@@ -397,6 +397,13 @@ fn issue_commands(base: &str, path: &str, trigger: &str, token: &str, owner: &Na
     assert_eq!(shown["attachments"][0]["text"], "**Open**");
     assert_eq!(shown["attachments"][0]["title_link"], issue["web_url"]);
     let found = chat("issue search chatops", "ephemeral");
+    let url = issue["web_url"].as_str().unwrap();
+    assert!(
+        found["attachments"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("<{url}|#1>"))
+    );
     assert_eq!(found["attachments"][0]["fallback"], "#1 ChatOps ticket");
     assert!(command(base, trigger, token, "issue search Second", 200).starts_with("404"));
     assert!(command(base, trigger, token, "issue comment #1", 200).contains("can't be blank"));
@@ -412,11 +419,9 @@ fn issue_commands(base: &str, path: &str, trigger: &str, token: &str, owner: &Na
         201,
     );
     assert_eq!(get("1")["user_notes_count"], 2);
-    assert!(
-        note["attachments"][0]["title_link"]
-            .as_str()
-            .unwrap()
-            .ends_with(&format!("#note_{}", notes[0]["id"]))
+    assert_eq!(
+        note["attachments"][0]["title_link"],
+        format!("{url}#note_{}", notes[0]["id"])
     );
     assert_eq!(
         chat("issue show 1", "in_channel")["attachments"][0]["text"],

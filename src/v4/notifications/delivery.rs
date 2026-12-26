@@ -2,7 +2,11 @@ use super::{Target, groups};
 use crate::{
     App,
     access::{WebError, WebResult, internal, missing},
-    sessions::{authenticate_browser, page_locale, recovery::send_mail, valid_email},
+    sessions::{
+        authenticate_browser, page_locale,
+        recovery::{MailResult, mail_attempt},
+        valid_email,
+    },
     v4::web_repository::stock_shell,
     web::{auxiliary_page, escape},
 };
@@ -80,8 +84,10 @@ async fn next(app: &App) -> WebResult<bool> {
     let mut tx = app.db.begin().await.map_err(internal)?;
     // Acquire the ancestry lock before any row that might be cascaded by a purge.
     groups::lock_shared(&mut tx).await?;
-    let Some(id) = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM notification_deliveries WHERE next_attempt<=now() ORDER BY next_attempt,id
+    let Some((id,attempts)) = sqlx::query_as::<_, (i64,i32)>(
+        "SELECT id,attempts FROM notification_deliveries d WHERE next_attempt<=now()
+         AND NOT EXISTS(SELECT FROM delivery_effects e WHERE e.destination='mail' AND e.queue_id=d.id
+             AND e.state<>'retry') ORDER BY next_attempt,id
          LIMIT 1 FOR UPDATE SKIP LOCKED",
     )
     .fetch_optional(&mut *tx)
@@ -112,10 +118,37 @@ async fn next(app: &App) -> WebResult<bool> {
     let mut sent = false;
     let mut retry = false;
     if let Some(message) = message.filter(|m| valid_email(&m.address)) {
-        sent = send_mail(&message.render(app, &reply, &unsubscribe))
+        let body = message.render(app, &reply, &unsubscribe);
+        let source_id = id.to_string();
+        let attempt = crate::cutover::dispatch::Attempt {
+            destination: "mail",
+            queue_id: id,
+            part: 0,
+            source_id: &source_id,
+            object_id: message.issue_iid.or(message.review_iid),
+            object_kind: if message.issue_iid.is_some() {
+                "issue"
+            } else {
+                "merge_request"
+            },
+        };
+        attempt
+            .claim(&app.db, body.as_bytes(), Some((&reply, &unsubscribe)))
             .await
-            .is_ok();
-        retry = !sent;
+            .map_err(internal)?;
+        let outcome = mail_attempt(&body).await;
+        sent = matches!(outcome, MailResult::Accepted);
+        retry = matches!(outcome, MailResult::Rejected);
+        let (state, receipt) = match outcome {
+            MailResult::Accepted => ("delivered", Some("sendmail".to_owned())),
+            MailResult::Rejected if attempts < 7 => ("retry", None),
+            MailResult::Rejected => ("failed", Some("rejected".to_owned())),
+            MailResult::Uncertain => ("uncertain", None),
+        };
+        attempt
+            .record(&mut tx, state, receipt)
+            .await
+            .map_err(internal)?;
     }
     // A successful SMTP handoff cannot be rolled back. Message-ID stays the same
     // across a crash between sendmail's exit and commit.

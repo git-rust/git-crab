@@ -121,7 +121,7 @@ pub(super) async fn execute(
                 let title=strip(&title);
                 let (state,color)=status(closed);
                 json!({"color":color,"fallback":format!("#{iid} {title}"),
-                 "text":format!("<{url}/-/issues/{iid}|#{iid}> · {title} ({state})"),"mrkdwn_in":["text"]})
+                 "text":format!("<{url}/-/work_items/{iid}|#{iid}> · {title} ({state})"),"mrkdwn_in":["text"]})
             }).collect::<Vec<_>>();
             return Ok(private(
                 json!({"status":200,"response_type":"ephemeral","text":text,"attachments":attachments}),
@@ -177,7 +177,7 @@ pub(super) async fn execute(
     }
     let mut data = issue.json(app, ctx);
     let title = strip(data["title"].as_str().unwrap_or_default());
-    let mut link = format!("{url}/-/issues/{iid}");
+    let mut link = format!("{url}/-/work_items/{iid}");
     let author = if comment.is_some() {
         crate::v4::profiles::basic(app, account, &ctx.actor)
     } else {

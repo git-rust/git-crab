@@ -209,10 +209,10 @@ async fn persist(
             .transfers
             .try_acquire()
             .map_err(|_| WebError(StatusCode::SERVICE_UNAVAILABLE, "Repository is busy"))?;
-        let sha = bundle::append(&mut tx, &member, iid, &actions).await?;
+        let (sha, parent) = bundle::append(&mut tx, &member, iid, &actions).await?;
         let version:i64=sqlx::query_scalar(
-            "INSERT INTO issue_design_versions(issue_id,sha,author,created_at) VALUES($1,$2,$3,now()) RETURNING id")
-            .bind(issue).bind(sha).bind(&member.actor).fetch_one(&mut *tx).await.map_err(internal)?;
+            "INSERT INTO issue_design_versions(issue_id,sha,author,created_at,parent_sha) VALUES($1,$2,$3,now(),$4) RETURNING id")
+            .bind(issue).bind(sha).bind(&member.actor).bind(parent).fetch_one(&mut *tx).await.map_err(internal)?;
         for change in actions {
             sqlx::query(
                 "INSERT INTO issue_design_actions(issue_id,version_id,design_id,event,oid,content)

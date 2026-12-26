@@ -279,7 +279,12 @@ pub(super) async fn detail(
         result => result?,
     };
     let (project, repo) = super::open_repository(&app, actor, project)?;
-    let row = find_row(&app, project.id, iid).await?;
+    let row = find_row(&app, project.id, iid)
+        .await
+        .map_err(|error| match error.0 {
+            StatusCode::NOT_FOUND => super::issues::item_missing(),
+            _ => error,
+        })?;
     // Read the rebase state before the diff so a completed poll sees the
     // version recorded by the push worker.
     let (pending, failed) = super::rebase::status(&app, row.id).await?;

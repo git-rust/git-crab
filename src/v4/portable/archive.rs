@@ -189,6 +189,23 @@ async fn designs(
     id: Uuid,
     lfs: bool,
 ) -> Result<()> {
+    // Legacy pins have no recorded original position or verified Git parent.
+    // They remain readable, but silently guessing either would rewrite history.
+    let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM issue_design_discussions t JOIN issues i
+         ON i.id=t.issue_id JOIN issue_design_versions v ON v.id=t.version_id
+         WHERE i.project_id=$1 AND (t.original_x IS NULL OR v.parent_sha IS NULL
+           OR i.discussion_locked IS TRUE OR NOT $2
+           OR NOT EXISTS(SELECT FROM project_design_bundles b WHERE b.project_id=i.project_id)))",
+    )
+    .bind(id)
+    .bind(lfs)
+    .fetch_one(&mut *db)
+    .await?;
+    ensure!(
+        !blocked,
+        "design annotations require original coordinates, verified history, unlocked issues and LFS"
+    );
     let design:Option<(Vec<u8>,i32,i64)>=sqlx::query_as(
         "SELECT bundle,versions,(SELECT count(*) FROM issue_design_versions v JOIN issues i
             ON i.id=v.issue_id WHERE i.project_id=$1) FROM project_design_bundles WHERE project_id=$1")

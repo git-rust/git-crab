@@ -47,7 +47,7 @@ pub(super) fn api(
     }
 }
 
-fn keypair(root: &Path, name: &str) -> (PathBuf, String) {
+pub(super) fn keypair(root: &Path, name: &str) -> (PathBuf, String) {
     let private = root.join(name);
     checked(
         Command::new("ssh-keygen")
@@ -112,7 +112,7 @@ fn qa_user_key_form_and_json_share_the_same_registration() {
     assert_eq!(api(&base, route, &owner, "GET", None, 200), json!([key]));
 }
 
-fn git_ssh(root: &Path, ssh_config: &Path) -> Command {
+pub(super) fn git_ssh(root: &Path, ssh_config: &Path) -> Command {
     let mut git = Command::new("git");
     git.current_dir(root)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -130,7 +130,7 @@ fn assert_git_denied(command: &mut Command) {
     assert!(!command.output().unwrap().status.success());
 }
 
-fn ssh_config_for(known_hosts: &Path, private: &Path) -> PathBuf {
+pub(super) fn ssh_config_for(known_hosts: &Path, private: &Path) -> PathBuf {
     let ssh_config = private.with_extension("ssh_config");
     fs::write(
         &ssh_config,

@@ -1,3 +1,6 @@
+#[path = "work_item_widgets/design_annotations.rs"]
+mod design_annotations;
+
 use super::{paired::with_project, request};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;

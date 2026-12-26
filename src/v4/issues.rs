@@ -227,6 +227,10 @@ pub(super) struct Issue {
     assignee_name: Option<String>,
 }
 impl Issue {
+    fn web_url(&self, app: &App, path: &str) -> String {
+        format!("{}{path}/-/work_items/{}", app.origin, self.iid)
+    }
+
     fn project_json(&self, app: &App, ctx: &Context) -> Value {
         let mut body = self.json(app, ctx);
         // Within the issue's own project, no namespace or project prefix is needed.
@@ -265,7 +269,7 @@ impl Issue {
 
     pub(super) fn entity(&self, app: &App, path: &str, project_id: i64) -> Value {
         let reference = format!("#{}", self.iid);
-        let url = format!("{}{path}/-/issues/{}", app.origin, self.iid);
+        let url = self.web_url(app, path);
         let assignee = self
             .assignee_id
             .zip(self.assignee_name.as_ref())

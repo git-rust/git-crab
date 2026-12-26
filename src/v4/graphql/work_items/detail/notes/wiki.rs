@@ -50,6 +50,7 @@ impl Scope {
 
     fn discussion(&self, req: &ApiRequest, row: &Row) -> WorkItemDiscussion {
         WorkItemDiscussion {
+            design_id: None,
             id: ID(format!("gid://gitlab/Discussion/{}", row.discussion_id)),
             reply_id: ID(row.discussion_id.to_string()),
             resolvable: row.threaded,
@@ -116,7 +117,7 @@ impl Scope {
                 award_emoji: self.writable,
             },
             system_note_metadata: None,
-            discussion: Some(Box::new(self.discussion(req, row))),
+            discussion: Some(Arc::new(self.discussion(req, row))),
         }
     }
 
@@ -200,7 +201,7 @@ impl Scope {
             ));
         }
         if let Some(note) = focused.as_mut() {
-            note.discussion = discussions.edges.pop().map(|edge| Box::new(edge.node));
+            note.discussion = discussions.edges.pop().map(|edge| Arc::new(edge.node));
         }
         Ok((
             awards.remove(&None).unwrap_or_else(empty),

@@ -55,7 +55,7 @@ pub(super) async fn visible_links(
     .await
     .map_err(internal)?;
     let base = escape(&format!(
-        "{}{}/{}/-/issues",
+        "{}{}/{}/-/work_items",
         app.origin, project.owner, project.name
     ));
     Ok(rows.into_iter().map(|(iid, id)| {

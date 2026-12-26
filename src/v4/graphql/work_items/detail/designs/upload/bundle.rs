@@ -20,7 +20,7 @@ pub(super) async fn append(
     member: &issues::Context,
     iid: i64,
     actions: &[Change<'_>],
-) -> WebResult<String> {
+) -> WebResult<(String, String)> {
     let project = member.project.id;
     let storage = tempfile::tempdir().map_err(internal)?;
     let previous: Option<Vec<u8>> = sqlx::query_scalar(
@@ -52,9 +52,12 @@ pub(super) async fn append(
         dir
     };
     let repo = Repo::for_import(project, scratch.path().to_owned(), member.actor.clone());
-    if has_parent {
+    let parent = if has_parent {
         repo.read(&["read-tree", "HEAD"], 128).await?;
-    }
+        oid(&repo.read(&["rev-parse", "HEAD"], 128).await?)?.to_owned()
+    } else {
+        "0".repeat(40)
+    };
     for action in actions {
         let pointer = format!(
             "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize {}\n",
@@ -105,5 +108,5 @@ pub(super) async fn append(
     sqlx::query("INSERT INTO project_design_bundles(project_id,bundle,versions) VALUES($1,$2,1)
         ON CONFLICT(project_id) DO UPDATE SET bundle=excluded.bundle,versions=project_design_bundles.versions+1")
         .bind(project).bind(bundle).execute(conn).await.map_err(internal)?;
-    Ok(sha.to_owned())
+    Ok((sha.to_owned(), parent))
 }

@@ -340,7 +340,7 @@ async fn test(
     let hook = get_hook(&mut tx, id, true).await?;
     let payload = json!({"event_name":"project_create","name":"Ruby","path":"ruby","project_id":1,
         "owner_name":"Someone","owner_email":"example@gitlabhq.com"});
-    send(&app, &mut tx, &hook, Uuid::new_v4(), &payload)
+    send(&app, &mut tx, &hook, Uuid::new_v4(), &payload, None)
         .await
         .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
@@ -415,7 +415,10 @@ pub(super) async fn next(app: &App) -> Result<bool> {
             hook.push_events_branch_filter.as_ref(),
             payload["ref"].as_str().unwrap_or_default(),
         );
-    let failed = should_send && send(app, &mut tx, &hook, event_id, &payload).await.is_err();
+    let failed = should_send
+        && send(app, &mut tx, &hook, event_id, &payload, Some((id, &event)))
+            .await
+            .is_err();
     if failed && attempts < 2 {
         sqlx::query(
             "UPDATE system_webhook_deliveries SET attempts=attempts+1,
@@ -461,6 +464,7 @@ async fn send(
     hook: &Hook,
     event_id: Uuid,
     payload: &Value,
+    queued: Option<(i64, &str)>,
 ) -> Result<()> {
     let body = serde_json::to_vec(payload)?;
     ensure!(
@@ -509,6 +513,17 @@ async fn send(
             signature(&secret, &key, &timestamp, &body),
         ));
     }
+    let attempt = queued.map(|(queue_id, event)| crate::cutover::dispatch::Attempt {
+        destination: "system_hook",
+        queue_id,
+        part: 0,
+        source_id: &key,
+        object_id: crate::cutover::dispatch::object_id(payload),
+        object_kind: event,
+    });
+    if let Some(attempt) = &attempt {
+        attempt.claim(&app.db, &body, None).await?;
+    }
     let started = Instant::now();
     let response = app
         .webhook_remote
@@ -542,6 +557,9 @@ async fn send(
         }
         Err(_) => ("internal error".to_owned(), json!({}), String::new()),
     };
+    if let Some(attempt) = attempt {
+        attempt.hook_response(db, status.parse().ok()).await?;
+    }
     sqlx::query(
         "INSERT INTO system_webhook_events(hook_id,event_id,request_headers,request_data,response_status,
             response_body,response_headers,execution_duration,url) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",

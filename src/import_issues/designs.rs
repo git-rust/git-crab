@@ -1,5 +1,7 @@
 //! A project export carries the design Git history separately from project.bundle.
 //! Never expose design objects to a caller who can only read the code repository.
+mod annotations;
+
 use crate::{import, import_export::records, lfs, projects::git};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
@@ -26,6 +28,8 @@ pub(super) struct Design {
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Version {
+    #[serde(skip)]
+    parent: String,
     sha: String,
     created_at: DateTime<Utc>,
     author_id: i64,
@@ -48,17 +52,22 @@ struct Action {
 pub(super) struct Collection {
     designs: BTreeMap<i64, Design>,
     versions: Vec<Version>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    threads: BTreeMap<String, annotations::Thread>,
 }
 
 impl Collection {
     pub fn new(
         project: i64,
+        iid: i64,
         designs: Vec<Design>,
         mut versions: Vec<Version>,
         users: &BTreeMap<i64, String>,
+        note_ids: &mut BTreeSet<i64>,
     ) -> Result<Self> {
         let mut indexed = BTreeMap::new();
-        for design in designs {
+        let mut threads = BTreeMap::new();
+        for mut design in designs {
             ensure!(
                 design.project_id == project
                     && design.iid > 0
@@ -67,10 +76,7 @@ impl Collection {
                     && !matches!(design.filename.as_str(), "." | ".."),
                 "invalid design identity"
             );
-            ensure!(
-                design.notes.is_empty(),
-                "design discussions require separate migration"
-            );
+            annotations::Thread::collect(&mut design, iid, users, note_ids, &mut threads)?;
             ensure!(
                 indexed.insert(design.iid, design).is_none(),
                 "duplicate design IID"
@@ -96,6 +102,7 @@ impl Collection {
         ensure!(used.len() == indexed.len(), "design missing action history");
         Ok(Self {
             designs: indexed,
+            threads,
             versions,
         })
     }
@@ -112,15 +119,20 @@ impl Collection {
                 .fetch_one(&mut *db).await?;
             ids.insert(design.iid, id);
         }
+        let mut versions = BTreeMap::new();
         for version in &self.versions {
-            let id:i64=sqlx::query_scalar("INSERT INTO issue_design_versions(issue_id,sha,author,created_at) VALUES($1,$2,$3,$4) RETURNING id")
-                .bind(issue).bind(&version.sha).bind(&version.author).bind(version.created_at)
+            let id:i64=sqlx::query_scalar("INSERT INTO issue_design_versions(issue_id,sha,author,created_at,parent_sha) VALUES($1,$2,$3,$4,$5) RETURNING id")
+                .bind(issue).bind(&version.sha).bind(&version.author).bind(version.created_at).bind(&version.parent)
                 .fetch_one(&mut *db).await?;
+            versions.insert(version.sha.as_str(), id);
             for action in &version.actions {
                 sqlx::query("INSERT INTO issue_design_actions(issue_id,version_id,design_id,event,oid,content) VALUES($1,$2,$3,$4,$5,$6)")
                    .bind(issue).bind(id).bind(ids[&action.design.iid]).bind(&action.event)
                    .bind(&action.oid).bind(action.content.as_deref()).execute(&mut *db).await?;
             }
+        }
+        for (original, thread) in &self.threads {
+            thread.save(db, issue, original, &ids, &versions).await?;
         }
         Ok(())
     }
@@ -279,21 +291,29 @@ pub(super) async fn prepare(
             parent == previous && index < 50000,
             "expected linear design history"
         );
-        order.insert(sha, index);
+        order.insert(sha, (index, parent));
         previous = Some(sha);
     }
     ensure!(count == order.len(), "incomplete project design history");
+    let mut threads = BTreeSet::new();
     for issue in batch.rows.values_mut() {
         issue
             .designs
             .versions
-            .sort_by_key(|v| order.get(v.sha.as_str()).copied());
+            .sort_by_key(|v| order.get(v.sha.as_str()).map(|pair| pair.0));
         for version in &mut issue.designs.versions {
-            ensure!(
-                order.remove(version.sha.as_str()).is_some(),
-                "unknown or repeated design revision"
-            );
+            let (_, parent) = order
+                .remove(version.sha.as_str())
+                .context("unknown or repeated design revision")?;
+            version.parent = parent.map_or_else(|| "0".repeat(40), str::to_owned);
             objects.verify(issue.iid, version).await?;
+        }
+        for (source, thread) in &mut issue.designs.threads {
+            ensure!(
+                threads.insert(source.as_str()),
+                "duplicate design discussion across issues"
+            );
+            thread.verify(&issue.designs.versions)?;
         }
     }
     let head = read(repo.path(), &["symbolic-ref", "HEAD"]).await?;

@@ -187,6 +187,26 @@ async fn authenticate_basic(
     Ok((actor, digest))
 }
 
+// The cutover listener accepts API credentials only. It never refreshes
+// sessions or updates last-used timestamps while a write fence is active.
+tokio::task_local! { static FROZEN_READ: (); }
+
+pub(crate) async fn validation_actor(db: &PgPool, headers: &HeaderMap) -> WebResult<String> {
+    if headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|s| s.starts_with("ForgeSession "))
+    {
+        return Err(WebError(
+            StatusCode::UNAUTHORIZED,
+            "API credentials required",
+        ));
+    }
+    FROZEN_READ
+        .scope((), READ_API_REQUEST.scope((), identify_v4(db, headers)))
+        .await
+}
+
 tokio::task_local! { static CREDENTIAL_PEER: std::net::IpAddr; }
 
 pub(crate) fn peer_address() -> Option<String> {
@@ -214,6 +234,7 @@ async fn credential_owner(
     scopes: Option<&[&str]>,
 ) -> WebResult<Option<String>> {
     let ip = peer_address();
+    let track_usage = FROZEN_READ.try_with(|_| ()).is_err();
     type Credential = (
         String,
         bool,
@@ -230,11 +251,11 @@ async fn credential_owner(
              AND t.revoked_at IS NULL AND t.expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date
              AND (NOT a.resource_bot OR EXISTS(SELECT FROM resource_token_bots b WHERE b.username=t.username))
          ), touched AS MATERIALIZED (
-           SELECT forge_touch_personal_token(id,$4) FROM credential WHERE allowed AND NOT blocked
+           SELECT forge_touch_personal_token(id,$4) FROM credential WHERE allowed AND NOT blocked AND $5
          ) SELECT username,true,NULL::bigint,NULL::jsonb,blocked FROM accounts
            WHERE token_digest=$1 AND NOT resource_bot AND ($2::text IS NULL OR username=$2)
            UNION ALL SELECT c.username,c.allowed,c.id,c.granular_scopes,c.blocked FROM credential c LEFT JOIN touched ON true LIMIT 1",
-    ).bind(digest.as_slice()).bind(username).bind(scopes).bind(&ip)
+    ).bind(digest.as_slice()).bind(username).bind(scopes).bind(&ip).bind(track_usage)
     .fetch_optional(&mut *db).await.map_err(internal)?;
     match result {
         None => Ok(None),
@@ -246,12 +267,14 @@ async fn credential_owner(
         Some((user, false, Some(id), Some(grants), false))
             if granular::allows(db, &user, &grants, scopes).await? =>
         {
-            sqlx::query("SELECT forge_touch_personal_token($1,$2)")
-                .bind(id)
-                .bind(ip)
-                .execute(db)
-                .await
-                .map_err(internal)?;
+            if track_usage {
+                sqlx::query("SELECT forge_touch_personal_token($1,$2)")
+                    .bind(id)
+                    .bind(ip)
+                    .execute(db)
+                    .await
+                    .map_err(internal)?;
+            }
             Ok(Some(user))
         }
         Some(_) => Err(WebError(StatusCode::FORBIDDEN, "Insufficient token scope")),
