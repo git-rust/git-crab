@@ -662,3 +662,34 @@ fn issue_resource_history_preserves_add_remove_and_restricts_confidential_items(
         other.expect("GET", &format!("{list}/{id}"), None, 404);
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_and_merge_request_progress_tracks_description_tasks() {
+    with_project(|api, outsider, project| {
+        let empty = json!({"count":0,"completed_count":0});
+        for parent in [issue(api, project), merge_request(api, project, "")] {
+            outsider.expect("GET", &parent, None, 404);
+            assert_eq!(api.get(&parent)["task_completion_status"], empty);
+            for (description, expected) in [
+                (
+                    "- [x] Build\n- [ ] Verify",
+                    json!({"count":2,"completed_count":1}),
+                ),
+                (
+                    "- [x] Build\n- [x] Verify",
+                    json!({"count":2,"completed_count":2}),
+                ),
+                ("No remaining checklist", empty.clone()),
+            ] {
+                let changed = api.put(&parent, json!({"description":description}));
+                assert_eq!(changed["task_completion_status"], expected);
+                assert_eq!(api.get(&parent)["task_completion_status"], expected);
+                let collection = parent.rsplit_once('/').unwrap().0;
+                let rows = api.get(collection);
+                assert_eq!(rows[0]["id"], changed["id"]);
+                assert_eq!(rows[0]["task_completion_status"], expected);
+            }
+        }
+    });
+}

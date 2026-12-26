@@ -115,6 +115,7 @@ impl Row {
             "target_project_id":project.api_id,"milestone":self.milestone.clone().map(|m|super::milestones::body(app,project,m)),"title":self.title,"description":self.description,
             "source_branch":self.source_branch,"target_branch":self.target_branch,"created_at":self.created_at,"updated_at":self.updated_at,
             "merge_when_pipeline_succeeds":self.auto_merge_enabled(),
+            "task_completion_status":super::graphql::TaskCompletionStatus::from_description(&self.description),
             "author":super::profiles::basic(app,self.author_id,&self.author),"state":state,"web_url":url})
     }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {

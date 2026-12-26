@@ -229,6 +229,9 @@ pub(super) struct Issue {
 impl Issue {
     fn project_json(&self, app: &App, ctx: &Context) -> Value {
         let mut body = self.json(app, ctx);
+        body["task_completion_status"] = json!(
+            super::graphql::TaskCompletionStatus::from_description(&self.description)
+        );
         // Within the issue's own project, no namespace or project prefix is needed.
         let references = &mut body["references"];
         references["relative"] = references["short"].clone();
