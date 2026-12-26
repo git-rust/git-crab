@@ -115,6 +115,16 @@ pub(super) async fn page(
             escape(&raw),
             escape(alt)
         )
+    } else if crate::v4::project_summary::plain_readme(path) {
+        // CE PreviewIndex requests viewer=rich for every README, including
+        // text files. Preserve whitespace without interpreting Markdown or HTML.
+        let text = read_text(repo, commit, path, MARKDOWN_LIMIT)
+            .await?
+            .ok_or_else(missing)?;
+        format!(
+            r#"<div class="file-content"><pre>{}</pre></div>"#,
+            escape(&text)
+        )
     } else {
         let text = load(repo, commit, path).await?.ok_or_else(missing)?;
         // CE projects/blob/viewers/_markup supplies this wrapper for the blob
