@@ -246,7 +246,7 @@ fn profile_work_information_uses_visible_fields_and_reader_language() {
     let jar = root.path().join("work.cookies");
     let jar = jar.to_str().unwrap();
     login(&db, &base, "owner", jar);
-    let save = |path: &str, body: &str| {
+    let submit = |jar: &str, path: &str, body: &str| {
         let (status, response) = request(
             &base,
             path,
@@ -267,6 +267,7 @@ fn profile_work_information_uses_visible_fields_and_reader_language() {
         let saved = serde_json::from_str::<Value>(&response).unwrap();
         assert!(saved.get("status").is_none());
     };
+    let save = |path: &str, body: &str| submit(jar, path, body);
     let verify = |expected: Value, peer_expected: Value| {
         let me = api(&base, "/api/v4/user", &owner, "GET", None, 200);
         assert_eq!(me.get("work_information"), Some(&expected));
@@ -303,6 +304,21 @@ fn profile_work_information_uses_visible_fields_and_reader_language() {
     verify(
         json!("Engineer в Lab & Team"),
         json!("Engineer at Lab & Team"),
+    );
+    save("/-/profile/preferences", "user[preferred_language]=en");
+    let reader = root.path().join("reader.cookies");
+    let reader = reader.to_str().unwrap();
+    login(&db, &base, "peer", reader);
+    submit(
+        reader,
+        "/-/profile/preferences",
+        "user[preferred_language]=ru",
+    );
+    let viewer = api(&base, "/api/v4/user", &peer, "GET", None, 200);
+    assert_eq!(viewer["preferred_language"], "ru");
+    verify(
+        json!("Engineer at Lab & Team"),
+        json!("Engineer в Lab & Team"),
     );
     save(PROFILE, "_method=put&user[job_title]=");
     verify(json!("Lab & Team"), json!("Lab & Team"));
