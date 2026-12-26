@@ -68,10 +68,16 @@ pub struct NewReview {
     metadata: crate::v4::metadata::ReviewMetadata,
     milestone_id: Option<i64>,
     title: String,
-    #[serde(default)]
-    description: String,
+    #[serde(default, deserialize_with = "provided_description")]
+    description: Option<String>,
     source_branch: String,
     target_branch: String,
+}
+// Preserve the existing string validation when the key is supplied.
+fn provided_description<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 #[derive(Deserialize)]
 pub struct NewComment {
@@ -455,7 +461,10 @@ async fn create_for(
     source: Option<Source>,
     digest: &[u8; 32],
 ) -> WebResult<Json<Review>> {
-    if q.description.len() > 65536 || q.description.contains('\0') {
+    if q.description
+        .as_deref()
+        .is_some_and(|s| s.len() > 65536 || s.contains('\0'))
+    {
         return Err(WebError(StatusCode::BAD_REQUEST, "Invalid description"));
     }
     check_text(&q.title, 256)?;
@@ -570,9 +579,9 @@ async fn insert_record(
     let iid:i64=sqlx::query_scalar("INSERT INTO review_counters(project_id,last_iid) VALUES($1,1)
        ON CONFLICT(project_id) DO UPDATE SET last_iid=review_counters.last_iid+1 RETURNING last_iid")
        .bind(repo.id).fetch_one(&mut *conn).await.map_err(internal)?;
-    let review: Review=sqlx::query_as("INSERT INTO reviews(id,project_id,title,author,source_branch,target_branch,iid,description,milestone_id,remove_source_branch,squash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,imported_state,iid,description,title,author,source_branch,target_branch,remove_source_branch,squash,forge_ready_title(title)<>title AS draft")
+    let review: Review=sqlx::query_as("INSERT INTO reviews(id,project_id,title,author,source_branch,target_branch,iid,description,milestone_id,remove_source_branch,squash,description_is_null) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id,imported_state,iid,description,title,author,source_branch,target_branch,remove_source_branch,squash,forge_ready_title(title)<>title AS draft")
         .bind(id).bind(repo.id).bind(title).bind(&repo.actor).bind(q.source_branch).bind(q.target_branch)
-        .bind(iid).bind(q.description).bind(milestone).bind(q.remove_source_branch).bind(squash).fetch_one(&mut *conn).await.map_err(internal)?;
+        .bind(iid).bind(q.description.as_deref().unwrap_or_default()).bind(milestone).bind(q.remove_source_branch).bind(squash).bind(q.description.is_none()).fetch_one(&mut *conn).await.map_err(internal)?;
     sqlx::query("INSERT INTO review_activity(review_id,action,actor) VALUES($1,'opened',$2)")
         .bind(id)
         .bind(&repo.actor)
@@ -1962,10 +1971,11 @@ impl ReviewEdit {
         sqlx::query(
             "WITH content AS (
                 SELECT forge_ready_title(coalesce($2,title))<>forge_ready_title(title)
-                    OR coalesce($3,description)<>description AS edited
+                    OR coalesce($3,description)<>description OR (description_is_null AND $3 IS NOT NULL) AS edited
                 FROM reviews WHERE id=$1
              )
              UPDATE reviews SET title=coalesce($2,title),description=coalesce($3,description),
+                description_is_null=description_is_null AND $3 IS NULL,
                 remove_source_branch=coalesce($4,remove_source_branch),squash=coalesce($5,squash),
                 last_edited_by_id=CASE WHEN content.edited THEN (SELECT api_id FROM accounts WHERE username=$6) ELSE last_edited_by_id END,
                 last_edited_at=CASE WHEN content.edited THEN clock_timestamp() ELSE last_edited_at END
