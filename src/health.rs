@@ -1,3 +1,5 @@
+pub(crate) mod workers;
+
 use crate::App;
 use axum::{
     Json,
@@ -21,7 +23,10 @@ struct Checks {
 }
 
 #[derive(Clone, Default)]
-pub struct Probe(Arc<Mutex<Option<(Instant, Checks)>>>);
+pub struct Probe {
+    checks: Arc<Mutex<Option<(Instant, Checks)>>>,
+    pub(crate) workers: Arc<workers::Workers>,
+}
 
 pub async fn gitlab_health(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Response {
     let (status, body) = if peer.ip().to_canonical().is_loopback() {
@@ -34,7 +39,7 @@ pub async fn gitlab_health(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Respon
 
 pub async fn ready(State(app): State<App>) -> Response {
     // Coalesce simultaneous probes and avoid a filesystem sync for every load balancer request.
-    let mut cache = app.probe.0.lock().await;
+    let mut cache = app.probe.checks.lock().await;
     let checks = if let Some((when, checks)) = *cache
         && when.elapsed() < Duration::from_secs(1)
     {

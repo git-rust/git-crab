@@ -37,7 +37,10 @@ pub async fn lease(db: &PgPool, exclusive: bool) -> Result<PoolConnection<Postgr
 }
 
 /// Serving requires a live connection holding the shared database maintenance lock.
-pub async fn monitor_lease(conn: &mut PoolConnection<Postgres>) -> Result<()> {
+pub async fn monitor_lease(
+    conn: &mut PoolConnection<Postgres>,
+    heartbeat: &crate::health::workers::Heartbeat,
+) -> Result<()> {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -49,6 +52,7 @@ pub async fn monitor_lease(conn: &mut PoolConnection<Postgres>) -> Result<()> {
         .await
         .context("database maintenance connection timed out")?
         .context("database maintenance connection lost")?;
+        heartbeat.record(true);
     }
 }
 

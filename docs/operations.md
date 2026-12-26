@@ -54,6 +54,43 @@ Check readiness through the public route and on the host. When the deployment se
 
 If GitCrab loses its PostgreSQL maintenance connection, the process exits. Restore database access and check GitCrab after restart. For a planned database switch, stop writes and confirm the replica replayed the primary's last flushed WAL position before promotion. Fence the old primary, point `DATABASE_URL` at the new primary and keep the matching repository storage. Check recently acknowledged writes and Git refs before reopening access. An asynchronous replica may lack committed writes.
 
+### Monitor worker progress
+
+An instance administrator can read `GET /api/v4/admin/worker_status` with an API credential. Poll every 30 seconds. The public probes keep their existing responses. Use the same synthetic correlation ID in your monitoring system for related alerts. Do not copy tokens, URLs, job output or project names into alert labels.
+
+The operator response reports the serving phase, sample time, most recent database lease check, occupied Git transfer slots and queues for push recovery, Runner jobs, project webhooks, system webhooks and merge request rebases. Each queue reports depth, oldest pending age in seconds, retries, terminal failures, successful cycle time, cycle errors and a state. Timestamps are Unix seconds. A null successful cycle time means no cycle has succeeded since startup.
+
+- `starting` covers the first cycle. `idle` means a recent cycle completed with no pending work. `pending` means there is work. `partial` means an incomplete scan found no pending work.
+- `stalled` means no successful cycle for 180 seconds for push recovery, 90 for CI cleanup, 60 for either webhook queue, or 120 for rebases. A push, rebase or due webhook waiting more than 300 seconds also triggers this state. Webhook age starts at its next delivery time, including retry backoff. `runner_wait` means a pending Runner job has waited longer than 300 seconds while CI cleanup still runs. Manual and future scheduled jobs are excluded.
+- Cycle errors and push recovery retries count unsuccessful passes since startup. Push receipts remain retryable and have no terminal failure state. For webhooks, retries count attempts on queued deliveries and failures count non-2xx outcomes in the latest 1,000 recorded events. CI reports retries and final failures in the latest 1,000 attempts. Rebase outcomes sample up to 1,000 review records. These windows can change in either direction.
+- The server shares a two-second sample across operators. SQL statements have a 750 ms budget. Pending queues are sampled up to 1,001 entries and the disk scan stops after 2,048 directory entries. With `truncated=true`, depth and age are lower bounds. HTTP 503 on this endpoint means the sample was unavailable. Check storage and database latency before increasing polling.
+
+| Signal | Operator response |
+| --- | --- |
+| Two consecutive stalled samples or rising cycle errors | Check the affected worker's logs, database connectivity and receiver availability. Retain pending push receipts. After fixing the cause, watch the next cycle, depth and oldest age. Restart under supervision if cycles do not resume. Check delivery history before resending a failed webhook. |
+| Runner wait persists for five minutes | Compare job tags and protected-ref rules with online, unpaused Runners. Check resource group contention, executor capacity and polling connectivity. Restore capacity and verify that the oldest job starts. |
+| All Git transfer slots stay occupied or storage checks fail | Check free bytes, inodes, filesystem latency and mount permissions. Pause incoming imports and expand or repair storage. Preserve receipts and repositories. Verify a new write and fetch before reopening traffic. |
+| Lease probe stops or the process exits | Fence duplicate writers, restore PostgreSQL connectivity and restart with the matching repository volume. Confirm a fresh lease timestamp and draining queues before resuming traffic. |
+
+### Recognize a maintenance hold
+
+During an offline backup, restore, exclusive import or key rotation all serving workers are expected to stop. The HTTP status endpoint is then unavailable. A database operator can identify the phase from the exclusive maintenance lease in the target database.
+
+```sql
+SELECT CASE a.application_name
+  WHEN 'gitcrab:backup' THEN 'backup'
+  WHEN 'gitcrab:restore' THEN 'restore'
+  WHEN 'gitcrab:import' THEN 'import'
+  WHEN 'gitcrab:key-rotation' THEN 'key-rotation'
+  ELSE 'exclusive maintenance'
+END AS phase
+FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+WHERE l.locktype='advisory' AND l.classid=70 AND l.objid=1869768549
+  AND l.mode='ExclusiveLock' AND l.granted AND a.datname=current_database();
+```
+
+Suppress worker alerts only for a confirmed maintenance window. An external write freeze before the offline command starts requires a separate maintenance record. If the lease disappears unexpectedly, investigate the command's exit and verify storage before restarting. After a restore, complete the checks below and monitor the first successful worker cycles.
+
 ## Backup and restore
 
 Stop GitCrab and all writers. Keep PostgreSQL running. Use the source instance's `DATABASE_URL` and exact repository directory. Install matching PostgreSQL client tools, including `pg_dump` and `pg_restore`, and Git. Choose a new backup directory outside the repository tree.
