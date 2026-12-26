@@ -151,11 +151,7 @@ fn account_export_preserves_populated_profile_fields_on_import_and_replay() {
     assert_eq!(users.len(), 2);
     assert_eq!(users[1]["profile"].get("pronouns"), Some(&Value::Null));
     assert_eq!(users[0]["profile"]["achievements_enabled"], json!(false));
-    assert!(
-        users[1]["profile"]
-            .get("achievements_enabled")
-            .is_none()
-    );
+    assert!(users[1]["profile"].get("achievements_enabled").is_none());
     let fields = [
         ("pronunciation", "Example pronunciation"),
         (
