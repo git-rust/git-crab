@@ -148,7 +148,10 @@ fn restored_graph_rejects_changed_heads_extra_refs_and_corrupt_historical_lfs() 
 
     // Changing the selected branch in both places keeps the ref and object sets intact.
     let select = |name: &str| {
-        git(&fork, &["symbolic-ref", "HEAD", &format!("refs/heads/{name}")]);
+        git(
+            &fork,
+            &["symbolic-ref", "HEAD", &format!("refs/heads/{name}")],
+        );
         sql(
             &target.db,
             &format!("UPDATE projects SET default_branch='{name}' WHERE api_id=44"),
@@ -163,7 +166,10 @@ fn restored_graph_rejects_changed_heads_extra_refs_and_corrupt_historical_lfs() 
     git(&wiki, &["fsck", "--strict"]);
     refused("wiki.json", "imported repository refs changed");
     git(&wiki, &["update-ref", "-d", "refs/tags/unexpected"]);
-    git(&snippet, &["update-ref", "--no-deref", "HEAD", "refs/heads/main"]);
+    git(
+        &snippet,
+        &["update-ref", "--no-deref", "HEAD", "refs/heads/main"],
+    );
     git(&snippet, &["fsck", "--strict"]);
     refused("snippet.json", "imported repository HEAD changed");
     git(&snippet, &["symbolic-ref", "HEAD", "refs/heads/main"]);
