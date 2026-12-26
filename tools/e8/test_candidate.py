@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 from copy import deepcopy
 import hashlib
 import io
+from itertools import product
 import json
 import runpy
 import subprocess
@@ -165,15 +166,20 @@ class Evidence(unittest.TestCase):
         self.assertNotIn("missing_blob", json.dumps(result))
 
     def test_both_rollbacks_preserve_every_acknowledgment(self):
-        for phase in ("before_writes", "after_writes"):
-            for direction in ("ce_to_forge", "forge_to_ce"):
-                for key in ("accepted", "recovered", "rolled_back"):
-                    with self.subTest(phase=phase, direction=direction, key=key):
-                        broken = deepcopy(self.recovery)
-                        broken[phase]["acknowledgments"][direction][key].pop()
-                        result = candidate.summary(self.report, self.bound, self.rows, self.rows, broken,
-                                                   self.receipt["effective_access"])
+        self.attach_capacity()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        for phase, direction in product(("before_writes", "after_writes"), ("ce_to_forge", "forge_to_ce")):
+            ledger = self.recovery[phase]["acknowledgments"][direction]
+            for key in ("accepted", "recovered", "rolled_back"):
+                ids = ledger[key]
+                for change, entries in (("loss", ids[:-1]), ("duplicate", ids + ids[-1:])):
+                    with (self.subTest(phase=phase, direction=direction, key=key, change=change),
+                          patch.dict(ledger, {key: entries})):
+                        result = self.evaluate_receipt()
+                        self.assertFalse(result["checks"]["recovery"])
                         self.assertEqual(result["verdict"], "NO-GO")
+
+    def test_post_write_rollback_includes_prior_and_new_writes(self):
         # Even a self-consistent trial must retain the old writes and prove a new one.
         trial = self.recovery["after_writes"]["acknowledgments"]["ce_to_forge"]
         for values in trial.values():
