@@ -24,20 +24,50 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
             linkedin text, twitter text, discord text, bluesky text, mastodon text, github text, orcid text);
         CREATE TEMP TABLE user_preferences(user_id bigint PRIMARY KEY, text_editor_type smallint NOT NULL);
         INSERT INTO users (id,username,name,state,user_type,external,preferred_language,private_profile)
-            SELECT n,'editor-'||n,'Editor '||n,'active',0,false,'en',false FROM generate_series(1,4) n;
-        INSERT INTO user_preferences VALUES (3,2),(1,0),(2,1);";
+            SELECT n,'editor-'||n,'Editor '||n,'active',0,false,'en',false FROM generate_series(1,5) n;
+        UPDATE users SET email=username||'@example.invalid' WHERE id IN (2,3);
+        UPDATE users SET confirmed_at='2026-01-01' WHERE id=2;
+        INSERT INTO user_preferences VALUES (3,2),(1,0),(2,1),(5,99);";
     let rows = checked(psql().args(["-c", setup, "-f", "scripts/export-accounts.sql"]));
     let snapshots = serde_json::Deserializer::from_slice(&rows)
         .into_iter::<Value>()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     let expected = ["not_set", "plain_text_editor", "rich_text_editor"];
-    assert_eq!(snapshots.len(), 4);
+    assert_eq!(snapshots.len(), 5);
     for (row, editor) in snapshots.iter().zip(expected) {
         assert_eq!(row["profile"]["text_editor"], editor);
     }
-    assert!(snapshots[3]["profile"].get("text_editor").is_none());
-    assert_eq!(snapshots[3]["profile"].get("pronouns"), Some(&Value::Null));
+    for row in &snapshots[3..] {
+        assert!(row["profile"].get("text_editor").is_none());
+        assert_eq!(row["profile"].get("pronouns"), Some(&Value::Null));
+    }
+    for row in &snapshots {
+        assert_eq!(row.get("verified_primary_email"), Some(&Value::Null));
+    }
+    let select = |vars: &[&str]| {
+        let row = checked(
+            psql()
+                .args(vars)
+                .args(["-c", setup, "-f", "scripts/export-accounts.sql"]),
+        );
+        serde_json::from_slice::<Value>(&row).unwrap()
+    };
+    assert_eq!(select(&["-v", "username=editor-2"]), snapshots[1]);
+    assert_eq!(
+        select(&["-v", "project_id=7", "-v", "username=editor-2"]),
+        snapshots[1]
+    );
+    let mut verified = snapshots[1].clone();
+    verified["verified_primary_email"] = json!("editor-2@example.invalid");
+    assert_eq!(
+        select(&["-v", "username=editor-2", "-v", "include_verified_email=true"]),
+        verified
+    );
+    assert_eq!(
+        select(&["-v", "username=editor-3", "-v", "include_verified_email=true"]),
+        snapshots[2]
+    );
     let snapshot = root.path().join("accounts.ndjson");
     fs::write(&snapshot, rows).unwrap();
     for _ in 0..2 {
@@ -47,9 +77,12 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
                 .arg(&snapshot),
         );
         let result=checked(psql().args(["-c",
-            "SELECT json_agg(profile_details->>'text_editor' ORDER BY username) FROM accounts WHERE username IN ('editor-1','editor-2','editor-3','editor-4')"]));
+            "SELECT json_agg(profile_details->>'text_editor' ORDER BY username) FROM accounts WHERE username IN ('editor-1','editor-2','editor-3','editor-4','editor-5')"]));
         let stored: Value = serde_json::from_slice(&result).unwrap();
-        assert_eq!(stored, json!([expected[0], expected[1], expected[2], null]));
+        assert_eq!(
+            stored,
+            json!([expected[0], expected[1], expected[2], null, null])
+        );
     }
 }
 
