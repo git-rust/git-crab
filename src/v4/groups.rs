@@ -911,7 +911,23 @@ async fn members(
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    page.response(&app.origin, &uri, rows, total as u64)
+    if all {
+        return page.response(&app.origin, &uri, rows, total as u64);
+    }
+    #[derive(serde::Serialize)]
+    struct DirectMember<'a> {
+        #[serde(flatten)]
+        member: &'a Member,
+        web_url: String,
+    }
+    let members = rows
+        .iter()
+        .map(|member| DirectMember {
+            member,
+            web_url: format!("{}{}", app.origin, member.username),
+        })
+        .collect();
+    page.response(&app.origin, &uri, members, total as u64)
 }
 async fn member(
     State(app): State<App>,
