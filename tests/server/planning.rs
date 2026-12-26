@@ -456,6 +456,75 @@ fn promote_project_milestones_with_their_dates_and_assignments() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_labels_distinguish_omitted_and_empty_descriptions() {
+    fixture(|api, outsider, _, project| {
+        let labels = format!("{project}/labels");
+        for (name, description) in [
+            ("Omitted", None),
+            ("Empty", Some("")),
+            ("Written", Some("Example")),
+        ] {
+            let mut input = json!({"name":name,"color":"#336699"});
+            if let Some(text) = description {
+                input["description"] = json!(text);
+            }
+            let created = api.post(&labels, input);
+            let path = format!("{labels}/{}", created["id"]);
+            outsider.expect("PUT", &path, Some(json!({"description":"Denied"})), 404);
+            for item in [
+                created,
+                api.get(&format!("{labels}/{name}")),
+                api.get(&format!("{labels}?search={name}"))[0].clone(),
+                api.put(&path, json!({"color":"#234567"})),
+                api.get(&path),
+            ] {
+                assert_eq!(item.get("description"), Some(&json!(description)), "{name}");
+                assert_eq!(item["description_html"], description.unwrap_or_default());
+            }
+            let updated = api.put(&path, json!({"description":"**Notes**"}));
+            assert_eq!(updated["description"], "**Notes**");
+            assert_eq!(updated["description_html"], "<strong>Notes</strong>");
+            let cleared = api.put(&labels, json!({"name":name,"description":""}));
+            assert_eq!(cleared["description"], "");
+            assert_eq!(api.get(&path)["description"], "");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_label_description_can_be_cleared_to_null() {
+    fixture(|api, outsider, _, project| {
+        let labels = format!("{project}/labels");
+        let created = api.post(
+            &labels,
+            json!({"name":"Ink","color":"#336699","description":"Example"}),
+        );
+        let path = format!("{labels}/{}", created["id"]);
+        let clear = json!({"description":null});
+        outsider.expect("PUT", &path, Some(clear.clone()), 404);
+        assert_eq!(api.get(&path)["description"], "Example");
+        for item in [
+            api.put(&path, clear.clone()),
+            api.get(&path),
+            api.put(&path, json!({"color":"#234567"})),
+            api.put(&path, clear),
+        ] {
+            assert_eq!(item.get("description"), Some(&serde_json::Value::Null));
+            assert_eq!(item["description_html"], "");
+        }
+        api.put(&path, json!({"description":""}));
+        assert_eq!(api.get(&path)["description"], "");
+        api.put(&labels, json!({"name":"Ink","description":null}));
+        assert_eq!(
+            api.get(&path).get("description"),
+            Some(&serde_json::Value::Null)
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_label_responses_render_the_description_and_subscription() {
     fixture(|api, _, _, project| {
         let created = label(api, project, "Ink");

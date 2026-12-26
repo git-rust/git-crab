@@ -276,6 +276,13 @@ impl Note {
             super::profiles::basic(app, self.author_id, &self.author),
         )
     }
+    fn collection_item(&self, app: &App, thread: Thread, project: i64, iid: i64) -> Value {
+        let mut note = self.rest(app, thread, project, iid);
+        if matches!(thread, ISSUE | REVIEW) && note["type"].is_null() && note["internal"] == false {
+            note["commands_changes"] = json!({});
+        }
+        note
+    }
     fn with_author(&self, thread: Thread, project: i64, iid: i64, mut author: Value) -> Value {
         if let Some(name) = &self.author_name {
             author["name"] = json!(name);
@@ -356,7 +363,7 @@ async fn list(
     tx.commit().await.map_err(internal)?;
     let items = notes
         .iter()
-        .map(|n| n.rest(&app, thread, ctx.project.api_id, iid))
+        .map(|n| n.collection_item(&app, thread, ctx.project.api_id, iid))
         .collect();
     page.response(&app.origin, &uri, items, count as u64)
 }
@@ -435,7 +442,7 @@ async fn create(
     let body = input.creation_body()?;
     thread.validate(body)?;
     let commands;
-    let body = if thread.is_issue() {
+    let (body, has_commands) = if thread.is_issue() {
         commands = super::issues::resources::Commands::extract(body);
         let summary = commands.apply(&mut tx, &ctx, iid, false).await?;
         if commands.body.is_empty() && !summary.is_empty() {
@@ -445,9 +452,9 @@ async fn create(
                 Json(json!({"commands_changes": {}, "summary": summary})),
             ));
         }
-        commands.body.as_ref()
+        (commands.body.as_ref(), !summary.is_empty())
     } else {
-        body
+        (body, false)
     };
     let statement = if thread.is_issue() {
         "INSERT INTO issue_notes(issue_id,author,body,internal)
@@ -478,10 +485,12 @@ async fn create(
         webhook::review(&app, &mut tx, ctx.project.id, iid, nid, None).await?;
     }
     tx.commit().await.map_err(internal)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(note.rest(&app, thread, ctx.project.api_id, iid)),
-    ))
+    let response = if has_commands {
+        note.rest(&app, thread, ctx.project.api_id, iid)
+    } else {
+        note.collection_item(&app, thread, ctx.project.api_id, iid)
+    };
+    Ok((StatusCode::CREATED, Json(response)))
 }
 async fn edit(
     State(app): State<App>,
