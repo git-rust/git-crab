@@ -79,12 +79,7 @@ fn email_list(account: &Account) -> String {
 }
 
 fn dropdown(level: &str, scope: &str) -> String {
-    let choices = if scope.is_empty() {
-        r#"["watch","participating","mention","disabled"]"#
-    } else {
-        r#"["global","watch","participating","mention","disabled"]"#
-    };
-    let choices = escape(choices);
+    let choices = notification_settings::dropdown_items(!scope.is_empty());
     let level = escape(level);
     format!(
         r#"<div class="js-vue-notification-dropdown" data-dropdown-items="{choices}"
