@@ -66,10 +66,14 @@ function rootCounts(types) {
 // explicit GraphQL null is the literal string "null". Do not coerce either
 // through JavaScript input values or discard a missing subscription root.
 function typeRef(type) {
-  if (type?.kind === 'NON_NULL') return typeRef(type.ofType) + '!';
-  if (type?.kind === 'LIST') return '[' + typeRef(type.ofType) + ']';
-  if (!type?.name) throw new Error('Incomplete GraphQL type reference');
-  return type.name;
+  if (type?.kind === 'NON_NULL' || type?.kind === 'LIST') {
+    const inner = typeRef(type.ofType);
+    return { kind: inner.kind, type: type.kind === 'LIST' ? '[' + inner.type + ']' : inner.type + '!' };
+  }
+  if (!type?.name || !['SCALAR', 'ENUM', 'OBJECT', 'INTERFACE', 'UNION', 'INPUT_OBJECT'].includes(type.kind)) {
+    throw new Error('Incomplete GraphQL type reference');
+  }
+  return { kind: type.kind, type: type.name };
 }
 
 function signatures(response, kind) {
@@ -88,10 +92,10 @@ function signatures(response, kind) {
       if (!arg.name || args.has(arg.name) || !Object.hasOwn(arg, 'defaultValue')) {
         throw new Error('Invalid root argument');
       }
-      args.set(arg.name, { type: typeRef(arg.type), default: arg.defaultValue });
+      args.set(arg.name, { ...typeRef(arg.type), default: arg.defaultValue });
     }
     fields.set(field.name, {
-      type: typeRef(field.type), deprecated: field.isDeprecated, reason: field.deprecationReason,
+      ...typeRef(field.type), deprecated: field.isDeprecated, reason: field.deprecationReason,
       arguments: Object.fromEntries([...args.keys()].sort().map((name) => [name, args.get(name)])),
     });
   }
@@ -116,10 +120,11 @@ function rootDiff(ce, forge) {
       }
       const differences = [];
       function compareType(a, b, prefix = '') {
-        if (a !== b) differences.push(prefix +
-          (a.replaceAll('!', '') === b.replaceAll('!', '') ? 'nullability' : 'type'));
+        if (a.kind !== b.kind) differences.push(prefix + 'kind');
+        if (a.type !== b.type) differences.push(prefix +
+          (a.type.replaceAll('!', '') === b.type.replaceAll('!', '') ? 'nullability' : 'type'));
       }
-      compareType(left.type, right.type);
+      compareType(left, right);
       if (left.deprecated !== right.deprecated || left.reason !== right.reason) {
         differences.push('deprecation');
       }
@@ -129,7 +134,7 @@ function rootDiff(ce, forge) {
         const b = Object.hasOwn(right.arguments, arg) && right.arguments[arg];
         if (!a || !b) differences.push(arg + (a ? '.missing' : '.additional'));
         else {
-          compareType(a.type, b.type, arg + '.');
+          compareType(a, b, arg + '.');
           if (a.default !== b.default) differences.push(arg + '.default');
         }
       }

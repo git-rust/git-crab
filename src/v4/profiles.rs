@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, types::Json as SqlJson};
 
 pub(super) const PUBLIC_EMAIL: &str =
-    "CASE WHEN u.public_email = '' OR u.public_email = u.primary_email
+    "CASE WHEN u.public_email = ''
+        OR (u.public_email = u.primary_email AND u.primary_email_verified_at IS NOT NULL)
         OR EXISTS(SELECT FROM account_secondary_emails e
                   WHERE e.username=u.username AND e.email=u.public_email AND e.confirmed_at IS NOT NULL)
      THEN u.public_email END";
@@ -165,6 +166,7 @@ pub(super) struct Directory {
     public_email: Option<String>,
     order_by: Option<String>,
     sort: Option<String>,
+    exclude_humans: Option<String>,
     #[serde(default, deserialize_with = "super::boolean")]
     blocked: bool,
     #[serde(default, deserialize_with = "super::boolean")]
@@ -203,12 +205,32 @@ pub(super) async fn list(
     } else {
         ""
     };
-    let filter = format!(
+    let mut filter = format!(
         "FROM accounts u WHERE ($1::text IS NULL OR lower(username)=lower($1))
          AND ($2::text IS NULL OR strpos(lower(username),lower($2))>0 OR strpos(lower(display_name),lower($2))>0)
          AND (NOT $3 OR blocked) AND (NOT $7 OR NOT blocked) AND ($4::text IS NULL OR {PUBLIC_EMAIL}=$4)
          AND (NOT $5 OR external IS TRUE) AND (NOT $6 OR external IS FALSE)"
     );
+    // Grape treats a blank optional Boolean as unset and accepts specific
+    // case variants. Other spellings have a parameter-specific error body.
+    match query.exclude_humans.as_deref() {
+        Some(
+            "1" | "on" | "On" | "ON" | "t" | "true" | "True" | "TRUE" | "T" | "y" | "yes" | "Yes"
+            | "YES" | "Y",
+        ) => filter.push_str(" AND u.resource_bot"),
+        None
+        | Some(
+            "" | "0" | "off" | "Off" | "OFF" | "f" | "false" | "False" | "FALSE" | "F" | "n" | "no"
+            | "No" | "NO" | "N",
+        ) => {}
+        Some(_) => {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "exclude_humans is invalid"})),
+            )
+                .into_response());
+        }
+    }
     let public_email = query
         .public_email
         .as_deref()

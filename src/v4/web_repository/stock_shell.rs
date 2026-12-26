@@ -482,7 +482,14 @@ async fn project(
         "tags" => "?ref_type=tags",
         _ => "",
     };
-    let file_root = format!("{path}/-/tree/{reference}{query}");
+    // CE links directly to the default branch from the project overview.
+    // A selected branch or tag still needs its namespace on repository pages.
+    let tree_query = if active == "project_overview" && kind == "heads" {
+        ""
+    } else {
+        query
+    };
+    let file_root = format!("{path}/-/tree/{reference}{tree_query}");
     let history = format!("{path}/-/commits/{reference}{query}");
     let work_items = format!("{path}/-/work_items");
     let full_path = format!("{}/{}", project.owner, project.name);

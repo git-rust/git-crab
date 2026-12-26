@@ -141,6 +141,19 @@ def check_queues(source, report):
                              report["rounds"][label][stage][side]["ci.pipeline"], expected)
 
 
+def check_generic_packages(source):
+    size = PROFILE["fixture"]["generic_package_bytes"]
+    for label in "AB":
+        for stage in ("warm", "load"):
+            expected = counts(stage)
+            for side in SIDES:
+                rows = source["rounds"][label]["raw"][side][stage]
+                for op in ("registry.generic.publish", "registry.generic.download"):
+                    sizes = [row.get("bytes") for row in rows if row.get("op") == op]
+                    require(len(sizes) == expected[op] and all(type(n) is int and n == size for n in sizes),
+                            f"{label}.{stage}.{side}.{op} wrong generic package payload")
+
+
 def operations(data, label, misses):
     for stage in ("warm", "load"):
         expected = counts(stage)
@@ -242,6 +255,13 @@ def resources(pair, obs, label, window, limits, misses):
               "database_includes_observer": observer}
     for side in SIDES:
         numbers = service_totals(pair[side], side)
+        if window == "load":
+            # registry.sh sends each package through edge.cjs and reads it back uncompressed.
+            proxy = pair[side]["services"]["proxy"]
+            for key, op in (("tcp_rx_bytes", "registry.generic.publish"),
+                            ("tcp_tx_bytes", "registry.generic.download")):
+                require(proxy[key] >= counts("load")[op] * PROFILE["fixture"]["generic_package_bytes"],
+                        f"{prefix}.{side} proxy {key} below generic package traffic")
         db = {k: number(obs["database"][side][k], integer=True) for k in DATABASE}
         require(db["samples"] == samples and not db["lost_samples"] and db["blocked_samples"] <= samples
                 and 0 < db["max_connections"]
@@ -355,6 +375,7 @@ def evaluate(source, observations, evaluator):
     require(result.returncode in (0, 1) and (result.returncode == 0) == (report["passed"] is True),
             "inconsistent E8 exit status")
     check_queues(source_data, report)
+    check_generic_packages(source_data)
     return assess(report, record, source_sha)
 
 

@@ -24,6 +24,47 @@ fn data(api: Api<'_>, query: &str, variables: Value) -> Value {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn accepted_merge_time_agrees_with_rest_to_the_millisecond() {
+    use crate::{GitAccount, Postgres, checked, serve};
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Postgres::start(dir.path());
+    let (_server, base) = serve(db.forge(), dir.path());
+    let owner = GitAccount::create(&db, dir.path(), &base, "owner");
+    let api = Api::new(&base, &owner);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"clock","initialize_with_readme":true,"default_branch":"main"}),
+    );
+    let path = merge_request(api, &format!("/api/v4/projects/{}", project["id"]), "");
+    let mr = api.get(&path);
+    let vars = json!({"path":project["path_with_namespace"],"iid":mr["iid"].to_string()});
+    let query = "query($path: ID!, $iid: String!) {
+        project(fullPath: $path) { mergeRequest(iid: $iid) { mergedAt } }
+    }";
+    let read = || data(api, query, vars.clone())["project"]["mergeRequest"]["mergedAt"].clone();
+    let merged = api.put(&format!("{path}/merge"), json!({"sha":mr["sha"]}));
+    assert_eq!(merged["state"], "merged");
+    assert_eq!(read(), merged["merged_at"]);
+
+    // Exercise sub-millisecond truncation independently of the system clock.
+    checked(Command::new("psql").args([
+        "-Xq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        "UPDATE review_activity SET created_at='2030-02-03T04:05:06.123987Z'
+         WHERE action='accepted'",
+    ]));
+    let stored = api.get(&path);
+    assert_eq!(stored["merged_at"], "2030-02-03T04:05:06.123Z");
+    assert_eq!(read(), stored["merged_at"]);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_progress_counts_markdown_table_cells() {
     with_project(|api, other, project| {
         // GitLab FOSS spec/models/concerns/taskable_spec.rb, table task items.

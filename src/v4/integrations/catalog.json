@@ -1,5 +1,6 @@
 {
   "apple-app-store": {
+    "project_only": true,
     "title": "Apple App Store Connect",
     "required": ["app_store_issuer_id", "app_store_key_id", "app_store_private_key_file_name", "app_store_private_key"],
     "text": [],
@@ -125,6 +126,7 @@
     "booleans": ["notify_only_broken_pipelines", "notify_only_when_pipeline_status_changes", "push_events", "issues_events", "confidential_issues_events", "merge_requests_events", "note_events", "confidential_note_events", "tag_push_events", "pipeline_events", "wiki_page_events", "deployment_events", "incident_events", "work_item_events", "confidential_work_item_events", "alert_events"]
   },
   "google-play": {
+    "project_only": true,
     "title": "Google Play",
     "required": ["package_name", "service_account_key_file_name", "service_account_key"],
     "text": [],
@@ -153,6 +155,7 @@
     "public": ["server_host", "server_port", "default_irc_uri", "recipients", "colorize_messages"]
   },
   "jenkins": {
+    "project_only": true,
     "title": "Jenkins",
     "required": ["jenkins_url", "project_name"],
     "text": ["username", "password"],

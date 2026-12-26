@@ -259,6 +259,7 @@ def candidate(signature, forge, slugs):
     slug = re.fullmatch(r"(/projects/:/(?:integrations|services)|/groups/:/integrations)/([a-z0-9-]+)", path)
     if method == "PUT" and slug and (method, slug[1] + "/:") in forge and slug[2] in slugs:
         return {"kind": "integration_slug", "route": slug[1] + "/:", "slug": slug[2],
+                "scope_allowed": not (path.startswith("/groups/") and slugs[slug[2]].get("project_only", False)),
                 "handler": "src/v4/integrations.rs#update",
                 "catalog": "src/v4/integrations/catalog.json", "guard": "src/v4/integrations/catalog.rs#spec"}
     prefix = "/projects/:/jobs/artifacts/"
@@ -271,6 +272,74 @@ def candidate(signature, forge, slugs):
         handler = "files.rs#file" if path == files else "files/blame.rs#get"
         return {"kind": "implicit_head", "route": "GET " + path, "handler": "src/v4/" + handler}
     return None
+
+
+# The client and the catalog independently evaluate these same measurements.
+DENIED = {401, 403, 404}
+PROJECT = ("PUT", "/projects/:/integrations/asana")
+GROUP = ("PUT", "/groups/:/integrations/asana")
+ARTIFACT = ("GET", "/projects/:/jobs/artifacts/:/raw/*")
+HEAD = ("HEAD", "/projects/:/repository/files/:")
+FILE_HEADERS = {"file-path", "file-name", "size", "commit-id", "last-commit-id", "blob-id", "content-sha256", "ref"}
+MATRIX = {PROJECT: "project", GROUP: "group", ARTIFACT: "artifact", HEAD: "file_head"}
+
+
+def checks(probe, row):
+    """Report each strict control separately, without echoing any measured value."""
+    if probe == "unknown_slug":
+        return {"status": type(row["status"]) is int and row["status"] in (400, 404),
+                "denied": type(row["denied"]) is int and row["denied"] in DENIED,
+                "headers": isinstance(row["headers"].get("type"), str) and bool(row["headers"]["type"]),
+                "response": row["response"]["redacted"] is True and type(row["response"]["empty"]) is bool,
+                "persisted": type(row["persisted"]["lookup"]) is int and row["persisted"]["lookup"] in (400, 404)
+                and row["persisted"]["unchanged"] is True}
+    required = {"status": row["status"] == 200, "denied": row["denied"] in DENIED,
+                "denial_redacted": row["denial_redacted"] is True}
+    if probe == "file_head":
+        headers = dict.fromkeys(FILE_HEADERS, "match")
+        body, persisted = {"empty": True}, {"status": 200, "unchanged": True}
+    elif probe == "artifact":
+        # CE's by-ref handler sends a Workhorse attachment, including on private projects.
+        headers = {"type": "application/octet-stream", "etag": "match"}
+        body, persisted = {"bytes": True}, {"status": 200, "archive": True}
+    else:
+        headers = {"type": "application/json"}
+        body = dict.fromkeys(("slug", "active", "events", "properties", "redacted"), True)
+        persisted = body | {"status": 200}
+    # Keep JSON booleans distinct from integers, including in the read-back.
+    return required | {"headers": row["headers"] == headers,
+                       "response": same(row["response"], body),
+                       "persisted": same(row["persisted"], persisted)}
+
+
+def same(first, second):
+    return json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+
+
+def probe_result(name, forge, ce):
+    def failures(row):
+        return [field for field, ok in checks(name, row).items() if not ok]
+
+    result = {"name": name, "forge_failed": failures(forge)}
+    if ce is not None:
+        result["ce_failed"] = failures(ce)
+        fields = ("status", "response", "headers", "denied", "denial_redacted", "persisted")
+        result["different"] = [field for field in fields if not same(ce.get(field), forge.get(field))]
+        if "headers" in result["different"]:
+            result["different_headers"] = [key for key in sorted(FILE_HEADERS | {"type", "etag"})
+                                           if ce["headers"].get(key) != forge["headers"].get(key)]
+    result["passed"] = not any(result.get(key) for key in ("ce_failed", "forge_failed", "different"))
+    return result
+
+
+def matrix_probes(case):
+    signature = case["method"], case["template"]
+    forge, ce = case["forge"], case.get("ce")
+    probes = [probe_result(MATRIX[signature], forge, ce)]
+    if signature == PROJECT:
+        unknown = ce["unknown_slug"] if ce is not None else None
+        probes.append(probe_result("unknown_slug", forge["unknown_slug"], unknown))
+    return probes
 
 
 def behavior(case):
@@ -290,6 +359,12 @@ def behavior(case):
     if not 200 <= ce["status"] < 300 or ce["denied"] not in (401, 403, 404):
         return "untested"
     probes = case.get("probes", [])
+    if (case["method"], case["template"]) in MATRIX:
+        try:
+            if not same(probes, matrix_probes(case)):
+                return "untested"
+        except (KeyError, AttributeError, TypeError):
+            return "untested"
     if "probes" in case and (not probes or any(probe.get("ce_failed") != [] for probe in probes)):
         return "untested"
     if forge["status"] in (405, 501):
@@ -302,18 +377,28 @@ def behavior(case):
 
 def apply_observations(rows, artifact, revision, dirty):
     if not artifact:
-        return
+        return None
+
     def unique(pairs):
         values = dict(pairs)
         if len(values) != len(pairs):
             raise ValueError("Repeated key in paired observations")
         return values
 
-    data = json.loads(artifact.read_text(), object_pairs_hook=unique)
+    payload = artifact.read_bytes()
+    data = json.loads(payload, object_pairs_hook=unique)
     if not isinstance(data.get("cases"), list) or not data["cases"]:
         raise ValueError("Expected at least one paired case")
     if dirty or data["ce_revision"] != CE_REVISION or data["forge_revision"] != revision:
         raise ValueError("Paired contract evidence must match both clean revisions")
+    binding = None
+    if artifact.name == "ce.route_observations.json" or any("probes" in case for case in data["cases"]):
+        signatures = [(case["method"], case["template"]) for case in data["cases"]]
+        digest = data.get("forge_binary_sha256")
+        if signatures != list(MATRIX) or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError("Incomplete or unbound route matrix observations")
+        binding = {"scenario": "ce.route_observations", "forge_binary_sha256": digest,
+                   "observations_sha256": hashlib.sha256(payload).hexdigest()}
     lookup = {(row["method"], row["template"]): row for row in rows}
     for i, case in enumerate(data["cases"]):
         signature = case["method"], case["template"]
@@ -322,6 +407,7 @@ def apply_observations(rows, artifact, revision, dirty):
         row = lookup[signature]
         row["behavior"] = behavior(case)
         row["evidence"] = f"{artifact.name}#/cases/{i}"
+    return binding
 
 
 def catalog(source, source_bytes, tree, registered, forge, common, aliases, checkout=None, capture=None, paired=None):
@@ -406,12 +492,14 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
     forge_route_status = subprocess.check_output(
         ["git", "-C", tree, "status", "--porcelain", "--", "src/v4"], text=True,
     )
+    binding = None
     if paired:
         status = subprocess.check_output(["git", "-C", tree, "status", "--porcelain"], text=True)
-        apply_observations(rows, paired, forge_revision, bool(status))
+        binding = apply_observations(rows, paired, forge_revision, bool(status))
     outcomes = Counter(row["behavior"] for row in rows)
     return {
         "format": 3,
+        **({"paired": binding} if binding else {}),
         "ce": {
             "version": source["version"], "edition": source["release"],
             "revision": CE_REVISION if checkout or ce_revision else "unknown",
@@ -430,6 +518,7 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
             "scope": "explicit v4 registrations; signature match does not establish behavior",
         },
         "evidence_policy": {
+            "scope_allowed": "integration scope guard only; does not establish authorization or behavior",
             "required": "selected by an exact checked-in client scenario or observed in the CE browser fixture",
             "documented_ce": "explicit method/path example in pinned CE API documentation",
             "request_spec": "explicit method/path reference in a pinned CE request spec",

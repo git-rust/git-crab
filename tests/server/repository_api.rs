@@ -396,6 +396,27 @@ fn check_canonical_repository_reads(
     let owner_auth = ["--header", owner.basic.as_str()];
     let outsider_auth = ["--header", outsider.basic.as_str()];
     assert_eq!(request(base, "/alice/demo", &outsider_auth).0, 404);
+    let repository_link = |path: &str| {
+        let (status, html) = request(base, path, &owner_auth);
+        assert_eq!(status, 200);
+        let data = super::integration_commands::field(&html, r#"data-sidebar=""#);
+        let menu: Value = serde_json::from_str(&data.replace("&quot;", "\"")).unwrap();
+        menu["current_menu_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["id"] == "code_menu")
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|link| link["id"] == "files")
+            .unwrap()["link"]
+            .clone()
+    };
+    assert_eq!(repository_link("/alice/demo"), "/alice/demo/-/tree/main");
+    let explicit = format!("{private}/tree/{ENCODED_REF}?ref_type=heads");
+    assert_eq!(repository_link(&explicit), explicit);
     assert_eq!(
         request(base, &format!("{private}/raw/{file_tail}"), &[]).0,
         404
