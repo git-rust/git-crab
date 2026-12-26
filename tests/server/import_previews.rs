@@ -1,4 +1,4 @@
-use crate::{Api, GitAccount, Postgres, checked, serve, wait_for};
+use crate::{Api, GitAccount, Postgres, TestProcess, checked, serve, wait_for};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use std::{
@@ -121,6 +121,48 @@ fn read_only_commands(root: &Path) -> Vec<Vec<String>> {
         command("audit-project-export", &[&target, &export]),
         command("check-lfs", &[&target]),
     ]
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn incompatible_project_schema_is_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let repos = root.path().join("repos");
+    let log = root.path().join("app.log");
+    sql(
+        &db,
+        "CREATE TABLE projects (id bigint PRIMARY KEY);
+         INSERT INTO projects VALUES (42)",
+    );
+    let before = database(&db);
+    let reason = "incompatible schema: projects.id is bigint, GitCrab requires UUID";
+    for _ in 0..2 {
+        let mut server = TestProcess::start(
+            db.forge()
+                .env_remove("FORGE_SSH_LISTEN")
+                .args(["serve", "--listen", "127.0.0.1:0", "--repos"])
+                .arg(&repos),
+            &log,
+        );
+        let status = wait_for(10, "startup to reject the target schema", || {
+            server.0.try_wait().unwrap()
+        });
+        assert!(!status.success());
+        assert_eq!(
+            sql(&db, "SELECT to_regclass('_sqlx_migrations') IS NULL"),
+            "t"
+        );
+        assert!(database(&db) == before, "serve changed the target");
+        assert!(!repos.exists());
+        assert!(fs::read_to_string(&log).unwrap().contains(reason));
+
+        rejected(
+            &db.forge().args(["create-user", "alice"]).output().unwrap(),
+            reason,
+        );
+        assert!(database(&db) == before, "create-user changed the target");
+    }
 }
 
 #[tokio::test]
