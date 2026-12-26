@@ -33,7 +33,8 @@ CASES = {
     "summary": ("summary.empty", "summary.stars-topics", "summary.plain", "summary.markdown", "summary.fallback"),
     "dom": ("dom.empty", "dom.markdown-anonymous", "dom.markdown-reporter",
             "dom.plain-anonymous", "dom.plain-reporter", "dom.private", "dom.revoked"),
-    "rebase": ("rebase.clean-denied", "rebase.clean", "rebase.conflict-denied", "rebase.conflict"),
+    "rebase": ("rebase.clean-denied", "rebase.clean", "rebase.conflict-denied", "rebase.conflict",
+               "rebase.ci-denied", "rebase.ci"),
     "diff": DIFF,
     "graphql": (*DIFF, "graphql.operations"),
 }
@@ -111,19 +112,21 @@ def evidence(name, side, output, code):
            "confirmed": confirmed, "passed": code == 0 and valid}
     delete_failed = False
     if name in RUST:
-        # Keep project deletion out of the contract denominator. Each fixture
-        # owns one project, including each of the two separate rebase cases.
+        # Each rebase fixture owns one project for its outsider and owner.
+        # Deletions stay separate from the REST checkpoint count.
         events = re.findall(r"^CE_(CASE|PROJECT_DELETE)(?: ([^\r\n]*))?$", output, re.M)
         deletes = [value if re.fullmatch(r"[1-5][0-9]{2}|timeout|transport", value) else "invalid"
                    for event, value in events if event == "PROJECT_DELETE"]
         row["project_deletes"] = deletes
-        required = ["CASE"] * len(expected) + ["PROJECT_DELETE"]
-        if name == "rebase":
-            required.insert(2, "PROJECT_DELETE")
-        deletes_ok = [key for key, _ in events] == required and all(value == "202" for value in deletes)
+        per_project = 2 if name == "rebase" else len(expected)
+        project = ["CASE"] * per_project + ["PROJECT_DELETE"]
+        order = [key for key, _ in events]
+        deletes_ok = order == project * (len(expected) // per_project) and all(value == "202" for value in deletes)
         row["passed"] &= deletes_ok
-        delete_failed = ((confirmed == len(expected) and not deletes_ok)
-                         or (name == "rebase" and confirmed == 2 and deletes != ["202"]))
+        completed = confirmed // per_project
+        prefix = project * completed
+        delete_failed = (order[:len(prefix)] != prefix or deletes[:completed] != ["202"] * completed
+                         or (confirmed == len(expected) and not deletes_ok))
     if name in ("diff", "graphql"):
         times = re.findall(r"^REST merge request diff ready in ([0-9]{1,5}) ms$", output, re.M)
         row["ready_ms"] = int(times[0]) if len(times) == 1 else None

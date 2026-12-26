@@ -26,7 +26,7 @@ def markers(name):
     log = ""
     for key in profiles.CASES[name]:
         log += f"CE_CASE {key}\n"
-        if name in profiles.RUST and key in ("rebase.clean", profiles.CASES[name][-1]):
+        if name in profiles.RUST and key in ("rebase.clean", "rebase.conflict", profiles.CASES[name][-1]):
             log += "CE_PROJECT_DELETE 202\n"
     return log
 
@@ -61,6 +61,16 @@ class Paired(unittest.TestCase):
                     complete.replace("CE_CASE rebase.conflict\n", ""), complete + markers("rebase")):
             self.assertFalse(profiles.evidence("rebase", "ce", bad, 0)["passed"])
         self.assertFalse(profiles.evidence("rebase", "ce", complete, 1)["passed"])
+
+    def test_old_rebase_report_cannot_qualify_the_new_ci_case(self):
+        old = ("CE_CASE rebase.clean-denied\nCE_CASE rebase.clean\nCE_PROJECT_DELETE 202\n"
+               "CE_CASE rebase.conflict-denied\nCE_CASE rebase.conflict\nCE_PROJECT_DELETE 202\n")
+        for side in ("ce", "forge"):
+            for extra, failed_at in (("", "rebase.ci-denied"), ("CE_CASE rebase.ci-denied\n", "rebase.ci")):
+                result = profiles.evidence("rebase", side, old + extra + SUMMARY, 0)
+                self.assertFalse(result["passed"])
+                self.assertEqual(result["expected"], 6)
+                self.assertEqual(result["failed_at"], failed_at)
 
     def test_matrix_checks_each_paired_readme_marker_once(self):
         log = markers("dom").encode().splitlines()
@@ -108,10 +118,21 @@ class Paired(unittest.TestCase):
             for log in (complete.replace(accepted, ""), complete + accepted, complete + "CE_PROJECT_DELETE\n",
                         accepted + complete.replace(accepted, "")):
                 self.assertFalse(profiles.evidence("diff", side, log, 0)["passed"])
-            rebase = markers("rebase").replace(accepted, "", 1) + SUMMARY
-            self.assertFalse(profiles.evidence("rebase", side, rebase, 0)["passed"])
-            aborted = markers("rebase").split(accepted)[0] + "CE_PROJECT_DELETE timeout\n"
-            self.assertEqual(profiles.evidence("rebase", side, aborted, 1)["failed_at"], "project_delete")
+
+    def test_each_rebase_project_must_be_deleted_before_the_next_fixture(self):
+        accepted = "CE_PROJECT_DELETE 202\n"
+        projects = markers("rebase").split(accepted)
+        self.assertEqual(len(projects), 4)
+        for side in ("forge", "ce"):
+            for index in range(3):
+                before = accepted.join(projects[:index + 1])
+                after = accepted.join(projects[index + 1:]) + SUMMARY
+                shifted = before.rstrip().rsplit("\n", 1)
+                early = shifted[0] + "\n" + accepted + shifted[1] + "\n" + after
+                for log in (before + after, before + accepted * 2 + after, early, before + "CE_PROJECT_DELETE timeout\n"):
+                    result = profiles.evidence("rebase", side, log, 0)
+                    self.assertFalse(result["passed"])
+                    self.assertEqual(result["failed_at"], "project_delete")
 
     def test_graphql_short_or_unmeasured_suite_never_qualifies(self):
         counts = "Checked 66 page queries and 136 GraphQL requests\n"
