@@ -264,8 +264,9 @@ def capture(directory, private, cid):
     # Neither rewritten head survives in a source project branch or tag.
     # Keep these checks out of the GitCrab checkpoints and target input files.
     print(json.dumps({"stage": "ce.review_source_only", "versions": 4, "force_pushes": 2, "forks": 1,
-                      "manual_closures": 2, "deleted_branches": 2, "denied_reads": 2 * (len(local_paths) + len(fork_paths)),
-                      "not_imported": {"closed_mr_inline_history": 2}}), flush=True)
+                      "manual_closures": 2, "deleted_branches": 2, "resolved_diff_threads": 2, "diff_notes": 4,
+                      "denied_reads": 2 * (len(local_paths) + len(fork_paths)),
+                      "not_imported": {"closed_mr_inline_history": 2, "resolved_diff_threads": 2, "diff_notes": 4}}), flush=True)
     source = run(*sql, "-v", f"first={projects[0]}", "-v", f"second={projects[1]}", data=HISTORY)
     rows = [json.loads(line) for line in source.splitlines()]
     issue_pair(rows, actor, admin, closing_commit)

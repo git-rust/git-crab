@@ -1,5 +1,6 @@
 """Offline negative controls for the private CE import workflow."""
 from contextlib import contextmanager
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -302,8 +303,72 @@ class ReviewSource(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(head="b" * 40)
 
-    def test_denial_covers_both_versions_and_their_parent(self):
-        paths = ["mr", "events", "versions", "versions/80", "versions/81"]
+    def test_resolution_belongs_to_the_rewritten_line_and_ordered_authors(self):
+        path = "/projects/11/merge_requests/1/discussions"
+        address = "d" * 40
+        endpoint = path + "/" + address
+        base, head = "a" * 40, "b" * 40
+        position = dict(base_sha=base, head_sha=head, start_sha=base, position_type="text",
+                        old_path="review.txt", new_path="review.txt", new_line=1)
+        opened = "2026-03-01T08:30:01.123Z"
+        resolved = "2026-03-01T08:31:01.123Z"
+        version = dict(base_commit_sha=base, start_commit_sha=base, head_commit_sha=head, created_at=opened)
+        review = dict(id=41, iid=1, target_project_id=11, inline_diffs=[version], notes=[])
+        thread = dict(id=address, resolvable=True, individual_note=False, resolved=True, notes=[])
+        for note_id, author, body in [(81, 7, "Check the rewritten line"), (82, 6, "Checked the rewritten line")]:
+            common = dict(id=note_id, project_id=11, noteable_id=41, noteable_type="MergeRequest",
+                          type="DiffNote", system=False, created_at=opened, updated_at=resolved)
+            review["notes"].append(common | dict(note=body, author_id=author, discussion_id=address,
+                                                  resolved_by_id=7, resolved_at="2026-03-01T08:31:01.123789"))
+            thread["notes"].append(common | dict(body=body, author=dict(id=author), noteable_iid=1,
+                                                  position=position | {"old_line": None}, resolvable=True,
+                                                  resolved=True, resolved_by=dict(id=7), resolved_at=resolved))
+        calls = []
+
+        def owner(route, method, data, expected=200):
+            calls.append(("owner", route, method, data, expected))
+            if method == "POST":
+                return dict(id=address, resolved=False, notes=[{"id": 81}])
+            return thread
+
+        def peer(route, method, data, expected):
+            calls.append(("peer", route, method, data, expected))
+            return {"id": 82}
+
+        saved = reviews.resolve_line(owner, peer, "/projects/11/merge_requests/1", base, head)
+        self.assertEqual(saved, (endpoint, [81, 82]))
+        self.assertEqual(calls, [
+            ("owner", path, "POST", {"body": "Check the rewritten line", "position": position}, 201),
+            ("peer", endpoint + "/notes", "POST", {"body": "Checked the rewritten line"}, 201),
+            ("owner", endpoint, "PUT", {"resolved": True}, 200),
+        ])
+
+        def check(row=review, data=thread):
+            reviews.check_thread(row, data, saved, 6, 7)
+
+        check()
+        for key, value in (("id", "e" * 40), ("resolved", False), ("notes", thread["notes"][:1]),
+                           ("notes", thread["notes"][::-1])):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(data=thread | {key: value})
+        for index in (0, 1):
+            for key, value in (("noteable_iid", 2), ("position", position | {"head_sha": "f" * 40}),
+                               ("position", position | {"new_line": 2}), ("resolved_by", {"id": 6}),
+                               ("resolved", False), ("resolved_at", opened), ("author", {"id": 8})):
+                changed = deepcopy(thread)
+                changed["notes"][index][key] = value
+                with self.subTest(key=key, index=index), self.assertRaises(ValueError):
+                    check(data=changed)
+            for key, value in (("discussion_id", "e" * 40), ("project_id", 12), ("noteable_id", 42),
+                               ("author_id", 8), ("note", "edited"), ("resolved_by_id", 6),
+                               ("resolved_at", opened), ("created_at", resolved), ("id", 83)):
+                changed = deepcopy(review)
+                changed["notes"][index][key] = value
+                with self.subTest(key=key, index=index), self.assertRaises(ValueError):
+                    check(row=changed)
+
+    def test_denial_covers_both_versions_and_resolved_discussion(self):
+        paths = ["mr", "events", "versions", "versions/80", "versions/81", "discussions/id"]
         reviews.check_denied(paths, lambda _: 404)
         for invalid in (paths[:-1], paths[:-1] + [paths[3]]):
             with self.assertRaises(ValueError):

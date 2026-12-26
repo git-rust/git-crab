@@ -1,5 +1,5 @@
 """Compare rewritten same-project and fork merge requests on disposable CE."""
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -13,6 +13,7 @@ VERSIONS = Path(__file__).resolve().parents[1] / "tools/e8/forward-reviews.sql"
 SOURCE = "review-source"
 FILE = "review.txt"
 MESSAGES = ("First change", "Rewritten change")
+COMMENTS = ("Check the rewritten line", "Checked the rewritten line")
 CLOSURE = b"""
 SELECT json_build_object(
     'id',e.id,'merge_request_id',e.merge_request_id,'issue_id',e.issue_id,'user_id',e.user_id,
@@ -28,17 +29,19 @@ WHERE e.merge_request_id=:'review_id'::bigint ORDER BY e.id;
 """
 
 
-def milliseconds(value):
+def milliseconds(value, *, sql_utc=False):
     require(isinstance(value, str))
     date = datetime.fromisoformat(value)
+    if sql_utc and date.tzinfo is None:
+        date = date.replace(tzinfo=timezone.utc)
     require(date.tzinfo is not None)
     # Match CE REST precision while retaining the SQL timestamps for import.
     return date.replace(microsecond=date.microsecond // 1000 * 1000)
 
 
 def check_denied(paths, status):
-    # MR, event list, version list and two distinct detail endpoints.
-    require(len(set(paths)) == len(paths) == 5)
+    # MR, events, versions, both version details and the resolved thread.
+    require(len(set(paths)) == len(paths) == 6)
     for path in paths:
         require(status(path) in (401, 403, 404))
 
@@ -127,6 +130,52 @@ def check_closure(row, review, created, events, saved_events, project, actor, ad
             and saved["close_auto_resolve_prometheus_alert"] is False)
     for key in ("source_commit", "source_merge_request_id"):
         require(saved[key] is None and event[key] is None)
+
+
+def line_position(base, head):
+    return dict(base_sha=base, start_sha=base, head_sha=head, position_type="text",
+                old_path=FILE, new_path=FILE, new_line=1)
+
+
+def resolve_line(owner, peer, path, base, head):
+    proposal = {"body": COMMENTS[0], "position": line_position(base, head)}
+    discussion = owner(path + "/discussions", "POST", proposal, 201)
+    require(re.fullmatch("[a-f0-9]{40}", discussion["id"]) and discussion["resolved"] is False)
+    first, = discussion["notes"]
+    endpoint = path + "/discussions/" + discussion["id"]
+    reply = peer(endpoint + "/notes", "POST", {"body": COMMENTS[1]}, 201)
+    require(0 < first["id"] < reply["id"])
+    resolved = owner(endpoint, "PUT", {"resolved": True})
+    require(resolved["id"] == discussion["id"] and resolved["resolved"] is True)
+    return endpoint, [first["id"], reply["id"]]
+
+
+def check_thread(row, thread, created, actor, admin):
+    """Match the two CE readers against the original thread and the SQL version."""
+    endpoint, ids = created
+    require(thread["id"] == endpoint.rsplit("/", 1)[1] and thread["individual_note"] is False
+            and thread["resolvable"] is True and thread["resolved"] is True)
+    latest = row["inline_diffs"][-1]
+    expected = line_position(latest["base_commit_sha"], latest["head_commit_sha"])
+    require(latest["start_commit_sha"] == expected["start_sha"])
+    previous = milliseconds(latest["created_at"])
+    for saved, note, number, author, body in zip(row["notes"], thread["notes"], ids,
+                                                 (admin, actor), COMMENTS, strict=True):
+        require(saved["id"] == note["id"] == number and saved["discussion_id"] == thread["id"]
+                and saved["project_id"] == note["project_id"] == row["target_project_id"]
+                and saved["noteable_id"] == note["noteable_id"] == row["id"] and note["noteable_iid"] == row["iid"]
+                and saved["noteable_type"] == note["noteable_type"] == "MergeRequest"
+                and saved["type"] == note["type"] == "DiffNote" and saved["system"] is note["system"] is False
+                and saved["author_id"] == note["author"]["id"] == author and saved["note"] == note["body"] == body
+                and note["resolvable"] is True and note["resolved"] is True
+                and saved["resolved_by_id"] == note["resolved_by"]["id"] == admin)
+        require(all(note["position"].get(key) == value for key, value in expected.items())
+                and note["position"].get("old_line") is None)
+        require(previous <= milliseconds(saved["created_at"]) == milliseconds(note["created_at"]))
+        previous = milliseconds(saved["created_at"])
+        # to_jsonb preserves the zone-less resolution timestamp. The SQL snapshot runs in UTC.
+        require(previous <= milliseconds(saved["resolved_at"], sql_utc=True) == milliseconds(note["resolved_at"])
+                <= milliseconds(saved["updated_at"]) == milliseconds(note["updated_at"]))
 
 
 def fork_source(peer, parent, base, wait_for):
@@ -219,6 +268,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
             require(parent == base and milliseconds(commit["authored_date"]) == milliseconds(authored)
                     and milliseconds(commit["committed_date"]) == milliseconds(committed))
 
+    thread = resolve_line(owner, peer, path, base, last)
     require(owner(path, "PUT", {"state_event": "close"})["state"] == "closed")
     remove = peer if fork else owner
     remove(source_branch, "DELETE", expected=204)
@@ -239,6 +289,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
     endpoints = [versions + f"/{item['id']}" for item in listing]
     for api in (owner, peer):
         check_closure(row, api(path), created, api(events), [event], project, actor, admin, source=source["id"])
+        check_thread(row, api(thread[0]), thread, actor, admin)
         require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
     check_versions(row, listing, details, base, heads, author)
-    return row["id"], row["iid"], [path, events, versions, *endpoints]
+    return row["id"], row["iid"], [path, events, versions, *endpoints, thread[0]]

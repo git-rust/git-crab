@@ -795,17 +795,23 @@ the Developer forks the second private project and pushes to the fork.
 The check verifies its parent, default branch and tip before cloning.
 The MR belongs to the upstream project, where both readers inspect it.
 
-For each MR the Developer rewrites the proposal with a Git lease and the
-administrator closes it. After branch deletion, the default branch and
-tags must remain unchanged in both the upstream project and any fork.
+For each MR the Developer rewrites the proposal with a Git lease. The
+administrator comments on the added line of the new version, the Developer
+replies and the administrator resolves the thread and closes the MR.
+After branch deletion, the default branch and tags must remain unchanged
+in both the upstream project and any fork.
 Compare the two versions with the [regular diff inventory](../tools/e8/forward-reviews.sql)
 and CE REST, including SHA triples, commit identities and patch bytes.
-Verify closure metrics independently of state events. Anonymous and
-blocked readers must lose access to all five endpoints per MR.
+Verify closure metrics independently of state events. Both readers open
+the original discussion address. Compare the order, authors, timestamps,
+text and resolver of both notes with SQL. Check the line and SHA triple
+against the rewritten version. Anonymous and blocked readers must lose
+access to all six endpoints per MR.
 
-The `ce.review_source_only` record lists both histories under
-`not_imported.closed_mr_inline_history`. Their rewritten commits have no
-surviving branch or tag. The GitCrab import and restore counts exclude them.
+The `ce.review_source_only` record lists both histories, both resolved
+threads and all four notes under `not_imported`. No branch or tag
+retains the rewritten commits. The GitCrab import and restore counts
+exclude these histories.
 
 The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
