@@ -343,3 +343,73 @@ fn equal_source_ids_of_two_instances_stay_distinct() {
         assert_eq!(import("ce.lab_2", "second-user"), "7\tsecond-user\n");
     }
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn account_export_preserves_populated_profile_fields_on_import_and_replay() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let psql = || {
+        let mut cmd = Command::new("psql");
+        cmd.args(["-XAtqw", "-v", "ON_ERROR_STOP=1", "-d", db.dsn.as_str()]);
+        cmd
+    };
+    // These two source relations disappear before the target CLI connects.
+    let setup = "
+        CREATE TEMP TABLE users(id bigint, username text, name text, state text,
+            user_type smallint, external boolean, confirmed_at timestamp, email text,
+            preferred_language text, private_profile boolean);
+        CREATE TEMP TABLE user_details(user_id bigint, bio text, location text,
+            website_url text, company text, job_title text, pronouns text, pronunciation text,
+            linkedin text, twitter text, discord text, bluesky text, mastodon text, github text, orcid text);
+        INSERT INTO users VALUES
+            (41,'profile-a','Example A','active',0,false,NULL,NULL,'en',false),
+            (42,'profile-b','Example B','active',0,false,NULL,NULL,'en',false);
+        INSERT INTO user_details VALUES
+            (41,'Example bio','','','','',NULL,'Example pronunciation',
+             'https://www.linkedin.com/in/synthetic-qa-fixture','@fixture','123456789012345678',
+             'did:plc:abcdefghijklmnopqrstuvwx','@fixture@example.invalid','fixture-synthetic','0000-0000-0000-0001'),
+            (42,'','','','','',NULL,NULL,'','','','','','','');";
+    let rows = checked(psql().args(["-c", setup, "-f", "scripts/export-accounts.sql"]));
+    let snapshot = root.path().join("accounts.ndjson");
+    fs::write(&snapshot, &rows).unwrap();
+    let users = serde_json::Deserializer::from_slice(&rows)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[1]["profile"].get("pronouns"), Some(&Value::Null));
+    let fields = [
+        ("pronunciation", "Example pronunciation"),
+        (
+            "linkedin",
+            "https://www.linkedin.com/in/synthetic-qa-fixture",
+        ),
+        ("twitter", "@fixture"),
+        ("discord", "123456789012345678"),
+        ("bluesky", "did:plc:abcdefghijklmnopqrstuvwx"),
+        ("mastodon", "@fixture@example.invalid"),
+        ("github", "fixture-synthetic"),
+        ("orcid", "0000-0000-0000-0001"),
+    ];
+    for (field, expected) in fields {
+        assert_eq!(users[0]["profile"][field], expected, "{field}");
+        assert!(users[1]["profile"].get(field).is_none(), "{field}");
+    }
+    for _ in 0..2 {
+        checked(
+            db.forge()
+                .args(["import-accounts", "--source-instance", "ce-lab", "--source"])
+                .arg(&snapshot),
+        );
+        let result=checked(psql().args(["-c",
+            "SELECT json_agg(profile_details ORDER BY username) FROM accounts WHERE username IN ('profile-a','profile-b')"]));
+        let stored: Vec<Value> = serde_json::from_slice(&result).unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0]["bio"], "Example bio");
+        for (field, expected) in fields {
+            assert_eq!(stored[0][field], expected, "{field}");
+            assert!(stored[1][field].is_null(), "{field}");
+        }
+    }
+}
