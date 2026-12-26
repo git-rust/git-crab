@@ -31,7 +31,14 @@ fn check_planning(owner: Api<'_>, scope: &str, saved: &Value, source: &Value) ->
         owner.get(&format!("{scope}/milestones/{}", milestone["id"])),
         *milestone
     );
-    for field in ["iid", "title", "description", "state", "start_date", "due_date"] {
+    for field in [
+        "iid",
+        "title",
+        "description",
+        "state",
+        "start_date",
+        "due_date",
+    ] {
         assert_eq!(milestone[field], source["milestone"][field]);
     }
     for field in ["created_at", "updated_at"] {
@@ -64,7 +71,10 @@ fn verify_receipts(
     for (kind, id) in rows {
         relations[kind] = crate::import_reconciliation::expected(&[&id.to_string()]);
     }
-    let label = format!("{}:label:{}", source["id"], source["label_links"][0]["label_id"]);
+    let label = format!(
+        "{}:label:{}",
+        source["id"], source["label_links"][0]["label_id"]
+    );
     let milestone = format!("{}:milestone:{}", source["id"], source["milestone_id"]);
     relations["issue_links"] = crate::import_reconciliation::expected(&[&label, &milestone]);
     let temp = tempfile::tempdir().unwrap();
@@ -158,7 +168,11 @@ pub(super) fn verify(source: &Path) {
             ("labels", &issue["label_links"][0]["label"]),
             ("milestones", &issue["milestone"]),
         ] {
-            fs::write(tree.join(format!("{relation}.ndjson")), format!("{record}\n")).unwrap();
+            fs::write(
+                tree.join(format!("{relation}.ndjson")),
+                format!("{record}\n"),
+            )
+            .unwrap();
         }
         let project = api.post(
             "/api/v4/projects",
@@ -183,7 +197,9 @@ pub(super) fn verify(source: &Path) {
                     .arg("--source")
                     .arg(tree.join(format!("{relation}.ndjson")));
                 if relation == "issues" {
-                    command.args(["--include-confidential", "--users"]).arg(&users);
+                    command
+                        .args(["--include-confidential", "--users"])
+                        .arg(&users);
                 }
                 checked(&mut command);
             }
