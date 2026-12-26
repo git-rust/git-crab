@@ -327,7 +327,7 @@ pub(crate) fn notes(
                 None
             };
         let individual_discussion_id =
-            if matches!(kind, Kind::Issue) && thread.is_none() && !raw["discussion_id"].is_null() {
+            if diff.is_none() && thread.is_none() && !raw["discussion_id"].is_null() {
                 Some(discussion_id(&raw)?)
             } else {
                 None

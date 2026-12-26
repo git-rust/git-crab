@@ -339,6 +339,25 @@ fn read(
         )?
         .into_iter()
         .partition(|(_, n)| n.diff.is_some());
+        // A shared address denotes a thread. Do not silently group individual notes.
+        let mut individual = BTreeSet::new();
+        for id in notes
+            .values()
+            .filter_map(|n| n.individual_discussion_id.as_deref())
+        {
+            ensure!(individual.insert(id), "duplicate individual discussion ID");
+        }
+        ensure!(
+            notes
+                .values()
+                .filter_map(|n| n.thread.as_ref())
+                .all(|t| !individual.contains(t.id.as_str()))
+                && diff_notes
+                    .values()
+                    .filter_map(|n| n.diff.as_ref())
+                    .all(|d| !individual.contains(d.discussion_id.as_str())),
+            "individual note conflicts with a source discussion"
+        );
         let threads = notes
             .iter_mut()
             .filter_map(|(number, note)| note.thread.take().map(|thread| (*number, thread)))
@@ -841,14 +860,15 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         .await?;
         for (number, note) in r.notes {
             let comment: i64 = sqlx::query_scalar(
-                "INSERT INTO review_comments(review_id,author,body,created_at,updated_at)
-                VALUES($1,$2,$3,$4,$5) RETURNING id",
+                "INSERT INTO review_comments(review_id,author,body,created_at,updated_at,imported_discussion_id)
+                VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
             )
             .bind(id)
             .bind(note.author.username)
             .bind(note.body)
             .bind(note.created_at)
             .bind(note.updated_at)
+            .bind(note.individual_discussion_id)
             .fetch_one(&mut *tx)
             .await?;
             sqlx::query("INSERT INTO gitlab_review_note_imports(target_project,source_project,source_review,source_note,comment_id)

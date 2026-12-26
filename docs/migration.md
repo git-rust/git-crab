@@ -464,6 +464,10 @@ GitCrab validates image [DiffNotes](https://gitlab.com/gitlab-org/gitlab-foss/-/
 
 Import stops on internal or system notes, nested activity events, fractional coordinates, changed revisions or inconsistent replies. Keep these records for separate review. Export of annotated issues requires the design LFS objects, unlocked discussions, recorded original coordinates and a verified Git parent. Pins created before migration 0362 remain readable. Their original coordinates were never recorded, so they block portable export.
 
+### Merge request discussion addresses
+
+`import-merge-requests` preserves an individual note's 40-digit hexadecimal `discussion_id` through the first reply. Notes without a source ID keep their generated address. Within one merge request, each individual address must be unique and separate from any thread. Older databases keep their existing URLs. If an earlier receipt omitted a supplied discussion ID, replay with that ID fails the receipt check. Use a fresh target to preserve those source addresses.
+
 ### External merge request diffs
 
 Fetch the [CE helpers](../tests/compat/README.md#set-up-the-ce-helpers) and make the exporter available on the CE host. Freeze writes to the synthetic project. Capture `merge_requests.ndjson` and export the external versions from the same snapshot on CE, with read access to its database and diff storage. Use a new output directory.

@@ -487,6 +487,10 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
 fn strict_audit_notices_every_edited_or_added_detail() {
     let root = tempfile::tempdir().unwrap();
     let export = Export::create(root.path());
+    let requests = export.tree.join("merge_requests.ndjson");
+    let mut request: Value = serde_json::from_str(&fs::read_to_string(&requests).unwrap()).unwrap();
+    request["notes"][0]["discussion_id"] = json!("a".repeat(40));
+    export.write("merge_requests", &[request]);
     for relation in IMPORTS {
         export.import(relation);
     }
@@ -517,6 +521,15 @@ fn strict_audit_notices_every_edited_or_added_detail() {
          SELECT id,'local','#123456' FROM projects",
     );
     let cases = [
+        (
+            "merge_request_notes",
+            edit(
+                "review_comments",
+                "imported_discussion_id",
+                "repeat('b',40)",
+                "repeat('a',40)",
+            ),
+        ),
         (
             "issue_notes",
             edit("issue_notes", "internal", "true", "false"),
