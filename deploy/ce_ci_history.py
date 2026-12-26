@@ -1,5 +1,5 @@
 """Rehearse one synthetic tag pipeline without executing any runner script."""
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import gzip
 from hashlib import sha256
 from io import BytesIO
@@ -24,7 +24,7 @@ JUNIT = gzip.compress(b'<testsuite name="tag"><testcase classname="Proof" name="
 JUNIT_PATH = "/artifacts?file_type=junit"
 
 
-def stage_files(source, folder, project, commit, job_id, archive, trace, *, junit=None):
+def stage_files(source, folder, project, commit, job_id, archive, trace, *, junit=None, upload_windows=None):
     require(source["project_id"] == project and source["id"] > 0 and source["iid"] > 0
             and source["tag"] is True and source["sha"] == commit and source["ref"] == TAG
             and source["status"] == "success" and trace == TRACE)
@@ -35,9 +35,17 @@ def stage_files(source, folder, project, commit, job_id, archive, trace, *, juni
     require(len(artifacts) == len(job["artifacts"]) == len({f["id"] for f in job["artifacts"]})
             and 1 in artifacts and set(artifacts) <= {1, 2, 3, 4} and (4 in artifacts) == (junit is not None))
     if junit is not None:
-        require(junit == JUNIT and artifacts[4]["format"] == 3
-                and all(artifacts[kind]["expires_at"] for kind in (1, 4))
-                and instant(artifacts[1]["expires_at"]) < instant(artifacts[4]["expires_at"]))
+        require(junit == JUNIT and artifacts[4]["format"] == 3 and upload_windows is not None)
+        # CE computes each expiry from Time.current during that upload. The
+        # disposable Linux container shares the host clock. Allow one SQL tick.
+        tick = timedelta(microseconds=1)
+        for kind, days in ((1, 3), (4, 4)):
+            sent, received = upload_windows[kind]
+            expiry = instant(artifacts[kind]["expires_at"])
+            require(expiry is not None and sent - tick <= expiry - timedelta(days=days) <= received + tick)
+        # The last upload also updates the job's legacy expiry column.
+        require(instant(artifacts[1]["expires_at"]) < instant(artifacts[4]["expires_at"])
+                == instant(job["artifacts_expire_at"]))
     for kind, file in artifacts.items():
         require(type(file["id"]) is int and file["id"] > 0 and file["store"] == 1)
         if kind == 2:
@@ -60,11 +68,13 @@ def preflight_counts(job, codes):
     # against the pinned CE export, independently of the importer's report.
     files = job["artifacts"]
     locks = [f["locked"] for f in files if f["type"] in (1, 4)]
-    require(len(locks) == 2 and locks[0] == locks[1] and locks[0] in (codes["locked"], codes["unlocked"]))
+    held, released = codes["locked"], codes["unlocked"]
+    require(all(type(value) is int for value in (held, released, *locks)) and held != released)
+    require(len(locks) == 2 and locks[0] == locks[1] and locks[0] in (held, released))
     archived = any(f["type"] == 3 for f in files)
     require(archived != ("unarchived_trace" in job))
     counts = {"jobs": 1, "pipelines": 1, "new_pipelines": 1, "artifacts": len(files)}
-    counts["locked_artifacts" if locks[0] == codes["locked"] else "unlocked_artifacts"] = 2
+    counts["locked_artifacts" if locks[0] == held else "unlocked_artifacts"] = 2
     counts["archived_traces" if archived else "unarchived_traces"] = 1
     if any(f["type"] == 2 for f in files):
         counts["skipped_metadata"] = 1
@@ -78,7 +88,8 @@ def check_preflight(result, code, missing, expected):
     if missing is None:
         require(result["blockers"] == {} and result["examples"] == [])
     else:
-        require(result["blockers"] == {"missing_artifact": 1})
+        require(result["blockers"] == {"missing_artifact": 1}
+                and type(result["blockers"]["missing_artifact"]) is int)
         example, = result["examples"]
         require(example["reason"] == "missing_artifact" and example["source_id"] == missing)
 
@@ -86,6 +97,7 @@ def check_preflight(result, code, missing, expected):
 def receipt(source, result, action):
     row, = result["pipelines"]
     job, = source["jobs"]
+    require(all(type(result[key]) is int for key in ("skipped_junit", "skipped_metadata")))
     require(row["action"] == action and row["source_id"] == row["target_id"] == source["id"]
             and row["jobs"] == {str(job["id"]): job["id"]} and result["skipped_junit"] == 0
             and result["skipped_metadata"] == sum(f["type"] == 2 for f in job["artifacts"]))
@@ -211,12 +223,18 @@ proof:
         stream = BytesIO()
         with ZipFile(stream, "w") as archive:
             archive.writestr("proof.txt", PROOF)
+        upload_windows = {}
         expiry = "&expire_in=3%20days" if with_junit else ""
+        if with_junit:
+            sent = datetime.now(timezone.utc)
         require(upload_archive(base, job["id"], claimed["token"], stream.getvalue(),
                                "?artifact_type=archive&artifact_format=zip" + expiry) == 201)
         if with_junit:
+            upload_windows[1] = (sent, datetime.now(timezone.utc))
+            sent = datetime.now(timezone.utc)
             require(upload_archive(base, job["id"], claimed["token"], JUNIT,
                                    "?artifact_type=junit&artifact_format=gzip&expire_in=4%20days", junit=True) == 201)
+            upload_windows[4] = (sent, datetime.now(timezone.utc))
         code, _ = smoke.api(base, endpoint, None, "PUT", {"token": claimed["token"], "state": "success"})
         require(code in (200, 202))
         wait_for(lambda: api(path)["status"] == "success", "successful tag pipeline")
@@ -242,7 +260,8 @@ proof:
         (files / "artifact-locks.json").write_text(json.dumps(json.loads(locks)))
         source = snapshot(cid, project["id"], "")
         require(source["id"] == pipeline["id"] and source["user_id"] == actor)
-        archive_id = stage_files(source, files, project["id"], commit, job["id"], data, trace, junit=junit)
+        archive_id = stage_files(source, files, project["id"], commit, job["id"], data, trace,
+                                 junit=junit, upload_windows=upload_windows)
         (directory / "ci.ndjson").write_text(json.dumps(source) + "\n")
         repository = directory / "mirror.git"
         remote = base + "/" + project["path_with_namespace"] + ".git"
