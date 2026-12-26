@@ -304,6 +304,50 @@ fn review_drawer_publishes_two_drafts_without_a_summary_or_approval() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_counters_follow_published_notes_and_parent_votes() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let check = |row: &Value, notes: i64, up: i64, down: i64| {
+            assert_eq!(row["user_notes_count"], notes);
+            assert_eq!(row["upvotes"], up);
+            assert_eq!(row["downvotes"], down);
+        };
+        check(&api.get(&mr), 0, 0, 0);
+        let drafts = format!("{mr}/draft_notes");
+        let draft = api.post(&drafts, json!({"note":"Unpublished"}));
+        let thread = discussion(api, &mr);
+        api.post(&format!("{thread}/notes"), json!({"body":"Reply"}));
+        let awards = format!("{mr}/award_emoji");
+        api.post(&awards, json!({"name":"heart"}));
+        let up = api.post(&awards, json!({"name":"thumbsup"}));
+        other.expect("GET", &mr, None, 404);
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":other.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&other.get(&mr), 2, 1, 0);
+        let note = other.post(&format!("{mr}/notes"), json!({"body":"Standalone"}));
+        let note = format!("{mr}/notes/{}", note["id"]);
+        api.post(&format!("{note}/award_emoji"), json!({"name":"thumbsup"}));
+        other.post(&awards, json!({"name":"thumbsdown"}));
+        check(&api.get(&format!("{project}/merge_requests"))[0], 3, 1, 1);
+        check(&api.put(&mr, json!({"state_event":"close"})), 3, 1, 1);
+        check(&api.put(&mr, json!({"state_event":"reopen"})), 3, 1, 1);
+        api.expect("DELETE", &format!("{awards}/{}", up["id"]), None, 204);
+        other.expect("DELETE", &note, None, 204);
+        check(&api.get(&mr), 2, 0, 1);
+        api.expect(
+            "PUT",
+            &format!("{drafts}/{}/publish", draft["id"]),
+            None,
+            204,
+        );
+        check(&other.get(&mr), 3, 0, 1);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_note_reactions_are_separate_from_parent_reactions() {
     with_project(|api, other, project| {
         let mr = merge_request(api, project, "");
