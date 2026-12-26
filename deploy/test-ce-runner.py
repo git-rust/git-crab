@@ -1,9 +1,10 @@
 """Offline checks for the disposable Runner. No network, images, Git or processes."""
 from copy import deepcopy
+from hashlib import sha256
 from io import BytesIO
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import ce_runner as lab
@@ -74,7 +75,7 @@ class Gate(unittest.TestCase):
     def test_relay_requires_unmodified_assignments_and_no_redirects(self):
         with patch.object(gate, "HTTPConnection") as connector:
             reply = connector.return_value.getresponse.return_value
-            reply.getheader.return_value = None
+            reply.getheader.side_effect = lambda field: "0-5" if field == "Range" else None
             reply.getheaders.return_value = []
             reply.status = 201
             policy = fixture()
@@ -93,13 +94,119 @@ class Gate(unittest.TestCase):
                     ("POST", "/api/v4/jobs/13/artifacts", 201, b""), ("PUT", "/api/v4/jobs/13", 200, b"")):
                 reply.status = status
                 reply.read.return_value = data
-                policy.forward(verb, path, {}, b'{"state":"success"}')
+                headers = {"job-token": "synthetic"}
+                if verb == "PATCH":
+                    headers["content-range"] = "0-4"
+                    self.assertIsNone(policy.forward(verb, path, headers, b"trace"))
+                    self.assertNotIn("trace", policy.observed)
+                    with self.assertRaises(ValueError):
+                        policy.complete()
+                    self.assertEqual(policy.forward(verb, path, headers, b"trace")[0], 202)
+                else:
+                    policy.forward(verb, path, headers, b'{"state":"success"}')
                 connector.assert_called_with("127.0.0.1", 12345, timeout=70)
             policy.complete()
             for verb, path in (("GET", "/api/v4/jobs/13/artifacts"), ("PATCH", "/api/v4/jobs/14/trace"),
                                ("POST", gate.ASSIGN)):
                 with self.assertRaises(ValueError):
                     policy.forward(verb, path, {}, b"")
+
+    def test_real_runner_must_resume_and_commit_overlapping_trace_exactly_once(self):
+        for longer in (True, False):
+            trace = gate.Trace(interrupt=True)
+            self.assertTrue(trace.record("0-4", b"first", 202, "0-5"))
+            with self.assertRaises(ValueError):
+                trace.proof()
+            for bad in [("0-4", b"other", 202, "0-5"), ("0-3", b"firs", 202, "0-5"),
+                        ("5-8", b"tail", 202, "0-9"), ("0-4", b"first", 202, "0-10")]:
+                with self.assertRaises(ValueError):
+                    trace.record(*bad)
+            if longer:
+                self.assertFalse(trace.record("0-8", b"firsttail", 416, "0-5"))
+                with self.assertRaises(ValueError):
+                    trace.proof()
+                with self.assertRaises(ValueError):
+                    trace.record("5-8", b"oops", 202, "0-9")
+            else:
+                self.assertFalse(trace.record("0-4", b"first", 202, "0-5"))
+            self.assertFalse(trace.record("5-8", b"tail", 202, "0-9"))
+            self.assertEqual(trace.proof(), sha256(b"firsttail").hexdigest())
+
+    def test_box_drops_only_one_connection_without_sending_a_status(self):
+        handler = Mock(command="PATCH", path="/api/v4/jobs/13/trace", headers={"Content-Length": "3"},
+                       rfile=BytesIO(b"abc"), close_connection=False)
+        with patch.object(box.sys, "stdin", Mock(buffer=BytesIO(b"null\nnull\n"))), patch("builtins.print"):
+            box.Handler.relay(handler)
+            self.assertTrue(handler.close_connection)
+            handler.command = "POST"
+            handler.rfile.seek(0)
+            with self.assertRaises(ValueError):
+                box.Handler.relay(handler)
+        handler.send_response_only.assert_not_called()
+        handler.wfile.write.assert_not_called()
+
+    def test_wrong_job_token_cannot_supply_a_trace_or_access_the_archive(self):
+        policy = fixture()
+        policy.assignment(assignment())
+        policy.observed.add("assigned")
+        with patch.object(gate, "HTTPConnection") as connector:
+            for path, verb in (("/api/v4/jobs/13/trace", "PATCH"), ("/api/v4/jobs/13/artifacts", "POST")):
+                for headers in ({}, {"job-token": "wrong"}):
+                    with self.assertRaises(ValueError):
+                        policy.forward(verb, path, headers, b"example")
+            connector.assert_not_called()
+
+    def test_wait_for_a_real_matching_queue_before_testing_wrong_project_or_tag(self):
+        rows = [{"id": 13, "name": "producer", "stage": "build", "tag_list": [lab.TAG], "status": "pending"},
+                {"id": 14, "name": "consumer", "stage": "test", "tag_list": [lab.TAG], "status": "created"},
+                {"id": 15, "name": "untagged", "stage": "stop", "tag_list": [], "status": "created"}]
+        self.assertEqual(lab.queued(rows), {"producer": 13, "consumer": 14, "untagged": 15})
+        self.assertIsNone(lab.queued([rows[0] | {"status": "created"}, *rows[1:]]))
+        for bad in (rows + [rows[0]], [*rows[:2], rows[2] | {"tag_list": [lab.TAG]}],
+                    [rows[0], rows[1] | {"stage": "build"}, rows[2]], [rows[0], rows[1] | {"status": "pending"}, rows[2]]):
+            with self.assertRaises(ValueError):
+                lab.queued(bad)
+
+    def test_restart_requires_the_exact_traces_seen_on_the_runner_channel(self):
+        archive = BytesIO()
+        with ZipFile(archive, "w") as data:
+            data.writestr("proof.txt", SHA + "\n")
+        jobs = {"producer": 13, "consumer": 14, "untagged": 15}
+        rows = [{"id": number, "name": name, "status": "canceled" if number == 15 else "success"}
+                for name, number in jobs.items()]
+        traces = {"producer": ("produced-" + SHA + "\ntest-value=[MASKED]\n").encode(),
+                  "consumer": ("consumed-" + SHA + "\n").encode()}
+        report = {name: sha256(trace).hexdigest() for name, trace in traces.items()}
+        state = ("/api/v4/projects/8", SHA, 11, jobs, {"id": 9, "token": "test-runner"},
+                 {"token": "removed"}, "test-mask", archive.getvalue(), report)
+
+        def api(base, token, path):
+            if "/pipelines?" in path:
+                return [{"id": 11, "source": "push", "sha": SHA, "ref": "main"}]
+            if "/pipelines/11/jobs" in path:
+                return rows
+            return {"commit": {"id": SHA}, "runner": {"id": 9},
+                    "runner_manager": {"version": "19.6.0", "system_id": "test"}}
+
+        def request(base, token, path):
+            if token == "outsider":
+                return 404, b""
+            if path.endswith("/artifacts"):
+                return 200, archive.getvalue()
+            return 200, traces["producer" if "/jobs/13/" in path else "consumer"]
+
+        with patch.object(lab, "verify_credential"), patch.object(lab, "api", side_effect=api), \
+                patch.object(lab, "request", side_effect=request):
+            result = lab.evidence(BASE, "owner", "outsider", state)
+            self.assertEqual(result["job_ids"], jobs)
+            self.assertEqual(result["artifact"], sha256(archive.getvalue()).hexdigest())
+            traces["producer"] += b"extra bytes"
+            with self.assertRaises(ValueError):
+                lab.evidence(BASE, "owner", "outsider", state)
+            report["producer"] = sha256(traces["producer"]).hexdigest()
+            rows.append(rows[0])
+            with self.assertRaises(ValueError):
+                lab.evidence(BASE, "owner", "outsider", state)
 
     def test_only_exact_scripts_and_scopes(self):
         fixture().assignment(assignment())
@@ -183,6 +290,7 @@ class Gate(unittest.TestCase):
             fixture().complete()
         job = fixture("consumer")
         job.observed = {"verified", "assigned", "checkout", "trace", "success"}
+        job.trace.record("0-2", b"job", 202, "0-3")
         with self.assertRaises(ValueError):
             job.complete()
         job.observed.add("download")

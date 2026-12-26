@@ -107,14 +107,16 @@ def seed(directory, env, base, token):
     return project["id"], git("rev-parse", "HEAD")
 
 
-def register(base, owner, project):
+def register(base, owner, project, tag=TAG):
     runner = api(base, owner, "/api/v4/user/runners", "POST", {
         "runner_type": "project_type", "project_id": project, "access_level": "ref_protected",
-        "tag_list": [TAG], "run_untagged": False}, 201)
+        "tag_list": [tag], "run_untagged": False}, 201)
     route = f"/api/v4/runners/{runner['id']}"
     details = api(base, owner, route)
     require(details["runner_type"] == "project_type" and details["access_level"] == "ref_protected"
-            and details["run_untagged"] is False and details["tag_list"] == [TAG])
+            and details["run_untagged"] is False and details["tag_list"] == [tag])
+    listed = api(base, owner, f"/api/v4/projects/{project}/runners")
+    require(sum(row["id"] == runner["id"] for row in listed) == 1)
     return route, runner
 
 
@@ -142,8 +144,20 @@ def idle(base, runner):
     require(coordinator(base, gate.ASSIGN, body)[0] == 204)
 
 
+def queued(rows):
+    if not rows or not any(job["name"] == "producer" and job["status"] == "pending" for job in rows):
+        return None
+    jobs = {job["name"]: job["id"] for job in rows}
+    require(len(rows) == len(set(jobs.values())) == 3 and set(jobs) == {"producer", "consumer", "untagged"})
+    for job in rows:
+        expected = JOBS[job["name"]]
+        require(job["stage"] == expected["stage"] and job["tag_list"] == expected.get("tags", [])
+                and job["status"] == ("pending" if job["name"] == "producer" else "created"))
+    return jobs
+
+
 def evidence(base, owner, peer, state):
-    scope, sha, pipeline, jobs, runner, old, mask, archive = state
+    scope, sha, pipeline, jobs, runner, old, mask, archive, traces = state
     verify_credential(base, old, 403)
     row, = api(base, owner, scope + "/pipelines?sha=" + sha)
     require(row["id"] == pipeline and row["source"] == "push" and row["sha"] == sha and row["ref"] == "main")
@@ -153,7 +167,7 @@ def evidence(base, owner, peer, state):
             and {job["name"]: job["status"] for job in rows}
             == {"producer": "success", "consumer": "success", "untagged": "canceled"})
     require(request(base, peer, path)[0] == 404)
-    result = {}
+    result = {"pipeline_id": pipeline, "job_ids": jobs}
     for job, marker in (("producer", "produced-"), ("consumer", "consumed-")):
         path = scope + f"/jobs/{jobs[job]}"
         detail = api(base, owner, path)
@@ -161,10 +175,11 @@ def evidence(base, owner, peer, state):
         require(detail["commit"]["id"] == sha and detail["runner"]["id"] == runner["id"]
                 and manager["version"] == "19.6.0" and manager["system_id"])
         status, trace = request(base, owner, path + "/trace")
-        require(status == 200 and (marker + sha).encode() in trace
+        require(status == 200 and trace.count((marker + sha).encode()) == 1
+                and sha256(trace).hexdigest() == traces[job]
                 and not any(value.encode() in trace for value in (mask, runner["token"], owner, peer)))
         require(request(base, peer, path + "/trace")[0] == 404)
-        result[job] = sha256(trace).hexdigest()
+        result[job] = traces[job]
         if job == "producer":
             require(b"test-value=[MASKED]" in trace)
             status, data = request(base, owner, path + "/artifacts")
@@ -198,8 +213,7 @@ def push(directory, env, base, owner, peer, identity, project, sha, hook, phase)
     listing = scope + "/pipelines?sha=" + sha
     pipeline, = wait_for(lambda: api(base, owner, listing), "pending pipeline")
     jobs_path = scope + f"/pipelines/{pipeline['id']}/jobs?include_retried=true"
-    jobs = {job["name"]: job["id"] for job in wait_for(lambda: api(base, owner, jobs_path), "job graph")}
-    require(set(jobs) == {"producer", "consumer", "untagged"})
+    jobs = wait_for(lambda: queued(api(base, owner, jobs_path)), "pending producer and dependent jobs")
     stage(phase + ".jobs", len(jobs))
     idle(base, old)
     api(base, owner, old_route, "DELETE", expected=204)
@@ -208,13 +222,20 @@ def push(directory, env, base, owner, peer, identity, project, sha, hook, phase)
     unrelated, wrong = register(base, owner, other["id"])
     idle(base, wrong)
     api(base, owner, unrelated, "DELETE", expected=204)
+    mismatch, wrong_tag = register(base, owner, project, tag="other-tag")
+    idle(base, wrong_tag)
+    api(base, owner, mismatch, "DELETE", expected=204)
     route, runner = register(base, owner, project)
     require(runner["id"] != old["id"])
     stage(phase + ".drained", 1)
     try:
+        traces = {}
         for name in ("producer", "consumer"):
             policy = gate.Policy(base, sha, project, pipeline["id"], jobs, name, mask)
             gate.execute(identity, runner["token"], policy)
+            traces[name] = policy.trace.proof()
+            if name == "producer":
+                stage(phase + ".trace-recovered", 1)
             stage(phase + "." + name, 1)
         require(policy.artifact)
         pending = scope + f"/jobs/{jobs['untagged']}"
@@ -222,7 +243,7 @@ def push(directory, env, base, owner, peer, identity, project, sha, hook, phase)
         idle(base, runner)
         api(base, owner, pending + "/cancel", "POST", expected=201)
         wait_for(lambda: api(base, owner, pending)["status"] == "canceled", "canceled job")
-        state = scope, sha, pipeline["id"], jobs, runner, old, mask, policy.artifact
+        state = scope, sha, pipeline["id"], jobs, runner, old, mask, policy.artifact, traces
         return state, evidence(base, owner, peer, state), route
     except Exception:
         api(base, owner, route, "DELETE", expected=204)
@@ -282,8 +303,8 @@ def exercise():
                       "runner": "19.6.0", "runner_sha256": gate.SHA256, "executor": "shell", "fixture_sha": sha,
                       "ce_digests": ce, "converted_digests": target, "restarted_digests_matched": True,
                       "pushes": 2, "pipelines": 2, "executed_jobs": 4, "canceled_untagged": 2,
-                      "deliveries": 2, "real_runner_interruption": "unverified",
-                      "interrupted_trace": "native coordinator protocol only"}))
+                      "deliveries": 2, "trace_acknowledgments_lost_and_recovered": 2,
+                      "interrupted_trace": "producer upload retried by Runner on CE and converted target"}))
 
 
 def allow_receiver(cid, origin):

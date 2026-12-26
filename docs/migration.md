@@ -825,12 +825,18 @@ Any mismatch blocks the run. Never supply another repository or runner.
 A fresh pinned CE creates a private README repository. The driver takes
 a bundle before adding the fixed CI configuration. It pushes the same
 commit once on CE and once after importing this bundle into GitCrab.
-Each side drains and revokes an idle project runner, checks the wrong
-project cannot claim work and registers a replacement. A producer checks
+Each side drains and revokes an idle project runner. With the producer
+pending and its dependents still waiting, the driver checks that neither
+an unrelated project nor a mismatched tag can claim it. It then registers
+a matching replacement. A producer checks
 out the pushed SHA and publishes it as an artifact. Its dependent consumer
 must download the same ZIP in a separate container. The driver compares
 the payload and traces, checks masking and outsider denial, and cancels
-the untagged job. Each isolated loopback receiver must see one authenticated
+the untagged job. For each producer the adapter closes one connection
+after the coordinator accepts the first nonempty trace upload. The
+Runner must retry the same bytes. An overlapping retry must resume
+from the coordinator's stored cursor. The driver checks the SHA-256
+of each accepted trace against the raw job log, including after restart. Each isolated loopback receiver must see one authenticated
 push. Only the disposable CE instance permits local webhooks for this run.
 After a GitCrab restart the driver checks the same job IDs, statuses, trace
 digests and artifact digest without pushing again.
@@ -838,5 +844,6 @@ digests and artifact digest without pushing again.
 Use `python3 -B deploy/test-ce-runner.py` for offline controls. They
 cannot establish that the real executor or webhook worked. A successful
 manual run covers the fixed repository conversion and client sequence.
-It leaves interruption of the real Runner and migration of a working
-installation's existing Runner configuration unverified.
+The interruption affects the upload connection while the Runner process
+stays alive. Process recovery and migration of an existing installation's
+Runner configuration remain unverified.

@@ -48,7 +48,14 @@ class Handler(BaseHTTPRequestHandler):
                                         "expect", "accept-encoding")}
         with LOCK:
             print(json.dumps([self.command, self.path, headers, b64encode(data).decode()]), flush=True)
-            status, headers, encoded = json.loads(sys.stdin.buffer.readline(4 * LIMIT))
+            reply = json.loads(sys.stdin.buffer.readline(4 * LIMIT))
+        if reply is None:
+            # Close this one socket before the Runner receives any status line.
+            if self.command != "PATCH":
+                raise ValueError()
+            self.close_connection = True
+            return
+        status, headers, encoded = reply
         body = b64decode(encoded, validate=True)
         self.send_response_only(status)
         for key, value in headers:

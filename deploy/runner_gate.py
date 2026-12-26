@@ -1,6 +1,7 @@
 """Only the two checked-in jobs may pass this gate to a networkless Runner."""
 from base64 import b64encode, b64decode
 from contextlib import contextmanager
+from hashlib import sha256
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -30,6 +31,47 @@ SCRIPTS = {
 }
 
 
+class Trace:
+    """Track accepted bytes and one lost producer acknowledgment, without logging job output."""
+    def __init__(self, interrupt):
+        self.interrupt = interrupt
+        self.length = 0
+        self.digest = sha256()
+        self.dropped = self.recovered = False
+        self.suffix = None
+
+    def record(self, interval, body, status, cursor):
+        match = re.fullmatch(r"([0-9]+)-[0-9]+", interval)
+        require(match)
+        offset = int(match[1])
+        if self.dropped and not self.recovered:
+            # The Runner may have buffered more output in the meantime. CE and
+            # GitCrab return 416 with the committed cursor for a partial overlap.
+            require(offset == 0 and len(body) >= self.length and cursor == f"0-{self.length}"
+                    and sha256(body[:self.length]).digest() == self.digest.digest()
+                    and status == (202 if len(body) == self.length else 416))
+            if status == 416:
+                tail = body[self.length:]
+                self.suffix = len(tail), sha256(tail).digest()
+            self.recovered = True
+            return False
+        require(offset == self.length and status == 202 and cursor == f"0-{offset + len(body)}")
+        if self.suffix:
+            size, digest = self.suffix
+            require(sha256(body[:size]).digest() == digest)
+            self.suffix = None
+        self.length += len(body)
+        self.digest.update(body)
+        if self.interrupt and not self.dropped and body:
+            self.dropped = True
+            return True
+        return False
+
+    def proof(self):
+        require(self.length > 0 and not self.suffix and (not self.interrupt or self.dropped and self.recovered))
+        return self.digest.hexdigest()
+
+
 class Policy:
     def __init__(self, base, sha, project, pipeline, jobs, name, mask):
         require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base) and re.fullmatch("[a-f0-9]{40}", sha))
@@ -39,7 +81,8 @@ class Policy:
         self.name, self.jobs = name, jobs
         self.job = "/api/v4/jobs/" + str(jobs[name])
         self.observed = set()
-        self.artifact = None
+        self.artifact = self.token = None
+        self.trace = Trace(name == "producer")
 
     def assignment(self, item):
         info, git = item["job_info"], item["git_info"]
@@ -66,6 +109,7 @@ class Policy:
             deps = item["dependencies"]
             require(not item.get("artifacts") and len(deps) == 1 and deps[0]["id"] == self.jobs["producer"]
                     and deps[0]["token"] == item["token"])
+        self.token = item["token"]
 
     def forward(self, method, path, headers, body):
         # The box has no route to the host. This process contacts exactly one
@@ -81,6 +125,8 @@ class Policy:
             allowed = {("GET", REPO + "/info/refs"), ("POST", PACK), ("PATCH", self.job + "/trace"),
                        ("PUT", self.job), ("POST" if self.name == "producer" else "GET", producer)}
         require((method, route) in allowed)
+        if route == producer or method == "PATCH":
+            require(self.token and headers.get("job-token") == self.token)
         conn = HTTPConnection("127.0.0.1", urlsplit(self.base).port, timeout=70)
         try:
             conn.request(method, path, body or None, headers)
@@ -96,7 +142,10 @@ class Policy:
                 self.observed.add("assigned")
             elif route == PACK and reply.status == 200:
                 self.observed.add("checkout")
-            elif route.endswith("/trace") and reply.status == 202:
+            elif route.endswith("/trace"):
+                if self.trace.record(headers["content-range"], body, reply.status, reply.getheader("Range")):
+                    # Only the Runner can retry. The gate never reconstructs a missing request.
+                    return None
                 self.observed.add("trace")
             elif route == producer and reply.status in (200, 201):
                 self.observed.add("upload" if method == "POST" else "download")
@@ -109,6 +158,7 @@ class Policy:
             conn.close()
 
     def complete(self):
+        self.trace.proof()
         transfer = "upload" if self.name == "producer" else "download"
         require(self.observed == {"verified", "assigned", "checkout", "trace", "success", transfer})
 
