@@ -46,7 +46,8 @@ def prepare(bundle):
         return subprocess.run(["git", "-C", source, *args], env=env, capture_output=True,
                               check=True, timeout=90).stdout
 
-    require(upstream("rev-parse", "HEAD").decode().strip() == PIN)
+    revision = upstream("rev-parse", "HEAD").decode().strip()
+    require(revision == PIN)
     ids = json.loads((ROOT / "tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json").read_bytes())["qa"]
     require([key for key in ids if key.startswith(SPEC + "[")] == [EXAMPLE])
     require(BROWSER_IMAGE.encode() in upstream("show", PIN + ":qa/" + SPEC.removeprefix("./")))
@@ -54,7 +55,7 @@ def prepare(bundle):
     require(len(image) == 36978 and image.startswith(b"\x89PNG\r\n\x1a\n"))
     documents = subprocess.run(["node", ROOT / "deploy/ce_design_documents.cjs", bundle],
                                env=env, capture_output=True, timeout=120, check=True).stdout
-    return json.loads(documents), image
+    return json.loads(documents), image, revision
 
 
 def request(base, token, path, body=None, content_type="application/json", created=False):
@@ -237,10 +238,10 @@ def exercise():
     os.umask(0o077)
     revision = trusted_revision()
     bundle = Path(os.environ["RUNNER_TEMP"]) / "paired-design"
-    documents, image = prepare(bundle)
+    documents, image, ce_revision = prepare(bundle)
     with BINARY.open("rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
-    print(json.dumps({"candidate": revision, "binary_sha256": digest, "ce": PIN, "example": EXAMPLE,
+    print(json.dumps({"candidate": revision, "binary_sha256": digest, "ce": ce_revision, "example": EXAMPLE,
                       "fixture_sha256": hashlib.sha256(image).hexdigest()}), flush=True)
     with tempfile.TemporaryDirectory(prefix="design-forge-") as work, candidate(Path(work)) as target:
         forge = measure("forge", bundle, documents, image, target)

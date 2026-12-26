@@ -188,10 +188,12 @@ def exercise():
     require(Path(smoke.BINARY) == binary)
     run_id = os.environ["GITHUB_RUN_ID"] + "a" + os.environ["GITHUB_RUN_ATTEMPT"]
     require(re.fullmatch("[0-9]{1,24}a[0-9]{1,12}", run_id))
-    report = {"candidate": {"revision": revision, "binary_sha256": digest(binary), "ce_revision": PIN,
-                            "run_id": run_id}, "round": "A", "results": []}
     bundle = Path(os.environ["RUNNER_TEMP"]) / "paired-native"
     require(bundle.is_absolute() and not bundle.resolve().is_relative_to(ROOT))
+    ce_revision = git(bundle / "source", "rev-parse", "HEAD")
+    require(ce_revision == PIN)
+    report = {"candidate": {"revision": revision, "binary_sha256": digest(binary), "ce_revision": ce_revision,
+                            "run_id": run_id}, "round": "A", "results": []}
     print(json.dumps(report["candidate"]), flush=True)
     qa, schemas = {}, {}
     group = "native-" + secrets.token_hex(8)
