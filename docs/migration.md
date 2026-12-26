@@ -598,7 +598,7 @@ Record one JSON document per phase with `provider` set to `gitlab-foss-19.6.2` f
 | --- | --- |
 | `actual` | `allow` or `deny` based on access to the intended object. A GraphQL null can represent denial even at HTTP 200. |
 | `status` | Numeric HTTP status or Git process exit code. Investigate transport and server failures separately. |
-| `representation` | `object`, `bytes`, `html`, `dom`, `refs`, `empty`, `masked`, `denied` or `login`. For a protected tag, only classify a 400 response as denied when it identifies the protection rule. |
+| `representation` | Use `object` for JSON, `bytes` for downloads, `refs` for Git, `html` for cookie requests, `dom` for browser actions and `empty` for a verified 204 write. Use `masked` for a GraphQL null, `login` for a sign-in prompt and `denied` for rejected requests. For a protected tag, only classify a 400 response as denied when it identifies the protection rule. |
 | `effect` | `visible` or `hidden` for reads. For writes, verify `persisted` or `unchanged` from an independent account. |
 | `observer` | Alias of the independent reader for writes, otherwise JSON null. |
 

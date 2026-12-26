@@ -79,7 +79,15 @@ fn rejects_missing_or_increased_access_and_separates_status_drift() {
                 (false, false) => 404,
             });
             row["actual"] = row["expected"].clone();
-            row["representation"] = json!(if yes { "object" } else { "denied" });
+            let form = match row["transport"].as_str().unwrap() {
+                "git_http" | "ssh" => "refs",
+                "artifact" | "package" | "lfs" => "bytes",
+                "browser" => "dom",
+                "web" => "html",
+                "graphql" | "rest" => "object",
+                _ => panic!("unknown transport"),
+            };
+            row["representation"] = json!(if yes { form } else { "denied" });
             row["effect"] = json!(match (yes, write) {
                 (true, true) => "persisted",
                 (false, true) => "unchanged",
@@ -114,6 +122,22 @@ fn rejects_missing_or_increased_access_and_separates_status_drift() {
             .unwrap();
         row["actual"] = json!(actual);
         assert_eq!(change(&doc, false)["blockers"][0][4], reason);
+    }
+    // A cookie request cannot be reused as a rendered navigation, and
+    // empty replies cannot prove visibility of the private object.
+    for (transport, form) in [("browser", "html"), ("rest", "empty"), ("lfs", "object")] {
+        let mut doc = pristine.clone();
+        let row = doc["observations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["actor"] == "reporter" && r["transport"] == transport)
+            .unwrap();
+        row["representation"] = json!(form);
+        assert_eq!(
+            change(&doc, false)["blockers"][0][4],
+            "inconclusive_response"
+        );
     }
     let mut doc = pristine.clone();
     doc["observations"][0]["status"] = json!(403);

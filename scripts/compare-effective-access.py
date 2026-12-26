@@ -41,7 +41,11 @@ PROBES = [
     ("reporter", "rest", "transferred_project", False),
     ("maintainer", "rest", "transferred_project", True),
 ]
-FORMATS = {"object", "bytes", "html", "dom", "refs", "empty", "masked", "denied", "login"}
+VISIBLE_FORM = {
+    "rest": "object", "graphql": "object", "git_http": "refs", "ssh": "refs",
+    "artifact": "bytes", "package": "bytes", "lfs": "bytes", "browser": "dom", "web": "html",
+}
+FORMATS = {*VISIBLE_FORM.values(), "empty", "masked", "denied", "login"}
 FIELDS = {"phase", "actor", "role", "transport", "action", "expected", "actual",
           "status", "representation", "effect", "observer"}
 
@@ -74,7 +78,8 @@ def checked_row(row, phase, case, allow):
     if set(row) != FIELDS or any(row[k] != v for k, v in expected(phase, case, allow).items()):
         return "invalid_contract"
     status, actual, form = row["status"], row["actual"], row["representation"]
-    if actual not in ("allow", "deny") or type(status) is not int or form not in FORMATS:
+    if (actual not in ("allow", "deny") or type(status) is not int or
+            not isinstance(form, str) or form not in FORMATS):
         return "invalid_observation"
     if actual != decision(allow):
         return "extra_permission" if actual == "allow" else "lost_permission"
@@ -87,17 +92,16 @@ def checked_row(row, phase, case, allow):
     elif row["observer"] is not None or row["effect"] != ("visible" if allow else "hidden"):
         return "wrong_visibility"
     if transport in ("git_http", "ssh"):
-        valid = status == 0 if allow else status in (1, 128)
+        valid = (status == 0 and form == "refs") if allow else (status in (1, 128) and form == "denied")
     elif allow:
-        valid = status in (200, 201, 204)
+        valid = ((status == 200 and form == VISIBLE_FORM[transport]) or
+                 (action in WRITES and (status, form) in ((201, "object"), (204, "empty"))))
     else:
-        valid = (status in (401, 403, 404) or
+        valid = ((status in (401, 403, 404) and form == "denied") or
                  (status == 400 and action == "protected_tag" and form == "denied") or
                  (transport == "graphql" and status == 200 and form == "masked") or
                  (transport in ("web", "browser") and status in (200, 302, 303) and form == "login"))
-    if not valid or (not allow and form not in ("denied", "masked", "login")):
-        return "inconclusive_response"
-    if allow and form in ("denied", "masked", "login"):
+    if not valid:
         return "inconclusive_response"
     return None
 
