@@ -179,9 +179,15 @@ def discussion(client, ids, phase, key, path, fields):
         return
     path += f"/{iid}"
     current = record(client, key + ".read", "GET", path, actor="reader")
+    owner_matches = True
+    if key == "mr":
+        # The Reporter reads the MR created by the group owner in both phases.
+        author = current.get("author")
+        owner_matches = (isinstance(author, dict) and positive(author.get("id"))
+                         and author["id"] == ids.get("auth.owner") and author.get("username") == client.user)
     client.check(key + ".inherited", current.get("iid") == iid and current.get("id") == ids.get(key + ".id")
                  and current.get("state") == "opened" and current.get("title") == fields["title"]
-                 and current.get("project_id") == ids["projects.id"])
+                 and current.get("project_id") == ids["projects.id"] and owner_matches)
     if key == "mr":
         client.check("mr.branches", current.get("source_branch") == "topic"
                      and current.get("target_branch") == "main")

@@ -51,6 +51,8 @@ class Fixture:
                     "labels": [workload.LABEL], "source_branch": "topic", "target_branch": "main"}
             for op in ("create", "read", "repeat", "reopen"):
                 self.responses[key + "." + op] = item.copy()
+            if key == "mr":
+                self.responses["mr.read"]["author"] = self.responses["auth.owner"].copy()
             self.responses[key + ".close"] = {"state": "closed"}
             note = {"id": 72, "body": "Confirmed before exchange", "author": {"username": self.reader}}
             self.responses[key + ".note.add"] = note
@@ -122,6 +124,22 @@ class TestWorkload(unittest.TestCase):
         self.assertFalse(replay.checks["issues.page.2.iid"])
         self.assertFalse(replay.checks["issues.sequence"])
         self.assertIn("mr.repeat", replay.calls)
+
+    def test_mr_reader_cannot_replace_the_owner_as_author(self):
+        reader_id = self.client.responses["auth.reader"]["id"]
+        self.client.responses["mr.read"]["author"]["id"] = reader_id
+        self.seed()
+        self.assertEqual(self.client.calls["mr.read"][3], "reader")
+        self.assertEqual([k for k, v in self.client.checks.items() if not v], ["mr.inherited"])
+        for author in ({"id": reader_id, "username": self.client.user},
+                       {"id": True, "username": self.client.user},
+                       {"id": 1, "username": self.client.reader}, None):
+            replay = Fixture()
+            replay.responses["mr.read"]["author"] = author
+            workload.run(replay, self.workdir, "replay")
+            self.assertFalse(replay.checks["mr.inherited"])
+            self.assertTrue(replay.checks["issues.inherited"])
+            self.assertTrue(replay.checks["mr.persisted"])
 
     def test_missing_manifest_is_not_a_new_seed(self):
         workload.run(self.client, self.workdir, "replay")
