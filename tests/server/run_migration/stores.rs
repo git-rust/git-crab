@@ -26,7 +26,11 @@ fn files_fixture(root: &Path, rename: bool, frozen_digest: Option<String>) -> So
             );
             let sha = String::from_utf8(commit).unwrap();
             let digest = sha256(DATA);
-            let directory = if frozen_digest.is_some() { "20" } else { SECRET };
+            let directory = if frozen_digest.is_some() {
+                "20"
+            } else {
+                SECRET
+            };
             for name in [
                 format!("uploads/{directory}/note.txt"),
                 "secure/8.bin".into(),
@@ -438,11 +442,20 @@ fn restored_files_follow_renames_and_revocation_and_upload_replay_checks_chunks(
     let target = Target::with_bob(&source, root.path(), "files");
     let import = |report| {
         let mut command = target.command(report);
-        command.args(REVIEW).arg("--upload-metadata-root").arg(&frozen);
+        command
+            .args(REVIEW)
+            .arg("--upload-metadata-root")
+            .arg(&frozen);
         command
     };
-    target.refuses(&mut target.command("missing.json"), "--upload-metadata-root");
-    target.refuses(&mut import("changed.json"), "Frozen upload metadata differs");
+    target.refuses(
+        &mut target.command("missing.json"),
+        "--upload-metadata-root",
+    );
+    target.refuses(
+        &mut import("changed.json"),
+        "Frozen upload metadata differs",
+    );
     assert_eq!(sql(&target.db, "SELECT count(*) FROM migration_runs"), "0");
     fs::write(&metadata, original).unwrap();
     checked(&mut import("run.json"));

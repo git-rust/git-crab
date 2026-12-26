@@ -117,7 +117,8 @@ pub(crate) fn check_metadata(source: i64, path: &Path, root: Option<&Path>) -> R
 pub(crate) async fn run(db: &PgPool, opts: Options) -> Result<()> {
     let metadata = if let Some(path) = opts.metadata {
         Some(metadata::read(
-            opts.source_project.context("missing source upload project")?,
+            opts.source_project
+                .context("missing source upload project")?,
             &path,
             opts.upload_metadata_root.as_deref(),
         )?)

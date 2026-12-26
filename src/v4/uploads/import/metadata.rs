@@ -60,8 +60,8 @@ pub(super) fn read(source: i64, metadata: &Path, root: Option<&Path>) -> Result<
     let mut rows = Vec::new();
     let mut prepared = BTreeMap::new();
     read_rows(metadata, |line, _| {
-        let value: Metadata = serde_json::from_slice(line)
-            .map_err(|_| anyhow::anyhow!("Invalid upload metadata"))?;
+        let value: Metadata =
+            serde_json::from_slice(line).map_err(|_| anyhow::anyhow!("Invalid upload metadata"))?;
         ensure!(
             source > 0
                 && value.project_id == source
@@ -185,7 +185,10 @@ mod tests {
     use super::*;
     use crate::migration_plan::sha256;
     use serde_json::json;
-    use std::{fs, os::unix::fs::{PermissionsExt, symlink}};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
 
     #[test]
     fn prepared_uploads_resolve_only_the_approved_private_metadata() -> Result<()> {
@@ -198,13 +201,16 @@ mod tests {
         let original = json!({"project_id":42,"uploads":[
             {"id":20,"filename":"same.dat","secret":secret},
             {"id":21,"filename":"same.dat","secret":"b".repeat(32)}
-        ]}).to_string();
+        ]})
+        .to_string();
         fs::write(&path, &original)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         let metadata = root.join("uploads.ndjson");
-        let row = |id| json!({"project_id":42, "id":id, "filename":"same.dat",
+        let row = |id| {
+            json!({"project_id":42, "id":id, "filename":"same.dat",
             "source_metadata_sha256":sha256(original.as_bytes()), "sha256":"0".repeat(64),
-            "created_at":"2026-01-02T03:04:05Z"});
+            "created_at":"2026-01-02T03:04:05Z"})
+        };
         let rows = format!("{}\n{}", row(21), row(20));
         fs::write(&metadata, &rows)?;
         let load = || read(42, &metadata, Some(&root));
@@ -222,7 +228,10 @@ mod tests {
         legacy["secret"] = json!(secret);
         fs::write(&metadata, legacy.to_string())?;
         assert!(load().is_err());
-        legacy.as_object_mut().unwrap().remove("source_metadata_sha256");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("source_metadata_sha256");
         fs::write(&metadata, format!("{}\n{legacy}", row(21)))?;
         assert!(load().is_err());
         fs::write(&metadata, legacy.to_string())?;
