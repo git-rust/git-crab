@@ -33,7 +33,28 @@ SELECT jsonb_build_object(
         FROM issue_zoom_meetings m WHERE m.issue_id=i.id),
     'designs',ARRAY(
         SELECT jsonb_build_object('iid',d.iid,'project_id',p.api_id,'filename',d.filename,
-            'relative_position',d.relative_position,'notes','[]'::jsonb)
+            'relative_position',d.relative_position,'notes',ARRAY(
+                SELECT jsonb_build_object(
+                    'id',n.id,'project_id',p.api_id,'type','DiffNote','noteable_type','DesignManagement::Design',
+                    'note',n.body,'author_id',author.api_id,'author',jsonb_build_object('name',coalesce(author.display_name,author.username)),
+                    'created_at',n.created_at,'updated_at',n.updated_at,'last_edited_at',n.last_edited_at,
+                    'updated_by_id',editor.api_id,'system',false,'confidential',false,'events','[]'::jsonb,
+                    'resolved_at',t.resolved_at,'resolved_by_id',resolver.api_id,'resolved_by_push',false,
+                    'discussion_id',coalesce(t.source_thread,substr(encode(sha256(uuid_send(t.id)),'hex'),1,40)),
+                    'position',anchor.refs || jsonb_build_object('x',t.x,'y',t.y,'width',t.width,'height',t.height),
+                    'original_position',anchor.refs || jsonb_build_object('x',t.original_x,'y',t.original_y,
+                        'width',t.original_width,'height',t.original_height))
+                FROM issue_design_discussions t JOIN issue_design_notes n ON n.discussion_id=t.id
+                JOIN issue_design_versions v ON v.id=t.version_id
+                JOIN accounts author ON author.username=n.author
+                LEFT JOIN accounts editor ON editor.username=n.editor
+                LEFT JOIN accounts resolver ON resolver.username=t.resolved_by
+                CROSS JOIN LATERAL (SELECT 'designs/issue-'||i.iid||'/'||d.filename AS path) image
+                CROSS JOIN LATERAL (SELECT jsonb_build_object(
+                    'base_sha',v.parent_sha,'start_sha',v.parent_sha,'head_sha',v.sha,
+                    'position_type','image','old_path',CASE WHEN t.had_old_path THEN image.path END,
+                    'new_path',image.path) AS refs) anchor
+                WHERE t.design_id=d.id ORDER BY n.id))
         FROM issue_designs d WHERE d.issue_id=i.id ORDER BY d.id),
     'design_versions',ARRAY(
         SELECT jsonb_build_object('created_at',v.created_at,'sha',v.sha,'author_id',a.api_id,

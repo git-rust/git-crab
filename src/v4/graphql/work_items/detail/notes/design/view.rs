@@ -18,6 +18,8 @@ pub(super) struct Row {
     editor: Option<String>,
     editor_id: Option<i64>,
     editor_name: Option<String>,
+    imported: bool,
+    last_edited_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     resolved_at: Option<DateTime<Utc>>,
@@ -137,12 +139,12 @@ impl Row {
             ),
             system: false,
             internal: false,
-            imported: false,
+            imported: self.imported,
             resolved: self.resolved_at.is_some(),
             system_note_icon_name: None,
             created_at: Some(Time::millis(self.created_at)),
             updated_at: Some(Time::millis(self.updated_at)),
-            last_edited_at: self.editor_id.map(|_| Time::millis(self.updated_at)),
+            last_edited_at: self.last_edited_at.map(Time::millis),
             last_edited_by: self.editor_id.map(|id| {
                 PipelineUser::account(
                     &req.app,
