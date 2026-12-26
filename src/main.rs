@@ -448,11 +448,11 @@ async fn run() -> Result<()> {
         return import_identities::run(options);
     }
     if let Command::PlanMigration(options) = &args.command {
-        return migration_plan::run(options);
+        return migration_plan::run(options).await;
     }
     let mut migration = None;
     if let Command::RunMigration(options) = &args.command {
-        let source = options.approve()?;
+        let source = options.approve().await?;
         if options.plan_only() {
             return migration_run::plan(&source);
         }

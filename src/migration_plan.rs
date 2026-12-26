@@ -4,9 +4,10 @@
 mod capture;
 mod inventory;
 mod manifest;
+pub(crate) mod repositories;
 mod support;
 
-pub(crate) use capture::{StoredFile, sha256};
+pub(crate) use capture::{Store, StoredFile, sha256};
 pub(crate) use inventory::{Namespace, NamespaceType};
 pub(crate) use manifest::FORMAT_VERSION;
 pub(crate) use support::Support;
@@ -89,6 +90,13 @@ impl Findings {
         });
     }
 
+    pub(crate) fn blocked_code(&self) -> Option<&'static str> {
+        self.0
+            .iter()
+            .find(|f| f.severity == Severity::Blocked)
+            .map(|finding| finding.code)
+    }
+
     fn sorted(mut self) -> Vec<Finding> {
         self.0.sort();
         self.0
@@ -145,12 +153,39 @@ pub(crate) fn write_private(path: &Path, content: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run(options: &Options) -> Result<()> {
+pub(crate) async fn run(options: &Options) -> Result<()> {
     let mut findings = Findings::default();
     let capture = Capture::read(&options.capture, &mut findings)?;
     let inventory = Inventory::read(&options.inventory, &mut findings)?;
     capture.check_required(&inventory, &mut findings);
+    // A storage inventory can still be planned before any project exports exist.
+    let mut graph = Vec::new();
+    if findings.blocked_code().is_none()
+        && capture
+            .stores()
+            .iter()
+            .flat_map(|store| &store.files)
+            .any(|file| repositories::is_bundle(&file.path))
+    {
+        let capture_path = std::path::absolute(&options.capture)?;
+        let root = capture_path
+            .parent()
+            .context("missing capture directory")?
+            .canonicalize()?;
+        graph = repositories::inspect(
+            &root,
+            capture.stores(),
+            inventory
+                .projects
+                .iter()
+                .map(|(id, project)| (*id, &project.records))
+                .collect(),
+            &mut findings,
+        )
+        .await;
+    }
     let mut manifest = manifest::Manifest::new(&capture, inventory, &mut findings);
+    manifest.repositories = graph;
     let mut findings = findings.sorted();
     manifest.findings = findings
         .iter()

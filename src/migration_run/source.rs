@@ -1,6 +1,8 @@
 //! The approved manifest and the snapshot files that it lists.
 
-use crate::migration_plan::{Namespace, NamespaceType, StoredFile, Support, sha256};
+use crate::migration_plan::{
+    Findings, Namespace, NamespaceType, Store, StoredFile, Support, repositories, sha256,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,6 +18,8 @@ struct Document {
     format_version: u32,
     source: SourceInstance,
     stores: Vec<Store>,
+    #[serde(default)]
+    repositories: Vec<repositories::Repository>,
     namespaces: Vec<Namespace>,
     projects: Vec<Project>,
     findings: Vec<Finding>,
@@ -32,12 +36,6 @@ pub(crate) struct Finding {
 #[derive(Deserialize)]
 struct SourceInstance {
     source_instance: String,
-}
-
-#[derive(Deserialize)]
-struct Store {
-    #[serde(default)]
-    files: Vec<StoredFile>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -111,7 +109,7 @@ pub(crate) struct Input {
 }
 
 impl Source {
-    pub fn read(manifest: &Path, approved: &str, snapshot: &Path) -> Result<Self> {
+    pub async fn read(manifest: &Path, approved: &str, snapshot: &Path) -> Result<Self> {
         let content = crate::import_inventory::read_limited(manifest)?;
         let manifest_sha256 = sha256(&content);
         ensure!(
@@ -124,7 +122,7 @@ impl Source {
             "unsupported manifest version {}",
             document.format_version
         );
-        Ok(Self {
+        let source = Self {
             manifest: content,
             instance: document.source.source_instance,
             manifest_sha256,
@@ -142,11 +140,57 @@ impl Source {
             root: snapshot.canonicalize().context("open snapshot directory")?,
             files: document
                 .stores
-                .into_iter()
-                .flat_map(|store| store.files)
-                .map(|file| (file.path.clone(), file))
+                .iter()
+                .flat_map(|store| &store.files)
+                .map(|file| (file.path.clone(), file.clone()))
                 .collect(),
-        })
+        };
+        source
+            .verify_repositories(&document.stores, &document.repositories)
+            .await?;
+        Ok(source)
+    }
+
+    /// Recompute the graph even for a newly approved digest. This must precede schema setup.
+    async fn verify_repositories(
+        &self,
+        stores: &[Store],
+        approved: &[repositories::Repository],
+    ) -> Result<()> {
+        for file in self
+            .files
+            .values()
+            .filter(|file| repositories::is_bundle(&file.path))
+        {
+            self.verify(file)?;
+        }
+        for id in self.projects.keys() {
+            let path = format!("projects/{id}/lfs");
+            if self.has_directory(&path) {
+                self.directory(&path)?;
+            }
+        }
+        let mut findings = Findings::default();
+        let actual = repositories::inspect(
+            &self.root,
+            stores,
+            self.projects
+                .iter()
+                .map(|(id, project)| (*id, &project.records))
+                .collect(),
+            &mut findings,
+        )
+        .await;
+        if let Some(code) = findings.blocked_code() {
+            anyhow::bail!(
+                "repository graph failed preflight ({code}). Check the snapshot with plan-migration"
+            );
+        }
+        ensure!(
+            actual == approved,
+            "repository graph differs from the approved manifest. Repeat plan-migration with the frozen snapshot"
+        );
+        Ok(())
     }
 
     pub fn has_directory(&self, path: &str) -> bool {

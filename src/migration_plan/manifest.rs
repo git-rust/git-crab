@@ -20,6 +20,8 @@ pub(crate) struct Manifest<'a> {
     stores: &'a [Store],
     namespaces: Vec<Namespace>,
     projects: Vec<PlannedProject>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<super::repositories::Repository>,
     /// Everything the operator still has to decide or do. A blocked plan has no manifest.
     pub findings: Vec<Finding>,
 }
@@ -92,6 +94,7 @@ impl<'a> Manifest<'a> {
             stores: capture.stores(),
             namespaces: inventory.namespaces.into_values().collect(),
             projects,
+            repositories: Vec::new(),
             findings: Vec::new(),
         }
     }

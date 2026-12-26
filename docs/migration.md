@@ -478,6 +478,12 @@ List the inputs in `capture.json` before running `plan-migration`. Include the i
 | `schedules.ndjson` | Schedule exports with mapped owners. Use mode 0600 for this snapshot. Schedules remain disabled. |
 | `ci-history.ndjson`, `ci-history-files/`, optional `pipeline-variables.json` | Terminal pipelines, job files and private historical variables. The coordinator preserves schedule, pipeline and job IDs. |
 
+When the capture lists project bundles, `plan-migration` unpacks them one at a time into private temporary directories. Provide Git and enough temporary space for the largest unpacked bundle. The private manifest records the Gitaly location, project ID, repository type, default branch, branch and tag object IDs, reachable object count and LFS OIDs with sizes. It includes annotated tag objects and scans all reachable history, including deleted files. Supply each project's LFS objects in `lfs/aa/bb/FULL_OID`, even when projects share the same OID.
+
+Create full SHA-1 bundles from the frozen source, with any object pools available when creating the bundles. Each bundle must pass `git fsck --strict` after unpacking into an empty repository. Supply a unique default branch for project HEAD. The coordinator blocks incremental bundles, private refs (including review-only refs), unsupported object formats and empty project bundles. Reconcile private history separately, without making private refs public. Use the standalone bare repository importer for empty projects. A wiki needs a single `main` branch and a snippet needs a single branch. Neither supports LFS.
+
+A capture with only storage archives can still produce an inventory plan. Before running the coordinator, repeat `plan-migration` with the actual project bundles and approve the new digest. Every `run-migration` invocation, including `--plan`, verifies those files and recomputes the repository graph before opening the target database. Older manifests without this graph require a new plan.
+
 Use the formats described in the individual importer sections. If the manifest declares a supported type but lacks the required export, inspect `remaining` in the report. A missing companion file, an unexpected byte change or a conflicting target stops the run. Prepare a corrected snapshot and a new approved manifest on a clean target when the inputs must change.
 
 ```sh
