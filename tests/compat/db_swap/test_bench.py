@@ -1,4 +1,5 @@
 """Orchestration and safety checks. No Docker daemon or network required."""
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -10,7 +11,92 @@ import client
 import compare
 import exchange
 import lab
+import scope
 import upstream
+
+
+class ContractScope(unittest.TestCase):
+    def setUp(self):
+        plan = scope.read(scope.HERE / "cases.json")
+        self.runs = {name: {"phase": phase, "started": phase == "seed", "cases": {}}
+                     for phase, targets in compare.PAIRS.items() for name in targets}
+        self.data = {"ce": lab.PIN, "image": lab.IMAGE, "version": "19.6.2", "source_dirty": False, "schemas": "offline",
+                     "gitcrab": "a" * 40, "binary_sha256": "b" * 64, "expected": plan, "runs": self.runs}
+
+    @staticmethod
+    def response(status=200):
+        return {"kind": "rest", "ok": True, "status": status, "headers": {},
+                "body": {"description": "private-fixture-body"}}
+
+    def test_reviewed_case_map_and_inventory(self):
+        # Even a blocked replay needs its original route assignments. Review changes alongside the workload.
+        mapping = scope.read(scope.HERE / "rest-cases.json")
+        canonical = json.dumps(mapping, sort_keys=True).encode()
+        self.assertEqual(hashlib.sha256(canonical).hexdigest(),
+                         "8d665755cf5d90e1cfa6b23a4b51c37214d100d98d27d00ff1cd820e8f480ea6")
+        self.assertEqual({name: len(set(cases) & mapping.keys()) for name, cases in self.data["expected"].items()},
+                         {"seed": 58, "replay": 50})
+        self.assertEqual({kind: len(keys) for kind, keys in scope.catalog().items()},
+                         {"rest": 1544, "graphql_operations": 991, "graphql_roots": 953,
+                          "qa": 368, "page_entry": 358, "web_state": 145})
+
+    def test_inventory_and_multiple_roles(self):
+        for name in ("ce", "rust"):
+            self.runs[name]["cases"].update({"auth.owner": self.response(), "auth.reader": self.response()})
+        self.runs["rust"]["cases"]["auth.reader"]["status"] = 403
+        self.data["passed"] = True
+        index = scope.assess(self.data)
+        self.assertEqual(index["inventory"]["rest"], 1544)
+        self.assertNotIn("private-fixture-body", json.dumps(index))
+        seed = index["phases"]["seed"]
+        self.assertEqual(seed["observed_routes"], 1)
+        self.assertEqual(seed["routes_with_failures"], 1)
+        self.assertEqual(seed["rest_cases"]["passed"], 1)
+        self.assertEqual(seed["rest_cases"]["failed"], 1)
+        self.assertNotIn("GET /user", seed["without_paired_response"])
+        self.assertEqual(len(seed["without_paired_response"]), 1543)
+        replay = index["phases"]["replay"]
+        self.assertEqual(replay["observed_routes"], 0)
+        self.assertGreater(replay["rest_cases"]["blocked"], 0)
+
+    def test_incomplete_pairs_do_not_count(self):
+        for name in ("ce", "rust"):
+            self.runs[name]["cases"].update({"auth.owner": self.response(), "auth.reader": self.response(),
+                                             "auth.invalid": self.response(), "auth.guest": self.response()})
+        self.runs["ce"]["cases"]["auth.reader"] = {"kind": "skip"}
+        del self.runs["ce"]["cases"]["auth.guest"]
+        self.runs["rust"]["cases"]["auth.owner"]["status"] = 0
+        self.runs["rust"]["cases"]["auth.invalid"] = {"kind": "check", "ok": True}
+        seed = scope.assess(self.data)["phases"]["seed"]
+        self.assertEqual(seed["observed_routes"], 0)
+        self.assertEqual(seed["rest_cases"]["incomplete"], 2)
+        self.assertEqual(seed["rest_cases"]["skipped"], 1)
+        self.assertGreater(seed["rest_cases"]["missing"], 0)
+
+    def test_replay_does_not_imply_seed_coverage(self):
+        mapping = scope.read(scope.HERE / "rest-cases.json")
+        case = next(name for name in self.data["expected"]["replay"] if name in mapping)
+        for name in ("B", "C"):
+            self.runs[name].update(started=True, cases={case: self.response()})
+        index = scope.assess(self.data)["phases"]
+        self.assertEqual(index["replay"]["observed_routes"], 1)
+        self.assertEqual(index["seed"]["observed_routes"], 0)
+
+    def test_mismatched_pin_plan_and_unsupported_cases(self):
+        for key, value in (("image", "other"), ("source_dirty", True), ("expected", {}), ("ce", "x"),
+                           ("version", "19.6.1"), ("gitcrab", "main"), ("binary_sha256", "")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                scope.assess({**self.data, key: value})
+        self.runs["ce"]["cases"]["unmapped"] = self.response()
+        with self.assertRaises(ValueError):
+            scope.assess(self.data)
+
+    def test_duplicate_keys_are_rejected(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "run.json"
+            path.write_text('{"ce": {"status": 201, "status": 200}}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                scope.read(path)
 
 
 class Orchestration(unittest.TestCase):

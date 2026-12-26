@@ -25,6 +25,19 @@ The optional `SWAP_CE_SOURCE` must point to a clean GitLab FOSS checkout at `1d6
 
 The exit code is 0 for passing scenarios and comparisons, 1 for failed or incomplete comparisons and 2 for invalid arguments or setup failures. Inspect startup evidence and errors for every run. Do not retry into a previous output directory.
 
+## Review coverage offline
+
+Run `python3 -B tests/compat/db_swap/scope.py "$OUT/results.json" > "$OUT/scope.json"` from the same
+checkout. This requires the pinned CE image metadata, clean GitCrab build metadata and matching plan.
+The index links REST cases to the CE route catalog by HTTP method and normalized path in
+`rest-cases.json`. Update this map when adding HTTP cases. Multiple roles or outcomes for one route
+count once per phase. A route with any failed pair stays flagged even when other roles pass.
+Missing responses, skipped cases, transport errors and blocked swaps never count as paired responses.
+
+A successful command means the index was generated. Consult `compat_report.md` for the actual
+comparison. Paired responses exercise only the recorded inputs. The separate GraphQL, page, UI state
+and QA inventory sizes are context only. They do not measure executed scenarios or overall parity.
+
 ## Isolation and phases
 
 1. **A — clean installations.** Create one auto-removed, digest-pinned GitLab CE 19.6.2 container with random loopback HTTP and SSH ports. Verify the image ID and embedded release. The CE application uses the bundled PostgreSQL server and Gitaly. GitCrab uses a separate PostgreSQL cluster on a private Unix socket, an empty directory for bare repositories and separate loopback ports. The root account in Omnibus and a local GitCrab administrator provision two ordinary users and disposable PATs through the same REST endpoints. The clients then run sequentially as group owner, Reporter, outsider and guest.
