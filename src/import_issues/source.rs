@@ -265,6 +265,7 @@ pub(super) struct Issue {
 
 #[derive(Deserialize)]
 struct ExportedStateEvent {
+    source_commit: Option<String>,
     id: i64,
     issue_id: i64,
     user_id: i64,
@@ -274,6 +275,8 @@ struct ExportedStateEvent {
 
 #[derive(Serialize)]
 pub(super) struct StateEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_commit: Option<String>,
     pub author: Actor,
     pub state: String,
     pub created_at: DateTime<Utc>,
@@ -292,7 +295,7 @@ fn state_events(
         // Only a record enriched from the same source snapshot can attest to all three.
         if raw.get("id").is_none()
             || raw.get("issue_id").is_none()
-            || raw.get("source_commit") != Some(&Value::Null)
+            || raw.get("source_commit").is_none()
             || raw.get("source_merge_request_id") != Some(&Value::Null)
             || !raw["merge_request_id"].is_null()
             || !raw["epic_id"].is_null()
@@ -301,6 +304,21 @@ fn state_events(
         {
             let source_id = raw["id"].as_i64().map(|id| id.to_string());
             skips.unsupported(Object::IssueStateEvents, source_id, "incomplete_provenance");
+            continue;
+        }
+        if !raw["source_commit"].is_null()
+            && (raw["state"] != "closed"
+                || !raw["source_commit"].as_str().is_some_and(|sha| {
+                    sha.len() == 40
+                        && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                        && sha.bytes().any(|b| b != b'0')
+                }))
+        {
+            skips.unsupported(
+                Object::IssueStateEvents,
+                raw["id"].as_i64().map(|id| id.to_string()),
+                "ambiguous_commit_origin",
+            );
             continue;
         }
         let row: ExportedStateEvent = serde_json::from_value(raw)?;
@@ -319,6 +337,7 @@ fn state_events(
         events.insert(
             row.id,
             StateEvent {
+                source_commit: row.source_commit.map(|sha| sha.to_ascii_lowercase()),
                 author: actor(users, row.user_id)?,
                 state: row.state,
                 created_at: row.created_at,
