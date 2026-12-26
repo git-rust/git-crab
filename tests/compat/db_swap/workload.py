@@ -89,6 +89,7 @@ def project(client, ids, phase):
     def ci_disabled(row):
         return row.get("builds_access_level") == "disabled" and row.get("jobs_enabled") is False
 
+    creation_ok = True
     if phase == "seed":
         created = record(client, "groups.create", "POST", "/groups", expect=(201,),
                          body={"name": GROUP, "path": GROUP, "visibility": "private"})
@@ -115,13 +116,14 @@ def project(client, ids, phase):
             "auto_devops_enabled": False, "builds_access_level": "disabled",
         })
         identity(client, ids, phase, "projects.id", created.get("id"))
+        creation_ok = ci_disabled(created)
     path = "/projects/" + quote(FULL_PATH, safe="")
     detail = record(client, "projects.read", "GET", path)
     pid = detail.get("id")
     valid = (positive(pid) and pid == ids.get("projects.id") and detail.get("visibility") == "private"
              and detail.get("path_with_namespace") == FULL_PATH)
     client.check("projects.private", valid)
-    disabled = ci_disabled(detail) and (phase == "replay" or ci_disabled(created))
+    disabled = creation_ok and ci_disabled(detail)
     client.api("projects.anonymous", "GET", path, actor="guest", expect=(404,))
     if not valid or not disabled:
         client.check("projects.ci.disabled", disabled)
