@@ -888,6 +888,12 @@ pub(super) async fn edit(
                 )
                 .into());
             }
+            if closed_retarget != Some(true) {
+                input
+                    .options
+                    .refresh_closing_candidates(&mut tx, &repo, &review, closed_retarget.is_some())
+                    .await?;
+            }
             sqlx::query(
                 "UPDATE reviews SET updated_at=greatest(updated_at,clock_timestamp()),
                     updated_by_id=(SELECT api_id FROM accounts WHERE username=$2) WHERE id=$1",

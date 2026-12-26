@@ -195,6 +195,8 @@ impl Options {
                     .await
                     .map_err(internal)?;
             }
+            edit.refresh_closing_candidates(conn, &repo, &review, self.target.is_some())
+                .await?;
             metadata
                 .apply(conn, project, review.iid, &repo.actor)
                 .await?;
