@@ -309,6 +309,52 @@ fn issue_discussion_resolution_persists_for_every_reply() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn private_mr_reports_null_head_pipeline_to_members_when_ci_is_disabled() {
+    with_project(|owner, reader, project| {
+        let settings = owner.put(project, json!({"builds_access_level":"disabled"}));
+        assert_eq!(settings["builds_access_level"], "disabled");
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        assert_eq!(mr.get("head_pipeline"), Some(&Value::Null));
+        reader.expect("GET", &path, None, 404);
+        let id = reader.get("/api/v4/user")["id"].as_i64().unwrap();
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":id,"access_level":20}),
+        );
+        reader.post(&format!("{path}/notes"), json!({"body":"Review note"}));
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            let row = owner.put(&path, json!({"state_event":event}));
+            assert_eq!(row["state"], state);
+            assert_eq!(row.get("head_pipeline"), Some(&Value::Null));
+            assert_eq!(reader.get(&path).get("head_pipeline"), Some(&Value::Null));
+        }
+        for actor in [owner, reader] {
+            assert_eq!(actor.get(&format!("{path}/pipelines")), json!([]));
+            for _ in 0..2 {
+                let row = actor.get(&path);
+                assert_eq!(row["iid"], mr["iid"]);
+                assert_eq!(row.get("head_pipeline"), Some(&Value::Null));
+            }
+        }
+        owner.expect("DELETE", &format!("{project}/members/{id}"), None, 204);
+        reader.expect("GET", &path, None, 404);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn snippet_comments_and_discussions_share_visibility_and_storage() {
     with_project(|api, other, project| {
         let snippet=api.post(&format!("{project}/snippets"), json!({
