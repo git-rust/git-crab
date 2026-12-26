@@ -785,3 +785,53 @@ fn feature_flags_settings_enforce_current_role_and_privileged_changes() {
         assert_eq!(owner.put(&path, role("developer")), role("developer"));
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn feature_flags_user_lists_are_project_scoped_and_follow_management_permissions() {
+    project("", |owner, member, p| {
+        let list = format!("{p}/feature_flags_user_lists");
+        let body = json!({"name":"testers","user_xids":"blue,red"});
+        member.expect("GET", &list, None, 403);
+        assert_eq!(owner.get(&list), json!([]));
+        owner.put(
+            &format!("{p}/members/{}", member.get("/api/v4/user")["id"]),
+            json!({"access_level":30}),
+        );
+        let created = member.post(&list, body.clone());
+        assert_eq!(created["iid"], 1);
+        assert_eq!(created["project_id"], owner.get(p)["id"]);
+        assert_eq!(created["user_xids"], "blue,red");
+        assert_eq!(
+            owner.get(&format!("{list}?search=testers")),
+            json!([created])
+        );
+        assert_eq!(owner.get(&format!("{list}?search=missing")), json!([]));
+        owner.expect("POST", &list, Some(body.clone()), 400);
+        let item = format!("{list}/{}", created["iid"]);
+        for invalid in ["duplicate,duplicate", "one,,two", "one, two"] {
+            owner.expect("PUT", &item, Some(json!({"user_xids":invalid})), 400);
+        }
+        let other = owner.post("/api/v4/projects", json!({"name":"other"}));
+        let other_list = format!("/api/v4/projects/{}/feature_flags_user_lists", other["id"]);
+        owner.expect("GET", &format!("{other_list}/1"), None, 404);
+        let independent = owner.post(&other_list, body.clone());
+        assert_eq!(independent["iid"], 1);
+        assert_ne!(independent["id"], created["id"]);
+        let edit = json!({"user_xids":"blue,green"});
+        let setting = format!("{p}/feature_flags_settings");
+        owner.put(&setting, json!({"minimum_role":"maintainer"}));
+        member.expect("GET", &item, None, 403);
+        member.expect("PUT", &item, Some(edit.clone()), 403);
+        member.expect("DELETE", &item, None, 403);
+        assert_eq!(owner.get(&item), created);
+        let saved = owner.put(&item, edit.clone());
+        assert_eq!(saved["user_xids"], "blue,green");
+        assert_eq!(owner.get(&item), saved);
+        assert_eq!(owner.put(&item, edit), saved);
+        owner.expect("DELETE", &item, None, 204);
+        owner.expect("GET", &item, None, 404);
+        assert_eq!(owner.post(&list, body)["iid"], 2);
+        assert_eq!(owner.get(&format!("{other_list}/1")), independent);
+    });
+}

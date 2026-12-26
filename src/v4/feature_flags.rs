@@ -19,8 +19,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
+mod user_lists;
+
 pub(super) fn routes() -> Router<App> {
-    Router::new().route(
+    Router::new().merge(user_lists::routes()).route(
         "/projects/{id}/feature_flags_settings",
         get(settings).put(update_settings),
     )
@@ -29,6 +31,8 @@ pub(super) fn routes() -> Router<App> {
 #[derive(Clone, Copy)]
 enum Action {
     Read,
+    ReadLists,
+    Manage,
     UpdateSettings,
 }
 
@@ -48,7 +52,7 @@ async fn authorized(
         return Err(issues::forbidden());
     }
     access::lock_token(&mut tx, &ctx.actor, &token).await?;
-    if matches!(action, Action::UpdateSettings) {
+    if matches!(action, Action::UpdateSettings | Action::Manage) {
         lifecycle::writable(&mut tx, ctx.project.id).await?;
     }
     // Serialize setting changes with authorization of every operation they govern.
@@ -64,6 +68,9 @@ async fn authorized(
         .await
         .map_err(internal)?
         .ok_or_else(missing)?;
+    if matches!(action, Action::Manage | Action::ReadLists) && !minimum.allows(role) {
+        return Err(issues::forbidden());
+    }
     if matches!(action, Action::UpdateSettings) {
         let privileged = matches!(minimum, OverrideRole::Owner | OverrideRole::NoOneAllowed);
         if role < Permission::Maintain || (privileged && role != Permission::Manage) {
