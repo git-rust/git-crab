@@ -275,7 +275,8 @@ pub(super) fn verify(source: &Path) {
                 assert_eq!(saved[field], expected[field]);
             }
             assert_eq!(saved["author"]["username"], PEER);
-            assert_eq!(saved["closed_by"]["username"], PEER);
+            let closer = if name == "moved-first" { PEER } else { "owner" };
+            assert_eq!(saved["closed_by"]["username"], closer);
             for field in ["created_at", "updated_at", "closed_at"] {
                 assert_eq!(date(&saved[field]), date(&expected[field]));
             }
@@ -299,13 +300,25 @@ pub(super) fn verify(source: &Path) {
             } else {
                 check_discussion(actor, &path, address, note);
             }
-            let events = owner.get(&format!("{issue}/resource_state_events"));
+            let history = format!("{issue}/resource_state_events");
+            let events = owner.get(&history);
             assert_eq!(events.as_array().unwrap().len(), 1);
             assert_eq!(events[0]["state"], "closed");
-            assert_eq!(events[0]["user"]["username"], PEER);
+            assert_eq!(events[0]["user"]["username"], closer);
+            assert_eq!(events[0]["user"]["id"], saved["closed_by"]["id"]);
             assert_eq!(events[0]["resource_id"], saved["id"]);
-            assert_eq!(events[0].get("source_commit"), Some(&Value::Null));
+            let origin = &expected["resource_state_events"][0]["source_commit"];
+            assert_eq!(origin.is_null(), closer == PEER);
+            assert_eq!(events[0].get("source_commit"), Some(origin));
             assert_eq!(events[0].get("source_merge_request_id"), Some(&Value::Null));
+            let detail = format!("{history}/{}", events[0]["id"]);
+            assert_eq!(owner.get(&detail), events[0]);
+            outside.expect("GET", &detail, None, 404);
+            if blocked {
+                actor.expect("GET", &detail, None, 403);
+            } else {
+                assert_eq!(actor.get(&detail), events[0]);
+            }
             assert_eq!(
                 date(&events[0]["created_at"]),
                 date(&expected["resource_state_events"][0]["created_at"])
@@ -375,6 +388,7 @@ pub(super) fn verify(source: &Path) {
     println!("\nCE_IMPORT restored");
     println!("\nCE_IMPORT issue-planning");
     println!("\nCE_IMPORT issue-discussions");
+    println!("\nCE_IMPORT commit-closure");
     assert_eq!(account(&restored, "active"), mapping);
     import(&restored, root, false);
     observe(&restored, root, true);

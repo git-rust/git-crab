@@ -754,8 +754,14 @@ are removed before the candidate starts. A cleanup failure stops the run.
 
 The [fixture](../deploy/ce_import.py) exports one ordinary account with
 `scripts/export-accounts.sql` before and after the administrator blocks it.
-Two private projects have distinct confidential issues with the same IID,
-each with a manual closure and an internal note by that account. Each issue
+Two private projects have distinct confidential issues with the same IID
+and an internal note by that account. The author closes the first issue
+manually. The administrator pushes a commit through the CE Commits API
+to the second project's default branch using `Closes #<iid>`. The job
+waits for both the closed issue and its state event. It checks the
+closing user and the exact commit SHA against the branch tip, CE REST
+and SQL. This scenario transfers the event origin only. The repositories
+are outside the scope of this issue import. Each issue
 has a project label and a project milestone. The milestones share an IID
 but have distinct titles and IDs. The first project also supplies a Generic
 package with a known payload. All records come from this disposable source.
@@ -776,10 +782,11 @@ The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
 test. The [additional checks](../tests/server/import_accounts/ce.rs) run
 only with the private fixture directory supplied by this workflow. The
-workflow requires eight checkpoints covering a missing package file,
+workflow requires nine checkpoints covering a missing package file,
 active access, blocked access, stale inventory replay, independent restore,
-restored issue assignments, internal discussion addresses and replay on
-the restored copy. At every checkpoint that reads issues, the owner opens
+restored issue assignments, internal discussion addresses, commit closure
+and replay on the restored copy. At every checkpoint that reads issues,
+the owner checks the manual and commit closure event details and opens
 the original CE discussion ID under the mapped project and issue IID.
 The author must see the same note until blocked. The outsider must never
 gain access. Before any replay can replace records,
