@@ -108,9 +108,9 @@ const CREATOR: &str = "LEFT JOIN accounts u ON u.api_id=m.created_by_id AND NOT 
 
 // The project membership check grants access to the direct source only.
 // Do not disclose a group bot's display name to readers outside its private group.
-fn accounts() -> String {
+fn select_members(tail: std::fmt::Arguments<'_>) -> String {
     format!(
-        "a.api_id AS id,a.username,coalesce(a.display_name,a.username) AS name,
+        "SELECT a.api_id AS id,a.username,coalesce(a.display_name,a.username) AS name,
          u.api_id AS creator_id,u.username AS creator_username,
          CASE WHEN u.resource_bot AND NOT EXISTS (
              SELECT FROM resource_token_bots b LEFT JOIN namespaces n ON n.id=b.namespace_id
@@ -119,7 +119,8 @@ fn accounts() -> String {
                  OR EXISTS(SELECT FROM namespace_membership h WHERE h.namespace_id=n.id AND h.actor=$3))
          ) THEN '****' ELSE coalesce(u.display_name,u.username) END AS creator_name,
          CASE WHEN NOT u.resource_bot THEN {PUBLIC_EMAIL} END AS creator_email,
-         coalesce(u.login_locked_until>statement_timestamp(),false) AS creator_locked"
+         coalesce(u.login_locked_until>statement_timestamp(),false) AS creator_locked,
+         {tail}"
     )
 }
 
@@ -157,20 +158,20 @@ pub(super) async fn list(
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
-    let account = accounts();
-    let members: Vec<Member> = sqlx::query_as(&format!(
-        "SELECT {account},{CREATED_AT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at
+    let sql = select_members(format_args!(
+        "{CREATED_AT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at
         {FROM} {DIRECT} {CREATOR} {filter}
         ORDER BY a.username LIMIT $4 OFFSET $5"
-    ))
-    .bind(project.id)
-    .bind(query)
-    .bind(actor)
-    .bind(i64::from(page.size))
-    .bind(page.offset() as i64)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(internal)?;
+    ));
+    let members: Vec<Member> = sqlx::query_as(&sql)
+        .bind(project.id)
+        .bind(query)
+        .bind(actor)
+        .bind(i64::from(page.size))
+        .bind(page.offset() as i64)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     page.response(
         &app.origin,
@@ -194,18 +195,18 @@ pub(super) async fn get(
     let project = find_from_connection(&mut *tx, &actor, &id, PROJECT_MEMBERSHIP).await?;
     let level = scope.level();
     let all = scope.0;
-    let account = accounts();
-    let member: Member = sqlx::query_as(&format!(
-        "SELECT {account},{CREATED_AT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at
+    let sql = select_members(format_args!(
+        "{CREATED_AT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at
         {FROM} {DIRECT} {CREATOR} WHERE p.id=$1 AND {level} IS NOT NULL AND a.api_id=$2"
-    ))
-    .bind(project.id)
-    .bind(user)
-    .bind(actor)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(internal)?
-    .ok_or_else(missing)?;
+    ));
+    let member: Member = sqlx::query_as(&sql)
+        .bind(project.id)
+        .bind(user)
+        .bind(actor)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(member.json(&app)))
 }
@@ -387,18 +388,18 @@ async fn modify(
     let out = if deleted {
         None
     } else {
-        let account = accounts();
-        let row: Member = sqlx::query_as(&format!(
-            "SELECT {account},m.created_at,m.expires_at,forge_project_member_level(m.role) AS access_level
+        let sql = select_members(format_args!(
+            "m.created_at,m.expires_at,forge_project_member_level(m.role) AS access_level
              FROM members m JOIN accounts a ON a.username=m.username
              {CREATOR} WHERE m.project_id=$1 AND a.api_id=$2"
-        ))
-        .bind(ctx.project.id)
-        .bind(uid)
-        .bind(&ctx.actor)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
+        ));
+        let row: Member = sqlx::query_as(&sql)
+            .bind(ctx.project.id)
+            .bind(uid)
+            .bind(&ctx.actor)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
         Some(Json(row.json(app)))
     };
     tx.commit().await.map_err(internal)?;
