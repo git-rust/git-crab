@@ -1,0 +1,80 @@
+use super::{Api, GitAccount, Postgres, serve};
+use serde_json::{Value, json};
+
+fn with_project(check: impl FnOnce(Api<'_>, Api<'_>, &str)) {
+    let root = tempfile::tempdir().unwrap();
+    let postgres = Postgres::start(root.path());
+    let (_app, base) = serve(postgres.forge(), root.path());
+    let owner = GitAccount::create(&postgres, root.path(), &base, "owner");
+    let other = GitAccount::create(&postgres, root.path(), &base, "reader");
+    let owner = Api::new(&base, &owner);
+    let other = Api::new(&base, &other);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"reactions","visibility":"private"}),
+    );
+    check(owner, other, &format!("/api/v4/projects/{}", project["id"]));
+}
+
+fn react(api: Api<'_>, path: &str, kind: &str, target: &Value) -> String {
+    assert_eq!(api.get(path), json!([]));
+    let payload = json!({"name":"tada"});
+    let award = api.post(path, payload.clone());
+    assert_eq!(award["name"], "tada");
+    assert_eq!(award["awardable_type"], kind);
+    assert_eq!(award["awardable_id"], *target);
+    let item = format!("{path}/{}", award["id"]);
+    assert_eq!(api.get(&item), award);
+    api.expect("POST", path, Some(payload), 404);
+    assert_eq!(api.get(path), json!([award]));
+    item
+}
+
+fn remove(api: Api<'_>, path: &str, item: &str) {
+    api.expect("DELETE", item, None, 204);
+    api.expect("GET", item, None, 404);
+    assert_eq!(api.get(path), json!([]));
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
+fn issue_comment_reactions_follow_the_parent_and_internal_note_permissions() {
+    with_project(|owner, other, project| {
+        let issues = format!("{project}/issues");
+        let issue = owner.post(&issues, json!({"title":"Review the text"}));
+        let other_issue = owner.post(&issues, json!({"title":"Other"}));
+        let root = format!("{issues}/{}", issue["iid"]);
+        let notes = format!("{root}/notes");
+        let note = owner.post(&notes, json!({"body":"Checked the text"}));
+        let hidden = owner.post(&notes, json!({"body":"Private","internal":true}));
+        let path = format!("{notes}/{}/award_emoji", note["id"]);
+        let private = format!("{notes}/{}/award_emoji", hidden["id"]);
+        let parent = format!("{root}/award_emoji");
+        let parent_item = react(owner, &parent, "Issue", &issue["id"]);
+        let item = react(owner, &path, "Note", &note["id"]);
+        let wrong = format!(
+            "{issues}/{}/notes/{}/award_emoji",
+            other_issue["iid"], note["id"]
+        );
+        owner.expect("GET", &wrong, None, 404);
+        owner.expect("POST", &wrong, Some(json!({"name":"heart"})), 404);
+        other.expect("GET", &item, None, 404);
+        let id = other.get("/api/v4/user")["id"].clone();
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":id,"access_level":10}),
+        );
+        assert_eq!(other.get(&item), owner.get(&item));
+        other.expect("DELETE", &item, None, 401);
+        let secret = react(owner, &private, "Note", &hidden["id"]);
+        other.expect("GET", &private, None, 404);
+        other.expect("GET", &secret, None, 404);
+        other.expect("POST", &private, Some(json!({"name":"heart"})), 404);
+        owner.put(&root, json!({"confidential":true}));
+        other.expect("GET", &item, None, 404);
+        other.expect("POST", &path, Some(json!({"name":"heart"})), 404);
+        remove(owner, &private, &secret);
+        remove(owner, &path, &item);
+        remove(owner, &parent, &parent_item);
+    });
+}

@@ -273,6 +273,8 @@ mod work_items_native;
 
 #[path = "server/project_boards.rs"]
 mod project_boards;
+#[path = "server/reactions.rs"]
+mod reactions;
 #[path = "server/release_assets.rs"]
 mod release_assets;
 #[path = "server/run_migration.rs"]
