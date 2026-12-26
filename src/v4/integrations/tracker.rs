@@ -5,6 +5,7 @@ use crate::{
     v4::{
         self, Project,
         input::{Input, WriteResult},
+        parameter_error,
         web_repository::markdown,
     },
     web::escape,
@@ -296,7 +297,7 @@ pub(super) fn routes() -> Router<App> {
 
 #[derive(Deserialize)]
 struct Markdown {
-    text: String,
+    text: Option<String>,
     project: Option<String>,
     #[serde(default, deserialize_with = "crate::v4::boolean")]
     gfm: bool,
@@ -306,13 +307,16 @@ async fn render(
     State(app): State<App>,
     headers: HeaderMap,
     Input(input): Input<Markdown>,
-) -> WebResult<Response> {
+) -> WriteResult<Response> {
     let actor = access::READ_API_REQUEST
         .scope((), v4::viewer(&app, &headers))
         .await?;
     if actor.is_empty() {
-        return Err(WebError(StatusCode::UNAUTHORIZED, "401 Unauthorized"));
+        return Err(WebError(StatusCode::UNAUTHORIZED, "401 Unauthorized").into());
     }
+    let Some(text) = input.text else {
+        return Err(parameter_error("text is missing").into());
+    };
     let mut tracker = None;
     let mut project_id = None;
     if let Some(path) = input.project {
@@ -322,7 +326,7 @@ async fn render(
             tracker = load(&app, &project).await?;
         }
     }
-    let html = markdown::render_tracked(&input.text, project_id, tracker.as_ref());
+    let html = markdown::render_tracked(&text, project_id, tracker.as_ref());
     let mut response = super::private(json!({"html":html}));
     *response.status_mut() = StatusCode::CREATED;
     Ok(response)

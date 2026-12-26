@@ -148,6 +148,8 @@ mod lfs;
 mod lfs_import;
 #[path = "server/lfs_locks.rs"]
 mod lfs_locks;
+#[path = "server/markdown_api.rs"]
+mod markdown_api;
 #[path = "server/membership_expiry_acl.rs"]
 mod membership_expiry_acl;
 #[path = "server/package_recovery.rs"]
@@ -168,6 +170,8 @@ mod repository_api;
 mod repository_operations;
 #[path = "server/restore_interruption.rs"]
 mod restore_interruption;
+#[path = "server/todo_filters.rs"]
+mod todo_filters;
 #[path = "server/transfer_recovery.rs"]
 mod transfer_recovery;
 #[path = "server/transport/mod.rs"]
