@@ -137,6 +137,36 @@ fn pagination(value: &Value, out: &mut Vec<Value>) -> Result<(), &'static str> {
     Ok(())
 }
 
+// Match the two namespace errors and personal defaults checked by E8's
+// project-queries.cjs. Field resolvers may finish in either order.
+fn preferences_result(reply: &Value, actor_id: i64, revoked: bool) -> Result<Value, &'static str> {
+    if revoked {
+        let errors = reply["errors"].as_array().ok_or("wrong_denial")?;
+        let fields = ["workItemPreferences", "workItemPreferencesWithType"];
+        if errors.len() != fields.len()
+            || !fields.iter().all(|field| {
+                errors.iter().any(|error| {
+                    error["message"] == DENIED && error["path"] == json!(["currentUser", field])
+                })
+            })
+        {
+            return Err("wrong_denial");
+        }
+    } else if reply.get("errors").is_some() {
+        return Err("unexpected_graphql_errors");
+    }
+    let expected = json!({"currentUser":{
+        "id":format!("gid://gitlab/User/{actor_id}"), "userPreferences":{"workItemsDisplaySettings":{}},
+        "workItemPreferences":null, "workItemPreferencesWithType":null
+    }});
+    if reply["data"] != expected {
+        return Err("wrong_visibility");
+    }
+    Ok(
+        json!({"data":{"currentUser":"present"},"error":revoked.then_some("preferences_denied"),"pagination":[]}),
+    )
+}
+
 fn query_result(
     name: &str,
     reply: &Value,
@@ -203,6 +233,54 @@ fn paired_browser_runs_reject_absent_and_short_bundles() {
     assert_eq!(Bundle::load(None, false).queries.len(), 2);
     assert!(std::panic::catch_unwind(|| Bundle::load(None, true)).is_err());
     assert!(std::panic::catch_unwind(|| Bundle::load(Some(b"[]".to_vec()), true)).is_err());
+}
+
+#[test]
+fn browser_preferences_require_both_denials_and_the_actors_own_defaults() {
+    let mut reply = json!({"data":{"currentUser":{
+        "id":"gid://gitlab/User/17", "userPreferences":{"workItemsDisplaySettings":{}},
+        "workItemPreferences":null, "workItemPreferencesWithType":null
+    }}});
+    let owner = preferences_result(&reply, 17, false).unwrap();
+    assert_eq!(owner["error"], Value::Null);
+    assert!(preferences_result(&reply, 17, true).is_err());
+    reply["errors"] = json!([
+        {"message":DENIED,"path":["currentUser","workItemPreferencesWithType"]},
+        {"message":DENIED,"path":["currentUser","workItemPreferences"]}
+    ]);
+    let report = preferences_result(&reply, 17, true).unwrap();
+    assert_eq!(
+        report,
+        json!({"data":{"currentUser":"present"},"error":"preferences_denied","pagination":[]})
+    );
+    assert!(preferences_result(&reply, 17, false).is_err());
+    assert!(preferences_result(&reply, 18, true).is_err());
+    let mut one = reply.clone();
+    one["errors"].as_array_mut().unwrap().pop();
+    assert!(preferences_result(&one, 17, true).is_err());
+    let mut extra = reply.clone();
+    extra["errors"]
+        .as_array_mut()
+        .unwrap()
+        .push(reply["errors"][0].clone());
+    assert!(preferences_result(&extra, 17, true).is_err());
+    for (path, value) in [
+        ("/errors/0/path", reply["errors"][1]["path"].clone()),
+        ("/errors/1/message", json!("other")),
+        (
+            "/data/currentUser/workItemPreferences",
+            json!({"displaySettings":{}}),
+        ),
+        (
+            "/data/currentUser/workItemPreferencesWithType",
+            json!({"sort":"PRIVATE"}),
+        ),
+        ("/data/currentUser/userPreferences", Value::Null),
+    ] {
+        let mut invalid = reply.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(preferences_result(&invalid, 17, true).is_err());
+    }
 }
 
 #[test]
@@ -423,7 +501,11 @@ impl ExpectedDiff<'_> {
                 "title":"Fixture review","sourceBranch":"topic"}]}),
             "wrong GraphQL blob matches for a ready diff"
         );
-        assert_eq!(by_file("README.md"), json!({"count":0,"nodes":[]}));
+        assert_eq!(
+            by_file("README.md"),
+            json!({"count":0,"nodes":[]}),
+            "unchanged path matched a ready diff"
+        );
     }
 }
 
@@ -483,13 +565,39 @@ fn exercise(
         head: change["id"].as_str().unwrap(),
     };
     let review_path = format!("{path}/merge_requests/{}", expected.iid);
+    let full_path = &project["path_with_namespace"];
+    let week_ago =
+        chrono::DateTime::<chrono::Utc>::from(SystemTime::now() - Duration::from_secs(7 * 86400));
+    let by_file = |actor: &NamedTempFile, file: &str| {
+        api(
+            base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({
+                "query": "query($fullPath: ID!, $file: String!, $since: Time!) {
+                    project(fullPath: $fullPath) {
+                        id
+                        mergeRequests(state: opened, targetBranches: [\"main\"],
+                            blobPath: $file, createdAfter: $since) {
+                            count nodes { id title sourceBranch }
+                        }
+                    }
+                }",
+                "variables":{"fullPath":full_path,"file":file,"since":week_ago.to_rfc3339()}
+            })),
+            200,
+        )
+    };
     let began = Instant::now();
     let elapsed = expected
         .wait(
             Duration::from_secs(45),
             || {
                 api(base, &review_path, peer, "GET", None, 404);
-                let denied = project_query(base, peer, project, "id");
+                // Check the same blob selection for the outsider on every poll.
+                // Only the owner's REST snapshot determines readiness.
+                let denied = by_file(peer, "example.txt");
                 assert!(denied.get("errors").is_none());
                 assert_eq!(denied["data"].get("project"), Some(&Value::Null));
                 api(base, &review_path, owner, "GET", None, 200)
@@ -502,29 +610,9 @@ fn exercise(
         "\nCE_CASE diff.ready\nREST merge request diff ready in {} ms",
         elapsed.as_millis()
     );
-    let full_path = &project["path_with_namespace"];
-    let week_ago =
-        chrono::DateTime::<chrono::Utc>::from(SystemTime::now() - Duration::from_secs(7 * 86400));
     expected.check_blobs(|file| {
-        let reply = api(
-            base,
-            "/api/graphql",
-            owner,
-            "POST",
-            Some(json!({
-                "query": "query($fullPath: ID!, $file: String!, $since: Time!) {
-                    project(fullPath: $fullPath) {
-                        mergeRequests(state: opened, targetBranches: [\"main\"],
-                            blobPath: $file, createdAfter: $since) {
-                            count nodes { id title sourceBranch }
-                        }
-                    }
-                }",
-                "variables":{"fullPath":full_path,"file":file,"since":week_ago.to_rfc3339()}
-            })),
-            200,
-        );
-        assert!(reply.get("errors").is_none(), "{reply}");
+        let reply = by_file(owner, file);
+        assert!(reply.get("errors").is_none());
         reply["data"]["project"]["mergeRequests"].clone()
     });
     println!("\nCE_CASE diff.blobs");
@@ -601,14 +689,22 @@ fn exercise(
                 Some(json!({"query":op["query"],"variables":variables,"operationName":name})),
                 200,
             );
-            let result = query_result(name, &reply, &baseline, role == "revoked", ce)
-                .unwrap_or_else(|error| {
-                    // Report the index and a fixed query_result category even if
-                    // one of the private captures later fails to complete.
-                    println!("\nGQL_REJECT {} {error}", rows.len() + 1);
-                    failures.push((name, role, error));
-                    json!({"error":error})
-                });
+            let revoked = role == "revoked";
+            let result = if name == "getUserWorkItemsPreferences" {
+                let actor_id = api(base, "/api/v4/user", actor, "GET", None, 200)["id"]
+                    .as_i64()
+                    .expect("missing actor id");
+                preferences_result(&reply, actor_id, revoked)
+            } else {
+                query_result(name, &reply, &baseline, revoked, ce)
+            }
+            .unwrap_or_else(|error| {
+                // Report the index and a fixed query_result category even if
+                // one of the private captures later fails to complete.
+                println!("\nGQL_REJECT {} {error}", rows.len() + 1);
+                failures.push((name, role, error));
+                json!({"error":error})
+            });
             rows.push(json!({"name":name,"role":role,"variables":shape,"result":result}));
         }
     }
@@ -1056,4 +1152,34 @@ fn diff_readiness_does_not_accept_an_empty_blob_result() {
     let (expected, ready) = diff_fixture();
     assert!(expected.ready(&ready));
     expected.check_blobs(|_| json!({"count":0,"nodes":[]}));
+}
+
+#[test]
+fn diff_readiness_rejects_a_ready_response_at_the_deadline() {
+    let (expected, ready) = diff_fixture();
+    let clock = std::cell::Cell::new(Duration::ZERO);
+    let timeout = Duration::from_secs(1);
+    let error = expected
+        .wait(
+            timeout,
+            || {
+                clock.set(timeout);
+                ready.clone()
+            },
+            || clock.get(),
+            |_| panic!("the late response must end polling"),
+        )
+        .unwrap_err();
+    assert!(error.contains("timed out"));
+}
+
+#[test]
+#[should_panic(expected = "unchanged path matched a ready diff")]
+fn diff_readiness_rejects_matches_on_the_unchanged_path() {
+    let (expected, ready) = diff_fixture();
+    assert!(expected.ready(&ready));
+    expected.check_blobs(|_| {
+        json!({"count":1,"nodes":[{"id":"gid://gitlab/MergeRequest/6",
+            "title":"Fixture review","sourceBranch":"topic"}]})
+    });
 }

@@ -14,11 +14,13 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
+
+mod changes_count;
 
 #[derive(Clone, sqlx::FromRow)]
 pub(super) struct Row {
@@ -45,6 +47,7 @@ pub(super) struct Row {
     pub(super) iid: i64,
     pub(super) title: String,
     pub(super) description: String,
+    description_is_null: bool,
     pub(super) author: String,
     pub(super) author_id: i64,
     author_bot: bool,
@@ -69,7 +72,7 @@ const COLUMNS: &str = "EXISTS(SELECT FROM review_activity a WHERE a.review_id=r.
     EXISTS(SELECT FROM gitlab_review_approvals a WHERE a.review_id=r.id) AS has_imported_approvals,(SELECT p.api_id FROM review_sources s JOIN projects p ON p.id=s.source_project_id WHERE s.review_id=r.id) AS source_api_id, h.review_id IS NOT NULL AS historical,
     h.squash_sha AS historical_squash_sha,h.merge_sha AS historical_merge_sha,h.head_sha AS historical_head,h.merged_at AS historical_merged_at,timestamps.retarget_diff_refs,r.remove_source_branch,r.squash,forge_ready_title(r.title)<>r.title AS draft,r.id,r.api_id,r.iid,r.title,r.description,r.author,r.author_id,r.source_branch,r.target_branch,r.created_at,timestamps.updated_at,r.milestone,r.labels,r.assignee_id,r.assignee_name,assignee_user.display_name AS assignee_display_name,
     (SELECT resource_bot FROM accounts WHERE api_id=r.author_id) AS author_bot,
-    timestamps.time_estimate,
+    timestamps.time_estimate,timestamps.description_is_null,
     (SELECT coalesce(sum(t.time_spent),0)::int FROM timelogs t WHERE t.review_id=r.id) AS total_time_spent,
     (SELECT count(*) FROM review_comments WHERE review_id=r.id) AS user_notes_count,
     (SELECT count(*) FROM review_awards WHERE review_id=r.api_id AND name='thumbsup') AS upvotes,
@@ -119,7 +122,7 @@ impl Row {
             "time_stats":super::graphql::time_tracking::Stats::totals(self.time_estimate, self.total_time_spent),
             "user_notes_count":self.user_notes_count,"upvotes":self.upvotes,"downvotes":self.downvotes,
             "reviewers":reviewers.iter().collect::<Vec<_>>(),"squash":self.squash,"squash_on_merge":project.squash_option.effective(self.squash),"force_remove_source_branch":self.remove_source_branch,"draft":self.draft,"work_in_progress":self.draft,"labels":self.labels,"assignee":assignee,"assignees":assignee.iter().collect::<Vec<_>>(),"id":self.api_id,"iid":self.iid,"project_id":project.api_id,"source_project_id":self.source_api_id.unwrap_or(project.api_id),
-            "target_project_id":project.api_id,"milestone":self.milestone.clone().map(|m|super::milestones::body(app,project,m)),"title":self.title,"description":self.description,
+            "target_project_id":project.api_id,"milestone":self.milestone.clone().map(|m|super::milestones::body(app,project,m)),"title":self.title,"description":(!self.description_is_null).then_some(&self.description),
             "source_branch":self.source_branch,"target_branch":self.target_branch,"created_at":self.created_at,"updated_at":self.updated_at,
             "merge_when_pipeline_succeeds":self.auto_merge_enabled(),
             "task_completion_status":super::graphql::TaskCompletionStatus::from_description(&self.description),
@@ -131,9 +134,57 @@ impl Row {
         }
         body
     }
+    async fn accepted_by(
+        &self,
+        app: &App,
+        project: &Project,
+        repo: &Repo,
+    ) -> WebResult<Option<(DateTime<Utc>, Value)>> {
+        // Match the visibility rules for a resource bot that created a membership.
+        type Event = (
+            DateTime<Utc>,
+            i64,
+            String,
+            String,
+            Option<String>,
+            bool,
+            bool,
+        );
+        let event: Option<Event> = sqlx::query_as(&format!(
+            "SELECT a.created_at,u.api_id,u.username,
+                    CASE WHEN u.resource_bot AND NOT EXISTS (
+                        SELECT FROM resource_token_bots b LEFT JOIN namespaces n ON n.id=b.namespace_id
+                        WHERE b.username=u.username AND (b.project_id=$2 OR n.visibility='public'
+                            OR (n.visibility='internal' AND forge_can_read_internal($3))
+                            OR EXISTS(SELECT FROM namespace_membership h
+                                      WHERE h.namespace_id=n.id AND h.actor=$3))
+                    ) THEN '****' ELSE coalesce(u.display_name,u.username) END,
+                    CASE WHEN NOT u.resource_bot THEN {} END,u.blocked,
+                    coalesce(u.login_locked_until>statement_timestamp(),false)
+             FROM review_activity a JOIN accounts u ON u.username=a.actor
+             WHERE a.review_id=$1 AND a.action='accepted'",
+            super::profiles::PUBLIC_EMAIL
+        ))
+        .bind(self.id)
+        .bind(project.id)
+        .bind(&repo.actor)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?;
+        Ok(
+            event.map(|(at, id, username, name, email, blocked, locked)| {
+                let mut user =
+                    super::profiles::public_account(app, id, &username, name, email, blocked);
+                user["locked"] = Value::Bool(locked);
+                (at, user)
+            }),
+        )
+    }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {
         let status = self.status(app, repo).await?;
-        let Json(mut body) = self.detail_at(app, project, repo, &status).await?;
+        let Json(mut body) = self
+            .render_detail(app, project, repo, &status, true)
+            .await?;
         // This is the access of the viewer to the target branch, even for a closed MR.
         let can_merge = !repo.actor.is_empty()
             && !self.historical
@@ -149,7 +200,41 @@ impl Row {
             .fetch_one(&app.db)
             .await
             .map_err(internal)?;
+        if status.archive.is_none() {
+            // The merge endpoint loads its row before publishing. Read the accepted
+            // event after settlement, as for the GraphQL mergedAt field.
+            let accepted = if status.state == "merged" {
+                self.accepted_by(app, project, repo).await?
+            } else {
+                None
+            };
+            let merged_at = accepted.as_ref().map(|(at, _)| *at);
+            // An open import need not have an archive or a local creator event.
+            // There is no separate scheduled merge user on a native request.
+            if self.native_opened || accepted.is_some() {
+                let actor = accepted.map_or(Value::Null, |(_, user)| user);
+                body["merged_by"] = actor.clone();
+                body["merge_user"] = actor;
+            }
+            let stamp = merged_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true));
+            body["merged_at"] = json!(stamp);
+        }
         body["user"] = json!({"can_merge":can_merge});
+        // Reporter and higher can read pipeline metadata even when internal CI
+        // is disabled. A missing pipeline must not change who can read an object.
+        if body.get("head_pipeline").is_none()
+            && self.native_opened
+            && !self.historical
+            && self.source_api_id.is_none_or(|id| id == project.api_id)
+            && !repo.actor.is_empty()
+            && project.code_visible()
+            && project
+                .direct_level
+                .max(project.group_level)
+                .is_some_and(|level| level >= 20)
+        {
+            body["head_pipeline"] = Value::Null;
+        }
         Ok(Json(body))
     }
     pub(super) async fn status(&self, app: &App, repo: &Repo) -> WebResult<reviews::Status> {
@@ -162,12 +247,48 @@ impl Row {
         )
         .await
     }
+    async fn latest_closer(&self, app: &App, anonymous: bool) -> WebResult<Value> {
+        // The last state event, not the last close, determines whether the actor still applies.
+        type Actor = (i64, String, String, Option<String>, bool, bool);
+        let actor: Option<Actor> = sqlx::query_as(&format!(
+            "SELECT u.api_id,u.username,
+                    CASE WHEN u.resource_bot AND $2 THEN '****' ELSE coalesce(u.display_name,u.username) END,
+                    {} AS public_email,u.blocked,
+                    coalesce(u.login_locked_until>statement_timestamp(),false)
+             FROM (SELECT author,action FROM resource_events
+                   WHERE review_id=$1 AND kind='state' ORDER BY id DESC LIMIT 1) e
+             JOIN accounts u ON u.username=e.author WHERE e.action='closed'",
+            super::profiles::PUBLIC_EMAIL
+        ))
+        .bind(self.api_id)
+        .bind(anonymous)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?;
+        let Some((id, username, name, email, blocked, locked)) = actor else {
+            return Ok(Value::Null);
+        };
+        let mut user = super::profiles::public_account(app, id, &username, name, email, blocked);
+        user["locked"] = Value::Bool(locked);
+        Ok(user)
+    }
+
     pub(super) async fn detail_at(
         &self,
         app: &App,
         project: &Project,
         repo: &Repo,
         status: &reviews::Status,
+    ) -> WebResult<Json<Value>> {
+        self.render_detail(app, project, repo, status, false).await
+    }
+    async fn render_detail(
+        &self,
+        app: &App,
+        project: &Project,
+        repo: &Repo,
+        status: &reviews::Status,
+        include_count: bool,
     ) -> WebResult<Json<Value>> {
         let mut body = self.json(
             app,
@@ -180,6 +301,13 @@ impl Row {
         );
         self.add_references(&mut body, project, None);
         body["author"]["bot"] = json!(self.author_bot);
+        if self.native_opened && status.archive.is_none() {
+            body["closed_by"] = if status.state == "closed" {
+                self.latest_closer(app, repo.actor.is_empty()).await?
+            } else {
+                Value::Null
+            };
+        }
         body["subscribed"] = json!(
             super::notifications::subscribed(
                 &app.db,
@@ -229,7 +357,14 @@ impl Row {
                 json!({"base_sha":h.base_sha,"head_sha":h.head_sha,"start_sha":h.start_sha});
         } else {
             body["closed_at"] = json!(status.closed_at(repo).await?);
+            // Fallback refs can refer to an unprepared push. Count only a saved version.
+            if include_count {
+                body["changes_count"] = Value::Null;
+            }
             if let Some(snapshot) = reviews::versions::current(&app.db, self.id, status).await? {
+                if include_count {
+                    body["changes_count"] = json!(changes_count::get(repo, &snapshot).await);
+                }
                 body["sha"] = json!(snapshot.head_sha);
                 body["diff_refs"] = json!(snapshot);
             } else if let Some(snapshot) = self
@@ -248,7 +383,18 @@ impl Row {
                 body["diff_refs"] = snapshot.clone();
             }
         }
-        body["should_remove_source_branch"] = json!(status.source_removed.is_some());
+        // The merge-time choice is optional and distinct from the creation preference.
+        // Before a native merge there is no removal receipt to report.
+        body["should_remove_source_branch"] = if self.native_opened
+            && status.archive.is_none()
+            && self.source_api_id.is_none_or(|id| id == project.api_id)
+            && !self.auto_merge_enabled()
+            && matches!(status.state, "open" | "closed")
+        {
+            json!(status.source_removed)
+        } else {
+            json!(status.source_removed.is_some())
+        };
         if let Some(head) = status.revisions.as_ref().map(|refs| &refs.head) {
             let projects = pipeline_projects(app, &repo.actor, project, self).await?;
             let pipeline = find_head_pipeline(app, &projects, self, head).await?;
@@ -323,7 +469,7 @@ pub(super) async fn detail(
         result => result?,
     };
     let (project, repo) = super::open_repository(&app, actor, project)?;
-    full_detail(&app, &project, &repo, iid, query.include_rebase_in_progress).await
+    full_detail(&app, &project, &repo, iid, Some(query)).await
 }
 
 // Sample the rebase before resolving the diff, so a completed poll sees the
@@ -335,7 +481,7 @@ async fn full_detail(
     project: &Project,
     repo: &Repo,
     iid: i64,
-    include_rebase_in_progress: bool,
+    query: Option<DetailOptions>,
 ) -> WebResult<Json<Value>> {
     #[derive(sqlx::FromRow)]
     struct Detail {
@@ -343,6 +489,7 @@ async fn full_detail(
         row: Row,
         rebase_pending: bool,
         rebase_failed: bool,
+        first_contribution: Option<bool>,
     }
 
     let detail: Detail = sqlx::query_as(&format!(
@@ -351,18 +498,32 @@ async fn full_detail(
             CASE WHEN b.failed THEN NOT EXISTS(
                 SELECT FROM resource_events e WHERE e.review_id=r.api_id AND e.kind='state'
                 AND e.action IN ('closed','merged') AND e.created_at>=b.queued_at
-            ) ELSE false END AS rebase_failed
+            ) ELSE false END AS rebase_failed,
+            CASE WHEN $3 THEN NOT EXISTS (
+                SELECT FROM reviews prior
+                WHERE prior.project_id=r.project_id AND prior.author=r.author AND prior.id<>r.id
+                  AND (prior.imported_state='merged' OR EXISTS (
+                      SELECT FROM review_activity accepted
+                      WHERE accepted.review_id=prior.id AND accepted.action='accepted'))
+            ) END AS first_contribution
          {FROM} LEFT JOIN review_rebases b ON b.review_id=r.id
          WHERE r.project_id=$1 AND r.iid=$2"
     ))
     .bind(project.id)
     .bind(iid)
+    .bind(query.is_some())
     .fetch_optional(&app.db)
     .await
     .map_err(internal)?
     .ok_or_else(super::issues::item_missing)?;
     let Json(mut body) = detail.row.detail(app, project, repo).await?;
-    if include_rebase_in_progress {
+    // Only detail GETs request this field. Merged requests use a frozen metric in CE.
+    if let Some(first) = detail.first_contribution
+        && matches!(body["state"].as_str(), Some("opened" | "closed"))
+    {
+        body["first_contribution"] = json!(first);
+    }
+    if query.is_some_and(|options| options.include_rebase_in_progress) {
         body["rebase_in_progress"] = json!(detail.rebase_pending);
     }
     let failed = detail.rebase_failed && body["state"] == "opened";
@@ -633,11 +794,29 @@ pub(super) async fn changes(
         result => result,
     }
 }
+
+pub(super) struct CreateInput(pub(super) reviews::NewReview);
+impl<S: Send + Sync> FromRequest<S> for CreateInput {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        if super::input::is_form(&request) {
+            let NestedInput(input) =
+                NestedInput::<reviews::NewReview>::from_request(request, state).await?;
+            return Ok(Self(input));
+        }
+        let Json(input) = Json::<reviews::V4ReviewJson>::from_request(request, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        Ok(Self(input.into_review()))
+    }
+}
+
 pub(super) async fn create(
     State(app): State<App>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    NestedInput(input): NestedInput<reviews::NewReview>,
+    CreateInput(input): CreateInput,
 ) -> WebResult<(StatusCode, Json<Value>)> {
     let (_, repo) = repository(&app, &headers, &id).await?;
     let (_, digest) = crate::access::authenticated_v4(&app.db, &headers).await?;
@@ -645,11 +824,13 @@ pub(super) async fn create(
     let (project, target_repo) = readable_repository(&app, &headers, &target.to_string()).await?;
     Ok((
         StatusCode::CREATED,
-        full_detail(&app, &project, &target_repo, review.iid, false).await?,
+        full_detail(&app, &project, &target_repo, review.iid, None).await?,
     ))
 }
 #[derive(Deserialize)]
 pub(super) struct Change {
+    #[serde(default, deserialize_with = "super::present")]
+    description: Option<Option<String>>,
     #[serde(flatten)]
     options: reviews::ReviewEdit,
     #[serde(flatten)]
@@ -752,8 +933,11 @@ pub(super) async fn edit(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, iid)): Path<(String, i64)>,
-    NestedInput(input): NestedInput<Change>,
+    NestedInput(mut input): NestedInput<Change>,
 ) -> Result<Json<Value>, EditError> {
+    if let Some(value) = input.description.take() {
+        input.options.set_description(value);
+    }
     let ((project, repo), edit_digest) = if input.target_branch.is_some()
         || input.metadata.requested()
         || input.milestone_id.is_some()
@@ -914,7 +1098,7 @@ pub(super) async fn edit(
             return Err(bad_request("Supply a state change or metadata changes separately").into());
         }
     }
-    Ok(full_detail(&app, &project, &repo, iid, false).await?)
+    Ok(full_detail(&app, &project, &repo, iid, None).await?)
 }
 
 #[derive(Default, Deserialize)]

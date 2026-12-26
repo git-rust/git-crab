@@ -280,6 +280,8 @@ impl Issue {
         // API::Entities::Issue omits the client-specific user_permissions extension.
         let path = format!("{}/{}", ctx.project.owner, ctx.project.name);
         let mut body = self.entity(app, &path, ctx.project.api_id);
+        // CE's presenter returns null when no Service Desk sender is stored.
+        body["service_desk_reply_to"] = Value::Null;
         body["task_completion_status"] = json!(
             super::graphql::TaskCompletionStatus::from_description(&self.description)
         );
@@ -292,6 +294,10 @@ impl Issue {
             } else {
                 "0 of 0 checklist items completed"
             });
+        }
+        // CE only reads a stored severity for incidents.
+        if self.issue_type != "incident" {
+            body["severity"] = json!("UNKNOWN");
         }
         // Within the issue's own project, no namespace or project prefix is needed.
         let references = &mut body["references"];

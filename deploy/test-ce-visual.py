@@ -1,5 +1,6 @@
 """Offline negative controls for isolated visual evidence. No accounts or containers."""
 from contextlib import contextmanager, redirect_stdout
+import base64
 import hashlib
 from io import StringIO
 import json
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 from PIL import Image
 
@@ -103,6 +105,31 @@ class VisualEvidence(unittest.TestCase):
         self.assertFalse(gaps[1]["measured"])
         self.assertFalse(gaps[2]["same_navigation"])
         self.assertFalse(gaps[3]["forge_passed"])
+        self.assertEqual([gap["forge_check"] for gap in gaps],
+                         ["unknown-render", "no-browser-document", "deep-link-mismatch", "unknown-journey"])
+
+    def test_issue_compares_render_click_and_reopen_without_publishing_private_values(self):
+        with self.change(side="ce") as doc:
+            doc["results"][5].update(result="stock-shell-mismatch", missing=[PRIVATE])
+        with self.change("journeys", "ce") as doc:
+            doc["results"][1].update(result="missing-link-or-content", failed_step=PRIVATE)
+        with self.change("journeys") as doc:
+            doc["results"][1].update(destination=PRIVATE, deep_link_destination=PRIVATE)
+        view, journey = self.measure()
+        self.assertEqual((view["page"], view["ce_check"], view["forge_check"]),
+                         ("issue", "stock-shell-mismatch", "observed"))
+        self.assertEqual((journey["flow"], journey["ce_check"], journey["forge_check"]),
+                         ("open-issue", "missing-link-or-content", "unexpected-destination"))
+
+    def test_failed_http_status_is_not_a_render_even_when_other_screen_is_missing(self):
+        with self.change(side="ce") as doc:
+            doc["results"][0].pop("image")
+            doc["results"][0].update(result="no-browser-document", status=404)
+        with self.change() as doc:
+            doc["results"][0]["status"] = 503
+        gap, = self.measure()
+        self.assertFalse(gap["ce_rendered"] or gap["forge_rendered"] or gap["measured"])
+        self.assertEqual(gap["forge_check"], "http-error")
 
     def test_link_targets_require_real_fixture_identifiers(self):
         for key in ("issue", "merge_request"):
@@ -144,6 +171,44 @@ class VisualEvidence(unittest.TestCase):
             else:
                 self.assertFalse(gaps)
 
+    def drawer(self, **fields):
+        value = {"iid": "1", "full_path": "rollbackpeer/interface-parity", "id": 37} | fields
+        payload = base64.b64encode(json.dumps(value, separators=(",", ":")).encode()).decode()
+        query = urlencode({"sort": "created_date", "state": "opened", "first_page_size": 20, "show": payload})
+        return "/rollbackpeer/interface-parity/-/work_items?" + query
+
+    def test_issue_drawer_requires_a_verified_id_and_exact_matching_url(self):
+        for side in ("ce", "forge"):
+            with self.change("journeys", side) as doc:
+                row = doc["results"][1]
+                row.update(issue_api_id=37, destination=self.drawer(), deep_link_destination=self.drawer())
+        self.assertFalse(self.measure())
+        with self.change("journeys", "forge") as doc:
+            row = doc["results"][1]
+            row.update(issue_api_id=39, destination=self.drawer(id=39), deep_link_destination=self.drawer(id=39))
+        gap, = self.measure()
+        self.assertTrue(gap["ce_passed"] and gap["forge_passed"])
+        self.assertEqual((gap["ce_check"], gap["forge_check"]), ("issue-drawer", "issue-drawer"))
+        self.assertFalse(gap["same_navigation"] or gap["same_issue_id"])
+
+    def test_matching_wrong_drawer_targets_fail_without_exposing_url_data(self):
+        for url in (self.drawer(iid="2"), self.drawer(id=38), self.drawer(id="37"), self.drawer(full_path=PRIVATE),
+                    self.drawer(extra=PRIVATE), self.drawer() + "&show=bad", self.drawer() + "&token=" + PRIVATE,
+                    self.drawer().replace("state=opened", "state=all"), self.drawer() + "#other",
+                    self.drawer().replace("work_items", "issues"), self.drawer().split("show=")[0] + "show=bad"):
+            for side in ("ce", "forge"):
+                with self.change("journeys", side) as doc:
+                    doc["results"][1].update(issue_api_id=37, destination=url, deep_link_destination=url)
+            gap, = self.measure()
+            self.assertFalse(gap["ce_passed"] or gap["forge_passed"])
+        with self.change("journeys", "ce") as doc:
+            doc["results"][1].update(issue_api_id=None, destination=self.drawer(), deep_link_destination=self.drawer())
+        with self.change("journeys", "forge") as doc:
+            doc["results"][1].update(destination=self.drawer(), deep_link_destination=self.drawer(id=38))
+        gap, = self.measure()
+        self.assertFalse(gap["ce_passed"] or gap["forge_passed"])
+        self.assertEqual(gap["forge_check"], "deep-link-mismatch")
+
     def test_stock_navigation_compares_actual_destinations_without_printing_them(self):
         for side in ("ce", "forge"):
             with self.change("journeys", side) as doc:
@@ -154,6 +219,7 @@ class VisualEvidence(unittest.TestCase):
                 gap, = gaps
                 self.assertEqual((gap["viewport"], gap["flow"]), ("mobile", "stock-navigation"))
                 self.assertTrue(gap["ce_passed"] and gap["forge_passed"])
+                self.assertEqual((gap["ce_check"], gap["forge_check"]), ("tree-explicit-heads", "tree"))
                 self.assertFalse(gap["same_navigation"])
             else:
                 self.assertFalse(gaps)

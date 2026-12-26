@@ -1,5 +1,4 @@
 """Capture only a disposable CE fixture and replay it on a fresh native cluster."""
-from datetime import datetime
 from hashlib import file_digest
 import json
 import os
@@ -7,13 +6,16 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+from urllib.parse import quote
 
 from ce_lab import VERSION, disposable, require, run
+from ce_review_history import capture as capture_review, check_denied, milliseconds
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/debug/forge-server"
 CASE = "import_accounts::imports_account_snapshot_membership_and_restored_git_access"
-MARKERS = ("package-negative", "active", "blocked", "stale-replay", "restored", "issue-planning", "restored-replay")
+MARKERS = ("package-negative", "active", "blocked", "stale-replay", "restored", "issue-planning",
+           "issue-discussions", "commit-closure", "restored-replay")
 ACCOUNT_PASS = {
     "PASS: CE profile import, collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
     "PASS: Account import, username and email collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
@@ -42,7 +44,7 @@ SELECT json_build_object(
         WHERE x.target_type='Issue' AND x.target_id=i.id),'[]'::json),
     'notes',(SELECT json_agg(json_build_object(
         'id',n.id,'project_id',n.project_id,'noteable_id',n.noteable_id,'noteable_type',n.noteable_type,
-        'author_id',n.author_id,'note',n.note,'system',n.system,'internal',n.internal,
+        'author_id',n.author_id,'note',n.note,'system',n.system,'internal',n.internal,'discussion_id',n.discussion_id,
         'created_at',n.created_at::timestamptz,'updated_at',n.updated_at::timestamptz) ORDER BY n.id)
         FROM notes n WHERE n.project_id=i.project_id AND n.noteable_type='Issue'
         AND n.noteable_id=i.id AND NOT n.system),
@@ -64,31 +66,26 @@ def identities(active, blocked, actor):
                 and row["external"] is False and row["user_type"] == 0 and row["verified_primary_email"] is None)
 
 
-def issue_pair(rows, actor):
+def issue_pair(rows, actor, admin, closing_commit):
     require(len(rows) == 2 and rows[0]["iid"] == rows[1]["iid"] > 0)
+    require(actor != admin and isinstance(closing_commit, str)
+            and re.fullmatch("[a-f0-9]{40}", closing_commit) and closing_commit != "0" * 40)
     for key in ("project_id", "id", "title"):
         require(rows[0][key] != rows[1][key])
-    for row in rows:
-        require(row["confidential"] is True and row["author_id"] == row["closed_by_id"] == actor
-                and row["state"] == "closed")
+    for row, closer, origin in ((rows[0], actor, None), (rows[1], admin, closing_commit)):
+        require(row["confidential"] is True and row["author_id"] == actor
+                and row["closed_by_id"] == closer and row["state"] == "closed")
         note, = row["notes"]
         event, = row["resource_state_events"]
         require(note["author_id"] == actor and note["internal"] is True and note["system"] is False
                 and note["noteable_id"] == row["id"] and note["project_id"] == row["project_id"])
-        require(event["user_id"] == actor and event["state"] == "closed" and event["issue_id"] == row["id"]
-                and event["source_commit"] is None and event["source_merge_request_id"] is None
+        require(event["user_id"] == closer and event["state"] == "closed" and event["issue_id"] == row["id"]
+                and event["source_commit"] == origin and event["source_merge_request_id"] is None
                 and event["close_after_error_tracking_resolve"] is False
                 and event["close_auto_resolve_prometheus_alert"] is False)
+    require(rows[0]["notes"][0]["discussion_id"] != rows[1]["notes"][0]["discussion_id"])
     for relation in ("notes", "resource_state_events"):
         require(rows[0][relation][0]["id"] != rows[1][relation][0]["id"])
-
-
-def milliseconds(value):
-    require(isinstance(value, str))
-    date = datetime.fromisoformat(value)
-    require(date.tzinfo is not None)
-    # Match CE REST precision while retaining the SQL timestamps for import.
-    return date.replace(microsecond=date.microsecond // 1000 * 1000)
 
 
 def check_planning(row, issue, label):
@@ -136,9 +133,61 @@ def check_history(row, issue, note, events):
             require(milliseconds(saved[key]) == milliseconds(observed[key]))
 
 
+def read_discussion(path, note, owner, peer):
+    # A plain note's REST representation omits the discussion ID. Find it
+    # independently of the SQL snapshot and ignore unrelated system activity.
+    entry, = [item for item in owner(path) if any(n["id"] == note["id"] for n in item["notes"])]
+    address = entry["id"]
+    require(isinstance(address, str) and re.fullmatch("[a-f0-9]{40}", address))
+    endpoint = f"{path}/{address}"
+    for discussion in (entry, owner(endpoint), peer(endpoint)):
+        require(discussion["id"] == address and discussion["individual_note"] is True)
+        item, = discussion["notes"]
+        require(item["author"]["id"] == note["author"]["id"])
+        for key in ("id", "project_id", "noteable_id", "noteable_type", "noteable_iid", "body",
+                    "internal", "system", "created_at", "updated_at"):
+            require(item[key] == note[key])
+    return address
+
+
+def close_by_commit(owner, issue, admin, wait_for):
+    scope = f"/projects/{issue['project_id']}"
+    project = owner(scope)
+    require(project["id"] == issue["project_id"] and project["visibility"] == "private"
+            and project["path_with_namespace"] == "root/source-second" and issue["state"] == "opened")
+    branch = project["default_branch"]
+    tip = scope + "/repository/branches/" + quote(branch, safe="")
+    parent = owner(tip)["commit"]["id"]
+    message = f"Closes #{issue['iid']}"
+    commit = owner(scope + "/repository/commits", "POST", {
+        "branch": branch, "commit_message": message,
+        "actions": [{"action": "create", "file_path": "closure.txt", "content": "Done\n"}],
+    }, 201)
+    sha = commit["id"]
+    require(commit["parent_ids"] == [parent] and sha != parent and commit["title"] == message)
+    path = scope + f"/issues/{issue['iid']}"
+
+    def recorded():
+        # A successful write or a closed issue alone cannot attest to the
+        # asynchronous push handler's provenance record.
+        saved = owner(path)
+        events = owner(path + "/resource_state_events")
+        if saved["state"] == "opened" or not events:
+            return None
+        event, = events
+        require(saved["id"] == issue["id"] == event["resource_id"] and event["resource_type"] == "Issue"
+                and saved["state"] == event["state"] == "closed"
+                and saved["closed_by"]["id"] == event["user"]["id"] == admin
+                and event["source_commit"] == sha and event["source_merge_request_id"] is None
+                and owner(tip)["commit"]["id"] == sha)
+        return saved, events, sha
+
+    return wait_for(recorded, "CE commit closure event")
+
+
 def capture(directory, private, cid):
     sys.path.insert(0, str(ROOT / "tests/compat"))
-    from ci_migration_drain import PACKAGE, PAYLOAD, capture_package, smoke, wire
+    from ci_migration_drain import PACKAGE, PAYLOAD, capture_package, smoke, wait_for, wire
 
     base = private["FORGE_TEST_CE_URL"]
     require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base) and re.fullmatch("[a-f0-9]{64}", cid))
@@ -158,9 +207,11 @@ def capture(directory, private, cid):
     actor, admin = peer("/user")["id"], owner("/user")["id"]
     active = account()
     require(active["id"] == actor and active["state"] == "active" and actor != admin)
-    projects, controls = [], []
+    projects, controls, private_paths = [], [], []
+    closing_commit = None
     for label in ("first", "second"):
         project = owner("/projects", "POST", {"name": "source-" + label, "visibility": "private",
+                                             "initialize_with_readme": True,
                                              "auto_devops_enabled": False}, 201)
         projects.append(project["id"])
         scope = f"/projects/{project['id']}"
@@ -178,29 +229,43 @@ def capture(directory, private, cid):
         }, 201)
         path = scope + f"/issues/{issue['iid']}"
         note = peer(path + "/notes", "POST", {"internal": True, "body": "Private " + label}, 201)
-        peer(path, "PUT", {"state_event": "close"})
-        saved = owner(path)
+        if label == "first":
+            peer(path, "PUT", {"state_event": "close"})
+            saved, events = owner(path), owner(path + "/resource_state_events")
+        else:
+            saved, events, closing_commit = close_by_commit(owner, issue, admin, wait_for)
         internal = owner(path + f"/notes/{note['id']}")
         require(saved["id"] == issue["id"] and internal["id"] == note["id"] and internal["body"] == note["body"])
         require(saved["milestone"]["id"] == milestone["id"])
-        require(smoke.api(base, "/api/v4" + path)[0] in (401, 403, 404))
-        controls.append((path, saved, internal, owner(path + "/resource_state_events"), tag))
+        address = read_discussion(path + "/discussions", internal, owner, peer)
+        for endpoint in (path, f"{path}/discussions/{address}"):
+            require(smoke.api(base, "/api/v4" + endpoint)[0] in (401, 403, 404))
+            private_paths.append(endpoint)
+        controls.append((address, saved, internal, events, tag))
     package = f"/projects/{projects[0]}" + PACKAGE
     owner(package, "PUT", PAYLOAD, 201)
     require(peer(package, raw=True) == PAYLOAD)
     capture_package(owner, directory, projects[0], admin)
     stage("ce.active", 2)
+    review_paths = capture_review(directory, private, owner, peer, sql, projects[0], actor, admin)
+    check_denied(review_paths, lambda path: smoke.api(base, "/api/v4" + path)[0])
     require(smoke.api(base, f"/api/v4/users/{actor}/block", "Bearer " + private["QA_TOKEN"], "POST")[0]
             in (200, 201))
     blocked = account()
     identities(active, blocked, actor)
-    for path in ("/user", package, *(record[0] for record in controls)):
+    for path in ("/user", package, *private_paths):
         require(smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0] in (401, 403, 404))
+    check_denied(review_paths, lambda path: smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0])
+    # Neither rewritten head survives in a source project branch or tag.
+    # Keep these checks out of the GitCrab checkpoints and target input files.
+    print(json.dumps({"stage": "ce.review_source_only", "versions": 2, "force_pushes": 1,
+                      "manual_closures": 1, "deleted_branches": 1, "denied_reads": len(review_paths) * 2,
+                      "not_imported": {"closed_mr_inline_history": 1}}), flush=True)
     source = run(*sql, "-v", f"first={projects[0]}", "-v", f"second={projects[1]}", data=HISTORY)
     rows = [json.loads(line) for line in source.splitlines()]
-    issue_pair(rows, actor)
-    for row, project, (_, issue, note, events, tag) in zip(rows, projects, controls, strict=True):
-        require(row["project_id"] == project)
+    issue_pair(rows, actor, admin, closing_commit)
+    for row, project, (address, issue, note, events, tag) in zip(rows, projects, controls, strict=True):
+        require(row["project_id"] == project and row["notes"][0]["discussion_id"] == address)
         check_history(row, issue, note, events)
         check_planning(row, issue, tag)
     require(rows[0]["milestone"]["iid"] == rows[1]["milestone"]["iid"] > 0
@@ -210,7 +275,7 @@ def capture(directory, private, cid):
     for name, row in (("active", active), ("blocked", blocked), ("first", rows[0]), ("second", rows[1])):
         (directory / (name + ".ndjson")).write_text(json.dumps(row) + "\n")
     (directory / "owner.tsv").write_text(f"{admin}\towner\n")
-    stage("ce.blocked", 4)
+    stage("ce.blocked", 2 + len(private_paths))
 
 
 def evidence(output):
@@ -259,8 +324,8 @@ def exercise():
     require(digest() == binary and run("git", "rev-parse", "HEAD").strip() == revision
             and not run("git", "status", "--porcelain"))
     print(json.dumps(dict(result, candidate=revision, binary_sha256=binary, ce=VERSION[0], revision=VERSION[1],
-                          projects=2, issues=2, internal_notes=2, manual_closures=2,
-                          issue_label_links=2, issue_milestone_links=2, generic_files=1)))
+                          projects=2, issues=2, internal_notes=2, manual_closures=1, commit_closures=1,
+                          issue_discussions=2, issue_label_links=2, issue_milestone_links=2, generic_files=1)))
 
 
 if __name__ == "__main__":
