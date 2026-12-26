@@ -85,7 +85,8 @@ class Capture(unittest.TestCase):
                 stage(fixture(), folder)
             with self.assertRaises(ValueError):
                 stage(junit_fixture(), folder, history.JUNIT[:-1] + b"!")
-            for bad in ({"format": 2}, {"sha256": "0" * 64}, {"id": 14}, {"expires_at": None}):
+            for bad in ({"format": 2}, {"sha256": "0" * 64}, {"id": 14}, {"expires_at": None},
+                        {"expires_at": "2026-01-05T03:04:05.123456Z"}):
                 source = junit_fixture()
                 source["jobs"][0]["artifacts"][1].update(bad)
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -231,14 +232,32 @@ class Capture(unittest.TestCase):
                 return b"" if phase == "restored" and fault == "trace" else history.TRACE
             if path.endswith("/jobs"):
                 return [job | {"pipeline": pipeline}]
+            if path.endswith("/jobs/10"):
+                return job | {"pipeline": pipeline, "id": 11 if phase == "restored" and fault == "job_detail" else 10}
             self.events.append("read-" + phase)
             return pipeline | {"iid": 99} if phase == "restored" and fault == "identity" else pipeline
 
-        def api(base, path, auth, method="GET"):
-            if phase == "restored" and ((method == "GET" and path.endswith("/jobs/10") and fault == "outsider")
-                                        or (path.endswith("file_type=junit") and fault == "outsider_junit")
-                                        or (path.endswith("/play") and fault == "play")):
+        def api(base, path, auth=None, method="GET"):
+            if path == "/api/v4/user":
+                self.assertIsNotNone(auth)
+                if phase == "restored" and fault == "invalid_outsider":
+                    return 401, b""
+                if phase == "restored" and fault == "wrong_outsider":
+                    return 200, b'{"username":"owner"}'
+                return 200, b'{"username":"outsider"}'
+            unexpected = {
+                ("GET", False, ""): "outsider",
+                ("GET", False, "/artifacts?file_type=junit"): "outsider_junit",
+                ("GET", True, "/trace"): "anonymous_trace",
+                ("GET", True, "/artifacts"): "anonymous_zip",
+                ("GET", True, "/artifacts?file_type=junit"): "anonymous_junit",
+                ("POST", False, "/play"): "play",
+            }
+            key = method, auth is None, path.removeprefix("/api/v4/projects/8/jobs/10")
+            if phase == "restored" and fault and unexpected.get(key) == fault:
                 return 200, b"unexpected access"
+            if auth is None:
+                return 401, b""
             return (404, b"") if method == "GET" else (403, b"Imported CI history cannot be executed")
 
         smoke = SimpleNamespace(run=cli, api=api, cluster=lambda *_: nullcontext("fixture"),
@@ -254,7 +273,8 @@ class Capture(unittest.TestCase):
         absent = ["gone-artifacts", "gone-artifacts?file_type=junit", "trace-retained"]
         self.assertEqual(self.events, ["imported", "read-imported", "matched", "read-matched",
                                        "read-restored", "matched", "read-matched", "delete", *absent, "matched", *absent])
-        for fault in ("identity", "archive", "trace", "outsider", "play", "junit", "outsider_junit",
+        for fault in ("identity", "job_detail", "archive", "trace", "outsider", "play", "junit", "outsider_junit",
+                      "anonymous_junit", "anonymous_zip", "anonymous_trace", "invalid_outsider", "wrong_outsider",
                       "archive_expiry", "junit_expiry", "lost_lock", "released"):
             with self.subTest(fault=fault):
                 with self.assertRaises(ValueError):

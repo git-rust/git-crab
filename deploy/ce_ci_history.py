@@ -36,7 +36,8 @@ def stage_files(source, folder, project, commit, job_id, archive, trace, *, juni
             and 1 in artifacts and set(artifacts) <= {1, 2, 3, 4} and (4 in artifacts) == (junit is not None))
     if junit is not None:
         require(junit == JUNIT and artifacts[4]["format"] == 3
-                and all(artifacts[kind]["expires_at"] for kind in (1, 4)))
+                and all(artifacts[kind]["expires_at"] for kind in (1, 4))
+                and instant(artifacts[1]["expires_at"]) < instant(artifacts[4]["expires_at"]))
     for kind, file in artifacts.items():
         require(type(file["id"]) is int and file["id"] > 0 and file["store"] == 1)
         if kind == 2:
@@ -115,6 +116,18 @@ def check_deleted(api, link):
     for suffix in ("/artifacts", JUNIT_PATH):
         api(link + suffix, expected=404, raw=True)
     require(api(link + "/trace", raw=True) == TRACE)
+
+
+def check_private_reads(base, outsider, username, route, link):
+    from ci_migration_drain import smoke
+
+    # A missing or expired credential cannot establish a non-member's access.
+    auth = "Bearer " + outsider
+    status, profile = smoke.api(base, "/api/v4/user", auth)
+    require(status == 200 and json.loads(profile)["username"] == username)
+    for path in (route, link, link + "/artifacts", link + JUNIT_PATH, link + "/trace"):
+        require(smoke.api(base, "/api/v4" + path, auth)[0] == 404)
+        require(smoke.api(base, "/api/v4" + path)[0] in (401, 403, 404))
 
 
 def check_history(source, pipeline, saved_job):
@@ -203,7 +216,7 @@ proof:
                                "?artifact_type=archive&artifact_format=zip" + expiry) == 201)
         if with_junit:
             require(upload_archive(base, job["id"], claimed["token"], JUNIT,
-                                   "?artifact_type=junit&artifact_format=gzip" + expiry, junit=True) == 201)
+                                   "?artifact_type=junit&artifact_format=gzip&expire_in=4%20days", junit=True) == 201)
         code, _ = smoke.api(base, endpoint, None, "PUT", {"token": claimed["token"], "state": "success"})
         require(code in (200, 202))
         wait_for(lambda: api(path)["status"] == "success", "successful tag pipeline")
@@ -211,12 +224,17 @@ proof:
         link = scope + f"/jobs/{job['id']}"
         archive_path = link + "/artifacts"
         data = api(archive_path, raw=True)
-        require(data == stream.getvalue() and smoke.api(base, "/api/v4" + archive_path)[0] in (401, 403, 404))
+        require(data == stream.getvalue())
         trace = api(link + "/trace", raw=True)
         junit = None
         if with_junit:
             junit = api(link + JUNIT_PATH, raw=True)
-            require(smoke.api(base, "/api/v4" + link + JUNIT_PATH)[0] in (401, 403, 404))
+            detail = api(link)
+            require(detail["id"] == job["id"] and detail["pipeline"]["id"] == pipeline["id"]
+                    and detail["status"] == "success")
+            check_private_reads(base, private["QA_PEER_TOKEN"], private["QA_PEER_USERNAME"], path, link)
+        else:
+            require(smoke.api(base, "/api/v4" + archive_path)[0] in (401, 403, 404))
         locks = run("docker", "exec", "-i", cid, "gitlab-rails", "runner", "-", timeout=240,
                     data=(ROOT / "scripts/export-ci-artifact-locks.rb").read_bytes())
         files = directory / "files"
@@ -271,6 +289,7 @@ def target(directory, env, source, archive_id, archive):
             saved = wire(base, owner, route)
             saved_job, = wire(base, owner, route + "/jobs")
             check_history(source, saved, saved_job)
+            check_history(source, saved, wire(base, owner, link))
             rows = smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1", "-c",
                              "SELECT json_agg(json_build_array(a.job_id,a.file_type,a.expires_at,"
                              "p.keep_latest_artifact,forge_ci_artifacts_released(p.id))) "
@@ -280,8 +299,7 @@ def target(directory, env, source, archive_id, archive):
             check_expiry(job, json.loads(rows), "locked_artifacts" in counts)
             for suffix, payload in (("/artifacts", archive), (JUNIT_PATH, JUNIT), ("/trace", TRACE)):
                 require(wire(base, owner, link + suffix, raw=True) == payload)
-            for path in (route, link, link + "/artifacts", link + JUNIT_PATH, link + "/trace"):
-                require(smoke.api(base, "/api/v4" + path, "Bearer " + outsider)[0] == 404)
+            check_private_reads(base, outsider, "outsider", route, link)
             for path in (route + "/retry", link + "/retry", link + "/play"):
                 code, response = smoke.api(base, "/api/v4" + path, "Bearer " + owner, "POST")
                 require(code == 403 and b"Imported CI history cannot be executed" in response)
@@ -351,7 +369,7 @@ def exercise():
         env = {"HOME": work, "TMPDIR": work, "PATH": os.environ["PATH"], "FORGE_BIN": str(BINARY),
                "NO_PROXY": "*", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                "GIT_TERMINAL_PROMPT": "0", "LANG": "C.UTF-8"}
-        with disposable(project_runner=True, with_container=True) as (private, cid):
+        with disposable(peer=True, project_runner=True, with_container=True) as (private, cid):
             source, archive_id, archive = capture(Path(work), private, cid, env, with_junit=True)
         counts = target(Path(work), env, source, archive_id, archive)
     require(digest() == binary and run("git", "rev-parse", "HEAD").strip() == revision

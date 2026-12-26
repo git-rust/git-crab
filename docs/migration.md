@@ -799,7 +799,8 @@ is an independent manual workflow on `main`. Its
 regression to pass. It creates a private branch and tag with the same name
 on different commits in a fresh pinned CE lab. The coordinator client
 claims one job and uploads a known trace, ZIP archive and gzip JUnit
-report. The archive and report each have a three-day expiry. No external
+report. The archive expires after three days and the report after four.
+Their distinct timestamps make swapped or collapsed expiry dates visible. No external
 runner, shell executor or user-supplied script runs. The job compares the API
 payloads with the SQL snapshot, captures the Git bundle and records
 the installed artifact lock codes. An unarchived trace is reported to
@@ -809,7 +810,10 @@ The target must reject the missing ZIP in read-only preflight, accept
 the complete capture and leave job and delivery counts unchanged in
 both checks. The workflow verifies one imported job, the original
 project, pipeline and job URLs, tag SHA, trace, ZIP and JUnit bytes,
-outsider denial and rejection of retries and manual execution. It compares
+outsider denial and rejection of retries and manual execution. On both
+servers, a signed-in non-member must be able to read their own profile and
+receive 404 for the private pipeline, job, ZIP, report and trace. Anonymous
+reads of those five resources must return 401, 403 or 404. The driver compares
 each file's expiry with the original SQL snapshot. The job must refer
 to the correct pipeline and retain its status, stage, timestamps and
 artifact expiry. The driver reads the imported state before replay, then
