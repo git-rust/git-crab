@@ -765,7 +765,9 @@ The target must reject the missing ZIP in read-only preflight, accept
 the complete capture and leave job and delivery counts unchanged in
 both checks. The workflow verifies one imported job, the original
 project, pipeline and job URLs, tag SHA, trace and ZIP bytes, outsider
-denial and rejection of retries. It repeats these checks after restoring
+denial and rejection of retries. The job must refer to the correct
+pipeline and retain its status, stage, timestamps and artifact expiry.
+The workflow repeats these checks after restoring
 into a new cluster. The summary counts skipped index records separately.
 A result covers this single tag pipeline. It leaves bridges, JUnit,
 variable snapshots and production retention policies for separate runs.
