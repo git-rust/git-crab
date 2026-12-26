@@ -583,6 +583,31 @@ GitCrab encrypts values and import records with the CI key. Back up that key and
 
 After restore, compare schedule owner, ref, time zone, inputs, variables and history. Confirm that disabled schedules enqueue nothing. Enable one controlled test schedule, let it become due and verify one new pipeline on the expected SHA, the next IID and the expected job output. Check again for duplicates on the following scheduler pass.
 
+## Compare effective access
+
+Use a disposable private project in nested groups. Map anonymous, outsider, direct Guest, inherited Reporter, direct Developer, direct Maintainer, inherited Owner and blocked identities to the aliases printed by the plan. Include a normal issue with an internal note and a separate confidential issue. Preserve the baseline before changing membership, and replay the same mutations on each independent copy.
+
+```sh
+python3 scripts/compare-effective-access.py --plan
+python3 scripts/compare-effective-access.py --source ce.json --converted converted.json --restored restored.json
+```
+
+Record one JSON document per phase with `provider` set to `gitlab-foss-19.6.2` for the source and `gitcrab` for each target, plus an `observations` array. Use each plan row exactly once and add the following fields.
+
+| Field | Observation |
+| --- | --- |
+| `actual` | `allow` or `deny` based on access to the intended object. A GraphQL null can represent denial even at HTTP 200. |
+| `status` | Numeric HTTP status or Git process exit code. Investigate transport and server failures separately. |
+| `representation` | `object`, `bytes`, `html`, `dom`, `refs`, `empty`, `masked`, `denied` or `login`. For a protected tag, only classify a 400 response as denied when it identifies the protection rule. |
+| `effect` | `visible` or `hidden` for reads. For writes, verify `persisted` or `unchanged` from an independent account. |
+| `observer` | Alias of the independent reader for writes, otherwise JSON null. |
+
+Keep credentials, cookies, URLs, payloads and private client logs out of the evidence. Reuse the previously issued session, token, deploy key and LFS URL for the denial probes. Exercise protected branches and tags with both Developer and Maintainer accounts. Remove the Developer grant before a second write and retry the unchanged membership import. Expire the Guest grant and transfer the project outside the Reporter’s group. Confirm direct Maintainer access survives. On the source, check the unchanged membership export after revocation without reapplying grants.
+
+The comparator blocks incomplete coverage, unexpected access, unexplained denials, inconsistent effects and inconclusive responses. It reports status and representation differences separately. Review the provenance of each capture independently.
+
+The local `migration_rehearsal::access::compares_converted_and_independently_restored_access` server test runs these probes against real local transports, including a cookie-based web request. Set `FORGE_ACCESS_EVIDENCE_DIR` to a new directory outside the checkout to retain sanitized local rows. Use `--local --converted converted.json --restored restored.json` for that comparison. Local evidence omits rendered-browser rows. Candidate approval requires independent CE evidence and all browser observations for each phase.
+
 ## Rehearse cutover and rollback
 
 1. **Verify the restored target.** Run `verify-backup --git-fsck` and restore into a fresh PostgreSQL database and repository directory. Recheck IDs, paths, redirects, permissions, revoked credentials, Git refs, files and registry digests. Account for every skipped object. Stop if any mandatory item is missing.
