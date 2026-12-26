@@ -2,13 +2,25 @@
 # Record generated CE IDs locally. Do not retain tokens or upload URLs here.
 source "$(dirname "$0")/env.sh"
 cd "$FBASE"
+# Git probes use the project list. API probes also use the individual create
+# responses. Require all four to describe the same projects as the combined map.
+for kind in git registry ui ci; do
+    jq -ers --arg name "$E7_LABEL-$kind" --slurpfile map "$MAP" --slurpfile created "$kind.project" '
+        select(length==1 and (.[0]|length)==1 and ($created|length)==1 and
+               ($map|length)==1 and $map[0].version==1 and ($map[0].projects|length)==4)
+        | .[0] | to_entries[0] | .value as $p
+        | select($map[0].projects[.key]==$p and $p.kind==$name and ($p.path|split("/")|last)==$name and
+                 $p.id==$created[0].id and $p.path==$created[0].path_with_namespace and
+                 $p.namespace==$created[0].namespace.id)
+        | [.key,$p.id,$p.path] | @tsv' "$kind.map"
+done | cmp - projects >&2
 source_sql >links.source <<'SQL'
 SELECT json_build_object(
  'users',(SELECT json_agg(json_build_object('name',a.username,'id',a.api_id,'namespace',n.id) ORDER BY a.api_id)
           FROM accounts a JOIN namespaces n ON n.personal_owner=a.username JOIN namespace_routes r
              ON r.namespace_id=n.id AND r.full_path=n.full_path WHERE n.kind='user'),
  'keys',(SELECT json_agg(json_build_object('name',username,'id',id,'api',api_id,'title',title) ORDER BY api_id) FROM ssh_keys),
- 'projects',(SELECT json_agg(json_build_object('uuid',p.id,'path',r.full_path,'namespace',p.namespace_id) ORDER BY p.api_id)
+ 'projects',(SELECT json_agg(json_build_object('uuid',p.id,'path',r.full_path,'namespace',p.namespace_id,'api_id',p.api_id) ORDER BY p.api_id)
           FROM projects p JOIN namespace_routes r ON r.project_id=p.id AND r.full_path=p.owner||'/'||p.name),
  'release',(SELECT json_build_object('id',id,'api',api_id,'author',author,'project',project_id,'sha',commit_sha) FROM project_releases),
  'upload',(SELECT json_build_object('id',id,'owner',uploaded_by,'project',project_id) FROM project_uploads),
@@ -58,9 +70,10 @@ jq -ne --slurpfile map "$MAP" --slurpfile g group.map --slurpfile s links.source
    users:[$a.users[] |select($m.users[.name]==$b.users[.name].id)|{source:.,target:$b.users[.name]}],
    keys:[$a.keys[] |select($m.users[.name]==$b.keys[.title].user_id)|{source:.,target:$b.keys[.title].id}],
    projects:[$a.projects[] | . as $row | $m.projects[.uuid] as $p | $b.projects[$p.id|tostring] as $q |
-      select($p.path==$row.path and $p.namespace==$q.namespace and $q.path==$row.path and
+      select($p.path==$row.path and $p.api_id==$row.api_id and $p.namespace==$q.namespace and $q.path==$row.path and
+        (($p|has("project_namespace")|not) or $p.project_namespace==$q.own) and
         any($a.users[]; .namespace==$row.namespace and $b.users[.name].namespace==$q.namespace)) |
-      {source:$row,target:($p+{project_namespace:$q.own})}],
+      {source:($row|del(.api_id)),target:($p+{project_namespace:$q.own})}],
    linked:[("release","upload","snippet","board","environment","opened","version") as $k |
       {kind:$k,source:$a[$k],target:$b[$k]}]} |
   select((.users|length)==4 and (.projects|length)==4 and (.keys|length)==3 and (.issues|length)==3 and
