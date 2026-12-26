@@ -266,7 +266,11 @@ pub(super) async fn detail(
     };
     let (project, repo) = super::open_repository(&app, actor, project)?;
     find_row(&app, project.id, iid)
-        .await?
+        .await
+        .map_err(|error| match error.0 {
+            StatusCode::NOT_FOUND => super::issues::item_missing(),
+            _ => error,
+        })?
         .detail(&app, &project, &repo)
         .await
 }
