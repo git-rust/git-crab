@@ -376,6 +376,60 @@ fn merge_request(api: Api, project: &str, description: &str) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_detail_replaces_the_closer_after_reopening() {
+    with_project(|owner, author, project| {
+        let listing = format!("{project}/merge_requests");
+        let owner_id = owner.get("/api/v4/user")["id"].clone();
+        let author_id = author.get("/api/v4/user")["id"].clone();
+        assert_ne!(owner_id, author_id);
+        author.expect("GET", &listing, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":author_id,"access_level":30}),
+        );
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Guide",
+                "actions":[{"action":"create","file_path":"guide","content":"one"}]
+            }),
+        );
+        let mr = author.post(
+            &listing,
+            json!({"title":"Review","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{listing}/{}", mr["iid"]);
+        let empty = |row: &Value| assert_eq!(row.get("closed_by"), Some(&Value::Null));
+        let closed = |row: &Value, expected: &Value| {
+            assert_eq!(row["state"], "closed");
+            assert_eq!(row["closed_by"]["id"], *expected);
+            assert!(row["closed_by"]["username"].is_string());
+            assert!(row["closed_by"].get("email").is_none());
+        };
+        empty(&mr);
+        empty(&owner.get(&path));
+        closed(&owner.put(&path, json!({"state_event":"close"})), &owner_id);
+        closed(&author.get(&path), &owner_id);
+        empty(&owner.put(&path, json!({"state_event":"reopen"})));
+        empty(&author.get(&path));
+        closed(
+            &author.put(&path, json!({"state_event":"close"})),
+            &author_id,
+        );
+        closed(&owner.get(&path), &author_id);
+        owner.expect(
+            "DELETE",
+            &format!("{project}/members/{author_id}"),
+            None,
+            204,
+        );
+        author.expect("GET", &path, None, 404);
+        closed(&owner.get(&path), &author_id);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_merge_request_conflicts_follow_branch_contents() {
     with_project(|api, reader, project| {
         let commits = format!("{project}/repository/commits");
