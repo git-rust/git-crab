@@ -214,6 +214,7 @@ fn restores_imported_keys_and_enforces_usage_expiry_and_revocation_after_restore
     // Signing-only and expired keys never authenticate, even for a member.
     assert!(!ls_remote(&signing_key, &remote).status.success());
     assert!(!ls_remote(&expired_key, &remote).status.success());
+    let native = Api::new(&base, &credentials).get("/api/ssh-keys");
     let listed = Api::new(&base, &credentials)
         .get("/api/v4/user/keys")
         .as_array()
@@ -230,8 +231,18 @@ fn restores_imported_keys_and_enforces_usage_expiry_and_revocation_after_restore
             .find(|key| key["title"] == exported["title"])
             .unwrap();
         assert_eq!(listed["usage_type"], json!(usage));
+        assert!(listed.get("fingerprint").is_none());
+        let detail =
+            Api::new(&base, &credentials).get(&format!("/api/v4/user/keys/{}", listed["id"]));
+        assert_eq!(detail, *listed);
+        let original = native
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|key| key["title"] == exported["title"])
+            .unwrap();
         assert_eq!(
-            listed["fingerprint"],
+            original["fingerprint"],
             json!(format!(
                 "SHA256:{}",
                 exported["fingerprint_sha256"].as_str().unwrap()
@@ -307,4 +318,129 @@ fn restores_imported_keys_and_enforces_usage_expiry_and_revocation_after_restore
             .len(),
         2
     );
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables, Git, curl and OpenSSH"]
+async fn upgrades_fingerprint_only_keys_and_preserves_the_v4_shape() {
+    use crate::deploy_keys::{git_ssh, keypair, ssh_config_for};
+    use sqlx::{Connection, PgConnection};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = Postgres::start(root);
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut older = gitcrab_schema::migrator();
+    older.migrations.to_mut().retain(|m| m.version < 48);
+    older.run(&mut conn).await.unwrap();
+    let version: i64 =
+        sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(version, 47);
+
+    // Before 0048 only the UUID, account, title and OpenSSH fingerprint were stored.
+    let (private, public) = keypair(root, "legacy");
+    let info = checked(
+        Command::new("ssh-keygen")
+            .args(["-E", "sha256", "-lf"])
+            .arg(private.with_extension("pub")),
+    );
+    let fingerprint = std::str::from_utf8(&info)
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO accounts(username, token_digest) VALUES('owner', sha256('owner'::bytea))",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let uuid: String = sqlx::query_scalar(
+        "INSERT INTO ssh_keys(id, username, title, fingerprint)
+         VALUES(gen_random_uuid(), 'owner', 'Legacy', $1) RETURNING id::text",
+    )
+    .bind(fingerprint)
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+
+    // Use a normal write command to run the remaining migrations.
+    let token = checked(db.forge().args(["rotate-token", "owner"]));
+    let id: i64 = sqlx::query_scalar(
+        "SELECT api_id FROM ssh_keys WHERE id::text=$1 AND username='owner' AND fingerprint=$2
+         AND public_key IS NULL AND created_at IS NULL AND last_used_at IS NULL
+         AND expires_at IS NULL AND usage_type='auth_and_signing'",
+    )
+    .bind(&uuid)
+    .bind(fingerprint)
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    drop(conn);
+    let (_app, base) = serve_with_args(db.forge(), root, &["--ssh-listen", "127.0.0.1:0"]);
+    let token = std::str::from_utf8(&token).unwrap().trim();
+    let owner = GitAccount::with_token(root, &base, "owner", token);
+    let api = Api::new(&base, &owner);
+    let keys = "/api/v4/user/keys";
+    let path = format!("{keys}/{id}");
+    let mut expected = json!({
+        "id": id, "title": "Legacy", "key": null, "created_at": null,
+        "last_used_at": null, "expires_at": null, "usage_type": "auth_and_signing"
+    });
+    assert_eq!(api.get(keys), json!([expected]));
+    assert_eq!(api.get(&path), expected);
+    let native = api.get("/api/ssh-keys");
+    assert_eq!(native[0]["id"], uuid);
+    assert_eq!(native[0]["fingerprint"], fingerprint);
+    assert!(native[0]["public_key"].is_null());
+
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name": "legacy", "visibility": "private", "initialize_with_readme": true}),
+    );
+    let host = checked(
+        Command::new("ssh-keygen")
+            .args(["-y", "-f"])
+            .arg(root.join("repos/.forge-ssh-host-key")),
+    );
+    let known_hosts = root.join("known_hosts");
+    fs::write(
+        &known_hosts,
+        [b"forge-deploy-test ".as_slice(), &host].concat(),
+    )
+    .unwrap();
+    let config = ssh_config_for(&known_hosts, &private);
+    let heads = checked(git_ssh(root, &config).args([
+        "ls-remote",
+        "--heads",
+        project["ssh_url_to_repo"].as_str().unwrap(),
+    ]));
+    assert!(std::str::from_utf8(&heads).unwrap().contains("refs/heads/"));
+
+    // A verified SSH login recovers the material but cannot recover the creation time.
+    let material = |key: &str| key.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    let used = api.get(&path);
+    DateTime::parse_from_rfc3339(used["last_used_at"].as_str().unwrap()).unwrap();
+    expected["key"] = json!(material(&public));
+    expected["last_used_at"] = used["last_used_at"].clone();
+    assert_eq!(used, expected);
+    assert_eq!(api.get("/api/ssh-keys")[0]["id"], uuid);
+
+    let (_, fresh) = keypair(root, "fresh");
+    let created = api.post(keys, json!({"title":"Fresh", "key":fresh}));
+    let fresh_id = created["id"].as_i64().unwrap();
+    assert_ne!(fresh_id, id);
+    DateTime::parse_from_rfc3339(created["created_at"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        created,
+        json!({
+            "id": fresh_id, "title": "Fresh", "key": material(&fresh), "created_at": created["created_at"],
+            "last_used_at": null, "expires_at": null, "usage_type": "auth_and_signing"
+        })
+    );
+    assert_eq!(api.get(&format!("{keys}/{fresh_id}")), created);
+    assert_eq!(api.get(keys), json!([expected, created]));
 }

@@ -1,4 +1,5 @@
 """Rehearse one synthetic tag pipeline without executing any runner script."""
+from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -63,6 +64,28 @@ def receipt(source, result, action):
     require(row["action"] == action and row["source_id"] == row["target_id"] == source["id"]
             and row["jobs"] == {str(job["id"]): job["id"]} and result["skipped_junit"] == 0
             and result["skipped_metadata"] == sum(f["type"] == 2 for f in job["artifacts"]))
+
+
+def check_history(source, pipeline, saved_job):
+    """Compare the restored REST records to the CE snapshot, including nullable timestamps."""
+    def instant(value):
+        if value is None:
+            return None
+        require(isinstance(value, str))
+        date = datetime.fromisoformat(value)
+        require(date.tzinfo is not None)
+        return date
+
+    job, = source["jobs"]
+    require(pipeline["tag"] is True and saved_job["tag"] is True)
+    for key in ("project_id", "id", "iid", "sha", "ref", "status"):
+        require(source[key] == pipeline[key] == saved_job["pipeline"][key])
+    for key in ("id", "status", "name", "stage", "ref"):
+        require(saved_job[key] == job[key])
+    for key in ("created_at", "updated_at", "started_at", "finished_at"):
+        require(instant(source[key]) == instant(pipeline[key]))
+    for key in ("created_at", "started_at", "finished_at", "artifacts_expire_at"):
+        require(instant(job[key]) == instant(saved_job[key]))
 
 
 def baseline():
@@ -175,6 +198,25 @@ def target(directory, env, source, archive_id, archive):
 
     project = str(source["project_id"])
     job, = source["jobs"]
+    scope = "/projects/" + project
+    route = scope + f"/pipelines/{source['id']}"
+    link = scope + f"/jobs/{job['id']}"
+
+    def inspect(root, owner, outsider):
+        require(totals() == b"1|1|0|0")
+        with smoke.application(root, env) as base:
+            saved = wire(base, owner, route)
+            saved_job, = wire(base, owner, route + "/jobs")
+            check_history(source, saved, saved_job)
+            for suffix, payload in (("/artifacts", archive), ("/trace", TRACE)):
+                require(wire(base, owner, link + suffix, raw=True) == payload)
+            for path in (route, link, link + "/artifacts", link + "/trace"):
+                require(smoke.api(base, "/api/v4" + path, "Bearer " + outsider)[0] == 404)
+            for path in (route + "/retry", link + "/retry", link + "/play"):
+                code, response = smoke.api(base, "/api/v4" + path, "Bearer " + owner, "POST")
+                require(code == 403 and b"Imported CI history cannot be executed" in response)
+        require(totals() == b"1|1|0|0")
+
     name = ["--owner", "owner", "--name", "history"]
     files = directory / "files"
     backup = directory / "backup"
@@ -205,23 +247,11 @@ def target(directory, env, source, archive_id, archive):
                 receipt(source, json.loads(cli(*history).stdout), "imported")
             else:
                 cli("restore", "--source", backup, "--repos", repos)
+            # An idempotent replay must never mask missing data on a fresh restore.
+            inspect(root, owner, outsider)
+            stage("gitcrab." + phase + ".before-replay", 1)
             receipt(source, json.loads(cli(*history).stdout), "matched")
-            require(totals() == b"1|1|0|0")
-            with smoke.application(root, env) as base:
-                scope = "/projects/" + project
-                route = scope + f"/pipelines/{source['id']}"
-                saved = wire(base, owner, route)
-                require(all(saved[key] == source[key] for key in ("id", "iid", "sha", "tag", "ref", "status")))
-                saved_job, = wire(base, owner, route + "/jobs")
-                require(saved_job["id"] == job["id"] and saved_job["tag"] is True)
-                link = scope + f"/jobs/{job['id']}"
-                for suffix, payload in (("/artifacts", archive), ("/trace", TRACE)):
-                    require(wire(base, owner, link + suffix, raw=True) == payload)
-                    require(smoke.api(base, "/api/v4" + link + suffix, "Bearer " + outsider)[0] == 404)
-                for url in (route, link):
-                    code, response = smoke.api(base, "/api/v4" + url + "/retry", "Bearer " + owner, "POST")
-                    require(code == 403 and b"Imported CI history cannot be executed" in response)
-            require(totals() == b"1|1|0|0")
+            inspect(root, owner, outsider)
             if phase == "converted":
                 cli("backup", "--repos", repos, "--destination", backup)
             stage("gitcrab." + phase, 1)

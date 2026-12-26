@@ -4,6 +4,18 @@ Run from the GitCrab root. Use the [CE 19.6.2 reference](../../docs/ce-web.md), 
 
 For the Gitaly lab or REST schema validation, [initialize the CE helpers](../compat/README.md#set-up-the-ce-helpers) first. Screenshot comparisons run independently.
 
+## Run the isolated comparison on main
+
+In Actions, select [Isolated CE desktop and mobile comparison](../../.github/workflows/paired-ce-visual.yml) and run it manually on `main`. It accepts no inputs. The workflow builds the checked-out revision, verifies the pinned FOSS CE 19.6.2 image and creates a fresh private project as an ordinary user. It disables external avatars and CE browser telemetry, captures CE, verifies removal of the CE lab, then seeds the same account name and Git history on standalone GitCrab with temporary PostgreSQL. Both use the same Chromium build and restrict browser traffic to the current server.
+
+The report requires **26 paired views and eight paired journeys**. At 1440 × 900 and 390 × 844 it compares sign-in, project overview, directory, source file, README, commits, branches, tags, issues, merge requests, both detail views and profile. It also checks browsing source, opening an issue and a merge request, reopening their links, and navigating the notification menu, repository and sign-out controls. Both clicks and copied links must reach the fixture’s `main/src/main.rs`, issue or merge request by its own IID. An identical wrong destination on both servers fails the journey. The Repository link must open the fixture’s `main` branch at the same relative URL on both sides. After sign-out, the browser must show the sign-in form and `GET /api/v4/user` must return 401.
+
+Inspect the `project` row for each viewport. The log shows render and destination checks, all changed pixels, and the count and percentage where any RGB channel differs by more than 16. Even a single changed pixel fails the exact comparison. Branding, relative dates and avatars are included. A mismatch needs review and is not by itself proof of a regression. Missing, blocked, duplicate or unverified results also fail. This sample covers one project owner and the listed routes. Other roles, projects and pages still require separate verification.
+
+Screenshots, diffs, page text, server logs and credentials stay private to the disposable runner. No artifacts are uploaded. Run `python3 -B deploy/test-ce-visual.py` from the checkout for the offline evidence checks. For a private pixel-level investigation with dedicated test instances, use the commands below.
+
+## Prepare a private local comparison
+
 Use matching disposable accounts with the same username and display name. Set `OUT` to a new private directory outside the checkout and `FORGE_REVISION` to the full commit ID running on GitCrab. Store the account details in `$OUT/ce.json` and `$OUT/forge.json`. Each file needs `base`, `username`, `password` and `token` with API and Git write permissions. Keep the configuration, accessibility snapshots and screenshots private.
 
 ## Seed a project and compare screenshots

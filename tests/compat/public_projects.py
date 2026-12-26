@@ -28,6 +28,7 @@ def exercise(root, env, base, user, token, is_forge):
     project = create("/projects", **new_project(prefix+"-open", "public", public))
     hidden = create("/projects", **new_project(prefix+"-closed", "private", public))
     constrained = create("/projects", **new_project("restricted", "public", private))
+    assert all("permissions" not in created for created in (project, hidden, constrained))
     assert constrained["visibility"] == "private"
     repo = "/api/v4/projects/" + str(project["id"])
     old = project["path_with_namespace"]

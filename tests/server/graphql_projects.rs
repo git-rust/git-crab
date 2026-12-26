@@ -5,6 +5,74 @@ use std::io::Write;
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn initial_commit_hint_tracks_default_branch_protection() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "initialowner");
+    let peer = auth_for(&db, "initialpeer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let user = api(&base, "/api/v4/user", &peer, "GET", None, 200);
+    let group = api(
+        &base,
+        "/api/v4/groups",
+        &owner,
+        "POST",
+        Some(json!({"name":"Initial","path":"initial","visibility":"private"})),
+        201,
+    );
+    let members = format!("/api/v4/groups/{}/members", group["id"]);
+    let path = format!("{}/{}", members, user["id"]);
+    let check = |actor, allowed: bool| {
+        let response = api(
+            &base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({
+                "query":"query Initial($path: ID!) { group(fullPath: $path) { fullPath canPushInitialCommit } namespace(fullPath: $path) { fullPath canPushInitialCommit } }",
+                "variables":{"path":"initial"}
+            })),
+            200,
+        );
+        assert!(response.get("errors").is_none());
+        for key in ["group", "namespace"] {
+            let item = &response["data"][key];
+            assert_eq!(item["fullPath"], "initial");
+            assert_eq!(item["canPushInitialCommit"], allowed);
+        }
+    };
+    check(&owner, true);
+    for (index, level) in [20, 30, 40, 30].into_iter().enumerate() {
+        let granted = if index == 0 {
+            api(
+                &base,
+                &members,
+                &owner,
+                "POST",
+                Some(json!({"user_id":user["id"],"access_level":level})),
+                201,
+            )
+        } else {
+            api(
+                &base,
+                &path,
+                &owner,
+                "PUT",
+                Some(json!({"access_level":level})),
+                200,
+            )
+        };
+        assert_eq!(granted["access_level"], level);
+        let saved = api(&base, &path, &owner, "GET", None, 200);
+        assert_eq!(saved["access_level"], level);
+        check(&peer, level >= 40);
+    }
+    check(&owner, true);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_cursors_counts_and_mutations_recheck_access() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();

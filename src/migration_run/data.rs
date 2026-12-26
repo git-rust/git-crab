@@ -273,11 +273,17 @@ impl Run<'_> {
             Data::LfsObjects => command("import-lfs")
                 .option("--repos", &self.storage)
                 .option("--source", source),
-            Data::Uploads => command("import-uploads")
-                .option("--source-project", id.to_string())
-                .option("--metadata", source)
-                .option("--source", inputs.companion()?)
-                .option("--users", self.users().await?),
+            Data::Uploads => {
+                let mut args = command("import-uploads")
+                    .option("--source-project", id.to_string())
+                    .option("--metadata", source)
+                    .option("--source", inputs.companion()?)
+                    .option("--users", self.users().await?);
+                if let Some(root) = self.upload_metadata_root {
+                    args = args.option("--upload-metadata-root", root);
+                }
+                args
+            }
             Data::SecureFiles => target("import-secure-files")
                 .option("--source", source)
                 .option("--files", inputs.companion()?),

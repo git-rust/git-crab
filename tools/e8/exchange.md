@@ -349,6 +349,12 @@ Coverage credits only the explicitly mapped operations. The inventory counts for
 
 The client driver revokes its temporary SSH keys and runners. The paired driver leaves the converted databases and private registries available for inspection. Stop the two standalone registries and the converted PostgreSQL cluster, then follow [the lab restoration steps](reverse/README.md) with the new CE target fenced. Keep the original stores offline until the target is fenced. Check the original database identities and storage hashes before reopening the lab. Revoke fixture credentials and dispose of the private test data when the investigation ends.
 
+## README preview
+
+The [isolated README job](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657208959) ran the [project summary and browser checks](../../tests/compat/README.md#project-summary-and-readme) against CE 19.6.2 and GitCrab `c783f17c95ab83dca5e4e9f4dd1ac5b431fa10ae`. Both sides passed all five shared API checks, including Markdown precedence and fallback to plain text after deletion. GitCrab also passed the activity timestamp check.
+
+Chromium passed all seven cases on each server. Signed-out and Reporter sessions saw the empty repository and followed the selected file from the overview to the blob viewer and its direct URL. The rendered Markdown heading, body, plain text fallback and script safety checks passed. The Reporter could read the private project before removal and could no longer see its README after removal. Repeat these checks on the converted data before counting any round B results.
+
 ## Validate stock GraphQL documents
 
 Use the CE 19.6.2 catalog, CE introspection and GitLab checkout from the
@@ -400,14 +406,55 @@ Every catalog ID is required for a full replacement. An unassigned ID has no map
 | `candidate.clients_sha256` | Digest of the expected `environment.clients` object including versions |
 | `candidate.fixtures_sha256` | Digest of the initial manifest containing `ce` and `forge`, each restricted to `origin`, `projects` and `marker` from round A |
 | `started`, `finished`, `expires` | Integer UTC epoch seconds from the operator clock and the approved evidence window |
-| `input_sha256` | Digest of the original complete E8 input recorded when the lab seals the run |
+| `blocking_issues` | Optional list of unique positive issue numbers in the public git-rust/git-crab repository |
+| `input_sha256` | Canonical JSON digest of the sealed round B `results/final.json` |
+| `recovery.target_ms`, `recovery.initial_copy_ms` | Approved maximum fence-to-write time and measured initial storage copy duration |
+| `recovery.before_writes`, `recovery.after_writes` | Independent rollback trials, each with `rollback_ms` and `acknowledgments` |
 
 Compute JSON digests with [candidate.digest](candidate.py), which hashes sorted, compact, ASCII-escaped JSON encoded as UTF-8. Keep the receipt outside the collector's writable directory. Reconstructing it from an untrusted report defeats the identity check. The receipt is a trusted input, without any signature verification.
 
 ```bash
 python3 -B tools/e8/contract-report.py --candidate "$E8_LAB/receipt.json" \
-  --evaluator "$E8_EXE" "$E8_LAB/b/results/input.json" > "$E8_LAB/summary.json"
+  --evaluator "$E8_EXE" "$E8_LAB/b/results/final.json" > "$E8_LAB/summary.json"
 ```
+
+Use `final.json` because [resume.sh](resume.sh) adds the second round and verified read and write times during cleanup. The separate [capacity report](capacity.md) hashes the original file bytes. Keep that digest separate from the canonical JSON digest above.
+
+Run each rollback on an independent copy of the fenced stores. Keep the
+[acknowledgment ledgers](capacity.md) for `ce_to_forge` and `forge_to_ce`
+under each trial's `acknowledgments`. Record the hashes of each logical
+write in `accepted`, then reconstruct them independently in `recovered`
+and `rolled_back`. The first trial covers the frozen checkpoint. The second
+must include every earlier acknowledgment and at least one new verified
+write per direction. An operation missing from all three ledgers requires
+a separate check against the client's original log.
+
+Operation IDs must be unique within each direction. A ledger entry can
+include the direction, but the comparator uses the containing direction
+key. For example, both clients can independently record
+`{"id":"issue-1-title","value":"Ready"}`. Their canonical digests can
+match. Each direction still needs its own readbacks. A restored value of
+`"Draft"` on one side fails that direction, even if the other side
+restored `"Ready"`. Keep the original entry format across both trials.
+
+Check each source SQL digest against the verified manifest for that same
+direction. Swapping the two different source digests fails this check.
+The comparison cannot establish independent collection from digest values
+alone. Retain both dumps and both original client logs in the private lab.
+
+The version 1 summary reports counts for both rounds, the two overlapping
+recovery intervals, rollback durations and verified write counts. An absent
+trial, a missing acknowledgment or a legacy receipt without recovery data
+keeps the decision at NO-GO. Leave an unapproved `target_ms` null. The
+summary reports an open downtime objective until one is approved and met.
+
+Read `families` for the covered, failed, skipped and missing counts in each
+round of each contract family. Check `qa` separately from REST and GraphQL.
+The receipt must remain valid through the end of evaluation. Any issue in
+`blocking_issues` forces NO-GO even when all measurements pass. The summary
+links those numbers to the public repository without copying notes or URLs
+from the receipt. The evaluator runs offline. It cannot discover additional
+issues or verify their current status.
 
 The command recomputes the original paired input with the trusted evaluator. It checks all rows against a second, static export. It returns 2 for invalid evidence, 1 for a measured NO-GO and 0 only for full direct replacement. A successful conversion has a separate flag and cannot approve a direct swap. A limited pilot requires its own approved scope and decision outside this command. Publish only the redacted summary with reviewed run IDs. Keep all raw data private.
 

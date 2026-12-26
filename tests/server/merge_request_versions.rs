@@ -572,3 +572,6 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
 
 #[path = "merge_request_versions/rebase.rs"]
 mod rebase;
+
+#[path = "merge_request_versions/closed.rs"]
+mod closed;

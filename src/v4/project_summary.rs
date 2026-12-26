@@ -77,6 +77,7 @@ struct Meta {
     id: Uuid,
     topics: Vec<String>,
     created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
     last_activity_at: DateTime<Utc>,
     star_count: i64,
     forks_count: i64,
@@ -170,7 +171,7 @@ pub(super) async fn page(
     simple: bool,
 ) -> WebResult<Vec<Value>> {
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
-    let metadata:Vec<Meta>=sqlx::query_as("SELECT p.id,p.wiki_access_level AS wiki_level,p.pages_access_level,p.snippets_access_level AS snippets_level,p.archived,(p.deletion_marked_at AT TIME ZONE 'UTC')::date deletion_date,p.topics,p.pipeline_variable_role,p.build_timeout,p.ci_separated_caches,p.public_jobs,p.builds_access_level,p.merge_requests_access_level,p.repository_access_level,p.releases_access_level,p.packages_enabled,p.package_registry_level,p.created_at,p.last_activity_at,
+    let metadata:Vec<Meta>=sqlx::query_as("SELECT p.id,p.wiki_access_level AS wiki_level,p.pages_access_level,p.snippets_access_level AS snippets_level,p.archived,(p.deletion_marked_at AT TIME ZONE 'UTC')::date deletion_date,p.topics,p.pipeline_variable_role,p.build_timeout,p.ci_separated_caches,p.public_jobs,p.builds_access_level,p.merge_requests_access_level,p.repository_access_level,p.releases_access_level,p.packages_enabled,p.package_registry_level,p.created_at,p.updated_at,p.last_activity_at,
         p.issues_access_level,coalesce(p.lfs_enabled,n.lfs_enabled) AS lfs_enabled,
         CASE WHEN $2<>'' THEN forge_project_open_issues_count(p.id,$2) END AS open_issues_count,
         CASE WHEN NOT p.description_is_null THEN p.description END AS description,
@@ -215,7 +216,11 @@ pub(super) async fn page(
         if !simple {
             if p.code_visible() {
                 let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
-                row["empty_repo"] = json!(!repo.has_visible_refs().await?);
+                let empty = !repo.has_visible_refs().await?;
+                row["empty_repo"] = json!(empty);
+                if empty {
+                    row["readme_url"] = Value::Null;
+                }
             }
             row["shared_with_groups"] = shares.remove(&p.id).unwrap_or_else(|| json!([]));
             row["lfs_enabled"] = json!(meta.lfs_enabled);
@@ -226,6 +231,10 @@ pub(super) async fn page(
             row["wiki_access_level"] = json!(meta.wiki_level);
             row["pages_access_level"] = json!(meta.pages_access_level);
             if !viewer.is_empty() {
+                row["updated_at"] = Value::String(
+                    meta.updated_at
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                );
                 row["issues_access_level"] = json!(meta.issues_access_level);
                 row["issues_enabled"] = json!(meta.open_issues_count.is_some());
                 if let Some(count) = meta.open_issues_count {
@@ -260,15 +269,42 @@ pub(super) async fn page(
             {
                 row["public_jobs"] = json!(public_jobs);
                 row["builds_access_level"] = json!(builds_access_level);
+                // Feature availability is distinct from permission to read individual jobs.
+                let jobs_enabled = match builds_access_level {
+                    super::ci_visibility::Level::Disabled => false,
+                    super::ci_visibility::Level::Private => p
+                        .direct_level
+                        .max(p.group_level)
+                        .is_some_and(|level| level >= 10),
+                    super::ci_visibility::Level::Enabled => true,
+                };
+                row["jobs_enabled"] = json!(jobs_enabled);
             }
-            if !viewer.is_empty()
-                && let Some(level) = meta.merge_requests_access_level
-            {
-                row["merge_requests_access_level"] = json!(level);
-                row["merge_requests_enabled"] = json!(super::merge_request_access::permits(
-                    level,
-                    p.direct_level.max(p.group_level)
-                ));
+            if !viewer.is_empty() {
+                let api = format!("{}api/v4/projects/{}", app.origin, p.api_id);
+                // Only advertise project routes served by this REST API.
+                let mut links = json!({
+                    "self": api,
+                    "repo_branches": format!("{api}/repository/branches"),
+                    "labels": format!("{api}/labels"),
+                    "events": format!("{api}/events"),
+                    "members": format!("{api}/members"),
+                });
+                if meta.open_issues_count.is_some() {
+                    links["issues"] = json!(format!("{api}/issues"));
+                }
+                if let Some(level) = meta.merge_requests_access_level {
+                    let enabled = super::merge_request_access::permits(
+                        level,
+                        p.direct_level.max(p.group_level),
+                    );
+                    row["merge_requests_access_level"] = json!(level);
+                    row["merge_requests_enabled"] = json!(enabled);
+                    if enabled {
+                        links["merge_requests"] = json!(format!("{api}/merge_requests"));
+                    }
+                }
+                row["_links"] = links;
             }
         }
         if !simple && matches!(p.role.as_str(), "owner" | "maintainer") {
@@ -277,8 +313,6 @@ pub(super) async fn page(
             row["ci_forward_deployment_enabled"] = json!(meta.ci_forward_deployment_enabled);
             row["ci_forward_deployment_rollback_allowed"] =
                 json!(meta.ci_forward_deployment_rollback_allowed);
-            row["packages_enabled"] = json!(meta.packages_enabled);
-            row["package_registry_access_level"] = json!(meta.package_registry_level);
             row["ci_pipeline_variables_minimum_override_role"] = json!(meta.pipeline_variable_role);
             row["build_timeout"] =
                 json!(meta.build_timeout.unwrap_or(crate::ci::DEFAULT_JOB_TIMEOUT));
@@ -286,6 +320,8 @@ pub(super) async fn page(
             row["keep_latest_artifact"] = json!(meta.keep_latest_artifact);
         }
         if !simple && !viewer.is_empty() {
+            row["packages_enabled"] = json!(meta.packages_enabled);
+            row["package_registry_access_level"] = json!(meta.package_registry_level);
             if let Some(policy) = &meta.container_expiration_policy {
                 row["container_expiration_policy"] = policy.clone();
             } else if app.registry_signer.is_some() {
