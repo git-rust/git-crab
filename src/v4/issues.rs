@@ -231,6 +231,51 @@ impl Issue {
         format!("{}{path}/-/work_items/{}", app.origin, self.iid)
     }
 
+    async fn project_response(&self, app: &App, ctx: &Context) -> WebResult<Value> {
+        Self::project_responses(&app.db, app, ctx, std::slice::from_ref(self))
+            .await?
+            .pop()
+            .ok_or_else(item_missing)
+    }
+
+    async fn project_responses<'c>(
+        db: impl sqlx::PgExecutor<'c>,
+        app: &App,
+        ctx: &Context,
+        issues: &[Self],
+    ) -> WebResult<Vec<Value>> {
+        if issues.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Query only the visible page, preserving its order even after pagination.
+        let ids: Vec<_> = issues.iter().map(|issue| issue.id).collect();
+        let stats: Vec<super::graphql::time_tracking::Stats> = sqlx::query_as(
+            "SELECT i.time_estimate, spent.total_time_spent, spent.count
+             FROM unnest($1::bigint[]) WITH ORDINALITY AS page(id, pos)
+             JOIN issues i ON i.id=page.id
+             CROSS JOIN LATERAL (
+                 SELECT coalesce(sum(t.time_spent),0)::int AS total_time_spent, count(*) AS count
+                 FROM timelogs t WHERE t.issue_id=i.id
+             ) spent ORDER BY page.pos",
+        )
+        .bind(&ids)
+        .fetch_all(db)
+        .await
+        .map_err(internal)?;
+        if stats.len() != issues.len() {
+            return Err(item_missing());
+        }
+        Ok(issues
+            .iter()
+            .zip(stats)
+            .map(|(issue, stats)| {
+                let mut body = issue.project_json(app, ctx);
+                body["time_stats"] = stats.json().0;
+                body
+            })
+            .collect())
+    }
+
     fn project_json(&self, app: &App, ctx: &Context) -> Value {
         let mut body = self.json(app, ctx);
         body["task_completion_status"] = json!(
@@ -439,18 +484,13 @@ async fn list_for(
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-    let render = if fixed.is_some() {
-        Issue::json
+    let body = if fixed.is_some() {
+        rows.iter().map(|row| row.json(app, &ctx)).collect()
     } else {
-        Issue::project_json
+        Issue::project_responses(&mut *tx, app, &ctx, &rows).await?
     };
-    page.response(
-        &app.origin,
-        uri,
-        rows.iter().map(|row| render(row, app, &ctx)).collect(),
-        total as u64,
-    )
+    tx.commit().await.map_err(internal)?;
+    page.response(&app.origin, uri, body, total as u64)
 }
 
 pub(super) async fn detail(
@@ -469,7 +509,8 @@ pub(super) async fn detail(
             .await
             .map_err(internal)?
             .ok_or_else(item_missing)?
-            .project_json(&app, &ctx);
+            .project_response(&app, &ctx)
+            .await?;
     body["subscribed"] = json!(
         super::notifications::subscribed(
             &app.db,
@@ -512,7 +553,7 @@ pub(super) async fn create(
     crate::v4::input::Input(input): crate::v4::input::Input<NewIssue>,
 ) -> super::input::WriteResult<(StatusCode, Json<Value>)> {
     let (ctx, issue) = create_report(&app, &headers, &id, input).await?;
-    let mut body = issue.project_json(&app, &ctx);
+    let mut body = issue.project_response(&app, &ctx).await?;
     body["subscribed"] = json!(true);
     Ok((StatusCode::CREATED, Json(body)))
 }
@@ -781,7 +822,7 @@ pub(super) async fn edit(
     super::input::Input(input): super::input::Input<Edit>,
 ) -> super::input::WriteResult<Response> {
     let (ctx, issue) = edit_report(&app, &headers, &id, iid, None, input).await?;
-    let mut body = issue.project_json(&app, &ctx);
+    let mut body = issue.project_response(&app, &ctx).await?;
     body["subscribed"] = json!(
         super::notifications::subscribed(
             &app.db,
