@@ -117,6 +117,32 @@ GitCrab binary SHA-256 was `ce56b98c3d8786d9fa1587a5b3746b9f1751a5ce3d328c11e58c
 
 The [isolated README comparison](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657208959) passed on `c783f17`. The [E8 notes](../tools/e8/exchange.md#readme-preview) record the role-specific assertions. The separate diff job failed during completion on CE and remains open under [#46](https://github.com/git-rust/git-crab/issues/46).
 
+### Paired profiles on 26 December
+
+Five of six jobs passed in [run 52019481597](https://github.com/git-rust/git-crab/actions/runs/52019481597).
+Each job compared GitLab FOSS CE 19.6.2 (`1d622aeef06`) with
+[GitCrab `999b3542`](https://github.com/git-rust/git-crab/commit/999b35422ac88e0462e58d0756767eac670c1443)
+on fresh data. All six reported the same GitCrab binary SHA-256,
+`720896384fa70f165451bab52a273ac15de360107844198a7a9337035f34fdee`.
+
+| Profile | Result on this build |
+| --- | --- |
+| [REST dispatch](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253516) | All five probes matched across four registered routes. The unknown integration slug was a negative control. |
+| [Git LFS](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253559) | With `git-lfs/3.8.1`, the HTTP transfer, role, lock and revocation scenario passed once per side. SSH was outside this profile. |
+| [Rebase](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253316) | Passed. See the [rebase checklist](compatibility.md#merge-request-rebase). |
+| [README](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253546) | Both sides passed five shared summary checks and seven browser checks. GitCrab also passed its activity check. |
+| [Diff](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253611) | Both sides passed diff readiness and the changed and unchanged blob checks once. |
+| [GraphQL](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253613) | Failed. Both sides completed 136 requests. In static validation, 66 of 67 documents passed against both live schemas. Only GitCrab accepted `workspaceAutocompleteUsersSearch`. Of 953 CE root signatures, 32 matched, 80 differed and 841 were missing. |
+
+The [REST client](https://github.com/git-rust/git-crab/blob/999b35422ac88e0462e58d0756767eac670c1443/tests/compat/route_observations.py)
+verified project and group Asana updates, a raw job artifact on a branch containing a slash
+and file HEAD with eight metadata headers. It checked denials and read back stored data.
+The [catalog](../tests/compat/README.md#rest-dispatch-and-paired-evidence) recorded
+4 verified, 0 divergent, 0 unsupported and 1,540 untested routes.
+The separate count of 656 matching signatures measures route shape.
+The paired observations had SHA-256 `be1c4d3f270fabb764eba605c50ce5be3e659390f88f6205cd367cbd70feefe5`.
+These jobs did not exercise database exchange, post-restore writes or rollback.
+
 ## Evidence still required
 
 A single candidate still needs both workload rounds, verified conversion in both directions, rollback with the full workload and matched resource measurements.
