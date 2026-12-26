@@ -3,29 +3,18 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
-import shlex
-import shutil
 import tempfile
+
 import gitlab
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
+
 import smoke
+from merge_support import merge_tree_gate, submit_merge
+from work_item_session import password, sign_in
 
 
 def exercise(root):
-    bindir=root/"wrappers"
-    bindir.mkdir()
-    armed,waiting,resume=(root/name for name in ("armed","waiting","resume"))
-    git_exe=shlex.quote(shutil.which("git"))
-    q=lambda p:shlex.quote(str(p))
-    wrapper=bindir/"git"
-    wrapper.write_text(f"""#!/bin/sh
-if [ "$3" = merge-tree ] && [ -f {q(armed)} ]; then
-    touch {q(waiting)}
-    for i in $(seq 1 450); do [ -f {q(resume)} ] && break; sleep .025; done
-fi
-exec {git_exe} "$@"
-""")
-    wrapper.chmod(0o700)
+    bindir, armed, waiting, resume = merge_tree_gate(root)
     env=os.environ|{"PATH":str(bindir)+":"+os.environ["PATH"],"GIT_AUTHOR_NAME":"A","GIT_COMMITTER_NAME":"A",
                     "GIT_AUTHOR_EMAIL":"a@test.invalid","GIT_COMMITTER_EMAIL":"a@test.invalid"}
     with smoke.cluster(root,env) as dsn:
@@ -114,37 +103,38 @@ exec {git_exe} "$@"
                         if mode!="ff":assert accept(mr,opts|{"merge_commit_message":"changed"})[0]==409
             policy("merge")
             stale=review("policy-race",side)
-            armed.touch()
+            armed.write_text(f"{side} {head}")
             with ThreadPoolExecutor(1) as pool:
                 job=pool.submit(accept,stale,{"squash":True})
                 try:
                     smoke.wait_for(waiting.exists,service,root/"app.log")
+                    assert not job.done() and project.branches.get("policy-race").commit["id"] == side
                     policy("ff")
+                    assert not job.done(), "merge returned before the policy change took effect"
                 finally:resume.touch()
                 assert job.result()[0]==405
             assert project.branches.get("policy-race").commit["id"]==side
-            armed.unlink()
             assert accept(stale,{"strategy":"merge_commit"})[0]==405
             web=review("via-browser",initial)
             with sync_playwright() as playwright:
                 browser=playwright.chromium.launch(executable_path=os.environ["CHROMIUM"])
-                page=browser.new_page(http_credentials={"username":"owner","password":tokens["owner"],"origin":base})
+                page=browser.new_page(locale="en-US")
+                sign_in(page,base,"owner",password(env,"owner"))
                 page.goto(project.web_url+"/-/settings/merge_requests")
                 page.locator('label[for="project_merge_method_rebase_merge"]').click()
                 with page.expect_navigation():
                     page.get_by_test_id("save-merge-request-changes-button").click()
                 assert owner.projects.get(project.id).merge_method=="rebase_merge"
-                page.goto(web.web_url)
-                page.locator("#strategy-box").wait_for()
-                strategy=page.get_by_label("Merge method")
-                assert strategy.input_value()=="merge_commit"
-                strategy.select_option("squash")
-                page.get_by_label("Squash commit message").fill("Inner in browser")
-                page.get_by_label("Merge commit message").fill("Outer in browser")
-                page.get_by_role("button",name="Merge").click()
-                page.get_by_text("Merged · topic → via-browser",exact=False).wait_for()
+                expect(page.locator("#project_merge_method_rebase_merge")).to_be_checked()
+                submit_merge(page, web.web_url, head, squash=True,
+                             squash_message="Inner in browser", merge_message="Outer in browser")
                 browser.close()
             published=project.mergerequests.get(web.iid)
+            assert published.state == "merged" and project.branches.get("topic").commit["id"] == head
+            assert project.branches.get("via-browser").commit["id"] == published.merge_commit_sha
+            git("fetch","origin","via-browser")
+            assert parents(published.merge_commit_sha) == [initial, published.squash_commit_sha]
+            assert parents(published.squash_commit_sha) == [initial]
             assert project.commits.get(published.merge_commit_sha).title=="Outer in browser"
             assert project.commits.get(published.squash_commit_sha).title=="Inner in browser"
             plain=review("implicit",initial)
