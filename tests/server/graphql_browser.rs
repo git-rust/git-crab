@@ -333,7 +333,7 @@ fn exercise(
         let version = api(base, "/api/v4/version", owner, "GET", None, 200);
         assert_eq!(version["version"], "19.6.2");
         assert_eq!(version["enterprise"], false);
-        assert!(version["revision"] == UPSTREAM || version["revision"] == &UPSTREAM[..11]);
+        assert!(version["revision"] == UPSTREAM || version["revision"] == UPSTREAM[..11]);
     }
     let path = format!("/api/v4/projects/{}", project["id"]);
     let create = |suffix: &str, body| {
