@@ -24,7 +24,7 @@ use crate::{
 };
 use async_graphql::{Context, Enum, ID, Object, Result, SimpleObject};
 use axum::http::StatusCode;
-use pulldown_cmark::{Event, Options, Parser};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 
@@ -62,11 +62,29 @@ impl TaskCompletionStatus {
             completed_count: 0,
             count: 0,
         };
-        for event in Parser::new_ext(description, Options::ENABLE_TASKLISTS) {
-            if let Event::TaskListMarker(completed) = event {
-                status.completed_count += i32::from(completed);
-                status.count += 1;
-            }
+        let options = Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+        let mut in_row = false;
+        for (event, span) in Parser::new_ext(description, options).into_offset_iter() {
+            let completed = match event {
+                Event::TaskListMarker(checked) => checked,
+                Event::Start(Tag::TableRow) => {
+                    in_row = true;
+                    continue;
+                }
+                Event::End(TagEnd::TableRow) => {
+                    in_row = false;
+                    continue;
+                }
+                // Only a standalone marker counts. Rendered text loses escapes and code spans.
+                Event::Start(Tag::TableCell) if in_row => match description[span].trim_ascii() {
+                    "[ ]" => false,
+                    "[x]" | "[X]" => true,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            status.completed_count += i32::from(completed);
+            status.count += 1;
         }
         status
     }
