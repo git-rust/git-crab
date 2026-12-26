@@ -20,7 +20,22 @@ pub(crate) enum Access {
 
 pub(crate) async fn prepare(db: &PgPool, access: Access) -> Result<()> {
     match access {
-        Access::Migrate => Ok(MIGRATOR.run(db).await?),
+        Access::Migrate => {
+            let mut conn = db.acquire().await?;
+            // SQLx creates its ledger before migration 1 can reject CE's projects table.
+            let bigint_projects: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_catalog.pg_attribute
+                 WHERE attrelid=pg_catalog.to_regclass('projects') AND attname='id'
+                   AND attnum>0 AND NOT attisdropped AND atttypid='pg_catalog.int8'::regtype)",
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+            ensure!(
+                !bigint_projects,
+                "incompatible schema: projects.id is bigint, GitCrab requires UUID"
+            );
+            Ok(MIGRATOR.run(&mut *conn).await?)
+        }
         Access::RequireCurrent => require_current(db).await,
         Access::Unmanaged => Ok(()),
     }

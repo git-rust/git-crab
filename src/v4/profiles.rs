@@ -3,13 +3,13 @@ pub(super) mod projects;
 use super::{Pagination, bad_request, issues};
 use crate::{
     App,
-    access::{WebResult, identify_v4, internal, missing},
+    access::{WebError, WebResult, identify_v4, internal, missing},
     import_accounts::Profile,
 };
 use axum::{
     Json,
     extract::{OriginalUri, Path, Query, State},
-    http::{HeaderMap, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 pub(super) use page::{Navigation, is_page, overview, redirect, routes};
@@ -277,7 +277,12 @@ struct CurrentAccount {
 }
 
 pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebResult<Json<Value>> {
-    let actor = crate::access::profile_actor(&app.db, &headers).await?;
+    let actor = crate::access::profile_actor(&app.db, &headers)
+        .await
+        .map_err(|error| match error.0 {
+            StatusCode::UNAUTHORIZED => WebError(error.0, "401 Unauthorized"),
+            _ => error,
+        })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
         "SELECT api_id,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
                 {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details

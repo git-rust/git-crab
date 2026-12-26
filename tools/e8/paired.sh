@@ -42,8 +42,10 @@ fi
 [[ $(sha256sum < "$FORGE_BIN" | cut -d' ' -f1) == "$(jq -er .environment.forge.sha256 "$E8_A")" ]]
 jq -e '.error=="" and .rounds.B==null and .rounds.A!=null and
     ([.exchange.ce_to_forge,.exchange.forge_to_ce] | all(.direct |
-        .restore=="passed" and .passed==false and .projects==4)) and
-    .exchange.ce_to_forge.direct.startup=="failed in SQLx migration" and
+        .restore=="passed" and .passed==false and .compatible==false and .projects==4)) and
+    (.exchange.ce_to_forge.direct | .startup=="blocked before SQLx migration" and
+        .projects_id=="bigint" and .sqlx_migrations_absent==true and
+        .error=="incompatible schema: projects.id is bigint, GitCrab requires UUID") and
     .exchange.forge_to_ce.direct.sqlstate=="42P07"' "$E8_A" >/dev/null
 E7_LABEL=$(jq -er .run_id "$E8_A")
 export E7_LABEL

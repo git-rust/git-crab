@@ -1,3 +1,6 @@
+#[path = "discussion_rest/merge_request_graphql.rs"]
+mod merge_request_graphql;
+
 use super::{Api, GitAccount, Postgres, serve};
 use serde_json::{Value, json};
 
@@ -245,6 +248,57 @@ fn private_drafts_only_become_notes_on_publication() {
         let id = api.post(&drafts, json!({"note":"Discard"}))["id"].clone();
         api.expect("DELETE", &format!("{drafts}/{id}"), None, 204);
         assert_eq!(api.get(&drafts), json!([]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn review_drawer_publishes_two_drafts_without_a_summary_or_approval() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let notes = format!("{mr}/notes");
+        let drafts = format!("{mr}/draft_notes");
+        let iid = &api.get(&mr)["iid"];
+        let drawer = format!("/owner/thread-fixture/-/merge_requests/{iid}/drafts");
+        let publish = format!("{drawer}/publish");
+        for note in ["First", "Second"] {
+            api.expect(
+                "POST",
+                &drawer,
+                Some(json!({"draft_note":{"note":note}})),
+                200,
+            );
+        }
+        let pending = api.get(&drafts);
+        assert_eq!(pending.as_array().unwrap().len(), 2);
+        let input = json!({
+            "ids":[pending[0]["id"],pending[1]["id"]],
+            "reviewer_state":"reviewed","approve":false,"note":""
+        });
+        other.expect("POST", &publish, Some(input.clone()), 404);
+        for invalid in [
+            json!({"approve":true,"reviewer_state":"reviewed"}),
+            json!({"reviewer_state":"requested_changes"}),
+        ] {
+            api.expect("POST", &publish, Some(invalid), 400);
+        }
+        assert_eq!(api.get(&drafts), pending);
+        assert_eq!(api.get(&notes), json!([]));
+        let result = api.expect("POST", &publish, Some(input.clone()), 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap(),
+            json!({"summary_note_id":null})
+        );
+        assert_eq!(api.get(&drafts), json!([]));
+        assert_eq!(api.get(&drawer), json!([]));
+        api.expect("POST", &publish, Some(input), 404);
+        let published = api.get(&notes);
+        let rows = published.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for body in ["First", "Second"] {
+            let note = rows.iter().find(|row| row["body"] == body).unwrap();
+            assert_eq!(note["author"]["username"], "owner");
+        }
     });
 }
 

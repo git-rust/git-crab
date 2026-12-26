@@ -53,24 +53,27 @@ probe_forge() {
     initdb --no-sync --locale=C.UTF-8 -U bench -D "$work/db" >&2
     pg_ctl -D "$work/db" -l "$work/pg.log" -o "-h '' -k $socket" -w start >&2
     psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U bench -h "$socket" -d postgres -f "$work/ce.sql" >&2
-    local schema
-    schema=$(psql -XAt -v ON_ERROR_STOP=1 -U bench -h "$socket" -d postgres -c "
+    local schema reason status=0
+    local -a inspect=(psql -XAt -v ON_ERROR_STOP=1 -U bench -h "$socket" -d postgres -c "
         SELECT json_build_object('target_pg',current_setting('server_version_num'),
             'origins',(SELECT json_agg(title) FROM issues WHERE title IN ('$E7_LABEL-ce','$E7_LABEL-forge')),
             'projects_id',(SELECT format_type(atttypid, atttypmod) FROM pg_attribute
                            WHERE attrelid='public.projects'::regclass AND attname='id'),
             'projects',(SELECT count(*) FROM projects),
+            'sqlx_migrations_absent',to_regclass('_sqlx_migrations') IS NULL,
             'migrations',(SELECT count(*) FROM schema_migrations))")
+    schema=$("${inspect[@]}")
+    jq -e '.projects_id=="bigint" and .sqlx_migrations_absent==true' <<<"$schema" >/dev/null
     # Discard the benchmark process environment, including live storage and endpoint settings.
-    if env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
+    env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
         DATABASE_URL="postgresql://bench@localhost/postgres?host=$socket" \
-        timeout -k 5 45 "$FORGE_BIN" serve --listen 127.0.0.1:0 --repos "$work/repos" > "$work/forge.log" 2>&1; then
-        echo 'Unexpected clean exit during Forge startup' >&2
-        exit 1
-    fi
-    grep -Fq 'while executing migration 1: error returned from database: relation "projects" already exists' "$work/forge.log"
-    jq -n --argjson schema "$schema" '$schema + {startup:"failed in SQLx migration", passed:false,
-        first_pending:1, error:"relation \"projects\" already exists"}'
+        timeout -k 5 45 "$FORGE_BIN" serve --listen 127.0.0.1:0 --repos "$work/repos" > "$work/forge.log" 2>&1 || status=$?
+    [[ $status == 1 ]]
+    reason='incompatible schema: projects.id is bigint, GitCrab requires UUID'
+    grep -Fq "$reason" "$work/forge.log"
+    [[ $("${inspect[@]}") == "$schema" ]]
+    jq -n --argjson schema "$schema" --arg reason "$reason" \
+        '$schema + {startup:"blocked before SQLx migration", passed:false, error:$reason}'
 }
 
 : "${CE_CONTAINER:?}" "${DATABASE_URL:?}" "${FORGE_BIN:?}" "${E7_LABEL:?}"

@@ -86,7 +86,7 @@ fn nested_uri(req: &Request<Body>) -> Option<Uri> {
         fields.len().checked_sub(3)?
     } else if matches!(
         fields.last(),
-        Some(&"edit" | &"download_export" | &"container_registry")
+        Some(&"" | &"edit" | &"download_export" | &"container_registry")
     ) && matches!(*req.method(), Method::GET | Method::HEAD)
     {
         fields.len() - 2
@@ -203,6 +203,12 @@ mod tests {
     #[test]
     fn oauth_token_info_keeps_its_protocol_route() {
         assert!(get("/oauth/token/info").is_none());
+    }
+    #[test]
+    fn project_overview_keeps_the_trailing_slash_in_nested_groups() {
+        assert_eq!(get("/team/sub/demo/").unwrap(), "/team%2Fsub/demo/");
+        assert!(get("/team/demo/").is_none());
+        assert!(get("/team/sub/demo//").is_none());
     }
     #[test]
     fn revision_links_preserve_the_reference_and_query_in_nested_groups() {

@@ -5,6 +5,131 @@ use std::{io::Write, process::Command};
 
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn legacy_branch_protection_updates_the_exact_existing_branch() {
+    use super::{deploy_keys::api, paired::with_project};
+    with_project(
+        json!({"visibility":"private","default_branch":"main","initialize_with_readme":true}),
+        |base, owner, peer, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            let branches = format!("{path}/repository/branches");
+            let rules = format!("{path}/protected_branches");
+            let branch =
+                |name: &str| api(base, &format!("{branches}/{name}"), owner, "GET", None, 200);
+            let protect = |args| {
+                api(
+                    base,
+                    &format!("{branches}/copy/protect"),
+                    owner,
+                    "PUT",
+                    Some(args),
+                    200,
+                )
+            };
+            for name in ["copy", "already", "topic/a"] {
+                api(
+                    base,
+                    &branches,
+                    owner,
+                    "POST",
+                    Some(json!({"branch":name,"ref":"main"})),
+                    201,
+                );
+                assert_eq!(branch(&name.replace('/', "%2F"))["protected"], false);
+            }
+            let member = api(base, "/api/v4/user", peer, "GET", None, 200);
+            api(
+                base,
+                &format!("{path}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":member["id"],"access_level":30})),
+                201,
+            );
+            api(
+                base,
+                &format!("{branches}/copy/protect"),
+                peer,
+                "PUT",
+                Some(json!({})),
+                403,
+            );
+            assert_eq!(branch("copy")["protected"], false);
+
+            let copy = protect(json!({}));
+            assert_eq!(copy["name"], "copy");
+            assert_eq!(copy["protected"], true);
+            assert_eq!(branch("copy")["protected"], true);
+            assert_eq!(copy["developers_can_push"], false);
+            assert_eq!(copy["developers_can_merge"], false);
+
+            api(
+                base,
+                &rules,
+                owner,
+                "POST",
+                Some(json!({"name":"already"})),
+                201,
+            );
+            assert_eq!(branch("already")["protected"], true);
+            let unprotect = format!("{branches}/already/unprotect");
+            api(base, &unprotect, peer, "PUT", Some(json!({})), 403);
+            assert_eq!(branch("already")["protected"], true);
+            let changed = api(base, &unprotect, owner, "PUT", Some(json!({})), 200);
+            assert_eq!(changed["name"], "already");
+            assert_eq!(changed["protected"], false);
+            assert_eq!(branch("already")["protected"], false);
+            api(base, &unprotect, owner, "PUT", None, 200);
+            api(base, &format!("{rules}/already"), owner, "GET", None, 404);
+
+            protect(json!({"developers_can_push":true,"developers_can_merge":true}));
+            assert_eq!(branch("copy")["developers_can_push"], true);
+            let updated = protect(json!({"developers_can_push":false}));
+            assert_eq!(updated["developers_can_push"], false);
+            assert_eq!(updated["developers_can_merge"], true);
+            assert_eq!(branch("copy")["developers_can_merge"], true);
+            api(
+                base,
+                &format!("{branches}/copy/protect"),
+                owner,
+                "PUT",
+                Some(json!({"developers_can_merge":"invalid"})),
+                400,
+            );
+            assert_eq!(branch("copy")["developers_can_merge"], true);
+            for action in ["protect", "unprotect"] {
+                api(
+                    base,
+                    &format!("{branches}/missing/{action}"),
+                    owner,
+                    "PUT",
+                    Some(json!({})),
+                    404,
+                );
+            }
+            api(base, &format!("{rules}/missing"), owner, "GET", None, 404);
+            api(
+                base,
+                &rules,
+                owner,
+                "POST",
+                Some(json!({"name":"topic/*"})),
+                201,
+            );
+            api(
+                base,
+                &format!("{branches}/topic%2Fa/unprotect"),
+                owner,
+                "PUT",
+                Some(json!({})),
+                200,
+            );
+            assert_eq!(branch("topic%2Fa")["protected"], true);
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
 fn commit_history_pages_match_the_branch_and_preserve_parents() {
     use super::{deploy_keys::api, paired::with_project};
     with_project(
@@ -450,6 +575,10 @@ fn repository_feature_access_controls_code_without_hiding_project_metadata() {
         diff
     );
     let full = json_call(owner, "GET", &rest_compare, None, 200);
+    let changes = full["diffs"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["new_path"], "specimen.txt");
+    assert_eq!(changes[0].get("generated_file"), Some(&Value::Null));
     let abbreviated = json_call(
         owner,
         "GET",

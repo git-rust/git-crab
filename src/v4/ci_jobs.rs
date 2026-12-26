@@ -97,15 +97,26 @@ pub(super) async fn deployables(
     repo: &Repo,
     ids: &[i64],
 ) -> WebResult<HashMap<i64, Value>> {
+    by_ids(app, db, repo, ids, false).await
+}
+
+async fn by_ids(
+    app: &App,
+    db: &mut sqlx::PgConnection,
+    repo: &Repo,
+    ids: &[i64],
+    include_bridges: bool,
+) -> WebResult<HashMap<i64, Value>> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
     let rows = sqlx::query_as(&format!(
-        "{JOB_SELECT} WHERE j.id=ANY($2) AND c.project_id=$3 AND j.bridge_includes IS NULL"
+        "{JOB_SELECT} WHERE j.id=ANY($2) AND c.project_id=$3 AND ($4 OR j.bridge_includes IS NULL)"
     ))
     .bind(app.origin.as_str())
     .bind(ids)
     .bind(repo.id)
+    .bind(include_bridges)
     .fetch_all(db)
     .await
     .map_err(internal)?;
@@ -114,6 +125,48 @@ pub(super) async fn deployables(
         .into_iter()
         .filter_map(|job| job["id"].as_i64().map(|id| (id, job)))
         .collect())
+}
+
+pub(super) async fn resource_group_jobs(
+    app: &App,
+    db: &mut sqlx::PgConnection,
+    repo: &Repo,
+    ids: &[i64],
+) -> WebResult<Vec<Value>> {
+    // Bridge jobs can retain a resource too. Only return CE JobBasic fields,
+    // keeping downstream, runner and artifact metadata out of the queue.
+    let mut jobs = by_ids(app, db, repo, ids, true).await?;
+    let mut ordered = Vec::with_capacity(ids.len());
+    for id in ids {
+        let mut job = jobs.remove(id).ok_or_else(missing)?;
+        if let Value::Object(fields) = &mut job {
+            fields.retain(|name, _| {
+                matches!(
+                    name.as_str(),
+                    "id" | "status"
+                        | "stage"
+                        | "name"
+                        | "ref"
+                        | "tag"
+                        | "coverage"
+                        | "allow_failure"
+                        | "created_at"
+                        | "started_at"
+                        | "finished_at"
+                        | "erased_at"
+                        | "duration"
+                        | "queued_duration"
+                        | "user"
+                        | "commit"
+                        | "pipeline"
+                        | "web_url"
+                        | "project"
+                )
+            });
+        }
+        ordered.push(job);
+    }
+    Ok(ordered)
 }
 
 pub(super) async fn detail(

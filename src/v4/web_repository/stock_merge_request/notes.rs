@@ -154,35 +154,16 @@ pub(super) async fn update(
     let _guard = crate::discussion_policy::guard(&view.repo.path, false).await?;
     let mut tx = drafts::editor(&app, &headers, &view).await?;
     let (context, _) = drafts::discussion_context(&view);
-    let prior = notes::REVIEW
-        .lookup(&mut tx, view.project.id, view.row.iid, id, false)
-        .await?;
-    if !context.may_edit_note(&prior.author) {
-        return Err(issues::forbidden());
-    }
-    let discussion: String = sqlx::query_scalar(
-        "SELECT discussion_id FROM review_comment_details WHERE review_id=$1 AND id=$2",
+    let discussion = discussions::edit_review_note(
+        &app,
+        &mut tx,
+        &context,
+        view.row.id,
+        view.row.iid,
+        id,
+        &input.note.note,
     )
-    .bind(view.row.id)
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(internal)?;
-    let changed = sqlx::query(
-        "UPDATE review_comments SET body=$3,updated_at=now() WHERE review_id=$1 AND id=$2 AND body<>$3",
-    )
-    .bind(view.row.id).bind(id).bind(input.note.note).execute(&mut *tx).await.map_err(internal)?.rows_affected() != 0;
-    if changed {
-        notes::webhook::review(
-            &app,
-            &mut tx,
-            view.project.id,
-            view.row.iid,
-            id,
-            Some(&context.actor),
-        )
-        .await?;
-    }
+    .await?;
     let stored = notes::REVIEW
         .lookup(&mut tx, view.project.id, view.row.iid, id, false)
         .await?;

@@ -26,8 +26,15 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Tables whose generated IDs an import consumes.
-const NUMBERED_TABLES: &[&str] = &["reviews", "review_comments", "review_diff_versions"];
+/// Lock every consumer of the shared note sequence before isolating its owner.
+const NUMBERED_TABLES: &[&str] = &[
+    "reviews",
+    "review_comments",
+    "review_diff_versions",
+    "wiki_notes",
+    "issue_edit_events",
+    "issue_notes",
+];
 
 #[derive(clap::Args)]
 pub struct ReviewOptions {

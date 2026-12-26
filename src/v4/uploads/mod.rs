@@ -1,4 +1,5 @@
 mod designs;
+mod group;
 pub(crate) mod import;
 mod storage;
 pub(super) use storage::LIMIT as SIZE_LIMIT;
@@ -25,6 +26,7 @@ use uuid::Uuid;
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .merge(group::routes())
         .route(
             "/projects/{id}/uploads",
             get(list)
@@ -53,6 +55,10 @@ pub(crate) fn web_routes() -> Router<App> {
         )
         .route("/{owner}/{repo}/uploads", editor.clone())
         .route("/{owner}/{repo}/-/uploads", editor)
+        .route(
+            "/-/group/{group}/uploads/{secret}/{filename}",
+            get(group::web),
+        )
         .route("/-/project/{id}/uploads/{secret}/{filename}", get(web))
         .route("/{owner}/{repo}/uploads/{secret}/{filename}", get(legacy))
 }
@@ -143,38 +149,12 @@ async fn receive(
     app: &App,
     id: &str,
     headers: &HeaderMap,
-    mut form: Multipart,
+    form: Multipart,
     target: UploadTarget,
 ) -> WebResult<Response> {
     let (actor, token) = authenticated_v4(&app.db, headers).await?;
     let project = locate(&mut *app.db.acquire().await.map_err(internal)?, id, &actor).await?;
-    // Stage the request without holding database connections or ACL locks while the client sends bytes.
-    let mut result = None;
-    while let Some(mut field) = form.next_field().await.map_err(form_error)? {
-        if field.name() != Some("file") {
-            continue;
-        }
-        if result.is_some() {
-            return Err(bad_request("Supply one file"));
-        }
-        let name = attachments::filename(
-            field
-                .file_name()
-                .ok_or_else(|| bad_request("Missing filename"))?,
-        )?;
-        let mut file = tokio::fs::File::from_std(tempfile::tempfile().map_err(internal)?);
-        let mut size = 0;
-        while let Some(data) = field.chunk().await.map_err(form_error)? {
-            if data.len() > storage::LIMIT - size {
-                return Err(too_large());
-            }
-            size += data.len();
-            file.write_all(&data).await.map_err(internal)?;
-        }
-        file.rewind().await.map_err(internal)?;
-        result = Some((name, file));
-    }
-    let (name, mut file) = result.ok_or_else(|| bad_request("Missing file"))?;
+    let (name, file) = stage(form).await?;
     let mut tx = app.db.begin().await.map_err(internal)?;
     let issue = if let UploadTarget::InternalIssue(iid) = target {
         // Issue updates lock their issue before taking account locks.
@@ -207,7 +187,7 @@ async fn receive(
         }
     }
     let secret = Uuid::new_v4().simple().to_string();
-    let mut writer = storage::Writer::new(&mut tx, project.id, &secret, &name, Some(&actor))
+    let writer = storage::Writer::new(&mut tx, project.id, &secret, &name, Some(&actor))
         .await
         .map_err(internal)?;
     let number = writer.id;
@@ -219,27 +199,74 @@ async fn receive(
             .await
             .map_err(internal)?;
     }
+    store(&mut tx, writer, file).await?;
+    tx.commit().await.map_err(internal)?;
+    link(number, &name, &secret, "project", project.api_id, target)
+}
+
+async fn stage(mut form: Multipart) -> WebResult<(String, tokio::fs::File)> {
+    // Stage the request without holding database connections or ACL locks while the client sends bytes.
+    let mut result = None;
+    while let Some(mut field) = form.next_field().await.map_err(form_error)? {
+        if field.name() != Some("file") {
+            continue;
+        }
+        if result.is_some() {
+            return Err(bad_request("Supply one file"));
+        }
+        let name = attachments::filename(
+            field
+                .file_name()
+                .ok_or_else(|| bad_request("Missing filename"))?,
+        )?;
+        let mut file = tokio::fs::File::from_std(tempfile::tempfile().map_err(internal)?);
+        let mut size = 0;
+        while let Some(data) = field.chunk().await.map_err(form_error)? {
+            if data.len() > storage::LIMIT - size {
+                return Err(too_large());
+            }
+            size += data.len();
+            file.write_all(&data).await.map_err(internal)?;
+        }
+        file.rewind().await.map_err(internal)?;
+        result = Some((name, file));
+    }
+    result.ok_or_else(|| bad_request("Missing file"))
+}
+
+async fn store(
+    conn: &mut PgConnection,
+    mut writer: storage::Writer,
+    mut file: tokio::fs::File,
+) -> WebResult<()> {
     let mut buffer = vec![0; 256 * 1024];
     loop {
         let n = file.read(&mut buffer).await.map_err(internal)?;
         if n == 0 {
             break;
         }
-        writer
-            .write(&mut tx, &buffer[..n])
-            .await
-            .map_err(internal)?;
+        writer.write(conn, &buffer[..n]).await.map_err(internal)?;
     }
-    writer.finish(&mut tx).await.map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-    let image = attachments::image_name(&name);
+    writer.finish(conn).await.map_err(internal)?;
+    Ok(())
+}
+
+fn link(
+    number: i64,
+    name: &str,
+    secret: &str,
+    scope: &str,
+    id: i64,
+    target: UploadTarget,
+) -> WebResult<Response> {
+    let image = attachments::image_name(name);
     let alt = if image {
         name.rsplit_once('.').unwrap().0
     } else {
-        &name
+        name
     };
     let url = format!("/uploads/{secret}/{name}");
-    let full_path = format!("/-/project/{}{url}", project.api_id);
+    let full_path = format!("/-/{scope}/{id}{url}");
     let attachment = match target {
         UploadTarget::Api | UploadTarget::Editor => &url,
         UploadTarget::InternalIssue(_) | UploadTarget::LegacyEditor => &full_path,
@@ -309,10 +336,19 @@ async fn list(
         ORDER BY u.created_at DESC,coalesce(i.source_upload_id,u.id) DESC LIMIT $3 OFFSET $4")
         .bind(project.id).bind(&actor).bind(i64::from(page.size)).bind(page.offset() as i64).fetch_all(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    page.response(&app.origin,&uri,rows.into_iter().map(|r|{
-        let user=r.user_id.map(|n|json!({"id":n,"name":r.uploaded_by,"username":r.uploaded_by,"public_email":Value::Null}));
-        json!({"id":r.id,"filename":r.filename,"size":r.size,"uploaded_by":user,"created_at":r.created_at})
-    }).collect(),total as u64)
+    page.response(
+        &app.origin,
+        &uri,
+        rows.into_iter().map(Listing::entity).collect(),
+        total as u64,
+    )
+}
+
+impl Listing {
+    fn entity(self) -> Value {
+        let user=self.user_id.map(|n|json!({"id":n,"name":self.uploaded_by,"username":self.uploaded_by,"public_email":Value::Null}));
+        json!({"id":self.id,"filename":self.filename,"size":self.size,"uploaded_by":user,"created_at":self.created_at})
+    }
 }
 
 enum Key {
@@ -366,6 +402,9 @@ async fn download(
     let mut tx = issues::snapshot(&app.db).await?;
     let project = locate(&mut tx, project, &actor).await?;
     let file = lookup(&mut tx, &project, &actor, key).await?;
+    serve(tx, file, inline)
+}
+fn serve(tx: Transaction<'static, Postgres>, file: File, inline: bool) -> WebResult<Response> {
     let kind = if inline {
         attachments::media_type(&file.file_header)
     } else {

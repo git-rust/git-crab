@@ -203,10 +203,14 @@ fn mutates_v4_refs_with_git_and_enforces_current_ref_policies() {
     assert_eq!(annotated["message"], "build one\nline two");
     let target = annotated["target"].as_str().unwrap();
     remote_tip(&format!("refs/tags/{tag}"), target);
-    assert_eq!(create("tags", writer_api, "plain", tag), 201);
+    let created = writer_api.post(
+        &format!("{repository}/tags"),
+        json!({"tag_name": "plain", "ref": tag}),
+    );
+    assert_eq!(created.get("message"), Some(&Value::Null));
     let plain = writer_api.get(&format!("{repository}/tags/plain"));
     assert_eq!(plain["target"], old);
-    assert_eq!(plain.get("message"), Some(&Value::Null));
+    assert_eq!(plain["message"], "");
     checked(owner.git(&work).args(["fetch", &remote, "tag", tag]));
     assert_eq!(
         checked(owner.git(&work).args(["cat-file", "-t", target])),

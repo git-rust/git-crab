@@ -1369,3 +1369,69 @@ async fn pending_note_rechecks_reporter_access_after_revocation() {
     let links = &result["namespace"]["workItem"]["features"]["linkedResources"];
     assert_eq!(links["linkedResources"]["nodes"], json!([]));
 }
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
+fn work_item_template_groups_follow_default_branch_commits() {
+    const LIST: &str = r#"
+        query workItemDescriptionTemplatesList($fullPath: ID!) {
+          namespace(fullPath: $fullPath) {
+            id
+            workItemDescriptionTemplates {
+              __typename
+              nodes { __typename name projectId category }
+            }
+          }
+        }
+    "#;
+    with_project(
+        json!({"visibility":"private","default_branch":"main","initialize_with_readme":true}),
+        |base, owner, _, project| {
+            let client = Client {
+                base,
+                auth: Some(owner),
+            };
+            let scope = format!("/api/v4/projects/{}", project["id"]);
+            let commit = |actions: Value| {
+                client.post(
+                    &format!("{scope}/repository/commits"),
+                    json!({"branch":"main", "commit_message":"Issue templates", "actions":actions}),
+                );
+            };
+            let check = |names: &[&str]| {
+                let data = client.data(LIST, json!({"fullPath":project["path_with_namespace"]}));
+                let nodes: Vec<_> = names
+                    .iter()
+                    .map(|name| {
+                        json!({
+                            "__typename":"WorkItemDescriptionTemplate","name":name,
+                            "projectId":project["id"].to_string(),"category":"Project Templates"
+                        })
+                    })
+                    .collect();
+                assert_eq!(
+                    data["namespace"]["workItemDescriptionTemplates"],
+                    json!({
+                        "__typename":"WorkItemDescriptionTemplateConnection","nodes":nodes
+                    })
+                );
+            };
+            let moon = ".gitlab/issue_templates/Moon.md";
+            commit(json!([{"action":"create","file_path":moon,"content":"Moon issue fixture\n"}]));
+            check(&["Moon"]);
+            commit(json!([
+                {"action":"update","file_path":moon,"content":"Updated Moon\n"},
+                {"action":"create","file_path":".gitlab/issue_templates/April.md","content":"April\n"}
+            ]));
+            for _ in 0..2 {
+                check(&["April", "Moon"]);
+            }
+            let templates = format!("{scope}/templates/issues");
+            assert_eq!(client.get(&templates).as_array().unwrap().len(), 2);
+            assert_eq!(
+                client.get(&format!("{templates}/Moon"))["content"],
+                "Updated Moon\n"
+            );
+        },
+    );
+}
