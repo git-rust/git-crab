@@ -16,6 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 REBASE = "merge_request_versions::rebase::paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs"
 UPSTREAM = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 LFS = "ce.paired_lfs"
+ROUTES = "ce.route_observations"
+REGISTRY_SHA = "ea2df148f4020cf13a2ca06acf2e98932114d237af368902dedc29e72ddfdece"
+ROUTE_CASES = (("PUT", "/projects/:/integrations/asana"), ("PUT", "/groups/:/integrations/asana"),
+               ("GET", "/projects/:/jobs/artifacts/:/raw/*"), ("HEAD", "/projects/:/repository/files/:"))
 DIFF = ("diff.ready", "diff.blobs")
 CASES = {
     "summary": ("summary.empty", "summary.stars-topics", "summary.plain", "summary.markdown", "summary.fallback"),
@@ -28,7 +32,7 @@ CASES = {
 RUST = {"rebase": REBASE, "diff": "graphql_browser::ready_diff_matches_changed_blob_only",
         "graphql": "graphql_browser::browser_queries_on_private_project"}
 PROFILES = {"readme": ("summary", "dom"), "rebase": ("rebase",), "diff": ("diff",),
-            "graphql": ("graphql",), LFS: ()}
+            "graphql": ("graphql",), LFS: (), ROUTES: ()}
 
 
 def stage(name, side, expected):
@@ -173,6 +177,67 @@ def paired_lfs(private, binary):
     return row["passed"]
 
 
+def route_evidence(observations, catalog, revision, digest):
+    require(observations["ce_revision"] == UPSTREAM and observations["forge_revision"] == revision
+            and observations["forge_binary_sha256"] == digest)
+    cases = observations["cases"]
+    require(tuple((case["method"], case["template"]) for case in cases) == ROUTE_CASES)
+    require(all(cases[0][side].get("unknown_slug") for side in ("ce", "forge")))
+    ce, forge = catalog["ce"], catalog["forge"]
+    require(ce["version"] == VERSION[0] and ce["edition"] == "CE" and ce["registry_sha256"] == REGISTRY_SHA
+            and forge["revision"] == revision and forge["v4_source_dirty"] is False)
+    totals, rows = catalog["totals"], catalog["routes"]
+    require(totals["ce_routes"] == len(rows) == 1544)
+    links = {(row["method"], row["template"]): row["evidence"] for row in rows if "evidence" in row}
+    require(links == {signature: f"{ROUTES}.json#/cases/{i}" for i, signature in enumerate(ROUTE_CASES)})
+    counts = dict.fromkeys(("verified", "divergent", "unsupported", "untested"), 0)
+    for row in rows:
+        status = row["behavior"]
+        require(status in counts and (status == "untested" or "evidence" in row))
+        counts[status] += 1
+    matches = totals["matching_signatures"]
+    require(counts == totals["behavior"] and type(matches) is int and 0 <= matches <= len(rows))
+    return {"stage": "routes.inventory", "registered": len(rows), "exact_signatures": matches,
+            "behavior": counts, "expected_paired": len(ROUTE_CASES), "registry_sha256": REGISTRY_SHA,
+            "passed": counts["verified"] == len(ROUTE_CASES)}
+
+
+def paired_routes(private, binary, revision, digest):
+    require(not run("git", "status", "--porcelain").strip())
+    registry = ROOT / "tests/fixtures/ce-19.6.2/ce-19.6.2-registered-routes.json"
+    require(hashlib.sha256(registry.read_bytes()).hexdigest() == REGISTRY_SHA)
+    work = Path(private["TMPDIR"]).resolve() / "observations"
+    require(not work.is_relative_to(ROOT) and not work.exists())
+    env = environment(private, "forge") | {"FORGE_BIN": str(binary)}
+    credentials = {"QA_TOKEN": private["QA_TOKEN"], "QA_USERNAME": private["QA_USERNAME"],
+                   "CE_URL": private["FORGE_TEST_CE_URL"]}
+    command = [sys.executable, "-B", "scripts/compat.py", "run", ROUTES, "--allow-external",
+               "--timeout", "300", "--output", work]
+    stage(ROUTES, "both", 5)
+    proc = subprocess.run(command, env=env | credentials, capture_output=True, timeout=360)
+    summary = json.loads(proc.stdout)
+    require(json.loads((work / "summary.json").read_bytes()) == [summary])
+    observed = summary["executed"]
+    require(type(observed) is int and 0 <= observed <= 100)
+    passed = (proc.returncode == 0 and summary == {"name": ROUTES, "status": "passed", "exit": 0,
+                                                  "expected": 5, "executed": 5})
+    print(json.dumps({"stage": ROUTES, "expected": 5, "observed": observed, "passed": passed}), flush=True)
+    paired = work / (ROUTES + ".json")
+    if not paired.is_file():
+        return [False]
+    # Preserve the measured differences even when the paired client exited nonzero.
+    stage("routes.inventory", "both", len(ROUTE_CASES))
+    inventory = work / "rest.json"
+    require(not inventory.exists())
+    run(sys.executable, "-B", "tests/compat/route_inventory.py", registry, "--forge", ROOT,
+        "--paired", paired, "--catalog", inventory, env=env)
+    row = route_evidence(json.loads(paired.read_bytes()), json.loads(inventory.read_bytes()), revision, digest)
+    require(not run("git", "status", "--porcelain").strip())
+    row["observations_sha256"] = hashlib.sha256(paired.read_bytes()).hexdigest()
+    print(json.dumps(row), flush=True)
+    return [passed, row["passed"]]
+
+
 def documents(root):
     return ["node", "tests/compat/graphql_catalog.cjs", "--upstream", root / "source",
             "--graphql-module", root / "node_modules/graphql"]
@@ -246,7 +311,9 @@ def exercise(profile):
         stage("graphql.bundle", "both", 67)
         root = Path(os.environ["RUNNER_TEMP"]) / "paired-graphql"
         control = graphql_control(root, revision)
-    with disposable(peer=True) as private:
+    with disposable(peer=profile != ROUTES, project_runner=profile == ROUTES) as private:
+        if profile == ROUTES:
+            results.extend(paired_routes(private, binary, revision, digest))
         if profile == LFS:
             results.append(paired_lfs(private, binary))
         for name in PROFILES[profile]:
@@ -261,7 +328,7 @@ def exercise(profile):
                 results.append(check(name, side, env, executable))
     if profile == "graphql" and all(results):
         results.append(compare(root, control, digest))
-    expected = len(PROFILES[profile]) * 2 + int(profile in {"graphql", LFS})
+    expected = 2 if profile == ROUTES else len(PROFILES[profile]) * 2 + int(profile in {"graphql", LFS})
     print(json.dumps({"profile": profile, "candidate": revision, "binary_sha256": digest,
                       "ce": VERSION[0], "revision": VERSION[1], "completed_stages": sum(results),
                       "expected_stages": expected, "skipped": expected - len(results)}))

@@ -163,6 +163,69 @@ class Paired(unittest.TestCase):
                         self.assertEqual(env["FORGE_TEST_PAIRED_BINARY"], str(binary))
             self.assertEqual(Path.cwd(), profiles.ROOT)
 
+    def test_route_catalog_is_bound_to_four_cases_and_a_separate_negative_control(self):
+        ce = {"version": "19.6.2", "edition": "CE", "registry_sha256": profiles.REGISTRY_SHA}
+        forge = {"v4_source_dirty": False, "revision": "b" * 40}
+        rows, cases = [], []
+        for i, (method, path) in enumerate(profiles.ROUTE_CASES):
+            case = {"method": method, "template": path}
+            rows.append(case | {"behavior": "verified", "evidence": f"ce.route_observations.json#/cases/{i}"})
+            result = {"unknown_slug": {"status": 404}} if i == 0 else {}
+            cases.append(case | {"ce": result, "forge": result})
+        rows.extend({"behavior": "untested"} for _ in range(1540))
+        totals = {"ce_routes": 1544, "matching_signatures": 650,
+                  "behavior": {"verified": 4, "divergent": 0, "unsupported": 0, "untested": 1540}}
+        catalog = {"ce": ce, "forge": forge, "routes": rows, "totals": totals}
+        report = {"ce_revision": profiles.UPSTREAM, "forge_revision": forge["revision"],
+                  "forge_binary_sha256": "c" * 64, "cases": cases}
+
+        def verify(data, inventory):
+            return profiles.route_evidence(data, inventory, forge["revision"], "c" * 64)
+
+        self.assertTrue(verify(report, catalog)["passed"])
+        for update in ({"ce_revision": "a" * 40}, {"forge_revision": "d" * 40}, {"forge_binary_sha256": "e" * 64},
+                       {"cases": cases[:-1]}, {"cases": cases[:-1] + [cases[0]]},
+                       {"cases": [cases[0] | {"ce": {}}] + cases[1:]}):
+            with self.assertRaises(ValueError):
+                verify(report | update, catalog)
+        for update in ({"ce": ce | {"registry_sha256": "d" * 64}}, {"forge": forge | {"v4_source_dirty": True}},
+                       {"routes": rows[:-1]}, {"routes": [rows[0] | {"evidence": "unknown"}] + rows[1:]}):
+            with self.assertRaises(ValueError):
+                verify(report, catalog | update)
+        rows[0]["behavior"] = "divergent"
+        with self.assertRaises(ValueError):
+            verify(report, catalog)
+        totals["behavior"].update(verified=3, divergent=1)
+        comparison = verify(report, catalog)
+        self.assertFalse(comparison["passed"])
+        self.assertEqual(comparison["behavior"]["divergent"], 1)
+
+    def test_route_fixture_rejects_dirty_checkout_and_missing_or_short_observations(self):
+        with tempfile.TemporaryDirectory() as work:
+            private = {"TMPDIR": work, "PATH": "/bin", "FORGE_TEST_CE_URL": "http://127.0.0.1:8001",
+                       "QA_USERNAME": "owner", "QA_TOKEN": "private-token", "QA_PEER_PASSWORD": "private-password"}
+            with patch.object(profiles, "run", return_value="dirty"), patch.object(profiles.subprocess, "run") as call:
+                with self.assertRaises(ValueError):
+                    profiles.paired_routes(private, Path("candidate"), "b" * 40, "c" * 64)
+                call.assert_not_called()
+
+            def invoke(cmd, **kwargs):
+                self.assertEqual(cmd[2:6], ["scripts/compat.py", "run", "ce.route_observations", "--allow-external"])
+                self.assertNotIn("QA_PEER_PASSWORD", kwargs["env"])
+                out = Path(cmd[cmd.index("--output") + 1])
+                self.assertFalse(out.is_relative_to(profiles.ROOT))
+                out.mkdir()
+                summary = {"name": profiles.ROUTES, "status": "passed", "exit": 0, "expected": 5, "executed": 4}
+                (out / "summary.json").write_text(json.dumps([summary]))
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(summary).encode(), b"private-error")
+
+            with patch.object(profiles, "run", return_value=""), patch.object(profiles.subprocess, "run", invoke), \
+                    patch("builtins.print") as emitted:
+                results = profiles.paired_routes(private, Path("candidate"), "b" * 40, "c" * 64)
+                self.assertEqual(results, [False])
+            self.assertNotIn("private-", repr(emitted.call_args_list))
+            self.assertNotIn(work, repr(emitted.call_args_list))
+
     def test_candidate_receives_no_lab_credentials(self):
         private = {"PATH": "/bin", "DATABASE_URL": "secret", "QA_TOKEN": "secret", "FORGE_BIN": "secret",
                    "FORGE_TEST_CE_URL": "secret", "GITHUB_TOKEN": "secret"}

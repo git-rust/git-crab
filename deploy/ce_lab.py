@@ -63,7 +63,7 @@ def empty(project):
         ("ps", "-aq"), ("volume", "ls", "-q"), ("network", "ls", "-q")])
 
 
-def setup(compose, relay, expanded):
+def setup(compose, relay, expanded, project_runner):
     cid = run(*compose, "ps", "-q", "gitlab").strip()
     require(re.fullmatch("[a-f0-9]{64}", cid))
     container, = json.loads(run("docker", "inspect", cid))
@@ -74,13 +74,14 @@ def setup(compose, relay, expanded):
     require(details["Internal"] and ip_address(network["IPAddress"]).is_private)
     relay.target = (network["IPAddress"], 8080)
     threading.Thread(target=relay.serve_forever, daemon=True).start()
+    scopes = b"[:api, :create_runner, :manage_runner]" if project_runner else b"[:api]"
     header = run(*compose, "exec", "-T", "gitlab", "gitlab-rails", "runner", "-",
                  timeout=240, data=b"""
 abort if Project.exists?
 user = User.find_by_username!('root')
-token = user.personal_access_tokens.create!(name: 'Disposable rollback lab', scopes: [:api], expires_at: Date.current + 2.days)
+token = user.personal_access_tokens.create!(name: 'Disposable rollback lab', scopes: %s, expires_at: Date.current + 2.days)
 puts "LAB_TOKEN=#{token.token}"
-""")
+""" % scopes)
     token, = re.findall(r"^LAB_TOKEN=(\S+)$", header, re.M)
 
     def api(path, body=None):
@@ -111,7 +112,7 @@ puts "LAB_TOKEN=#{token.token}"
 
 
 @contextmanager
-def disposable(peer=False):
+def disposable(peer=False, project_runner=False):
     os.umask(0o077)
     os.chdir(Path(__file__).resolve().parents[1])
     project = "rollback-" + secrets.token_hex(12)
@@ -141,7 +142,7 @@ def disposable(peer=False):
             run(*compose, "up", "-d", "--wait", "--wait-timeout", "900", "--no-build",
                 "gitlab", timeout=1200)
             print("Checking CE image, network, version and disposable identities", flush=True)
-            private = setup(compose, relay, peer)
+            private = setup(compose, relay, peer, project_runner)
             env = dict(os.environ, FORGE_TEST_CE_URL=origin, NO_PROXY="*", no_proxy="*",
                        TMPDIR=work, **private)
             yield env

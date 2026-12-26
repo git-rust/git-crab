@@ -45,6 +45,17 @@ checkout, CE account or external browser asset directory is required.
   checkout. The candidate receives neither file path. The files are
   removed on success, failure and timeout. This profile covers HTTP LFS.
   The SSH scenario has separate prerequisites.
+- `ce.route_observations` runs the [synthetic REST client](#rest-dispatch-and-paired-evidence)
+  through the matrix and passes its paired output to the route inventory.
+  It checks the clean candidate revision, binary digest, installed CE
+  revision and SHA-256 of the checked-in CE registry. Five client checks
+  cover four of the 1,544 registered routes. The unknown slug is a denial
+  control on the project integration. The job reports exact signature
+  counts separately from verified, divergent, unsupported and untested
+  behavior. It claims a disposable project job through the local API and
+  supplies an in-memory archive. No job script runs. Integration settings
+  use dummy values after the last commit. There is no external Runner or
+  Asana account. The full catalog stays in the temporary lab.
 
 Run `python3 -B deploy/test-ce-profiles.py` and
 `python3 -B deploy/test-rollback-evidence.py` to check the guards offline.
