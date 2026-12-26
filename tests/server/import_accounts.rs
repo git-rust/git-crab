@@ -22,10 +22,11 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
         CREATE TEMP TABLE user_details(user_id bigint, bio text, location text,
             website_url text, company text, job_title text, pronouns text, pronunciation text,
             linkedin text, twitter text, discord text, bluesky text, mastodon text, github text, orcid text);
-        CREATE TEMP TABLE user_preferences(user_id bigint PRIMARY KEY, text_editor_type smallint NOT NULL);
+        CREATE TEMP TABLE user_preferences(user_id bigint PRIMARY KEY, text_editor_type smallint NOT NULL,
+            achievements_enabled boolean DEFAULT true NOT NULL);
         INSERT INTO users (id,username,name,state,user_type,external,preferred_language,private_profile)
             SELECT n,'editor-'||n,'Editor '||n,'active',0,false,'en',false FROM generate_series(1,4) n;
-        INSERT INTO user_preferences VALUES (3,2),(1,0),(2,1);";
+        INSERT INTO user_preferences VALUES (3,2,DEFAULT),(1,0,false),(2,1,true);";
     let rows = checked(psql().args(["-c", setup, "-f", "scripts/export-accounts.sql"]));
     let snapshots = serde_json::Deserializer::from_slice(&rows)
         .into_iter::<Value>()
@@ -37,6 +38,14 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
         assert_eq!(row["profile"]["text_editor"], editor);
     }
     assert!(snapshots[3]["profile"].get("text_editor").is_none());
+    for (row, enabled) in snapshots.iter().zip([false, true, true]) {
+        assert_eq!(row["profile"]["achievements_enabled"], enabled);
+    }
+    assert!(
+        snapshots[3]["profile"]
+            .get("achievements_enabled")
+            .is_none()
+    );
     assert_eq!(snapshots[3]["profile"].get("pronouns"), Some(&Value::Null));
     let snapshot = root.path().join("accounts.ndjson");
     fs::write(&snapshot, rows).unwrap();
@@ -50,6 +59,12 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
             "SELECT json_agg(profile_details->>'text_editor' ORDER BY username) FROM accounts WHERE username IN ('editor-1','editor-2','editor-3','editor-4')"]));
         let stored: Value = serde_json::from_slice(&result).unwrap();
         assert_eq!(stored, json!([expected[0], expected[1], expected[2], null]));
+        let flags=checked(psql().args(["-c",
+            "SELECT json_agg(profile_details->'achievements_enabled' ORDER BY username) FROM accounts WHERE username IN ('editor-1','editor-2','editor-3','editor-4')"]));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&flags).unwrap(),
+            json!([false, true, true, null])
+        );
     }
 }
 
