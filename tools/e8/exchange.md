@@ -43,6 +43,26 @@ export E7_RUN=$lab/run E8_CHECKPOINT=$lab/checkpoint
 
 Record the commit that built the server in `E8_FORGE_SHA` if you use a previously built candidate. Put the measured databases and repositories on disk. A separate private tmpfs can hold `E8_CHECKPOINT` if it fits both dumps, the storage archives and the restored PostgreSQL clusters.
 
+For `--access-log`, select the exact server tested by the isolated access job
+before starting round A. That job builds a debug executable. Keep the release
+examples above and reproduce the job's build in a clean, trusted checkout
+with the same toolchain. Set `APPROVED_REVISION` and `APPROVED_BINARY_SHA256`
+from the independently verified job. Stop if the bytes differ, even at the
+same commit. Any resulting measurements apply only to that debug build.
+
+```bash
+set -euo pipefail
+revision=$(git rev-parse HEAD)
+changes=$(git status --porcelain)
+[[ $revision == "${APPROVED_REVISION:?}" && -z $changes ]]
+CARGO_TARGET_DIR="$PWD/target" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
+  cargo test --locked --test server --no-run
+server="$PWD/target/debug/forge-server"
+[[ -x $server && $(realpath "$server") == "$server" ]]
+[[ $(sha256sum < "$server" | cut -d' ' -f1) == "${APPROVED_BINARY_SHA256:?}" ]]
+export FORGE_BIN="$server" E8_FORGE_SHA="$APPROVED_REVISION"
+```
+
 On a shared host, set `E8_BROWSER_CPUS=0,1` to pin the two UI workload clients
 and their browsers to distinct available logical CPUs (CE first, Forge second).
 This adds 10 to each client's nice value with `taskset` and `nice` throughout
@@ -414,7 +434,8 @@ Every catalog ID is required for a full replacement. An unassigned ID has no map
 | `blocking_issues` | Optional list of unique positive issue numbers in the public git-rust/git-crab repository |
 | `input_sha256` | Canonical JSON digest of the sealed round B `results/final.json` |
 | `effective_access.candidate` | Run, revisions, binary, client and fixture identity recorded independently with the access evidence. Must match the complete `candidate` object. |
-| `effective_access.source`, `effective_access.converted`, `effective_access.restored` | Three private [access comparison documents](../../docs/migration.md#compare-effective-access) from this run |
+| `effective_access.source`, `effective_access.converted`, `effective_access.restored` | Three private [access comparison documents](../../docs/migration.md#compare-effective-access) from this run when supplying observations inline |
+| `effective_access.log_sha256` | SHA-256 of the approved comparison step output when supplying observations via `--access-log` |
 | `recovery.target_ms`, `recovery.initial_copy_ms` | Approved maximum fence-to-write time and measured initial storage copy duration |
 | `recovery.before_writes`, `recovery.after_writes` | Independent rollback trials, each with `rollback_ms` and `acknowledgments` |
 
@@ -436,6 +457,31 @@ The evaluator replays [the access comparator](../../scripts/compare-effective-ac
 on all 276 observations. A missing phase, a mismatched identity, a lost
 grant or a revoked credential regaining access forces NO-GO. A local
 two-phase check or an aggregate pass flag cannot satisfy this requirement.
+
+To use the isolated CE access job, verify the successful run on the approved
+commit. From the downloaded GitHub Actions log archive, keep only the step
+starting with **Compare one private project** as `access.log` in the private
+lab. The reader accepts raw output or lines prefixed with a UTC timestamp
+and a space. Keep the runner's group markers, line endings, all 276
+observations and the final JSON summary intact. The formatted terminal view
+can add job names and extra columns. Use the original step file.
+Record the file digest from `sha256sum "$E8_LAB/access.log"` in
+`effective_access.log_sha256` and omit the three inline documents. Keep the
+independently approved `effective_access.candidate` in both input modes.
+
+```bash
+python3 -B tools/e8/contract-report.py --candidate "$E8_LAB/receipt.json" \
+  --access-log "$E8_LAB/access.log" --evaluator "$E8_EXE" \
+  "$E8_LAB/b/results/final.json" > "$E8_LAB/summary.json"
+```
+
+The job reports the full GitCrab commit and binary digest, plus the 11-character
+revision from the pinned CE 19.6.2 API. These must match the approved binary,
+commit and exact prefix of the full CE revision checked by E8. The evaluator
+reconstructs all three documents and compares the recomputed counts with the
+job summary. The access job cannot establish the E8 run ID, clients or fixture
+digests. The operator must verify that association independently before approving
+the file. Keep different builds and unrelated access runs separate.
 
 The public `effective_access` summary separates authorization failures
 from status and representation differences. Review both kinds of drift
