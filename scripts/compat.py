@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""List the test inventory or run a named compatibility contract in a temporary directory."""
+import argparse
+import csv
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+MATRIX = ROOT / "tests/scenarios.tsv"
+RUNNABLE = ("pr", "existing", "packaged", "isolated")
+SECRETS = {
+    "ce": ("QA_USERNAME", "QA_TOKEN"),
+    "reader": ("QA_READER_TOKEN",),
+    "peer": ("QA_PEER_USERNAME", "QA_PEER_TOKEN", "QA_PEER_PASSWORD"),
+}
+LOCAL_TOOLS = ("git", "initdb", "postgres", "pg_isready", "psql", "pg_dump", "pg_restore")
+
+
+def inventory():
+    with MATRIX.open(encoding="utf-8") as source:
+        rows = list(csv.DictReader(source, delimiter="\t"))
+    catalog = {}
+    for row in rows:
+        name = row["name"]
+        if not re.fullmatch(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*", name) or name in catalog:
+            raise SystemExit("Invalid or duplicate scenario name")
+        if (not all(row.values()) or not re.fullmatch(r"tests/(?:\w+/)*\w+\.py", row["source"])
+                or row["tier"] not in (*RUNNABLE, "manual", "helper")):
+            raise SystemExit(f"Invalid record for {name}")
+        row["expected"] = int(row["expected"])
+        if (row["tier"] == "helper") != (row["expected"] == 0) or row["expected"] < 0:
+            raise SystemExit(f"Invalid expected count for {name}")
+        catalog[name] = row
+    return catalog
+
+
+def check(rows):
+    tracked = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "tests"],
+        cwd=ROOT, text=True,
+    )
+    paths = {path for path in tracked.split("\0") if path.endswith(".py")}
+    known = {row["source"] for row in rows}
+    missing = paths - known
+    stale = known - paths | {path for path in known if not (ROOT / path).is_file()}
+    for group, files in [("unclassified", missing), ("missing source", stale)]:
+        for path in sorted(files):
+            print(group, json.dumps(path))
+    if missing or stale:
+        return 1
+    print(f"PASS {len(paths)} Python files classified, {len(rows)} entries including variants")
+    return 0
+
+
+def command(row):
+    if row["tier"] == "helper":
+        return []
+    path = Path(row["source"])
+    if path.name.startswith("test_"):
+        return ["-B", "-m", "unittest", "discover", "-s", str(path.parent), "-p", path.name]
+    args = [] if row["arguments"] == "-" else shlex.split(row["arguments"])
+    return ["-B", str(path), *args]
+
+
+def display(rows):
+    for row in rows:
+        cmd = " ".join(["python3", *command(row)]) if row["tier"] != "helper" else "import"
+        print("{name}\t{tier}\t{area}\t{expected}\t{needs}\t{lifecycle}\t{via}".format(**row), cmd, sep="\t")
+
+
+def dependencies(row):
+    needs = set(row["needs"].split(","))
+    missing = []
+    tools = needs.intersection({"git", "git-lfs"})
+    if "local" in needs:
+        tools.update(LOCAL_TOOLS)
+        if not os.access(binary(), os.X_OK):
+            missing.append("FORGE_BIN")
+    if "ssh" in needs:
+        tools.update(("ssh", "ssh-keygen"))
+    missing.extend(name for name in sorted(tools) if not shutil.which(name))
+    for name, module in [("browser", "playwright"), ("python-gitlab", "gitlab")]:
+        if name in needs and not importlib.util.find_spec(module):
+            missing.append(module)
+    for name, var, default in [("browser", "CHROMIUM", "chromium"), ("runner", "GITLAB_RUNNER", "gitlab-runner")]:
+        if name in needs and not shutil.which(os.getenv(var, default)):
+            missing.append(var)
+    for dependency in sorted(needs.intersection(SECRETS)):
+        missing.extend(key for key in SECRETS[dependency] if not os.getenv(key))
+    if "ce" in needs or "ce-lfs" in needs:
+        # Only disposable loopback HTTP origins are accepted for these write scenarios.
+        if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}/?", os.getenv("CE_URL", "")):
+            missing.append("CE_URL")
+        else:
+            try:
+                if not urlsplit(os.environ["CE_URL"]).port:
+                    missing.append("CE_URL")
+            except ValueError:
+                missing.append("CE_URL")
+    if "ce-lfs" in needs:
+        for key in ("CE_LFS_OWNER", "CE_LFS_PEER"):
+            file = Path(os.getenv(key, "")).resolve()
+            if not file.is_file() or file.is_relative_to(ROOT):
+                missing.append(key)
+    return missing
+
+
+def binary():
+    return Path(os.getenv("FORGE_BIN", ROOT / "target/debug/forge-server")).resolve()
+
+
+def environment(row, work):
+    # Avoid passing ambient cloud credentials, shell options or PYTHONOPTIMIZE
+    # to fixture subprocesses. In particular, Python assertions must execute.
+    keys = {"PATH", "LANG", "LC_ALL", "PGSHAREDIR", "FORGE_STOCK_ASSETS_DIR"}
+    for item in row["needs"].split(","):
+        keys.update(SECRETS.get(item, ()))
+    env = {key: os.environ[key] for key in keys if key in os.environ}
+    env.update(HOME=str(work), TMPDIR=str(work), FORGE_BIN=str(binary()),
+               FORGE_GRAVATAR_ENABLED="false", GIT_TERMINAL_PROMPT="0", NO_PROXY="*",
+               GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+    for key, default in [("CHROMIUM", "chromium"), ("GITLAB_RUNNER", "gitlab-runner")]:
+        executable = shutil.which(os.getenv(key, default))
+        if executable:
+            env[key] = str(Path(executable).absolute())
+    return env
+
+
+def run_child(row, work, seed, timeout):
+    params = dict(seed=seed, work=str(work), ce=os.getenv("CE_URL", "").rstrip("/"),
+                  owner=str(Path(os.getenv("CE_LFS_OWNER", "")).resolve()),
+                  peer=str(Path(os.getenv("CE_LFS_PEER", "")).resolve()))
+    args = [str(ROOT / arg) if arg.startswith("tests/") else arg.format(**params) for arg in command(row)]
+    # Only counts and exit codes leave this private temporary log.
+    with tempfile.TemporaryFile(dir=work) as log:
+        proc = subprocess.Popen([sys.executable, *args], cwd=work, env=environment(row, work),
+                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            status = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            return 124, 0
+        log.seek(0)
+        if "-m" in args:
+            summary = log.read()
+            ran = re.search(rb"^Ran (\d+) tests? in ", summary, re.M)
+            count = int(ran[1]) if ran and summary.rstrip().endswith(b"\nOK") else 0
+        else:
+            count = sum(line.startswith((b"PASS ", b"PASS:")) for line in log)
+        return status if status >= 0 else 128 - status, count
+
+
+def execute(row, timeout):
+    failure = dependencies(row)
+    result = dict(name=row["name"], expected=row["expected"], executed=0)
+    if failure:
+        return result | dict(status="missing", prerequisites=failure, exit=2)
+    seed = secrets.token_hex(12)
+    start = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="gc-") as directory:
+        work = Path(directory)
+        runs = [row]
+        if row["name"] == "ce.paired_lfs":
+            # The second invocation compares both reports before it can pass.
+            runs.append(inventory()["compat.paired_lfs"])
+        for side in runs:
+            code, count = run_child(side, work, seed, max(0, timeout - (time.monotonic() - start)))
+            result["executed"] += count
+            if code:
+                return result | dict(status="timeout" if code == 124 else "failed", exit=code)
+    if result["executed"] != row["expected"]:
+        return result | dict(status="count-mismatch", exit=1)
+    return result | dict(status="passed", exit=0)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("check", help="compare every tracked and untracked Python test with the inventory")
+    listing = commands.add_parser("list")
+    listing.add_argument("--tier", choices=(*RUNNABLE, "manual", "helper"))
+    run = commands.add_parser("run")
+    selection = run.add_mutually_exclusive_group(required=True)
+    selection.add_argument("name", nargs="?")
+    selection.add_argument("--tier", choices=RUNNABLE)
+    run.add_argument("--timeout", type=int, default=180, help="seconds per scenario")
+    run.add_argument("--output", type=Path, help="new summary directory outside the checkout")
+    run.add_argument("--allow-external", action="store_true", help="opt in to disposable CE or Runner fixtures")
+    catalog = inventory()
+    args = parser.parse_args()
+    if args.action == "check":
+        return check(catalog.values())
+    rows = [r for r in catalog.values() if not args.tier or r["tier"] == args.tier]
+    if args.action == "list":
+        display(rows)
+        return 0
+    if args.name:
+        if args.name not in catalog or catalog[args.name]["tier"] not in RUNNABLE:
+            parser.error("Choose a runnable scenario from the inventory")
+        rows = [catalog[args.name]]
+    if args.timeout <= 0 or not rows:
+        parser.error("Require a positive timeout and at least one scenario")
+    if any(row["tier"] == "isolated" for row in rows) and not args.allow_external:
+        parser.error("The isolated tier requires --allow-external and disposable test infrastructure")
+    if args.output:
+        if args.output.resolve().is_relative_to(ROOT) or args.output.exists():
+            parser.error("Choose a new summary directory outside the checkout")
+        args.output.mkdir(mode=0o700, parents=True)
+    report = []
+    status = 0
+    for row in rows:
+        result = execute(row, args.timeout)
+        report.append(result)
+        print(json.dumps(result, sort_keys=True), flush=True)
+        status = status or result["exit"]
+    if args.output:
+        (args.output / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,6 +4,41 @@ Run commands from the GitCrab root. Use a clean checkout of [GitLab FOSS CE 19.6
 
 For clean instances, bidirectional PostgreSQL and Git storage exchange, and a per-case report, see the [direct database benchmark](db_swap/README.md).
 
+
+## Compatibility test matrix
+
+The [scenario inventory](../scenarios.tsv) covers Python entry points and imported helpers under `tests/`. Names are stable selectors. The list prints name, tier, coverage area, expected count, prerequisites, data lifecycle, caller and command. The inventory check compares with `git ls-files` and also reports untracked, non-ignored Python files. Add a row for each new helper or entry point. Keep new product behavior tests in Rust or upstream QA.
+
+```sh
+python3 -B scripts/compat.py check
+python3 -B scripts/compat.py list --tier pr
+python3 -B scripts/compat.py run visual.test_controls
+python3 -B scripts/compat.py run compat.project_summary --timeout 90
+python3 -B scripts/compat.py run --tier pr
+```
+
+| Tier | Scope | How to run |
+| --- | --- | --- |
+| `pr` | Repository files, confidential issue visibility, project lifecycle, project summary, the local half of paired Git LFS and two helper contracts | Quality runs these after the existing smoke step with the default server binary and Git LFS installed |
+| `existing` | Existing Git, PostgreSQL, SSH, API, permission and recovery smoke | Quality keeps its original invocation. The selector `smoke` repeats it locally |
+| `packaged` | Chromium plus python-gitlab smoke and the [README DOM checks](#project-summary-and-readme) | Use the embedded assets or set `FORGE_STOCK_ASSETS_DIR` to an external package. Run `python3 -B scripts/compat.py run --tier packaged --timeout 600` |
+| `isolated` | Disposable CE writes, paired Git LFS and the official Runner | Select a name with `--allow-external` on an isolated machine. No CI credentials are required by the PR tier |
+| `manual` | Other scripts, including archive inputs, large workloads and visual comparisons | Use the listed command and substitute its input paths after reviewing the script. Existing standalone invocations stay unchanged |
+| `helper` | Imported code with zero independent scenarios | The `via` column marks smoke dependencies including the packaged-only session helper |
+
+All tiers require Python. `local` means a [built server, Git and PostgreSQL tools](../../CONTRIBUTING.md#integration-and-browser-tests), including the server binaries on `PATH`. `ssh` adds OpenSSH, `browser` adds Playwright and the `CHROMIUM` executable, and `runner` requires the official `GITLAB_RUNNER` executable. `ce-source` and `ce-tools` use the pinned checkout and helpers below. `baseline` is an older server for upgrade checks. Package and command names in other rows identify additional requirements such as Pillow (`PIL`), PyYAML (`yaml`), Docker and git-lfs. Manual rows list inputs for a single invocation. Check their help for optional modes and credentials.
+
+Run a named isolated case only with a disposable environment. For `ce` set `CE_URL` to a loopback HTTP origin with an explicit port for the pinned CE server. Supply the owner's `QA_USERNAME` and `QA_TOKEN`. The `reader` and `peer` cases require `QA_READER_TOKEN` and the separate browser credentials below, respectively. The `ce-lfs` case uses `CE_URL` and two credential files outside the checkout, `CE_LFS_OWNER` and `CE_LFS_PEER`, each with `username` and `token`. It runs CE first and then GitCrab with the same random seed, comparing checks and HTTP statuses before reporting both passes. Run the official Runner case only in a dedicated shell-executor sandbox.
+
+```sh
+python3 -B scripts/compat.py run ce.paired_lfs --allow-external --timeout 300
+python3 -B scripts/compat.py run compat.runner_execution --allow-external --timeout 600
+```
+
+Each wired invocation gets a private temporary working directory and home. `temp` fixtures use local disposable services, `fixture` cases use synthetic data, `files` cases read or write specified paths and `caller` helpers share their caller's lifecycle. Discard external CE projects and Runner environments after use. External scripts can leave projects, jobs or scheduled deletions. Never point them at production.
+
+For a persistent redacted report pass `--output` with a new directory outside the checkout. The runner retains only the case name, counts, status, missing dependency names and exit code. Wired checks count explicit PASS records or successful unittest cases. Manual entries count standalone invocations or unit cases. A missing dependency exits 2, a timeout exits 124, a missing success count exits 1 and a failing child preserves its exit status. Quality fails on any nonzero result. To debug a failing scenario, run the listed command privately without sharing raw fixtures, logs or credentials.
+
 ## Set up the CE helpers
 
 GitCrab builds and runs without Ruby. REST schema checks, Rails exports, the named QA launcher, Gitaly labs and exchange rehearsals use [git-crab-compat](https://github.com/git-rust/git-crab-compat). Fetch the pinned revision before running them and repeat after switching GitCrab revisions.
