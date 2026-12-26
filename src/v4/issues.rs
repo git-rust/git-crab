@@ -249,6 +249,8 @@ impl Issue {
         // Within the issue's own project, no namespace or project prefix is needed.
         let references = &mut body["references"];
         references["relative"] = references["short"].clone();
+        // CE keeps the key on unmoved issues. No local move destination is stored.
+        body["moved_to_id"] = Value::Null;
         body["_links"] = self.links(app, ctx.project.api_id);
         body
     }
