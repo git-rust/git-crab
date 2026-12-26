@@ -14,7 +14,7 @@ class ImportEvidence(unittest.TestCase):
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
         marks = "".join(f"CE_IMPORT {marker}\n" for marker in trial.MARKERS)
         self.assertEqual(trial.evidence(marks + summary)["confirmed"], len(trial.MARKERS))
-        for marker in ("restored", "restored-replay"):
+        for marker in ("restored", "issue-planning", "restored-replay"):
             with self.assertRaises(ValueError):
                 trial.evidence(marks.replace(f"CE_IMPORT {marker}\n", "") + summary)
         for bad in (summary, marks, marks + summary * 2, marks * 2 + summary,
@@ -100,6 +100,32 @@ class ImportEvidence(unittest.TestCase):
         for events in ([], [event, event]):
             with self.assertRaises(ValueError):
                 trial.check_history(saved, issue, note, events)
+
+    def test_planning_links_must_belong_to_this_issue_and_project(self):
+        milestone = {"id": 31, "iid": 1, "project_id": 11, "title": "Release", "description": "Planned",
+                     "state": "active", "start_date": "2030-01-02", "due_date": "2030-02-01",
+                     "created_at": "2026-03-01T08:30:01.123Z", "updated_at": "2026-03-01T08:31:00.010Z"}
+        label = {"id": 20, "name": "import-first", "description": "Private", "color": "#248f81", "archived": False}
+        saved = {"id": 20, "project_id": 11, "group_id": None, "type": "ProjectLabel", "title": "import-first",
+                 "description": "Private", "color": "#248f81", "archived": False}
+        link = {"label_id": 20, "target_type": "Issue", "target_id": 51, "label": saved}
+        row = {"id": 51, "project_id": 11, "milestone_id": 31, "milestone": milestone | {"group_id": None},
+               "label_links": [link]}
+        issue = {"labels": ["import-first"], "milestone": milestone}
+        trial.check_planning(row, issue, label)
+        for change in ({"target_id": 52}, {"target_type": "MergeRequest"}, {"label_id": 21},
+                       {"label": saved | {"project_id": 12}}, {"label": saved | {"type": "GroupLabel"}},
+                       {"label": saved | {"group_id": 2}}, {"label": saved | {"archived": True}}):
+            with self.assertRaises(ValueError):
+                trial.check_planning(row | {"label_links": [link | change]}, issue, label)
+        for change in ({"project_id": 12}, {"id": 32}, {"iid": 2}, {"due_date": "2031-02-01"},
+                       {"title": "Release two"}, {"updated_at": milestone["created_at"]}):
+            with self.assertRaises(ValueError):
+                trial.check_planning(row, issue | {"milestone": milestone | change}, label)
+        with self.assertRaises(ValueError):
+            trial.check_planning(row, issue | {"labels": ["import-second"]}, label)
+        with self.assertRaises(ValueError):
+            trial.check_planning(row | {"milestone_id": 32}, issue, label)
 
     def test_blocker_or_untrusted_output_never_yields_credit(self):
         with tempfile.TemporaryDirectory() as work:

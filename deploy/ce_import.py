@@ -13,7 +13,7 @@ from ce_lab import VERSION, disposable, require, run
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/debug/forge-server"
 CASE = "import_accounts::imports_account_snapshot_membership_and_restored_git_access"
-MARKERS = ("package-negative", "active", "blocked", "stale-replay", "restored", "restored-replay")
+MARKERS = ("package-negative", "active", "blocked", "stale-replay", "restored", "issue-planning", "restored-replay")
 ACCOUNT_PASS = {
     "PASS: CE profile import, collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
     "PASS: Account import, username and email collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
@@ -29,6 +29,17 @@ SELECT json_build_object(
     'created_at',i.created_at::timestamptz,'updated_at',i.updated_at::timestamptz,
     'confidential',i.confidential,'state',CASE WHEN i.state_id=2 THEN 'closed' END,
     'closed_at',i.closed_at::timestamptz,'closed_by_id',to_jsonb(i)->'closed_by_id',
+    'milestone_id',i.milestone_id,'milestone',(SELECT json_build_object(
+        'id',m.id,'iid',m.iid,'project_id',m.project_id,'group_id',m.group_id,
+        'title',m.title,'description',m.description,'state',m.state,'start_date',m.start_date,'due_date',m.due_date,
+        'created_at',m.created_at::timestamptz,'updated_at',m.updated_at::timestamptz)
+        FROM milestones m WHERE m.id=i.milestone_id),
+    'label_links',coalesce((SELECT json_agg(json_build_object(
+        'label_id',x.label_id,'target_id',x.target_id,'target_type',x.target_type,
+        'label',json_build_object('id',l.id,'project_id',l.project_id,'group_id',l.group_id,'type',l.type,
+            'title',l.title,'color',l.color,'description',l.description,'archived',l.archived)) ORDER BY x.id)
+        FROM label_links x LEFT JOIN labels l ON l.id=x.label_id
+        WHERE x.target_type='Issue' AND x.target_id=i.id),'[]'::json),
     'notes',(SELECT json_agg(json_build_object(
         'id',n.id,'project_id',n.project_id,'noteable_id',n.noteable_id,'noteable_type',n.noteable_type,
         'author_id',n.author_id,'note',n.note,'system',n.system,'internal',n.internal,
@@ -38,7 +49,7 @@ SELECT json_build_object(
     'resource_state_events',(SELECT json_agg(to_jsonb(e) || jsonb_build_object(
         'created_at',e.created_at::timestamptz,'state',CASE WHEN e.state=2 THEN 'closed' END) ORDER BY e.id)
         FROM resource_state_events e WHERE e.issue_id=i.id))
-FROM issues i WHERE i.project_id IN (:'first'::bigint, :'second'::bigint) ORDER BY i.project_id;
+FROM issues i WHERE i.project_id IN (:'first'::bigint, :'second'::bigint) ORDER BY i.project_id,i.id;
 COMMIT;
 """
 
@@ -72,15 +83,34 @@ def issue_pair(rows, actor):
         require(rows[0][relation][0]["id"] != rows[1][relation][0]["id"])
 
 
+def milliseconds(value):
+    require(isinstance(value, str))
+    date = datetime.fromisoformat(value)
+    require(date.tzinfo is not None)
+    # Match CE REST precision while retaining the SQL timestamps for import.
+    return date.replace(microsecond=date.microsecond // 1000 * 1000)
+
+
+def check_planning(row, issue, label):
+    link, = row["label_links"]
+    saved = link["label"]
+    require(link["target_type"] == "Issue" and link["target_id"] == row["id"]
+            and link["label_id"] == saved["id"] == label["id"] and saved["type"] == "ProjectLabel"
+            and saved["project_id"] == row["project_id"] and saved["group_id"] is None
+            and saved["title"] == label["name"] and issue["labels"] == [label["name"]])
+    for key in ("color", "description", "archived"):
+        require(saved[key] == label[key])
+    milestone = row["milestone"]
+    require(milestone["project_id"] == row["project_id"] and milestone["group_id"] is None
+            and row["milestone_id"] == milestone["id"])
+    for key in ("id", "iid", "project_id", "title", "description", "state", "start_date", "due_date"):
+        require(milestone[key] == issue["milestone"][key])
+    for key in ("created_at", "updated_at"):
+        require(milliseconds(milestone[key]) == milliseconds(issue["milestone"][key]))
+
+
 def check_history(row, issue, note, events):
     """Bind the CE snapshot to independently read REST records before import."""
-    def milliseconds(value):
-        require(isinstance(value, str))
-        date = datetime.fromisoformat(value)
-        require(date.tzinfo is not None)
-        # Match CE REST precision while retaining the SQL timestamps for import.
-        return date.replace(microsecond=date.microsecond // 1000 * 1000)
-
     for key in ("project_id", "id", "iid", "title", "state"):
         require(row[key] == issue[key])
     require(issue["confidential"] is row["confidential"] and issue["author"]["id"] == row["author_id"]
@@ -135,15 +165,26 @@ def capture(directory, private, cid):
         projects.append(project["id"])
         scope = f"/projects/{project['id']}"
         owner(scope + "/members", "POST", {"user_id": actor, "access_level": 30}, 201)
-        issue = peer(scope + "/issues", "POST", {"title": "Report " + label, "confidential": True}, 201)
+        tag = owner(scope + "/labels", "POST", {
+            "name": "import-" + label, "color": "#248f81", "description": "Private label " + label,
+        }, 201)
+        milestone = owner(scope + "/milestones", "POST", {
+            "title": "Release " + label, "description": "Planned " + label,
+            "start_date": "2030-01-02", "due_date": "2030-02-01",
+        }, 201)
+        issue = peer(scope + "/issues", "POST", {
+            "title": "Report " + label, "confidential": True,
+            "labels": tag["name"], "milestone_id": milestone["id"],
+        }, 201)
         path = scope + f"/issues/{issue['iid']}"
         note = peer(path + "/notes", "POST", {"internal": True, "body": "Private " + label}, 201)
         peer(path, "PUT", {"state_event": "close"})
         saved = owner(path)
         internal = owner(path + f"/notes/{note['id']}")
         require(saved["id"] == issue["id"] and internal["id"] == note["id"] and internal["body"] == note["body"])
+        require(saved["milestone"]["id"] == milestone["id"])
         require(smoke.api(base, "/api/v4" + path)[0] in (401, 403, 404))
-        controls.append((path, saved, internal, owner(path + "/resource_state_events")))
+        controls.append((path, saved, internal, owner(path + "/resource_state_events"), tag))
     package = f"/projects/{projects[0]}" + PACKAGE
     owner(package, "PUT", PAYLOAD, 201)
     require(peer(package, raw=True) == PAYLOAD)
@@ -158,9 +199,13 @@ def capture(directory, private, cid):
     source = run(*sql, "-v", f"first={projects[0]}", "-v", f"second={projects[1]}", data=HISTORY)
     rows = [json.loads(line) for line in source.splitlines()]
     issue_pair(rows, actor)
-    for row, project, (_, issue, note, events) in zip(rows, projects, controls, strict=True):
+    for row, project, (_, issue, note, events, tag) in zip(rows, projects, controls, strict=True):
         require(row["project_id"] == project)
         check_history(row, issue, note, events)
+        check_planning(row, issue, tag)
+    require(rows[0]["milestone"]["iid"] == rows[1]["milestone"]["iid"] > 0
+            and rows[0]["milestone_id"] != rows[1]["milestone_id"]
+            and rows[0]["label_links"][0]["label_id"] != rows[1]["label_links"][0]["label_id"])
     stage("ce.issue_history", len(rows))
     for name, row in (("active", active), ("blocked", blocked), ("first", rows[0]), ("second", rows[1])):
         (directory / (name + ".ndjson")).write_text(json.dumps(row) + "\n")
@@ -214,7 +259,8 @@ def exercise():
     require(digest() == binary and run("git", "rev-parse", "HEAD").strip() == revision
             and not run("git", "status", "--porcelain"))
     print(json.dumps(dict(result, candidate=revision, binary_sha256=binary, ce=VERSION[0], revision=VERSION[1],
-                          projects=2, issues=2, internal_notes=2, manual_closures=2, generic_files=1)))
+                          projects=2, issues=2, internal_notes=2, manual_closures=2,
+                          issue_label_links=2, issue_milestone_links=2, generic_files=1)))
 
 
 if __name__ == "__main__":
