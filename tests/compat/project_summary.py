@@ -49,6 +49,8 @@ def exercise(fixture, local):
     call, scope, project, readme, write, row = fixture
     name = project["name"]
     fields=set("avatar_url created_at default_branch description forks_count http_url_to_repo id last_activity_at name name_with_namespace namespace path path_with_namespace readme_url ssh_url_to_repo star_count tag_list topics visibility web_url".split())
+    for detail in (project, call(scope)):
+        assert detail["empty_repo"] is True and detail["readme_url"] is None
     empty=row()
     assert set(empty)==fields and empty["readme_url"] is None and empty["forks_count"]==0
     assert empty["topics"]==empty["tag_list"]==["Build Tools","git"]

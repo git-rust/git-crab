@@ -31,7 +31,7 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
         json!({"name":"empty","visibility":"private"}),
     );
     assert_eq!(empty["empty_repo"], true);
-    assert!(empty["readme_url"].is_null());
+    assert_eq!(empty.get("readme_url"), Some(&json!(null)));
     let path = format!("/api/v4/projects/{}", project["id"]);
     let group = post(
         "/api/v4/groups",
@@ -144,5 +144,34 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
     assert_eq!(
         get(&base, &owner, &path, 200)["shared_with_groups"],
         json!([])
+    );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn empty_project_readme_is_explicit_null_for_code_readers() {
+    super::paired::with_project(
+        json!({"visibility":"private","initialize_with_readme":false,"default_branch":"main"}),
+        |base, owner, reader, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            let check = |row: &serde_json::Value| {
+                assert_eq!(row["empty_repo"], true);
+                assert_eq!(row.get("readme_url"), Some(&json!(null)));
+            };
+            check(project);
+            check(&api(base, &path, owner, "GET", None, 200));
+            api(base, &path, reader, "GET", None, 404);
+            let peer = api(base, "/api/v4/user", reader, "GET", None, 200);
+            api(
+                base,
+                &format!("{path}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":peer["id"],"access_level":20})),
+                201,
+            );
+            check(&api(base, &path, reader, "GET", None, 200));
+            check(&api(base, &path, owner, "GET", None, 200));
+        },
     );
 }
