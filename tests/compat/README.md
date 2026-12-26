@@ -4,6 +4,63 @@ Run commands from the GitCrab root. Use a clean checkout of [GitLab FOSS CE 19.6
 
 For clean instances, bidirectional PostgreSQL and Git storage exchange, and a per-case report, see the [direct database benchmark](db_swap/README.md).
 
+## Manual isolated profiles
+
+Run the [isolated CE compatibility workflow](../../.github/workflows/paired-ce.yml)
+manually on `main`. It accepts no address or credentials. Each matrix job starts
+a separate pinned CE 19.6.2 instance on an internal network through the
+[rollback lab](../../deploy/ce_lab.py). The runner reaches it over a private
+loopback relay. The job creates its own accounts and projects, disables
+outgoing mail and removes its own Compose resources at the end. Use the job
+summary lines to check the candidate revision, binary digest, actual case
+counts and the last confirmed stage. Raw logs and responses stay private.
+
+Each job builds `forge-server` under the current checkout's `target/debug`.
+Python receives that absolute path. Rust checks the same path against
+Cargo's compiled location before creating a project. No prebuilt sibling
+checkout, CE account or external browser asset directory is required.
+
+- `readme` runs the API contract and then the Chromium contract on both
+  systems. There are five API checkpoints per side and an additional
+  GitCrab activity check. Each browser has seven checkpoints including
+  signed-out and reporter navigation, private content and revocation.
+- `rebase` runs the exact paired Rust test on each side. Both the clean
+  and conflicting branch histories must reject the outsider before the
+  owner attempts a rebase. All four checkpoints must be present.
+- `diff` waits up to 45 seconds for the expected REST merge request and
+  all three commit IDs in `diff_refs`. It checks the peer's denial, the changed file and the
+  unchanged README independently of the captured browser documents.
+- `graphql` fetches the pinned public FOSS source and GraphQL.js 16.11.0
+  before starting CE. It checks out only GraphQL files and removes the
+  source remote. Both sides must run 66 browser queries twice and the
+  sidebar mutation four times. The comparison reports matches, differences
+  and the two known CE missing-field responses separately. Missing files,
+  fallback queries, wrong identities, skipped roles or extra responses fail
+  the job. The schema inventory and streaming subscriptions are separate.
+- `ce.paired_lfs` checks the installed Git LFS client, then calls the
+  [matrix runner](../../scripts/compat.py) once with a fresh seed. CE and
+  GitCrab must each produce one pass and a matching report for the private
+  project's HTTP transfers, permissions, locks and digest rejection. The
+  lab supplies two temporary owner-only credential files outside the
+  checkout. The candidate receives neither file path. The files are
+  removed on success, failure and timeout. This profile covers HTTP LFS.
+  The SSH scenario has separate prerequisites.
+- `ce.route_observations` runs the [synthetic REST client](#rest-dispatch-and-paired-evidence)
+  through the matrix and passes its paired output to the route inventory.
+  It checks the clean candidate revision, binary digest, installed CE
+  revision and SHA-256 of the checked-in CE registry. Five client checks
+  cover four of the 1,544 registered routes. The unknown slug is a denial
+  control on the project integration. The job reports exact signature
+  counts separately from verified, divergent, unsupported and untested
+  behavior. It claims a disposable project job through the local API and
+  supplies an in-memory archive. No job script runs. Integration settings
+  use dummy values after the last commit. There is no external Runner or
+  Asana account. The full catalog stays in the temporary lab.
+
+Run `python3 -B deploy/test-ce-profiles.py` and
+`python3 -B deploy/test-rollback-evidence.py` to check the guards offline.
+These checks do not start a lab or provide CE evidence.
+
 ## Compatibility test matrix
 
 The [scenario inventory](../scenarios.tsv) covers Python entry points and imported helpers under `tests/`. Names are stable selectors. The list prints name, tier, coverage area, expected count, prerequisites, data lifecycle, caller and command. The inventory check compares with `git ls-files` and also reports untracked, non-ignored Python files. Add a row for each new helper or entry point. Keep new product behavior tests in Rust or upstream QA.
@@ -19,7 +76,7 @@ python3 -B scripts/compat.py run --tier pr
 | Tier | Scope | How to run |
 | --- | --- | --- |
 | `pr` | Repository files, confidential issue visibility, project lifecycle, project summary, the local half of paired Git LFS and offline tests for helpers and database exchange | Quality runs these after the existing smoke step with the default server binary and Git LFS installed |
-| `existing` | Existing Git, PostgreSQL, SSH, API, permission and recovery smoke | Quality keeps its original invocation. The selector `smoke` repeats it locally |
+| `existing` | Existing Git, PostgreSQL, SSH, API, permission and recovery smoke and local route observations | Quality keeps its original invocation. Select `smoke` or `compat.route_observations` locally |
 | `packaged` | Chromium plus python-gitlab smoke and the [README DOM checks](#project-summary-and-readme) | Use the embedded assets or set `FORGE_STOCK_ASSETS_DIR` to an external package. Run `python3 -B scripts/compat.py run --tier packaged --timeout 600` |
 | `isolated` | Disposable CE writes, paired Git LFS and the official Runner | Select a name with `--allow-external` on an isolated machine. No CI credentials are required by the PR tier |
 | `manual` | Other scripts, including archive inputs, large workloads and visual comparisons | Use the listed command and substitute its input paths after reviewing the script. Existing standalone invocations stay unchanged |
@@ -27,7 +84,7 @@ python3 -B scripts/compat.py run --tier pr
 
 All tiers require Python. `local` means a [built server, Git and PostgreSQL tools](../../CONTRIBUTING.md#integration-and-browser-tests), including the server binaries on `PATH`. `ssh` adds OpenSSH, `browser` adds Playwright and the `CHROMIUM` executable, and `runner` requires the official `GITLAB_RUNNER` executable. `ce-source` and `ce-tools` use the pinned checkout and helpers below. `baseline` is an older server for upgrade checks. Package and command names in other rows identify additional requirements such as Pillow (`PIL`), PyYAML (`yaml`), Docker and git-lfs. Manual rows list inputs for a single invocation. Check their help for optional modes and credentials.
 
-Run a named isolated case only with a disposable environment. For `ce` set `CE_URL` to a loopback HTTP origin with an explicit port for the pinned CE server. Supply the owner's `QA_USERNAME` and `QA_TOKEN`. The `reader` and `peer` cases require `QA_READER_TOKEN` and the separate browser credentials below, respectively. The `ce-lfs` case uses `CE_URL` and two credential files outside the checkout, `CE_LFS_OWNER` and `CE_LFS_PEER`, each with `username` and `token`. It runs CE first and then GitCrab with the same random seed, comparing checks and HTTP statuses before reporting both passes. Run the official Runner case only in a dedicated shell-executor sandbox.
+Run a named isolated case only with a disposable environment. For `ce` set `CE_URL` to a loopback HTTP origin with an explicit port for the pinned CE server. Supply the owner's `QA_USERNAME` and `QA_TOKEN`. The `reader` and `peer` cases require `QA_READER_TOKEN` and the separate browser credentials below, respectively. The `ce-lfs` case uses `CE_URL` and two credential files outside the checkout, `CE_LFS_OWNER` and `CE_LFS_PEER`, each with `username` and `token`. It runs CE first and then GitCrab with the same random seed, requiring one pass from each side and comparing checks and HTTP statuses in both reports. Run the official Runner case only in a dedicated shell-executor sandbox.
 
 ```sh
 python3 -B scripts/compat.py run ce.paired_lfs --allow-external --timeout 300
@@ -99,6 +156,20 @@ python3 tests/compat/route_inventory.py "$OUT/ce-rest-routes.json" --forge . \
 ### REST dispatch and paired evidence
 
 A `candidate` records a possible non-literal match for integration slugs, artifact refs or implicit HEAD. Inspect the named handler and guard. A catalog entry can still be rejected for a particular scope. Exact matches and dynamic candidates earn no behavioral credit by themselves.
+
+Run the synthetic REST client with the local prerequisites above. The first command checks GitCrab alone. The second runs the same client against a clean GitCrab build and disposable CE 19.6.2. Set `FORGE_BIN` to the executable built from the current clean checkout. Set `CE_URL`, `QA_USERNAME` and `QA_TOKEN` as described for isolated cases. The owner needs to create private projects, groups and project runners. Enable CI and local job artifacts on CE. Use fresh output directories outside the checkout.
+
+```sh
+python3 -B scripts/compat.py run compat.route_observations --output "$OUT/local"
+python3 -B scripts/compat.py run ce.route_observations --allow-external --output "$OUT/paired"
+python3 -B tests/compat/route_inventory.py \
+  tests/fixtures/ce-19.6.2/ce-19.6.2-registered-routes.json --forge . \
+  --paired "$OUT/paired/ce.route_observations.json" --catalog "$OUT/paired/rest.json"
+```
+
+The client claims one synthetic job via the Runner API, uploads a ZIP and checks a raw entry on a branch containing a slash. It checks eight file HEAD headers against file and commit data. After the last push it configures project and group Asana integrations with random dummy keys, then checks anonymous access and reads the saved settings. The unknown slug is a negative control on the project PUT, so the five probes describe four registered routes. No external Asana account or Runner executable is needed. The client requests fixture cleanup on exit. Discard the isolated CE environment after the run.
+
+Review the paired JSON even after a comparison failure. It includes revisions, the executable SHA-256, HTTP statuses, normalized header comparisons and checks of the response and persisted data. A local-only report carries no paired credit. Missing prerequisites or an invalid CE reference prevent a paired result.
 
 Add `--paired "$OUT/paired.json"` to the catalog command for observations from a clean checkout. Use the complete `ce_revision` and `forge_revision` commits and one entry per normalized method and template in `cases`. Each entry contains `method`, `template`, `ce` and `forge`. Both sides record numeric success-path `status`, normalized `response`, a nonempty map of relevant string `headers`, numeric `denied` status and a non-null `persisted` observation. Only HEAD and 204 responses can omit the body with `response: null`. Exclude credentials and raw fixture data. Keep the redacted observations beside the generated catalog for its evidence links.
 

@@ -138,10 +138,12 @@ def environment(row, work):
     return env
 
 
-def run_child(row, work, seed, timeout):
+def run_child(row, work, seed, timeout, output=None):
     params = dict(seed=seed, work=str(work), ce=os.getenv("CE_URL", "").rstrip("/"),
                   owner=str(Path(os.getenv("CE_LFS_OWNER", "")).resolve()),
                   peer=str(Path(os.getenv("CE_LFS_PEER", "")).resolve()))
+    if row["name"] in ("compat.route_observations", "ce.route_observations"):
+        params["observations"] = str((output or work).resolve() / (row["name"] + ".json"))
     args = [str(ROOT / arg) if arg.startswith("tests/") else arg.format(**params) for arg in command(row)]
     # Only counts and exit codes leave this private temporary log.
     with tempfile.TemporaryFile(dir=work) as log:
@@ -167,7 +169,7 @@ def run_child(row, work, seed, timeout):
         return status if status >= 0 else 128 - status, count
 
 
-def execute(row, timeout):
+def execute(row, timeout, output=None):
     failure = dependencies(row)
     result = dict(name=row["name"], expected=row["expected"], executed=0)
     if failure:
@@ -176,15 +178,35 @@ def execute(row, timeout):
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="gc-") as directory:
         work = Path(directory)
+        paired = row["name"] == "ce.paired_lfs"
         runs = [row]
-        if row["name"] == "ce.paired_lfs":
-            # The second invocation compares both reports before it can pass.
+        if paired:
+            result["sides"] = {}
             runs.append(inventory()["compat.paired_lfs"])
         for side in runs:
-            code, count = run_child(side, work, seed, max(0, timeout - (time.monotonic() - start)))
+            code, count = run_child(side, work, seed, max(0, timeout - (time.monotonic() - start)), output)
             result["executed"] += count
+            if paired:
+                label = "ce" if side is row else "forge"
+                result["sides"][label] = count
             if code:
                 return result | dict(status="timeout" if code == 124 else "failed", exit=code)
+            if paired:
+                # The standalone candidate invocation allows no reference report.
+                # A paired run must actually produce one report and one pass per side.
+                if count != 1:
+                    return result | dict(status="count-mismatch", exit=1)
+                try:
+                    report = json.loads((work / f"{label}-lfs.json").read_bytes())
+                except (OSError, ValueError):
+                    report = None
+                if not isinstance(report, dict) or not all(isinstance(report.get(k), dict) and report[k]
+                                                           for k in ("checks", "http_statuses")):
+                    return result | dict(status="missing-evidence", exit=1)
+                if label == "ce":
+                    reference = report
+                elif report != reference:
+                    return result | dict(status="different", exit=1)
     if result["executed"] != row["expected"]:
         return result | dict(status="count-mismatch", exit=1)
     return result | dict(status="passed", exit=0)
@@ -226,7 +248,7 @@ def main():
     report = []
     status = 0
     for row in rows:
-        result = execute(row, args.timeout)
+        result = execute(row, args.timeout, args.output)
         report.append(result)
         print(json.dumps(result, sort_keys=True), flush=True)
         status = status or result["exit"]

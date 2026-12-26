@@ -21,6 +21,12 @@ pub(super) fn with_project(
     mut options: Value,
     run: impl FnOnce(&str, &NamedTempFile, &NamedTempFile, &Value),
 ) {
+    if let Some(expected) = env::var_os("FORGE_TEST_PAIRED_BINARY") {
+        assert_eq!(
+            std::path::Path::new(env!("CARGO_BIN_EXE_forge-server")),
+            std::path::Path::new(&expected),
+        );
+    }
     let root;
     let db;
     let _server;
