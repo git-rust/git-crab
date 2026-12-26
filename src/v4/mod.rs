@@ -547,6 +547,14 @@ pub fn routes(app: App) -> Router<App> {
                 .delete(refs::write::delete_branch),
         )
         .route(
+            "/projects/{id}/repository/branches/{name}/protect",
+            axum::routing::put(refs::protect),
+        )
+        .route(
+            "/projects/{id}/repository/branches/{name}/unprotect",
+            axum::routing::put(refs::unprotect),
+        )
+        .route(
             "/projects/{id}/repository/tags",
             get(refs::tags).post(refs::write::create_tag),
         )
