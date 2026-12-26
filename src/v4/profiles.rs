@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, types::Json as SqlJson};
 
 pub(super) const PUBLIC_EMAIL: &str =
-    "CASE WHEN u.public_email = '' OR u.public_email = u.primary_email
+    "CASE WHEN u.public_email = ''
+        OR (u.public_email = u.primary_email AND u.primary_email_verified_at IS NOT NULL)
         OR EXISTS(SELECT FROM account_secondary_emails e
                   WHERE e.username=u.username AND e.email=u.public_email AND e.confirmed_at IS NOT NULL)
      THEN u.public_email END";
