@@ -35,6 +35,104 @@ fn discussion(api: Api, parent: &str) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn unmerged_detail_counts_prior_merges_by_author_and_project() {
+    with_project(|owner, peer, project| {
+        let list = format!("{project}/merge_requests");
+        let open = |actor: Api<'_>, topic: &str| {
+            owner.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":topic,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":topic,"content":"one"}]
+                }),
+            );
+            let created = actor.post(
+                &list,
+                json!({"title":"Add work","source_branch":topic,"target_branch":"main"}),
+            );
+            assert!(created.get("first_contribution").is_none());
+            format!("{list}/{}", created["iid"])
+        };
+        let earlier = open(owner, "earlier");
+        peer.expect("GET", &earlier, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":peer.get("/api/v4/user")["id"],"access_level":30}),
+        );
+        let later = open(owner, "later");
+        let check = |path: &str, expected: bool| {
+            for actor in [owner, peer] {
+                assert_eq!(actor.get(path)["first_contribution"], expected);
+            }
+        };
+        check(&earlier, true);
+        check(&later, true);
+        let closed = owner.put(&earlier, json!({"state_event":"close"}));
+        assert!(closed.get("first_contribution").is_none());
+        check(&earlier, true);
+        check(&later, true);
+        assert_eq!(
+            owner.put(&format!("{later}/merge"), json!({}))["state"],
+            "merged"
+        );
+        check(&earlier, false);
+        owner.put(&earlier, json!({"state_event":"reopen"}));
+        check(&earlier, false);
+        let independent = open(peer, "independent");
+        check(&independent, true);
+        for row in owner.get(&list).as_array().unwrap() {
+            assert!(row.get("first_contribution").is_none());
+        }
+    });
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn upgrade_indexes_contributions_without_rewriting_review_history() {
+    use sqlx::{Connection, PgConnection};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Postgres::start(dir.path());
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut older = gitcrab_schema::migrator();
+    older.migrations.to_mut().retain(|m| m.version < 367);
+    older.run(&mut conn).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO accounts(username,token_digest) VALUES('owner',sha256('owner'::bytea));
+         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
+         INSERT INTO reviews(id,project_id,iid,author,title,source_branch,target_branch,imported_state)
+             SELECT gen_random_uuid(),id,n,'owner','Review','topic'||n,'main',
+                    CASE WHEN n=1 THEN 'merged' END
+             FROM projects CROSS JOIN generate_series(1,2) n;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let history = "SELECT id::text,iid,imported_state FROM reviews ORDER BY iid";
+    let before: Vec<(String, i64, Option<String>)> =
+        sqlx::query_as(history).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(before.len(), 2);
+
+    gitcrab_schema::migrator().run(&mut conn).await.unwrap();
+    let after: Vec<(String, i64, Option<String>)> =
+        sqlx::query_as(history).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(before, after);
+    // Guard the lookup shape without relying on a plan chosen for a two-row table.
+    let available: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM pg_index i
+         WHERE i.indrelid='reviews'::regclass AND i.indisvalid AND i.indisready
+           AND i.indpred IS NULL AND i.indnkeyatts >= 2
+           AND pg_get_indexdef(i.indexrelid,1,true)='project_id'
+           AND pg_get_indexdef(i.indexrelid,2,true)='author')",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(available);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_reply_paths_check_the_thread_and_share_edits_and_deletes() {
     with_project(|api, other, project| {
         let issue = issue(api, project);
