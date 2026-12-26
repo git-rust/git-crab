@@ -1,12 +1,15 @@
 """Offline negative controls for the private CE import workflow."""
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import ce_import as trial
+import ce_review_history as reviews
 
 
 class ImportEvidence(unittest.TestCase):
@@ -176,6 +179,144 @@ class ImportEvidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     trial.exercise()
                 setup.assert_not_called()
+
+
+class ReviewSource(unittest.TestCase):
+    def test_denial_covers_both_versions_and_their_parent(self):
+        paths = ["mr", "events", "versions", "versions/80", "versions/81"]
+        reviews.check_denied(paths, lambda _: 404)
+        for invalid in (paths[:-1], paths[:-1] + [paths[3]]):
+            with self.assertRaises(ValueError):
+                reviews.check_denied(invalid, lambda _: 404)
+        for affected in paths:
+            for status in (200, 302, 500):
+                with self.assertRaises(ValueError):
+                    reviews.check_denied(paths, lambda path: status if path == affected else 403)
+
+    def test_rewritten_heads_have_no_surviving_project_ref(self):
+        branch = {"name": "main", "commit": {"id": "a" * 40}}
+        extra = {"name": "hidden-copy", "commit": {"id": "b" * 40}}
+        reviews.check_remaining_refs([branch], [], "main", "a" * 40)
+        for branches, tags in (
+            ([], []), ([branch, extra], []), ([branch], [extra]), ([extra], []),
+            ([branch | {"commit": extra["commit"]}], []),
+        ):
+            with self.assertRaises(ValueError):
+                reviews.check_remaining_refs(branches, tags, "main", "a" * 40)
+
+    def test_force_push_is_a_rewrite_with_a_lease(self):
+        with tempfile.TemporaryDirectory() as work:
+            checkout = Path(work) / "work"
+            checkout.mkdir()
+            remote = Path(work) / "origin.git"
+            env = dict(PATH=os.environ["PATH"], HOME=work, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                       GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0")
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                       *args], cwd=checkout, env=env,
+                                      capture_output=True, check=True, text=True).stdout.strip()
+
+            git("init", "--bare", str(remote))
+            git("init", "-b", "main")
+            git("remote", "add", "origin", str(remote))
+            git("commit", "--allow-empty", "-m", "Initial")
+            base = git("rev-parse", "HEAD")
+            first = reviews.push(git, checkout, base, 0)
+            with self.assertRaises(subprocess.CalledProcessError):
+                reviews.push(git, checkout, base, 1, base)
+            self.assertEqual(git("ls-remote", "origin", "refs/heads/" + reviews.SOURCE).split()[0], first)
+            last = reviews.push(git, checkout, base, 1, first)
+            self.assertNotEqual(first, last)
+            self.assertEqual(git("ls-remote", "origin", "refs/heads/" + reviews.SOURCE).split()[0], last)
+            for head, message in zip((first, last), reviews.MESSAGES, strict=True):
+                self.assertEqual(git("show", "-s", "--format=%P", head), base)
+                self.assertEqual(git("show", head + ":" + reviews.FILE), message)
+
+    def test_missing_or_changed_version_fails_even_with_an_intact_review(self):
+        created = "2026-03-01T08:30:01.123456Z"
+        base, heads = "a" * 40, ["b" * 40, "c" * 40]
+        saved, listing, details = [], [], []
+        for i, (head, title) in enumerate(zip(heads, reviews.MESSAGES, strict=True)):
+            summary = {"id": 80 + i, "merge_request_id": 41, "created_at": "2026-03-01T08:30:01.123Z",
+                       "head_commit_sha": head, "base_commit_sha": base, "start_commit_sha": base,
+                       "patch_id_sha": str(i + 1) * 64, "real_size": "1", "state": "collected"}
+            files = [{"new_path": "review.txt", "new_file": True, "diff": f"@@ -0,0 +1 @@\n+{title}\n"}]
+            saved.append(summary | {"project_id": 11, "created_at": created, "diff_type": 1,
+                                    "stored_externally": False, "files": files, "files_count": 1,
+                                    "commits": [head], "commits_count": 1})
+            listing.insert(0, summary)
+            details.insert(0, summary | {"diffs": files, "commits": [{"id": head, "title": title,
+                                                                       "author_name": "Developer"}]})
+        row = {"id": 41, "target_project_id": 11, "created_at": created, "latest_merge_request_diff_id": 81,
+               "inline_diff_ids": [80, 81], "inline_diffs": saved,
+               "source_branch_sha": heads[1], "target_branch_sha": base}
+
+        def check(source=row, versions=listing, records=details):
+            reviews.check_versions(source, versions, records, base, heads, "Developer")
+
+        check()
+        for change in ({"inline_diff_ids": [81], "inline_diffs": saved[1:]}, {"inline_diff_ids": [81, 80]},
+                       {"inline_diffs": saved[1:]}, {"inline_diffs": saved[::-1]}, {"latest_merge_request_diff_id": 80},
+                       {"target_project_id": 12}, {"id": 42}, {"source_branch_sha": heads[0]}):
+            with self.assertRaises(ValueError):
+                check(row | change)
+        for change in ({"merge_request_id": 42}, {"project_id": 12}, {"head_commit_sha": heads[1]},
+                       {"base_commit_sha": heads[1]}, {"start_commit_sha": heads[0]}, {"commits": [heads[1]]},
+                       {"stored_externally": True}, {"patch_id_sha": "f" * 64}, {"diff_type": 2},
+                       {"created_at": "2026-03-01T08:30:01.124Z"}):
+            with self.assertRaises(ValueError):
+                check(row | {"inline_diffs": [saved[0] | change, saved[1]]})
+        for items in (listing[:1], listing[::-1], [listing[0], listing[0]]):
+            with self.assertRaises(ValueError):
+                check(versions=items)
+        for change in ({"commits": [details[1]["commits"][0] | {"author_name": "Other"}]},
+                       {"commits": details[0]["commits"]}, {"diffs": details[0]["diffs"]}):
+            with self.assertRaises(ValueError):
+                check(records=[details[0], details[1] | change])
+        # A mutually consistent SQL and REST substitution still differs from the pushed file.
+        wrong = [saved[0]["files"][0] | {"diff": "redacted"}]
+        with self.assertRaises(ValueError):
+            check(row | {"inline_diffs": [saved[0] | {"files": wrong}, saved[1]]},
+                  records=[details[0], details[1] | {"diffs": wrong}])
+
+    def test_manual_close_must_belong_to_the_same_review_and_actor(self):
+        created, closed = "2026-03-01T08:30:01.123Z", "2026-03-01T08:31:01.123Z"
+        original = {"id": 41, "iid": 1, "source_project_id": 11, "target_project_id": 11, "created_at": created,
+                    "title": "Review", "source_branch": "review-source", "target_branch": "main"}
+        review = original | {"project_id": 11, "author": {"id": 6}, "state": "opened"}
+        refs = {"base_sha": "a" * 40, "head_sha": "c" * 40, "start_sha": "a" * 40}
+        detail = review | {"state": "closed", "closed_by": {"id": 7}, "closed_at": closed, "updated_at": closed,
+                           "sha": "c" * 40, "diff_refs": refs}
+        row = original | {"author_id": 6, "updated_at": closed, "inline_diffs": [
+            {"base_commit_sha": "a" * 40, "start_commit_sha": "a" * 40, "head_commit_sha": "c" * 40,
+             "created_at": "2026-03-01T08:31:00.998765Z"}]}
+        common = {"id": 30, "state": "closed", "created_at": closed,
+                  "source_commit": None, "source_merge_request_id": None}
+        saved = common | {"merge_request_id": 41, "issue_id": None, "user_id": 7,
+                          "close_after_error_tracking_resolve": False, "close_auto_resolve_prometheus_alert": False}
+        event = common | {"resource_id": 41, "resource_type": "MergeRequest", "user": {"id": 7}}
+
+        def check(info=detail, sql=saved, events=(event,)):
+            reviews.check_closure(row, info, review, events, [sql], 11, 6, 7)
+
+        check()
+        for change in ({"author": {"id": 7}}, {"closed_by": {"id": 6}}, {"project_id": 12}, {"iid": 2},
+                       {"diff_refs": refs | {"head_sha": "b" * 40}},
+                       {"target_branch": "other"}, {"state": "opened"}, {"updated_at": created}, {"sha": "b" * 40},
+                       {"closed_at": created}):
+            with self.assertRaises(ValueError):
+                check(info=detail | change)
+        for change in ({"user_id": 6}, {"issue_id": 41}, {"merge_request_id": 42},
+                       {"close_after_error_tracking_resolve": True}, {"close_auto_resolve_prometheus_alert": True},
+                       {"created_at": created}, {"source_commit": "a" * 40}, {"source_merge_request_id": 1}):
+            with self.assertRaises(ValueError):
+                check(sql=saved | change)
+        with self.assertRaises(ValueError):
+            check(sql=saved | {"created_at": created}, events=[event | {"created_at": created}])
+        for changed in ([], [event, event], [event | {"resource_type": "Issue"}], [event | {"id": 31}]):
+            with self.assertRaises(ValueError):
+                check(events=changed)
 
 
 if __name__ == "__main__":

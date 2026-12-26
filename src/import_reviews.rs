@@ -52,7 +52,7 @@ pub struct ReviewOptions {
     /// NDJSON manifest and sibling blobs for external diff versions from the same GitLab snapshot.
     #[arg(long)]
     external_diffs: Option<PathBuf>,
-    /// Require the complete inline diff history of each open, same-project review.
+    /// Require complete inline history for each open or closed same-project review.
     #[arg(long, conflicts_with = "external_diffs")]
     inline_diffs: bool,
     /// Optional TSV mapping old GitLab project IDs to current local namespace/project paths.
@@ -737,26 +737,28 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
                         pending.push(id);
                     }
                 }
-                if options.refresh_history
-                    && let Some(history) = &r.archive
-                    && archived_reviews::incomplete(&mut tx, id).await?
-                {
-                    lock_repositories(
-                        &mut tx,
-                        &archive_repo,
-                        &mut guard,
-                        &mut forks,
-                        foreign_repo.as_ref(),
-                    )
-                    .await?;
-                    if archived_reviews::backfill(
-                        &mut tx,
-                        &archive_repo,
-                        id,
-                        history,
-                        foreign_repo.as_ref(),
-                    )
-                    .await?
+                if let Some(history) = &r.archive {
+                    let refresh = options.refresh_history
+                        && archived_reviews::incomplete(&mut tx, id).await?;
+                    if refresh || diffs.as_ref().is_some_and(|m| m.has_inline(source_id)) {
+                        lock_repositories(
+                            &mut tx,
+                            &archive_repo,
+                            &mut guard,
+                            &mut forks,
+                            foreign_repo.as_ref(),
+                        )
+                        .await?;
+                    }
+                    if refresh
+                        && archived_reviews::backfill(
+                            &mut tx,
+                            &archive_repo,
+                            id,
+                            history,
+                            foreign_repo.as_ref(),
+                        )
+                        .await?
                     {
                         refreshed += 1;
                     }
@@ -766,7 +768,7 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
                 link_source_threads(&mut tx, project, source, source_id, id, &r.threads).await?;
                 if let Some(manifest) = &mut diffs {
                     versions_imported += manifest
-                        .store(&mut tx, source_id, id, &archive_repo)
+                        .store(&mut tx, source_id, id, &archive_repo, r.archive.is_some())
                         .await?;
                 }
             } else if let Some(manifest) = &diffs {
@@ -863,7 +865,7 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         }
         if let Some(manifest) = &mut diffs {
             versions_imported += manifest
-                .store(&mut tx, source_id, id, &archive_repo)
+                .store(&mut tx, source_id, id, &archive_repo, r.archive.is_some())
                 .await?;
         }
         created += 1;
