@@ -834,8 +834,15 @@ const MEMBER: &str = "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u
 const DIRECT_DATES: &str = r#"to_char(g.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,g.expires_at"#;
 fn member_dates(all: bool) -> &'static str {
     if all {
-        // The effective membership view does not identify the original grant.
-        "NULL::text AS created_at,(SELECT until_date FROM forge_group_member_term(g.namespace_id,u.username)) AS expires_at"
+        // Match the effective level before preferring a direct grant on ties.
+        // A share alone does not identify a grant in this hierarchy.
+        r#"(SELECT to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            FROM namespaces n JOIN group_members m ON m.namespace_id=ANY(n.traversal_ids)
+            WHERE n.id=g.namespace_id AND n.kind='group' AND m.username=u.username
+              AND m.access_level=g.access_level AND forge_membership_active(m.expires_at)
+            ORDER BY (m.namespace_id=n.id) DESC,m.expires_at DESC NULLS FIRST,m.created_at
+            LIMIT 1) AS created_at,
+           (SELECT until_date FROM forge_group_member_term(g.namespace_id,u.username)) AS expires_at"#
     } else {
         DIRECT_DATES
     }
