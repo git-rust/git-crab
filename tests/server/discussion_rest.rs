@@ -935,6 +935,41 @@ fn project_issue_checklist_fields_follow_ce_semantics() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_issues_expose_a_null_move_destination_until_moved() {
+    with_project(|owner, reader, project| {
+        let listing = format!("{project}/issues");
+        let first = owner.post(&listing, json!({"title":"Verify guide"}));
+        let path = format!("{listing}/{}", first["iid"]);
+        let check = |row: &Value, original: &Value| {
+            assert_eq!(row["id"], original["id"]);
+            // Indexing a missing serde_json key also yields null.
+            assert_eq!(row.get("moved_to_id"), Some(&Value::Null));
+        };
+        check(&first, &first);
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&path), &first);
+        for event in ["close", "reopen"] {
+            let changed = owner.put(&path, json!({"state_event":event}));
+            check(&changed, &first);
+            check(&reader.get(&path), &first);
+        }
+        let second = owner.post(&listing, json!({"title":"Check permissions"}));
+        check(&second, &second);
+        for (page, original) in [(1, &first), (2, &second)] {
+            let rows = owner.get(&format!(
+                "{listing}?order_by=created_at&sort=asc&per_page=1&page={page}"
+            ));
+            check(&rows[0], original);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_and_merge_request_progress_tracks_description_tasks() {
     with_project(|api, outsider, project| {
         let empty = json!({"count":0,"completed_count":0});
