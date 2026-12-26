@@ -194,10 +194,29 @@ end
 class SwapIssue < ActiveRecord::Base
  self.table_name='issues'
 end
-[[:read, -> {SwapProject.where(path: 'sample').first!}],
- [:write, -> {SwapIssue.create!(title: 'DB swap probe', iid: 42, project_id: 1, author_id: 1)}]].each do |op, f|
+def read_probe
+ SwapProject.transaction do
+  SwapProject.where(path: 'sample').first!
+  raise ActiveRecord::Rollback
+ end
+end
+def write_probe
+ issue = SwapIssue.find_sole_by(title: 'Verify guide')
+ original = issue.attributes.slice('title', 'author_id', 'project_id', 'iid')
+ changed = false
+ SwapIssue.transaction do
+  # Exercise the CE author attribute without inventing a foreign key or
+  # allocating an issue ID. PostgreSQL sequences do not roll back.
+  issue.update!(title: 'DB swap probe', author_id: original['author_id'])
+  changed = issue.reload.title == 'DB swap probe'
+  raise ActiveRecord::Rollback
+ end
+ restored = issue.reload.attributes.slice(*original.keys) == original
+ raise 'issue update or rollback failed' unless changed && restored
+end
+[[:read, -> {read_probe}], [:write, -> {write_probe}]].each do |op, f|
  begin
-  ActiveRecord::Base.transaction { f.call; raise ActiveRecord::Rollback }
+  f.call
   puts "PROBE #{op} completed"
  rescue => e
   p=e.cause
@@ -215,8 +234,11 @@ def active_record(lab):
     results = {}
     for line in output.decode().splitlines():
         if line.startswith("PROBE "):
-            name = line.split()[1]
-            results[name] = signatures(line) or (["transaction completed"] if line.endswith(" completed") else ["probe error"])
+            name = line.removeprefix("PROBE ").partition(" ")[0]
+            if name not in {"read", "write"} or name in results:
+                raise RuntimeError("Unexpected or duplicate ActiveRecord diagnostic")
+            results[name] = signatures(line) or (
+                ["transaction completed"] if line == f"PROBE {name} completed" else ["probe error"])
     if set(results) != {"read", "write"}:
         raise RuntimeError("ActiveRecord diagnostics incomplete")
     return results

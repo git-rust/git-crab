@@ -299,7 +299,10 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     broken["jobs"][0]["artifacts"][1]["id"] = json!(999);
     broken["jobs"][0]["artifacts"][2]["type"] = json!(99);
     let mut unfinished = push.clone();
+    unfinished["source"] = json!(12);
+    unfinished["status"] = json!("running");
     unfinished["finished_at"] = Value::Null;
+    unfinished["jobs"][0]["type"] = json!("Ci::Bridge");
     unfinished["jobs"][0]["status"] = json!("running");
     fs::write(&blocked, format!("{broken}\n{unfinished}\n{scheduled}\n")).unwrap();
     let invalid_variables = tempfile::NamedTempFile::new_in(root).unwrap();
@@ -314,10 +317,14 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     );
     assert_eq!(report["counts"]["pipelines"], 3);
     assert_eq!(report["counts"]["jobs"], 3);
+    assert_eq!(report["counts"]["bridges"], 1);
     assert_eq!(report["counts"]["artifacts"], 6);
     assert_eq!(report["counts"]["variable_snapshots"], 2);
     for code in [
         "unsupported_pipeline_source",
+        "nonterminal_pipeline",
+        "missing_or_unexpected_parent",
+        "missing_or_unexpected_bridge_definition",
         "unsupported_job_state",
         "unsupported_artifact_storage",
         "unsupported_artifact_access",
@@ -329,6 +336,21 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         "variable_pipeline_missing",
     ] {
         assert_eq!(report["blockers"][code], 1, "{code}");
+    }
+    refused(&mut import(&blocked));
+    assert_eq!(before_import(), untouched);
+    // A null digest from CE must not hide the other reasons an archive cannot migrate.
+    broken["jobs"][0]["artifacts"][0]["sha256"] = Value::Null;
+    fs::write(&blocked, format!("{broken}\n")).unwrap();
+    let partial = preview(&mut import(&blocked), false);
+    assert_eq!(partial["counts"]["artifacts"], 3);
+    for code in [
+        "invalid_artifact_record",
+        "unsupported_artifact_storage",
+        "unsupported_artifact_access",
+        "artifact_too_large",
+    ] {
+        assert_eq!(partial["blockers"][code], 1, "{code}");
     }
     refused(&mut import(&blocked));
     assert_eq!(before_import(), untouched);
