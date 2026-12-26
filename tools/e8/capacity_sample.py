@@ -291,6 +291,7 @@ def collect(lab, record):
     env = data['environment']
     c.require(data['error'] == '' and record['profile_sha256'] == c.PROFILE_SHA, 'wrong run or profile')
     blank = c.template()
+    c.require('windows_sha256' not in record, 'refusing to overwrite existing measurements')
     for key in ('rounds', 'input_sha256', 'candidate'):
         c.require(record[key] == blank[key], 'refusing to overwrite existing measurements')
     for label in 'AB':
@@ -312,7 +313,9 @@ def collect(lab, record):
                           and read_json(source) == pair[side],
                           'mismatched E7 resource samples')
             blank['rounds'][label][name] = observation
-    return dict(record, rounds=blank['rounds'], input_sha256=hashlib.sha256(raw).hexdigest(),
+    source_sha = hashlib.sha256(raw).hexdigest()
+    return dict(record, rounds=blank['rounds'], input_sha256=source_sha,
+                windows_sha256=c.windows_digest(source_sha, blank['rounds']),
                 candidate=candidate(data['run_id'], env))
 
 

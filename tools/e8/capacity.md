@@ -88,10 +88,13 @@ completed round B `final.json`. The intermediate `input.json` predates the
 B measurements. The collector does not evaluate the exchange.
 
 The collector keeps the original `round` and `window` on all four
-observations. Both evaluators check these labels again before issuing a
-decision. Manual and older records without labels remain readable, but
-cannot detect a misplaced window from its label. Keep the four original
-window files for review.
+observations and writes `windows_sha256` over the input digest and the
+four labeled observations. Both evaluators verify the labels and checksum
+to detect accidental changes or a mix of runs with identical durations.
+Keep the four original files for review. The checksum cannot authenticate
+the observer. If a labeled record lacks the checksum, collect it again
+from the original files. Older and manual records without labels remain
+readable without this check.
 
 ```sh
 python3 -B tools/e8/capacity_sample.py --collect "$E8_LAB" \

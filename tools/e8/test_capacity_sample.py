@@ -199,13 +199,13 @@ echo '{"fixture":true}'
                 with self.assertRaises(ValueError):
                     sample.receive(stream)
 
-    def test_assemble_both_rounds_only_from_bound_complete_windows(self):
+    def write_windows(self):
         env = self.report['environment']
         for label in 'AB':
             results = self.root / label.lower() / 'results'
-            results.mkdir(parents=True)
+            results.mkdir(parents=True, exist_ok=True)
             for name in c.WINDOWS:
-                obs = self.record['rounds'][label][name]
+                obs = self.record['rounds'][label][name].copy()
                 obs['database_includes_observer'] = True
                 elapsed = obs.pop('elapsed_ms')
                 bound = sample.binding(label, name, self.report['run_id'], env)
@@ -219,24 +219,47 @@ echo '{"fixture":true}'
                 file.write_text(json.dumps(bound))
         final = self.root / 'b/results/final.json'
         final.write_text(json.dumps(self.report))
-        manual = self.record | {key: c.template()[key] for key in ('candidate', 'input_sha256', 'rounds')}
-        record = sample.collect(self.root, manual)
+        return self.record | {key: c.template()[key] for key in ('candidate', 'input_sha256', 'rounds')}
+
+    def test_same_window_from_a_different_run_cannot_hide_an_oom(self):
+        clean = sample.collect(self.root, self.write_windows())
+        self.report['run_id'] = 'e7bb123456'
+        self.record['rounds']['B']['load']['cgroup']['oom_kill'] = 1
+        record = sample.collect(self.root, self.write_windows())
+        sha = record['input_sha256']
+        self.assertNotEqual(clean['input_sha256'], sha)
+        self.assertEqual(c.assess(self.report, record, sha)['status'], 'failed')
+        # A foreign load interval fits all duration and sample count checks.
+        with patch.dict(record['rounds']['B'], load=clean['rounds']['B']['load']):
+            with self.assertRaisesRegex(ValueError, 'capacity window'):
+                c.assess(self.report, record, sha)
+        with patch.dict(record, rounds=clean['rounds'], windows_sha256=clean['windows_sha256']):
+            with self.assertRaisesRegex(ValueError, 'capacity window'):
+                c.assess(self.report, record, sha)
+
+    def test_assemble_both_rounds_only_from_bound_complete_windows(self):
+        manual = self.write_windows()
+        results = self.root / 'b/results'
+        final = results / 'final.json'
+        file = results / 'capacity-load.json'
+        bound = json.loads(file.read_bytes())
+        obs, hashes = bound['observation'], bound['e7_sha256']
+        record = json.loads(json.dumps(sample.collect(self.root, manual), sort_keys=True))
         self.assertEqual(record['input_sha256'], hashlib.sha256(final.read_bytes()).hexdigest())
         self.assertEqual(record['rounds']['B']['load']['elapsed_ms'], 60010)
         self.assertEqual(c.assess(self.report, record, record['input_sha256'])['status'], 'within_profile')
-        # Equal measurement intervals are valid. Reusing the first round
-        # after collection must not hide an OOM on the restored system.
+        # Equal measurement intervals are valid. Reusing the first round is not.
         rounds = record['rounds']
-        with patch.dict(rounds['B']['load']['cgroup'], oom_kill=1):
-            self.assertEqual(c.assess(self.report, record, record['input_sha256'])['status'], 'failed')
-            with patch.dict(rounds, B=rounds['A']), self.assertRaisesRegex(ValueError, 'capacity window'):
-                c.assess(self.report, record, record['input_sha256'])
+        with patch.dict(rounds, B=rounds['A']), self.assertRaisesRegex(ValueError, 'capacity window'):
+            c.assess(self.report, record, record['input_sha256'])
         unbound = {k: v for k, v in rounds['B']['load'].items() if k not in ('round', 'window')}
         for replacement in (rounds['B']['idle'], rounds['A']['load'], unbound):
             with patch.dict(rounds['B'], load=replacement), self.assertRaisesRegex(ValueError, 'capacity window'):
                 c.assess(self.report, record, record['input_sha256'])
         with self.assertRaisesRegex(ValueError, 'overwrite'):
             sample.collect(self.root, record)
+        with self.assertRaisesRegex(ValueError, 'overwrite'):
+            sample.collect(self.root, manual | {'windows_sha256': record['windows_sha256']})
         for change in ({'observation': obs | {'database_includes_observer': False}},
                        {'observation': obs | {'database': obs['database'] | {
                            'ce': obs['database']['ce'] | {'peak_active': 0}}}},

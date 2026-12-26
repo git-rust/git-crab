@@ -617,6 +617,14 @@ class Capacity(unittest.TestCase):
         obs["first_ms"] = {"cpu_throttled": 578, "memory_high": 90}
         self.assertEqual(self.evaluate()["first_saturation"],
                          {"round": "A", "window": "load", "signal": "memory_high", "offset_ms": 90})
+        later = self.record["rounds"]["B"]["idle"]
+        later["cgroup"]["cpu_throttled"] = 1
+        later["first_ms"] = {"cpu_throttled": 30}
+        # Offsets are relative to each window. A.load precedes B.idle.
+        self.assertEqual(self.evaluate()["first_saturation"]["round"], "A")
+        later["first_ms"]["cpu_throttled"] = later["elapsed_ms"] + 1
+        with self.assertRaisesRegex(ValueError, "signal outside observation window"):
+            self.evaluate()
 
     def test_downtime_open_without_target_and_failed_above_target(self):
         self.record["target_ms"] = None

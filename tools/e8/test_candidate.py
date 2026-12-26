@@ -256,13 +256,21 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
 
     def test_replacing_the_restored_round_with_the_first_cannot_hide_a_failure(self):
-        rounds = self.attach_capacity()["rounds"]
+        record = self.attach_capacity()
+        rounds = record["rounds"]
         for label, windows in rounds.items():
             for name, window in windows.items():
                 window.update(round=label, window=name)
+        record["windows_sha256"] = candidate.capacity.windows_digest(record["input_sha256"], rounds)
         self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        clean = deepcopy(rounds["B"]["load"])
         rounds["B"]["load"]["cgroup"]["oom_kill"] = 1
+        record["windows_sha256"] = candidate.capacity.windows_digest(record["input_sha256"], rounds)
         self.assertEqual(self.evaluate_receipt()["capacity"], "failed")
+        with patch.dict(rounds["B"], load=clean):
+            self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        with patch.dict(record, windows_sha256=None):
+            self.assertEqual(self.evaluate_receipt()["capacity"], "unverified")
         rounds["B"] = deepcopy(rounds["A"])
         result = self.evaluate_receipt()
         self.assertEqual(result["capacity"], "unverified")

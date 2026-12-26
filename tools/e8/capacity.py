@@ -66,6 +66,12 @@ def digest(value, length=64):
     return value
 
 
+def windows_digest(source_sha, rounds):
+    """Keep the collected windows together with the exact input they describe."""
+    data = json.dumps([source_sha, rounds], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 def text(value):
     require(isinstance(value, str) and value.strip() and len(value) < 1024, "missing lab metadata")
 
@@ -396,7 +402,10 @@ def assess(report, record, source_sha, *, direct=False):
                     require(0 < duration <= result[side]["periodic_ms"], "incomplete process window")
                 windows.append(result)
         # Older and manual records have no labels. Never mix them with a labeled set.
-        require(labeled in (0, len(windows)), "missing capacity window label")
+        if labeled or "windows_sha256" in record:
+            require(labeled == len(windows), "missing capacity window label")
+            require(record.get("windows_sha256") == windows_digest(source_sha, record["rounds"]),
+                    "capacity windows do not match the collected input")
         timing = recovery(report, record, misses)
     except (KeyError, TypeError, AttributeError, OverflowError) as error:
         raise ValueError("incomplete or invalid evidence") from error
