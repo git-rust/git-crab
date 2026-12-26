@@ -76,11 +76,15 @@ def prepare(bundle):
     return json.loads(documents), image, revision
 
 
+def loopback_port(base):
+    url = urlsplit(base)
+    require(url.port and base == f"http://127.0.0.1:{url.port}")
+    return url.port
+
+
 def request(base, token, path, body=None, content_type="application/json", created=False):
     # Never follow a redirect with the private token.
-    url = urlsplit(base)
-    require(url.scheme == "http" and base == f"http://127.0.0.1:{url.port}")
-    client = HTTPConnection("127.0.0.1", url.port, timeout=60)
+    client = HTTPConnection("127.0.0.1", loopback_port(base), timeout=60)
     try:
         if isinstance(body, dict):
             body = json.dumps(body).encode()
@@ -182,6 +186,7 @@ def verify_example(raw, console, code):
 
 
 def browser(bundle, root, base, user, password, token):
+    loopback_port(base)
     # QA writes per-run artifacts in its checkout. Keep each side in its own local clone.
     checkout = root / "source"
     env = environment(root)
@@ -189,14 +194,16 @@ def browser(bundle, root, base, user, password, token):
                    capture_output=True, check=True, env=env, timeout=120)
     subprocess.run(["git", "-C", checkout, "checkout", "--detach", PIN],
                    capture_output=True, check=True, env=env, timeout=300)
+    # The pinned example creates a public subgroup and project. Only the
+    # synthetic browser sandbox on this disposable instance needs that visibility.
     name = "design-qa-" + secrets.token_hex(8)
-    group = request(base, token, "/api/v4/groups", {"name": name, "path": name, "visibility": "private"},
+    group = request(base, token, "/api/v4/groups", {"name": name, "path": name, "visibility": "public"},
                     created=True)
-    require(group["visibility"] == "private" and group["path"] == name)
+    require(group["visibility"] == "public" and group["path"] == name)
     qa = checkout / "qa"
     env.update(GIT_CONFIG_GLOBAL=str(root / ".gitconfig"), GIT_ALLOW_PROTOCOL="file:http",
                GITLAB_USERNAME=user, GITLAB_PASSWORD=password, GITLAB_QA_ACCESS_TOKEN=token,
-               GITLAB_SANDBOX_NAME=name, QA_GROUP_VISIBILITY="private", QA_NO_ADMIN_ENV="true",
+               GITLAB_SANDBOX_NAME=name, QA_NO_ADMIN_ENV="true",
                QA_CREATE_UNIQUE_TEST_USERS="false", WEBDRIVER_HEADLESS="true",
                BUNDLE_GEMFILE=str(qa / "Gemfile"), BUNDLE_FROZEN="true", BUNDLE_PATH=str(bundle / "gems"))
     evidence = root / "rspec.json"
@@ -216,7 +223,9 @@ def browser(bundle, root, base, user, password, token):
 def annotated(base, token, query, group):
     # Only the fresh browser group's own issue can satisfy this check.
     project, = request(base, token, f"/api/v4/groups/{group['id']}/projects?include_subgroups=true")
-    require(project["path_with_namespace"].startswith(group["path"] + "/") and project["visibility"] == "private")
+    sandbox, subgroup, name = project["path_with_namespace"].split("/")
+    require(sandbox == group["path"] and re.fullmatch(r"design-management-[0-9a-f]{8}", subgroup)
+            and name and project["visibility"] == "public")
     issue, = request(base, token, f"/api/v4/projects/{project['id']}/issues")
     item = single(designs(base, token, query, issue), BROWSER_IMAGE)
     require(type(item["notesCount"]) is int and item["notesCount"] > 0)
@@ -236,6 +245,7 @@ def candidate(root):
 
 def measure(side, bundle, documents, image, target):
     base, owner_token, user, password, token = target
+    loopback_port(base)
     row = {"side": side, "expected_uploads": 2, "qa": {"status": "missing"}, "annotated": False}
     projects = set()
     for _ in range(row["expected_uploads"]):

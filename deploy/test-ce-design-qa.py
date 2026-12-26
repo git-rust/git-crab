@@ -10,6 +10,11 @@ from unittest.mock import patch
 
 import ce_design_qa as qa
 
+LOCAL = "http://127.0.0.1:18765"
+SANDBOX = {"id": 10, "path": "design-qa-fixture", "visibility": "public"}
+PROJECT = {"id": 4, "path_with_namespace": "design-qa-fixture/design-management-01abcdef/project",
+           "visibility": "public"}
+
 
 class DesignChecks(unittest.TestCase):
     def test_only_the_pinned_example_with_one_live_start_and_clean_exit_counts(self):
@@ -72,7 +77,7 @@ class DesignChecks(unittest.TestCase):
             self.assertEqual((row["failure_step"], row["failure_kind"]), ("unknown", "unknown"))
             with patch.object(qa, "replay", side_effect=[1, 2]), patch("builtins.print") as output, \
                     patch.object(qa, "browser", return_value=({}, row)), patch.object(qa, "annotated") as annotated:
-                self.assertFalse(qa.measure("forge", None, {"list": ""}, b"", ("base", "x", "x", "x", "x")))
+                self.assertFalse(qa.measure("forge", None, {"list": ""}, b"", (LOCAL, "x", "x", "x", "x")))
                 annotated.assert_not_called()
                 public = output.call_args.args[0]
                 self.assertNotIn("secret", public)
@@ -110,14 +115,43 @@ class DesignChecks(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             qa.replay(*args)
 
-    def test_annotation_readback_must_belong_to_new_private_qa_project(self):
-        project = {"path_with_namespace": "qa/private", "visibility": "private", "id": 4}
+    def test_png_project_stays_private(self):
+        with patch.object(qa.secrets, "token_hex", return_value="fixture"), \
+                patch.object(qa, "request", return_value={"path": "design-fixture", "id": 5, "visibility": "public"}) as post:
+            with self.assertRaises(ValueError):
+                qa.replay(LOCAL, "token", {}, b"fixture")
+            post.assert_called_once()
+            self.assertEqual(post.call_args.args[3]["visibility"], "private")
+
+    def test_browser_sandbox_accepts_the_pinned_public_subgroup(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(qa.secrets, "token_hex", return_value="fixture"), \
+                patch.object(qa.subprocess, "run"), patch.object(qa.subprocess, "Popen") as start, \
+                patch.object(qa, "request", return_value=SANDBOX) as post, patch.object(qa, "verify_example"):
+            root = Path(work)
+            (root / "rspec.json").write_bytes(b"{}")
+            start.return_value.__enter__.return_value.communicate.return_value = (b"", None)
+            group, _ = qa.browser(root, root, LOCAL, "user", "password", "token")
+            self.assertEqual(group, SANDBOX)
+            post.assert_called_once_with(LOCAL, "token", "/api/v4/groups", {
+                "name": SANDBOX["path"], "path": SANDBOX["path"], "visibility": "public"}, created=True)
+            self.assertEqual(start.call_args.kwargs["env"]["GITLAB_SANDBOX_NAME"], SANDBOX["path"])
+            self.assertNotIn("QA_GROUP_VISIBILITY", start.call_args.kwargs["env"])
+            self.assertEqual(start.call_args.args[0][-1], qa.EXAMPLE)
+            for change in ({"visibility": "private"}, {"path": "other"}):
+                post.return_value = SANDBOX | change
+                with self.assertRaises(ValueError):
+                    qa.browser(root, root, LOCAL, "user", "password", "token")
+            start.assert_called_once()
+
+    def test_annotation_readback_must_belong_to_pinned_subgroup_in_new_sandbox(self):
         item = {"id": "design-id", "filename": "banana_sample.gif", "notesCount": 1}
-        for change, notes in (({}, 1), ({}, 0), ({}, True), ({"visibility": "public"}, 1),
-                              ({"path_with_namespace": "other/project"}, 1)):
-            with patch.object(qa, "request", side_effect=[[project | change], [{"id": 54}]]), \
+        for change, notes in (({}, 1), ({}, 0), ({}, True), ({"visibility": "private"}, 1),
+                              ({"path_with_namespace": "other/design-management-01abcdef/project"}, 1),
+                              ({"path_with_namespace": "design-qa-fixture/other/project"}, 1),
+                              ({"path_with_namespace": "design-qa-fixture/project"}, 1)):
+            with patch.object(qa, "request", side_effect=[[PROJECT | change], [{"id": 54}]]), \
                     patch.object(qa, "designs", return_value=[item | {"notesCount": notes}]) as read:
-                args = ("base", "token", "query", {"id": 10, "path": "qa"})
+                args = ("base", "token", "query", SANDBOX)
                 if not change and type(notes) is int and notes == 1:
                     qa.annotated(*args)
                     read.assert_called_once_with("base", "token", "query", {"id": 54})
@@ -126,14 +160,13 @@ class DesignChecks(unittest.TestCase):
                         qa.annotated(*args)
 
     def test_api_png_cannot_satisfy_the_browser_gif_readback(self):
-        project = {"path_with_namespace": "qa/private", "visibility": "private", "id": 4}
         item = {"id": "design-id", "filename": "testfile.png", "notesCount": 1}
-        with patch.object(qa, "request", side_effect=[[project], [{"id": 54}]]), \
+        with patch.object(qa, "request", side_effect=[[PROJECT], [{"id": 54}]]), \
                 patch.object(qa, "designs", return_value=[item]), self.assertRaises(ValueError):
-            qa.annotated("base", "token", "query", {"id": 10, "path": "qa"})
+            qa.annotated("base", "token", "query", SANDBOX)
 
     def test_uploads_and_rspec_cannot_substitute_for_each_other_or_postcondition(self):
-        target = ("base", "owner-secret", "test", "password-secret", "private-secret")
+        target = (LOCAL, "owner-secret", "test", "password-secret", "private-secret")
         for items, status, fault in (((1, 2), "passed", None), ((1, 1), "passed", None),
                                      ((1, 2), "pending", None), ((1, 2), "failed", None),
                                      ((1, 2), "passed", ValueError("private-secret"))):
@@ -144,12 +177,24 @@ class DesignChecks(unittest.TestCase):
                 self.assertEqual(passed, items == (1, 2) and status == "passed" and fault is None)
                 self.assertNotIn("secret", output.call_args.args[0])
 
-    def test_no_external_endpoints_inherited_dry_runs_or_untrusted_workflow(self):
-        with patch.object(qa, "HTTPConnection") as client:
-            for base in ("https://example.invalid", "http://127.0.0.1:8000@other", "http://127.0.0.1:1000/x"):
+    def test_reject_non_local_targets_before_any_resources_or_browser(self):
+        with patch.object(qa, "HTTPConnection") as client, patch.object(qa, "replay") as replay, \
+                patch.object(qa.subprocess, "run") as run, patch.object(qa.subprocess, "Popen") as start:
+            for base in ("https://example.invalid", "http://example.invalid:80", "http://0.0.0.0:8080",
+                         "http://127.0.0.1:8000@other", LOCAL + "/x", LOCAL + "?x", LOCAL + "#x",
+                         "http://127.0.0.1:0", "http://127.0.0.1:70000", "http://127.0.0.1"):
                 with self.assertRaises(ValueError):
                     qa.request(base, "private", "/api/graphql")
+                with self.assertRaises(ValueError):
+                    qa.measure("ce", None, {}, b"", (base, "owner", "user", "password", "token"))
+                with self.assertRaises(ValueError):
+                    qa.browser(None, None, base, "user", "password", "token")
             client.assert_not_called()
+            replay.assert_not_called()
+            run.assert_not_called()
+            start.assert_not_called()
+
+    def test_no_inherited_dry_runs_or_untrusted_workflow(self):
         with patch.dict(os.environ, {"GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
                                      "GITHUB_SHA": "a" * 40, "QA_RSPEC_DRY_RUN": "true", "SPEC_OPTS": "--dry-run",
                                      "GITLAB_PASSWORD": "private", "RUBYOPT": "-rprivate", "QA_TOKEN": "private"}), \
