@@ -66,7 +66,7 @@ E8_CAPACITY=1 bash tools/e8/paired.sh
 The observer opens one read-only psql session per instance before the E7
 start barrier. CE uses its internal PostgreSQL socket. Forge uses its local
 lab PostgreSQL listener on loopback port 18452. The queries count active clients
-and samples with at least one blocked client. Each observer connection
+and samples with at least one blocked active client. Each observer connection
 occupies a slot, contributes to `peak_active` and adds work to its server. The database
 byte and deadlock deltas cover only `gitlabhq_production` and `postgres`
 respectively on CE and Forge. The two sides receive each request together.
@@ -107,18 +107,29 @@ fields and input identity below and save the complete record as
   `cpu.max`, `memory.max` and `cpuset.cpus.effective` strings as
   `cpu_max`, `memory_max` and `cpus` on both sides. Confirm shared
   limits before recording `shared: true`. Both sides must match the E8
-  environment. Count `samples` and record `lost_samples` explicitly.
-- Sample the common cgroup at the E8 boundaries and approximately once a
-  second. Record deltas for `memory.events` fields `oom`, `oom_kill`
+  environment. Record `elapsed_ms` from the shared stop timestamp minus the
+  shared start timestamp. The collector retains this interval from each
+  private window file. If an older record lacks the interval, reassemble
+  it with a fresh template and the original files. Keep the existing host
+  and recovery evidence. Never estimate the interval from a sample count.
+- Sample the common cgroup at the E8 boundaries and every whole second
+  strictly between them. For example, 60000 ms gives 61 samples and
+  60001 ms gives 62 samples. Count `samples` and record `lost_samples`
+  explicitly. Record deltas for `memory.events` fields `oom`, `oom_kill`
   and `high` (as `memory_high`), `cpu.stat` field `nr_throttled`
   (as `cpu_throttled`) and `io.pressure` full-stall total microseconds
   (as `io_full_us`). Reject resets, gaps or missing counters. Shared
   pressure cannot identify which application caused contention.
 - For each PostgreSQL instance, record `max_connections`, peak active
-  client sessions and the count of samples containing blocked sessions
+  client sessions and the count of samples containing blocked active sessions
   from `pg_stat_activity` and `pg_blocking_pids`. Record deltas of
   `temp_bytes` and `deadlocks` from `pg_stat_database` for the tested
   database. Use the same cadence and count successful and lost samples.
+  Set `database_includes_observer` to true for each window that counts
+  the SQL observer as an active session on both sides. The automated
+  collector sets this flag and requires a positive active count at every
+  sample. A manual count that excludes the observer can be zero. A blocked
+  sample always requires at least one active client besides the observer.
 - In `first_ms`, record the first observed offset from the window start
   for each nonzero `cpu_throttled`, `memory_high` and `io_full_us`
   counter. Include `ce.db_full` or `forge.db_full` when sampled active
@@ -154,6 +165,42 @@ It validates [E7 operation budgets](../../examples/e7/report.rs) and
 It retains nearest-rank p50, p95 and p99, successful throughput, pipeline
 queue p95, CPU, mean and peak PSS, disk and TCP counters, and database
 pressure. The [resource guide](../e7/resources.md) defines the IO boundary.
+
+The evaluator checks each raw `ci.pipeline` row against the
+[client](../e7/ci.sh) contract. For each round and side it requires two
+warm-ups and 20 timed pipelines. Each row must report the integer
+`bytes` in the profile (`ci_payload_bytes`, currently 65,536). Each `queue_ms` must equal the sum of
+the producer and consumer queue times at microsecond precision, even
+when a wrong value would leave the p95 unchanged. It recomputes the three
+nearest-rank queue percentiles independently for each series. Only the
+timed queue p95 enters the comparison.
+
+The cgroup observer and both databases must cover every scheduled slot.
+Their shared interval and the two E7 process intervals must differ by less
+than 100 ms. For each E7 process sampler, `periodic_ms` is the elapsed
+time before waiting at the final barrier. The array `periodic_offsets_ms`
+records the start of each poll from the monotonic clock. Each full second
+of that interval must contain one poll, including client setup. The last
+partial second may contain one poll if it started before the stop signal.
+Only the final boundary snapshot is outside the array. A new capture is
+required for records made before E7 recorded these offsets.
+
+The periodic phase must cover at least 60 seconds at idle. Under load the
+driver waits for both clients after each family. The evaluator sums the
+slower side's elapsed work for each family as a lower bound on that phase.
+It counts API group wall time once per concurrency level.
+
+Both collection and evaluation check the E7 process breakdown for every
+window. Each side must include the runner, edge proxy, registry and TCP
+relay. CE must also include the Omnibus root, SSH forwarder, NGINX, SSH
+daemon, PostgreSQL, Gitaly, Puma and Sidekiq. GitCrab includes the server
+and PostgreSQL. All reported services count toward the totals, including
+additional Omnibus workers. Disk and TCP bytes must sum exactly. CPU time
+and mean PSS must agree with the integer clock ticks and KiB samples after
+E7 rounds down. The simultaneous PSS peak must be at least the largest
+service peak and at most the sum of service peaks. The summary cannot
+reconstruct the timing of short peaks between snapshots.
+
 There is no tolerance for a slower p95, lower throughput, higher queue p95
 or higher idle or load CPU or PSS.
 
