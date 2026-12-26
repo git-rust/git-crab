@@ -13,6 +13,15 @@ Only complete migration histories are supported. Upgrade snapshots missing
 296–299 before recording a new checkpoint. The converter rejects issue start
 dates introduced by migration 300. Migration 301 adds reviewer notifications.
 
+Restore issue and merge request estimates only after four confirmed creates
+on a fresh target. Write the seconds directly to avoid fabricating system
+notes or changing timestamps. Keep `estimate-receipt.json` with the private
+recovery state. A retry verifies all values without modifying them. A legacy
+relations receipt is usable only if the mappings and all estimates already
+match. After a partial import with divergent values, use a fresh disposable
+target. Any populated timelogs table remains unsupported. Run the
+[SQL regression](../test-reverse-estimates.sql) in a disposable session.
+
 Migration 294 renamed the project visit table to `navigation_namespace_visits`.
 The checkpoint accepts project visits only. A group visit makes the row counts diverge.
 
@@ -32,6 +41,12 @@ events. A retry verifies these timestamps. If the stored times differ or an
 older relations receipt lacks modification times, start a fresh disposable
 target from the original checkpoint. The [SQL regression](../test-issue-times.sql)
 exercises recovery and retry on temporary tables.
+
+After restart, compare the recovered merge request with the original review
+and saved mapping, including both merge preferences. Once a mapping exists,
+retry and restart must keep the same project, IID and target ID. A missing
+or changed review stops recovery. Run `bash tools/e8/test-review-options.sh`
+to exercise creation, retry and restart against local fixtures.
 
 [Repository checks](repository-state.sql) supplement the fixed counts. A
 completed measurement or a pending refresh must cover each populated repository.
@@ -124,7 +139,12 @@ LFS payload, extra grant and duplicate delivery. Use the paired driver for
 inherited edits, deletions and durability after another restart.
 
 Keep credentials, `map.json`, `relations.json`, `push.map`, `queue-receipt` and
-the Registry map private. CE uses new passwords and PATs. Original sessions,
+the Registry map private. Keep each project's `.map` and `.project` files and
+the Git `projects` list alongside them. The receipt check compares these with
+the combined map, source project IDs and current CE routes on initial import
+and after restart. Run `bash tools/e8/test-reverse-project-maps.sh` and
+`python3 -B tools/e8/test_reverse_project_links.py` for the offline checks.
+CE uses new passwords and PATs. Original sessions,
 password hashes, token digests and host keys never grant access to CE.
 The [credential check](../revoke.sh) also requires the Developer's revoked
 token to remain visible. CE stores the revocation and last-use information

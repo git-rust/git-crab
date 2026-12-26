@@ -29,7 +29,7 @@ pub(super) fn basic(app: &App, id: i64, username: &str) -> Value {
         "avatar_url":format!("{}api/v4/users/{id}/avatar",app.origin),"web_url":format!("{}{username}",app.origin)})
 }
 
-fn public_account(
+pub(super) fn public_account(
     app: &App,
     id: i64,
     username: &str,
@@ -173,6 +173,8 @@ pub(super) struct Directory {
     external: bool,
     #[serde(default, deserialize_with = "super::boolean")]
     exclude_external: bool,
+    #[serde(default, deserialize_with = "super::boolean")]
+    exclude_active: bool,
 }
 
 pub(super) async fn list(
@@ -187,7 +189,8 @@ pub(super) async fn list(
     let actor = identify_v4(&app.db, &headers).await?;
     let page = query.paging.validate()?;
     let order = match query.order_by.as_deref().unwrap_or("id") {
-        "id" => "api_id",
+        // GitLab's order_options_with_tie_breaker maps created_at to id by default.
+        "id" | "created_at" => "api_id",
         "name" => "coalesce(display_name,username)",
         "username" => "username",
         _ => return Err(bad_request("Unsupported account sort field")),
@@ -216,10 +219,12 @@ pub(super) async fn list(
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
+    // Blocked entries are the only non-active state in this directory.
+    let inactive = query.blocked || query.exclude_active;
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
         .bind(&query.username)
         .bind(term)
-        .bind(query.blocked)
+        .bind(inactive)
         .bind(public_email)
         .bind(query.external)
         .bind(query.exclude_external)
@@ -236,7 +241,7 @@ pub(super) async fn list(
     let rows: Vec<Entry> = sqlx::query_as(&statement)
         .bind(&query.username)
         .bind(term)
-        .bind(query.blocked)
+        .bind(inactive)
         .bind(public_email)
         .bind(query.external)
         .bind(query.exclude_external)
@@ -286,12 +291,14 @@ fn local_time(timezone: Option<&str>, now: DateTime<Utc>) -> Option<String> {
 struct CurrentAccount {
     api_id: i64,
     created_at: DateTime<Utc>,
+    current_sign_in_at: Option<DateTime<Utc>>,
     name: String,
     primary_email: Option<String>,
     selected_commit_email: Option<String>,
     public_email: Option<String>,
     instance_admin: bool,
     resource_bot: bool,
+    imported: bool,
     projects_limit: i32,
     can_create_group: bool,
     can_create_project: bool,
@@ -308,8 +315,9 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
             _ => error,
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
-        "SELECT api_id,created_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
-                {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details
+        "SELECT api_id,created_at,current_sign_in_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
+                {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details,
+                EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1) AS imported
          FROM accounts u WHERE username=$1"
     ))
     .bind(&actor)
@@ -322,7 +330,22 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
             .created_at
             .to_rfc3339_opts(SecondsFormat::Millis, true),
     );
-    user["is_admin"] = Value::Bool(account.instance_admin);
+    if account.instance_admin {
+        user["is_admin"] = Value::Bool(true);
+    }
+    // Imported snapshots do not include prior sign-ins.
+    if !account.imported || account.current_sign_in_at.is_some() {
+        user["current_sign_in_at"] = json!(
+            account
+                .current_sign_in_at
+                .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))
+        );
+    }
+    // Native accounts have no linked login providers. CE exports omit these
+    // associations, so leave their status unknown for every imported mapping.
+    if !account.imported && !account.resource_bot {
+        user["identities"] = json!([]);
+    }
     user["bot"] = Value::Bool(account.resource_bot);
     user["projects_limit"] = json!(account.projects_limit);
     user["can_create_group"] = json!(account.can_create_group);

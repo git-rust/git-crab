@@ -8,7 +8,6 @@ import tempfile
 
 import gitlab
 import smoke
-from work_item_session import password, sign_in
 
 
 def exercise(root,browser=False):
@@ -110,22 +109,25 @@ def exercise(root,browser=False):
             assert project.branches.get("right").commit["id"]==before and project.mergerequests.get(conflict.iid).state=="opened"
             if browser:
                 from playwright.sync_api import sync_playwright
+                from merge_support import submit_merge
+                from work_item_session import password, sign_in
+
                 git("checkout","-b","gui","right")
-                commit("gui-change","One more change")
+                gui_head=commit("gui-change","One more change")
                 git("push","origin","gui")
                 gui=writer.mergerequests.create({"title":"Browser squash","source_branch":"gui","target_branch":"right"})
                 with sync_playwright() as playwright:
                     chromium=playwright.chromium.launch(executable_path=os.environ["CHROMIUM"])
-                    page=chromium.new_page()
+                    page=chromium.new_page(locale="en-US")
                     sign_in(page,base,"owner",password(env,"owner"))
-                    page.goto(gui.web_url)
-                    page.get_by_label("Merge method").select_option("squash")
-                    page.get_by_role("button",name="Merge").click()
-                    page.locator(".mr-detail-summary .mr-state-merged").wait_for()
+                    submit_merge(page, gui.web_url, gui_head, squash=True)
                     chromium.close()
-                result=project.mergerequests.get(gui.iid)
-                assert result.squash_commit_sha==result.merge_commit_sha
-                assert project.commits.get(result.squash_commit_sha).parent_ids==[before]
+                published=project.mergerequests.get(gui.iid)
+                assert published.state=="merged" and published.squash_on_merge
+                assert project.branches.get("gui").commit["id"]==gui_head
+                assert project.branches.get("right").commit["id"]==published.squash_commit_sha==published.merge_commit_sha
+                squashed=project.commits.get(published.squash_commit_sha)
+                assert squashed.title=="Browser squash" and squashed.parent_ids==[before]
         smoke.run(smoke.BINARY,"backup","--repos",live/"repos","--destination",root/"snapshot",env=env)
     with smoke.cluster(restored,env) as db:
         env["DATABASE_URL"]=db
@@ -136,6 +138,10 @@ def exercise(root,browser=False):
             result=obj.mergerequests.get(review.iid)
             assert result.sha==head and result.squash_commit_sha==merged_sha and result.state=="merged"
             assert obj.commits.get(merged_sha).parent_ids==[target]
+            if browser:
+                replay=obj.mergerequests.get(gui.iid)
+                assert replay.state=="merged" and replay.squash_commit_sha==published.squash_commit_sha
+                assert obj.branches.get("right").commit["id"]==replay.merge_commit_sha==replay.squash_commit_sha
     print("PASS: two concurrent squash requests, divergent branches, guarded target, single parent, original author, source removal, resolved issue, fork squash, exact retry after restore")
 
 

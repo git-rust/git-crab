@@ -50,6 +50,8 @@ mod commit_api;
 mod commit_statuses;
 #[path = "server/compare_export.rs"]
 mod compare_export;
+#[path = "server/current_sign_in.rs"]
+mod current_sign_in;
 #[path = "server/deploy_keys.rs"]
 mod deploy_keys;
 #[path = "server/discussion_rest.rs"]
@@ -208,6 +210,8 @@ mod login_language;
 mod login_locks;
 #[path = "server/membership_invitations.rs"]
 mod membership_invitations;
+#[path = "server/merge_request_bulk.rs"]
+mod merge_request_bulk;
 #[path = "server/merge_request_versions.rs"]
 mod merge_request_versions;
 #[path = "server/merge_request_visibility.rs"]

@@ -1060,10 +1060,41 @@ async fn find_from_connection<'c>(
     id: &str,
     scope: &str,
 ) -> WebResult<Project> {
+    project_row(db, user, id, scope, "").await
+}
+
+#[derive(sqlx::FromRow)]
+struct ProjectWithCatalog {
+    #[sqlx(flatten)]
+    project: Project,
+    cicd_catalog_enabled: bool,
+}
+
+async fn find_with_catalog(
+    app: &App,
+    user: &str,
+    id: &str,
+    scope: &str,
+) -> WebResult<ProjectWithCatalog> {
+    // Limit this projection to the full project endpoints that expose catalog state.
+    const CATALOG: &str = ", ($1::text<>'' AND EXISTS(SELECT FROM ci_catalog_projects WHERE project_id=p.id)) AS cicd_catalog_enabled";
+    project_row(&app.db, user, id, scope, CATALOG).await
+}
+
+async fn project_row<'c, T>(
+    db: impl sqlx::PgExecutor<'c>,
+    user: &str,
+    id: &str,
+    scope: &str,
+    extra_fields: &'static str,
+) -> WebResult<T>
+where
+    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+{
     let numeric = id.parse::<i64>().ok();
     let (owner, name) = id.rsplit_once('/').unwrap_or(("", ""));
     sqlx::query_as(&format!(
-        "SELECT {PROJECT_FIELDS} {scope} WHERE p.actor=$1 AND (p.api_id=$2 OR p.id=forge_project_for_route($3,$4))"
+        "SELECT {PROJECT_FIELDS}{extra_fields} {scope} WHERE p.actor=$1 AND (p.api_id=$2 OR p.id=forge_project_for_route($3,$4))"
     ))
     .bind(user)
     .bind(numeric)
@@ -1251,7 +1282,10 @@ async fn project(
     Query(query): Query<ProjectDetailQuery>,
 ) -> WebResult<Response> {
     let actor = viewer(&app, &headers).await.map_err(project_error)?;
-    let project = find_from(&app, &actor, &id, VISIBLE_PROJECTS)
+    let ProjectWithCatalog {
+        project,
+        cicd_catalog_enabled,
+    } = find_with_catalog(&app, &actor, &id, VISIBLE_PROJECTS)
         .await
         .map_err(project_error)?;
     if let Some((owner, name)) = id.rsplit_once('/')
@@ -1268,6 +1302,9 @@ async fn project(
         return Ok(transfer::moved(location));
     }
     let mut detail = forks::detail(&app, &actor, &project).await?;
+    if !actor.is_empty() {
+        detail["cicd_catalog_enabled"] = cicd_catalog_enabled.into();
+    }
     if query.statistics
         && project.role != "guest"
         && (project.direct_level.is_some() || project.group_level.is_some())

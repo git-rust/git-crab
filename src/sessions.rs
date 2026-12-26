@@ -618,8 +618,15 @@ async fn issue_session(
         None
     };
     insert_session(&mut tx, headers, username, &digest, SESSION_TTL).await?;
+    // Only completed interactive sign-ins pass here. A remembered session
+    // renewal uses insert_session directly. CE persists at most once an hour.
     let language: Option<String> = sqlx::query_scalar(
-        "SELECT profile_details->>'preferred_language' FROM accounts WHERE username=$1",
+        "WITH sign_in AS (
+            UPDATE accounts SET current_sign_in_at=statement_timestamp()
+            WHERE username=$1 AND (current_sign_in_at IS NULL
+                OR current_sign_in_at <= statement_timestamp() - interval '1 hour')
+         )
+         SELECT profile_details->>'preferred_language' FROM accounts WHERE username=$1",
     )
     .bind(username)
     .fetch_one(&mut *tx)

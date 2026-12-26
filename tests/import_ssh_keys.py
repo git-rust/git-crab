@@ -108,11 +108,13 @@ def exercise(root, account_snapshot, fixture):
             assert accessed.returncode == 0 and b'refs/heads/' in accessed.stdout
             assert git_access(fixture / 'sign', remote).returncode != 0
             assert git_access(expired, remote).returncode != 0
+            native = {key['title']: key for key in response(base, '/api/ssh-keys', credentials)}
             listed = {key['title']: key for key in response(base, '/api/v4/user/keys', credentials)}
             for exported, usage in [(auth_key, 'auth'), (signing_key, 'signing')]:
                 key = listed[exported['title']]
                 assert key['usage_type'] == usage
-                assert key['fingerprint'] == 'SHA256:' + exported['fingerprint_sha256'].rstrip('=')
+                assert 'fingerprint' not in key
+                assert native[exported['title']]['fingerprint'] == 'SHA256:' + exported['fingerprint_sha256'].rstrip('=')
                 assert key['key'] == ' '.join(exported['key'].split()[:2])
                 assert datetime.fromisoformat(key['expires_at']) == datetime.fromisoformat(exported['expires_at'])
                 assert datetime.fromisoformat(key['created_at']) == datetime.fromisoformat(exported['created_at'])
