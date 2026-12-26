@@ -6,6 +6,54 @@ use serde_json::{Value, json};
 use std::{fs, process::Command, thread};
 
 #[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let psql = || {
+        let mut cmd = Command::new("psql");
+        cmd.args(["-XAtqw", "-v", "ON_ERROR_STOP=1", "-d", db.dsn.as_str()]);
+        cmd
+    };
+    let setup="
+        CREATE TEMP TABLE users(id bigint PRIMARY KEY, username text, name text, state text,
+            user_type smallint, external boolean, confirmed_at timestamp, email text,
+            preferred_language text, private_profile boolean);
+        CREATE TEMP TABLE user_details(user_id bigint, bio text, location text,
+            website_url text, company text, job_title text, pronouns text, pronunciation text,
+            linkedin text, twitter text, discord text, bluesky text, mastodon text, github text, orcid text);
+        CREATE TEMP TABLE user_preferences(user_id bigint PRIMARY KEY, text_editor_type smallint NOT NULL);
+        INSERT INTO users (id,username,name,state,user_type,external,preferred_language,private_profile)
+            SELECT n,'editor-'||n,'Editor '||n,'active',0,false,'en',false FROM generate_series(1,4) n;
+        INSERT INTO user_preferences VALUES (3,2),(1,0),(2,1);";
+    let rows = checked(psql().args(["-c", setup, "-f", "scripts/export-accounts.sql"]));
+    let snapshots = serde_json::Deserializer::from_slice(&rows)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let expected = ["not_set", "plain_text_editor", "rich_text_editor"];
+    assert_eq!(snapshots.len(), 4);
+    for (row, editor) in snapshots.iter().zip(expected) {
+        assert_eq!(row["profile"]["text_editor"], editor);
+    }
+    assert!(snapshots[3]["profile"].get("text_editor").is_none());
+    assert_eq!(snapshots[3]["profile"].get("pronouns"), Some(&Value::Null));
+    let snapshot = root.path().join("accounts.ndjson");
+    fs::write(&snapshot, rows).unwrap();
+    for _ in 0..2 {
+        checked(
+            db.forge()
+                .args(["import-accounts", "--source-instance", "ce-lab", "--source"])
+                .arg(&snapshot),
+        );
+        let result=checked(psql().args(["-c",
+            "SELECT json_agg(profile_details->>'text_editor' ORDER BY username) FROM accounts WHERE username IN ('editor-1','editor-2','editor-3','editor-4')"]));
+        let stored: Value = serde_json::from_slice(&result).unwrap();
+        assert_eq!(stored, json!([expected[0], expected[1], expected[2], null]));
+    }
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn imports_account_snapshot_membership_and_restored_git_access() {
     let temp = tempfile::Builder::new()
