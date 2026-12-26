@@ -791,10 +791,17 @@ It creates seven ordinary accounts on fresh pinned CE and also probes
 an anonymous client. A separate administrator provisions credentials
 and blocks one previously active Developer. The driver exports the
 account states, nested groups, direct grants, private repository,
-confidential issue, internal note and Generic package. The group Owner
-and Reporter inherit access to the project. CE gives the Guest a direct
-grant with an expiration date. Each target must show the imported Guest at
-level 10 with the same date before the driver exercises the private project.
+confidential issue, internal note and Generic package. CE records the creator
+as Owner in both groups. Only the parent group has a direct Reporter grant.
+Both users inherit project access. CE gives the Guest a direct grant with
+an expiration date. Each target must show the imported Guest at level 10
+with the same date before the driver exercises the private project.
+
+The fixture sets `public_jobs=false` on CE and checks the returned setting.
+The Guest must be denied the archive, while Reporter and higher roles must
+receive its exact bytes. This check covers private jobs only. It cannot
+establish that the import preserves a project's CI visibility settings or
+that projects with public jobs retain the same access.
 
 The driver compares the original creation times of the direct Guest,
 Developer and Maintainer grants with the REST responses in all three

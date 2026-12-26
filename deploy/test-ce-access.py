@@ -459,6 +459,67 @@ class Access(unittest.TestCase):
         reply.stdout = sha.encode() + b"\trefs/heads/main\n"
         self.assertEqual(lab.git_form(reply, sha), "refs")
 
+    def test_creation_pins_private_jobs_and_exports_exact_subgroup_owner(self):
+        ids = {"access" + name: i for i, name in enumerate(lab.ACTORS[1:], 1)}
+        groups = [dict(id=11, name="Migration", path="migration", parent_id=None, visibility="private"),
+                  dict(id=12, name="Nested", path="nested", parent_id=11, visibility="private")]
+        project = dict(id=13, visibility="private", path_with_namespace=lab.ROUTE, public_jobs=False)
+        requests = []
+
+        def api(base, token, path, method="GET", body=None, expected=200):
+            if path == "/api/v4/users":
+                name = body["username"]
+                return dict(id=ids[name], username=name, is_admin=False)
+            if path.endswith("/personal_access_tokens"):
+                return {"token": int(path.split("/")[-2])}
+            if path == "/api/v4/user":
+                return {"id": token}
+            if path == "/api/v4/groups":
+                return groups[int("parent_id" in body)]
+            if path == "/api/v4/projects":
+                requests.append(body)
+                return project
+            self.assertTrue(path.endswith("/members"))
+
+        def grant(source, role, access):
+            user = ids["access" + role]
+            return dict(id=source * 100 + user, source_id=source, source_type="Namespace", user_id=user,
+                        access_level=access, state=0, eligible=True, created_at="2026-03-04T05:06:07.002000Z")
+
+        owner = grant(12, "owner", 50)
+
+        class GroupsSaved(Exception):
+            pass
+
+        def capture(nested):
+            def run(*args, data):
+                if data != lab.GRANTS:
+                    name = args[-1].split("=")[1]
+                    return json.dumps(dict(id=ids[name], username=name, user_type=0, state="active",
+                                           external=False, verified_primary_email=None))
+                if args[-1] == "kind=Project":
+                    raise GroupsSaved
+                rows = [grant(11, "owner", 50), grant(11, "reporter", 20)] if "source_id=11" in args else nested
+                return "\n".join(map(json.dumps, rows))
+
+            with tempfile.TemporaryDirectory() as work, patch.object(lab, "api", side_effect=api), \
+                    patch("ce_lab.run", side_effect=run), patch("ce_import.stage"), \
+                    patch.dict(lab.sys.modules, {"ci_migration_drain": SimpleNamespace(
+                        PACKAGE=None, PAYLOAD=None, capture_package=None, smoke=None)}):
+                with self.assertRaises(GroupsSaved):
+                    lab.capture(Path(work), {}, {"FORGE_TEST_CE_URL": "local", "QA_TOKEN": "fixture"}, "a" * 64)
+                self.assertEqual(json.loads(Path(work, "groups/12/members.ndjson").read_text()), owner)
+
+        capture([owner])
+        self.assertIs(requests[0].get("public_jobs"), False)
+        for rows in ([], [grant(12, "owner", 40)], [grant(12, "reporter", 50)], [owner, grant(12, "reporter", 20)]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                capture(rows)
+        for wrong in (True, None, 0):
+            project["public_jobs"] = wrong
+            with self.subTest(public_jobs=wrong), self.assertRaises(ValueError):
+                capture([owner])
+
     def test_group_scope_and_user_must_match_exported_grant(self):
         row = {"id": 20, "source_id": 7, "source_type": "Namespace", "user_id": 3,
                "access_level": 20, "state": 0, "eligible": True}

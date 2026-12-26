@@ -501,9 +501,12 @@ def capture(directory, env, private, cid):
     parent = create("/groups", {"name": "Migration", "path": "migration", "visibility": "private"})
     nested = create("/groups", {"name": "Nested", "path": "nested", "visibility": "private", "parent_id": parent["id"]})
     create(f"/groups/{parent['id']}/members", {"user_id": ids["reporter"], "access_level": 20})
+    # CE's public jobs setting otherwise lets a Guest read the fixture archive.
     result = create("/projects", {"namespace_id": nested["id"], "name": "archive", "visibility": "private",
-                                  "default_branch": "main", "auto_devops_enabled": False, "initialize_with_readme": True})
-    require(result["path_with_namespace"] == ROUTE and result["visibility"] == "private")
+                                  "public_jobs": False, "default_branch": "main", "auto_devops_enabled": False,
+                                  "initialize_with_readme": True})
+    require(result["path_with_namespace"] == ROUTE and result["visibility"] == "private"
+            and result.get("public_jobs") is False)
     project = result["id"]
     scope = f"/projects/{project}"
     guest_expiry = (datetime.now(timezone.utc).date() + timedelta(days=7)).isoformat()
@@ -527,7 +530,8 @@ def capture(directory, env, private, cid):
         number = group["id"]
         require(type(number) is int and number > 0 and group["visibility"] == "private")
         save_rows(tree / f"{number}.json", [{key: group[key] for key in ("id", "name", "path", "parent_id")}])
-        expected = {ids["owner"]: 50, ids["reporter"]: 20} if group is parent else {}
+        # Groups::CreateService adds the creator as Owner in each group.
+        expected = {ids["owner"]: 50, ids["reporter"]: 20} if group is parent else {ids["owner"]: 50}
         entries = grants("Namespace", number, expected)
         if group is parent:
             dates.update(direct_dates(entries, ids, ("reporter",)))
