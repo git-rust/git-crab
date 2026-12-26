@@ -814,7 +814,17 @@ async fn projects(
 }
 fn member_from(all: bool) -> &'static str {
     if all {
-        "FROM namespace_membership g JOIN accounts u ON u.username=g.actor WHERE g.namespace_id=$1"
+        // CE selects one grant for the entire response. Prefer a direct grant
+        // on equal access, even if an inherited grant has a longer term.
+        "FROM namespace_membership g JOIN accounts u ON u.username=g.actor
+         LEFT JOIN LATERAL (
+            SELECT m.created_at,m.expires_at
+            FROM namespaces n JOIN group_members m ON m.namespace_id=ANY(n.traversal_ids)
+            WHERE n.id=g.namespace_id AND n.kind='group' AND m.username=u.username
+              AND m.access_level=g.access_level AND forge_membership_active(m.expires_at)
+            ORDER BY (m.namespace_id=n.id) DESC,m.expires_at DESC NULLS FIRST,m.created_at
+            LIMIT 1
+         ) selected ON true WHERE g.namespace_id=$1"
     } else {
         "FROM group_members g JOIN accounts u ON u.username=g.username WHERE g.namespace_id=$1 AND forge_membership_active(g.expires_at)"
     }
@@ -834,8 +844,11 @@ const MEMBER: &str = "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u
 const DIRECT_DATES: &str = r#"to_char(g.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,g.expires_at"#;
 fn member_dates(all: bool) -> &'static str {
     if all {
-        // The effective membership view does not identify the original grant.
-        "NULL::text AS created_at,(SELECT until_date FROM forge_group_member_term(g.namespace_id,u.username)) AS expires_at"
+        // A share-only grant has a term but no membership in the hierarchy.
+        r#"to_char(selected.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+           CASE WHEN selected.created_at IS NOT NULL THEN selected.expires_at
+                ELSE (SELECT until_date FROM forge_group_member_term(g.namespace_id,u.username))
+           END AS expires_at"#
     } else {
         DIRECT_DATES
     }
