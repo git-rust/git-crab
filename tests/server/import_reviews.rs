@@ -466,6 +466,8 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
             || second.contains("0 merge requests imported, 1 previously imported")
     );
     let mr = api.get(&format!("{scope}/merge_requests/15"));
+    assert_ne!(mr["imported"], false);
+    assert_ne!(mr["imported_from"], "none");
     assert_eq!(mr["squash"], json!(true));
     assert_eq!(mr["squash_on_merge"], json!(true));
     assert_eq!(mr["draft"], json!(true));
