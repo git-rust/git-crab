@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, env, fs};
+use std::{collections::BTreeMap, env, fs, time::Duration};
 
 pub(super) const WORKLOADS: &[(&str, &[&str], usize, usize)] = &[
     (
@@ -67,11 +67,31 @@ pub(super) fn metrics(rows: &[Value], op: &str) -> Result<Value> {
     };
     let mut times = column("ms")?;
     let elapsed = if op.starts_with("api.") {
+        let clients = match op {
+            "api.history.c1" => 1,
+            "api.history.c4" => 4,
+            _ => anyhow::bail!("unknown API operation"),
+        };
+        ensure!(
+            !times.is_empty() && times.len().is_multiple_of(clients),
+            "incomplete API clients"
+        );
         let wall = column("wall_ms")?;
         ensure!(
             wall.iter().all(|v| *v == wall[0]),
             "inconsistent wall clock"
         );
+        // api::history emits each thread's serial requests together. Restore
+        // Instant's nanoseconds before adding or comparing fractional milliseconds.
+        let window = Duration::try_from_secs_f64(wall[0] / 1000.)?;
+        for client in times.chunks_exact(times.len() / clients) {
+            let mut remaining = window;
+            for &ms in client {
+                remaining = remaining
+                    .checked_sub(Duration::try_from_secs_f64(ms / 1000.)?)
+                    .context("serial API requests exceed the client wall time")?;
+            }
+        }
         wall[0]
     } else {
         times.iter().sum()
@@ -203,6 +223,27 @@ pub fn report() -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&report)?);
     ensure!(misses.is_empty(), "budget missed: {misses:?}");
     Ok(())
+}
+
+#[test]
+fn api_wall_time_covers_every_serial_client() {
+    let mut rows = vec![json!({"ms":10, "wall_ms":500}); 80];
+    assert!(metrics(&rows, "api.history.c1").is_err());
+    assert_eq!(
+        metrics(&rows, "api.history.c4").unwrap()["ops_per_second"],
+        160.
+    );
+
+    // The four clients have 20 serial requests each. The overall average
+    // still fits the wall time when only the first client's work exceeds it.
+    rows[0]["ms"] = json!(310);
+    assert_eq!(metrics(&rows, "api.history.c4").unwrap()["active_ms"], 500.);
+    rows[0]["ms"] = json!(310.000001);
+    assert!(metrics(&rows, "api.history.c4").is_err());
+
+    // Instant is recorded in milliseconds but measures whole nanoseconds.
+    let exact = vec![json!({"ms":0.7, "wall_ms":5.6}); 8];
+    assert_eq!(metrics(&exact, "api.history.c1").unwrap()["active_ms"], 5.6);
 }
 
 #[test]
