@@ -358,6 +358,59 @@ fn review_drawer_publishes_two_drafts_without_a_summary_or_approval() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_request_references_follow_the_target_iid() {
+    with_project(|api, other, project| {
+        // Allocate another global ID first. The two projects share the same first IID.
+        let first = api.get(&merge_request(api, project, ""));
+        let target = api.post(
+            "/api/v4/projects",
+            json!({"name":"target-fixture","visibility":"private",
+                   "initialize_with_readme":true,"default_branch":"main"}),
+        );
+        let root = format!("/api/v4/projects/{}", target["id"]);
+        let mr = merge_request(api, &root, "");
+        other.expect("GET", &mr, None, 404);
+        api.post(
+            &format!("{root}/members"),
+            json!({"user_id":other.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let row = other.get(&mr);
+        assert_ne!(row["id"], first["id"]);
+        assert_eq!(row["iid"], first["iid"]);
+        let iid = row["iid"].as_i64().unwrap();
+        let check = |value: &Value| {
+            let short = format!("!{}", value["iid"].as_i64().unwrap());
+            assert_eq!(value["reference"], short);
+            assert_eq!(
+                value["references"],
+                json!({"short":short,"relative":short,"full":format!("owner/target-fixture{short}")})
+            );
+        };
+        check(&row);
+        other.post(&format!("{mr}/notes"), json!({"body":"Checked"}));
+        for event in ["close", "reopen"] {
+            check(&api.put(&mr, json!({"state_event":event})));
+        }
+        check(&api.get(&mr));
+
+        api.post(
+            &format!("{root}/repository/commits"),
+            json!({"branch":"next","start_branch":"main","commit_message":"Second change",
+                   "actions":[{"action":"create","file_path":"next","content":"next"}]}),
+        );
+        let created = api.post(
+            &format!("{root}/merge_requests"),
+            json!({"title":"Second change","source_branch":"next","target_branch":"main"}),
+        );
+        let next = created["iid"].as_i64().unwrap();
+        assert_ne!(next, iid);
+        check(&created);
+        check(&other.get(&format!("{root}/merge_requests/{next}")));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_counters_follow_published_notes_and_parent_votes() {
     with_project(|api, other, project| {
         let mr = merge_request(api, project, "");

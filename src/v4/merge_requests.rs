@@ -147,6 +147,12 @@ impl Row {
                 status.state
             },
         );
+        // A project detail response is relative to the target project.
+        let short = format!("!{}", self.iid);
+        body["reference"] = json!(short);
+        body["references"] = json!({
+            "short":short, "relative":short, "full":format!("{}/{}{short}",project.owner,project.name)
+        });
         body["author"]["bot"] = json!(self.author_bot);
         body["subscribed"] = json!(
             super::notifications::subscribed(
