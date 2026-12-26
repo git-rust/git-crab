@@ -60,6 +60,67 @@ fn native_merge_request_reports_origin_across_state_changes() {
     });
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_issues_count_visible_recorded_merge_closures_by_issue() {
+    with_project(|owner, reader, project| {
+        let list = format!("{project}/issues");
+        let first = owner.post(&list, json!({"title":"Fix the guide"}));
+        let other = owner.post(&list, json!({"title":"Unrelated work"}));
+        let count = |row: &Value, n: i64| {
+            assert_eq!(row.get("merge_requests_count"), Some(&json!(n)));
+        };
+        count(&first, 0);
+        count(&other, 0);
+        let path = format!("{list}/{}", first["iid"]);
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        count(&reader.get(&path), 0);
+        for event in ["close", "reopen"] {
+            count(&owner.put(&path, json!({"state_event":event})), 0);
+        }
+        let commit = owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let mrs = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &mrs,
+            json!({
+                "title":"Add guide","source_branch":"topic","target_branch":"main",
+                "description":format!("Closes #{}\n\nSee also #{}",first["iid"],other["iid"])
+            }),
+        );
+        let merged = owner.put(
+            &format!("{mrs}/{}/merge", mr["iid"]),
+            json!({"sha":commit["id"]}),
+        );
+        assert_eq!(merged["state"], "merged");
+        let after = reader.get(&path);
+        assert_eq!(after["state"], "closed");
+        count(&after, 1);
+        for (page, issue, expected) in [(1, &first, 1), (2, &other, 0)] {
+            let rows = reader.get(&format!(
+                "{list}?order_by=created_at&sort=asc&per_page=1&page={page}"
+            ));
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            assert_eq!(rows[0]["id"], issue["id"]);
+            count(&rows[0], expected);
+        }
+        count(&owner.put(&path, json!({"state_event":"reopen"})), 1);
+        owner.put(project, json!({"merge_requests_access_level":"disabled"}));
+        count(&reader.get(&path), 0);
+        owner.put(project, json!({"merge_requests_access_level":"enabled"}));
+        count(&reader.get(&path), 1);
+    });
+}
+
 fn issue(api: Api, project: &str) -> String {
     let issues = format!("{project}/issues");
     let issue = api.post(&issues, json!({"title":"Question"}));

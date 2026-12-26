@@ -249,8 +249,21 @@ impl Issue {
         }
         // Query only the visible page, preserving its order even after pagination.
         let ids: Vec<_> = issues.iter().map(|issue| issue.id).collect();
-        let stats: Vec<super::graphql::time_tracking::Stats> = sqlx::query_as(
-            "SELECT i.time_estimate, spent.total_time_spent, spent.count
+        #[derive(sqlx::FromRow)]
+        struct PageStats {
+            #[sqlx(flatten)]
+            time: super::graphql::time_tracking::Stats,
+            merge_requests_count: i64,
+        }
+        let stats: Vec<PageStats> = sqlx::query_as(
+            "SELECT i.time_estimate, spent.total_time_spent, spent.count,
+               (SELECT count(*) FROM merge_closing_links l JOIN reviews r ON r.id=l.review_id
+                WHERE l.issue_id=i.id AND r.project_id=i.project_id
+                  AND forge_merge_requests_available(r.project_id,$2)
+                  AND ($2<>'' OR EXISTS (
+                      SELECT FROM projects p WHERE p.id=r.project_id AND p.ready
+                        AND p.visibility='public' AND p.merge_requests_access_level='enabled'
+                  ))) AS merge_requests_count
              FROM unnest($1::bigint[]) WITH ORDINALITY AS page(id, pos)
              JOIN issues i ON i.id=page.id
              CROSS JOIN LATERAL (
@@ -259,6 +272,7 @@ impl Issue {
              ) spent ORDER BY page.pos",
         )
         .bind(&ids)
+        .bind(&ctx.actor)
         .fetch_all(db)
         .await
         .map_err(internal)?;
@@ -270,7 +284,8 @@ impl Issue {
             .zip(stats)
             .map(|(issue, stats)| {
                 let mut body = issue.project_json(app, ctx);
-                body["time_stats"] = stats.json().0;
+                body["time_stats"] = stats.time.json().0;
+                body["merge_requests_count"] = stats.merge_requests_count.into();
                 body
             })
             .collect())
