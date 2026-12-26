@@ -75,8 +75,7 @@ async fn picked_review(app: &App, repo: &Repo, sha: &str) -> WebResult<Option<i6
         .read(
             &[
                 "for-each-ref",
-                "--points-at",
-                sha,
+                &format!("--points-at={sha}"),
                 "--format=%(refname:strip=3)",
                 "refs/forge/merged/*/commit",
                 "refs/forge/merged/*/squash",
