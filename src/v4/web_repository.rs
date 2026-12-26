@@ -248,6 +248,17 @@ pub(super) fn extract<'a>(
         .map(|(_, _, reference, path)| (reference, path))
 }
 
+/// The `ref_type` that names the namespace of a qualified reference. A SHA or HEAD has none.
+fn reference_type(reference: &str) -> Option<&'static str> {
+    if reference.starts_with("refs/heads/") {
+        Some("heads")
+    } else if reference.starts_with("refs/tags/") {
+        Some("tags")
+    } else {
+        None
+    }
+}
+
 fn logs_reference<'a>(
     tail: &'a str,
     refs: &'a [String],
@@ -474,8 +485,8 @@ pub(crate) async fn compare_export(
     }
     let (_, repo) = open_repository(app, actor, project)?;
     let tips = Revisions {
-        base: tree::resolve(&repo, Some(from)).await?,
-        head: tree::resolve(&repo, Some(to)).await?,
+        base: super::compare::resolve_revision(&repo, from).await?,
+        head: super::compare::resolve_revision(&repo, to).await?,
     };
     let ancestor;
     let base = if straight {
@@ -634,7 +645,11 @@ pub(crate) async fn browse(
             return Err(missing());
         }
         match viewer.as_deref() {
-            Some("rich") => return markdown::page(&repo, &sha, path).await,
+            Some("rich") => {
+                let links =
+                    markdown::RepositoryLinks::new(&repo, reference, ref_type.as_deref(), path)?;
+                return markdown::page(&repo, &sha, path, info.api_id, &links).await;
+            }
             Some("simple") => {
                 let source = markdown::read_text(&repo, &sha, path, LIST_LIMIT)
                     .await?

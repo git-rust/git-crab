@@ -290,6 +290,32 @@ async fn shared_commits(repo: &Repo, ids: &[String]) -> WebResult<HashMap<String
         .collect())
 }
 
+// A second name for the default tip is not a merged branch.
+async fn merged_branches(repo: &Repo, head: &str) -> WebResult<Vec<Reference>> {
+    let merged = repo
+        .read(
+            &[
+                "for-each-ref",
+                &format!("--merged={head}"),
+                "--format=%(objectname) %(refname)",
+                "refs/heads/",
+            ],
+            LIST_LIMIT,
+        )
+        .await?;
+    Ok(merged
+        .split(|b| *b == b'\n')
+        .filter_map(|line| {
+            let (oid, name) = std::str::from_utf8(line).ok()?.split_once(" refs/heads/")?;
+            (oid != head).then(|| Reference {
+                oid: oid.to_owned(),
+                name: name.to_owned(),
+                kind: "commit".into(),
+            })
+        })
+        .collect())
+}
+
 async fn branch_values(
     repo: &Repo,
     project: &Project,
@@ -327,22 +353,11 @@ async fn branch_values(
             ancestors.insert(item.oid.clone());
         }
     } else if let Some(head) = &default {
-        let merged = repo
-            .read(
-                &[
-                    "for-each-ref",
-                    &format!("--merged={head}"),
-                    "--format=%(objectname)",
-                    "refs/heads/",
-                ],
-                LIST_LIMIT,
-            )
-            .await?;
         ancestors.extend(
-            String::from_utf8_lossy(&merged)
-                .lines()
-                .filter(|oid| *oid != head)
-                .map(str::to_owned),
+            merged_branches(repo, head)
+                .await?
+                .into_iter()
+                .map(|item| item.oid),
         );
     }
     items

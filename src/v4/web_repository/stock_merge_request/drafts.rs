@@ -1,3 +1,6 @@
+mod rest;
+pub(in crate::v4) use rest::routes as rest_routes;
+
 use super::{View, enabled};
 use crate::{
     App,
@@ -214,12 +217,22 @@ pub(super) async fn create(
     State(app): State<App>,
     headers: HeaderMap,
     Path((owner, name, iid)): Path<(String, String, i64)>,
-    Json(mut input): Json<Input>,
+    Json(input): Json<Input>,
 ) -> WebResult<Response> {
-    input.draft_note.validate()?;
     let view = open(&app, &headers, &owner, &name, iid).await?;
-    let _position = position_guard(&app, &view, &mut input.draft_note.position).await?;
-    let mut tx = editor(&app, &headers, &view).await?;
+    let row = insert_draft(&app, &headers, &view, input).await?;
+    crate::v4::json::response(&row.json(&view, &author(&app, &view.repo.actor).await?))
+}
+
+async fn insert_draft(
+    app: &App,
+    headers: &HeaderMap,
+    view: &View,
+    mut input: Input,
+) -> WebResult<Draft> {
+    input.draft_note.validate()?;
+    let _position = position_guard(app, view, &mut input.draft_note.position).await?;
+    let mut tx = editor(app, headers, view).await?;
     let discussion_id = input
         .in_reply_to_discussion_id
         .filter(|value| !value.is_empty());
@@ -258,7 +271,7 @@ pub(super) async fn create(
         .bind(input.draft_note.position).bind(input.draft_note.note_type.as_deref() == Some("DiscussionNote"))
         .bind(resolve_discussion).fetch_one(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    crate::v4::json::response(&row.json(&view, &author(&app, &view.repo.actor).await?))
+    Ok(row)
 }
 
 pub(super) async fn position_guard(
@@ -294,12 +307,23 @@ pub(super) async fn update(
     State(app): State<App>,
     headers: HeaderMap,
     Path((owner, name, iid, id)): Path<(String, String, i64, i64)>,
-    Json(mut input): Json<Input>,
+    Json(input): Json<Input>,
 ) -> WebResult<Response> {
-    input.draft_note.validate()?;
     let view = open(&app, &headers, &owner, &name, iid).await?;
-    let _position = position_guard(&app, &view, &mut input.draft_note.position).await?;
-    let mut tx = editor(&app, &headers, &view).await?;
+    let row = update_draft(&app, &headers, &view, id, input).await?;
+    crate::v4::json::response(&row.json(&view, &author(&app, &view.repo.actor).await?))
+}
+
+async fn update_draft(
+    app: &App,
+    headers: &HeaderMap,
+    view: &View,
+    id: i64,
+    mut input: Input,
+) -> WebResult<Draft> {
+    input.draft_note.validate()?;
+    let _position = position_guard(app, view, &mut input.draft_note.position).await?;
+    let mut tx = editor(app, headers, view).await?;
     let row = sqlx::query_as::<_,Draft>(
         "UPDATE review_comment_drafts SET body=$4,position=coalesce($5,position),resolve_discussion=coalesce($6,resolve_discussion)
          WHERE review_id=$1 AND author=$2 AND id=$3 AND ($6 IS DISTINCT FROM true OR discussion_id IS NOT NULL)
@@ -307,7 +331,7 @@ pub(super) async fn update(
     ).bind(view.row.id).bind(&view.repo.actor).bind(id).bind(&input.draft_note.note).bind(input.draft_note.position)
         .bind(input.draft_note.resolve_discussion).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
     tx.commit().await.map_err(internal)?;
-    crate::v4::json::response(&row.json(&view, &author(&app, &view.repo.actor).await?))
+    Ok(row)
 }
 
 async fn delete(
@@ -344,7 +368,7 @@ pub(super) async fn destroy(
     delete(&app, &headers, &view, Some(id)).await
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(super) struct Publish {
     id: Option<i64>,
     ids: Option<Vec<i64>>,
@@ -360,6 +384,18 @@ pub(super) async fn publish(
     Path((owner, name, iid)): Path<(String, String, i64)>,
     Json(input): Json<Publish>,
 ) -> WebResult<Response> {
+    let view = open(&app, &headers, &owner, &name, iid).await?;
+    let summary = publish_drafts(&app, &headers, &view, input).await?;
+    crate::v4::json::response(&json!({"summary_note_id":summary}))
+}
+
+async fn publish_drafts(
+    app: &App,
+    headers: &HeaderMap,
+    view: &View,
+    input: Publish,
+) -> WebResult<Option<i64>> {
+    let iid = view.row.iid;
     if input.approve
         || input
             .reviewer_state
@@ -384,9 +420,8 @@ pub(super) async fn publish(
     if let Some(note) = input.note.as_deref() {
         issues::validate_text(note, 4096, true)?;
     }
-    let view = open(&app, &headers, &owner, &name, iid).await?;
     let _guard = crate::discussion_policy::guard(&view.repo.path, false).await?;
-    let mut tx = editor(&app, &headers, &view).await?;
+    let mut tx = editor(app, headers, view).await?;
     let selected = sqlx::query_as::<_,Draft>(
         "SELECT id,body,discussion_id,position,start_thread,resolve_discussion FROM review_comment_drafts
          WHERE review_id=$1 AND author=$2 AND ($3::bigint[] IS NULL OR id=ANY($3)) ORDER BY id FOR UPDATE",
@@ -397,10 +432,10 @@ pub(super) async fn publish(
     }) {
         return Err(missing());
     }
-    let (context, review) = discussion_context(&view);
+    let (context, review) = discussion_context(view);
     for row in &selected {
         discussions::publish_review_note(
-            &app,
+            app,
             &mut tx,
             &context,
             &review,
@@ -417,7 +452,7 @@ pub(super) async fn publish(
     }
     let summary = if let Some(note) = input.note {
         let (_, note) = discussions::publish_review_note(
-            &app,
+            app,
             &mut tx,
             &context,
             &review,
@@ -446,5 +481,5 @@ pub(super) async fn publish(
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    crate::v4::json::response(&json!({"summary_note_id":summary}))
+    Ok(summary)
 }

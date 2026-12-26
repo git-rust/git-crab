@@ -736,6 +736,22 @@ async fn insert(
                 entry.insert(environment.link(db, repo.id).await?);
             }
         }
+        let groups: Vec<&str> = config
+            .jobs
+            .iter()
+            .filter_map(|j| j.resource_group.as_deref())
+            .collect();
+        if !groups.is_empty() {
+            sqlx::query(
+                "INSERT INTO ci_resource_groups(project_id,key)
+                SELECT DISTINCT $1::uuid,key FROM unnest($2::text[]) AS key ORDER BY key
+                ON CONFLICT(project_id,key) DO NOTHING",
+            )
+            .bind(repo.id)
+            .bind(&groups)
+            .execute(&mut *db)
+            .await?;
+        }
         for j in config.jobs {
             let environment_id = j
                 .environment
@@ -751,9 +767,10 @@ async fn insert(
                 artifact_paths,dependencies,yaml_variables,manual_job,allow_failure,image,needs,environment,bridge_includes,bridge_strategy,
                 bridge_forward_yaml,bridge_forward_pipeline,cross_pipeline_needs,artifact_expire_in,artifact_access,
                 environment_id,environment_auto_stop_seconds,failure_reason,finished_at,timeout_seconds,node_index,node_total,delayed_seconds,
-                artifact_dotenv_paths,allow_failure_exit_codes,run_when,job_input_spec,artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish)
+                artifact_dotenv_paths,allow_failure_exit_codes,run_when,job_input_spec,artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish,resource_group_id)
                 VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $25 THEN 'failed' ELSE 'created' END,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-                       CASE WHEN $25 THEN 'rules_parse_failure' END,CASE WHEN $25 THEN clock_timestamp() END,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41)")
+                       CASE WHEN $25 THEN 'rules_parse_failure' END,CASE WHEN $25 THEN clock_timestamp() END,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,
+                       (SELECT id FROM ci_resource_groups WHERE project_id=$42 AND key=$43))")
                 .bind(id).bind(j.name).bind(j.stage).bind(j.index).bind(j.script).bind(j.after).bind(j.tags)
                 .bind(j.artifact_paths).bind(j.dependencies).bind(sqlx::types::Json(j.variables))
                 .bind(j.manual).bind(j.allow_failure).bind(j.image.map(sqlx::types::Json)).bind(j.needs)
@@ -779,12 +796,36 @@ async fn insert(
                 .bind(j.artifact_coverage_report.map(|report| report.path))
                 .bind(j.artifact_annotations_paths)
                 .bind(j.pages_publish)
+                .bind(repo.id).bind(j.resource_group)
                 .execute(&mut *db).await?;
         }
         advance(db, id).await?;
     }
     retain(repo, checkout_id, revision.sha).await?;
     Ok(id)
+}
+
+/// Serialize runner and bridge claims across pipelines. A fresh statement after
+/// taking the row lock observes any claim committed since candidate selection.
+pub(crate) async fn lock_resource(
+    db: &mut PgConnection,
+    group: Option<i64>,
+    pipeline: i64,
+) -> sqlx::Result<bool> {
+    let Some(group) = group else { return Ok(true) };
+    if sqlx::query("SELECT id FROM ci_resource_groups WHERE id=$1 FOR NO KEY UPDATE SKIP LOCKED")
+        .bind(group)
+        .fetch_optional(&mut *db)
+        .await?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    sqlx::query_scalar("SELECT ci_resource_available($1,$2)")
+        .bind(group)
+        .bind(pipeline)
+        .fetch_one(db)
+        .await
 }
 
 /// Call with the pipeline row locked, or while inserting it in this transaction.

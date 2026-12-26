@@ -384,14 +384,7 @@ pub(super) async fn save_in(
         .map_err(internal)?;
         id
     } else {
-        let iid: i64 = match scope {
-            Scope::Project(id) => sqlx::query_scalar("INSERT INTO milestone_counters(project_id,last_iid) VALUES($1,1)
-                ON CONFLICT(project_id) DO UPDATE SET last_iid=milestone_counters.last_iid+1 RETURNING last_iid")
-                .bind(id).fetch_one(&mut *db).await,
-            Scope::Group(id) => sqlx::query_scalar("INSERT INTO group_milestone_counters(group_id,last_iid) VALUES($1,1)
-                ON CONFLICT(group_id) DO UPDATE SET last_iid=group_milestone_counters.last_iid+1 RETURNING last_iid")
-                .bind(id).fetch_one(&mut *db).await,
-        }.map_err(internal)?;
+        let iid = next_iid(db, scope).await?;
         sqlx::query_scalar("INSERT INTO project_milestones(project_id,group_id,iid,title,description,state,start_date,due_date)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id").bind(scope.project()).bind(scope.group()).bind(iid).bind(title)
             .bind(fields.description.unwrap_or_default()).bind(state.unwrap_or("active")).bind(start).bind(due)
@@ -399,6 +392,41 @@ pub(super) async fn save_in(
     };
     Ok(scoped_data(db, scope, id).await?)
 }
+async fn next_iid(db: &mut PgConnection, scope: Scope) -> WebResult<i64> {
+    match scope {
+            Scope::Project(id) => sqlx::query_scalar("INSERT INTO milestone_counters(project_id,last_iid) VALUES($1,1)
+                ON CONFLICT(project_id) DO UPDATE SET last_iid=milestone_counters.last_iid+1 RETURNING last_iid")
+                .bind(id).fetch_one(&mut *db).await,
+            Scope::Group(id) => sqlx::query_scalar("INSERT INTO group_milestone_counters(group_id,last_iid) VALUES($1,1)
+                ON CONFLICT(group_id) DO UPDATE SET last_iid=group_milestone_counters.last_iid+1 RETURNING last_iid")
+                .bind(id).fetch_one(&mut *db).await,
+        }.map_err(internal)
+}
+
+pub(super) async fn promote(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, num)): Path<(String, i64)>,
+) -> WriteResult<Json<u16>> {
+    let (project, mut tx) = super::group_planning::promotion(&app, &headers, &id).await?;
+    let title: String = sqlx::query_scalar(
+        "SELECT title FROM project_milestones WHERE project_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(project.id)
+    .bind(num)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    let target = Scope::Group(project.namespace_id);
+    check_title(&mut tx, target, &title, Some(num)).await?;
+    let iid = next_iid(&mut tx, target).await?;
+    sqlx::query("UPDATE project_milestones SET project_id=NULL,group_id=$1,iid=$2,updated_at=now() WHERE id=$3")
+        .bind(project.namespace_id).bind(iid).bind(num).execute(&mut *tx).await.map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(Json(200))
+}
+
 pub(super) async fn create(
     State(app): State<App>,
     headers: HeaderMap,

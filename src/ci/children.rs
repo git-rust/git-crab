@@ -35,6 +35,7 @@ struct Candidate {
 
 #[derive(FromRow)]
 struct Parent {
+    resource_group_id: Option<i64>,
     branch: String,
     sha: String,
     before_sha: Option<String>,
@@ -336,7 +337,7 @@ async fn run_pending(app: &App) -> Result<()> {
         "SELECT c.project_id,j.pipeline_id,j.id AS job_id,coalesce(j.retry_actor,c.actor) AS actor
          FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id JOIN projects p ON p.id=c.project_id
          WHERE j.bridge_includes IS NOT NULL AND j.status='pending' AND NOT j.retried
-         AND j.downstream_pipeline_id IS NULL
+         AND j.downstream_pipeline_id IS NULL AND ci_resource_available(j.resource_group_id,j.pipeline_id)
          AND p.ready AND NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)
          ORDER BY j.id LIMIT 16",
     ).fetch_all(&app.db).await?;
@@ -669,7 +670,7 @@ async fn parent_bridge(
     };
     sqlx::query_as(&format!(
         "SELECT c.branch,c.sha,c.before_sha,c.tag,c.source,c.protected_ref,c.child_depth,c.schedule_id,
-         j.bridge_includes,j.bridge_strategy IS NOT NULL AS bridge_waits,
+         j.resource_group_id,j.bridge_includes,j.bridge_strategy IS NOT NULL AS bridge_waits,
          j.yaml_variables,j.bridge_forward_yaml,j.bridge_forward_pipeline
          FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id
          WHERE c.id=$1 AND j.id=$2 AND j.status=$3 AND NOT j.retried AND j.bridge_includes IS NOT NULL
@@ -814,6 +815,9 @@ async fn run_one(app: &App, candidate: Candidate) -> Result<()> {
     )
     .await?;
     let Some(parent) = parent else { return Ok(()) };
+    if !super::lock_resource(&mut tx, parent.resource_group_id, pipeline_id).await? {
+        return Ok(());
+    }
     let allowed = match access {
         Ok(role) => {
             crate::v4::pipeline_create::ref_allowed(&repo, &parent.branch, parent.tag, role)

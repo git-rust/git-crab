@@ -574,19 +574,30 @@ async fn create(
     NestedInput(data): NestedInput<Changes>,
 ) -> WebResult<Response> {
     let (owner, mut tx) = authorized(&app, &headers, id.as_deref(), kind).await?;
-    let row = create_row(&mut tx, &app, owner, data).await?;
+    let key = data.key.clone().unwrap_or_default();
+    let Some(row) = create_row(&mut tx, &app, owner, data).await? else {
+        if matches!(owner, Owner::Instance) {
+            return Err(bad_request(DUPLICATE_KEY));
+        }
+        let message = json!({"message":{"key":[format!("({key}) has already been taken")]}});
+        return Ok(private(
+            (StatusCode::BAD_REQUEST, Json(message)).into_response(),
+        ));
+    };
     tx.commit().await.map_err(internal)?;
     Ok(private(
         (StatusCode::CREATED, Json(row.entity(&app, owner)?)).into_response(),
     ))
 }
 
+const DUPLICATE_KEY: &str = "Variable key already exists in this scope";
+
 async fn create_row(
     conn: &mut PgConnection,
     app: &App,
     owner: Owner,
     data: Changes,
-) -> WebResult<Variable> {
+) -> WebResult<Option<Variable>> {
     let instance = matches!(owner, Owner::Instance);
     let hidden = !instance && data.masked_and_hidden.unwrap_or(false);
     let mut row = Variable {
@@ -608,18 +619,18 @@ async fn create_row(
     validate(&row, &value, instance)?;
     row.encrypt(app, owner, &value)?;
     let (table, column, ty, id) = owner.store();
-    sqlx::query(&format!("INSERT INTO {table}({column},key,encrypted_value,variable_type,protected,raw,masked,hidden,description,environment_scope)
-        VALUES($1::text::{ty},$2,$3,$4,$5,$6,$7,$8,$9,$10)")).bind(id).bind(&row.key).bind(&row.encrypted_value).bind(&row.variable_type)
+    let inserted=sqlx::query(&format!("INSERT INTO {table}({column},key,encrypted_value,variable_type,protected,raw,masked,hidden,description,environment_scope)
+        VALUES($1::text::{ty},$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING")).bind(id).bind(&row.key).bind(&row.encrypted_value).bind(&row.variable_type)
         .bind(row.protected).bind(row.raw).bind(row.masked).bind(row.hidden).bind(&row.description).bind(&row.environment_scope)
-        .execute(conn).await.map_err(write_error)?;
-    Ok(row)
+        .execute(conn).await.map_err(internal)?.rows_affected();
+    Ok((inserted == 1).then_some(row))
 }
 fn write_error(error: sqlx::Error) -> WebError {
     if error
         .as_database_error()
         .is_some_and(|e| e.is_unique_violation())
     {
-        bad_request("Variable key already exists in this scope")
+        bad_request(DUPLICATE_KEY)
     } else {
         internal(error)
     }
@@ -634,6 +645,8 @@ async fn update(
 ) -> WebResult<Response> {
     let (owner, mut tx) = authorized(&app, &headers, id.as_deref(), kind).await?;
     let mut data = data;
+    // REST identifies variables by the URL key. Only the ID-based web editor can rename them.
+    data.key = None;
     let scope = data
         .filter
         .take()

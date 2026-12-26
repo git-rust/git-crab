@@ -90,7 +90,7 @@ High availability across several nodes and GitLab Enterprise Edition features ar
 | Debian 13 | [Linux archive](docs/linux.md) from [GitHub Releases](https://github.com/git-rust/git-crab/releases) |
 | A Rust toolchain | [Build from source](#run-locally-on-linux-with-bash) |
 
-**[0.1.0-alpha.2](CHANGELOG.md)** adds resumable imports and [upgrade rehearsals](docs/operations.md#run-the-packaged-upgrade-rehearsal). Upgrading from alpha.1 applies two database migrations. [Back up first](docs/operations.md#backup-and-restore). Check the [release and build results](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.2) and [verify the archives and signed images](docs/releasing.md#verify-a-download). The Docker Hub `latest` tag can point to an older build.
+**[0.1.0-alpha.3](CHANGELOG.md)** fixes merge request discussions, group sharing, CI job scheduling and wiki navigation. Upgrading from alpha.2 applies 16 database migrations. [Back up first](docs/operations.md#backup-and-restore). Check the [release and build results](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.3) and [verify the archives and signed images](docs/releasing.md#verify-a-download). The Docker Hub `latest` tag can point to an older build.
 
 ### Run from Docker Hub
 

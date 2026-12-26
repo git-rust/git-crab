@@ -78,7 +78,7 @@ pub(crate) fn release_routes() -> Router<App> {
         .layer(from_fn(query_token::extract))
 }
 
-fn short_reference(reference: &str) -> &str {
+pub(super) fn short_reference(reference: &str) -> &str {
     reference
         .strip_prefix("refs/heads/")
         .or_else(|| reference.strip_prefix("refs/tags/"))

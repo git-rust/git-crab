@@ -90,6 +90,14 @@ pub fn routes() -> Router<App> {
         .route("/dashboard/milestones.json", get(search::milestones))
         .route("/-/autocomplete/users", get(super::profiles::list))
         .route("/-/autocomplete/award_emojis", get(search::reactions))
+        .route(
+            "/-/autocomplete/merge_request_source_branches.json",
+            get(search::source_branches),
+        )
+        .route(
+            "/-/autocomplete/merge_request_target_branches.json",
+            get(search::target_branches),
+        )
         .route("/search", get(search::results))
         .route("/search/count", get(search::count))
         .route("/search/autocomplete", get(search::autocomplete))

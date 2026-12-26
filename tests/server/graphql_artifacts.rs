@@ -541,3 +541,126 @@ fn deletion_requires_a_current_maintainer_role() {
     owner.expect("DELETE", &member, None, 204);
     assert_denied(&former, "removed member", &rows);
 }
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+async fn bulk_deletion_rechecks_a_demotion_while_waiting_for_the_account() {
+    use sqlx::{Connection, PgConnection};
+    use tokio::time::{Duration, sleep, timeout};
+
+    let root = scratch();
+    let lab = Lab::start(root.path());
+    let (editor, _) = lab.member("editor", MAINTAINER);
+    let initial = lab.rows();
+    let selection = lab
+        .main
+        .bulk(&[&lab.main.build.ids["archive"], &lab.main.test.ids["junit"]]);
+
+    // Keep the new role uncommitted. The request initially sees a maintainer,
+    // but must wait for the account lock before it can delete any artifact.
+    let mut db = PgConnection::connect(lab.db.dsn.as_str()).await.unwrap();
+    let mut demotion = db.begin().await.unwrap();
+    sqlx::query("SELECT username FROM accounts WHERE username='editor' FOR UPDATE")
+        .fetch_one(&mut *demotion)
+        .await
+        .unwrap();
+    let changed = sqlx::query(
+        "UPDATE members SET role='reader' WHERE username='editor' AND role='maintainer'
+         AND project_id=(SELECT id FROM projects WHERE api_id=$1)",
+    )
+    .bind(lab.main.number)
+    .execute(&mut *demotion)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+
+    let base = lab.base.clone();
+    let pending = tokio::task::spawn_blocking(move || {
+        graphql(&base, &editor, DESTROY_BULK, json!({"input":selection}))
+    });
+    timeout(Duration::from_secs(4), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted
+             AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+        )
+        .fetch_one(&mut *demotion)
+        .await
+        .unwrap()
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("deletion did not wait for the demotion");
+    demotion.commit().await.unwrap();
+
+    let denied = pending.await.unwrap();
+    assert_eq!(denied["errors"][0]["message"], DENIED, "{denied}");
+    assert!(denied["data"]["result"].is_null());
+    lab.assert_stored(&initial);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn deleting_the_last_artifacts_removes_only_that_job_from_filtered_pages() {
+    let root = scratch();
+    let lab = Lab::start(root.path());
+    let page = |before: Value| {
+        let reply = graphql(
+            &lab.base,
+            &lab.maintainer,
+            "query($path: ID!, $before: String) {
+                project(fullPath: $path) {
+                    jobs(withArtifacts: true, statuses: [SUCCESS], sources: [API], last: 1, before: $before) {
+                        count pageInfo { startCursor hasPreviousPage }
+                        nodes { name artifacts { nodes { id fileType } } }
+                    }
+                    empty: jobs(withArtifacts: false) { count }
+                }
+            }",
+            json!({"path":lab.main.path, "before":before}),
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        reply["data"]["project"].clone()
+    };
+    let (oldest, newest) = if lab.main.build.number < lab.main.test.number {
+        (&lab.main.build, &lab.main.test)
+    } else {
+        (&lab.main.test, &lab.main.build)
+    };
+    let mut expected = lab.rows();
+    expected.retain(|(id, _), _| *id != oldest.number);
+    let first = page(Value::Null);
+    assert_eq!(first["jobs"]["count"], 2);
+    assert_eq!(first["empty"]["count"], 0);
+    assert_eq!(first["jobs"]["pageInfo"]["hasPreviousPage"], true);
+    let cursor = first["jobs"]["pageInfo"]["startCursor"].clone();
+    assert!(cursor.is_string());
+    let previous = page(cursor.clone());
+    assert_eq!(previous["jobs"]["pageInfo"]["hasPreviousPage"], false);
+    let selection: Vec<_> = oldest.ids.values().collect();
+    let listed = &first["jobs"]["nodes"][0]["artifacts"]["nodes"];
+    let ids: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, selection);
+    let deleted = lab.destroy(DESTROY_BULK, lab.main.bulk(&selection));
+    assert_eq!(
+        deleted,
+        json!({"destroyedIds":selection,"destroyedCount":selection.len(),"errors":[]})
+    );
+
+    let after = page(Value::Null);
+    assert_eq!(after["jobs"]["count"], 1);
+    assert_eq!(after["empty"]["count"], 1);
+    assert_eq!(after["jobs"]["nodes"], previous["jobs"]["nodes"]);
+    assert_eq!(
+        after["jobs"]["pageInfo"]["startCursor"],
+        newest.number.to_string()
+    );
+    assert_eq!(page(cursor)["jobs"]["nodes"], after["jobs"]["nodes"]);
+    lab.assert_stored(&expected);
+}

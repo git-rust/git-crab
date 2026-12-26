@@ -4,6 +4,7 @@ use super::{
     boards::label_lists::cards::Card,
     graphql_error,
     mr_list::{self, MergeRequestObject},
+    wiki::WikiPage,
     work_items::detail::{self, WorkItem},
 };
 use crate::v4::{
@@ -32,13 +33,6 @@ impl From<&Project> for ProjectNamespace {
             name: project.namespace_name.clone(),
         }
     }
-}
-
-#[derive(SimpleObject)]
-struct WikiPage {
-    id: ID,
-    title: String,
-    web_url: String,
 }
 
 #[derive(Union)]
@@ -95,6 +89,7 @@ pub(super) async fn recent(ctx: &Context<'_>, username: &str) -> Result<Vec<Rece
             Kind::Wiki => RecentlyViewedItemType::WikiPage(WikiPage {
                 id: ID(format!("gid://gitlab/WikiPage/{iid}")),
                 title: visit.title,
+                slug: None,
                 web_url: format!("/{}{}", visit.project_path, visit.suffix),
             }),
         };

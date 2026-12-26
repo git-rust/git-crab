@@ -605,7 +605,7 @@ pub(in crate::v4::graphql) async fn update(
         &request.app,
         &request.headers,
         issue_notes::ISSUE,
-        (&project, iid, input.id.0),
+        &issue_notes::NotePath::direct(project.clone(), iid, input.id.0),
         Some(&input.body),
         input.confidential,
     )
@@ -659,7 +659,7 @@ pub(in crate::v4::graphql) async fn destroy(
         &request.app,
         &request.headers,
         issue_notes::ISSUE,
-        (&project, iid, input.id.0),
+        &issue_notes::NotePath::direct(project.clone(), iid, input.id.0),
     )
     .await
     .map_err(graphql_error)?;

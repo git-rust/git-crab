@@ -549,9 +549,11 @@ pub async fn review_index(
     if current != owner {
         return Ok(review_redirect(&current, &name, "", &uri));
     }
-    crate::v4::web_repository::stock_lists::merge_requests(&app, &headers, &actor, &owner, &name)
-        .await?
-        .ok_or_else(missing)
+    crate::v4::web_repository::stock_lists::merge_requests(
+        &app, &headers, &actor, &owner, &name, &uri,
+    )
+    .await?
+    .ok_or_else(missing)
 }
 
 fn review_redirect(current: &str, name: &str, suffix: &str, uri: &Uri) -> Response {
@@ -1084,6 +1086,10 @@ async fn wiki_page(
 
 pub async fn shell_asset(Path(asset): Path<String>) -> Response {
     let (kind, body): (&str, &'static [u8]) = match asset.as_str() {
+        "blob_history.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../web/shell/blob_history.js"),
+        ),
         "brand.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../web/shell/brand.js"),

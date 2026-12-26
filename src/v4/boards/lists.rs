@@ -122,7 +122,7 @@ async fn one(db: &mut PgConnection, board: i64, list: i64) -> WebResult<BoardLis
     .fetch_optional(db)
     .await
     .map_err(internal)?
-    .ok_or_else(missing)
+    .ok_or_else(super::board_missing)
 }
 
 async fn list(
@@ -139,7 +139,7 @@ async fn list(
     let (scope, _) = reader(&mut tx, &actor, &id, parent).await?;
     super::find(&mut tx, scope, board_id)
         .await?
-        .ok_or_else(missing)?;
+        .ok_or_else(super::board_missing)?;
     let total: i64 = sqlx::query_scalar(&format!(
         "SELECT count(*) FROM ({SELECT}
         WHERE x.board_id=$1 AND l.id IS NOT NULL) lists"
@@ -172,7 +172,7 @@ async fn detail(
     let (scope, _) = reader(&mut tx, &actor, &id, parent).await?;
     super::find(&mut tx, scope, board_id)
         .await?
-        .ok_or_else(missing)?;
+        .ok_or_else(super::board_missing)?;
     let row = one(&mut tx, board_id, list_id).await?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(row.json()))

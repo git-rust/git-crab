@@ -3,6 +3,7 @@ pub(crate) mod archive;
 pub(crate) mod archived_reviews;
 mod artifact_settings;
 pub(crate) mod boards;
+mod changelog;
 pub(crate) mod ci_catalog;
 mod ci_job_token_scope;
 mod ci_jobs;
@@ -10,9 +11,11 @@ mod ci_lint;
 pub(crate) mod ci_variables;
 pub(crate) mod ci_visibility;
 mod commit_comments;
+mod commit_preview;
 mod commit_signature;
 mod commit_statuses;
 mod compare;
+mod context_commits;
 mod contributors;
 mod coordinator;
 pub(crate) mod dashboard;
@@ -27,6 +30,7 @@ mod discussions;
 mod environment_access;
 mod environments;
 mod resource_credentials;
+pub(crate) mod resource_events;
 pub(crate) use environments::stop_for_deleted_branch;
 mod events;
 pub(crate) mod files;
@@ -52,6 +56,7 @@ pub(crate) use job_play::{
 };
 mod json;
 pub(crate) mod labels;
+mod languages;
 pub(crate) mod lifecycle;
 pub(crate) mod members;
 pub(crate) mod merge_request_access;
@@ -118,6 +123,7 @@ pub(crate) use transfer::redirect_browser_alias;
 mod tree;
 pub(crate) mod uploads;
 mod user_keys;
+mod user_projects;
 pub(crate) mod user_status;
 mod web_history;
 pub(crate) mod web_repository;
@@ -162,6 +168,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(notifications::routes())
         .merge(groups::routes())
         .merge(group_planning::routes())
+        .merge(labels::subscriptions::routes())
         .merge(graphql::time_tracking::rest::routes())
         .merge(invitations::routes())
         .merge(project_shares::routes())
@@ -215,6 +222,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(lifecycle::routes())
         .merge(personal::routes())
         .merge(issue_awards::routes())
+        .merge(resource_events::routes())
         .merge(issue_index::routes())
         .merge(work_items::routes())
         .merge(issue_links::routes())
@@ -224,6 +232,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(releases::routes())
         .merge(registry_repositories::routes())
         .merge(user_keys::routes())
+        .merge(user_projects::routes())
         .merge(user_status::routes())
         .route(
             "/notification_settings",
@@ -231,6 +240,7 @@ pub fn routes(app: App) -> Router<App> {
         )
         .merge(approvals::routes())
         .merge(boards::routes())
+        .route("/merge_requests", get(merge_requests::global_list))
         .route(
             "/groups/{id}/merge_requests",
             get(merge_requests::group_list),
@@ -261,6 +271,10 @@ pub fn routes(app: App) -> Router<App> {
             "/projects/{id}/repository/commits/{sha}/signature",
             get(commit_signature::get),
         )
+        .route(
+            "/projects/{id}/repository/changelog",
+            get(changelog::preview).post(changelog::create),
+        )
         .route("/projects/{id}/repository/compare", get(compare::get))
         .route(
             "/projects/{id}/repository/merge_base",
@@ -269,6 +283,22 @@ pub fn routes(app: App) -> Router<App> {
         .route(
             "/projects/{id}/repository/commits/{sha}/comments",
             get(commit_comments::list).post(commit_comments::create),
+        )
+        .route(
+            "/projects/{id}/repository/commits/{sha}/discussions",
+            get(commit_comments::threads::list).post(commit_comments::threads::create),
+        )
+        .route(
+            "/projects/{id}/repository/commits/{sha}/discussions/{thread}",
+            get(commit_comments::threads::get),
+        )
+        .route(
+            "/projects/{id}/repository/commits/{sha}/discussions/{thread}/notes",
+            axum::routing::post(commit_comments::threads::reply),
+        )
+        .route(
+            "/projects/{id}/repository/commits/{sha}/discussions/{thread}/notes/{note}",
+            axum::routing::put(commit_comments::threads::edit),
         )
         .route(
             "/projects/{id}/repository/commits/{sha}/diff",
@@ -282,6 +312,7 @@ pub fn routes(app: App) -> Router<App> {
             "/projects/{id}/fork/{parent}",
             axum::routing::post(forks::link),
         )
+        .route("/projects/{id}/languages", get(languages::list))
         .route("/projects/{id}/forks", get(forks::list))
         .route("/user", get(profiles::current))
         .route("/version", get(instance_metadata::get))
@@ -316,7 +347,8 @@ pub fn routes(app: App) -> Router<App> {
             "/projects/{id}/labels",
             get(labels::list)
                 .post(labels::create)
-                .put(labels::edit_collection),
+                .put(labels::edit_collection)
+                .delete(labels::delete_collection),
         )
         .route(
             "/projects/{id}/labels/{label}",
@@ -355,6 +387,10 @@ pub fn routes(app: App) -> Router<App> {
                 .delete(milestones::delete),
         )
         .route(
+            "/projects/{id}/milestones/{num}/promote",
+            axum::routing::post(milestones::promote),
+        )
+        .route(
             "/projects/{id}/milestones/{num}/issues",
             get(issues::in_milestone),
         )
@@ -391,6 +427,10 @@ pub fn routes(app: App) -> Router<App> {
             get(issues::state_events::detail),
         )
         .nest(
+            "/projects/{id}/merge_requests/{iid}/draft_notes",
+            web_repository::stock_merge_request::draft_routes(),
+        )
+        .nest(
             "/projects/{id}/merge_requests/{iid}/notes",
             notes::routes(notes::REVIEW),
         )
@@ -408,7 +448,13 @@ pub fn routes(app: App) -> Router<App> {
         )
         .route(
             "/projects/{id}/merge_requests/{iid}",
-            get(merge_requests::detail).put(merge_requests::edit),
+            get(merge_requests::detail)
+                .put(merge_requests::edit)
+                .delete(merge_requests::delete),
+        )
+        .route(
+            "/projects/{id}/merge_requests/{iid}/merge_ref",
+            get(merge_requests::merge_ref),
         )
         .route(
             "/projects/{id}/merge_requests/{iid}/merge",
@@ -421,6 +467,12 @@ pub fn routes(app: App) -> Router<App> {
         .route(
             "/projects/{id}/merge_requests/{iid}/participants",
             get(reviewers::participants),
+        )
+        .route(
+            "/projects/{id}/merge_requests/{iid}/context_commits",
+            get(context_commits::list)
+                .post(context_commits::write)
+                .delete(context_commits::write),
         )
         .route(
             "/projects/{id}/merge_requests/{iid}/commits",
@@ -451,6 +503,10 @@ pub fn routes(app: App) -> Router<App> {
             get(review_versions::detail),
         )
         .route(
+            "/projects/{id}/merge_requests/{iid}/related_issues",
+            get(merge_requests::related_issues),
+        )
+        .route(
             "/projects/{id}/merge_requests/{iid}/closes_issues",
             get(merge_requests::closes),
         )
@@ -467,6 +523,10 @@ pub fn routes(app: App) -> Router<App> {
         .route(
             "/projects/{id}/transfer",
             axum::routing::put(transfer::transfer),
+        )
+        .route(
+            "/projects/{id}/repository/merged_branches",
+            axum::routing::delete(refs::write::delete_merged),
         )
         .route(
             "/projects/{id}/repository/branches",
@@ -493,6 +553,10 @@ pub fn routes(app: App) -> Router<App> {
         )
         .route("/projects/{id}/repository/tree", get(tree::tree))
         .route(
+            "/projects/{id}/repository/submodules/{path}",
+            axum::routing::put(files::edit::submodule),
+        )
+        .route(
             "/projects/{id}/repository/files/{file}",
             get(files::file)
                 .post(files::edit::change)
@@ -518,6 +582,18 @@ pub fn routes(app: App) -> Router<App> {
         .route(
             "/projects/{id}/repository/commits/{sha}/refs",
             get(history::containing),
+        )
+        .route(
+            "/projects/{id}/repository/commits/{sha}/merge_requests",
+            get(merge_requests::for_commit),
+        )
+        .route(
+            "/projects/{id}/repository/commits/{sha}/cherry_pick",
+            axum::routing::post(commit_preview::cherry_pick),
+        )
+        .route(
+            "/projects/{id}/repository/commits/{sha}/revert",
+            axum::routing::post(commit_preview::revert),
         )
         .route("/projects/{id}/repository/commits/{sha}", get(history::one))
         .fallback(|| async { missing().into_response() })
@@ -797,7 +873,7 @@ impl Page {
                 .insert(header, value.parse().map_err(internal)?);
         }
         if let Some(total) = total {
-            for (header, value) in [("x-total", total), ("x-total-pages", pages)] {
+            for (header, value) in [("x-total", total), ("x-total-pages", pages.max(1))] {
                 response.headers_mut().insert(header, value.into());
             }
         }
@@ -1088,14 +1164,24 @@ pub(crate) async fn contribution_repository(app: &App, actor: &str, id: i64) -> 
 }
 
 fn open_repository(app: &App, actor: String, project: Project) -> WebResult<(Project, Repo)> {
+    open_in_sequence(app, actor, project, None)
+}
+
+fn open_in_sequence(
+    app: &App,
+    actor: String,
+    project: Project,
+    previous: Option<&Repo>,
+) -> WebResult<(Project, Repo)> {
     if !project.code_visible() {
         return Err(missing());
     }
-    let mut repo = Repo::authorized(
+    let mut repo = Repo::authorized_in_sequence(
         app,
         actor,
         project.id,
         Permission::from_role(&project.role)?.max(Permission::Read),
+        previous,
     )?;
     repo.project_url = Some(
         app.origin

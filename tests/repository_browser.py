@@ -215,6 +215,19 @@ def exercise(root):
             expect(page).to_have_url(blob)
             expect(page.get_by_test_id("file-title-content")).to_have_text(name)
             expect(page.locator("#blob-content pre code")).to_have_text("<example> & value\nsecond line\n")
+            # A reload replaces the tree router with a standalone blob document.
+            for reload_blob in (False, True):
+                if reload_blob:
+                    page.reload()
+                    expect(page.locator("#blob-content pre code")).to_contain_text("second line")
+                page.evaluate("history.back()")
+                expect(page).to_have_url(tree)
+                row = table.get_by_test_id("file-name-link").filter(has_text=name)
+                expect(row).to_be_visible()
+                expect(page.locator("#blob-content pre code")).to_have_count(0)
+                row.click()
+                expect(page).to_have_url(blob)
+                expect(page.get_by_test_id("file-title-content")).to_have_text(name)
             page.get_by_test_id("blame-button").click()
             expect(page.locator("main")).to_contain_text("File Owner")
             page.get_by_role("button", name="Find file", exact=True).click()
@@ -223,6 +236,19 @@ def exercise(root):
             expect(page.get_by_test_id("blob-viewer-file-content")).to_contain_text("An example")
             page.get_by_test_id("simple-blob-viewer-button").click()
             expect(page.locator("main")).to_contain_text("**example**")
+
+            # A tag and branch share an encoded name but point to different commits.
+            page.goto(tree.replace("heads", "tags"))
+            page.get_by_role("button", name="Find file", exact=True).click()
+            finder = page.get_by_role("dialog")
+            finder.get_by_role("searchbox").fill("~line")
+            result = finder.get_by_role("link").filter(has_text=name).first
+            expect(result).to_be_visible()
+            assert f"/-/blob/{old}/" in result.get_attribute("href")
+            result.click()
+            expect(page.locator("#blob-content pre code")).to_have_text("old")
+            page.reload()
+            expect(page.locator("#blob-content pre code")).to_have_text("old")
 
             page.goto(url + "/-/blob/binary-side/binary.dat")
             expect(page.get_by_role("link", name="Download (14 B)")).to_have_attribute("href", "/owner/repository-browser/-/raw/binary-side/binary.dat")

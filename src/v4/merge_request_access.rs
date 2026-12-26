@@ -91,6 +91,7 @@ async fn http_access(app: &App, path: &str, headers: &HeaderMap) -> WebResult<()
     let segments: Vec<_> = path.trim_start_matches('/').split('/').collect();
     let project = match segments.as_slice() {
         ["projects", id, "merge_requests", ..]
+        | ["projects", id, "repository", "commits", _, "merge_requests"]
         | ["projects", id, "milestones", _, "merge_requests"] => id.to_string(),
         ["api", "projects", owner, name, "reviews", ..] => format!("{owner}/{name}"),
         _ => return Ok(()),

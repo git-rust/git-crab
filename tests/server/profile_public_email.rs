@@ -93,6 +93,39 @@ fn published_email_requires_browser_opt_in_and_clears_on_address_change() {
     assert!(profile.contains("name=\"user[public_email]\""));
     assert!(profile.contains(&format!("<option value=\"{PRIMARY}\">{PRIMARY}</option>")));
 
+    let assert_defaults = |user: &Value, bio: &str| {
+        assert_eq!(user["id"], account["id"]);
+        assert_eq!(user["name"], account["name"]);
+        assert_eq!(user["bio"], bio);
+        for key in ["location", "website_url", "organization", "job_title"] {
+            assert_eq!(user[key], "");
+        }
+        assert_eq!(user.get("pronouns"), Some(&Value::Null));
+        assert_eq!(user["private_profile"], false);
+        assert_eq!(user["preferred_language"], "en");
+    };
+    assert_defaults(&account, "");
+    for bio in ["Short bio", ""] {
+        let response = request(
+            &base,
+            PROFILE,
+            &[
+                "--cookie",
+                jar,
+                "--header",
+                &origin,
+                "--header",
+                "Accept: application/json",
+                "--data",
+                "_method=put",
+                "--data-urlencode",
+                &format!("user[bio]={bio}"),
+            ],
+        );
+        assert_eq!(response.0, 200);
+        assert_defaults(&json_get("/api/v4/user", &owner), bio);
+    }
+
     let update = |email, bio, origin| {
         request(
             &base,

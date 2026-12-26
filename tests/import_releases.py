@@ -67,7 +67,7 @@ def exercise(root,fixture):
             assert "author" not in a.attributes and a.commit["id"]==old and a.description==anon["description"]
             assert a.created_at.startswith("2019-12-25") and "milestones" not in a.attributes
             assert b.author["username"]=="author" and b.milestones[0]["title"]=="Release train"
-            assert b.assets["links"][0]["link_type"]=="package" and b.assets["links"][0]["direct_asset_path"]=="/bin/rc"
+            assert b.assets["links"][0]["link_type"]=="package" and b.assets["links"][0]["direct_asset_url"].endswith("/downloads/bin/rc")
             assert p.releases.get("fallback").commit["id"]==head and p.tags.get("release-1.0").commit["id"]==head
             git("push","origin",":refs/heads/old");smoke.git(env,"--git-dir",bare,"gc","--prune=now")
             assert p.releases.get("release-1.0").commit["id"]==old

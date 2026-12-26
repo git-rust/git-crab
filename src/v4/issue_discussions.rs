@@ -18,14 +18,15 @@ use axum::{
 };
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::PgConnection;
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/", get(list).post(create))
-        .route("/{discussion}", get(one))
+        .route("/{discussion}", get(one).put(resolve))
         .route("/{discussion}/notes", get(list_notes).post(reply))
+        .route("/{discussion}/notes/{note}", super::notes::issue_reply())
 }
 
 #[derive(Deserialize)]
@@ -60,18 +61,6 @@ pub(super) struct DiscussionNote {
     pub(super) value: Value,
     #[serde(skip)]
     pub(super) editor: Option<Value>,
-}
-
-fn thread_note(note: &Note, ctx: &Context, iid: i64, individual: bool) -> Value {
-    let mut value = note.json(ISSUE, ctx.project.api_id, iid);
-    value["type"] = json!((!individual).then_some("DiscussionNote"));
-    value["resolvable"] = json!(!individual);
-    if !individual {
-        value["resolved"] = json!(false);
-        value["resolved_by"] = Value::Null;
-        value["resolved_at"] = Value::Null;
-    }
-    value
 }
 
 #[derive(Clone, Copy)]
@@ -138,7 +127,7 @@ async fn read_groups(
     let mut groups: Vec<Discussion> = Vec::new();
     let mut used = 0;
     while let Some(row) = rows.try_next().await.map_err(internal)? {
-        let mut note = thread_note(&row.note, ctx, iid, row.individual_note);
+        let mut note = row.note.json(ISSUE, ctx.project.api_id, iid);
         if let Some(edit) = row.edit {
             note["edit"] = edit;
         }
@@ -154,13 +143,16 @@ async fn read_groups(
             .last_mut()
             .filter(|group| group.id == row.discussion_id)
         {
+            if let Some(resolved) = &mut group.resolved {
+                *resolved &= note.value["resolved"] == true;
+            }
             group.notes.push(note);
         } else {
             groups.push(Discussion {
                 id: row.discussion_id,
                 individual_note: row.individual_note,
                 resolvable: !row.individual_note,
-                resolved: (!row.individual_note).then_some(false),
+                resolved: note.value["resolved"].as_bool(),
                 notes: vec![note],
             });
         }
@@ -272,6 +264,60 @@ async fn one(
     super::json::response(&read(&app, &headers, &project, iid, discussion).await?)
 }
 
+#[derive(Deserialize)]
+struct Resolution {
+    resolved: bool,
+}
+
+async fn resolve(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((project, iid, discussion)): Path<(String, i64, String)>,
+    Input(input): Input<Resolution>,
+) -> WebResult<Response> {
+    let (ctx, mut tx, show_internal) = ISSUE.writer(&app, &headers, &project, iid, true).await?;
+    let (issue, individual, author, creator): (i64, bool, String, String) =
+        sqlx::query_as(&format!(
+            "SELECT p.id, n.thread_id IS NULL, n.author, p.author {}
+             AND n.discussion_id=$3 ORDER BY n.created_at,n.id LIMIT 1",
+            ISSUE_DISCUSSION.from(show_internal)
+        ))
+        .bind(ctx.project.id)
+        .bind(iid)
+        .bind(&discussion)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+    if individual {
+        return Err(super::bad_request("Individual note is not resolvable"));
+    }
+    if ctx.permission < crate::access::Permission::Write
+        && ctx.actor != author
+        && ctx.actor != creator
+    {
+        return Err(forbidden());
+    }
+    sqlx::query(
+        "UPDATE issue_notes SET resolved_at=CASE WHEN $3 THEN now() END,
+            resolved_by=CASE WHEN $3 THEN $4 END
+         WHERE issue_id=$1 AND thread_id=$2 AND (resolved_at IS NOT NULL)<>$3
+           AND ($5 OR NOT internal)",
+    )
+    .bind(issue)
+    .bind(&discussion)
+    .bind(input.resolved)
+    .bind(&ctx.actor)
+    .bind(show_internal)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let group = get_group(&mut tx, &ctx, iid, discussion, show_internal).await?;
+    let response = super::json::response(&group)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(response)
+}
+
 async fn list_notes(
     State(app): State<App>,
     headers: HeaderMap,
@@ -318,7 +364,7 @@ async fn reply(
     tx.commit().await.map_err(internal)?;
     Ok((
         StatusCode::CREATED,
-        Json(thread_note(&note, &ctx, iid, false)),
+        Json(note.json(ISSUE, ctx.project.api_id, iid)),
     ))
 }
 

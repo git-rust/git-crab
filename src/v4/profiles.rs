@@ -307,9 +307,19 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     if let Some(email) = account.primary_email {
         user["email"] = Value::String(email);
     }
-    if let Some(profile) = account.profile_details {
-        profile.fill_entity(&mut user, true);
-    }
+    // Defaults belong to the current-user response. Keep missing values in
+    // stored profiles and in the public account representation untouched.
+    let mut profile = account.profile_details.map(|p| p.0).unwrap_or_default();
+    profile.bio.get_or_insert_default();
+    profile.location.get_or_insert_default();
+    profile.website_url.get_or_insert_default();
+    profile.organization.get_or_insert_default();
+    profile.job_title.get_or_insert_default();
+    profile.private_profile.get_or_insert(false);
+    profile
+        .preferred_language
+        .get_or_insert_with(|| "en".into());
+    profile.fill_entity(&mut user, true);
     Ok(Json(user))
 }
 

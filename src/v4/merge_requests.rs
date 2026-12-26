@@ -251,20 +251,116 @@ pub(super) async fn detail(
         .await
 }
 
+pub(super) async fn locked_review(
+    app: &App,
+    repo: &Repo,
+    row: &Row,
+    token: &[u8; 32],
+) -> WebResult<(sqlx::Transaction<'static, sqlx::Postgres>, reviews::Review)> {
+    let mut tx = app.db.begin().await.map_err(internal)?;
+    super::groups::lock_shared(&mut tx).await?;
+    super::lifecycle::writable(&mut tx, repo.id).await?;
+    sqlx::query("SELECT FROM projects WHERE id=$1 AND ready FOR SHARE")
+        .bind(repo.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+    crate::access::lock_token(&mut tx, &repo.actor, token).await?;
+    let role:String=sqlx::query_scalar("SELECT role FROM forge_readable_projects($1)
+        WHERE id=$2 AND forge_repository_code_readable(id,$1) AND forge_merge_requests_available(id,$1)")
+        .bind(&repo.actor).bind(repo.id).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
+    if crate::access::Permission::from_role(&role)? < repo.permission {
+        return Err(super::issues::forbidden());
+    }
+    let review = reviews::lock_review(&mut tx, repo.id, row.id).await?;
+    Ok((tx, review))
+}
+
+pub(super) async fn merge_ref(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, iid)): Path<(String, i64)>,
+) -> WebResult<Json<Value>> {
+    let (actor, token) = crate::access::authenticated_v4(&app.db, &headers).await?;
+    let (project, repo) = super::repository_for(&app, actor, &id).await?;
+    let row = find_row(&app, project.id, iid).await?;
+    let status = row.status(&app, &repo).await?;
+    let tips = status
+        .revisions
+        .filter(|_| status.state == "open")
+        .ok_or_else(|| bad_request("Merge request is not open or a branch is missing"))?;
+    let (tx, review) = locked_review(&app, &repo, &row, &token).await?;
+    if row.target_branch != review.target_branch {
+        return Err(bad_request("Target branch changed"));
+    }
+    let id = reviews::preview(&repo, &review, &tips).await?;
+    tx.commit().await.map_err(internal)?;
+    Ok(Json(json!({"commit_id":id})))
+}
+
+pub(super) async fn delete(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, iid)): Path<(String, i64)>,
+) -> WebResult<StatusCode> {
+    let (actor, token) = crate::access::authenticated_v4(&app.db, &headers).await?;
+    let (project, repo) = super::repository_for(&app, actor, &id).await?;
+    let row = find_row(&app, project.id, iid).await?;
+    if repo.permission != crate::access::Permission::Manage {
+        return Err(super::issues::forbidden());
+    }
+    // Merge publication takes this same lock before preparing its receipt.
+    let _guard = crate::discussion_policy::guard(&repo.path, true).await?;
+    let (mut tx, _review) = locked_review(&app, &repo, &row, &token).await?;
+    let updated: DateTime<Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM reviews WHERE id=$1 FOR UPDATE")
+            .bind(row.id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+    super::require_unmodified_since(&headers, updated)?;
+    sqlx::query("DELETE FROM recently_viewed_items WHERE project_id=$1 AND kind='review' AND target_number=$2")
+        .bind(repo.id).bind(iid).execute(&mut *tx).await.map_err(internal)?;
+    sqlx::query("DELETE FROM reviews WHERE id=$1 AND project_id=$2")
+        .bind(row.id)
+        .bind(repo.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    // The database owns visibility. Release private retention refs only after
+    // commit, so a failed DELETE can never strand a live review without its Git objects.
+    if reviews::release_refs(&repo, row.id).await.is_err() {
+        eprintln!(
+            "Could not release Git refs for removed merge request {}",
+            row.id
+        );
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub(super) async fn pipelines(
     State(app): State<App>,
     headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
     Path((id, iid)): Path<(String, i64)>,
-    Query(pagination): Query<Pagination>,
+    Query(mut pagination): Query<Pagination>,
 ) -> WebResult<Response> {
     let (project, repo) = readable_repository(&app, &headers, &id).await?;
     let row = find_row(&app, project.id, iid).await?;
+    pagination.per_page.get_or_insert_with(|| "15".into());
     let page = pagination.validate()?;
+    let response = |rows: Vec<Value>, total: u64| {
+        let pages = total.div_ceil(u64::from(page.size));
+        let current = u64::from(page.number);
+        let previous = (current > 1 && current <= pages).then_some(current - 1);
+        page.response_with_navigation(&app.origin, &uri, rows, total, pages, previous)
+    };
     let actor = crate::access::identify_v4(&app.db, &headers).await?;
     let projects = pipeline_projects(&app, &actor, &project, &row).await?;
     if projects.is_empty() {
-        return page.response(&app.origin, &uri, Vec::<Value>::new(), 0);
+        return response(Vec::new(), 0);
     }
     let project_ids = projects
         .iter()
@@ -296,7 +392,7 @@ pub(super) async fn pipelines(
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    page.response(&app.origin, &uri, rows, total as u64)
+    response(rows, total as u64)
 }
 pub(super) const REVIEW_PIPELINES: &str = "FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
     WHERE c.project_id=ANY($1) AND (c.merge_request_id=$3 OR (
@@ -542,7 +638,10 @@ pub(super) async fn edit(
     Path((id, iid)): Path<(String, i64)>,
     NestedInput(input): NestedInput<Change>,
 ) -> Result<Json<Value>, EditError> {
-    let ((project, repo), edit_digest) = if input.target_branch.is_some() {
+    let ((project, repo), edit_digest) = if input.target_branch.is_some()
+        || input.metadata.requested()
+        || input.milestone_id.is_some()
+    {
         let (actor, digest) = crate::access::authenticated_v4(&app.db, &headers).await?;
         (super::repository_for(&app, actor, &id).await?, Some(digest))
     } else {
@@ -608,6 +707,19 @@ pub(super) async fn edit(
             if input.target_branch.is_some() && input.options.has_blank_title() {
                 return Err(EditError::BlankTitle);
             }
+            let assignments = if input.metadata.requested() || input.milestone_id.is_some() {
+                Some(
+                    super::resource_events::Assignments::load(
+                        &mut tx,
+                        super::metadata::Kind::Review,
+                        repo.id,
+                        iid,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
             if let Some(num) = input.milestone_id {
                 let milestone = super::milestones::resolve(&mut tx, repo.id, num).await?;
                 sqlx::query("UPDATE reviews SET milestone_id=$2 WHERE id=$1")
@@ -621,6 +733,17 @@ pub(super) async fn edit(
                 .metadata
                 .apply(&mut tx, repo.id, iid, &repo.actor)
                 .await?;
+            if let Some(assignments) = assignments {
+                assignments
+                    .record(
+                        &mut tx,
+                        super::metadata::Kind::Review,
+                        repo.id,
+                        iid,
+                        &repo.actor,
+                    )
+                    .await?;
+            }
             let closed_retarget = if let Some(target) = &input.target_branch {
                 if !input.options.requested() {
                     reviews::guard_edit(&mut tx, row.id).await?;
@@ -823,6 +946,7 @@ pub(super) async fn merge(
 
 #[derive(Default, Deserialize)]
 pub(super) struct List {
+    pub(super) scope: Option<String>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     pub(super) draft: Option<bool>,
     wip: Option<String>,
@@ -848,7 +972,7 @@ pub(super) struct List {
 
 #[derive(Default)]
 pub(super) struct ListOptions {
-    pub(super) blob_reviews: Option<Vec<Uuid>>,
+    pub(super) matching_reviews: Option<Vec<Uuid>>,
     pub(super) source_branches: Option<Vec<String>>,
     pub(super) target_branches: Option<Vec<String>>,
     pub(super) labels: Option<Vec<String>>,
@@ -1061,6 +1185,82 @@ pub(super) async fn list(
     let (project, repo) = readable_repository(&app, &headers, &id).await?;
     list_for(&app, project, repo, &uri, q, None).await
 }
+pub(super) async fn for_commit(
+    State(app): State<App>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Path((id, reference)): Path<(String, String)>,
+    Query(mut q): Query<List>,
+) -> WebResult<Response> {
+    let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let sha = super::tree::resolve(&repo, Some(&reference)).await?;
+    crate::push_events::drain(&app, repo.id)
+        .await
+        .map_err(internal)?;
+    q.graphql.matching_reviews = Some(commit_reviews(&app, &repo, &sha).await?);
+    list_across(&app, vec![(project, repo)], &uri, q, None).await
+}
+
+async fn commit_reviews(app: &App, repo: &Repo, sha: &str) -> WebResult<Vec<Uuid>> {
+    // One ancestry walk for all proposals. A source containing the commit is
+    // insufficient if the target already contained it at review time.
+    let output = repo
+        .read(
+            &[
+                "for-each-ref",
+                "--contains",
+                sha,
+                "--format=%(objectname) %(refname)",
+                "refs/forge/review-diffs/",
+                "refs/forge/merged/",
+                "refs/forge/proposals/",
+                "refs/heads/",
+            ],
+            LIST_LIMIT,
+        )
+        .await?;
+    let refs = std::str::from_utf8(&output)
+        .map_err(internal)?
+        .lines()
+        .filter_map(|line| line.split_once(' ').map(|(oid, name)| (name, oid)))
+        .collect::<HashMap<_, _>>();
+    let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
+        "SELECT r.id,
+            CASE WHEN d.event_id IS NOT NULL THEN 'refs/forge/review-diffs/'||r.id||'/'||d.event_id||'/head'
+                 WHEN s.review_id IS NOT NULL THEN 'refs/forge/proposals/'||r.id
+                 ELSE 'refs/heads/'||r.source_branch END,
+            CASE WHEN d.event_id IS NOT NULL THEN 'refs/forge/review-diffs/'||r.id||'/'||d.event_id||'/start'
+                 ELSE 'refs/heads/'||r.target_branch END,
+            h.review_id IS NOT NULL
+         FROM reviews r LEFT JOIN review_sources s ON s.review_id=r.id
+         LEFT JOIN gitlab_review_history h ON h.review_id=r.id
+         LEFT JOIN LATERAL (
+             SELECT event_id FROM review_diff_versions WHERE review_id=r.id
+             ORDER BY created_at DESC,id DESC LIMIT 1
+         ) d ON true
+         WHERE r.project_id=$1 AND (h.review_id IS NULL OR $2::text IN (h.head_sha,h.merge_sha,h.squash_sha)
+              OR h.commits @> jsonb_build_array(jsonb_build_object('id',$2::text)))",
+    ).bind(repo.id).bind(sha).fetch_all(&app.db).await.map_err(internal)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, head, start, historical)| {
+            let receipt = |kind: &str| format!("refs/forge/merged/{id}/{kind}");
+            let matches = if historical {
+                true
+            } else if refs.contains_key(receipt("head").as_str()) {
+                !refs.contains_key(receipt("base").as_str())
+            } else {
+                refs.contains_key(head.as_str()) && !refs.contains_key(start.as_str())
+            };
+            (matches
+                || ["commit", "squash"]
+                    .iter()
+                    .any(|kind| refs.get(receipt(kind).as_str()) == Some(&sha)))
+            .then_some(id)
+        })
+        .collect())
+}
+
 pub(super) async fn in_milestone(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1085,6 +1285,22 @@ async fn list_for(
     list_across(app, vec![(project, repo)], uri, q, fixed).await
 }
 
+pub(super) async fn global_list(
+    State(app): State<App>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Query(mut q): Query<List>,
+) -> WebResult<Response> {
+    let actor = if q.scope.as_deref() == Some("all") {
+        super::viewer(&app, &headers).await?
+    } else {
+        super::identify_v4(&app.db, &headers).await?
+    };
+    q.scope.get_or_insert_with(|| "created_by_me".into());
+    q.order_by.get_or_insert_with(|| "created_at".into());
+    collection(app, actor, uri, q, None, None).await
+}
+
 pub(super) async fn group_list(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1093,30 +1309,61 @@ pub(super) async fn group_list(
     Query(q): Query<List>,
 ) -> WebResult<Response> {
     let actor = super::viewer(&app, &headers).await?;
+    collection(app, actor, uri, q, Some(id), None).await
+}
+
+pub(super) async fn group_milestone(
+    State(app): State<App>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Path((id, num)): Path<(String, i64)>,
+    Query(q): Query<List>,
+) -> WebResult<Response> {
+    let actor = super::viewer(&app, &headers).await?;
+    collection(app, actor, uri, q, Some(id), Some(num)).await
+}
+
+async fn collection(
+    app: App,
+    actor: String,
+    uri: axum::http::Uri,
+    q: List,
+    group: Option<String>,
+    milestone: Option<i64>,
+) -> WebResult<Response> {
     let mut tx = super::issues::snapshot(&app.db).await?;
-    let group = super::groups::planning(&mut tx, &actor, &id).await?;
+    let group = match group {
+        Some(id) => Some(super::groups::planning(&mut tx, &actor, &id).await?.id),
+        None => None,
+    };
+    if let Some((id, num)) = group.zip(milestone) {
+        super::milestones::scoped_data(&mut tx, super::group_planning::Scope::Group(id), num)
+            .await?;
+    }
     let projects: Vec<Project> = sqlx::query_as(&format!(
-        "SELECT {} {} WHERE p.actor=$1 AND forge_project_in_group(p.id,$2)
+        "SELECT {} {} WHERE p.actor=$1 AND ($2::bigint IS NULL OR forge_project_in_group(p.id,$2))
          AND forge_merge_requests_available(p.id,$1) AND forge_repository_code_readable(p.id,$1) AND
-         EXISTS(SELECT FROM reviews r WHERE r.project_id=p.id)",
+         EXISTS(SELECT FROM reviews r WHERE r.project_id=p.id AND ($3::bigint IS NULL OR r.milestone_id=$3))",
         super::PROJECT_FIELDS,
         super::READABLE_PROJECTS,
     ))
     .bind(&actor)
-    .bind(group.id)
+    .bind(group)
+    .bind(milestone)
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     let mut repos = Vec::with_capacity(projects.len());
     for project in projects {
-        let (project, repo) = super::open_repository(&app, actor.clone(), project)?;
+        let previous = repos.last().map(|(_, repo)| repo);
+        let (project, repo) = super::open_in_sequence(&app, actor.clone(), project, previous)?;
         crate::push_events::drain(&app, repo.id)
             .await
             .map_err(internal)?;
         repos.push((project, repo));
     }
-    list_across(&app, repos, &uri, q, None).await
+    list_across(&app, repos, &uri, q, milestone).await
 }
 
 async fn list_across(
@@ -1158,6 +1405,64 @@ async fn list_across(
     page.response(&app.origin, uri, result, total as u64)
 }
 
+// Closure times live in Git, not reviews.updated_at (which changes on edits).
+// Read the markers in one bounded Git process per repository before pagination.
+async fn closure_times(repo: &Repo, times: &mut HashMap<Uuid, DateTime<Utc>>) -> WebResult<()> {
+    let refs = repo
+        .read(
+            &["for-each-ref", "--format=%(refname)", "refs/forge/closed/"],
+            LIST_LIMIT,
+        )
+        .await?;
+    if refs.is_empty() {
+        return Ok(());
+    }
+    let (status, data) = repo
+        .run_with_stdin(
+            crate::projects::git(),
+            &["cat-file", "--batch=%(objecttype) %(objectsize)"],
+            LIST_LIMIT,
+            super::refs::write::input(&refs)?,
+        )
+        .await?;
+    if !status.success() {
+        return Err(internal("Cannot read merge request closure dates"));
+    }
+    let mut rest = data.as_slice();
+    for reference in std::str::from_utf8(&refs).map_err(internal)?.lines() {
+        let Some(end) = rest.iter().position(|&b| b == b'\n') else {
+            return Err(internal("Missing closure marker header"));
+        };
+        let header = std::str::from_utf8(&rest[..end]).map_err(internal)?;
+        rest = &rest[end + 1..];
+        if header.ends_with(" missing") {
+            continue; // Reopened since the ref listing.
+        }
+        let (kind, size) = header
+            .split_once(' ')
+            .ok_or_else(|| internal("Invalid marker header"))?;
+        let size = size.parse::<usize>().map_err(internal)?;
+        if size >= rest.len() {
+            return Err(internal("Incomplete closure marker"));
+        }
+        let (body, tail) = rest.split_at(size);
+        rest = &tail[1..];
+        if kind == "blob"
+            && let Some(id) = reference.strip_prefix("refs/forge/closed/")
+            && let Ok(id) = Uuid::parse_str(id)
+            && let Ok(text) = std::str::from_utf8(body)
+            && let Some(date) = text
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix(reviews::CLOSED_AT_PREFIX))
+            && let Ok(time) = date.parse()
+        {
+            times.insert(id, time);
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn load_list(
     app: &App,
     repos: &[(Project, Repo)],
@@ -1175,7 +1480,11 @@ pub(super) async fn load_list(
         _ => return Err(bad_request("Supply draft or wip=yes/no")),
     };
     let mut states_by_id = HashMap::new();
+    let mut closed = HashMap::new();
     for (_, repo) in repos {
+        if q.order_by.as_deref() == Some("closed_at") {
+            closure_times(repo, &mut closed).await?;
+        }
         states_by_id.extend(states(&app.db, repo).await?);
     }
     let project_ids = repos
@@ -1216,7 +1525,13 @@ pub(super) async fn load_list(
     }
     let (reviewed, reviewer) =
         super::metadata::account_id_filter(q.reviewer_id.as_deref(), "Invalid reviewer ID")?;
-    let filter="WHERE r.project_id=ANY($1) AND ($2='all' OR (r.id=ANY($3))<>($2='opened'))
+    let scope = match q.scope.as_deref().unwrap_or("all") {
+        "all" => "",
+        "created_by_me" | "authored_by_me" => "AND r.author=$24",
+        "assigned_to_me" => "AND r.assignee_name=$24",
+        _ => return Err(bad_request("Invalid merge request scope")),
+    };
+    let filter=format!("WHERE r.project_id=ANY($1) {scope} AND ($2='all' OR (r.id=ANY($3))<>($2='opened'))
         AND ($4='' OR ($20 AND strpos(lower(r.title),lower($4))>0)
                    OR ($21 AND strpos(lower(r.description),lower($4))>0))
         AND ($5::bigint IS NULL OR ($5=-1 AND r.milestone_id IS NOT NULL) OR coalesce(r.milestone_id,0)=$5)
@@ -1235,7 +1550,7 @@ pub(super) async fn load_list(
         AND ($25::uuid[] IS NULL OR r.id=ANY($25))
         AND ($23::text IS NULL OR EXISTS(
             SELECT 1 FROM review_awards a WHERE a.review_id=r.api_id AND a.username=$24 AND a.name=$23
-        ))";
+        ))");
     let mut tx = super::issues::snapshot(&app.db).await?;
     if let Some((num, project)) = fixed.zip(project_ids.first()) {
         super::milestones::data(&mut tx, *project, num).await?;
@@ -1265,7 +1580,7 @@ pub(super) async fn load_list(
         .bind(q.graphql.created_after)
         .bind(&q.graphql.reaction)
         .bind(actor)
-        .bind(&q.graphql.blob_reviews)
+        .bind(&q.graphql.matching_reviews)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
@@ -1278,48 +1593,70 @@ pub(super) async fn load_list(
             total,
         });
     }
-    let order = match q.order_by.as_deref() {
-        Some("title") => "r.title",
-        Some("created_at") => "r.created_at",
-        Some("updated_at") => "timestamps.updated_at",
-        _ => "r.iid",
-    };
     let direction = if q.sort.as_deref() == Some("asc") {
         "ASC"
     } else {
         "DESC"
     };
-    let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} {FROM} {filter} ORDER BY {order} {direction}, r.iid {direction}, r.id {direction} LIMIT $26 OFFSET $27"
-    ))
-    .bind(&project_ids)
-    .bind(state)
-    .bind(&ids)
-    .bind(search)
-    .bind(milestone)
-    .bind(title)
-    .bind(q.author_id)
-    .bind(&q.author_username)
-    .bind(&source_branches)
-    .bind(&target_branches)
-    .bind(label_count)
-    .bind(&labels)
-    .bind(assigned)
-    .bind(assignee)
-    .bind(&q.metadata.assignee_username)
-    .bind(draft)
-    .bind(reviewed).bind(reviewer).bind(&q.reviewer_username)
-    .bind(in_title)
-    .bind(in_description)
-    .bind(q.graphql.created_after)
-    .bind(&q.graphql.reaction)
-    .bind(actor)
-    .bind(&q.graphql.blob_reviews)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(internal)?;
+    let label_priority =
+        "(SELECT min(l.priority) FROM review_labels x JOIN project_labels l ON l.id=x.label_id
+        WHERE x.project_id=r.project_id AND x.review_iid=r.iid)";
+    let due = "(r.milestone->>'due_date')::date";
+    let priority;
+    let order = match q.order_by.as_deref() {
+        Some("title") => "r.title",
+        Some("created_at") => "r.created_at",
+        Some("updated_at") => "timestamps.updated_at",
+        Some("merged_at") => {
+            "coalesce(h.merged_at,(SELECT created_at FROM review_activity WHERE review_id=r.id AND action='accepted'))"
+        }
+        Some("closed_at") => "coalesce(h.closed_at,($28::jsonb->>r.id::text)::timestamptz)",
+        Some("popularity") => {
+            "(SELECT count(*) FROM review_awards WHERE review_id=r.api_id AND name='thumbsup')"
+        }
+        Some("label_priority") => label_priority,
+        Some("milestone_due") => due,
+        Some("priority") => {
+            priority = format!("{due} {direction} NULLS LAST, {label_priority}");
+            &priority
+        }
+        _ => "r.iid",
+    };
+    let sql = format!(
+        "SELECT {COLUMNS} {FROM} {filter} ORDER BY {order} {direction} NULLS LAST, r.iid {direction}, r.id {direction} LIMIT $26 OFFSET $27"
+    );
+    let mut query = sqlx::query_as(&sql)
+        .bind(&project_ids)
+        .bind(state)
+        .bind(&ids)
+        .bind(search)
+        .bind(milestone)
+        .bind(title)
+        .bind(q.author_id)
+        .bind(&q.author_username)
+        .bind(&source_branches)
+        .bind(&target_branches)
+        .bind(label_count)
+        .bind(&labels)
+        .bind(assigned)
+        .bind(assignee)
+        .bind(&q.metadata.assignee_username)
+        .bind(draft)
+        .bind(reviewed)
+        .bind(reviewer)
+        .bind(&q.reviewer_username)
+        .bind(in_title)
+        .bind(in_description)
+        .bind(q.graphql.created_after)
+        .bind(&q.graphql.reaction)
+        .bind(actor)
+        .bind(&q.graphql.matching_reviews)
+        .bind(limit)
+        .bind(offset);
+    if q.order_by.as_deref() == Some("closed_at") {
+        query = query.bind(sqlx::types::Json(closed));
+    }
+    let rows: Vec<Row> = query.fetch_all(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(Selection {
         rows,
@@ -1409,6 +1746,37 @@ pub(super) async fn related_rows(
     Ok((rows, total as u64))
 }
 
+pub(super) async fn related_issues(
+    State(app): State<App>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Path((id, iid)): Path<(String, i64)>,
+    Query(pagination): Query<Pagination>,
+) -> WebResult<Response> {
+    let page = pagination.validate()?;
+    let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let review = find_row(&app, project.id, iid).await?;
+    let mut numbers = crate::issue_closures::mentioned(&review.title);
+    numbers.extend(crate::issue_closures::mentioned(&review.description));
+    let linked: Vec<i64> = sqlx::query_scalar(
+        "SELECT i.iid FROM merge_closing_links l JOIN issues i ON i.id=l.issue_id
+         WHERE l.review_id=$1 AND i.project_id=$2",
+    )
+    .bind(review.id)
+    .bind(project.id)
+    .fetch_all(&app.db)
+    .await
+    .map_err(internal)?;
+    numbers.extend(linked);
+    if review.target_branch == project.default_branch && !review.historical {
+        let status = review.status(&app, &repo).await?;
+        numbers.extend(
+            crate::issue_closures::candidates(&repo, "", "", status.revisions.as_ref()).await?,
+        );
+    }
+    issue_page(&app, project, &repo, page, &uri, numbers).await
+}
+
 pub(super) async fn closes(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1451,6 +1819,17 @@ pub(super) async fn closes(
     } else {
         vec![]
     };
+    issue_page(&app, project, &repo, page, &uri, numbers).await
+}
+
+async fn issue_page(
+    app: &App,
+    project: Project,
+    repo: &Repo,
+    page: super::Page,
+    uri: &axum::http::Uri,
+    numbers: Vec<i64>,
+) -> WebResult<Response> {
     let ctx = super::issues::Context {
         project,
         actor: repo.actor.clone(),
@@ -1480,8 +1859,8 @@ pub(super) async fn closes(
     tx.commit().await.map_err(internal)?;
     page.response(
         &app.origin,
-        &uri,
-        rows.iter().map(|r| r.json(&app, &ctx)).collect(),
+        uri,
+        rows.iter().map(|r| r.json(app, &ctx)).collect(),
         total as u64,
     )
 }

@@ -20,6 +20,8 @@ use std::{
 mod autocomplete;
 #[path = "server/backup.rs"]
 mod backup;
+#[path = "server/ci_api.rs"]
+mod ci_api;
 #[path = "server/ci_dotenv_artifacts.rs"]
 mod ci_dotenv_artifacts;
 #[path = "server/ci_environment_stop.rs"]
@@ -38,12 +40,16 @@ mod ci_key_rotation;
 mod ci_spec_include;
 #[path = "server/ci_visibility.rs"]
 mod ci_visibility;
+#[path = "server/commit_api.rs"]
+mod commit_api;
 #[path = "server/commit_statuses.rs"]
 mod commit_statuses;
 #[path = "server/compare_export.rs"]
 mod compare_export;
 #[path = "server/deploy_keys.rs"]
 mod deploy_keys;
+#[path = "server/discussion_rest.rs"]
+mod discussion_rest;
 #[path = "server/external_accounts.rs"]
 mod external_accounts;
 #[path = "server/fork_checkpoint.rs"]
@@ -142,6 +148,8 @@ mod lfs;
 mod lfs_import;
 #[path = "server/lfs_locks.rs"]
 mod lfs_locks;
+#[path = "server/markdown_api.rs"]
+mod markdown_api;
 #[path = "server/membership_expiry_acl.rs"]
 mod membership_expiry_acl;
 #[path = "server/package_recovery.rs"]
@@ -158,14 +166,20 @@ mod portable_resources;
 mod release_recovery;
 #[path = "server/repository_api.rs"]
 mod repository_api;
+#[path = "server/repository_operations.rs"]
+mod repository_operations;
 #[path = "server/restore_interruption.rs"]
 mod restore_interruption;
+#[path = "server/todo_filters.rs"]
+mod todo_filters;
 #[path = "server/transfer_recovery.rs"]
 mod transfer_recovery;
 #[path = "server/transport/mod.rs"]
 mod transport;
 #[path = "server/verify_backup.rs"]
 mod verify_backup;
+#[path = "server/wiki_api.rs"]
+mod wiki_api;
 #[path = "server/wiki_navigation.rs"]
 mod wiki_navigation;
 #[path = "server/wiki_recovery.rs"]
@@ -174,6 +188,8 @@ mod wiki_recovery;
 #[path = "server/registry_repositories.rs"]
 mod registry_repositories;
 
+#[path = "server/discovery.rs"]
+mod discovery;
 #[path = "server/internal_issue_notes.rs"]
 mod internal_issue_notes;
 #[path = "server/issue_discussions.rs"]
@@ -196,6 +212,8 @@ mod mfa_session;
 mod milestones;
 #[path = "server/mr_work_item_relations.rs"]
 mod mr_work_item_relations;
+#[path = "server/namespaces.rs"]
+mod namespaces;
 #[path = "server/notification_mail.rs"]
 mod notification_mail;
 #[path = "server/notification_settings.rs"]
@@ -218,6 +236,8 @@ mod package_settings;
 mod paired;
 #[path = "server/personal_access_tokens.rs"]
 mod personal_access_tokens;
+#[path = "server/planning.rs"]
+mod planning;
 #[path = "server/preserve_project_id.rs"]
 mod preserve_project_id;
 #[path = "server/profile_public_email.rs"]

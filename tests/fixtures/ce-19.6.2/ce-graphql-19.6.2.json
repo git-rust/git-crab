@@ -1,5 +1,6 @@
 {
   "catalog_sha256": "9581a08a58c43deb8463e66a904ce5792bde840cc9fe2d58986263f17d31dc17",
+  "ce_schema_sha256": "d05440a7ee7dcfece727d52f1c43c9b3fff8457d35945a3136e39991eb3df426",
   "totals": {
     "operations": 991
   },

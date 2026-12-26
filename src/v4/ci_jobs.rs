@@ -28,7 +28,7 @@ struct JobView {
 // describes a ZIP that is still available under the member download retention rule.
 const JOB_SELECT: &str = "SELECT c.sha,coalesce(j.retry_actor,c.actor) actor,u.api_id actor_id,
         jsonb_build_object('id',j.id,'status',j.status,'stage',j.stage,'name',j.name,'ref',coalesce(c.merge_request_ref,c.branch),'tag',c.tag,
-          'coverage',NULL,'created_at',j.created_at,'started_at',j.started_at,'finished_at',j.finished_at,'erased_at',NULL,
+          'coverage',NULL,'created_at',j.created_at,'started_at',j.started_at,'finished_at',j.finished_at,'erased_at',j.erased_at,
           'duration',extract(epoch FROM (j.finished_at-j.started_at)),
           'queued_duration',CASE WHEN j.started_at IS NOT NULL THEN extract(epoch FROM (j.started_at-j.pending_at))
                                   WHEN j.status='pending' THEN extract(epoch FROM (now()-j.pending_at)) END,

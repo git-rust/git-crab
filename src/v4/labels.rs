@@ -1,3 +1,5 @@
+pub(super) mod subscriptions;
+
 use super::{
     Pagination, bad_request,
     input::Input,
@@ -53,6 +55,16 @@ pub(super) fn description_html(description: &str) -> String {
     rendered
 }
 
+pub(super) fn text_color(color: &str) -> &'static str {
+    let rgb = u32::from_str_radix(&color[1..], 16).expect("database color constraint");
+    let contrast = 299 * (rgb >> 16) + 587 * ((rgb >> 8) & 255) + 114 * (rgb & 255);
+    if contrast >= 128000 {
+        "#333333"
+    } else {
+        "#FFFFFF"
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct Label {
     id: i64,
@@ -65,14 +77,14 @@ struct Label {
     opened: i64,
     closed: i64,
     open_reviews: i64,
+    subscribed: bool,
 }
 impl Label {
     fn json(&self, counts: bool) -> Value {
-        let rgb = u32::from_str_radix(&self.color[1..], 16).expect("database color constraint");
-        let contrast = 299 * (rgb >> 16) + 587 * ((rgb >> 8) & 255) + 114 * (rgb & 255);
         let mut body = json!({"id":self.id,"name":self.name,"description":self.description,"color":self.color,
-            "text_color":if contrast>=128000 {"#333333"} else {"#FFFFFF"},
-            "archived":self.archived,"priority":self.priority,"is_project_label":self.group_id.is_none()});
+            "text_color":text_color(&self.color),
+            "description_html":description_html(&self.description),
+            "archived":self.archived,"subscribed":self.subscribed,"priority":self.priority,"is_project_label":self.group_id.is_none()});
         if counts {
             body["open_issues_count"] = self.opened.into();
             body["closed_issues_count"] = self.closed.into();
@@ -81,7 +93,9 @@ impl Label {
         body
     }
 }
-const SELECT: &str = "SELECT l.*,counts.opened,counts.closed,mrs.open_reviews FROM project_labels l
+const SELECT: &str = "SELECT l.*,counts.opened,counts.closed,mrs.open_reviews,
+    EXISTS(SELECT FROM label_subscriptions s WHERE s.label_id=l.id AND s.username=$3
+        AND (s.project_id IS NULL OR s.project_id=$2)) AS subscribed FROM project_labels l
     CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE NOT i.is_closed) AS opened,
     count(*) FILTER (WHERE i.is_closed) AS closed FROM issue_labels x
     JOIN LATERAL forge_readable_issues($3,x.project_id) i ON i.iid=x.issue_iid
@@ -356,7 +370,14 @@ async fn change(
         .bind(current.id).bind(input.new_name.as_deref().map(name).transpose()?)
         .bind(input.color.as_deref().map(color).transpose()?).bind(input.description).bind(input.archived)
         .bind(input.priority.is_some()).bind(input.priority.flatten()).execute(&mut *tx).await.map_err(db_error)?;
-    let result = lookup(&mut tx, ctx.project.id, &current.id.to_string(), None, None).await?;
+    let result = lookup(
+        &mut tx,
+        ctx.project.id,
+        &current.id.to_string(),
+        None,
+        Some(&ctx.actor),
+    )
+    .await?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(result.json(false)))
 }
@@ -424,6 +445,14 @@ pub(super) async fn edit(
     Path((id, key)): Path<(String, String)>,
     Input(input): Input<Edit>,
 ) -> WebResult<Json<Value>> {
+    // The deprecated collection PUT /labels/promote overlaps this route.
+    // Keep GET and DELETE available for labels actually named "promote".
+    if key == "promote" {
+        let name = input
+            .name
+            .ok_or_else(|| bad_request("Missing label name"))?;
+        return super::group_planning::promote_label(State(app), headers, Path((id, name))).await;
+    }
     change(&app, &headers, &id, &key, input).await
 }
 pub(super) async fn edit_collection(
@@ -432,12 +461,32 @@ pub(super) async fn edit_collection(
     Path(id): Path<String>,
     Input(input): Input<Edit>,
 ) -> WebResult<Json<Value>> {
-    let key = match (input.name.as_ref(), input.label_id) {
-        (Some(key), None) => key.clone(),
-        (None, Some(num)) => num.to_string(),
-        _ => return Err(bad_request("Supply name or label_id")),
-    };
+    let key = collection_key(input.name.clone(), input.label_id)?;
     change(&app, &headers, &id, &key, input).await
+}
+
+pub(super) fn collection_key(name: Option<String>, label_id: Option<i64>) -> WebResult<String> {
+    match (name, label_id) {
+        (Some(name), None) => Ok(name),
+        (None, Some(id)) => Ok(id.to_string()),
+        _ => Err(bad_request("Supply name or label_id")),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct LabelKey {
+    pub(super) name: Option<String>,
+    pub(super) label_id: Option<i64>,
+}
+
+pub(super) async fn delete_collection(
+    app: State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Input(input): Input<LabelKey>,
+) -> WebResult<StatusCode> {
+    let key = collection_key(input.name, input.label_id)?;
+    delete(app, headers, Path((id, key))).await
 }
 
 pub(super) async fn delete(
@@ -445,11 +494,8 @@ pub(super) async fn delete(
     headers: HeaderMap,
     Path((id, key)): Path<(String, String)>,
 ) -> WebResult<StatusCode> {
-    let ctx = Context::load(&app, &headers, &id).await?;
-    ctx.require_writer()?;
-    let mut tx = app.db.begin().await.map_err(internal)?;
-    lock(&mut tx, ctx.project.id).await?;
-    let record = lookup(&mut tx, ctx.project.id, &key, None, None).await?;
+    let (project, mut tx) = writer(&app, &headers, &id).await?;
+    let record = lookup(&mut tx, project, &key, None, None).await?;
     sqlx::query("DELETE FROM project_labels WHERE id=$1")
         .bind(record.id)
         .execute(&mut *tx)

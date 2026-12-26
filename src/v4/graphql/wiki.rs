@@ -117,3 +117,90 @@ pub(super) async fn subscribe(
         client_mutation_id: input.client_mutation_id,
     })
 }
+
+#[derive(SimpleObject)]
+pub(super) struct WikiPageConnection {
+    nodes: Vec<WikiPage>,
+    page_info: async_graphql::connection::PageInfo,
+}
+
+#[derive(SimpleObject)]
+pub(super) struct WikiPage {
+    pub(super) id: ID,
+    pub(super) title: String,
+    pub(super) slug: Option<String>,
+    pub(super) web_url: String,
+}
+
+pub(super) async fn list(
+    ctx: &Context<'_>,
+    project: &crate::v4::Project,
+    first: Option<i32>,
+    after: Option<String>,
+) -> Result<Option<WikiPageConnection>> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let req = ctx.data::<ApiRequest>()?;
+    if !project.code_visible() {
+        return Ok(None);
+    }
+    let mut tx = req
+        .app
+        .db
+        .begin()
+        .await
+        .map_err(crate::access::internal)
+        .map_err(graphql_error)?;
+    if let Err(error) = crate::v4::wiki::access(&mut tx, project.id, &req.actor).await {
+        if error.0.is_client_error() {
+            return Ok(None);
+        }
+        return Err(graphql_error(error));
+    }
+    let limit = i64::from(first.unwrap_or(100).clamp(0, 100));
+    let offset = match after.filter(|value| !value.trim().is_empty()) {
+        None => 0,
+        Some(cursor) => STANDARD
+            .decode(cursor)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|offset| offset.parse::<i64>().ok())
+            .ok_or_else(|| async_graphql::Error::new("Invalid pagination cursor"))?
+            .max(0),
+    };
+    // Probe for one extra result. CE omits the cursor even on a full final page.
+    let mut rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT page_id,title,slug FROM (SELECT DISTINCT ON (slug) page_id,title,slug,removed
+         FROM wiki_edits WHERE project_id=$1 ORDER BY slug,seq DESC) AS current
+         WHERE NOT removed ORDER BY slug COLLATE \"C\" LIMIT $2 OFFSET $3",
+    )
+    .bind(project.id)
+    .bind(if limit == 0 { 0 } else { limit + 1 })
+    .bind(offset)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(crate::access::internal)
+    .map_err(graphql_error)?;
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let mut nodes = Vec::with_capacity(rows.len());
+    for (id, title, slug) in rows {
+        let path =
+            crate::v4::wiki::web::article_path(&req.app, &project.owner, &project.name, &slug)
+                .map_err(graphql_error)?;
+        nodes.push(WikiPage {
+            id: ID(format!("{PREFIX}{id}")),
+            title,
+            slug: Some(slug),
+            web_url: format!("{}{}", req.app.origin, path.trim_start_matches('/')),
+        });
+    }
+    Ok(Some(WikiPageConnection {
+        nodes,
+        page_info: async_graphql::connection::PageInfo {
+            has_previous_page: false,
+            has_next_page: more,
+            start_cursor: None,
+            end_cursor: more.then(|| STANDARD.encode((offset + limit).to_string())),
+        },
+    }))
+}

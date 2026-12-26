@@ -12,14 +12,34 @@ from uuid import uuid4
 from run import PIN, api, disposable_server, smoke
 
 
-def wait(check):
+def wait(check, diagnostic=None):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         value = check()
         if value:
             return value
         time.sleep(0.25)
+    if diagnostic:
+        raise AssertionError(diagnostic())
     raise AssertionError('Pipeline or downstream did not reach its expected state')
+
+
+def wait_for_bridge(call, route, expected_status):
+    path = route + '/trigger_jobs'
+    last = 'empty'
+
+    def find_bridge():
+        nonlocal last
+        jobs = call('GET', path)
+        if jobs == []:
+            last = 'empty'
+            return None
+        assert isinstance(jobs, list) and len(jobs) == 1, f'{path}: expected one trigger job'
+        job = jobs[0]
+        last = job['status']
+        return job if last == expected_status else None
+
+    return wait(find_bridge, lambda: f'{path}: expected {expected_status} within 30s, last result {last}')
 
 
 def exercise(root, env, base, user, token, cleanup, *, strict_enqueue=True):
@@ -60,13 +80,7 @@ def exercise(root, env, base, user, token, cleanup, *, strict_enqueue=True):
         pipeline, = wait(lambda: call('GET', scope + '/pipelines?' + urlencode({'ref': branch})))
         route = f"{scope}/pipelines/{pipeline['id']}"
 
-        def find_bridge():
-            bridge, = call('GET', route + '/trigger_jobs')
-            if bridge['status'] == bridge_status:
-                return bridge
-            return None
-
-        bridge = wait(find_bridge)
+        bridge = wait_for_bridge(call, route, bridge_status)
         job, = call('GET', route + '/jobs')
         assert job['name'] == 'after' and job['status'] == after_status, (case, job['status'])
         assert bridge['allow_failure'] == (case == 'optional')

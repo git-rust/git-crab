@@ -22,6 +22,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/issues", get(list))
         .route("/issues_statistics", get(statistics))
         .route("/groups/{id}/issues", get(group_list))
+        .route("/groups/{id}/milestones/{num}/issues", get(group_milestone))
         .route("/groups/{id}/issues_statistics", get(group_statistics))
 }
 
@@ -41,6 +42,8 @@ struct Filter {
     author_id: Option<i64>,
     author_username: Option<String>,
     confidential: Option<bool>,
+    #[serde(skip)]
+    group_milestone: Option<i64>,
     milestone: Option<String>,
     milestone_id: Option<MilestoneWildcard>,
     #[serde(flatten)]
@@ -116,6 +119,9 @@ impl Filter {
                 .push("))>0 OR strpos(lower(i.description),lower(")
                 .push_bind(term)
                 .push("))>0)");
+        }
+        if let Some(id) = self.group_milestone {
+            q.push(" AND i.milestone_id=").push_bind(id);
         }
         let milestone = match (self.milestone_id, self.milestone.as_deref()) {
             (Some(_), Some(_)) => return Err(bad_request("Supply milestone or milestone_id")),
@@ -197,6 +203,18 @@ async fn group_list(
     list_in(&app, &uri, q, &actor, Some(&id)).await
 }
 
+async fn group_milestone(
+    State(app): State<App>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Path((id, num)): Path<(String, i64)>,
+    Query(mut q): Query<Filter>,
+) -> WebResult<Response> {
+    let actor = viewer(&app, &headers).await?;
+    q.group_milestone = Some(num);
+    list_in(&app, &uri, q, &actor, Some(&id)).await
+}
+
 async fn list_in(
     app: &App,
     uri: &axum::http::Uri,
@@ -218,6 +236,10 @@ async fn list_in(
         Some(group) => Some(super::groups::planning(&mut tx, actor, group).await?.id),
         None => None,
     };
+    if let Some((id, num)) = group.zip(q.group_milestone) {
+        super::milestones::scoped_data(&mut tx, super::group_planning::Scope::Group(id), num)
+            .await?;
+    }
     let total: i64 = q
         .query("count(*)", actor, true, group)?
         .build_query_scalar()

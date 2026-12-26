@@ -1,4 +1,7 @@
-use super::{Pagination, Project, bad_request, find, parameter_error, project_error};
+use super::{
+    Pagination, Project, bad_request, find, metadata::Kind, parameter_error, project_error,
+    resource_events::Assignments,
+};
 use crate::{
     App,
     access::{Permission, WebError, WebResult, authenticated_v4, identify_v4, internal, missing},
@@ -599,6 +602,11 @@ pub(super) async fn create_locked(
             &ctx.actor,
         )
         .await?;
+    if input.metadata.requested() || milestone.is_some() {
+        Assignments::default()
+            .record(tx, Kind::Issue, ctx.project.id, iid, &ctx.actor)
+            .await?;
+    }
     let issue = read_issue(tx, ctx.project.id, iid).await?;
     if let Some(anchor) = input.move_after_id
         && ctx.can_set_issue_metadata()
@@ -638,7 +646,7 @@ pub(super) struct Edit {
     metadata: super::labels::Changes,
     #[serde(flatten)]
     assignment: super::members::Assignment,
-    milestone_id: Option<i64>,
+    pub(super) milestone_id: Option<i64>,
     #[serde(default, deserialize_with = "super::present")]
     pub(super) start_date: Option<Option<String>>,
     #[serde(default, deserialize_with = "super::present")]
@@ -928,6 +936,11 @@ pub(super) async fn edit_report(
     } else {
         None
     };
+    let assignments = if input.metadata.requested() || input.milestone_id.is_some() {
+        Some(Assignments::load(&mut tx, Kind::Issue, ctx.project.id, iid).await?)
+    } else {
+        None
+    };
     let labels_changed = input
         .metadata
         .apply(&mut tx, ctx.project.id, super::metadata::Kind::Issue, iid)
@@ -989,6 +1002,11 @@ pub(super) async fn edit_report(
     .map_err(internal)?
     .rows_affected()
         != 0;
+    if let Some(assignments) = assignments {
+        assignments
+            .record(&mut tx, Kind::Issue, ctx.project.id, iid, &ctx.actor)
+            .await?;
+    }
     let issue = read_issue(&mut tx, ctx.project.id, iid).await?;
     if changed && (input.title.is_some() || input.description.is_some()) {
         // Compare the stored values under the row lock. Retrying an edit or
@@ -1127,6 +1145,7 @@ pub(super) async fn move_on_board(
     } else {
         None
     };
+    let assignments = Assignments::load(tx, Kind::Issue, ctx.project.id, iid).await?;
     if !removed_labels.is_empty() {
         sqlx::query(
             "DELETE FROM issue_labels WHERE project_id=$1 AND issue_iid=$2 AND label_id=ANY($3)",
@@ -1154,6 +1173,9 @@ pub(super) async fn move_on_board(
         closed_at=CASE WHEN $2 AND NOT is_closed THEN now() WHEN NOT $2 THEN NULL ELSE closed_at END,
         closed_by=CASE WHEN $2 AND NOT is_closed THEN $3 WHEN NOT $2 THEN NULL ELSE closed_by END WHERE id=$1")
         .bind(before.id).bind(close).bind(&ctx.actor).execute(&mut **tx).await.map_err(internal)?;
+    assignments
+        .record(tx, Kind::Issue, ctx.project.id, iid, &ctx.actor)
+        .await?;
     let after = read_issue(tx, ctx.project.id, iid).await?;
     edit_events(app, tx, ctx, &after, before.is_closed, previous).await?;
     Ok(after.id)

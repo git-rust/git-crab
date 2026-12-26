@@ -2,6 +2,23 @@
 
 Entries describe candidates until they appear in [GitHub Releases](https://github.com/git-rust/git-crab/releases).
 
+## 0.1.0-alpha.3
+
+This release fixes GitLab CE compatibility issues in code review, project sharing, CI/CD and wiki navigation. GitLab FOSS CE 19.6.2 remains the comparison target. Full paired browser, API and Runner comparisons are still pending. Keep existing GitLab CE traffic on its current server.
+
+**Upgrading from alpha.2 applies 16 database migrations at startup.** Migrations 0304–0311 and 0315–0322 add discussion and review data, CI resource groups and sharing rules. Migration 0319 also updates existing wiki slugs for paths containing spaces. Stop writes and [verify an offline backup](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.3/docs/operations.md#backup-and-restore) before upgrading. For rollback, restore the matching pre-upgrade database and repositories to fresh volumes with alpha.2. Include external registry data if used. Restarting the old image alone cannot reverse these migrations.
+
+### What changed
+
+- **Code review and discussions.** Search and sort merge requests, read full discussion threads, publish draft notes and track changes to labels, milestones and states. Commit discussions and issue note resolution now persist across requests. [#183](https://github.com/git-rust/git-crab/pull/183) · [#202](https://github.com/git-rust/git-crab/pull/202) · [#203](https://github.com/git-rust/git-crab/pull/203)
+- **Repositories and wikis.** Comparisons accept unique abbreviated revisions. README links follow the selected revision. Wiki attachments, heading links and page navigation work across more paths, including pages pushed over Git. [#99](https://github.com/git-rust/git-crab/pull/99) · [#182](https://github.com/git-rust/git-crab/pull/182) · [#203](https://github.com/git-rust/git-crab/pull/203)
+- **CI/CD and project access.** Jobs sharing a resource group wait their turn. Retrying a pipeline preserves manual gates. Group invitations now account for membership, access limits and expiry. [#203](https://github.com/git-rust/git-crab/pull/203)
+- **Sign-in and regression tests.** Changing the language on a signed-out form no longer repeats the submission. New GraphQL tests cover artifact deletion during role changes, rollback on partial failure, deployment history and access revocation. [#100](https://github.com/git-rust/git-crab/pull/100) · [#101](https://github.com/git-rust/git-crab/pull/101) · [#102](https://github.com/git-rust/git-crab/pull/102) · [#204](https://github.com/git-rust/git-crab/pull/204) · [#205](https://github.com/git-rust/git-crab/pull/205)
+
+Thanks to [@Favisya](https://github.com/Favisya) for the wiki and language selector fixes and for the artifact and deployment test suites.
+
+[Verify downloads](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.3/docs/releasing.md#verify-a-download) · [Linux](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.3/docs/linux.md) · [Docker Compose](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.3/deploy/dockerhub.md#choose-a-published-alpha) · [Compatibility](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.3/docs/compatibility.md) · [Full diff](https://github.com/git-rust/git-crab/compare/v0.1.0-alpha.2...v0.1.0-alpha.3)
+
 ## 0.1.0-alpha.2
 
 GitCrab can now plan a GitLab CE import, resume an interrupted run and check the result against the original snapshot. Use a separate test instance with disposable data. Keep production traffic on the existing server.

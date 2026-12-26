@@ -37,6 +37,63 @@ pub(super) async fn files(
 }
 
 #[derive(Deserialize)]
+pub(super) struct BranchSearch {
+    project_id: Option<i64>,
+    group_id: Option<i64>,
+    search: Option<String>,
+}
+
+pub(super) async fn source_branches(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(query): Query<BranchSearch>,
+) -> WebResult<Json<Vec<Value>>> {
+    branch_options(&app, &headers, query, true).await
+}
+
+pub(super) async fn target_branches(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(query): Query<BranchSearch>,
+) -> WebResult<Json<Vec<Value>>> {
+    branch_options(&app, &headers, query, false).await
+}
+
+async fn branch_options(
+    app: &App,
+    headers: &HeaderMap,
+    query: BranchSearch,
+    source: bool,
+) -> WebResult<Json<Vec<Value>>> {
+    let actor = viewer(app, headers).await?;
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT CASE WHEN $4 THEN r.source_branch ELSE r.target_branch END AS branch
+         FROM forge_visible_projects($1) v JOIN reviews r ON r.project_id=v.id
+         JOIN namespaces n ON n.id=v.namespace_id JOIN projects p ON p.id=v.id
+         WHERE ($2::bigint IS NULL OR v.api_id=$2)
+           AND ($3::bigint IS NULL OR $3=ANY(n.traversal_ids))
+           AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(n.id)
+           AND forge_repository_code_readable(v.id,$1) AND forge_merge_requests_available(v.id,$1)
+           AND strpos(lower(CASE WHEN $4 THEN r.source_branch ELSE r.target_branch END),lower($5))>0
+         ORDER BY branch LIMIT 100",
+    )
+    .bind(actor)
+    .bind(query.project_id)
+    .bind(query.group_id)
+    .bind(source)
+    .bind(query.search.unwrap_or_default())
+    .fetch_all(&app.db)
+    .await
+    .map_err(internal)?;
+    Ok(Json(
+        names
+            .into_iter()
+            .map(|title| json!({"title":title}))
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
 pub(super) struct Search {
     term: Option<String>,
     search: Option<String>,

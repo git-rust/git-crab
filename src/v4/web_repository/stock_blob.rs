@@ -93,12 +93,7 @@ pub(super) async fn page(
     let lang = match view {
         View::Project(locale) | View::Tree(locale) | View::Blob(locale) => locale,
     };
-    let ref_type = ref_type.or_else(|| {
-        reference
-            .strip_prefix("refs/heads/")
-            .map(|_| "heads")
-            .or_else(|| reference.strip_prefix("refs/tags/").map(|_| "tags"))
-    });
+    let ref_type = ref_type.or_else(|| super::reference_type(reference));
     let reference = reference
         .strip_prefix("refs/heads/")
         .or_else(|| reference.strip_prefix("refs/tags/"))
@@ -203,7 +198,7 @@ pub(super) async fn page(
             ),
         ),
     };
-    let tags = if is_project {
+    let mut tags = if is_project {
         PROJECT_TAGS.to_owned()
     } else {
         format!(
@@ -211,6 +206,11 @@ pub(super) async fn page(
 <script defer src="/assets/webpack/{entry}"></script>"#
         )
     };
+    if matches!(view, View::Blob(_)) {
+        tags.push_str(&format!(
+            r#"<script defer src="/assets/shell/blob_history.js" data-project-root="{project_root}"></script>"#
+        ));
+    }
     let body = format!(
         r#"<div class="gl-flex navigation-root">
 <div id="js-file-browser"{file_browser_style}></div>

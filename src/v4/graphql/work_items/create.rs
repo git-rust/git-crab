@@ -29,8 +29,18 @@ struct WorkItemWidgetLabelsCreateInput {
 }
 
 #[derive(InputObject)]
-struct WorkItemWidgetMilestoneInput {
-    milestone_id: Option<ID>,
+pub(super) struct WorkItemWidgetMilestoneInput {
+    milestone_id: MaybeUndefined<ID>,
+}
+
+impl WorkItemWidgetMilestoneInput {
+    pub(super) fn value(self) -> Result<Option<i64>> {
+        match self.milestone_id {
+            MaybeUndefined::Value(id) => global_id(&id, &["Milestone"]).map(Some),
+            MaybeUndefined::Null => Ok(None),
+            MaybeUndefined::Undefined => Err(Error::new("Specify milestoneId")),
+        }
+    }
 }
 
 #[derive(InputObject)]
@@ -137,9 +147,9 @@ pub(in crate::v4::graphql) async fn create(
     issue.assignment = members::Assignment::single(assignees.first().map(|user| user.0));
     issue.milestone_id = input
         .milestone_widget
-        .and_then(|w| w.milestone_id)
-        .map(|id| global_id(&id, &["Milestone"]))
-        .transpose()?;
+        .map(WorkItemWidgetMilestoneInput::value)
+        .transpose()?
+        .flatten();
     if let Some(dates) = input.start_and_due_date_widget {
         [issue.start_date, issue.due_date] = dates.fields();
     }

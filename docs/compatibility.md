@@ -2,7 +2,7 @@
 
 **You can try GitCrab on an empty instance. Keep production traffic on GitLab CE.** GitCrab uses a different database schema. Mounting a CE database in the GitCrab container will not perform a migration. Start with the [migration rehearsal](migration.md).
 
-**[0.1.0-alpha.2](../CHANGELOG.md).** The [release notes](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.2) link the verified build and Quality runs. See the [release checklist](releasing.md) for verification. The results below apply to their linked revisions. Full paired CE, browser and Runner comparisons remain pending.
+**[0.1.0-alpha.3](../CHANGELOG.md).** The [release notes](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.3) link the verified build and Quality runs. See the [release checklist](releasing.md) for verification. The results below apply to their linked revisions. Full paired CE, browser and Runner comparisons remain pending.
 
 The comparison target is [GitLab FOSS CE 19.6.2](upstream.md). A checked box covers only the action described. An open box names a gap or a planned comparison for the CE replacement effort. The [server test suite](https://github.com/git-rust/git-crab/actions/runs/49727416237/job/153185164676) runs against GitCrab with PostgreSQL. Only a paired run can establish that CE behaves the same way.
 

@@ -825,6 +825,8 @@ async fn run() -> Result<()> {
                     "/{owner}/{project}/-/merge_requests",
                     get(web::review_index).post(v4::web_repository::stock_merge_request::form::create),
                 )
+                // The CE list router adds a slash when writing search and tab URLs.
+                .route("/{owner}/{project}/-/merge_requests/", get(web::review_index))
                 .route("/{owner}/{project}/-/packages", get(web::package_index))
                 .route("/{owner}/{project}/-/work_items", get(web::issue_index))
                 .route("/{owner}/{project}/-/issues", get(web::issue_index))

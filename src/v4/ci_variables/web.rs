@@ -155,7 +155,9 @@ async fn submit(
             return Err(missing());
         }
         changes.masked_and_hidden = Some(hidden);
-        create_row(&mut tx, app, owner, changes).await?;
+        create_row(&mut tx, app, owner, changes)
+            .await?
+            .ok_or_else(|| bad_request(DUPLICATE_KEY))?;
     }
     let result = rows(&mut tx, app, owner, false, 0, None).await?;
     tx.commit().await.map_err(internal)?;

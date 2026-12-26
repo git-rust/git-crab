@@ -90,7 +90,7 @@ GitCrab покрывает часть GitLab CE. Для второй колон�
 | Debian 13 | [Архив для Linux](docs/linux.md) из [релизов на GitHub](https://github.com/git-rust/git-crab/releases) |
 | Инструменты Rust | [Сборка из исходников](#сборка-из-исходников-в-linux) |
 
-**[0.1.0-alpha.2](CHANGELOG.md)** позволяет возобновлять импорт и [проверять восстановление после обновления](docs/operations.md#run-the-packaged-upgrade-rehearsal). При обновлении с alpha.1 применяются две миграции БД. [Заранее сделайте резервную копию](docs/operations.md#backup-and-restore). Посмотрите [релиз и результаты сборки](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.2) и [проверьте архивы и подписанные образы](docs/releasing.md#verify-a-download). Тег `latest` на Docker Hub может указывать на более старую сборку.
+**[0.1.0-alpha.3](CHANGELOG.md)** исправляет ошибки в обсуждениях запросов на слияние, групповом доступе, планировании заданий CI и навигации по вики. При обновлении с alpha.2 применяются 16 миграций БД. [Заранее сделайте резервную копию](docs/operations.md#backup-and-restore). Посмотрите [релиз и результаты сборки](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.3) и [проверьте архивы и подписанные образы](docs/releasing.md#verify-a-download). Тег `latest` на Docker Hub может указывать на более старую сборку.
 
 ### Запуск из Docker Hub
 

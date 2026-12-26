@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use serde::{Deserialize, Serialize};
-use std::{process::Stdio, time::Duration};
+use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{io::AsyncReadExt, sync::OwnedSemaphorePermit, time::timeout};
 use uuid::Uuid;
 
@@ -23,7 +23,7 @@ pub struct Repo {
     pub permission: Permission,
     pub path: std::path::PathBuf,
     staging: Option<std::path::PathBuf>,
-    _permit: Option<OwnedSemaphorePermit>,
+    permit: Option<Arc<OwnedSemaphorePermit>>,
 }
 
 mod arguments;
@@ -38,7 +38,7 @@ impl Repo {
             project_url: None,
             permission: Permission::Manage,
             staging: None,
-            _permit: None,
+            permit: None,
         }
     }
 
@@ -90,17 +90,31 @@ impl Repo {
         id: Uuid,
         permission: Permission,
     ) -> WebResult<Self> {
+        Self::authorized_in_sequence(app, actor, id, permission, None)
+    }
+
+    // One request can visit many repositories serially. Share the slot only
+    // when the caller never runs operations on these handles concurrently.
+    pub(crate) fn authorized_in_sequence(
+        app: &App,
+        actor: String,
+        id: Uuid,
+        permission: Permission,
+        previous: Option<&Self>,
+    ) -> WebResult<Self> {
         if permission < Permission::Read {
             return Err(WebError(
                 StatusCode::FORBIDDEN,
                 "Insufficient repository permissions",
             ));
         }
-        let permit = app
-            .transfers
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| WebError(StatusCode::SERVICE_UNAVAILABLE, "Repository is busy"))?;
+        let permit =
+            match previous.and_then(|repo| repo.permit.as_ref()) {
+                Some(permit) => Arc::clone(permit),
+                None => Arc::new(app.transfers.clone().try_acquire_owned().map_err(|_| {
+                    WebError(StatusCode::SERVICE_UNAVAILABLE, "Repository is busy")
+                })?),
+            };
         Ok(Self {
             id,
             actor,
@@ -108,7 +122,7 @@ impl Repo {
             permission,
             path: app.repos.join(format!("{id}.git")),
             staging: None,
-            _permit: Some(permit),
+            permit: Some(permit),
         })
     }
 

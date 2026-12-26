@@ -1,3 +1,4 @@
+pub(super) mod threads;
 use super::{
     Pagination, bad_request, input::Input, issues, lifecycle, profiles, readable_repository,
     review_changes, tree,
@@ -27,6 +28,9 @@ struct Comment {
     author: String,
     author_id: i64,
     created_at: DateTime<Utc>,
+    updated_at: Option<DateTime<Utc>>,
+    thread_id: Option<String>,
+    discussion_id: String,
 }
 
 impl Comment {
@@ -74,8 +78,8 @@ pub(super) async fn list(
     .await
     .map_err(internal)?;
     let items: Vec<Comment> = sqlx::query_as(
-        "SELECT n.id,n.body,n.path,n.line,n.line_type,n.author,n.created_at,a.api_id AS author_id
-         FROM commit_comments n JOIN accounts a ON a.username=n.author
+        "SELECT n.*,a.api_id AS author_id
+         FROM commit_comment_details n JOIN accounts a ON a.username=n.author
          WHERE n.project_id=$1 AND n.commit_sha=$2 ORDER BY n.created_at,n.id LIMIT $3 OFFSET $4",
     )
     .bind(repo.id)
@@ -154,11 +158,23 @@ pub(super) async fn create(
     }
     let Input(input) = input.map_err(|_| bad_request("Invalid comment parameters"))?;
     let sha = resolve(&repo, &reference).await?;
-    let comment = save(&app, &repo, &sha, input).await?;
+    let comment = save(&app, &repo, &sha, input, Thread::Flat).await?;
     Ok((StatusCode::CREATED, Json(comment.json(&app))))
 }
 
-async fn save(app: &App, repo: &Repo, sha: &str, input: Create) -> WebResult<Comment> {
+enum Thread<'a> {
+    Flat,
+    New,
+    Reply(&'a str),
+}
+
+async fn save(
+    app: &App,
+    repo: &Repo,
+    sha: &str,
+    input: Create,
+    thread: Thread<'_>,
+) -> WebResult<Comment> {
     let note = input
         .note
         .as_deref()
@@ -176,13 +192,16 @@ async fn save(app: &App, repo: &Repo, sha: &str, input: Create) -> WebResult<Com
     if full {
         return Err(bad_request("Maximum number of comments exceeded"));
     }
-    let result: Option<Comment> = sqlx::query_as(
-        "WITH inserted AS (
-           INSERT INTO commit_comments(project_id,commit_sha,author,body,path,line,line_type)
-           SELECT p.id,$2,$3,$4,$5,$6,$7 FROM forge_readable_projects($3) p WHERE p.id=$1
-           RETURNING *)
-         SELECT n.id,n.body,n.path,n.line,n.line_type,n.author,n.created_at,a.api_id AS author_id
-         FROM inserted n JOIN accounts a ON a.username=n.author",
+    let reply = match thread {
+        Thread::Reply(id) => Some(id),
+        _ => None,
+    };
+    let id: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO commit_comments(project_id,commit_sha,author,body,path,line,line_type,thread_id)
+         SELECT p.id,$2,$3,$4,$5,$6,$7,CASE WHEN $8 THEN coalesce($9,forge_discussion_id()) END
+         FROM forge_readable_projects($3) p WHERE p.id=$1 AND ($9::text IS NULL OR EXISTS(
+             SELECT FROM commit_comments WHERE project_id=$1 AND commit_sha=$2 AND thread_id=$9))
+         RETURNING id",
     )
     .bind(repo.id)
     .bind(sha)
@@ -191,10 +210,19 @@ async fn save(app: &App, repo: &Repo, sha: &str, input: Create) -> WebResult<Com
     .bind(position.as_ref().map(|position| position.path))
     .bind(position.as_ref().map(|position| position.line))
     .bind(position.as_ref().map(|position| position.line_type))
+    .bind(!matches!(thread,Thread::Flat))
+    .bind(reply)
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
-    let comment = result.ok_or_else(missing)?;
+    let comment: Comment = sqlx::query_as(
+        "SELECT n.*,a.api_id AS author_id FROM commit_comment_details n
+         JOIN accounts a ON a.username=n.author WHERE n.id=$1",
+    )
+    .bind(id.ok_or_else(missing)?)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
     super::notes::webhook::commit(
         app,
         &mut tx,
@@ -202,6 +230,7 @@ async fn save(app: &App, repo: &Repo, sha: &str, input: Create) -> WebResult<Com
         sha,
         comment.id,
         position.map(|position| position.diff),
+        None,
     )
     .await?;
     tx.commit().await.map_err(internal)?;
@@ -210,7 +239,10 @@ async fn save(app: &App, repo: &Repo, sha: &str, input: Create) -> WebResult<Com
 
 impl Comment {
     fn discussion(self, app: &App, repo: &Repo, sha: &str, base: &str) -> Value {
-        let discussion = self.id.to_string();
+        let discussion = self
+            .thread_id
+            .clone()
+            .unwrap_or_else(|| self.id.to_string());
         let position = self.line.map(|line| {
             json!({
                 "position_type":"text","base_sha":base,"head_sha":sha,"start_sha":base,
@@ -225,21 +257,22 @@ impl Comment {
             .map(|root| format!("{root}/-/commit/{sha}#note_{}", self.id));
         let note = json!({
             "id":self.id,"discussion_id":discussion,"author":profiles::basic(app,self.author_id,&self.author),
-            "created_at":self.created_at,"updated_at":self.created_at,"note":self.body,
+            "created_at":self.created_at,"updated_at":self.updated_at.unwrap_or(self.created_at),"note":self.body,
             "note_html":super::web_repository::markdown::render(&self.body),"noteable_note_url":url,
             "noteable_id":sha,"noteable_type":"Commit","position":position,"current_user":{"can_edit":false,"can_award_emoji":false,"can_delete":false},
             "system":false,"award_emoji":[],"resolvable":false
         });
-        json!({"id":discussion,"reply_id":discussion,"individual_note":true,"expanded":true,
+        json!({"id":discussion,"reply_id":discussion,"individual_note":self.thread_id.is_none(),"expanded":true,
             "diff_discussion":position.is_some(),"position":position,"notes":[note],"resolvable":false})
     }
 }
 
 pub(super) async fn discussions(app: &App, repo: &Repo, sha: &str) -> WebResult<Response> {
     let rows: Vec<Comment> = sqlx::query_as(
-        "SELECT n.id,n.body,n.path,n.line,n.line_type,n.author,n.created_at,a.api_id AS author_id
-        FROM commit_comments n JOIN accounts a ON a.username=n.author
-        WHERE n.project_id=$1 AND n.commit_sha=$2 ORDER BY n.created_at,n.id LIMIT 5000",
+        "SELECT n.*,a.api_id AS author_id
+        FROM commit_comment_details n JOIN accounts a ON a.username=n.author
+        WHERE n.project_id=$1 AND n.commit_sha=$2
+        ORDER BY min(n.id) OVER (PARTITION BY n.discussion_id),n.id LIMIT 5000",
     )
     .bind(repo.id)
     .bind(sha)
@@ -249,10 +282,20 @@ pub(super) async fn discussions(app: &App, repo: &Repo, sha: &str) -> WebResult<
     let base = review_changes::first_parent(repo, sha)
         .await?
         .unwrap_or_else(|| "0".repeat(40));
-    let discussions = rows
-        .into_iter()
-        .map(|n| n.discussion(app, repo, sha, &base))
-        .collect::<Vec<_>>();
+    let mut discussions: Vec<Value> = Vec::new();
+    for row in rows {
+        let mut discussion = row.discussion(app, repo, sha, &base);
+        if let Some(last) = discussions.last_mut()
+            && last["id"] == discussion["id"]
+        {
+            last["notes"]
+                .as_array_mut()
+                .unwrap()
+                .push(discussion["notes"][0].take());
+        } else {
+            discussions.push(discussion);
+        }
+    }
     Ok(Json(json!({"discussions":discussions})).into_response())
 }
 
@@ -282,7 +325,7 @@ pub(crate) async fn post(
         line: Some(position[format!("{side}_line")].clone()),
         line_type: Some(side.into()),
     };
-    let comment = save(&app, &repo, &sha, input).await?;
+    let comment = save(&app, &repo, &sha, input, Thread::Flat).await?;
     let base = review_changes::first_parent(&repo, &sha)
         .await?
         .unwrap_or_else(|| "0".repeat(40));

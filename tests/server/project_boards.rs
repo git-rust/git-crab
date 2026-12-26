@@ -41,6 +41,7 @@ fn group_emoji_picker_resolves_visible_names_before_pagination() {
         "https://cdn.example.org/child"
     );
     assert_eq!(local["customEmoji"]["pageInfo"]["hasNextPage"], false);
+    assert_eq!(picker(&owner, false, json!("")), local);
     let first = picker(&owner, true, Value::Null);
     assert_eq!(first["customEmoji"]["nodes"], local["customEmoji"]["nodes"]);
     assert_eq!(first["customEmoji"]["pageInfo"]["hasNextPage"], true);

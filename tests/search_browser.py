@@ -85,6 +85,34 @@ def exercise(root, env):
             assert guest.request.get("/search/count?search=atlas&scope=work_items").json()["count"] == "1"
             assert guest.request.get(start + f"&project_id={private['id']}").status == 404
             assert guest.request.get(start + "&scope=users").status == 404
+            create(project + "/repository/files/extra", {
+                "branch": "second", "start_branch": "main", "content": "other", "commit_message": "Another review",
+            })
+            create(project + "/merge_requests", {
+                "title": "Atlas second", "source_branch": "second", "target_branch": "main",
+            })
+            scope = f"&project_id={private['id']}&scope=merge_requests"
+            for index, (side, branch) in enumerate([("source", "topic"), ("target", "main")]):
+                endpoint = f"/-/autocomplete/merge_request_{side}_branches.json?project_id={private['id']}"
+                assert guest.request.get(endpoint).json() == []
+                page.goto(start + scope)
+                form = page.get_by_role("form", name="Search filters")
+                form.get_by_role("button", name="Search", exact=True).nth(index).click()
+                page.get_by_role("option", name=branch, exact=True).click()
+                form.get_by_role("button", name="Apply", exact=True).click()
+                param = f"{side}_branch={branch}"
+                page.wait_for_url(lambda url: param in url)
+                rest = page.request.get(f"/api/v4/{project}/merge_requests?{param}").json()
+                assert len(rest) == index + 1
+                for _ in range(2):
+                    expect(results.get_by_role("link", name="Atlas")).to_have_count(len(rest))
+                    for review in rest:
+                        expect(results.get_by_role("link", name=review["title"])).to_have_attribute(
+                            "href", f"/{private['path_with_namespace']}/-/merge_requests/{review['iid']}")
+                    expect(tabs.locator('a[href*="scope=merge_requests"]')).to_contain_text(str(len(rest)))
+                    assert page.reload().status == 200
+                excluded = f"/search/count?search=atlas{scope}&state=opened&not[{side}_branch]={branch}"
+                assert page.request.get(excluded).json()["count"] == str(2 - len(rest))
             page.set_viewport_size({"width": 390, "height": 844})
             page.goto(start)
             expect(page.get_by_role("button", name="Filters", exact=True)).to_be_visible()

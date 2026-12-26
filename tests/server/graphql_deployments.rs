@@ -176,8 +176,11 @@ fn deploy(postgres: &Postgres, project: &Value, sha: &str) -> BTreeMap<i64, Stri
             format!("({iid},'{environment}','{status}',{finished}::timestamptz)")
         })
         .join(",");
+    // A fresh table otherwise assigns the same numbers to the identity and
+    // the project IID, hiding accidental use of the IID in global IDs and cursors.
     let statement = format!(
-        "WITH project AS (
+        "ALTER TABLE ci_deployments ALTER COLUMN id RESTART WITH 1001;
+         WITH project AS (
             SELECT id FROM projects WHERE api_id={project}
          ), environments AS (
             INSERT INTO ci_environments (project_id,name,slug,tier)
@@ -214,6 +217,7 @@ fn deploy(postgres: &Postgres, project: &Value, sha: &str) -> BTreeMap<i64, Stri
         .lines()
         .map(|row| {
             let (iid, id) = row.split_once('|').unwrap();
+            assert_ne!(iid, id);
             (
                 iid.parse().unwrap(),
                 format!("gid://gitlab/Deployment/{id}"),
@@ -404,6 +408,7 @@ fn private_history_is_hidden_after_the_membership_is_removed() {
     let query = "query($path: ID!) { project(fullPath: $path) {
         deployment(iid: \"4\") { ...details }
         environment(name: \"production\") {
+            userPermissions { updateEnvironment destroyEnvironment }
             lastDeployment(status: SUCCESS) { ...details }
             deployments(statuses: [SUCCESS], orderBy: {finishedAt: DESC}, first: 1) { nodes { ...details } }
         }
@@ -416,6 +421,7 @@ fn private_history_is_hidden_after_the_membership_is_removed() {
                              "commit":{"sha":history.sha}, "triggerer":{"username":"owner"},
                              "userPermissions":{"updateDeployment":can_update}});
         json!({"deployment":details, "environment":{
+            "userPermissions":{"updateEnvironment":can_update,"destroyEnvironment":false},
             "lastDeployment":details, "deployments":{"nodes":[details]}
         }})
     };
@@ -428,4 +434,65 @@ fn private_history_is_hidden_after_the_membership_is_removed() {
     api.expect("DELETE", &format!("{members}/{member_id}"), None, 204);
     assert_eq!(read(&member), Value::Null);
     assert_eq!(read(&history.owner), visible(true));
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn deployment_lookup_uses_the_project_iid_and_preserves_the_deployed_revision() {
+    let history = History::start();
+    let api = Api::new(&history.base, &history.owner);
+    let repo = format!("/api/v4/projects/{}/repository", history.project["id"]);
+    api.post(
+        &format!("{repo}/tags"),
+        json!({"tag_name":"release/one","ref":history.sha}),
+    );
+    // Move the branch after deployment. The deployment must still point at
+    // the original commit and must not pick up a tag on the new branch tip.
+    api.post(
+        &format!("{repo}/commits"),
+        json!({"branch":"main","commit_message":"Next release [skip ci]","actions":[
+            {"action":"create","file_path":"next.txt","content":"next"}
+        ]}),
+    );
+    api.post(
+        &format!("{repo}/tags"),
+        json!({"tag_name":"release/two","ref":"main"}),
+    );
+
+    let query = r#"query($path: ID!, $number: ID!, $global: ID!) {
+        project(fullPath: $path) {
+            byRow: deployment(iid: $number) { id }
+            byGlobal: deployment(iid: $global) { id }
+            byIid: deployment(iid: "4") { ...revision }
+            environment(name: "production") {
+                lastDeployment(status: SUCCESS) { ...revision }
+                deployments(statuses: [SUCCESS], orderBy: {finishedAt: DESC}, first: 1) {
+                    nodes { ...revision }
+                }
+            }
+        }
+    }
+    fragment revision on Deployment {
+        id iid sha commit { sha } tags { name path webPath }
+    }"#;
+    let global = &history.ids[&4];
+    let number = global.rsplit('/').next().unwrap();
+    let result = history.project(
+        &history.owner,
+        query,
+        &json!({"number":number,"global":global}),
+    );
+    let path = history.project["path_with_namespace"].as_str().unwrap();
+    let expected = json!({
+        "id":global, "iid":"4", "sha":history.sha, "commit":{"sha":history.sha},
+        "tags":[{"name":"release/one","path":"tags/release/one",
+                 "webPath":format!("/{path}/-/tags/release/one")}]
+    });
+    assert_eq!(
+        result,
+        json!({
+            "byRow":null,"byGlobal":null,"byIid":expected,
+            "environment":{"lastDeployment":expected,"deployments":{"nodes":[expected]}}
+        })
+    );
 }

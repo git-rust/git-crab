@@ -44,18 +44,21 @@ def exercise(root):
             git("commit","-m","First page over SSH")
             ssh("push","origin","HEAD:main",cwd=client)
             first=git("rev-parse","HEAD").stdout.decode().strip()
-            assert api(prefix+"/wikis/New-Page")["content"]=="from OpenSSH\n"
+            api(prefix+"/wikis/New-Page",status=404)
+            assert api(prefix+"/wikis/New%20Page")["content"]=="from OpenSSH\n"
             assert smoke.git(env,"ls-remote",http,"HEAD",credentials=auth).stdout.decode().split()[0]==first
-            api(prefix+"/wikis/New-Page","PUT",{"content":"updated from REST\n"})
+            saved=api(prefix+"/wikis/New%20Page","PUT",{"content":"updated from REST\n"})
+            assert saved["slug"]=="New-Page"
             ssh("pull","--ff-only",cwd=client)
-            assert (client/"New Page.md").read_text()=="updated from REST\n"
+            assert not (client/"New Page.md").exists()
+            assert (client/"New-Page.md").read_text()=="updated from REST\n"
             stable=git("rev-parse","HEAD").stdout.decode().strip()
             api(prefix,"PUT",{"wiki_access_level":"disabled"})
             assert ssh("ls-remote",address,check=False).returncode
             api(prefix,"PUT",{"wiki_access_level":"enabled"})
             api(prefix+"/archive","POST",status=201)
             assert stable in ssh("ls-remote",address,"HEAD").stdout.decode()
-            (client/"New Page.md").write_text("after archive\n")
+            (client/"New-Page.md").write_text("after archive\n")
             git("commit","-am","Edit archived wiki")
             assert ssh("push","origin","HEAD:main",cwd=client,check=False).returncode
             assert api(prefix+"/wikis/New-Page")["content"]=="updated from REST\n"

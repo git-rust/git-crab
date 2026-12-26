@@ -60,7 +60,7 @@ impl Link {
         };
         Ok(
             json!({"id":self.id,"name":self.name,"url":self.url,"link_type":self.link_type,
-            "direct_asset_url":direct,"direct_asset_path":self.filepath}),
+            "direct_asset_url":direct}),
         )
     }
 }
@@ -233,6 +233,7 @@ async fn lookup_link(db: &mut PgConnection, release: Uuid, id: i64) -> WebResult
 #[derive(Default)]
 pub(super) struct Related {
     pub(super) links: Vec<Value>,
+    pub(super) paths: HashMap<i64, String>,
     pub(super) milestones: Vec<Value>,
 }
 pub(super) async fn related(
@@ -259,14 +260,17 @@ pub(super) async fn related(
         if size > crate::repository::LIST_LIMIT as usize {
             return Err(crate::v4::json::limit());
         }
-        result
-            .entry(link.release_id)
-            .or_default()
+        let related = result.entry(link.release_id).or_default();
+        related
             .links
             .push(link.json(app, project, tags[&link.release_id])?);
+        if let Some(path) = link.filepath {
+            related.paths.insert(link.id, path);
+        }
     }
     drop(links);
-    let mut ms=sqlx::query_as::<_,(Uuid,Value)>("SELECT rm.release_id,m.data FROM release_milestones rm JOIN milestone_details m ON m.id=rm.milestone_id WHERE rm.release_id=ANY($1) ORDER BY m.data->>'due_date',m.id")
+    let mut ms=sqlx::query_as::<_,(Uuid,Value)>("SELECT rm.release_id,m.data FROM release_milestones rm JOIN milestone_details m ON m.id=rm.milestone_id WHERE rm.release_id=ANY($1)
+        AND forge_planning_scope(rm.project_id,m.project_id,m.group_id) ORDER BY m.data->>'due_date',m.id")
         .bind(&ids).fetch(&mut *db);
     while let Some((id, value)) = ms.try_next().await.map_err(internal)? {
         size += value.to_string().len();

@@ -4,7 +4,7 @@ use crate::{
     access::{Permission, WebError, WebResult, internal, missing},
     repository::{Repo, reference_names},
     reviews::{Revisions, versions::Snapshot},
-    v4::{self, Page, Project, commit_signature, compare, forks, refs, review_changes, tree},
+    v4::{self, Page, Project, commit_signature, compare, forks, refs, review_changes},
     web::escape,
 };
 use axum::{
@@ -250,17 +250,17 @@ impl Comparison {
         input: &Params,
     ) -> WebResult<Self> {
         let (from, to) = input.range()?;
-        let head = tree::resolve(&repo, Some(to)).await?;
+        let head = compare::resolve_revision(&repo, to).await?;
         let mut stage = None;
         let start = if let Some(other) = other {
             let other = Repo::authorized(app, repo.actor.clone(), other.id, Permission::Read)?;
-            let from = tree::resolve(&other, Some(from)).await?;
+            let from = compare::resolve_revision(&other, from).await?;
             let (scratch, path): (_, PathBuf) = compare::comparison_view(&repo, &other).await?;
             stage = Some(scratch);
             repo.path = path;
             from
         } else {
-            tree::resolve(&repo, Some(from)).await?
+            compare::resolve_revision(&repo, from).await?
         };
         let base = if input.straight() {
             start.clone()

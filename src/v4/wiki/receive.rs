@@ -187,7 +187,7 @@ impl Stage {
                     return Err(bad_request("Wiki push exceeds the file limit"));
                 }
                 let old = match before.and_then(page_file) {
-                    Some((stem, _)) => page(&mut tx, repo.id, &title_path(stem, None)?.0, None)
+                    Some((stem, _)) => page(&mut tx, repo.id, stem, None)
                         .await?
                         .filter(|p| Some(p.file_path.as_str()) == before),
                     None => None,
@@ -196,7 +196,10 @@ impl Stage {
                     .and_then(|name| page_file(name).map(|(stem, fmt)| (name, stem, fmt)))
                 {
                     Some((name, stem, fmt)) => {
-                        let (slug, title) = title_path(stem, None)?;
+                        // Git already supplies the page path. Only an edit through
+                        // the wiki title form should turn spaces into hyphens.
+                        let (_, title) = title_path(stem, None)?;
+                        let slug = stem.to_owned();
                         let meta = repo
                             .read(
                                 &["--literal-pathspecs", "ls-tree", "-z", sha, "--", name],

@@ -588,45 +588,13 @@ async fn resolve(
 async fn list_notes(
     State(app): State<App>,
     headers: HeaderMap,
-    OriginalUri(uri): OriginalUri,
     Path((id, iid, thread)): Path<(String, i64, String)>,
-    Query(q): Query<Pagination>,
 ) -> WebResult<Response> {
     let ctx = Context::load(&app, &headers, &id).await?;
-    let page = q.validate()?;
     let mut tx = issues::snapshot(&app.db).await?;
     let review = parent(&mut tx, &ctx, iid).await?.id;
-    let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM review_comment_details WHERE review_id=$1 AND discussion_id=$2",
-    )
-    .bind(review)
-    .bind(&thread)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(internal)?;
-    if total == 0 {
-        return Err(missing());
-    }
-    let notes: Vec<notes::Note> = sqlx::query_as(&format!(
-        "{SELECT} AND c.discussion_id=$2 ORDER BY c.created_at NULLS FIRST,c.id LIMIT $3 OFFSET $4"
-    ))
-    .bind(review)
-    .bind(thread)
-    .bind(i64::from(page.size))
-    .bind(page.offset() as i64)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-    page.response(
-        &app.origin,
-        &uri,
-        notes
-            .iter()
-            .map(|n| n.json(notes::REVIEW, ctx.project.api_id, iid))
-            .collect(),
-        total as u64,
-    )
+    let group = review_group(&mut tx, review, &thread, ctx.project.api_id, iid).await?;
+    super::json::response(&group.notes)
 }
 async fn one_note(
     State(app): State<App>,

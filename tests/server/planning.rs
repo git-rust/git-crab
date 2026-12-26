@@ -1,0 +1,611 @@
+use super::{Api, GitAccount, Postgres, header_value, request_with_headers, serve};
+use serde_json::{Value, json};
+
+fn fixture(test: impl FnOnce(Api<'_>, Api<'_>, &str, &str)) {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let outsider = GitAccount::create(&db, root.path(), &base, "outsider");
+    let api = Api::new(&base, &owner);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Almanac","path":"almanac","visibility":"private"}),
+    );
+    let project = api.post("/api/v4/projects",json!({"name":"leaf","namespace_id":group["id"],"visibility":"private","initialize_with_readme":true,"default_branch":"main"}));
+    test(
+        api,
+        Api::new(&base, &outsider),
+        &format!("/api/v4/groups/{}", group["id"]),
+        &format!("/api/v4/projects/{}", project["id"]),
+    );
+}
+
+fn read(api: Api<'_>, path: &str, status: u16) -> (String, String) {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let (actual, headers, body) = request_with_headers(
+        api.base,
+        path,
+        &["--header", &api.user.private],
+        file.path(),
+    );
+    assert_eq!(actual, status, "GET {path}: {body}");
+    (headers, body)
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn work_item_links_follow_the_cursor_in_both_directions() {
+    fixture(|api, outsider, group, project| {
+        for title in ["Zebra", "Amber", "North"] {
+            api.post(&format!("{project}/issues"), json!({"title":title}));
+        }
+        api.put(
+            &format!("{project}/issues/2"),
+            json!({"state_event":"close"}),
+        );
+        for scope in [project, group, "/api/v4/namespaces/almanac"] {
+            let path = format!(
+                "{scope}/-/work_items?include_descendants=true&order_by=title&sort=asc&per_page=2"
+            );
+            outsider.expect("GET", &path, None, 404);
+            let (headers, body) = read(api, &path, 200);
+            let first: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(first[0]["title"], "Amber");
+            assert_eq!(first[1]["title"], "North");
+            let cursor = header_value(&headers, "x-next-cursor").unwrap();
+            let link = header_value(&headers, "link").unwrap();
+            let url = link
+                .strip_prefix('<')
+                .unwrap()
+                .strip_suffix(">; rel=\"next\"")
+                .unwrap();
+            assert!(url.ends_with(&format!("cursor={cursor}")));
+            let (last, body) = read(api, url.strip_prefix(api.base).unwrap(), 200);
+            let rows: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            assert_eq!(rows[0]["title"], "Zebra");
+            assert_eq!(header_value(&last, "link"), None);
+            let previous = header_value(&last, "x-prev-cursor").unwrap();
+            let (back, body) = read(api, &format!("{path}&cursor={previous}"), 200);
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), first);
+            assert_eq!(header_value(&back, "link"), Some(link));
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn work_item_fields_extend_the_four_default_keys() {
+    fixture(|api, _, group, project| {
+        for title in ["Beta", "Alpha"] {
+            api.post(&format!("{project}/issues"), json!({"title":title}));
+        }
+        for scope in [project, group, "/api/v4/namespaces/almanac"] {
+            let path = format!(
+                "{scope}/-/work_items?include_descendants=true&order_by=title&sort=asc&per_page=1"
+            );
+            let mut rows = api.get(&path);
+            assert_eq!(rows[0]["title"], "Alpha");
+            assert_eq!(rows[0].as_object().unwrap().len(), 4);
+            for key in ["id", "global_id", "iid", "title"] {
+                assert!(rows[0].get(key).is_some());
+            }
+            rows[0]["state"] = json!("opened");
+            assert_eq!(api.get(&format!("{path}&fields=state")), rows);
+        }
+    });
+}
+
+fn publish(api: Api<'_>, project: &str, tag: &str) -> Value {
+    api.post(
+        &format!("{project}/releases"),
+        json!({"tag_name":tag,"ref":"main","name":"Version one","description":"First release"}),
+    )
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_releases_track_readable_project_releases() {
+    fixture(|api, outsider, group, project| {
+        let path = format!("{group}/releases");
+        let check = |tags: &[&str]| {
+            let (headers, body) = read(api, &path, 200);
+            assert_eq!(
+                header_value(&headers, "x-total").unwrap(),
+                tags.len().to_string()
+            );
+            let rows: Vec<Value> = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                rows.iter()
+                    .map(|r| r["tag_name"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                tags
+            );
+        };
+        check(&[]);
+        publish(api, project, "v1.0.1");
+        let item = format!("{project}/releases/v1.0.1");
+        assert_eq!(api.get(&item)["name"], "Version one");
+        outsider.expect("GET", &path, None, 404);
+        check(&["v1.0.1"]);
+        assert_eq!(
+            api.get(&format!("{path}?simple=true"))[0]
+                .as_object()
+                .unwrap()
+                .len(),
+            6
+        );
+        api.expect("DELETE", &item, None, 200);
+        check(&[]);
+        assert_eq!(
+            api.get(&format!("{project}/repository/tags/v1.0.1"))["name"],
+            "v1.0.1"
+        );
+    });
+}
+
+fn guide(api: Api<'_>, release: &str) -> Value {
+    api.post(&format!("{release}/assets/links"),json!({"name":"Guide","url":"https://example.invalid/guide","direct_asset_path":"/docs/guide.txt","link_type":"other"}))
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn latest_release_redirects_asset_lists_and_links() {
+    fixture(|api, outsider, _, project| {
+        let path = format!("{project}/releases");
+        publish(api, project, "v1");
+        publish(api, project, "v2");
+        let link = guide(api, &format!("{path}/v2"));
+        let latest = format!("{path}/permalink/latest/assets/links");
+        let check = |tag: &str, suffix: &str| {
+            let (headers, _) = read(api, &format!("{latest}{suffix}"), 302);
+            let target = format!("{path}/{tag}/assets/links{suffix}");
+            assert_eq!(
+                header_value(&headers, "location").unwrap(),
+                format!("{}{target}", api.base)
+            );
+            api.get(&target)
+        };
+        outsider.expect("GET", &latest, None, 404);
+        assert_eq!(check("v2", "")[0], link);
+        assert_eq!(check("v2", "?per_page=7")[0], link);
+        assert_eq!(check("v2", &format!("/{}", link["id"])), link);
+        api.expect("DELETE", &format!("{path}/v2"), None, 200);
+        assert_eq!(check("v1", ""), json!([]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn deleting_a_release_returns_no_deleted_links_and_retains_the_tag() {
+    fixture(|api, _, _, project| {
+        for tag in ["v2", "v1"] {
+            publish(api, project, tag);
+            let path = format!("{project}/releases/{tag}");
+            let link = guide(api, &path);
+            if tag == "v1" {
+                api.expect(
+                    "DELETE",
+                    &format!("{path}/assets/links/{}", link["id"]),
+                    None,
+                    200,
+                );
+            }
+            let removed: Value =
+                serde_json::from_str(&api.expect("DELETE", &path, None, 200)).unwrap();
+            assert_eq!(removed["tag_name"], tag);
+            assert_eq!(removed["assets"]["links"], json!([]));
+            assert_eq!(
+                api.get(&format!("{project}/repository/tags/{tag}"))["name"],
+                tag
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn release_links_expose_the_direct_url_without_the_input_path() {
+    fixture(|api, _, group, project| {
+        publish(api, project, "v1");
+        let path = format!("{project}/releases/v1");
+        let links = format!("{path}/assets/links");
+        let mut expected = guide(api, &path);
+        let id = expected["id"].clone();
+        assert_eq!(
+            expected,
+            json!({"name":"Guide","id":id,"link_type":"other","url":"https://example.invalid/guide","direct_asset_url":format!("{}/almanac/leaf/-/releases/v1/downloads/docs/guide.txt",api.base)})
+        );
+        let item = format!("{links}/{id}");
+        expected["name"] = json!("Copy");
+        assert_eq!(api.put(&item, json!({"name":"Copy"})), expected);
+        assert_eq!(api.get(&item), expected);
+        assert_eq!(api.get(&links), json!([expected]));
+        for release in [
+            api.put(&path, json!({"name":"Updated"})),
+            api.get(&path),
+            api.get(&format!("{project}/releases"))[0].clone(),
+            api.get(&format!("{group}/releases"))[0].clone(),
+        ] {
+            assert_eq!(release["assets"]["links"], json!([expected]));
+        }
+        let removed: Value = serde_json::from_str(&api.expect("DELETE", &item, None, 200)).unwrap();
+        assert_eq!(removed, expected);
+    });
+}
+
+fn label(api: Api<'_>, scope: &str, name: &str) -> Value {
+    api.post(
+        &format!("{scope}/labels"),
+        json!({"name":name,"color":"#113366","description":"Example"}),
+    )
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn label_subscriptions_persist_per_viewer_and_return_not_modified_on_retry() {
+    fixture(|api, outsider, group, project| {
+        for (scope, name) in [(project, "projectWatch"), (group, "groupWatch")] {
+            let item = label(api, scope, name);
+            let path = format!("{scope}/labels/{}", item["id"]);
+            outsider.expect("POST", &format!("{path}/subscribe"), Some(json!({})), 404);
+            for (action, want) in [("subscribe", true), ("unsubscribe", false)] {
+                let url = format!("{path}/{action}");
+                assert_eq!(api.post(&url, json!({}))["subscribed"], want);
+                assert_eq!(api.get(&path)["subscribed"], want);
+                assert_eq!(
+                    api.get(&format!("{scope}/labels?search={name}"))[0]["subscribed"],
+                    want
+                );
+                assert!(api.expect("POST", &url, Some(json!({})), 304).is_empty());
+            }
+        }
+        api.post(
+            &format!("{group}/members"),
+            json!({"username":"outsider","access_level":20}),
+        );
+        api.post(&format!("{group}/labels/groupWatch/subscribe"), json!({}));
+        assert_eq!(
+            api.get(&format!("{project}/labels/groupWatch"))["subscribed"],
+            true
+        );
+        assert_eq!(
+            outsider.get(&format!("{project}/labels/groupWatch"))["subscribed"],
+            false
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn promote_project_labels_by_id_and_by_collection_name() {
+    fixture(|api, outsider, group, project| {
+        api.post(
+            &format!("{project}/members"),
+            json!({"username":"outsider","access_level":40}),
+        );
+        for (name, legacy) in [("Movecurrent", false), ("Movelegacy", true)] {
+            let item = label(api, project, name);
+            let visible = |scope: &str| {
+                api.get(&format!(
+                    "{scope}/labels?include_ancestor_groups=false&search={name}"
+                ))
+            };
+            let (path, input) = if legacy {
+                (format!("{project}/labels/promote"), json!({"name":name}))
+            } else {
+                (
+                    format!("{project}/labels/{}/promote", item["id"]),
+                    json!({}),
+                )
+            };
+            outsider.expect("PUT", &path, Some(input.clone()), 403);
+            assert_eq!(visible(project)[0]["name"], name);
+            assert_eq!(visible(group), json!([]));
+            let promoted = api.put(&path, input.clone());
+            assert_eq!(promoted["name"], name);
+            assert_eq!(visible(project), json!([]));
+            assert_eq!(visible(group), json!([promoted]));
+            api.expect("PUT", &path, Some(input), 404);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn label_collections_update_and_delete_by_name() {
+    fixture(|api, outsider, group, project| {
+        for scope in [group, project] {
+            let item = label(api, scope, "Old");
+            let collection = format!("{scope}/labels");
+            let path = format!("{collection}/{}", item["id"]);
+            let update = json!({"name":"Old","new_name":"Renamed","color":"#336699"});
+            let edited = api.put(&collection, update);
+            assert_eq!(edited["name"], "Renamed");
+            assert_eq!(edited["color"], "#336699");
+            assert_eq!(api.get(&path), edited);
+            let name = Some(json!({"name":"Renamed"}));
+            outsider.expect("DELETE", &collection, name.clone(), 404);
+            assert_eq!(api.get(&path), edited);
+            api.expect("DELETE", &collection, name.clone(), 204);
+            api.expect("GET", &path, None, 404);
+            api.expect("DELETE", &collection, name, 404);
+        }
+    });
+}
+
+fn graphql(api: Api<'_>, query: &str, variables: Value) -> Value {
+    let payload = json!({"query":query,"variables":variables});
+    let (status, body) = super::request(
+        api.base,
+        "/api/graphql",
+        &["--header", &api.user.bearer, "--json", &payload.to_string()],
+    );
+    assert_eq!(status, 200, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn work_item_updates_assign_and_clear_project_and_group_milestones() {
+    fixture(|api, outsider, group, project| {
+        let query = "mutation($input: WorkItemUpdateInput!) { workItemUpdate(input:$input) { errors workItem { features { milestone { milestone { id title } } } } } }";
+        for (scope, title) in [(project, "Project"), (group, "Group")] {
+            let milestone = api.post(&format!("{scope}/milestones"), json!({"title":title}));
+            let issue = api.post(&format!("{project}/issues"), json!({"title":"Editing"}));
+            let path = format!("{project}/issues/{}", issue["iid"]);
+            let gid = format!("gid://gitlab/Milestone/{}", milestone["id"]);
+            let mut vars = json!({"input":{"id":format!("gid://gitlab/WorkItem/{}",issue["id"]),"milestoneWidget":{"milestoneId":gid}}});
+            let denied = graphql(outsider, query, vars.clone());
+            assert!(denied.get("errors").is_some());
+            assert!(api.get(&path)["milestone"].is_null());
+            for _ in 0..2 {
+                let reply = graphql(api, query, vars.clone());
+                let result = &reply["data"]["workItemUpdate"];
+                assert_eq!(result["errors"], json!([]), "{reply}");
+                assert_eq!(
+                    result["workItem"]["features"]["milestone"]["milestone"],
+                    json!({"id":gid,"title":title})
+                );
+                assert_eq!(api.get(&path)["milestone"]["id"], milestone["id"]);
+            }
+            vars["input"]["milestoneWidget"]["milestoneId"] = Value::Null;
+            assert_eq!(
+                graphql(api, query, vars)["data"]["workItemUpdate"]["errors"],
+                json!([])
+            );
+            assert!(api.get(&path)["milestone"].is_null());
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_milestones_list_visible_issues_and_merge_requests() {
+    fixture(|api, outsider, group, project| {
+        let milestone = api.post(&format!("{group}/milestones"), json!({"title":"Group"}));
+        let base = format!("{group}/milestones/{}", milestone["id"]);
+        for suffix in ["issues", "merge_requests"] {
+            let path = format!("{base}/{suffix}");
+            outsider.expect("GET", &path, None, 404);
+            assert_eq!(api.get(&path), json!([]));
+        }
+        api.post(&format!("{project}/repository/commits"),json!({"branch":"topic","start_branch":"main","commit_message":"Cover","actions":[{"action":"create","file_path":"cover.txt","content":"Cover"}]}));
+        for (suffix, fields) in [
+            ("issues", json!({"title":"Paper"})),
+            (
+                "merge_requests",
+                json!({"title":"Cover","source_branch":"topic","target_branch":"main"}),
+            ),
+        ] {
+            let item = api.post(&format!("{project}/{suffix}"), fields);
+            let path = format!("{project}/{suffix}/{}", item["iid"]);
+            api.put(&path, json!({"milestone_id":milestone["id"]}));
+            let detail = api.get(&path);
+            assert_eq!(detail["milestone"]["id"], milestone["id"]);
+            for _ in 0..2 {
+                let rows = api.get(&format!("{base}/{suffix}"));
+                assert_eq!(rows.as_array().unwrap().len(), 1);
+                for key in ["project_id", "title", "state"] {
+                    assert_eq!(rows[0][key], detail[key]);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn promote_project_milestones_with_their_dates_and_assignments() {
+    fixture(|api, outsider, group, project| {
+        let path = format!("{project}/milestones");
+        let target = format!("{group}/milestones");
+        let milestone=api.post(&path,json!({"title":"Shared","description":"Notes","start_date":"2027-04-01","due_date":"2027-04-07"}));
+        let issue = api.post(
+            &format!("{project}/issues"),
+            json!({"title":"Paper","milestone_id":milestone["id"]}),
+        );
+        api.post(
+            &format!("{project}/releases"),
+            json!({"tag_name":"v1","ref":"main","milestones":["Shared"]}),
+        );
+        let promote = format!("{path}/{}/promote", milestone["id"]);
+        outsider.expect("POST", &promote, Some(json!({})), 404);
+        assert_eq!(api.get(&path)[0]["title"], "Shared");
+        assert_eq!(api.get(&target), json!([]));
+        api.expect("POST", &promote, Some(json!({})), 200);
+        api.expect("POST", &promote, Some(json!({})), 404);
+        for _ in 0..2 {
+            assert_eq!(api.get(&path), json!([]));
+            let promoted = &api.get(&target)[0];
+            for key in ["title", "description", "start_date", "due_date"] {
+                assert_eq!(promoted[key], milestone[key]);
+            }
+            assert_eq!(
+                api.get(&format!("{project}/issues/{}", issue["iid"]))["milestone"]["id"],
+                promoted["id"]
+            );
+            assert_eq!(
+                api.get(&format!("{project}/releases/v1"))["milestones"][0]["id"],
+                promoted["id"]
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_label_responses_render_the_description_and_subscription() {
+    fixture(|api, _, _, project| {
+        let created = label(api, project, "Ink");
+        let path = format!("{project}/labels/{}", created["id"]);
+        for item in [
+            created,
+            api.get(&format!("{project}/labels?search=Ink"))[0].clone(),
+            api.get(&path),
+            api.put(&path, json!({"color":"#234567"})),
+            api.get(&path),
+        ] {
+            assert_eq!(item.as_object().unwrap().len(), 10);
+            assert_eq!(item["description_html"], "Example");
+            assert_eq!(item["subscribed"], false);
+        }
+        api.post(&format!("{path}/subscribe"), json!({}));
+        let updated = api.put(
+            &format!("{project}/labels"),
+            json!({"name":"Ink","new_name":"InkEdit","description":"**Notes**"}),
+        );
+        assert_eq!(updated["description_html"], "<strong>Notes</strong>");
+        assert_eq!(updated["subscribed"], true);
+    });
+}
+
+fn board_with_lists(api: Api<'_>, project: &str) -> (String, Value, Value) {
+    let board = api.post(&format!("{project}/boards"), json!({"name":"Design"}));
+    let lists = format!("{project}/boards/{}/lists", board["id"]);
+    let add = |name| api.post(&lists, json!({"label_id":label(api,project,name)["id"]}));
+    let maple = add("Maple");
+    let notebook = add("Notebook");
+    (lists, maple, notebook)
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn expand_board_list_at_the_same_position() {
+    fixture(|api, _, _, project| {
+        let (lists, maple, notebook) = board_with_lists(api, project);
+        api.put(
+            &format!("{lists}/{}", notebook["id"]),
+            json!({"position":0}),
+        );
+        let board = lists.split('/').nth_back(1).unwrap();
+        let id = format!("gid://gitlab/List/{}", maple["id"]);
+        for flag in [true, false] {
+            let response = graphql(
+                api,
+                "mutation($id: ListID!, $flag:Boolean) {updateBoardList(input:{listId:$id,position:0,collapsed:$flag}){errors list{title position collapsed}}}",
+                json!({"id":id,"flag":flag}),
+            );
+            let expected = json!({"title":"Maple","position":0,"collapsed":flag});
+            assert_eq!(
+                response["data"]["updateBoardList"],
+                json!({"errors":[],"list":expected}),
+                "{response}"
+            );
+            let saved = graphql(
+                api,
+                r#"query($id:ListID!,$board:BoardID!){project(fullPath:"almanac/leaf"){board(id:$board){lists(id:$id){nodes{title position collapsed}}}}}"#,
+                json!({"board":format!("gid://gitlab/Board/{board}"),"id":id}),
+            );
+            assert_eq!(
+                saved["data"]["project"]["board"]["lists"]["nodes"],
+                json!([expected]),
+                "{saved}"
+            );
+            assert_eq!(api.get(&lists)[0]["id"], maple["id"]);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn recreate_board_lists_with_generic_and_project_label_ids() {
+    fixture(|api, _, _, project| {
+        let (lists, maple, notebook) = board_with_lists(api, project);
+        let board = lists.split('/').nth_back(1).unwrap();
+        let mut list = maple["id"].clone();
+        for model in ["Label", "ProjectLabel"] {
+            let removed = graphql(
+                api,
+                "mutation($id:ListID!){destroyBoardList(input:{listId:$id}){errors}}",
+                json!({"id":format!("gid://gitlab/List/{list}")}),
+            );
+            assert_eq!(removed["data"]["destroyBoardList"]["errors"], json!([]));
+            let reply = graphql(
+                api,
+                "mutation($boardId:BoardID!,$labelId:LabelID){boardListCreate(input:{boardId:$boardId,labelId:$labelId,position:0}){errors list{title position}}}",
+                json!({"boardId":format!("gid://gitlab/Board/{board}"),"labelId":format!("gid://gitlab/{model}/{}",maple["label"]["id"])}),
+            );
+            assert_eq!(
+                reply["data"]["boardListCreate"],
+                json!({"list":{"title":"Maple","position":0},"errors":[]}),
+                "{reply}"
+            );
+            let saved = api.get(&lists);
+            assert_eq!(saved[0]["label"]["name"], "Maple");
+            assert_eq!(saved[1]["id"], notebook["id"]);
+            list = saved[0]["id"].clone();
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn destroying_a_board_returns_null_and_keeps_its_sibling() {
+    fixture(|api, outsider, _, project| {
+        let path = format!("{project}/boards");
+        let first = api.post(&path, json!({"name":"Design"}));
+        let second = api.post(&path, json!({"name":"Revision"}));
+        let mutation = "mutation($id:BoardID!){destroyBoard(input:{id:$id}){board{id}}}";
+        let vars = json!({"id":format!("gid://gitlab/Board/{}",second["id"])});
+        assert!(
+            graphql(outsider, mutation, vars.clone())
+                .get("errors")
+                .is_some()
+        );
+        assert_eq!(api.get(&path).as_array().unwrap().len(), 2);
+        assert_eq!(
+            graphql(api, mutation, vars),
+            json!({"data":{"destroyBoard":{"board":null}}})
+        );
+        let remaining = api.get(&path);
+        assert_eq!(remaining.as_array().unwrap().len(), 1);
+        assert_eq!(remaining[0]["id"], first["id"]);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn deleted_board_and_list_reads_return_the_ce_json_error() {
+    fixture(|api, _, _, project| {
+        let (lists, _, notebook) = board_with_lists(api, project);
+        for path in [
+            format!("{lists}/{}", notebook["id"]),
+            lists.strip_suffix("/lists").unwrap().to_owned(),
+        ] {
+            api.get(&path);
+            api.expect("DELETE", &path, None, 204);
+            let (headers, body) = read(api, &path, 404);
+            assert!(
+                header_value(&headers, "content-type")
+                    .unwrap()
+                    .starts_with("application/json")
+            );
+            assert_eq!(
+                serde_json::from_str::<Value>(&body).unwrap(),
+                json!({"message":"404 Not found"})
+            );
+        }
+    });
+}

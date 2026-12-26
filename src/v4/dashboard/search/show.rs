@@ -47,6 +47,12 @@ pub(in crate::v4::dashboard) struct Params {
     pub(super) project_id: Option<i64>,
     pub(super) group_id: Option<i64>,
     pub(super) state: Option<String>,
+    pub(super) source_branch: Option<String>,
+    pub(super) target_branch: Option<String>,
+    #[serde(rename = "not[source_branch]")]
+    pub(super) not_source_branch: Option<String>,
+    #[serde(rename = "not[target_branch]")]
+    pub(super) not_target_branch: Option<String>,
     pub(super) confidential: Option<String>,
     pub(super) include_archived: Option<bool>,
 }
@@ -94,6 +100,18 @@ impl Params {
             query.append_pair("include_archived", "true");
         }
         if self.scope.as_deref() == Some(key) {
+            if key == "merge_requests" {
+                for (field, branch) in [
+                    ("source_branch", &self.source_branch),
+                    ("target_branch", &self.target_branch),
+                    ("not[source_branch]", &self.not_source_branch),
+                    ("not[target_branch]", &self.not_target_branch),
+                ] {
+                    if let Some(branch) = branch {
+                        query.append_pair(field, branch);
+                    }
+                }
+            }
             if let Some(state) = &self.state {
                 query.append_pair("state", state);
             }

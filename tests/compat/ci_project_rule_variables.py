@@ -20,6 +20,7 @@ def exercise(root, env, base, username, token, existing):
         status, project = api(base, token, '/projects', 'POST', {
             'name': label, 'visibility': 'private', 'auto_devops_enabled': False,
             'ci_pipeline_variables_minimum_override_role': 'developer',
+            'default_branch': 'main', 'initialize_with_readme': True,
         })
         assert status == 201, status
     assert project['visibility'] == 'private'
@@ -28,6 +29,10 @@ def exercise(root, env, base, username, token, existing):
     suffix = uuid.uuid4().hex[:10].upper()
     gate, protected, scoped = 'GATE_' + suffix, 'PROTECTED_' + suffix, 'SCOPED_' + suffix
     active, secure = label + '-open', label + '-protected'
+    # The first ref pushed into an empty repository can become the protected default.
+    default = project.get('default_branch')
+    if not default or project.get('empty_repo') or default in (active, secure):
+        raise ValueError('This comparison requires an initialized project with a separate default branch')
     work = root / 'repo'
     smoke.git(env, 'init', '-b', 'main', work)
     config = f'''
@@ -120,6 +125,8 @@ environment_value:
         if rule_created:
             code, _ = api(base, token, scope + '/protected_branches/' + quote(secure, safe=''), 'DELETE')
             assert code == 204
+        code, current = api(base, token, scope)
+        assert code == 200 and current['default_branch'] == default
         for name in (active, secure):
             code, _ = api(base, token, scope + '/repository/branches/' + quote(name, safe=''), 'DELETE')
             assert code in (204, 404)

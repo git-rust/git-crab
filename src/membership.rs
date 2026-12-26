@@ -43,15 +43,17 @@ async fn prune_batch(db: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
              DELETE FROM {table} m USING expired e WHERE m.{scope}=e.{scope} AND m.username=e.username"
         )).execute(&mut *tx).await?.rows_affected();
     }
-    total += sqlx::query(
-        "DELETE FROM project_group_links WHERE id IN (
-             SELECT id FROM project_group_links
-             WHERE expires_at <= (statement_timestamp() AT TIME ZONE 'UTC')::date
-             ORDER BY expires_at,id LIMIT 128 FOR UPDATE)",
-    )
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+    for links in ["project_group_links", "group_group_links"] {
+        total += sqlx::query(&format!(
+            "DELETE FROM {links} WHERE id IN (
+                SELECT id FROM {links}
+                WHERE expires_at <= (statement_timestamp() AT TIME ZONE 'UTC')::date
+                ORDER BY expires_at,id LIMIT 128 FOR UPDATE)"
+        ))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    }
     tx.commit().await?;
     Ok(total)
 }

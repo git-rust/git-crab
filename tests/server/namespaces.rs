@@ -1,0 +1,329 @@
+use super::{
+    Postgres,
+    deploy_keys::{api, auth_for},
+    request_with_headers, serve,
+};
+use serde_json::{Value, json};
+use tempfile::NamedTempFile;
+
+fn group(base: &str, owner: &NamedTempFile, path: &str, parent: Option<i64>) -> i64 {
+    let mut body = json!({"name":path,"path":path,"visibility":"private"});
+    if let Some(id) = parent {
+        body["parent_id"] = json!(id);
+    }
+    api(base, "/api/v4/groups", owner, "POST", Some(body), 201)["id"]
+        .as_i64()
+        .unwrap()
+}
+
+fn fixture(check: impl FnOnce(&str, &NamedTempFile, i64, i64)) {
+    let dir = tempfile::tempdir().unwrap();
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    let parent = group(&base, &owner, "scopedqa123", None);
+    let child = group(&base, &owner, "crab-child", Some(parent));
+    check(&base, &owner, parent, child);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn ancestor_search_is_opt_in_for_both_results_and_totals() {
+    fixture(|base, owner, parent, child| {
+        let search = |query: &str, flags: &str, expected: &[i64]| {
+            let path = format!("/api/v4/namespaces?search={query}{flags}");
+            let header = NamedTempFile::new().unwrap();
+            let (status, headers, body) = request_with_headers(
+                base,
+                &path,
+                &["-H", &format!("@{}", owner.path().display())],
+                header.path(),
+            );
+            assert_eq!(status, 200);
+            let rows: Vec<Value> = serde_json::from_str(&body).unwrap();
+            let ids: Vec<_> = rows.iter().map(|n| n["id"].as_i64().unwrap()).collect();
+            assert_eq!(ids, expected);
+            assert!(
+                headers
+                    .to_ascii_lowercase()
+                    .lines()
+                    .any(|line| line == format!("x-total: {}", expected.len()))
+            );
+        };
+        for flags in ["", "&full_path_search=false"] {
+            search("scopedqa123%2Fcrab-child", flags, &[]);
+            search("scopedqa123", flags, &[parent]);
+            search("crab-child", flags, &[child]);
+        }
+        search(
+            "scopedqa123%2Fcrab-child",
+            "&full_path_search=true",
+            &[child],
+        );
+        search("scopedqa123", "&full_path_search=true", &[parent, child]);
+    })
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn existence_suggests_only_available_sibling_paths() {
+    fixture(|base, owner, parent, _| {
+        let check = |path: &str| {
+            api(
+                base,
+                &format!("/api/v4/namespaces/{path}"),
+                owner,
+                "GET",
+                None,
+                200,
+            )
+        };
+        let free = json!({"exists":false,"suggests":[]});
+        assert_eq!(
+            check("scopedqa123/exists"),
+            json!({"exists":true,"suggests":["scopedqa1231"]})
+        );
+        assert_eq!(check("scopedqa123-free/exists"), free);
+        assert_eq!(check("crab-child/exists"), free);
+        assert_eq!(
+            check(&format!("crab-child-free/exists?parent_id={parent}")),
+            free
+        );
+        let child = format!("crab-child/exists?parent_id={parent}");
+        group(base, owner, "crab-child1", None);
+        assert_eq!(
+            check(&child),
+            json!({"exists":true,"suggests":["crab-child1"]})
+        );
+        group(base, owner, "crab-child1", Some(parent));
+        assert_eq!(
+            check(&child),
+            json!({"exists":true,"suggests":["crab-child2"]})
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn empty_member_and_invitation_lists_have_a_first_page() {
+    fixture(|base, owner, parent, _| {
+        let project = api(
+            base,
+            "/api/v4/projects",
+            owner,
+            "POST",
+            Some(json!({"name":"example","namespace_id":parent})),
+            201,
+        );
+        for scope in [
+            format!("groups/{parent}"),
+            format!("projects/{}", project["id"]),
+        ] {
+            for (query, total) in [
+                ("members?query=absent", 0),
+                ("invitations", 0),
+                ("members/all?per_page=1", 1),
+            ] {
+                let file = NamedTempFile::new().unwrap();
+                let (status, headers, body) = request_with_headers(
+                    base,
+                    &format!("/api/v4/{scope}/{query}"),
+                    &["-H", &format!("@{}", owner.path().display())],
+                    file.path(),
+                );
+                assert_eq!(status, 200);
+                assert_eq!(
+                    serde_json::from_str::<Vec<Value>>(&body).unwrap().len(),
+                    total
+                );
+                let headers = headers.to_ascii_lowercase();
+                assert!(headers.lines().any(|line| line == "x-total-pages: 1"));
+                assert!(
+                    headers
+                        .lines()
+                        .any(|line| line == format!("x-total: {total}"))
+                );
+            }
+        }
+    })
+}
+
+fn with_shares(check: impl FnOnce(&str, &NamedTempFile, &NamedTempFile, i64, i64, i64)) {
+    let dir = tempfile::tempdir().unwrap();
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let other = auth_for(&pg, "outsider");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    let source = group(&base, &owner, "source-team", None);
+    let target = group(&base, &owner, "target-team", None);
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"book","namespace_id":source,"visibility":"private"})),
+        201,
+    );
+    check(
+        &base,
+        &owner,
+        &other,
+        source,
+        target,
+        project["id"].as_i64().unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn access_request_queues_resolve_an_authorized_source() {
+    with_shares(|base, owner, other, source, _, project| {
+        for scope in [format!("groups/{source}"), format!("projects/{project}")] {
+            let route = format!("/api/v4/{scope}/access_requests");
+            api(base, &route, other, "GET", None, 404);
+            for _ in 0..2 {
+                assert_eq!(api(base, &route, owner, "GET", None, 200), json!([]));
+            }
+        }
+    });
+}
+
+fn invite(base: &str, owner: &NamedTempFile, scope: &str, target: i64) {
+    api(
+        base,
+        &format!("/api/v4/{scope}/share"),
+        owner,
+        "POST",
+        Some(json!({"group_id":target,"group_access":20})),
+        201,
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_ancestors_only_include_shares_on_request() {
+    with_shares(|base, owner, other, source, target, project| {
+        let path = format!("/api/v4/projects/{project}/groups");
+        let groups = |filter: &str| api(base, &format!("{path}{filter}"), owner, "GET", None, 200);
+        api(base, &path, other, "GET", None, 404);
+        assert_eq!(groups("")[0]["id"], source);
+        assert_eq!(groups("?search=absent"), json!([]));
+        invite(base, owner, &format!("projects/{project}"), target);
+        assert_eq!(groups("").as_array().unwrap().len(), 1);
+        let all = groups("?with_shared=true");
+        assert_eq!(all.as_array().unwrap().len(), 2);
+        assert_eq!(all[1]["id"], target);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_invitations_cap_member_grants_and_revoke_them_on_both_sides() {
+    with_shares(|base, owner, other, source, target, project| {
+        let get = |path: &str| api(base, path, owner, "GET", None, 200);
+        let user = api(base, "/api/v4/user", other, "GET", None, 200);
+        api(
+            base,
+            &format!("/api/v4/groups/{target}/members"),
+            owner,
+            "POST",
+            Some(json!({"user_id":user["id"],"access_level":30})),
+            201,
+        );
+        let invited = format!("/api/v4/groups/{source}/invited_groups");
+        let received = format!("/api/v4/groups/{target}/groups/shared");
+        let project_path = format!("/api/v4/projects/{project}");
+        assert_eq!(get(&invited), json!([]));
+        assert_eq!(get(&received), json!([]));
+        api(base, &project_path, other, "GET", None, 404);
+        invite(base, owner, &format!("groups/{source}"), target);
+        assert_eq!(get(&invited)[0]["id"], target);
+        assert_eq!(get(&received)[0]["id"], source);
+        assert_eq!(
+            get(&format!("/api/v4/groups/{source}"))["shared_with_groups"][0]["group_access_level"],
+            20
+        );
+        api(base, &project_path, other, "GET", None, 200);
+        let source_path = format!("/api/v4/groups/{source}");
+        assert_eq!(
+            api(base, &source_path, other, "GET", None, 200)["access_level"],
+            20
+        );
+        let delete = format!("{source_path}/share/{target}");
+        api(base, &delete, other, "DELETE", None, 403);
+        api(base, &delete, owner, "DELETE", None, 204);
+        assert_eq!(get(&invited), json!([]));
+        assert_eq!(get(&received), json!([]));
+        api(base, &project_path, other, "GET", None, 404);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_invitations_track_current_direct_links() {
+    with_shares(|base, owner, other, _, target, project| {
+        let path = format!("/api/v4/projects/{project}/invited_groups");
+        let list = |filter: &str| api(base, &format!("{path}{filter}"), owner, "GET", None, 200);
+        api(base, &path, other, "GET", None, 404);
+        assert_eq!(list(""), json!([]));
+        invite(base, owner, &format!("projects/{project}"), target);
+        assert_eq!(list("")[0]["id"], target);
+        assert_eq!(list("?search=target-team")[0]["id"], target);
+        assert_eq!(list("?search=source-team"), json!([]));
+        api(
+            base,
+            &format!("/api/v4/projects/{project}/share/{target}"),
+            owner,
+            "DELETE",
+            None,
+            204,
+        );
+        assert_eq!(list(""), json!([]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn receiving_owner_can_remove_a_shared_project() {
+    with_shares(|base, owner, other, _, target, project| {
+        let path = format!("/api/v4/groups/{target}/shared_projects/{project}");
+        let get = |url: &str| api(base, url, owner, "GET", None, 200);
+        let shared = format!("/api/v4/groups/{target}/projects/shared");
+        invite(base, owner, &format!("projects/{project}"), target);
+        api(base, &path, other, "DELETE", None, 404);
+        assert_eq!(get(&shared)[0]["id"], project);
+        api(base, &path, owner, "DELETE", None, 204);
+        assert_eq!(get(&shared), json!([]));
+        assert_eq!(
+            get(&format!("/api/v4/projects/{project}"))["shared_with_groups"],
+            json!([])
+        );
+        api(base, &path, owner, "DELETE", None, 404);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_share_destinations_filter_unavailable_and_linked_groups() {
+    with_shares(|base, owner, other, _, target, project| {
+        group(base, other, "private-team", None);
+        let path = format!("/api/v4/projects/{project}/share_locations");
+        let list = |search: &str| {
+            api(
+                base,
+                &format!("{path}?search={search}"),
+                owner,
+                "GET",
+                None,
+                200,
+            )
+        };
+        api(base, &path, other, "GET", None, 404);
+        assert_eq!(list("target-team")[0]["id"], target);
+        for search in ["absent", "source-team", "private-team"] {
+            assert_eq!(list(search), json!([]));
+        }
+        invite(base, owner, &format!("projects/{project}"), target);
+        assert_eq!(list("target-team"), json!([]));
+    });
+}

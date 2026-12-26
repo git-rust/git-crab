@@ -6,10 +6,10 @@ use crate::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::{Path, State},
+    extract::{OriginalUri, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .route("/projects/{id}/starrers", get(starrers))
+        .route("/projects/{id}/statistics", get(fetch_statistics))
         .route("/projects/{id}/star", post(star).layer(Extension(true)))
         .route("/projects/{id}/unstar", post(star).layer(Extension(false)))
 }
@@ -313,4 +315,83 @@ pub(super) async fn set_star(app: &App, actor: &str, project: Uuid, add: bool) -
         .rows_affected();
     tx.commit().await.map_err(internal)?;
     Ok(updated != 0)
+}
+
+#[derive(serde::Deserialize)]
+struct StarQuery {
+    #[serde(flatten)]
+    pagination: super::Pagination,
+    search: Option<String>,
+}
+
+async fn starrers(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    OriginalUri(uri): OriginalUri,
+    Query(q): Query<StarQuery>,
+) -> WebResult<Response> {
+    let viewer = super::viewer(&app, &headers).await?;
+    let page = q.pagination.validate()?;
+    let mut tx = super::issues::snapshot(&app.db).await?;
+    let project =
+        super::find_from_connection(&mut *tx, &viewer, &id, super::VISIBLE_PROJECTS).await?;
+    const FILTER: &str = "FROM project_stars s JOIN accounts u USING(username)
+        WHERE s.project_id=$1 AND NOT u.blocked
+        AND (u.username=$2 OR NOT coalesce((u.profile_details->>'private_profile')::boolean,false))
+        AND (strpos(lower(u.username),lower($3))>0 OR strpos(lower(u.display_name),lower($3))>0)";
+    let search = q.search.as_deref().unwrap_or_default();
+    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {FILTER}"))
+        .bind(project.id)
+        .bind(&viewer)
+        .bind(search)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+    type Star = (i64, String, String, Option<DateTime<Utc>>);
+    let stars: Vec<Star> = sqlx::query_as(&format!(
+        "SELECT u.api_id,u.username,coalesce(u.display_name,u.username),s.starred_since {FILTER}
+        ORDER BY s.starred_since DESC NULLS LAST,u.api_id LIMIT $4 OFFSET $5"
+    ))
+    .bind(project.id)
+    .bind(&viewer)
+    .bind(search)
+    .bind(i64::from(page.size))
+    .bind(page.offset() as i64)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    let rows = stars
+        .into_iter()
+        .map(|(id, username, name, since)| {
+            let mut user = super::profiles::basic(&app, id, &username);
+            user["name"] = json!(name);
+            json!({"user":user,"starred_since":since})
+        })
+        .collect();
+    page.response(&app.origin, &uri, rows, total as u64)
+}
+
+async fn fetch_statistics(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> WebResult<Json<Value>> {
+    let (project, _repo) = super::repository(&app, &headers, &id).await?;
+    let days: Vec<(chrono::NaiveDate, i64)> = sqlx::query_as(
+        "SELECT day,fetches FROM project_daily_fetches WHERE project_id=$1
+         AND day BETWEEN (now() AT TIME ZONE 'UTC')::date-29 AND (now() AT TIME ZONE 'UTC')::date
+         ORDER BY day DESC",
+    )
+    .bind(project.id)
+    .fetch_all(&app.db)
+    .await
+    .map_err(internal)?;
+    let total: i64 = days.iter().map(|(_, n)| n).sum();
+    let rows = days
+        .into_iter()
+        .map(|(date, count)| json!({"date":date,"count":count}))
+        .collect::<Vec<_>>();
+    Ok(Json(json!({"fetches":{"total":total,"days":rows}})))
 }

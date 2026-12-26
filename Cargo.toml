@@ -7,7 +7,7 @@ resolver = "3"
 [package]
 name = "forge-server"
 default-run = "forge-server"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition = "2024"
 publish = false
 description = "GitCrab, a self-hosted Git server"

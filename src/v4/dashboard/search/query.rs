@@ -35,6 +35,10 @@ const REVIEWS: &str = "
         r.author,r.created_at,r.updated_at,false AS confidential,false AS is_closed
     FROM visible v JOIN reviews r ON r.project_id=v.id
     WHERE forge_repository_code_readable(v.id,$1) AND forge_merge_requests_available(v.id,$1)
+      AND (nullif($6::text,'') IS NULL OR r.source_branch=$6)
+      AND (nullif($7::text,'') IS NULL OR r.target_branch=$7)
+      AND (nullif($8::text,'') IS NULL OR r.source_branch<>$8)
+      AND (nullif($9::text,'') IS NULL OR r.target_branch<>$9)
       AND (strpos(lower(r.title),lower($2))>0 OR strpos(lower(r.description),lower($2))>0)";
 const MILESTONES: &str = "
     SELECT m.id,m.iid,m.title,left(m.description,320) AS description,
@@ -131,7 +135,12 @@ impl Params {
             .bind(self.group_id)
             .bind(self.project_id)
             .bind(self.include_archived.unwrap_or_default());
-        if scope == Scope::WorkItems {
+        if scope == Scope::MergeRequests {
+            q.bind(&self.source_branch)
+                .bind(&self.target_branch)
+                .bind(&self.not_source_branch)
+                .bind(&self.not_target_branch)
+        } else if scope == Scope::WorkItems {
             q.bind(
                 self.state
                     .as_deref()
@@ -183,9 +192,9 @@ impl Params {
                 }),
             );
             predicate = if state == "opened" {
-                "WHERE NOT id=ANY($6)"
+                "WHERE NOT id=ANY($10)"
             } else {
-                "WHERE id=ANY($6)"
+                "WHERE id=ANY($10)"
             };
         }
         let order = match scope {

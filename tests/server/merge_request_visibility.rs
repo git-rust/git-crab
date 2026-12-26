@@ -549,6 +549,23 @@ fn project_merge_request_visibility_controls_direct_and_related_reads() {
         sidebar_namespace(&base, owner, full_path)["sidebar"]["openMergeRequestsCount"],
         1
     );
+    // first: 1 ensures ordering is applied before cursor pagination. Only the
+    // older request has a vote and only the newer request has a closing date.
+    post(&format!("{target}/award_emoji"), json!({"name":"thumbsup"}));
+    for (sort, first) in [
+        ("POPULARITY_DESC", &mr),
+        ("POPULARITY_ASC", &authored),
+        ("CLOSED_AT_ASC", &authored),
+        ("CLOSED_AT_DESC", &authored),
+    ] {
+        let sorted = merge_request_list(&base, reporter, json!({"fullPath":full_path,"sort":sort}));
+        assert_eq!(sorted["mergeRequests"]["count"], 2);
+        assert_eq!(
+            sorted["mergeRequests"]["nodes"][0]["iid"],
+            first["iid"].to_string(),
+            "{sort}"
+        );
+    }
     let list = merge_request_list(&base, reporter, json!({"fullPath":full_path,"limit":1}));
     assert_eq!(list["opened"]["count"], 1);
     assert_eq!(list["closed"]["count"], 1);

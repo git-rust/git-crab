@@ -156,7 +156,9 @@ impl Release {
                 id: ID(format!("gid://gitlab/Releases::Link/{}", link["id"])),
                 name: string(link, "name")?,
                 url: string(link, "url")?,
-                direct_asset_path: link["direct_asset_path"].as_str().map(str::to_owned),
+                direct_asset_path: link["id"]
+                    .as_i64()
+                    .and_then(|id| row.paths.get(&id).cloned()),
                 direct_asset_url: link["direct_asset_url"].as_str().map(str::to_owned),
                 link_type: string(link, "link_type")?.to_ascii_uppercase(),
             });

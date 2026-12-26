@@ -672,9 +672,12 @@ async fn play(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, number)): Path<(String, i64)>,
-) -> WebResult<StatusCode> {
+) -> WebResult<impl IntoResponse> {
     play_for_project(&app, &headers, &id, number).await?;
-    Ok(StatusCode::CREATED)
+    Ok((
+        StatusCode::CREATED,
+        axum::Json(json!({"message":"201 Created"})),
+    ))
 }
 
 pub(super) async fn play_for_project(

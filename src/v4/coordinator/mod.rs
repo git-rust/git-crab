@@ -32,6 +32,7 @@ pub(super) fn routes() -> Router<App> {
 
 #[derive(FromRow)]
 struct Assignment {
+    resource_group_id: Option<i64>,
     id: i64,
     pipeline_id: i64,
     pipeline_iid: i64,
@@ -344,7 +345,7 @@ async fn claim(
         WHERE r.id=$1 AND NOT r.paused AND (r.access_level='not_protected' OR c.protected_ref)
         AND NOT EXISTS(SELECT FROM accounts WHERE username=c.actor AND blocked)
         AND c.status IN ('pending','running') AND EXISTS(
-        SELECT FROM ci_jobs j WHERE j.pipeline_id=c.id AND j.status='pending' AND j.bridge_includes IS NULL AND j.tags<@r.tags
+        SELECT FROM ci_jobs j WHERE j.pipeline_id=c.id AND j.status='pending' AND j.bridge_includes IS NULL AND j.tags<@r.tags AND ci_resource_available(j.resource_group_id,j.pipeline_id)
         AND NOT EXISTS(SELECT FROM accounts WHERE username=j.retry_actor AND blocked)
         AND (r.run_untagged OR cardinality(j.tags)>0)) ORDER BY c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED")
         .bind(runner).fetch_optional(&mut *tx).await.map_err(internal)?;
@@ -352,7 +353,7 @@ async fn claim(
         tx.commit().await.map_err(internal)?;
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
-    let job:Assignment=sqlx::query_as("SELECT j.id,c.id pipeline_id,c.iid pipeline_iid,p.id project_uuid,c.checkout_id receipt,c.source,c.merge_request_ref,c.merge_request_variables,c.open_merge_requests,c.schedule_id,c.tag,c.protected_ref,j.yaml_variables,j.cross_pipeline_needs,j.image,j.environment,p.api_id project_id,u.api_id user_id,
+    let job:Option<Assignment>=sqlx::query_as("SELECT j.resource_group_id,j.id,c.id pipeline_id,c.iid pipeline_iid,p.id project_uuid,c.checkout_id receipt,c.source,c.merge_request_ref,c.merge_request_variables,c.open_merge_requests,c.schedule_id,c.tag,c.protected_ref,j.yaml_variables,j.cross_pipeline_needs,j.image,j.environment,p.api_id project_id,u.api_id user_id,
         e.id environment_id,e.slug environment_slug,e.external_url environment_url,e.tier environment_tier,
         j.node_index,j.node_total,j.manual_job,j.job_input_spec<>'[]'::jsonb AS has_inputs,
         coalesce(cardinality(j.allow_failure_exit_codes),0)>0 AS return_exit_code,
@@ -364,9 +365,20 @@ async fn claim(
         FROM ci_jobs j JOIN ci_pipelines c ON j.pipeline_id=c.id JOIN projects p ON p.id=c.project_id JOIN accounts u ON u.username=coalesce(j.retry_actor,c.actor)
         JOIN namespaces n ON n.id=p.namespace_id JOIN ci_project_runners r ON r.id=$2
         LEFT JOIN ci_environments e ON e.id=j.environment_id AND e.project_id=c.project_id
-        WHERE c.id=$1 AND j.status='pending' AND j.bridge_includes IS NULL AND j.tags<@r.tags AND NOT u.blocked
+        WHERE c.id=$1 AND j.status='pending' AND j.bridge_includes IS NULL AND j.tags<@r.tags AND ci_resource_available(j.resource_group_id,j.pipeline_id) AND NOT u.blocked
         AND (r.run_untagged OR cardinality(j.tags)>0) AND (r.access_level='not_protected' OR c.protected_ref)
-        ORDER BY j.id LIMIT 1 FOR UPDATE OF j").bind(pipeline).bind(runner).fetch_one(&mut *tx).await.map_err(internal)?;
+        ORDER BY j.id LIMIT 1 FOR UPDATE OF j").bind(pipeline).bind(runner).fetch_optional(&mut *tx).await.map_err(internal)?;
+    let Some(job) = job else {
+        tx.commit().await.map_err(internal)?;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    if !crate::ci::lock_resource(&mut tx, job.resource_group_id, pipeline)
+        .await
+        .map_err(internal)?
+    {
+        tx.commit().await.map_err(internal)?;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let token = format!(
         "glcbt-{}{}",
         Uuid::new_v4().simple(),

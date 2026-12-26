@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 pub(crate) const CONTENT_CONFLICT: &str =
     "Merge conflict; resolve it on the source branch and push the resolution";
-const CLOSED_AT_PREFIX: &str = "forge-closed-at:";
+pub(crate) const CLOSED_AT_PREFIX: &str = "forge-closed-at:";
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Review {
@@ -580,6 +580,17 @@ async fn insert_record(
         .await
         .map_err(internal)?;
     q.metadata.apply(conn, repo.id, iid, &repo.actor).await?;
+    if q.metadata.requested() || milestone.is_some() {
+        crate::v4::resource_events::Assignments::default()
+            .record(
+                conn,
+                crate::v4::metadata::Kind::Review,
+                repo.id,
+                iid,
+                &repo.actor,
+            )
+            .await?;
+    }
     crate::v4::notifications::created(
         conn,
         repo.id,
@@ -1459,6 +1470,47 @@ async fn clean_merge_tree(repo: &Repo, tips: &Revisions) -> WebResult<String> {
     };
     Ok(tree)
 }
+// Keep previews in the server-owned namespace. A read must never move a
+// branch, publish a merge receipt, or trigger the push hooks.
+pub(crate) async fn preview(repo: &Repo, review: &Review, tips: &Revisions) -> WebResult<String> {
+    let id = review.id;
+    let reference = format!("refs/forge/merge-previews/{id}");
+    let target = format!("refs/heads/{}", review.target_branch);
+    let source = review.source_ref();
+    let Revisions { base, head } = tips;
+    let cached = if let Some(sha) = object(repo, &reference).await? {
+        let parents = repo
+            .read(&["show", "-s", "--format=%P", &sha, "--"], 256)
+            .await?;
+        (parents == format!("{base} {head}\n").as_bytes()).then_some(sha)
+    } else {
+        None
+    };
+    let (sha, action) = if let Some(sha) = cached {
+        (sha, "verify")
+    } else {
+        let tree = clean_merge_tree(repo, tips)
+            .await
+            .map_err(|error| match error {
+                WebError(StatusCode::CONFLICT, message) => {
+                    WebError(StatusCode::BAD_REQUEST, message)
+                }
+                other => other,
+            })?;
+        (
+            write_commit(repo, &tree, &[base, head], None, &review.title).await?,
+            "update",
+        )
+    };
+    let transaction = format!(
+        "start\nverify refs/forge/closed/{id}\nverify refs/forge/merged/{id}/head\nverify {target} {base}\nverify {source} {head}\n{action} {reference} {sha}\nprepare\ncommit\n"
+    );
+    if !ref_transaction(repo, &transaction).await? {
+        return Err(conflict());
+    }
+    Ok(sha)
+}
+
 async fn write_commit(
     repo: &Repo,
     tree: &str,
@@ -1486,6 +1538,36 @@ async fn write_commit(
         .map_err(internal)?
         .trim()
         .to_owned())
+}
+
+pub(crate) async fn release_refs(repo: &Repo, id: Uuid) -> WebResult<()> {
+    let refs = repo
+        .read(
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                &format!("refs/forge/merge-previews/{id}"),
+                &format!("refs/forge/closed/{id}"),
+                &format!("refs/forge/merge-generations/{id}"),
+                &format!("refs/forge/merged/{id}/"),
+                &format!("refs/forge/review-diffs/{id}/"),
+                &review_sources::reference(id),
+            ],
+            crate::repository::LIST_LIMIT,
+        )
+        .await?;
+    if refs.is_empty() {
+        return Ok(());
+    }
+    let mut transaction = String::from("start\n");
+    for line in std::str::from_utf8(&refs).map_err(internal)?.lines() {
+        transaction.push_str(&format!("delete {line}\n"));
+    }
+    transaction.push_str("prepare\ncommit\n");
+    if !ref_transaction(repo, &transaction).await? {
+        return Err(conflict());
+    }
+    Ok(())
 }
 
 pub(crate) async fn ref_transaction(repo: &Repo, transaction: &str) -> WebResult<bool> {
@@ -1991,6 +2073,11 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+    let state = match input.state_event {
+        StateEvent::Close => "closed",
+        StateEvent::Reopen => "reopened",
+    };
+    crate::v4::resource_events::review_state(&mut tx, id, &repo.actor, state).await?;
     crate::v4::notifications::state_change(
         &mut tx,
         repo.id,

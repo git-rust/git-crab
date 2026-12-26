@@ -137,10 +137,11 @@ pub(crate) fn snippet_number(repo: &str) -> Option<i64> {
     name.parse::<i64>().ok().filter(|id| *id > 0)
 }
 
-async fn spool(body: Body, limit: u64) -> WebResult<(Stdio, u64)> {
+async fn spool(body: Body, limit: u64) -> WebResult<(Stdio, u64, bool)> {
     let mut file = File::from_std(tempfile::tempfile().map_err(internal)?);
     let mut stream = body.into_data_stream();
     let mut total = 0;
+    let mut prefix = Vec::new();
     while let Some(bytes) = stream.next().await {
         let bytes =
             bytes.map_err(|_| WebError(StatusCode::BAD_REQUEST, "Incomplete request body"))?;
@@ -151,11 +152,16 @@ async fn spool(body: Body, limit: u64) -> WebResult<(Stdio, u64)> {
                 "Request is too large",
             ));
         }
+        prefix.extend_from_slice(&bytes[..bytes.len().min(18 - prefix.len())]);
         file.write_all(&bytes).await.map_err(internal)?;
     }
     file.flush().await.map_err(internal)?;
     file.rewind().await.map_err(internal)?;
-    Ok((Stdio::from(file.into_std().await), total))
+    // Distinguish a pack request from the protocol v2 ls-refs exchange.
+    let fetch = prefix
+        .get(4..)
+        .is_some_and(|p| p.starts_with(b"command=fetch") || p.starts_with(b"want "));
+    Ok((Stdio::from(file.into_std().await), total, fetch))
 }
 
 async fn read_headers(reader: &mut BufReader<ChildStdout>) -> io::Result<(StatusCode, HeaderMap)> {
@@ -340,6 +346,7 @@ async fn transfer(
         command.env("HTTP_GIT_PROTOCOL", protocol);
     }
     let deadline = Instant::now() + IO_TIMEOUT;
+    let mut count_fetch = false;
     if discovery {
         command
             .env("PATH_INFO", format!("{git_path}/info/refs"))
@@ -382,9 +389,10 @@ async fn transfer(
                 "Request is too large",
             ));
         }
-        let (stdin, length) = timeout_at(deadline, spool(body, app.max_git_request_bytes))
+        let (stdin, length, fetch) = timeout_at(deadline, spool(body, app.max_git_request_bytes))
             .await
             .map_err(|_| WebError(StatusCode::REQUEST_TIMEOUT, "Upload timed out"))??;
+        count_fetch = fetch && matches!(service, Service::Upload) && !wiki && snippet.is_none();
         command
             .env("PATH_INFO", format!("{git_path}/{}", service.name()))
             .env("CONTENT_TYPE", service.content_type())
@@ -453,6 +461,7 @@ async fn transfer(
         }
         return Ok((status, headers, result).into_response());
     }
+    let db = app.db.clone();
     let stream = async_stream::try_stream! {
         let _permit = permit;
         let _snippet_guard = snippet_guard;
@@ -462,6 +471,14 @@ async fn transfer(
         }
         let exit = timeout_at(deadline, child.wait()).await.map_err(io::Error::other)??;
         if !exit.success() { Err(io::Error::other(format!("git http-backend exited with {exit}")))?; }
+        if count_fetch && status.is_success() {
+            // A statistics outage must not turn a completed fetch into a failed clone.
+            let _=sqlx::query(
+                "INSERT INTO project_daily_fetches(project_id,day,fetches)
+                 VALUES($1,(now() AT TIME ZONE 'UTC')::date,1)
+                 ON CONFLICT(project_id,day) DO UPDATE SET fetches=project_daily_fetches.fetches+1"
+            ).bind(id).execute(&db).await;
+        }
     };
     fn typed(s: impl futures_util::Stream<Item = io::Result<Bytes>> + Send + 'static) -> Body {
         Body::from_stream(s)

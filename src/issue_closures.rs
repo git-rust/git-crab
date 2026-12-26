@@ -3,10 +3,35 @@ use crate::{
     access::{Permission, WebResult, internal},
     repository::Repo,
 };
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use regex::Regex;
 use sqlx::PgPool;
 use std::{collections::BTreeSet, sync::LazyLock, time::Duration};
 use uuid::Uuid;
+
+pub(crate) fn mentioned(markdown: &str) -> Vec<i64> {
+    // Match local references only. In particular, do not resolve another/project#N
+    // as issue N in the target project.
+    static LOCAL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:^|[^\w./-])#([1-9][0-9]*)\b").unwrap());
+    let mut ids = Vec::new();
+    let mut code = false;
+    for event in Parser::new(markdown) {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code = true,
+            Event::End(TagEnd::CodeBlock) => code = false,
+            Event::Text(text) if !code => {
+                ids.extend(
+                    LOCAL
+                        .captures_iter(&text)
+                        .filter_map(|m| m[1].parse::<i64>().ok()),
+                );
+            }
+            _ => {}
+        }
+    }
+    ids
+}
 
 pub fn references(description: &str) -> Vec<i64> {
     static CLAUSE: LazyLock<Regex> = LazyLock::new(|| {
@@ -153,6 +178,7 @@ pub async fn settle(app: &App, repo: &Repo, review: Uuid) -> WebResult<()> {
                 ON CONFLICT(review_id,action) DO NOTHING RETURNING actor")
                 .bind(winner).bind(review).fetch_optional(&mut *tx).await.map_err(internal)?;
             if let Some(actor) = actor {
+                crate::v4::resource_events::review_state(&mut tx, review, &actor, "merged").await?;
                 crate::reviews::webhook::enqueue(
                     app,
                     &mut tx,

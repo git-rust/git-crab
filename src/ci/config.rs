@@ -208,6 +208,7 @@ struct JobConfig {
     dependencies: Option<Vec<String>>,
     #[serde(default, deserialize_with = "super::needs::deserialize_optional")]
     needs: Option<Vec<super::needs::Need>>,
+    resource_group: Option<String>,
     environment: Option<super::environment::Definition>,
 }
 
@@ -480,7 +481,7 @@ pub(super) fn has_rules(root: &Mapping) -> bool {
 pub(super) fn needs_context(root: &Mapping) -> bool {
     has_rules(root)
         || root.values().any(|job| {
-            ["environment", "only", "except"]
+            ["environment", "resource_group", "only", "except"]
                 .iter()
                 .any(|key| job.get(*key).is_some())
         })
@@ -497,6 +498,7 @@ pub(super) struct Job {
     pub allow_failure: bool,
     pub allow_failure_exit_codes: Option<Vec<i32>>,
     pub rule_error: Option<String>,
+    pub resource_group: Option<String>,
     pub environment: Option<super::environment::Environment>,
     pub variables: BTreeMap<String, String>,
     pub job_inputs: super::job_inputs::Specifications,
@@ -697,7 +699,7 @@ pub(super) async fn compile(
         if matches!(name, "include" | "workflow" | "services" | "spec" | "types") {
             bail!("unsupported CI configuration key {name}");
         }
-        let job: JobConfig = yaml_serde::from_value(value)
+        let mut job: JobConfig = yaml_serde::from_value(value)
             .with_context(|| format!("invalid or unsupported configuration for job {name}"))?;
         let job_delay = delayed::job_delay(
             name,
@@ -960,7 +962,7 @@ pub(super) async fn compile(
             .map(super::image::Config::resolve)
             .transpose()?
             .or_else(|| default_image.clone().filter(|_| inherits("image")));
-        let environment = if let Some(definition) = job.environment {
+        let environment = if job.environment.is_some() || job.resource_group.is_some() {
             let available = context
                 .filter(|_| included && rejected.is_none())
                 .map(|context| {
@@ -971,7 +973,15 @@ pub(super) async fn compile(
                     available.extend(context.overrides.clone());
                     available
                 });
-            Some(definition.resolve(available.as_ref())?)
+            let environment = job
+                .environment
+                .map(|definition| definition.resolve(available.as_ref()))
+                .transpose()?;
+            if let Some(key) = &mut job.resource_group {
+                super::environment::resolve_name(key, available.as_ref())
+                    .context("invalid resource group")?;
+            }
+            environment
         } else {
             None
         };
@@ -1033,6 +1043,7 @@ pub(super) async fn compile(
             run_when,
             allow_failure,
             allow_failure_exit_codes: allow_failure_exit_codes.filter(|_| !allow_failure),
+            resource_group: job.resource_group,
             environment: environment.filter(|_| rule_error.is_none()),
             rule_error,
             variables,
