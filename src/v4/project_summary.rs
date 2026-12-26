@@ -190,7 +190,11 @@ pub(super) async fn page(
         if !simple {
             if p.code_visible() {
                 let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
-                row["empty_repo"] = json!(!repo.has_visible_refs().await?);
+                let empty = !repo.has_visible_refs().await?;
+                row["empty_repo"] = json!(empty);
+                if empty {
+                    row["readme_url"] = Value::Null;
+                }
             }
             row["shared_with_groups"] = shares.remove(&p.id).unwrap_or_else(|| json!([]));
             row["lfs_enabled"] = json!(meta.lfs_enabled);
