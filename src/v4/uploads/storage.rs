@@ -23,14 +23,28 @@ impl Writer {
     ) -> sqlx::Result<Self> {
         let id = sqlx::query_scalar("INSERT INTO project_uploads(project_id,secret,filename,uploaded_by) VALUES($1,$2,$3,$4) RETURNING id")
             .bind(project).bind(secret).bind(name).bind(actor).fetch_one(conn).await?;
-        Ok(Self {
+        Ok(Self::empty(id))
+    }
+    pub(super) async fn group(
+        conn: &mut PgConnection,
+        group: i64,
+        secret: &str,
+        name: &str,
+        actor: &str,
+    ) -> sqlx::Result<Self> {
+        let id = sqlx::query_scalar("INSERT INTO project_uploads(group_id,secret,filename,uploaded_by) VALUES($1,$2,$3,$4) RETURNING id")
+            .bind(group).bind(secret).bind(name).bind(actor).fetch_one(conn).await?;
+        Ok(Self::empty(id))
+    }
+    fn empty(id: i64) -> Self {
+        Self {
             id,
             hash: Sha256::new(),
             size: 0,
             index: 0,
             pending: Vec::with_capacity(CHUNK),
             header: Vec::with_capacity(16),
-        })
+        }
     }
     pub(super) fn fits(&self, more: usize) -> bool {
         more <= LIMIT - self.size

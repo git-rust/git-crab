@@ -72,6 +72,8 @@ mod graphql_projects;
 mod group_lifecycle;
 #[path = "server/group_membership.rs"]
 mod group_membership;
+#[path = "server/group_uploads.rs"]
+mod group_uploads;
 #[path = "server/guest_membership.rs"]
 mod guest_membership;
 #[path = "server/import_accounts.rs"]
