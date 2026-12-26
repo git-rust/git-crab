@@ -289,8 +289,8 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
     let pending=sql(&db,"INSERT INTO pipeline_webhook_deliveries(hook_id,event_id,payload,event_type)
        SELECT hook_id,gen_random_uuid(),jsonb_set(payload,'{object_attributes,title}','\"Pending private title\"'),event_type
        FROM pipeline_webhook_deliveries RETURNING event_id");
-    sql(&db,"INSERT INTO notification_deliveries(project_id,issue_iid,author,username,event,revision,next_attempt)
-       SELECT id,1,'owner','owner','new_issue',now(),now()+interval '1 day' FROM projects WHERE name='hold'");
+    sql(&db,"INSERT INTO notification_deliveries(project_id,issue_iid,author,username,event,mentioned,revision,next_attempt)
+       SELECT id,1,'owner','owner','new_issue',false,now(),now()+interval '1 day' FROM projects WHERE name='hold'");
     let freeze = || {
         let result = checked(cutover(&db, root).args([
             "freeze",
