@@ -42,6 +42,8 @@ struct Push {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     skip_ci: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    suppress_pipelines: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     skip_ref_webhook: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     webhook_changes: Option<Vec<webhook::RefChange>>,
@@ -230,36 +232,40 @@ async fn process(app: &App, repo: &Repo, path: &Path, event: Push) -> Result<()>
     if inserted != 0
         && let Some(sha) = event.git_commit()
     {
-        crate::ci::on_push(
-            app,
-            &mut tx,
-            repo,
-            crate::ci::Revision {
-                name: &event.branch,
-                before: event.before.as_deref(),
-                sha,
-                actor: &event.actor,
-                tag: event.tag,
-                push_receipt: Some(id),
-                protected: event.protected,
-                merge_request: None,
-                open_merge_requests: None,
-            },
-            event.skip_ci,
-        )
-        .await?;
-        if !event.tag {
-            crate::v4::merge_request_pipeline::on_push(
+        if !event.suppress_pipelines {
+            crate::ci::on_push(
                 app,
                 &mut tx,
                 repo,
-                id,
-                &event.actor,
-                &event.branch,
-                sha,
+                crate::ci::Revision {
+                    name: &event.branch,
+                    before: event.before.as_deref(),
+                    sha,
+                    actor: &event.actor,
+                    tag: event.tag,
+                    push_receipt: Some(id),
+                    protected: event.protected,
+                    merge_request: None,
+                    open_merge_requests: None,
+                },
+                event.skip_ci,
             )
-            .await
-            .map_err(|error| anyhow::anyhow!("create merge request pipeline: {}", error.1))?;
+            .await?;
+            if !event.tag {
+                crate::v4::merge_request_pipeline::on_push(
+                    app,
+                    &mut tx,
+                    repo,
+                    id,
+                    &event.actor,
+                    &event.branch,
+                    sha,
+                )
+                .await
+                .map_err(|error| anyhow::anyhow!("create merge request pipeline: {}", error.1))?;
+            }
+        }
+        if !event.tag {
             for (project, review) in review_targets {
                 let target = Repo::for_import(
                     project,
