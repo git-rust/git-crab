@@ -1,6 +1,7 @@
 """Offline-only checks for the hosted native QA and schema runner."""
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 import tempfile
@@ -30,6 +31,43 @@ def results():
 
 
 class NativeReplay(unittest.TestCase):
+    def test_pinned_dependencies_reject_version_drift_and_bad_download_offline(self):
+        for ruby, bundler, fetch in (("3.4.10", "4.0.19", True), ("3.4.9", "4.0.19", False),
+                                      ("3.4.10", "4.0.18", False)):
+            with self.subTest(ruby=ruby, bundler=bundler), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                for command in ("dirname", "mkdir", "awk", "sha256sum"):
+                    (root / command).symlink_to(shutil.which(command))
+                for name, script in {
+                    "git": """case "$*" in
+                       init*) mkdir -p "$3/qa"
+                            echo "$RUBY" > "$3/.ruby-version"
+                            printf 'BUNDLED WITH\\n   %s\\n' "$BUNDLER" > "$3/qa/Gemfile.lock" ;;
+                       *rev-parse*) echo "$GITHUB_SHA" ;;
+                       esac""",
+                    "curl": 'echo "$*" >> "$RUNNER_TEMP/requests"; echo invalid > "${!#}"',
+                    "tar": 'echo unpacked > "$RUNNER_TEMP/unpacked"',
+                }.items():
+                    (root / name).write_text("#!/bin/bash\n" + script + "\n")
+                    (root / name).chmod(0o700)
+                for name in ("tools/ce/api/schemas.rb", "tools/ce/qa/qa_metadata.rb"):
+                    (root / name).parent.mkdir(parents=True)
+                    (root / name).write_text("fixture")
+                (root / "deploy").mkdir()
+                script = root / "deploy/prepare-ce-qa.sh"
+                shutil.copyfile(Path(__file__).with_name(script.name), script)
+                env = {"PATH": work, "RUNNER_TEMP": work, "GITHUB_SHA": replay.PIN, "GITHUB_REF": "refs/heads/main",
+                       "GITHUB_EVENT_NAME": "workflow_dispatch", "RUBY": ruby, "BUNDLER": bundler}
+                result = subprocess.run(["/bin/bash", script, "native"], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertFalse((root / "unpacked").exists())
+                requests = root / "requests"
+                self.assertEqual(requests.exists(), fetch)
+                if fetch:
+                    self.assertEqual(len(requests.read_text().splitlines()), 1)
+                    self.assertIn("https://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.10.tar.xz ", requests.read_text())
+                    self.assertIn("ruby-3.4.10.tar.xz: FAILED", result.stdout)
+
     def test_exact_paired_slice_and_redacted_expansion(self):
         outcome, passed = replay.summarize(*results())
         self.assertTrue(passed)

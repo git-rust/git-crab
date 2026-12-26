@@ -36,23 +36,15 @@ fi
 cd "$root"
 version_file=source/.ruby-version
 if [[ -f source/qa/.ruby-version ]]; then version_file=source/qa/.ruby-version; fi
-ruby_version=$(<"$version_file")
-ruby_version=${ruby_version#ruby-}
-bundler=$(awk '/^BUNDLED WITH$/ {getline; print $1}' source/qa/Gemfile.lock)
-if [[ -z $bundler ]]; then
-    bundler=$(awk '/^BUNDLED WITH$/ {getline; print $1}' source/Gemfile.lock)
-fi
-[[ $ruby_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+ruby_version=3.4.10
+checksum=6f32ad662baafc228d12030dbcd284f83b034dd4337b300dc84ac74d11a1eb68
+bundler=4.0.19
+upstream_ruby=$(<"$version_file")
+[[ ${upstream_ruby#ruby-} == "$ruby_version" ]]
+[[ $(awk '/^BUNDLED WITH$/ {getline; print $1}' source/qa/Gemfile.lock) == "$bundler" ]]
 archive=ruby-$ruby_version.tar.xz
-fetch=(curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 180)
-"${fetch[@]}" https://cache.ruby-lang.org/pub/ruby/index.txt -o ruby-index
-checksum=$(awk -v file="$archive" '{
-    n=split($1,path,"/")
-    if (path[n] == file)
-        for (i=2; i<=NF; i++) if (length($i)==64 && $i ~ /^[[:xdigit:]]+$/) print $i
-}' ruby-index)
-[[ $checksum =~ ^[0-9a-f]{64}$ ]]
-"${fetch[@]}" "https://cache.ruby-lang.org/pub/ruby/${ruby_version%.*}/$archive" -o "$archive"
+curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 180 \
+    "https://cache.ruby-lang.org/pub/ruby/${ruby_version%.*}/$archive" -o "$archive"
 printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
 tar -xf "$archive"
 (
@@ -63,13 +55,7 @@ tar -xf "$archive"
 ) > build.log 2>&1
 export PATH="$root/ruby/bin:$PATH"
 [[ $(ruby -e 'print RUBY_VERSION') == "$ruby_version" ]]
-if [[ -n $bundler ]]; then
-    [[ $bundler =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-    gem install --no-document --clear-sources --source https://rubygems.org bundler --version "$bundler"
-else
-    # If neither lock prescribes Bundler, use the copy from the verified Ruby release.
-    bundler=$(ruby -rbundler -e 'print Bundler::VERSION')
-fi
+gem install --no-document --clear-sources --source https://rubygems.org bundler --version "$bundler"
 gem install --no-document --clear-sources --source https://rubygems.org json_schemer --version 2.4.0
 ruby -e 'gem "json_schemer", "=2.4.0"; require "json_schemer"'
 cd source/qa
