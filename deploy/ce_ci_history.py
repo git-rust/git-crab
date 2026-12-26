@@ -1,4 +1,5 @@
 """Rehearse one synthetic tag pipeline without executing any runner script."""
+from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -63,6 +64,28 @@ def receipt(source, result, action):
     require(row["action"] == action and row["source_id"] == row["target_id"] == source["id"]
             and row["jobs"] == {str(job["id"]): job["id"]} and result["skipped_junit"] == 0
             and result["skipped_metadata"] == sum(f["type"] == 2 for f in job["artifacts"]))
+
+
+def check_history(source, pipeline, saved_job):
+    """Compare the restored REST records to the CE snapshot, including nullable timestamps."""
+    def instant(value):
+        if value is None:
+            return None
+        require(isinstance(value, str))
+        date = datetime.fromisoformat(value)
+        require(date.tzinfo is not None)
+        return date
+
+    job, = source["jobs"]
+    require(pipeline["tag"] is True and saved_job["tag"] is True)
+    for key in ("project_id", "id", "iid", "sha", "ref", "status"):
+        require(source[key] == pipeline[key] == saved_job["pipeline"][key])
+    for key in ("id", "status", "name", "stage", "ref"):
+        require(saved_job[key] == job[key])
+    for key in ("created_at", "updated_at", "started_at", "finished_at"):
+        require(instant(source[key]) == instant(pipeline[key]))
+    for key in ("created_at", "started_at", "finished_at", "artifacts_expire_at"):
+        require(instant(job[key]) == instant(saved_job[key]))
 
 
 def baseline():
@@ -211,9 +234,8 @@ def target(directory, env, source, archive_id, archive):
                 scope = "/projects/" + project
                 route = scope + f"/pipelines/{source['id']}"
                 saved = wire(base, owner, route)
-                require(all(saved[key] == source[key] for key in ("id", "iid", "sha", "tag", "ref", "status")))
                 saved_job, = wire(base, owner, route + "/jobs")
-                require(saved_job["id"] == job["id"] and saved_job["tag"] is True)
+                check_history(source, saved, saved_job)
                 link = scope + f"/jobs/{job['id']}"
                 for suffix, payload in (("/artifacts", archive), ("/trace", TRACE)):
                     require(wire(base, owner, link + suffix, raw=True) == payload)

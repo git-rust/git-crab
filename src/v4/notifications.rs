@@ -109,13 +109,19 @@ pub(super) async fn subscribed(
 }
 
 /// The sidebar changes only the authenticated reader's own preference.
-/// A Reporter does not need the edit permission used by the REST action.
+/// Bulk updates also require write access and the selected global review ID.
+pub(super) enum ReviewSubscription {
+    Sidebar,
+    Bulk(i64),
+}
+
 pub(super) async fn set_review_subscription(
     app: &App,
     headers: &HeaderMap,
     path: &str,
     iid: i64,
     want: bool,
+    source: ReviewSubscription,
 ) -> WebResult<i64> {
     let (actor, digest) = authenticated_v4(&app.db, headers).await?;
     let mut tx = app.db.begin().await.map_err(internal)?;
@@ -131,17 +137,28 @@ pub(super) async fn set_review_subscription(
     // Transfers lock the project, membership changes lock the account.
     // Recheck the route and visibility after obtaining both locks.
     lock_token(&mut tx, &actor, &digest).await?;
+    let selected = match source {
+        ReviewSubscription::Sidebar => None,
+        ReviewSubscription::Bulk(id) => {
+            super::lifecycle::writable(&mut tx, project.id).await?;
+            Some(id)
+        }
+    };
     let (namespace, name) = path.rsplit_once('/').ok_or_else(missing)?;
     let api_id = sqlx::query_scalar(
         "SELECT r.api_id FROM reviews r
          WHERE r.project_id=$2 AND r.iid=$3 AND forge_thread_visible($1,$2,NULL,$3,NULL)
-           AND forge_project_for_route($4,$5)=$2 FOR KEY SHARE",
+           AND forge_project_for_route($4,$5)=$2
+           AND ($6::bigint IS NULL OR (r.api_id=$6 AND EXISTS(
+               SELECT FROM project_access p WHERE p.id=$2 AND p.actor=$1
+                 AND greatest(p.direct_level,p.group_level)>=30))) FOR KEY SHARE OF r",
     )
     .bind(&actor)
     .bind(project.id)
     .bind(iid)
     .bind(namespace)
     .bind(name)
+    .bind(selected)
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?

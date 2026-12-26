@@ -103,9 +103,19 @@ def exercise(root, env):
                         panel.get_by_role("button", name="Close", exact=True).click()
                     else:
                         page.keyboard.press("Escape")
-                with page.expect_response(lambda r: urlsplit(r.url).path == action) as response:
+                # CE reloads the list immediately on success. Read the actual server
+                # response before navigation discards the browser's network body.
+                results = []
+
+                def capture(route):
+                    reply = route.fetch(max_redirects=0)
+                    results.append((reply.status, reply.json() if reply.status == 200 else None))
+                    route.fulfill(response=reply)
+
+                page.route(base + action, capture, times=1)
+                with page.expect_response(lambda r: urlsplit(r.url).path == action):
                     button.click()
-                assert response.value.status == 204, response.value.status
+                assert results == [(200, {"notice": "2 merge_requests updated"})]
                 expect(panel).not_to_be_visible(timeout=20000)
 
             change(False)

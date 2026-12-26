@@ -187,7 +187,8 @@ pub(super) async fn list(
     let actor = identify_v4(&app.db, &headers).await?;
     let page = query.paging.validate()?;
     let order = match query.order_by.as_deref().unwrap_or("id") {
-        "id" => "api_id",
+        // GitLab's order_options_with_tie_breaker maps created_at to id by default.
+        "id" | "created_at" => "api_id",
         "name" => "coalesce(display_name,username)",
         "username" => "username",
         _ => return Err(bad_request("Unsupported account sort field")),

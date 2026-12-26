@@ -281,6 +281,29 @@ impl Assignment {
         }
         Ok((selected > 0).then_some(selected))
     }
+
+    pub(super) async fn resolve(
+        conn: &mut PgConnection,
+        project: Uuid,
+        kind: super::metadata::Kind,
+        id: i64,
+    ) -> WebResult<(String, String)> {
+        let scope = match kind {
+            super::metadata::Kind::Issue => "project_membership",
+            super::metadata::Kind::Review => "project_access",
+        };
+        sqlx::query_as(&format!(
+            "SELECT a.username,p.role FROM {scope} p
+            JOIN accounts a ON a.username=p.actor WHERE p.id=$1 AND a.api_id=$2 FOR NO KEY UPDATE OF a"
+        ))
+        .bind(project)
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| bad_request("Assignee is not a project member"))
+    }
+
     pub(super) async fn apply(
         &self,
         conn: &mut PgConnection,
@@ -305,20 +328,7 @@ impl Assignment {
             .rows_affected()
                 > 0);
         };
-        let scope = match kind {
-            super::metadata::Kind::Issue => "project_membership",
-            super::metadata::Kind::Review => "project_access",
-        };
-        let (user, role): (String, String) = sqlx::query_as(&format!(
-            "SELECT a.username,p.role FROM {scope} p
-            JOIN accounts a ON a.username=p.actor WHERE p.id=$1 AND a.api_id=$2 FOR NO KEY UPDATE OF a"
-        ))
-        .bind(project)
-        .bind(id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| bad_request("Assignee is not a project member"))?;
+        let (user, role) = Self::resolve(conn, project, kind, id).await?;
         let result=sqlx::query(&format!("INSERT INTO {table}_assignees(project_id,{table}_iid,member_name,owner_name) VALUES($1,$2,$3,$4)
             ON CONFLICT(project_id,{table}_iid) DO UPDATE SET member_name=excluded.member_name,owner_name=excluded.owner_name
             WHERE ({table}_assignees.member_name,{table}_assignees.owner_name) IS DISTINCT FROM (excluded.member_name,excluded.owner_name)"))
