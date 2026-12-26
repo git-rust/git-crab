@@ -87,10 +87,26 @@ test('root contracts compare defaults, wrappers, optional args and deprecation s
     .rows['Query.project'].status, 'match');
 });
 
+test('a shared GraphQL type name does not hide a different return or argument kind', () => {
+  function issue(kind, input) {
+    const state = { name: 'state', type: wrapped('LIST', { name: 'IssueState', kind: input }), defaultValue: null };
+    return snapshot([field('issue', wrapped('NON_NULL', { name: 'Issue', kind }), [state])]);
+  }
+  const diff = rootDiff(issue('OBJECT', 'ENUM'), issue('INTERFACE', 'SCALAR'));
+  const row = diff.rows['Query.issue'];
+  assert.equal(diff.totals.query.matched, 0);
+  assert.deepEqual(row.differences, ['kind', 'state.kind']);
+  assert.equal(row.ce.type, 'Issue!');
+  assert.equal(row.ce.kind, 'OBJECT');
+  assert.equal(row.forge.arguments.state.type, '[IssueState]');
+  assert.equal(row.forge.arguments.state.kind, 'SCALAR');
+});
+
 test('missing introspection, incomplete wrappers and partial responses fail closed', () => {
   const good = snapshot([field('group', scalar('String'))]);
   for (const bad of [{}, { ...good, errors: [{ message: 'denied' }] },
     snapshot([field('group', { kind: 'NON_NULL' })]),
+    snapshot([field('group', { name: 'Group' })]),
     snapshot([field('group', scalar('String')), field('group', scalar('ID'))])]) {
     assert.throws(() => rootDiff(good, bad));
   }
