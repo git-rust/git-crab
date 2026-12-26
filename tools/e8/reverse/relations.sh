@@ -24,7 +24,15 @@ SELECT json_build_object(
  'users',(SELECT json_object_agg(u.username,json_build_object('id',u.id,'namespace',n.id))
           FROM users u JOIN namespaces n ON n.owner_id=u.id AND n.type='User'),
  'keys',(SELECT json_object_agg(title,json_build_object('id',id,'user_id',user_id)) FROM keys),
- 'projects',(SELECT json_object_agg(id,json_build_object('namespace',namespace_id,'own',project_namespace_id)) FROM projects),
+ 'projects',(SELECT json_object_agg(p.id,json_build_object('namespace',p.namespace_id,
+             'own',p.project_namespace_id,'path',r.path))
+          FROM projects p
+          JOIN namespaces parent ON parent.id=p.namespace_id AND parent.type='User'
+          JOIN namespaces child ON child.id=p.project_namespace_id AND child.type='Project'
+              AND child.parent_id=parent.id AND child.path=p.path
+              AND child.organization_id=p.organization_id AND child.visibility_level=p.visibility_level
+          JOIN routes r ON r.source_type='Project' AND r.source_id=p.id
+              AND r.namespace_id=child.id AND r.path=parent.path||'/'||p.path),
  'release',(SELECT json_build_object('id',id,'author',author_id,'project',project_id,'sha',sha) FROM releases),
  'upload',(SELECT json_build_object('id',id,'owner',uploaded_by_user_id,'project',project_id) FROM uploads WHERE id=:'upload' AND model_type='Project'),
  'board',(SELECT json_build_object('id',b.id,'project',b.project_id,'name',b.name) FROM boards b
@@ -50,7 +58,7 @@ jq -ne --slurpfile map "$MAP" --slurpfile g group.map --slurpfile s links.source
    users:[$a.users[] |select($m.users[.name]==$b.users[.name].id)|{source:.,target:$b.users[.name]}],
    keys:[$a.keys[] |select($m.users[.name]==$b.keys[.title].user_id)|{source:.,target:$b.keys[.title].id}],
    projects:[$a.projects[] | . as $row | $m.projects[.uuid] as $p | $b.projects[$p.id|tostring] as $q |
-      select($p.path==$row.path and $p.namespace==$q.namespace and
+      select($p.path==$row.path and $p.namespace==$q.namespace and $q.path==$row.path and
         any($a.users[]; .namespace==$row.namespace and $b.users[.name].namespace==$q.namespace)) |
       {source:$row,target:($p+{project_namespace:$q.own})}],
    linked:[("release","upload","snippet","board","environment","opened","version") as $k |
