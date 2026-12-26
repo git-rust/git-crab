@@ -198,11 +198,8 @@ impl Pipeline {
         );
         let source = self.source_name()?;
         ensure!(
-            !self.tag
-                && terminal(&self.status)
-                && self.trigger_id.is_none()
-                && self.merge_request_id.is_none(),
-            "only terminal pipelines on branches are supported"
+            terminal(&self.status) && self.trigger_id.is_none() && self.merge_request_id.is_none(),
+            "only terminal pipelines on branches and tags are supported"
         );
         ensure!(
             self.parent.is_some() == (source == "parent_pipeline"),
@@ -251,7 +248,7 @@ impl Pipeline {
                     && terminal(&job.status)
                     && job.user_id == self.user_id
                     && job.reference == self.reference
-                    && !job.tag
+                    && job.tag == self.tag
                     && !job.retried
                     && job.erased_at.is_none()
                     && job.failure_reason.is_none()
@@ -293,7 +290,8 @@ impl Pipeline {
     }
 
     async fn verify_git(&self, repo: &Path) -> Result<()> {
-        let reference = format!("refs/heads/{}", self.reference);
+        let namespace = if self.tag { "tags" } else { "heads" };
+        let reference = format!("refs/{namespace}/{}", self.reference);
         ensure!(
             git()
                 .args(["check-ref-format", reference.as_str()])
@@ -301,7 +299,7 @@ impl Pipeline {
                 .await?
                 .status
                 .success(),
-            "invalid source branch ref"
+            "invalid source ref"
         );
         let object = git()
             .arg("--git-dir")
@@ -313,17 +311,38 @@ impl Pipeline {
             object.status.success() && object.stdout == b"commit\n",
             "source pipeline commit is absent"
         );
-        ensure!(
-            git()
+        if self.tag {
+            // An ancestor is insufficient for a tag. Peel annotated tags, and never
+            // resolve against a same-named branch.
+            let output = git()
                 .arg("--git-dir")
                 .arg(repo)
-                .args(["merge-base", "--is-ancestor", &self.sha, &reference])
+                .args([
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    &format!("{reference}^{{commit}}"),
+                ])
                 .output()
-                .await?
-                .status
-                .success(),
-            "source pipeline commit is not reachable from the imported branch"
-        );
+                .await?;
+            ensure!(
+                output.status.success()
+                    && output.stdout.strip_suffix(b"\n") == Some(self.sha.as_bytes()),
+                "source pipeline tag is missing or moved"
+            );
+        } else {
+            ensure!(
+                git()
+                    .arg("--git-dir")
+                    .arg(repo)
+                    .args(["merge-base", "--is-ancestor", &self.sha, &reference])
+                    .output()
+                    .await?
+                    .status
+                    .success(),
+                "source pipeline commit is not reachable from the imported branch"
+            );
+        }
         for trigger in self.jobs.iter().filter_map(|job| job.trigger.as_ref()) {
             let object = format!("{}:{}", self.sha, trigger.include.local);
             let output = git()
@@ -521,6 +540,9 @@ async fn import_pipeline(
     .fetch_optional(&mut *db)
     .await?;
     if let Some(receipt) = receipt {
+        if pipeline.tag {
+            pipeline.verify_git(repo).await?;
+        }
         ensure!(
             receipt.source_digest == digest,
             "source pipeline snapshot changed"
@@ -602,10 +624,10 @@ async fn import_pipeline(
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO ci_pipelines
          (id,iid,project_id,checkout_id,source,sha,before_sha,branch,actor,status,created_at,updated_at,
-          protected_ref,schedule_id,child_depth,imported_history)
+          protected_ref,schedule_id,child_depth,imported_history,tag,history_started_at,history_finished_at)
          OVERRIDING SYSTEM VALUE
          VALUES(coalesce($15,nextval('ci_pipelines_id_seq')),
-                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true)
+                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,$16,$17,$18)
          RETURNING id",
     )
     .bind(pipeline.iid)
@@ -623,6 +645,9 @@ async fn import_pipeline(
     .bind(schedule_id)
     .bind(i16::from(pipeline.parent.is_some()))
     .bind(options.preserve_source_ids.then_some(pipeline.id))
+    .bind(pipeline.tag)
+    .bind(pipeline.started_at)
+    .bind(pipeline.finished_at)
     .fetch_one(&mut *db)
     .await
     .map_err(|error| conflicting_id(error, "ci_pipelines_pkey", "pipeline", pipeline.id))
@@ -677,10 +702,11 @@ fn child_edges(
             root.parent.is_none()
                 && root.iid < child.iid
                 && root.project_id == child.project_id
+                && root.tag == child.tag
                 && root.reference == child.reference
                 && root.sha == child.sha
                 && root.before_sha == child.before_sha,
-            "historical child must share its root project's branch and commit"
+            "historical child must share its root project's ref and commit"
         );
         ensure!(
             root.jobs

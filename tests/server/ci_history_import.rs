@@ -71,6 +71,19 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let sha = sha.trim();
     let before = String::from_utf8(checked(git().args(["rev-parse", "HEAD^"]))).unwrap();
     let before = before.trim();
+    // The branch and the annotated tag have the same name but different commits.
+    checked(git().args([
+        "-c",
+        "user.name=CI history fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "tag",
+        "-a",
+        "artifact-proof",
+        "-m",
+        "Previous release",
+        before,
+    ]));
     let bundle = root.join("repository.bundle");
     checked(git().args(["bundle", "create"]).arg(&bundle).arg("--all"));
 
@@ -658,7 +671,19 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let mut numeric = pipeline.clone();
     numeric["id"] = json!(81);
     numeric["iid"] = json!(41);
+    numeric["tag"] = json!(true);
+    numeric["sha"] = json!(before);
+    numeric["started_at"] = json!(null);
+    numeric["finished_at"] = json!("2026-01-02T03:04:16Z");
+    numeric["updated_at"] = numeric["finished_at"].clone();
     numeric["jobs"][0]["id"] = json!(91);
+    numeric["jobs"][0]["tag"] = json!(true);
+    numeric["jobs"][0]["artifacts_expire_at"] = json!("2099-01-02T03:04:15Z");
+    numeric["jobs"][0]["artifacts"][0]["expires_at"] = json!("2099-01-02T03:04:15Z");
+    numeric["jobs"][0]["artifacts"]
+        .as_array_mut()
+        .unwrap()
+        .push(asset(99, 2, Some(3), "metadata.gz", b"metadata"));
     let mut other_partition = numeric.clone();
     other_partition["partition_id"] = json!(101);
     other_partition["iid"] = json!(42);
@@ -667,6 +692,14 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         command.arg("--preserve-source-ids");
         command
     };
+    let mut mistaken = numeric.clone();
+    mistaken["sha"] = json!(sha);
+    fs::write(&numeric_snapshot, format!("{mistaken}\n")).unwrap();
+    refused(&mut preserve());
+    mistaken = numeric.clone();
+    mistaken["project_id"] = json!(94);
+    fs::write(&numeric_snapshot, format!("{mistaken}\n")).unwrap();
+    refused(&mut preserve());
     fs::write(&numeric_snapshot, format!("{numeric}\n{other_partition}\n")).unwrap();
     refused(&mut preserve());
     other_partition["id"] = json!(82);
@@ -693,6 +726,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
 
     fs::write(&numeric_snapshot, format!("{numeric}\n")).unwrap();
     let preserved: Value = serde_json::from_slice(&checked(&mut preserve())).unwrap();
+    assert_eq!(preserved["skipped_metadata"], 1);
     assert_eq!(preserved["pipelines"][0]["target_id"], 81);
     assert_eq!(preserved["pipelines"][0]["jobs"]["91"], 91);
     let replayed: Value = serde_json::from_slice(&checked(&mut import(&numeric_snapshot))).unwrap();
@@ -706,18 +740,104 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         "SELECT nextval('ci_pipelines_id_seq'),nextval('ci_jobs_id_seq')",
     ]));
     assert_eq!(std::str::from_utf8(&next).unwrap().trim(), "82|92");
-    let (_app, base) = serve_with_hooks();
-    assert_eq!(
-        json_get(&base, &format!("{project}/pipelines/81"), &reporter_auth)["iid"],
-        41
+    let sql = |statement: &str| {
+        String::from_utf8(checked(Command::new("psql").args([
+            "-XAt",
+            "-d",
+            db.dsn.as_str(),
+            "-c",
+            statement,
+        ])))
+        .unwrap()
+        .trim()
+        .to_owned()
+    };
+    let path = repos.join(format!(
+        "{}.git",
+        sql("SELECT id FROM projects WHERE api_id=93")
+    ));
+    let original = String::from_utf8(checked(
+        git()
+            .arg("--git-dir")
+            .arg(&path)
+            .args(["rev-parse", "refs/tags/artifact-proof"]),
+    ))
+    .unwrap();
+    let point_tag = |target: &str| {
+        checked(git().arg("--git-dir").arg(&path).args([
+            "update-ref",
+            "refs/tags/artifact-proof",
+            target,
+        ]));
+    };
+    point_tag(sha);
+    refused(&mut preserve());
+    point_tag(original.trim());
+    checked(&mut preserve());
+    let observe = |base: &str| {
+        let path = format!("{project}/pipelines/81");
+        let run = json_get(base, &path, &reporter_auth);
+        assert_eq!(run["iid"], 41);
+        assert_eq!(run["tag"], true);
+        assert_eq!(run["sha"], before);
+        assert_eq!(run["status"], "success");
+        assert!(run["started_at"].is_null());
+        assert!(
+            run["finished_at"]
+                .as_str()
+                .unwrap()
+                .starts_with("2026-01-02T03:04:16")
+        );
+        let jobs = json_get(base, &format!("{path}/jobs"), &reporter_auth);
+        assert_eq!(jobs.as_array().unwrap().len(), 1);
+        assert_eq!(jobs[0]["id"], 91);
+        assert_eq!(jobs[0]["tag"], true);
+        assert!(
+            jobs[0]["artifacts_expire_at"]
+                .as_str()
+                .unwrap()
+                .starts_with("2099-01-02")
+        );
+        for (suffix, bytes) in [
+            ("artifacts", archive.as_slice()),
+            ("artifacts?file_type=junit", junit.as_slice()),
+            ("trace", trace.as_slice()),
+        ] {
+            let url = format!("{project}/jobs/91/{suffix}");
+            assert_eq!(download(base, &url, &reporter_auth, 200), bytes);
+            download(base, &url, &outsider, 404);
+        }
+        for url in [format!("{project}/jobs/91/retry"), format!("{path}/retry")] {
+            assert_eq!(request(base, &url, &["-H", &owner, "-X", "POST"]).0, 403);
+        }
+    };
+    let count = "SELECT (SELECT count(*) FROM ci_jobs WHERE pipeline_id=81),
+        (SELECT count(*) FROM pipeline_webhook_deliveries),
+        (SELECT count(*) FROM integration_deliveries)";
+    assert_eq!(sql(count), "1|0|0");
+    let (app, base) = serve_with_hooks();
+    observe(&base);
+    drop(app);
+    assert_eq!(sql(count), "1|0|0");
+    let snapshot = root.join("backup");
+    checked(
+        db.forge()
+            .args(["backup", "--repos"])
+            .arg(&repos)
+            .arg("--destination")
+            .arg(&snapshot),
     );
-    assert_eq!(
-        download(
-            &base,
-            &format!("{project}/jobs/91/trace"),
-            &reporter_auth,
-            200
-        ),
-        trace
+    let fresh = root.join("fresh");
+    fs::create_dir(&fresh).unwrap();
+    let restored = Postgres::start(&fresh);
+    checked(
+        restored
+            .forge()
+            .args(["restore", "--source"])
+            .arg(snapshot)
+            .arg("--repos")
+            .arg(fresh.join("repos")),
     );
+    let (_app, base) = serve(restored.forge(), &fresh);
+    observe(&base);
 }

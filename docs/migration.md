@@ -512,9 +512,9 @@ PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 -v pipeline_id=5 \
 
 Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. A trace can reside in `builds.tar.gz` before archival. Use an archived trace from `artifacts.tar.gz` for import. Stage each file as `<artifact ID>.bin`. Supported payloads include ZIP archives and gzip JUnit reports up to 16 MiB each, plus archived traces up to 8 MiB. Check the report for skipped metadata and unsupported files.
 
-- Select completed branch pipelines from `api`, `push` or `schedule` and finished jobs. Require the commit to be reachable from the imported branch.
+- Select completed branch or tag pipelines from `api`, `push` or `schedule` and finished jobs. Require the commit to be reachable from the imported branch. A tag must resolve to that exact commit, including on replay. A branch of the same name cannot substitute for a tag.
 - For scheduled history, import the schedule first with `import-ci-schedules`, the same source instance and project, and the user map. Use full branch or tag refs and `raw=false` for schedule variables. GitCrab creates disabled schedules. A missing or deleted schedule mapping blocks the initial history import.
-- For parent and child pipelines, omit `pipeline_id` and export both records together. Keep `parent` and the bridge's local include path. The importer supports one child level, one bridge link and one local configuration file on the same project and branch.
+- For parent and child pipelines, omit `pipeline_id` and export both records together. Keep `parent` and the bridge's local include path. The importer supports one child level, one bridge link and one local configuration file on the same project and ref.
 - To preserve original pipeline, job or schedule URLs, add `--preserve-source-ids` to the corresponding history or schedule command. Resolve any ID collisions before continuing.
 
 ```sh
