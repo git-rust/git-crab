@@ -21,6 +21,12 @@ fn private_group_members_include_the_user_profile_url() {
     let members = api.get(&path);
     assert_eq!(members.as_array().unwrap().len(), 1);
     assert_eq!(members[0]["username"], "owner");
+    let owner_avatar = format!("/api/v4/users/{}/avatar", members[0]["id"]);
+    assert_eq!(members[0]["avatar_url"], format!("{base}{owner_avatar}"));
+    assert_eq!(
+        request(&base, &owner_avatar, &["--header", &owner.private]).0,
+        200
+    );
     let child = api.post(
         "/api/v4/groups",
         json!({"name":"Child","path":"child","parent_id":group["id"],"visibility":"private"}),
@@ -31,6 +37,10 @@ fn private_group_members_include_the_user_profile_url() {
     let direct = format!("{path}/{id}");
     let grant = api.post(&path, json!({"user_id":id,"access_level":20}));
     assert_eq!(grant["web_url"], format!("{base}/reader"));
+    assert_eq!(
+        grant["avatar_url"],
+        format!("{base}/api/v4/users/{id}/avatar")
+    );
     outside.expect("GET", &direct, None, 404);
     other.expect("PUT", &direct, Some(json!({"access_level":40})), 403);
     assert_eq!(api.get(&direct), grant);
@@ -46,10 +56,13 @@ fn private_group_members_include_the_user_profile_url() {
         let detail = api.get(&format!("{scope}/all/{id}"));
         assert_eq!(list[0]["web_url"], format!("{base}/reader"));
         assert_eq!(detail["web_url"], list[0]["web_url"]);
+        assert_eq!(list[0]["avatar_url"], grant["avatar_url"]);
+        assert_eq!(detail["avatar_url"], grant["avatar_url"]);
     }
     let updated = api.put(&direct, json!({"access_level":30}));
     assert_eq!(updated["access_level"], 30);
     assert_eq!(updated["web_url"], grant["web_url"]);
+    assert_eq!(updated["avatar_url"], grant["avatar_url"]);
     assert_eq!(api.get(&direct), updated);
     assert_eq!(members[0]["web_url"], format!("{base}/owner"));
 }
