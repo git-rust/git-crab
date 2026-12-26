@@ -637,13 +637,9 @@ impl Fixture {
         }
 
         let ssh = wait_for(10, "SSH listener", || {
-            fs::read_to_string(dir.join("app.log"))
-                .unwrap()
-                .lines()
-                .find_map(|line| line.strip_prefix("SSH listening on "))?
-                .split_whitespace()
-                .next()
-                .map(str::to_owned)
+            let log = fs::read_to_string(dir.join("app.log")).unwrap();
+            let address = crate::listener_address(&log, "SSH listening on ")?;
+            Some(address.to_string())
         });
         let (private, public) = keypair(dir, "readonly");
         let deploy_keys = format!("{PROJECT}/deploy_keys");
