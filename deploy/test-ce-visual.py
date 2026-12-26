@@ -103,6 +103,31 @@ class VisualEvidence(unittest.TestCase):
         self.assertFalse(gaps[1]["measured"])
         self.assertFalse(gaps[2]["same_navigation"])
         self.assertFalse(gaps[3]["forge_passed"])
+        self.assertEqual([gap["forge_check"] for gap in gaps],
+                         ["unknown-render", "no-browser-document", "deep-link-mismatch", "unknown-journey"])
+
+    def test_issue_compares_render_click_and_reopen_without_publishing_private_values(self):
+        with self.change(side="ce") as doc:
+            doc["results"][5].update(result="stock-shell-mismatch", missing=[PRIVATE])
+        with self.change("journeys", "ce") as doc:
+            doc["results"][1].update(result="missing-link-or-content", failed_step=PRIVATE)
+        with self.change("journeys") as doc:
+            doc["results"][1].update(destination=PRIVATE, deep_link_destination=PRIVATE)
+        view, journey = self.measure()
+        self.assertEqual((view["page"], view["ce_check"], view["forge_check"]),
+                         ("issue", "stock-shell-mismatch", "observed"))
+        self.assertEqual((journey["flow"], journey["ce_check"], journey["forge_check"]),
+                         ("open-issue", "missing-link-or-content", "unexpected-destination"))
+
+    def test_failed_http_status_is_not_a_render_even_when_other_screen_is_missing(self):
+        with self.change(side="ce") as doc:
+            doc["results"][0].pop("image")
+            doc["results"][0].update(result="no-browser-document", status=404)
+        with self.change() as doc:
+            doc["results"][0]["status"] = 503
+        gap, = self.measure()
+        self.assertFalse(gap["ce_rendered"] or gap["forge_rendered"] or gap["measured"])
+        self.assertEqual(gap["forge_check"], "http-error")
 
     def test_link_targets_require_real_fixture_identifiers(self):
         for key in ("issue", "merge_request"):
@@ -154,6 +179,7 @@ class VisualEvidence(unittest.TestCase):
                 gap, = gaps
                 self.assertEqual((gap["viewport"], gap["flow"]), ("mobile", "stock-navigation"))
                 self.assertTrue(gap["ce_passed"] and gap["forge_passed"])
+                self.assertEqual((gap["ce_check"], gap["forge_check"]), ("tree-explicit-heads", "tree"))
                 self.assertFalse(gap["same_navigation"])
             else:
                 self.assertFalse(gaps)

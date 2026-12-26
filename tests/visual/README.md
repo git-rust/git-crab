@@ -12,6 +12,8 @@ The report requires **26 paired views and eight paired journeys**. At 1440 × 90
 
 Inspect the `project` row for each viewport. The log shows render and destination checks, all changed pixels, and the count and percentage where any RGB channel differs by more than 16. Even a single changed pixel fails the exact comparison. Branding, relative dates and avatars are included. A mismatch needs review and is not by itself proof of a regression. Missing, blocked, duplicate or unverified results also fail. This sample covers one project owner and the listed routes. Other roles, projects and pages still require separate verification.
 
+Read `ce_check` and `forge_check` to identify which side missed the expected content, returned an HTTP error or opened the wrong destination. A `deep-link-mismatch` means reopening the copied link changed the destination. For the Repository menu, `tree` and `tree-explicit-heads` distinguish a plain branch URL from one with `ref_type=heads`. Each form can reach the correct branch, but a difference between the two sides still fails the comparison.
+
 Screenshots, diffs, page text, server logs and credentials stay private to the disposable runner. No artifacts are uploaded. Run `python3 -B deploy/test-ce-visual.py` from the checkout for the offline evidence checks. For a private pixel-level investigation with dedicated test instances, use the commands below.
 
 ## Prepare a private local comparison
