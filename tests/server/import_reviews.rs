@@ -697,6 +697,7 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     };
     let discussions = format!("{scope}/merge_requests/15/discussions");
     let url = format!("{discussions}/{address}");
+    assert!(load(&address, true));
     let invalid = [
         load("bad", true),
         load(&nested, true),
@@ -740,6 +741,8 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     assert_eq!(after["notes"][0]["id"], first["notes"][0]["id"]);
     assert_eq!(after["notes"][1]["body"], "Reply");
     assert!(load(&address, false));
+    assert!(!load(&"d".repeat(40), false));
+    assert_eq!(peer.get(&url), after);
     drop(server);
     let (_server, restarted) = serve(db.forge(), root);
     let restarted_api = Api::new(&restarted, &reader);

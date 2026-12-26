@@ -129,7 +129,13 @@ async fn upgrade_preserves_rest_ids_and_disambiguates_legacy_notes() {
     .execute(&mut conn)
     .await
     .unwrap();
+    // Restoring source addresses for new imports must not reassign existing links.
+    let links = "SELECT id,discussion_id FROM review_comment_details ORDER BY id";
+    let before: Vec<(i64, String)> = sqlx::query_as(links).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(before.len(), 2);
     gitcrab_schema::migrator().run(&mut conn).await.unwrap();
+    let after: Vec<(i64, String)> = sqlx::query_as(links).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(after, before);
     let ids: Vec<(i64, i64)> =
         sqlx::query_as("SELECT id,coalesce(legacy_graphql_id,id) FROM review_comments ORDER BY id")
             .fetch_all(&mut conn)
