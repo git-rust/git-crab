@@ -21,6 +21,8 @@ enum Kind {
     IssueNote,
     MergeRequest,
     ReviewNote,
+    Snippet,
+    SnippetNote,
 }
 
 #[derive(Deserialize)]
@@ -38,25 +40,34 @@ impl Kind {
             Self::IssueNote => "issue_note_awards",
             Self::MergeRequest => "review_awards",
             Self::ReviewNote => "review_note_awards",
+            Self::Snippet => "snippet_awards",
+            Self::SnippetNote => "snippet_note_awards",
         }
     }
     fn key(self) -> &'static str {
         match self {
             Self::Issue => "issue_id",
             Self::MergeRequest => "review_id",
-            Self::IssueNote | Self::ReviewNote => "note_id",
+            Self::Snippet => "snippet_id",
+            Self::IssueNote | Self::ReviewNote | Self::SnippetNote => "note_id",
         }
     }
     fn name(self) -> &'static str {
         match self {
             Self::Issue => "Issue",
             Self::MergeRequest => "MergeRequest",
-            Self::IssueNote | Self::ReviewNote => "Note",
+            Self::Snippet => "Snippet",
+            Self::IssueNote | Self::ReviewNote | Self::SnippetNote => "Note",
         }
     }
     async fn context(self, app: &App, actor: String, project: &str) -> WebResult<Context> {
         match self {
             Self::IssueNote => Context::issue_reader_for(app, actor, project).await,
+            Self::Snippet | Self::SnippetNote => {
+                let project =
+                    super::find_from(app, &actor, project, super::VISIBLE_PROJECTS).await?;
+                Context::with_project(actor, project)
+            }
             _ => Context::reader_for(app, actor, project).await,
         }
     }
@@ -76,6 +87,11 @@ impl Kind {
         path: &Target,
     ) -> WebResult<i64> {
         let query = match self {
+            Self::Snippet | Self::SnippetNote => {
+                return super::snippets::award_target(
+                    conn, &ctx.actor, ctx.project.api_id, path.iid, path.note,
+                ).await;
+            }
             Self::Issue => "SELECT id FROM forge_readable_issues($1,$2) WHERE iid=$3",
             Self::IssueNote => "SELECT n.id FROM forge_readable_issues($1,$2) i
                 JOIN issue_notes n ON n.issue_id=i.id WHERE i.iid=$3 AND n.id=$4
@@ -121,6 +137,8 @@ pub(super) fn routes() -> Router<App> {
         ("issues/{iid}/notes/{note}", Kind::IssueNote),
         ("merge_requests/{iid}", Kind::MergeRequest),
         ("merge_requests/{iid}/notes/{note}", Kind::ReviewNote),
+        ("snippets/{iid}", Kind::Snippet),
+        ("snippets/{iid}/notes/{note}", Kind::SnippetNote),
     ] {
         let root = format!("/projects/{{project}}/{segment}/award_emoji");
         router = router
@@ -321,8 +339,8 @@ async fn write_scope(
     let mut tx = app.db.begin().await.map_err(internal)?;
     super::groups::lock_shared(&mut tx).await?;
     super::lifecycle::writable(&mut tx, ctx.project.id).await?;
-    if matches!(kind, Kind::IssueNote) {
-        // Keep project and issue visibility stable through the permission recheck.
+    if matches!(kind, Kind::IssueNote | Kind::Snippet | Kind::SnippetNote) {
+        // Keep project visibility and feature settings stable through the recheck.
         sqlx::query("SELECT FROM projects WHERE id=$1 FOR SHARE")
             .bind(ctx.project.id)
             .fetch_optional(&mut *tx)
@@ -330,13 +348,14 @@ async fn write_scope(
             .map_err(internal)?
             .ok_or_else(missing)?;
     }
-    let table = match kind {
-        Kind::Issue | Kind::IssueNote => "issues",
-        Kind::MergeRequest | Kind::ReviewNote => "reviews",
+    let (table, key) = match kind {
+        Kind::Issue | Kind::IssueNote => ("issues", "iid"),
+        Kind::MergeRequest | Kind::ReviewNote => ("reviews", "iid"),
+        Kind::Snippet | Kind::SnippetNote => ("snippets", "id"),
     };
     // Serialize the per-user and distinct-name limits with reactions on this target.
     sqlx::query(&format!(
-        "SELECT FROM {table} WHERE project_id=$1 AND iid=$2 FOR UPDATE"
+        "SELECT FROM {table} WHERE project_id=$1 AND {key}=$2 FOR UPDATE"
     ))
     .bind(ctx.project.id)
     .bind(path.iid)
@@ -349,6 +368,7 @@ async fn write_scope(
     let notes = match kind {
         Kind::IssueNote => Some("issue_notes"),
         Kind::ReviewNote => Some("review_comments"),
+        Kind::SnippetNote => Some("snippet_notes"),
         _ => None,
     };
     if let Some(notes) = notes {

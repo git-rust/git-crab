@@ -78,3 +78,54 @@ fn issue_comment_reactions_follow_the_parent_and_internal_note_permissions() {
         remove(owner, &parent, &parent_item);
     });
 }
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
+fn snippet_reactions_are_scoped_to_the_snippet_or_its_own_comment() {
+    with_project(|owner, other, project| {
+        let snippets = format!("{project}/snippets");
+        let create = |title: &str| {
+            owner.post(
+                &snippets,
+                json!({
+                    "title":title,"visibility":"private",
+                    "files":[{"file_path":"project.txt","content":"One line"}]
+                }),
+            )
+        };
+        let snippet = create("Project");
+        let another = create("Other");
+        let root = format!("{snippets}/{}", snippet["id"]);
+        let note = owner.post(&format!("{root}/notes"), json!({"body":"Comment"}));
+        let path = format!("{root}/award_emoji");
+        let comment = format!("{root}/notes/{}/award_emoji", note["id"]);
+        let wrong = format!(
+            "{snippets}/{}/notes/{}/award_emoji",
+            another["id"], note["id"]
+        );
+        let item = react(owner, &path, "Snippet", &snippet["id"]);
+        let reply = react(owner, &comment, "Note", &note["id"]);
+        owner.expect("GET", &wrong, None, 404);
+        owner.expect("POST", &wrong, Some(json!({"name":"heart"})), 404);
+        for collection in [&path, &comment] {
+            other.expect("GET", collection, None, 404);
+            other.expect("POST", collection, Some(json!({"name":"heart"})), 404);
+        }
+        let id = other.get("/api/v4/user")["id"].clone();
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":id,"access_level":10}),
+        );
+        assert_eq!(other.get(&item), owner.get(&item));
+        assert_eq!(other.get(&reply), owner.get(&reply));
+        other.expect("DELETE", &item, None, 401);
+        other.expect("DELETE", &reply, None, 401);
+        owner.put(project, json!({"snippets_enabled":false}));
+        owner.expect("GET", &path, None, 403);
+        owner.expect("POST", &comment, Some(json!({"name":"heart"})), 403);
+        owner.put(project, json!({"snippets_enabled":true}));
+        remove(owner, &comment, &reply);
+        assert_eq!(owner.get(&path).as_array().unwrap().len(), 1);
+        remove(owner, &path, &item);
+    });
+}
