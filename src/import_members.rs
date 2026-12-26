@@ -112,12 +112,12 @@ impl Export {
         })
     }
 }
-/// Parse only eligible project grants. Group exports and skipped rows may carry unrelated metadata.
-pub(crate) fn project_created_at(value: Option<&Value>) -> Result<Option<DateTime<Utc>>> {
+/// Parse source timestamps only for eligible mapped grants.
+pub(crate) fn membership_created_at(value: Option<&Value>) -> Result<Option<DateTime<Utc>>> {
     let Some(value) = value else {
         return Ok(None);
     };
-    let invalid = "expected a GitLab project membership creation timestamp";
+    let invalid = "expected a GitLab membership creation timestamp";
     let text = value.as_str().context(invalid)?;
     let instant = DateTime::parse_from_rfc3339(text)
         .context(invalid)?
@@ -207,11 +207,7 @@ impl Batch {
                         source_user,
                         username: user.clone(),
                         access_level: level,
-                        source_created_at: if group {
-                            None
-                        } else {
-                            project_created_at(member.created_at.as_ref())?
-                        },
+                        source_created_at: membership_created_at(member.created_at.as_ref())?,
                         expires_at: member
                             .expires_at
                             .map(serde_json::from_value)
@@ -310,7 +306,8 @@ pub async fn apply(
             .fetch_one(&mut *conn)
             .await?;
     let receipts: Vec<Receipt> = sqlx::query_as(
-        "SELECT source_member,source_container,source_user,username,access_level,expires_at,source_created_at
+        "SELECT source_member,source_container,source_user,username,access_level,expires_at,
+                coalesce(group_source_created_at,source_created_at) AS source_created_at
          FROM gitlab_member_imports WHERE namespace_id=$1 OR project_id=$2",
     )
     .bind(group)
@@ -362,10 +359,12 @@ pub async fn apply(
             continue;
         }
         let added=match target {
-            Target::Group(id)=>sqlx::query("INSERT INTO group_members(namespace_id,username,access_level,expires_at) VALUES($1,$2,$3,$4)
-                 ON CONFLICT(namespace_id,username) DO UPDATE SET access_level=excluded.access_level,expires_at=excluded.expires_at
+            Target::Group(id)=>sqlx::query("INSERT INTO group_members(namespace_id,username,access_level,expires_at,created_at)
+                 VALUES($1,$2,$3,$4,coalesce($5,statement_timestamp()))
+                 ON CONFLICT(namespace_id,username) DO UPDATE SET access_level=excluded.access_level,
+                     expires_at=excluded.expires_at,created_at=excluded.created_at
                  WHERE NOT forge_membership_active(group_members.expires_at)")
-                .bind(id).bind(&name).bind(level).bind(expires_at).execute(&mut *conn).await?,
+                .bind(id).bind(&name).bind(level).bind(expires_at).bind(created_at).execute(&mut *conn).await?,
             Target::Project(id)=>{
                 let role=match level {20=>"reader",30=>"writer",40=>"maintainer",_=>bail!("unsupported project level")};
                 sqlx::query("INSERT INTO members(project_id,username,role,expires_at,created_at)
@@ -379,8 +378,8 @@ pub async fn apply(
         };
         sqlx::query(
             "INSERT INTO gitlab_member_imports(namespace_id,project_id,source_container,
-                source_member,source_user,username,access_level,expires_at,source_created_at)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                source_member,source_user,username,access_level,expires_at,source_created_at,group_source_created_at)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         )
         .bind(group)
         .bind(project)
@@ -390,7 +389,8 @@ pub async fn apply(
         .bind(&name)
         .bind(level)
         .bind(expires_at)
-        .bind(created_at)
+        .bind(project.and(created_at))
+        .bind(group.and(created_at))
         .execute(&mut *conn)
         .await
         .context("record mapped membership; each local account must have one source membership per target")?;

@@ -47,7 +47,7 @@ const LIVE_DIFFERENCES: &str = "
         FROM gitlab_member_imports x JOIN target_projects t ON t.id=x.project_id
         WHERE t.personal_owner IS DISTINCT FROM x.username
         UNION ALL
-        SELECT t.place,x.username,x.access_level,x.expires_at,x.source_created_at
+        SELECT t.place,x.username,x.access_level,x.expires_at,x.group_source_created_at
         FROM gitlab_member_imports x JOIN target_groups t ON t.id=x.namespace_id
         WHERE NOT (t.root AND x.username IS NOT DISTINCT FROM $3)
         UNION ALL
@@ -56,7 +56,7 @@ const LIVE_DIFFERENCES: &str = "
         SELECT t.place,m.username AS holder,forge_project_member_level(m.role) AS level,m.expires_at,m.created_at
         FROM members m JOIN target_projects t ON t.id=m.project_id
         UNION ALL
-        SELECT t.place,m.username,m.access_level,m.expires_at,NULL::timestamptz
+        SELECT t.place,m.username,m.access_level,m.expires_at,m.created_at
         FROM group_members m JOIN target_groups t ON t.id=m.namespace_id
         UNION ALL
         SELECT t.place,'group '||n.full_path,l.group_access,l.expires_at,NULL::timestamptz
@@ -76,7 +76,7 @@ const RECEIPTS: &str = "
     FROM gitlab_member_imports x JOIN projects p ON p.id=x.project_id WHERE p.api_id=ANY($1)
     UNION ALL
     SELECT 'group '||g.source_group,x.source_container,x.source_member,x.source_user,
-           x.username,x.access_level,x.expires_at,x.source_created_at
+           x.username,x.access_level,x.expires_at,x.group_source_created_at
     FROM gitlab_member_imports x JOIN gitlab_group_nodes g USING (namespace_id)
     WHERE g.source_group=ANY($2)
     ORDER BY place,source_member";

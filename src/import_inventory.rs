@@ -169,7 +169,8 @@ async fn audit_members(
         WHERE x.project_id=$1 AND x.source_container=$2").bind(project).bind(source_project).fetch_all(db).await?;
     let receipts: BTreeMap<_, _> = receipts.into_iter().map(|r| (r.source_member, r)).collect();
     for (id, expected) in &source.members {
-        let created_at = crate::import_members::project_created_at(expected.created_at.as_ref())?;
+        let created_at =
+            crate::import_members::membership_created_at(expected.created_at.as_ref())?;
         if expected.expires_at.is_some_and(|day| day <= today) {
             let active = receipts
                 .get(id)
