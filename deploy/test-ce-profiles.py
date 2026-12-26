@@ -174,7 +174,7 @@ class Paired(unittest.TestCase):
         def simulate(counts=(1, 1), code=0, missing=None, mismatch=False):
             calls = []
 
-            def child(row, work, seed, timeout):
+            def child(row, work, seed, timeout, output=None):
                 name = ("ce", "forge")[len(calls)]
                 calls.append((row["name"], work, seed))
                 if name != missing:

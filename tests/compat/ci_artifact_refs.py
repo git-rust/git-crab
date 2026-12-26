@@ -16,6 +16,27 @@ from ci_rules import run_job
 from run import api, disposable_server, smoke
 
 
+def definition(name, runner_tag, marker, failed=False):
+    script_exit = '    - exit 19\n' if failed else ''
+    return f'''
+{name}:
+  stage: build
+  tags: [{runner_tag}]
+  script:
+    - mkdir -p nested
+    - echo {marker} > nested/value.txt
+    - echo {marker}
+{script_exit}  artifacts:
+    paths: [nested/value.txt]
+'''
+
+
+def artifact_ref_path(ref, job, entry=None, recent=False):
+    suffix = '/download' if entry is None else '/raw/' + quote(entry, safe='/')
+    query = urlencode({'job': job, 'search_recent_successful_pipelines': str(recent).lower()})
+    return '/jobs/artifacts/' + quote(ref, safe='/') + suffix + '?' + query
+
+
 def exercise(root, env, base, username, token, args):
     label = 'ci-artifact-ref-' + uuid4().hex[:8]
     branch, hierarchy, tag = label + '/feature', label + '/child', label + '-tag'
@@ -30,7 +51,6 @@ def exercise(root, env, base, username, token, args):
                                           'initialize_with_readme': True}, 201))
     assert project['visibility'] == 'private'
     scope = f"/projects/{project['id']}"
-    archive_scope = scope + '/jobs/artifacts/'
     remote = base + '/' + project['path_with_namespace'] + '.git'
     work = root / 'client'
     smoke.git(env, 'init', '-b', 'main', work)
@@ -44,9 +64,7 @@ def exercise(root, env, base, username, token, args):
         raise AssertionError(reason)
 
     def fetch(ref, job, entry=None, recent=False, etag=None, credential=token):
-        url = base + '/api/v4' + archive_scope + quote(ref, safe='/')
-        url += '/download' if entry is None else '/raw/' + quote(entry, safe='/')
-        url += '?' + urlencode({'job': job, 'search_recent_successful_pipelines': str(recent).lower()})
+        url = base + '/api/v4' + scope + artifact_ref_path(ref, job, entry, recent)
         headers = {'PRIVATE-TOKEN': credential} if credential else {}
         if etag is not None:
             headers['If-None-Match'] = etag
@@ -68,20 +86,6 @@ def exercise(root, env, base, username, token, args):
         assert fetch(ref, job, 'nested/value.txt', recent) == (200, entry_tag, content)
         assert fetch(ref, job, 'nested/value.txt', recent, entry_tag) == (304, entry_tag, b'')
         return tag
-
-    def definition(name, runner_tag, marker, failed=False):
-        script_exit = '    - exit 19\n' if failed else ''
-        return f'''
-{name}:
-  stage: build
-  tags: [{runner_tag}]
-  script:
-    - mkdir -p nested
-    - echo {marker} > nested/value.txt
-    - echo {marker}
-{script_exit}  artifacts:
-    paths: [nested/value.txt]
-'''
 
     with ExitStack() as cleanup:
         refs = set()
