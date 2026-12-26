@@ -115,6 +115,23 @@ class Sampling(unittest.TestCase):
             for side in c.SIDES:
                 self.assertEqual(window.data['database'][side]['lost_samples'], 1)
 
+    def test_signal_at_the_shared_stop_can_follow_both_process_clocks(self):
+        db = {side: SimpleNamespace(stdin=io.BytesIO(), stdout=None) for side in c.SIDES}
+        window = sample.Window(self.budget)
+        # The CE database first fills at the closing boundary, after 61 paired polls.
+        replies = [session()] * (61 * 2) + [session(active=4), session()]
+        with self.clock(), patch.object(sample, 'CG', self.root), patch.object(sample, 'receive', side_effect=replies):
+            elapsed = sample.observe(self.root, window, self.budget, db)
+        self.record['rounds']['B']['load'] = dict(window.data, elapsed_ms=elapsed)
+        for side in c.SIDES:
+            self.report['rounds']['B']['resources']['load'][side]['elapsed_ms'] = elapsed - 1
+        result = c.assess(self.report, self.record, self.record['input_sha256'])
+        self.assertEqual(result['first_saturation'],
+                         {'round': 'B', 'window': 'load', 'signal': 'ce.db_full', 'offset_ms': elapsed})
+        window.data['first_ms']['ce.db_full'] += 1
+        with self.assertRaisesRegex(ValueError, 'signal outside observation window'):
+            c.assess(self.report, self.record, self.record['input_sha256'])
+
     def test_driver_binds_two_local_channels_without_emitting_password_or_sql(self):
         env = self.report['environment']
         for label in 'AB':

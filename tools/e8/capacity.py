@@ -315,8 +315,9 @@ def resources(pair, obs, label, window, limits, misses):
             misses.add(f"{prefix}.{key}")
     times = obs["first_ms"]
     require(isinstance(times, dict) and set(times) == signals, "incomplete first saturation evidence")
+    # The observer uses the shared stop timestamp. E7 truncates its own elapsed times.
     for offset in times.values():
-        require(number(offset) <= min(max(elapsed), barrier_ms), "signal outside observation window")
+        require(number(offset) <= barrier_ms, "signal outside observation window")
     if times:
         offset, signal = min((v, k) for k, v in times.items())
         result["first_saturation"] = {"round": label, "window": window, "signal": signal, "offset_ms": offset}
