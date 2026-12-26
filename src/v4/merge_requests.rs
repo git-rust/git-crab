@@ -120,7 +120,24 @@ impl Row {
     }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {
         let status = self.status(app, repo).await?;
-        self.detail_at(app, project, repo, &status).await
+        let Json(mut body) = self.detail_at(app, project, repo, &status).await?;
+        // This is the access of the viewer to the target branch, even for a closed MR.
+        let can_merge = !repo.actor.is_empty()
+            && !self.historical
+            && repo.permission >= crate::access::Permission::Write
+            && reviews::can_merge(repo, &self.target_branch, repo.permission)?
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT NOT archived AND deletion_marked_at IS NULL
+                    AND NOT forge_group_archived(namespace_id)
+                    AND NOT forge_group_pending_deletion(namespace_id)
+                 FROM projects WHERE id=$1",
+            )
+            .bind(project.id)
+            .fetch_one(&app.db)
+            .await
+            .map_err(internal)?;
+        body["user"] = json!({"can_merge":can_merge});
+        Ok(Json(body))
     }
     pub(super) async fn status(&self, app: &App, repo: &Repo) -> WebResult<reviews::Status> {
         reviews::status(

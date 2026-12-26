@@ -307,6 +307,59 @@ fn private_drafts_only_become_notes_on_publication() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_request_can_merge_depends_on_target_access_not_state() {
+    with_project(|owner, reader, project| {
+        owner.post(
+            &format!("{project}/repository/branches"),
+            json!({"branch":"release","ref":"main"}),
+        );
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let created = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"release"}),
+        );
+        let detail = format!("{list}/{}", created["iid"]);
+        assert_eq!(created["user"]["can_merge"], true);
+        reader.expect("GET", &detail, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let check = |state: &str| {
+            let mine = owner.get(&detail);
+            assert_eq!(mine["state"], state);
+            assert_eq!(mine["user"]["can_merge"], true);
+            assert_eq!(reader.get(&detail)["user"]["can_merge"], false);
+        };
+        check("opened");
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            let changed = owner.put(&detail, json!({"state_event":event}));
+            assert_eq!(changed["user"]["can_merge"], true);
+            check(state);
+        }
+        let rules = format!("{project}/protected_branches");
+        owner.post(
+            &rules,
+            json!({"name":"release","push_access_level":0,"merge_access_level":0}),
+        );
+        assert_eq!(owner.get(&detail)["user"]["can_merge"], false);
+        owner.expect("DELETE", &format!("{rules}/release"), None, 204);
+        check("opened");
+        owner.expect("POST", &format!("{project}/archive"), None, 201);
+        assert_eq!(owner.get(&detail)["user"]["can_merge"], false);
+        assert!(owner.get(&list)[0].get("user").is_none());
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn review_drawer_publishes_two_drafts_without_a_summary_or_approval() {
     with_project(|api, other, project| {
         let mr = merge_request(api, project, "");
