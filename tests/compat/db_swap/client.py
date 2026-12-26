@@ -46,7 +46,11 @@ def request(base, token, method, path, body=None, timeout=30):
         conn.close()
 
 
-def token_set(base, admin):
+def token_expiry():
+    return datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=2)
+
+
+def token_set(base, admin, *, expiry=None):
     """Use the same REST provisioning requests and non-admin roles on both products."""
     def post(path, payload):
         code, _, data = request(base, admin, "POST", path, payload, 90)
@@ -55,7 +59,8 @@ def token_set(base, admin):
         return data
 
     result = {}
-    expiry = datetime.datetime.now(datetime.timezone.utc).date()+datetime.timedelta(days=2)
+    if expiry is None:
+        expiry = token_expiry()
     for role, name in (("owner", "swapowner"), ("reader", "swapreader")):
         user = post("/users", dict(name=name, username=name, email=name+"@example.org",
                                    password=secrets.token_urlsafe(34), skip_confirmation=True,

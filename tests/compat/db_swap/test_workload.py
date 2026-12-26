@@ -1,11 +1,14 @@
 """Offline behavior checks for the two phases of the REST workload."""
 
+from contextlib import nullcontext
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import bench
 import workload
 
 
@@ -83,6 +86,32 @@ class TestWorkload(unittest.TestCase):
 
     def seed(self):
         workload.run(self.client, self.workdir, "seed")
+
+    def test_seed_pair_shares_pat_expiry_across_utc_midnight(self):
+        dates = {"ce": [], "rust": []}
+
+        def provision(base, admin, method, path, body, timeout):
+            if path == "/users":
+                return 201, {}, {"id": 1, "username": body["username"]}
+            dates[base].append(body["expires_at"])
+            return 201, {}, {"token": body["name"]}
+
+        def application(root, env, with_process):
+            (root / "app.log").write_text("SSH listening on 127.0.0.1:22\n")
+            return nullcontext(("rust", Mock()))
+
+        before = datetime(2027, 12, 31, 23, 59, tzinfo=timezone.utc)
+        after = datetime(2028, 1, 1, tzinfo=timezone.utc)
+        data = {"runs": {label: bench.record(phase) for phase, labels in bench.compare.PAIRS.items()
+                         for label in labels}}
+        with (patch("client.datetime.datetime") as clock, patch("client.request", provision),
+              patch("bench.smoke.cluster", return_value=nullcontext("dsn")),
+              patch("bench.smoke.run", return_value=Mock(stdout=b"seed")),
+              patch("bench.smoke.application", application), patch("bench.puma"), patch("bench.exercise"),
+              patch("bench.save"), patch("bench.exchange.fence"), patch("bench.run_b"), patch("bench.run_c")):
+            clock.now.side_effect = [before, after]
+            bench.run(Mock(url="ce"), self.workdir, "seed", 4, data)
+        self.assertEqual(dates, {"ce": ["2028-01-02"] * 3, "rust": ["2028-01-02"] * 3})
 
     def test_seed_and_replay(self):
         self.seed()
