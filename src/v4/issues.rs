@@ -414,15 +414,12 @@ async fn list_for(
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    let items = rows.iter().map(|row| row.json(app, &ctx)).collect();
-    let total = total as u64;
-    if fixed.is_some() {
-        return page.response(&app.origin, uri, items, total);
-    }
-    let pages = total.div_ceil(u64::from(page.size));
-    let current = u64::from(page.number);
-    let previous = (current > 1 && current <= pages).then_some(current - 1);
-    page.response_with_navigation(&app.origin, uri, items, total, pages, previous)
+    page.response(
+        &app.origin,
+        uri,
+        rows.iter().map(|row| row.json(app, &ctx)).collect(),
+        total as u64,
+    )
 }
 
 pub(super) async fn detail(
