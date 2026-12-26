@@ -22,6 +22,16 @@ counts and the last confirmed stage. Raw logs and responses stay private.
 - `rebase` runs the exact paired Rust test on each side. Both the clean
   and conflicting branch histories must reject the outsider before the
   owner attempts a rebase. All four checkpoints must be present.
+- `diff` waits up to 45 seconds for the expected REST merge request and
+  all three commit IDs in `diff_refs`. It checks the peer's denial, the changed file and the
+  unchanged README independently of the captured browser documents.
+- `graphql` fetches the pinned public FOSS source and GraphQL.js 16.11.0
+  before starting CE. It checks out only GraphQL files and removes the
+  source remote. Both sides must run 66 browser queries twice and the
+  sidebar mutation four times. The comparison reports matches, differences
+  and the two known CE missing-field responses separately. Missing files,
+  fallback queries, wrong identities, skipped roles or extra responses fail
+  the job. The schema inventory and streaming subscriptions are separate.
 
 Run `python3 -B deploy/test-ce-profiles.py` and
 `python3 -B deploy/test-rollback-evidence.py` to check the guards offline.

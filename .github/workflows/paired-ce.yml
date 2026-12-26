@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [readme, rebase]
+        profile: [readme, rebase, diff, graphql]
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -35,6 +35,21 @@ jobs:
           "$RUNNER_TEMP/preview/bin/python" -m pip install playwright==1.56.0
           "$RUNNER_TEMP/preview/bin/python" -m playwright install --with-deps chromium
           echo "$RUNNER_TEMP/preview/bin" >> "$GITHUB_PATH"
+      - name: Prepare pinned browser documents before starting the lab
+        if: matrix.profile == 'graphql'
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/paired-graphql"
+          pin=1d622aeef067af01274e9569ac3760c8c15c7e1d
+          mkdir -m700 "$work"
+          npm install --prefix "$work" --ignore-scripts --no-audit --no-fund --save-exact graphql@16.11.0
+          git init -q "$work/source"
+          git -C "$work/source" remote add origin https://gitlab.com/gitlab-org/gitlab-foss.git
+          git -C "$work/source" fetch --no-tags --depth=1 --filter=blob:none origin "$pin"
+          git -C "$work/source" sparse-checkout set --no-cone '*.graphql'
+          git -C "$work/source" checkout --detach "$pin"
+          test "$(git -C "$work/source" rev-parse HEAD)" = "$pin"
+          git -C "$work/source" remote remove origin
       - name: Compare both sides and verify isolated cleanup
         env:
           PROFILE: ${{ matrix.profile }}
