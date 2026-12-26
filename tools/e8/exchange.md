@@ -43,6 +43,26 @@ export E7_RUN=$lab/run E8_CHECKPOINT=$lab/checkpoint
 
 Record the commit that built the server in `E8_FORGE_SHA` if you use a previously built candidate. Put the measured databases and repositories on disk. A separate private tmpfs can hold `E8_CHECKPOINT` if it fits both dumps, the storage archives and the restored PostgreSQL clusters.
 
+For `--access-log`, select the exact server tested by the isolated access job
+before starting round A. That job builds a debug executable. Keep the release
+examples above and reproduce the job's build in a clean, trusted checkout
+with the same toolchain. Set `APPROVED_REVISION` and `APPROVED_BINARY_SHA256`
+from the independently verified job. Stop if the bytes differ, even at the
+same commit. Any resulting measurements apply only to that debug build.
+
+```bash
+set -euo pipefail
+revision=$(git rev-parse HEAD)
+changes=$(git status --porcelain)
+[[ $revision == "${APPROVED_REVISION:?}" && -z $changes ]]
+CARGO_TARGET_DIR="$PWD/target" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
+  cargo test --locked --test server --no-run
+server="$PWD/target/debug/forge-server"
+[[ -x $server && $(realpath "$server") == "$server" ]]
+[[ $(sha256sum < "$server" | cut -d' ' -f1) == "${APPROVED_BINARY_SHA256:?}" ]]
+export FORGE_BIN="$server" E8_FORGE_SHA="$APPROVED_REVISION"
+```
+
 On a shared host, set `E8_BROWSER_CPUS=0,1` to pin the two UI workload clients
 and their browsers to distinct available logical CPUs (CE first, Forge second).
 This adds 10 to each client's nice value with `taskset` and `nice` throughout
