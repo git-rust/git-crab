@@ -412,14 +412,15 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
             404,
         );
         api.expect("PUT", &review, Some(json!({"state_event":"reopen"})), 409);
-        for path in [
-            &events,
-            &detail,
-            &versions,
-            &format!("{versions}/84"),
-            &format!("{versions}/87"),
+        // The event feed hides private projects. Versions require a login.
+        for (path, anonymous) in [
+            (&events, 404),
+            (&detail, 404),
+            (&versions, 401),
+            (&format!("{versions}/84"), 401),
+            (&format!("{versions}/87"), 401),
         ] {
-            assert_eq!(request(base, path, &[]).0, 401);
+            assert_eq!(request(base, path, &[]).0, anonymous, "{path}");
             Api::new(base, &outsider).expect("GET", path, None, 404);
         }
     };
