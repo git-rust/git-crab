@@ -1,0 +1,406 @@
+use super::{
+    Postgres, TestProcess, checked, expect_failure, fs, json, post, request, serve, sql,
+    wait_for,
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::Value;
+use std::{path::Path, process::Command};
+
+const ORIGIN: &str = "https://rehearsal.example.invalid";
+
+fn account(db: &Postgres, root: &Path, username: &str) -> String {
+    let token = String::from_utf8(checked(db.forge().args(["create-user", username]))).unwrap();
+    let basic = STANDARD.encode(format!("{username}:{}", token.trim()));
+    let header = root.join(username);
+    fs::write(&header, format!("Authorization: Basic {basic}\n")).unwrap();
+    format!("@{}", header.display())
+}
+
+fn cutover(db: &Postgres, root: &Path) -> Command {
+    let mut command = db.forge();
+    command.args(["cutover", "--repos"]).arg(root.join("repos"));
+    command
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn cutover_survives_restart_and_opens_only_the_approved_copy() {
+    let live = tempfile::tempdir().unwrap();
+    let root = live.path();
+    let db = Postgres::start(root);
+    let owner = account(&db, root, "owner");
+    let revoked = account(&db, root, "revoked");
+    let outsider = account(&db, root, "outsider");
+    checked(db.forge().args(["grant-instance-admin", "owner"]));
+    checked(db.forge().args(["rotate-token", "revoked"]));
+    let (app, base) = serve(db.forge(), root);
+    let project = post(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        json!({"name":"hold","initialize_with_readme":true}),
+    );
+    let project_path = format!("/api/v4/projects/{}", project["id"]);
+    let freeze = || {
+        let mut command = cutover(&db, root);
+        command.args([
+            "freeze",
+            "--public-url",
+            ORIGIN,
+            "--external-fences-confirmed",
+        ]);
+        command
+    };
+    expect_failure(&mut freeze(), "database is busy");
+    drop(app);
+    expect_failure(
+        cutover(&db, root).args(["freeze", "--public-url", ORIGIN]),
+        "external fences",
+    );
+    sql(&db, "WITH project AS (SELECT id FROM projects WHERE name='hold'),
+        pipeline AS (INSERT INTO ci_pipelines (iid,project_id,sha,branch,actor,status,source,checkout_id)
+            SELECT 99,id,repeat('a',40),'main','owner','running','api',gen_random_uuid() FROM project RETURNING id),
+        job AS (INSERT INTO ci_jobs(pipeline_id,name,stage,stage_index,script,after_script,tags,status,started_at)
+            SELECT id,'probe','test',0,ARRAY['echo fixture'],'{}','{}','running',now() FROM pipeline)
+        INSERT INTO ci_pipeline_schedules(project_id,owner,description,reference,cron,next_run_at)
+            SELECT id,'owner','due','main','0 0 * * *',now()-interval '1 minute' FROM project;
+        WITH hook AS (INSERT INTO system_webhooks(url) VALUES ('http://127.0.0.1:1/test') RETURNING id)
+        INSERT INTO system_webhook_deliveries(hook_id,payload,available_at)
+        SELECT id,'{}',now()+interval '1 day' FROM hook");
+    let hold: Value = serde_json::from_slice(&checked(&mut freeze())).unwrap();
+    let id = hold["checkpoint"].as_str().unwrap();
+    assert_eq!(hold["queues"]["running_jobs"], 1);
+    assert_eq!(hold["queues"]["system_hooks"], 1);
+    assert_eq!(hold["queues"]["due_schedules"], 1);
+    let verify = || {
+        let mut command = cutover(&db, root);
+        command.args(["verify", "--checkpoint", id]);
+        command
+    };
+    let stopped = || {
+        expect_failure(
+            db.forge()
+                .args(["serve", "--repos"])
+                .arg(root.join("repos")),
+            "cutover is frozen",
+        );
+        expect_failure(
+            db.forge().args(["create-user", "intruder"]),
+            "cutover is frozen",
+        );
+    };
+    stopped();
+    let file = root.join("repos").join("unexpected");
+    fs::write(&file, b"drift").unwrap();
+    expect_failure(&mut verify(), "watermarks changed");
+    fs::remove_file(file).unwrap();
+    for _ in 0..2 {
+        let log = root.join("validate.log");
+        let mut listener = TestProcess::start(
+            cutover(&db, root).args(["validate", "--checkpoint", id, "--listen", "127.0.0.1:0"]),
+            &log,
+        );
+        let base = wait_for(20, "the isolated validation listener", || {
+            assert!(
+                listener.0.try_wait().unwrap().is_none(),
+                "{}",
+                fs::read_to_string(&log).unwrap()
+            );
+            fs::read_to_string(&log).unwrap().lines().find_map(|line| {
+                line.strip_prefix("Listening on ")
+                    .map(|address| format!("http://{address}"))
+            })
+        });
+        let (status, body) = request(&base, &project_path, &["-H", &owner]);
+        assert_eq!(status, 200);
+        assert!(body.contains("https://rehearsal.example.invalid/owner/hold.git"));
+        assert_eq!(request(&base, &project_path, &["-H", &outsider]).0, 404);
+        assert_eq!(request(&base, "/api/v4/user", &["-H", &revoked]).0, 401);
+        std::thread::scope(|scope| {
+            for path in [
+                "/users/sign_in",
+                "/api/v4/projects",
+                "/api/graphql",
+                "/owner/hold.git/git-receive-pack",
+                "/owner/hold.git/info/lfs/objects/batch",
+                "/api/v4/jobs/request",
+                "/api/v4/jobs/1",
+                "/v2/hold/blobs/uploads/",
+                "/api/v4/projects/1/uploads",
+                "/api/v4/projects/1/export",
+                "/api/v4/projects/1/packages/generic/demo/1/file",
+            ] {
+                let base = &base;
+                let owner = &owner;
+                scope.spawn(move || {
+                    assert!(request(base, path, &["-H", owner, "--json", "{}"]).0 >= 400)
+                });
+            }
+        });
+        let write = Command::new("psql")
+            .args([
+                "-Xq",
+                "-v",
+                "ON_ERROR_STOP=1",
+                db.dsn.as_str(),
+                "-c",
+                "UPDATE projects SET name='changed'",
+            ])
+            .output()
+            .unwrap();
+        assert!(!write.status.success());
+        assert!(String::from_utf8_lossy(&write.stderr).contains("cutover is frozen"));
+        drop(listener);
+        let check: Value = serde_json::from_slice(&checked(&mut verify())).unwrap();
+        assert_eq!(check["watermarks"], hold["watermarks"]);
+    }
+    let backup = root.join("snapshot");
+    checked(
+        db.forge()
+            .args(["backup", "--repos"])
+            .arg(root.join("repos"))
+            .arg("--destination")
+            .arg(&backup),
+    );
+    let restored = tempfile::tempdir().unwrap();
+    let target = Postgres::start(restored.path());
+    checked(
+        target
+            .forge()
+            .args(["restore", "--source"])
+            .arg(backup)
+            .arg("--repos")
+            .arg(restored.path().join("repos")),
+    );
+    let resume = |user: &str| {
+        let mut command = cutover(&target, restored.path());
+        command.args([
+            "resume",
+            "--checkpoint",
+            id,
+            "--owner",
+            user,
+            "--public-url",
+            ORIGIN,
+            "--edge-verified",
+        ]);
+        command
+    };
+    expect_failure(&mut resume("owner"), "source isolation");
+    expect_failure(
+        resume("outsider").arg("--source-isolated"),
+        "active instance administrator",
+    );
+    expect_failure(
+        resume("owner").arg("--source-isolated"),
+        "require --receipts",
+    );
+    let report = effects(&target, restored.path(), id);
+    let receipts = root.join("receipts.json");
+    fs::write(&receipts, serde_json::to_vec(&report).unwrap()).unwrap();
+    checked(
+        resume("owner")
+            .args(["--source-isolated", "--receipts"])
+            .arg(receipts),
+    );
+    expect_failure(
+        resume("owner").arg("--source-isolated"),
+        "no frozen checkpoint",
+    );
+    checked(target.forge().args(["create-user", "target-only"]));
+    stopped();
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT count(*) FROM accounts WHERE username='target-only'"
+        ),
+        "0"
+    );
+    checked(&mut verify());
+}
+
+fn effects(db: &Postgres, root: &Path, id: &str) -> Value {
+    let output = checked(cutover(db, root).args(["effects", "--checkpoint", id]));
+    let mut report: Value = serde_json::from_slice(&output).unwrap();
+    for effect in report["effects"].as_array_mut().unwrap() {
+        let outcome = match effect["state"].as_str().unwrap() {
+            "scheduled" | "retry" => "release",
+            "in_flight" => "accounted",
+            "uncertain" => "accepted",
+            "delivered" | "failed" => continue,
+            unknown => panic!("unexpected state {unknown}"),
+        };
+        effect["receiver"] = serde_json::json!({
+            "source_id":effect["source_id"],"queue_id":effect["queue_id"],"destination":effect["destination"],
+            "part":effect["part"],"payload_sha256":effect["payload_sha256"],"outcome":outcome,
+        });
+    }
+    report
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
+    use super::super::webhook_queue::{Receipt, queue_state};
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = Postgres::start(root);
+    let owner = account(&db, root, "owner");
+    checked(db.forge().args(["grant-instance-admin", "owner"]));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let local = format!("http://{}", listener.local_addr().unwrap());
+    let start = || {
+        let mut command = db.forge();
+        command
+            .env("FORGE_WEBHOOK_LOCAL_ORIGINS", &local)
+            .env("FORGE_PUBLIC_URL", ORIGIN)
+            .env("FORGE_SENDMAIL", "/bin/false");
+        serve(command, root)
+    };
+    let (app, base) = start();
+    let project = post(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        json!({"name":"hold","initialize_with_readme":true}),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    post(
+        &base,
+        &format!("{path}/hooks"),
+        &owner,
+        json!({
+            "url":format!("{local}/hooks"),"issues_events":true,"push_events":false,
+        }),
+    );
+    let send = |base: &str, title: &str| {
+        post(
+            base,
+            &format!("{path}/issues"),
+            &owner,
+            json!({"title":title}),
+        );
+        Receipt::receive(&listener)
+    };
+    let mut failed = send(&base, "First private title");
+    failed.respond("503 Service Unavailable");
+    wait_for(15, "the rejected effect", || {
+        (queue_state(&db) == "0|1").then_some(())
+    });
+    let accepted = send(&base, "Second private title");
+    let key = accepted.headers["webhook-id"].clone();
+    let digest = format!("{:x}", Sha256::digest(&accepted.body));
+    drop(app);
+    drop(accepted);
+    assert_eq!(queue_state(&db), "1|1");
+    let pending=sql(&db,"INSERT INTO pipeline_webhook_deliveries(hook_id,event_id,payload,event_type)
+       SELECT hook_id,gen_random_uuid(),jsonb_set(payload,'{object_attributes,title}','\"Pending private title\"'),event_type
+       FROM pipeline_webhook_deliveries RETURNING event_id");
+    sql(&db,"INSERT INTO notification_deliveries(project_id,issue_iid,author,username,event,mentioned,revision,next_attempt)
+       SELECT id,1,'owner','owner','new_issue',false,now(),now()+interval '1 day' FROM projects WHERE name='hold'");
+    let freeze = || {
+        let result = checked(cutover(&db, root).args([
+            "freeze",
+            "--public-url",
+            ORIGIN,
+            "--external-fences-confirmed",
+        ]));
+        serde_json::from_slice::<Value>(&result).unwrap()["checkpoint"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let file = root.join("receipts.json");
+    let resume = |id: &str, report: &Value, denied: bool| {
+        fs::write(&file, serde_json::to_vec(report).unwrap()).unwrap();
+        let mut command = cutover(&db, root);
+        command
+            .args([
+                "resume",
+                "--checkpoint",
+                id,
+                "--owner",
+                "owner",
+                "--public-url",
+                ORIGIN,
+                "--source-isolated",
+                "--edge-verified",
+                "--receipts",
+            ])
+            .arg(&file);
+        if denied {
+            expect_failure(&mut command, "receiver receipt identity or digest mismatch");
+        } else {
+            checked(&mut command);
+        }
+    };
+    let id = freeze();
+    let report = effects(&db, root, &id);
+    let raw = report.to_string();
+    for private in [&local[..], "private title", "owner", "/hooks"] {
+        assert!(!raw.contains(private));
+    }
+    let records = report["effects"].as_array().unwrap();
+    let index = |event: &str| {
+        records
+            .iter()
+            .position(|e| e["source_id"] == event)
+            .unwrap()
+    };
+    let a = index(&key);
+    let b = index(&pending);
+    assert_eq!(records[a]["state"], "uncertain");
+    assert_eq!(records[a]["payload_sha256"], digest);
+    assert_eq!(records[b]["state"], "scheduled");
+    assert!(
+        records
+            .iter()
+            .any(|e| e["state"] == "failed" && e["receipt"] == "503")
+    );
+    assert!(
+        records
+            .iter()
+            .any(|e| e["destination"] == "mail" && e["state"] == "scheduled")
+    );
+    let mut swapped = report.clone();
+    swapped["effects"][a]["receiver"]["payload_sha256"] = records[b]["payload_sha256"].clone();
+    swapped["effects"][b]["receiver"]["payload_sha256"] = records[a]["payload_sha256"].clone();
+    resume(&id, &swapped, true);
+    assert_eq!(queue_state(&db), "2|1");
+    resume(&id, &report, false);
+    assert_eq!(queue_state(&db), "1|1");
+    let (app, _) = start();
+    let mut sent = Receipt::receive(&listener);
+    assert_eq!(sent.headers["webhook-id"], pending);
+    assert!(String::from_utf8_lossy(&sent.body).contains("Pending private title"));
+    sent.respond("200 OK");
+    wait_for(15, "the remaining accepted effect", || {
+        (queue_state(&db) == "0|2").then_some(())
+    });
+    drop(app);
+    let id = freeze();
+    let report = effects(&db, root, &id);
+    let delivered = report["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["state"] == "delivered")
+        .collect::<Vec<_>>();
+    assert_eq!(delivered.len(), 2);
+    assert!(delivered.iter().any(|e| e["source_id"] == pending
+        && e["payload_sha256"] == format!("{:x}", Sha256::digest(&sent.body))));
+    assert!(
+        delivered
+            .iter()
+            .any(|e| e["source_id"] == key && e["receipt"] == "accepted")
+    );
+    resume(&id, &report, false);
+    let (_app, base) = start();
+    let mut fresh = send(&base, "A new request");
+    assert_ne!(fresh.headers["webhook-id"], key);
+    assert_ne!(fresh.headers["webhook-id"], pending);
+    assert!(String::from_utf8_lossy(&fresh.body).contains("A new request"));
+    fresh.respond("200 OK");
+}

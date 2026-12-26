@@ -131,14 +131,50 @@ def exercise(root, account_snapshot, fixture):
             visible = response(base, '/api/v4/projects/owner%2Fkey-migration', credentials)
             assert git_access(fixture / 'auth', visible['ssh_url_to_repo']).returncode != 0
             assert len(response(base, '/api/v4/user/keys', credentials)) == 2
+            assert git_access(fixture / 'sign', visible['ssh_url_to_repo']).returncode != 0
+            assert git_access(expired, visible['ssh_url_to_repo']).returncode != 0
 
-    print('PASS: live CE public key export, native SSH membership, scope and expiry, atomic replay and revocation after restore')
+        # A local block must also stop a key from a still-active source snapshot.
+        smoke.run('psql', '-XqAt', env['DATABASE_URL'], '-v', 'ON_ERROR_STOP=1', '-c',
+                  "UPDATE accounts SET blocked=true WHERE username IN "
+                  "(SELECT username FROM gitlab_account_imports WHERE source_instance='ce-lab')", env=env)
+        write_snapshot(snapshot, [auth_key | {'id': next_id + 4}])
+        refused = import_keys(check=False)
+        assert refused.returncode and b'cannot own credentials' in refused.stderr
+        assert sql_count('ssh_keys') == 2 and sql_count('gitlab_ssh_key_imports') == 3
+
+    print('PASS: public key export, native SSH membership, scope and expiry, atomic replay and revocation after restore')
+
+
+def synthetic(root):
+    account = root / 'account.ndjson'
+    account.write_text(json.dumps({'id': 7, 'username': 'test-member', 'state': 'active', 'user_type': 0}) + '\n')
+    keys = []
+    for usage, label in enumerate(('auth', 'sign'), 1):
+        path = root / label
+        smoke.run('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', '', '-f', path)
+        public = path.with_suffix('.pub')
+        digest = smoke.run('ssh-keygen', '-E', 'sha256', '-lf', public).stdout.decode().split()[1]
+        keys.append({'id': usage, 'user_id': 7, 'state': 'active', 'title': label,
+                     'key': public.read_text(), 'fingerprint_sha256': digest.removeprefix('SHA256:'),
+                     'usage_type': usage, 'created_at': '2020-01-02T03:04:05Z',
+                     'expires_at': '2099-01-01T00:00:00Z', 'isolated_organization': False})
+    write_snapshot(root / 'source.ndjson', keys)
+    (root / 'ids.json').write_text(json.dumps({'auth': 1, 'sign': 2}))
+    return account
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--accounts', type=Path, required=True)
-    parser.add_argument('--fixture', type=Path, required=True)
+    parser.add_argument('--synthetic', action='store_true', help='Generate disposable local public keys')
+    parser.add_argument('--accounts', type=Path)
+    parser.add_argument('--fixture', type=Path)
     arguments = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='forge-key-import-') as directory:
-        exercise(Path(directory), arguments.accounts, arguments.fixture)
+        root = Path(directory)
+        if arguments.synthetic and not (arguments.accounts or arguments.fixture):
+            exercise(root, synthetic(root), root)
+        elif not arguments.synthetic and arguments.accounts and arguments.fixture:
+            exercise(root, arguments.accounts, arguments.fixture)
+        else:
+            parser.error('specify --synthetic or both --accounts and --fixture')

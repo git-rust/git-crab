@@ -1,8 +1,13 @@
+#[path = "migration_rehearsal/companions.rs"]
+mod companions;
 #[path = "migration_rehearsal/rollback.rs"]
 mod rollback;
 
-use super::{Postgres, TestProcess, checked, request, serve, wait_for};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use super::{
+    Api, GitAccount, Postgres, TestProcess, checked, request, serve, serve_with_args,
+    transport::git_ssh::{SshKey, listen_info},
+    wait_for,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection};
@@ -31,12 +36,41 @@ fn sql(db: &Postgres, statement: &str) -> String {
     .to_owned()
 }
 
-fn account(db: &Postgres, root: &Path, username: &str) -> String {
-    let token = String::from_utf8(checked(db.forge().args(["create-user", username]))).unwrap();
-    let basic = STANDARD.encode(format!("{username}:{}", token.trim()));
-    let header = root.join(username);
-    fs::write(&header, format!("Authorization: Basic {basic}\n")).unwrap();
-    format!("@{}", header.display())
+fn objects(path: &Path) -> Vec<String> {
+    let git = || {
+        let mut git = Command::new("git");
+        git.current_dir(path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        git
+    };
+    checked(git().args(["fsck", "--strict"]));
+    let bytes = checked(git().args(["rev-list", "--objects", "--no-object-names", "--all"]));
+    let mut ids: Vec<_> = String::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// Use a private, ephemeral trust anchor. The loopback proxy only terminates TLS.
+fn https(root: &Path, base: &str) -> (TestProcess, String) {
+    let log = root.join("tls.log");
+    let mut proxy = TestProcess::start(
+        Command::new("python3")
+            .current_dir(root)
+            .args(["-I", "-c", include_str!("migration_rehearsal/tls.py")])
+            .arg(base.strip_prefix("http://127.0.0.1:").unwrap()),
+        &log,
+    );
+    let port = wait_for(15, "the loopback TLS listener", || {
+        let log = fs::read_to_string(&log).unwrap();
+        assert!(proxy.0.try_wait().unwrap().is_none(), "{log}");
+        log.lines().next()?.parse::<u16>().ok()
+    });
+    (proxy, format!("https://127.0.0.1:{port}"))
 }
 
 fn post(base: &str, path: &str, actor: &str, input: Value) -> Value {
@@ -92,13 +126,14 @@ fn expect_failure(command: &mut Command, reason: &str) {
 }
 
 #[tokio::test]
-#[ignore = "requires local PostgreSQL executables, Git and curl"]
+#[ignore = "requires local PostgreSQL executables, Git, curl, OpenSSH, OpenSSL and Python 3"]
 async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
     let root = tempfile::Builder::new()
         .prefix("forge-migration-")
         .tempdir()
         .unwrap();
-    let source = root.path().join("source");
+    let pool = tempfile::tempdir_in(root.path()).unwrap();
+    let source = pool.path().join("source");
     let git = |path: &Path| {
         let mut command = Command::new("git");
         command
@@ -130,16 +165,48 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         "-m",
         "Source history",
     ]));
-    checked(git(&source).args(["tag", "snapshot"]));
+    checked(git(&source).args([
+        "-c",
+        "user.name=Migration Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "tag",
+        "-a",
+        "snapshot",
+        "-m",
+        "Annotated source checkpoint",
+    ]));
+    // Capture a dependent bare repository. No source objects are available during import.
+    let shared = root.path().join("dependent.git");
+    checked(
+        git(root.path())
+            .args(["clone", "--bare", "--shared"])
+            .arg(&source)
+            .arg(&shared),
+    );
+    assert!(shared.join("objects/info/alternates").is_file());
+    let expected_objects = objects(&shared);
     let bundle = root.path().join("project.bundle");
     checked(
-        git(&source)
+        git(&shared)
             .args(["bundle", "create"])
             .arg(&bundle)
             .arg("--all"),
     );
     let refs = checked(git(&source).args(["ls-remote", "--refs", "."]));
+    let head = checked(git(&source).args(["ls-remote", "--symref", ".", "HEAD"]));
+    pool.close().unwrap();
+    assert!(
+        !git(&shared)
+            .args(["fsck", "--strict"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 
+    let wiki = companions::History::create(root.path(), "Home.md");
+    let snippet = companions::History::create(root.path(), "snippet.txt");
     let users = root.path().join("users.tsv");
     fs::write(&users, "1\towner\n2\treader\n").unwrap();
     let issue_file = root.path().join("issues.ndjson");
@@ -155,9 +222,14 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
     fs::write(&issue_file, format!("{issue}\n")).unwrap();
 
     let backup = root.path().join("snapshot");
-    let verify_project = |base: &str, reader: &str, outsider: &str| {
+    let verify_history = |base: &str, owner: &GitAccount, outsider: &GitAccount| {
+        wiki.verify(base, ".wiki", owner, outsider);
+        snippet.verify(base, "/snippets/43", owner, outsider);
+    };
+    let verify_project = |base: &str, reader: &GitAccount, outsider: &str| {
+        reader.bind_git(base);
         let get = |path: &str| {
-            let (status, body) = request(base, path, &["--header", reader]);
+            let (status, body) = request(base, path, &["--header", &reader.basic]);
             assert_eq!(status, 200, "{path}: {body}");
             serde_json::from_str::<Value>(&body).unwrap()
         };
@@ -174,7 +246,7 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         assert_eq!(replies[0]["body"], "An imported reply");
         assert_eq!(replies[0]["author"]["username"], "reader");
         let path = format!("/{NAMESPACE}/archive.git/info/lfs/objects/{oid}");
-        let (status, downloaded) = request(base, &path, &["--header", reader]);
+        let (status, downloaded) = request(base, &path, &["--header", &reader.basic]);
         assert_eq!(status, 200);
         assert!(
             downloaded == asset,
@@ -182,23 +254,27 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         );
         assert_eq!(request(base, &path, &["--header", outsider]).0, 404);
 
-        let git_config = root.path().join("reader-gitconfig");
-        let header = fs::read_to_string(root.path().join("reader")).unwrap();
-        fs::write(&git_config, format!("[http]\n    extraHeader = {header}")).unwrap();
         let url = query["http_url_to_repo"].as_str().unwrap();
-        let remote = checked(
-            git(root.path())
-                .env("GIT_CONFIG_GLOBAL", &git_config)
-                .args(["ls-remote", "--refs", url]),
+        assert_eq!(
+            checked(reader.git(root.path()).args(["ls-remote", "--refs", url])),
+            refs
         );
-        assert_eq!(remote, refs);
+        assert_eq!(
+            checked(
+                reader
+                    .git(root.path())
+                    .args(["ls-remote", "--symref", url, "HEAD"])
+            ),
+            head
+        );
         let checkout = tempfile::tempdir_in(root.path()).unwrap();
         checked(
-            git(root.path())
-                .env("GIT_CONFIG_GLOBAL", &git_config)
+            reader
+                .git(root.path())
                 .args(["clone", "--quiet", url])
                 .arg(checkout.path()),
         );
+        assert_eq!(objects(checkout.path()), expected_objects);
         assert_eq!(
             fs::read_to_string(checkout.path().join("README.md")).unwrap(),
             "migration fixture\n"
@@ -206,30 +282,31 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         json!([query["id"], issue["id"], replies[0]["id"]])
     };
 
-    let (reader, outsider, identities) = {
+    let (owner, reader, outsider, owner_key, reader_key, identities) = {
         let live = tempfile::tempdir_in(root.path()).unwrap();
         let db = Postgres::start(live.path());
-        let owner = account(&db, root.path(), "owner");
-        let reader = account(&db, root.path(), "reader");
-        let outsider = account(&db, root.path(), "outsider");
         let (app, base) = serve(db.forge(), live.path());
+        let [owner, reader, outsider] = ["owner", "reader", "outsider"]
+            .map(|name| GitAccount::create(&db, root.path(), &base, name));
+        let owner_key = SshKey::register(root.path(), "owner", Api::new(&base, &owner));
+        let reader_key = SshKey::register(root.path(), "reader", Api::new(&base, &reader));
         let repos = live.path().join("repos");
         let parent = post(
             &base,
             "/api/v4/groups",
-            &owner,
+            &owner.basic,
             json!({"path":"migration", "name":"Migration"}),
         );
         post(
             &base,
             "/api/v4/groups",
-            &owner,
+            &owner.basic,
             json!({"path":"nested", "name":"Nested", "parent_id":parent["id"]}),
         );
         post(
             &base,
             &format!("/api/v4/groups/{}/members", parent["id"]),
-            &owner,
+            &owner.basic,
             json!({"username":"reader", "access_level":20}),
         );
 
@@ -256,7 +333,7 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
             &live.path().join("git-import.log"),
             || {
                 assert!(repos.join(format!("{}.git/HEAD", project_id())).is_file());
-                assert_eq!(request(&base, PROJECT, &["--header", &owner]).0, 404);
+                assert_eq!(request(&base, PROJECT, &["--header", &owner.basic]).0, 404);
                 let log = live.path().join("second-writer.log");
                 let mut second = TestProcess::start(
                     db.forge()
@@ -286,7 +363,7 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         .await;
         sql(&db, "DROP TRIGGER pause_publication ON projects");
         let pending_id = project_id();
-        assert_eq!(request(&base, PROJECT, &["--header", &owner]).0, 404);
+        assert_eq!(request(&base, PROJECT, &["--header", &owner.basic]).0, 404);
         checked(import().args(["--expect-snapshot", pin]));
         assert_eq!(project_id(), pending_id);
         let report: Value = serde_json::from_slice(&checked(
@@ -315,7 +392,10 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
             &mut import_issues(),
             &live.path().join("issue-import.log"),
             || {
-                assert_eq!(request(&base, &issue_url, &["--header", &owner]).0, 404);
+                assert_eq!(
+                    request(&base, &issue_url, &["--header", &owner.basic]).0,
+                    404
+                );
             },
         )
         .await;
@@ -342,7 +422,10 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         };
         expect_failure(&mut import_lfs(), "LFS size or SHA-256 mismatch");
         let object_url = format!("/{NAMESPACE}/archive.git/info/lfs/objects/{oid}");
-        assert_eq!(request(&base, &object_url, &["--header", &reader]).0, 404);
+        assert_eq!(
+            request(&base, &object_url, &["--header", &reader.basic]).0,
+            404
+        );
         fs::write(&object, asset.as_bytes()).unwrap();
 
         // A per-file limit stops the child during the staging write without a timing race.
@@ -364,7 +447,10 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         let partial = files.next().unwrap().unwrap().metadata().unwrap();
         assert!(partial.is_file() && (1..asset.len() as u64).contains(&partial.len()));
         assert!(files.next().is_none());
-        assert_eq!(request(&base, &object_url, &["--header", &reader]).0, 404);
+        assert_eq!(
+            request(&base, &object_url, &["--header", &reader.basic]).0,
+            404
+        );
 
         checked(&mut import_lfs());
         assert!(fs::read_dir(&staging).unwrap().next().is_none());
@@ -372,8 +458,14 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
             String::from_utf8_lossy(&checked(&mut import_lfs()))
                 .contains("0 copied, 1 already verified")
         );
-        let identities = verify_project(&base, &reader, &outsider);
-
+        wiki.import_wiki(&db, &repos);
+        snippet.import_snippet(&db, &repos);
+        verify_history(&base, &owner, &outsider);
+        let identities = verify_project(&base, &reader, &outsider.basic);
+        drop(app);
+        let (app, base) = serve(db.forge(), live.path());
+        verify_history(&base, &owner, &outsider);
+        assert_eq!(verify_project(&base, &reader, &outsider.basic), identities);
         drop(app);
         checked(
             db.forge()
@@ -390,8 +482,8 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         ))
         .unwrap();
         assert_eq!(report["git_fsck"], true);
-        assert_eq!(report["repositories"], 1);
-        (reader, outsider, identities)
+        assert_eq!(report["repositories"], 2);
+        (owner, reader, outsider, owner_key, reader_key, identities)
     };
 
     let restored = tempfile::tempdir_in(root.path()).unwrap();
@@ -476,6 +568,67 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         restore().arg("--resume"),
         "restore requires an empty database",
     );
-    let (_app, base) = serve(db.forge(), restored.path());
-    assert_eq!(verify_project(&base, &reader, &outsider), identities);
+    let root = restored.path();
+    let (_app, base) = serve_with_args(db.forge(), root, &["--ssh-listen", "127.0.0.1:0"]);
+    verify_history(&base, &owner, &outsider);
+    assert_eq!(verify_project(&base, &reader, &outsider.basic), identities);
+
+    let (_proxy, tls) = https(root, &base);
+    reader.bind_git(&tls);
+    let remote = format!("{tls}/{NAMESPACE}/archive.git");
+    let https_clone = root.join("https.git");
+    checked(
+        reader
+            .git(root)
+            .env_remove("GIT_SSL_NO_VERIFY")
+            .env("GIT_SSL_CAINFO", root.join("cert.pem"))
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .args(["clone", "--bare", &remote])
+            .arg(&https_clone),
+    );
+    assert_eq!(objects(&https_clone), expected_objects);
+
+    let (port, hosts) = listen_info(root);
+    let ssh = format!("ssh://git@127.0.0.1:{port}/{NAMESPACE}/archive.git");
+    let clone = root.join("ssh.git");
+    checked(
+        reader_key
+            .git(&reader, root, &hosts)
+            .args(["clone", "--bare", &ssh])
+            .arg(&clone),
+    );
+    assert_eq!(objects(&clone), expected_objects);
+    let write = ["push", &ssh, "HEAD:refs/heads/restored"];
+    let result = reader_key
+        .git(&reader, &clone, &hosts)
+        .args(write)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(
+        checked(
+            owner_key
+                .git(&owner, &clone, &hosts)
+                .args(["ls-remote", "--refs", &ssh])
+        ),
+        refs
+    );
+    checked(owner_key.git(&owner, &clone, &hosts).args(write));
+    let published = checked(reader_key.git(&reader, root, &hosts).args([
+        "ls-remote",
+        &ssh,
+        "refs/heads/restored",
+    ]));
+    let tip = checked(git(&clone).args(["rev-parse", "HEAD"]));
+    assert_eq!(
+        String::from_utf8(published).unwrap(),
+        format!(
+            "{}\trefs/heads/restored\n",
+            String::from_utf8(tip).unwrap().trim()
+        )
+    );
 }
+
+#[path = "migration_rehearsal/cutover.rs"]
+mod cutover;

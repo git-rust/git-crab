@@ -4,6 +4,7 @@ mod backup;
 mod ci;
 mod commit_identity;
 mod container_registry;
+mod cutover;
 mod default_branch;
 mod diff_position;
 mod discussion_policy;
@@ -78,6 +79,8 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Freeze, validate or explicitly resume an isolated instance.
+    Cutover(cutover::Options),
     /// Create an account and print its new token once.
     CreateUser { username: String },
     /// Grant instance administration to an existing account. Requires operator database access.
@@ -303,7 +306,9 @@ impl Command {
             Self::ImportProjectPolicies(options) => unless(options.read_only()),
             Self::ImportReleases(options) => unless(options.read_only()),
             Self::ImportMergeRequests(options) => unless(options.read_only()),
-            Self::AuditProjectExport(_) | Self::CheckLfs { .. } => RequireCurrent,
+            Self::AuditProjectExport(_) | Self::CheckLfs { .. } | Self::Cutover(_) => {
+                RequireCurrent
+            }
             Self::Backup { .. }
             | Self::Restore { .. }
             | Self::VerifyBackup { .. }
@@ -448,11 +453,11 @@ async fn run() -> Result<()> {
         return import_identities::run(options);
     }
     if let Command::PlanMigration(options) = &args.command {
-        return migration_plan::run(options);
+        return migration_plan::run(options).await;
     }
     let mut migration = None;
     if let Command::RunMigration(options) = &args.command {
-        let source = options.approve()?;
+        let source = options.approve().await?;
         if options.plan_only() {
             return migration_run::plan(&source);
         }
@@ -500,7 +505,7 @@ async fn run() -> Result<()> {
     }
     let maintenance = matches!(
         args.command,
-        Command::Backup { .. } | Command::Restore { .. }
+        Command::Backup { .. } | Command::Restore { .. } | Command::Cutover(_)
     );
     let offline_import = matches!(&args.command, Command::ImportRepository(options) if options.preserves_id())
         || matches!(&args.command, Command::ImportCiSchedules(options) if options.preserves_ids())
@@ -514,11 +519,18 @@ async fn run() -> Result<()> {
         );
     let rotation = matches!(&args.command, Command::RotateCiVariableKey { .. });
     let mut lease = backup::lease(&db, maintenance || offline_import || rotation).await?;
+    // Check under the same lease as migration and startup. A frozen database
+    // must not run even startup recovery, a pending migration or a CLI write.
+    if schema_access == schema::Access::Migrate || matches!(&args.command, Command::Restore { .. })
+    {
+        cutover::require_writable(&mut lease).await?;
+    }
     if let (Command::RunMigration(options), Some(source)) = (&args.command, &migration) {
         options.check_target(&db, source).await?;
     }
     schema::prepare(&db, schema_access).await?;
     match args.command {
+        Command::Cutover(options) => cutover::run(&db, &mut lease, options).await?,
         Command::CreateUser { username } => access::issue_token(&db, &username, false).await?,
         Command::GrantInstanceAdmin { username } => access::set_admin(&db, &username, true).await?,
         Command::RevokeInstanceAdmin { username } => {

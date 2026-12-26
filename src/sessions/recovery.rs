@@ -186,26 +186,45 @@ async fn deliver(app: &App, email: &str, token: &str) -> anyhow::Result<()> {
 }
 
 pub(crate) async fn send_mail(mail: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        matches!(mail_attempt(mail).await, MailResult::Accepted),
+        "mail handoff failed"
+    );
+    Ok(())
+}
+
+pub(crate) enum MailResult {
+    Accepted,
+    Rejected,
+    Uncertain,
+}
+
+// A sendmail exit code is a definitive local acknowledgement. A hung or
+// interrupted child may already have handed off the complete message.
+pub(crate) async fn mail_attempt(mail: &str) -> MailResult {
     let program = std::env::var_os("FORGE_SENDMAIL").unwrap_or_else(|| "/usr/sbin/sendmail".into());
-    let mut child = Command::new(program)
+    let Ok(mut child) = Command::new(program)
         .args(["-i", "-t"])
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()?;
+        .spawn()
+    else {
+        return MailResult::Rejected;
+    };
     let mut stdin = child.stdin.take().expect("piped stdin");
-    tokio::time::timeout(Duration::from_secs(15), async {
-        stdin.write_all(mail.as_bytes()).await?;
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        let written = stdin.write_all(mail.as_bytes()).await;
         drop(stdin);
-        anyhow::ensure!(
-            child.wait().await?.success(),
-            "mail transport rejected message"
-        );
-        Ok::<(), anyhow::Error>(())
+        match child.wait().await {
+            Ok(status) if status.success() && written.is_ok() => MailResult::Accepted,
+            Ok(status) if status.code().is_some_and(|code| code != 0) => MailResult::Rejected,
+            _ => MailResult::Uncertain,
+        }
     })
-    .await??;
-    Ok(())
+    .await;
+    result.unwrap_or(MailResult::Uncertain)
 }
 
 pub(crate) async fn request_reset(app: &App, email: &str) -> WebResult<()> {
