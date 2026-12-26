@@ -72,6 +72,21 @@ def evidence(name, side, output, code):
     # Never include arbitrary text from a command, assertion, HTTP response or environment.
     row = {"stage": name, "side": side, "expected": len(expected), "observed": len(seen),
            "confirmed": confirmed, "passed": code == 0 and valid}
+    delete_failed = False
+    if name in RUST:
+        # Keep project deletion out of the contract denominator. Each fixture
+        # owns one project, including each of the two separate rebase cases.
+        events = re.findall(r"^CE_(CASE|PROJECT_DELETE)(?: ([^\r\n]*))?$", output, re.M)
+        deletes = [value if re.fullmatch(r"[1-5][0-9]{2}|timeout|transport", value) else "invalid"
+                   for event, value in events if event == "PROJECT_DELETE"]
+        row["project_deletes"] = deletes
+        required = ["CASE"] * len(expected) + ["PROJECT_DELETE"]
+        if name == "rebase":
+            required.insert(2, "PROJECT_DELETE")
+        deletes_ok = [key for key, _ in events] == required and all(value == "202" for value in deletes)
+        row["passed"] &= deletes_ok
+        delete_failed = ((confirmed == len(expected) and not deletes_ok)
+                         or (name == "rebase" and confirmed == 2 and deletes != ["202"]))
     if name in ("diff", "graphql"):
         times = re.findall(r"^REST merge request diff ready in ([0-9]{1,5}) ms$", output, re.M)
         row["ready_ms"] = int(times[0]) if len(times) == 1 else None
@@ -89,6 +104,8 @@ def evidence(name, side, output, code):
         row["passed"] &= row["queries"] == 66 and row["requests"] == 136 and prefix and len(probes) == 136
     if not row["passed"]:
         row["failed_at"] = expected[confirmed] if confirmed < len(expected) else "completion"
+        if delete_failed:
+            row["failed_at"] = "project_delete"
     return row
 
 

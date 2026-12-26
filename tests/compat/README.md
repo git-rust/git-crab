@@ -20,6 +20,12 @@ Python receives that absolute path. Rust checks the same path against
 Cargo's compiled location before creating a project. No prebuilt sibling
 checkout, CE account or external browser asset directory is required.
 
+The Rust profiles report project cleanup in `project_deletes`. Each project
+requires one HTTP 202 after its checks. The CE client waits up to 30 seconds
+for this request and never retries it. A timeout leaves the deletion outcome
+unknown and fails the stage. Confirm the separate lab teardown even when
+all project deletions were accepted.
+
 - `readme` runs the API contract and then the Chromium contract on both
   systems. There are five API checkpoints per side and an additional
   GitCrab activity check. Each browser has seven checkpoints including

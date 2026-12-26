@@ -23,7 +23,12 @@ SUMMARY = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 200 filte
 
 
 def markers(name):
-    return "".join(f"CE_CASE {key}\n" for key in profiles.CASES[name])
+    log = ""
+    for key in profiles.CASES[name]:
+        log += f"CE_CASE {key}\n"
+        if name in profiles.RUST and key in ("rebase.clean", profiles.CASES[name][-1]):
+            log += "CE_PROJECT_DELETE 202\n"
+    return log
 
 
 @contextmanager
@@ -78,6 +83,26 @@ class Paired(unittest.TestCase):
         for log in (complete.replace(time, ""), complete.replace("1169", "45000"), time + complete,
                     complete.replace("CE_CASE diff.blobs", "")):
             self.assertFalse(profiles.evidence("diff", "ce", log, 0)["passed"])
+
+    def test_project_cleanup_is_separate_from_blob_checks_and_never_retried(self):
+        complete = "REST merge request diff ready in 745 ms\n" + markers("diff") + SUMMARY
+        accepted = "CE_PROJECT_DELETE 202\n"
+        for side in ("forge", "ce"):
+            for result in ("timeout", "transport", "invalid", "403", "500", "204", "PRIVATE_TOKEN"):
+                log = complete.replace(accepted, f"CE_PROJECT_DELETE {result}\n")
+                row = profiles.evidence("diff", side, log, 0)
+                self.assertEqual(row["confirmed"], 2)
+                self.assertFalse(row["passed"])
+                self.assertEqual(row["failed_at"], "project_delete")
+                self.assertEqual(row["project_deletes"], ["invalid" if result == "PRIVATE_TOKEN" else result])
+                self.assertNotIn("PRIVATE_TOKEN", json.dumps(row))
+            for log in (complete.replace(accepted, ""), complete + accepted, complete + "CE_PROJECT_DELETE\n",
+                        accepted + complete.replace(accepted, "")):
+                self.assertFalse(profiles.evidence("diff", side, log, 0)["passed"])
+            rebase = markers("rebase").replace(accepted, "", 1) + SUMMARY
+            self.assertFalse(profiles.evidence("rebase", side, rebase, 0)["passed"])
+            aborted = markers("rebase").split(accepted)[0] + "CE_PROJECT_DELETE timeout\n"
+            self.assertEqual(profiles.evidence("rebase", side, aborted, 1)["failed_at"], "project_delete")
 
     def test_graphql_short_or_unmeasured_suite_never_qualifies(self):
         ready = "REST merge request diff ready in 200 ms\n"
