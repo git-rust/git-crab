@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -67,6 +68,22 @@ SUITES = {
 }
 
 
+def rspec_json(raw):
+    """Keep IDs, per-example outcomes and counts. Exceptions can contain private request data."""
+    data = json.loads(raw)
+    results = []
+    for row in data["examples"]:
+        status = row["status"]
+        if status == "pending" and re.match(r"(?:Temporarily skipped|skip(?:ped)?\b)", row.get("pending_message") or "", re.I):
+            status = "skipped"
+        if not all(isinstance(row[k], str) for k in ("id", "full_description", "status")):
+            raise ValueError("Invalid RSpec result")
+        results.append({"id": row["id"], "full_description": row["full_description"], "status": status})
+    counts = ("example_count", "failure_count", "pending_count", "errors_outside_of_examples_count")
+    return {"results": results, "summary": {k: data["summary"].get(k) for k in counts},
+            "rspec_json_sha256": hashlib.sha256(raw).hexdigest()}
+
+
 def main(args):
     initialization = ["--require", str(ce_tools.require("qa/qa_preload_user.rb"))] if args.preload_user else []
     checkout = args.upstream.resolve()
@@ -80,6 +97,9 @@ def main(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
+    # A previous declaration capture must not silently turn this into another dry run.
+    for name in ("QA_RSPEC_DRY_RUN", "SPEC_OPTS", "RSPEC_OPTS"):
+        env.pop(name, None)
     ruby = env.get("NATIVE_QA_RUBY") or shutil.which("ruby")
     bundle = env.get("NATIVE_QA_BUNDLE") or shutil.which("bundle")
     if not ruby or not bundle:
@@ -118,7 +138,10 @@ def main(args):
         tmp.mkdir(exist_ok=True)
         with (tmp/".forge-qa.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            command = [ruby, bundle, "exec", "ruby", "bin/qa", "Test::Instance::All", base, "--", *initialization, *specs]
+            evidence = root / "rspec.json"
+            command = [ruby, bundle, "exec", "ruby", "bin/qa", "Test::Instance::All", base, "--",
+                       *initialization, "--seed", "20261", "--format", "progress", "--format", "json",
+                       "--out", str(evidence), *specs]
             result = subprocess.run(command, cwd=qa, env=env, text=True, errors="replace",
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
         log = result.stdout
@@ -132,6 +155,11 @@ def main(args):
         executed = re.findall(r"Starting test: ([^\r\n]+)", log)
         report = {"examples": executed, "upstream": PIN, "target": args.label, "runner": "bin/qa Test::Instance::All",
                   "specs": specs, "group_visibility":args.group_visibility, "exit": result.returncode, "rspec": summary}
+        report["mode"] = "upstream_qa_with_preload" if args.preload_user else "upstream_qa"
+        try:
+            report.update(rspec_json(evidence.read_bytes()))
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
+            report["evidence_error"] = "Missing or malformed RSpec JSON"
         if args.preload_user:
             report["setup"] = "preload the predefined QA user's original API client before examples"
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
@@ -144,7 +172,12 @@ def main(args):
             return 1
         if result.returncode:
             return result.returncode
-        return int(not summary or int(summary[-1].split()[0]) != expected_examples or "pending" in summary[-1])
+        counts = report.get("summary", {})
+        results = report.get("results", [])
+        return int(counts.get("example_count") != expected_examples or len(results) != expected_examples
+                   or len({row["id"] for row in results}) != expected_examples
+                   or any(counts.get(k) != 0 for k in ("failure_count", "pending_count", "errors_outside_of_examples_count"))
+                   or any(row["status"] != "passed" for row in results))
 
 
 if __name__ == "__main__":

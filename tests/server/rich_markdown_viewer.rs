@@ -416,3 +416,67 @@ fn signed_out_reader_follows_readme_links_from_every_repository_view() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
+fn project_summary_links_load_safe_markdown_and_plain_readme_viewers() {
+    use super::{Api, GitAccount};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_server, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let api = Api::new(&base, &owner);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"summary","visibility":"public","default_branch":"main"}),
+    );
+    let files = format!("/api/v4/projects/{}/repository/files", project["id"]);
+    let summary =
+        || api.get("/api/v4/projects?simple=true&search=summary")[0]["readme_url"].clone();
+    assert!(summary().is_null());
+    let preview = |filename: &str, viewer: &str| {
+        let link = summary();
+        let path = format!("/owner/summary/-/blob/main/{filename}");
+        assert_eq!(link, format!("{base}{path}"));
+        let (status, html) = request(&base, &path, &[]);
+        assert_eq!(status, 200);
+        assert!(
+            html.contains("js-view-blob-app")
+                && html.contains(&format!("data-blob-path=\"{filename}\""))
+        );
+        let (status, body) = request(&base, &format!("{path}?format=json&viewer={viewer}"), &[]);
+        assert_eq!(status, 200);
+        let view: Value = serde_json::from_str(&body).unwrap();
+        let content = view["html"].as_str().unwrap();
+        assert!(content.contains("&lt;script&gt;window.untrusted_readme=true&lt;/script&gt;"));
+        assert!(!content.contains("<script"));
+        content.to_owned()
+    };
+    let write = |name: &str, text: &str| {
+        api.post(
+            &format!("{files}/{name}"),
+            json!({"branch":"main","commit_message":"Add project README",
+            "content":format!("{text}\n\n<script>window.untrusted_readme=true</script>")}),
+        );
+    };
+    write("readme.txt", "# A plain text edition");
+    let plain = preview("readme.txt", "simple");
+    assert!(plain.contains("A plain text edition"));
+    let overview = preview("readme.txt", "rich");
+    assert!(overview.contains("<pre># A plain text edition"));
+    assert!(!overview.contains("<h1"));
+    write("README.md", "# Seen by readers\n\nA safe README edition");
+    let markdown = preview("README.md", "rich");
+    assert!(
+        markdown.contains("user-content-seen-by-readers")
+            && markdown.contains("A safe README edition")
+    );
+    api.expect(
+        "DELETE",
+        &format!("{files}/README.md"),
+        Some(json!({"branch":"main","commit_message":"Keep plain README"})),
+        204,
+    );
+    assert_eq!(preview("readme.txt", "simple"), plain);
+    assert_eq!(preview("readme.txt", "rich"), overview);
+}

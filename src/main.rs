@@ -308,6 +308,7 @@ impl Command {
             Self::ImportProjectPolicies(options) => unless(options.read_only()),
             Self::ImportReleases(options) => unless(options.read_only()),
             Self::ImportMergeRequests(options) => unless(options.read_only()),
+            Self::ImportCiHistory(options) => unless(options.preflight),
             Self::AuditProjectExport(_) | Self::CheckLfs { .. } | Self::Cutover(_) => {
                 RequireCurrent
             }
@@ -342,7 +343,6 @@ impl Command {
             | Self::ImportProjectMembers(_)
             | Self::ImportCiVariables(_)
             | Self::ImportSecureFiles(_)
-            | Self::ImportCiHistory(_)
             | Self::ImportCiSchedules(_)
             | Self::ImportGenericPackages(_)
             | Self::ImportNpmPackages(_)
@@ -515,11 +515,11 @@ async fn run() -> Result<()> {
     );
     let offline_import = matches!(&args.command, Command::ImportRepository(options) if options.preserves_id())
         || matches!(&args.command, Command::ImportCiSchedules(options) if options.preserves_ids())
+        || matches!(&args.command, Command::ImportCiHistory(options) if !options.preflight)
         || matches!(
             &args.command,
             Command::ImportDeployKeys(_)
                 | Command::ImportProtectedBranches(_)
-                | Command::ImportCiHistory(_)
                 | Command::ImportProjectWebhooks(_)
                 | Command::RunMigration(_)
         );

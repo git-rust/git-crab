@@ -19,15 +19,17 @@ SELECT jsonb_build_object(
         SELECT jsonb_build_object('id',n.id,'project_id',p.api_id,'noteable_type','Issue','noteable_id',i.id,
             'author_id',a.api_id,'created_at',n.created_at,'updated_at',n.updated_at,
             'system',false,'internal',n.internal,'note',n.body,'discussion_id',n.thread_id,
+            'resolved_at',n.resolved_at,'resolved_by_id',resolver.api_id,
             'type',CASE WHEN n.thread_id IS NOT NULL THEN 'DiscussionNote' END)
         FROM issue_notes n JOIN accounts a ON a.username=n.author
+        LEFT JOIN accounts resolver ON resolver.username=n.resolved_by
         WHERE n.issue_id=i.id ORDER BY n.id),
     'resource_state_events',ARRAY(
         SELECT jsonb_build_object('id',e.id,'issue_id',i.id,'user_id',a.api_id,'state',e.state,
-            'created_at',e.created_at,'source_commit',NULL,'source_merge_request_id',NULL,
+            'created_at',e.created_at,'source_commit',e.source_commit,'source_merge_request_id',NULL,
             'close_after_error_tracking_resolve',false,'close_auto_resolve_prometheus_alert',false)
         FROM issue_state_events e JOIN accounts a ON a.username=e.author
-        WHERE e.issue_id=i.id ORDER BY e.id),
+        WHERE e.issue_id=i.id ORDER BY e.gitlab_source_id NULLS LAST,e.id),
     'zoom_meetings',ARRAY(
         SELECT jsonb_build_object('project_id',p.api_id,'issue_status','added','url',m.url)
         FROM issue_zoom_meetings m WHERE m.issue_id=i.id),

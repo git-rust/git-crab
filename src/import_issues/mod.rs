@@ -33,14 +33,15 @@ async fn import_state_events(
     let count = events.len();
     for (id, event) in events {
         sqlx::query(
-            "INSERT INTO issue_state_events(issue_id,author,state,created_at,gitlab_source_id)
-                     VALUES($1,$2,$3,$4,$5)",
+            "INSERT INTO issue_state_events(issue_id,author,state,created_at,gitlab_source_id,source_commit)
+                     VALUES($1,$2,$3,$4,$5,$6)",
         )
         .bind(issue)
         .bind(event.author.username)
         .bind(event.state)
         .bind(event.created_at)
         .bind(id)
+        .bind(event.source_commit)
         .execute(&mut *db)
         .await
         .with_context(|| format!("insert source state event {id}; check mapped local accounts"))?;
@@ -59,6 +60,15 @@ async fn import_notes(
     let mut imported = 0;
     for (source_note, note) in notes {
         let thread = note.thread.as_ref().map(|thread| thread.id.as_str());
+        let resolved = note.thread.as_ref().and_then(|thread| thread.resolved_at);
+        let resolver = note
+            .thread
+            .as_ref()
+            .and_then(|thread| thread.resolved_by.as_ref());
+        ensure!(
+            resolved.is_some() == resolver.is_some(),
+            "source issue discussion {source_note} lacks a resolution actor"
+        );
         let hash = if note.internal {
             let hash = fingerprint(&(&note, thread))?;
             let prior: Option<(i64, Option<Vec<u8>>)> = sqlx::query_as(
@@ -82,8 +92,8 @@ async fn import_notes(
             None
         };
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO issue_notes(issue_id,body,author,created_at,updated_at,internal,thread_id)
-             VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+            "INSERT INTO issue_notes(issue_id,body,author,created_at,updated_at,internal,thread_id,resolved_at,resolved_by)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
         )
         .bind(issue)
         .bind(note.body)
@@ -92,6 +102,8 @@ async fn import_notes(
         .bind(note.updated_at)
         .bind(note.internal)
         .bind(thread)
+        .bind(resolved)
+        .bind(resolver.map(|actor| &actor.username))
         .fetch_one(&mut *db)
         .await
         .with_context(|| {
@@ -219,7 +231,14 @@ pub async fn run(db: &PgPool, options: IssueOptions) -> Result<()> {
                 save_bundle |= save_resources(&mut tx, id, &issue, &resources).await?;
             }
             if previous != hash {
-                let history = std::mem::take(&mut issue.state_events);
+                // Older receipts either have no events or only the manual ones.
+                // Backfill only against the exact, still-intact earlier set.
+                let mut history = std::mem::take(&mut issue.state_events);
+                if previous != fingerprint(&issue)? {
+                    issue.state_events = history
+                        .extract_if(.., |_, e| e.source_commit.is_none())
+                        .collect();
+                }
                 ensure!(
                     !history.is_empty() && previous == fingerprint(&issue)?,
                     "source issue {source_issue} or its user mapping changed since import"
@@ -230,15 +249,14 @@ pub async fn run(db: &PgPool, options: IssueOptions) -> Result<()> {
                     .bind(id)
                     .fetch_one(&mut *tx)
                     .await?;
-                let has_history: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM issue_state_events WHERE issue_id=$1)",
-                )
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
+                let prior:Vec<Option<i64>>=sqlx::query_scalar(
+                    "SELECT gitlab_source_id FROM issue_state_events WHERE issue_id=$1 ORDER BY gitlab_source_id FOR UPDATE",
+                ).bind(id).fetch_all(&mut *tx).await?;
                 ensure!(
-                    !has_history,
-                    "target issue #{} already has state events; cannot backfill history",
+                    prior
+                        .into_iter()
+                        .eq(issue.state_events.keys().copied().map(Some)),
+                    "target issue #{} already has different state events; cannot backfill history",
                     issue.iid
                 );
                 events += import_state_events(&mut tx, id, history).await?;
