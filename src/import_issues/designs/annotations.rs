@@ -6,7 +6,6 @@ use super::{
     records,
 };
 use anyhow::{Context, ensure};
-use serde_json::Value;
 
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -281,7 +280,7 @@ impl Thread {
 
 #[test]
 fn portable_design_notes_without_ids_need_unambiguous_history() {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     let first = "2026-03-01T10:00:00Z";
     let last = "2026-03-01T10:01:00Z";
