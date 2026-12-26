@@ -148,3 +148,18 @@ class Regression(unittest.TestCase):
                  "mr.repeat": {"body": {"detailed_merge_status": "mergeable", "changes_count": "1",
                                         "user_notes_count": 1}}}
         self.assertEqual(compare._preparation({"cases": cases}), ["changes_count", "detailed_merge_status"])
+
+
+class Readiness(unittest.TestCase):
+    def test_lab_timeout_chains_the_last_network_error(self):
+        opener = Mock()
+        opener.open.side_effect = ConnectionRefusedError()
+        with patch("lab.build_opener", return_value=opener), patch("lab.time.sleep"):
+            with self.assertRaises(TimeoutError) as exc:
+                lab.Lab().wait()
+        self.assertIsInstance(exc.exception.__cause__, ConnectionRefusedError)
+
+    def test_readiness_does_not_reuse_stale_gateway_status(self):
+        get = Mock(side_effect=[(502, {}, None), ConnectionRefusedError()])
+        with patch("exchange.time.monotonic", side_effect=[0, 1, 2, 125]), patch("exchange.time.sleep"):
+            self.assertEqual(exchange.restart_ce(Mock(), get), 0)

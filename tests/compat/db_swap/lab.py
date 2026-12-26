@@ -58,17 +58,18 @@ class Lab:
 
     def wait(self):
         opener = build_opener(ProxyHandler({}))
+        last_error = None
         for _ in range(160):
             try:
                 with opener.open(self.url + "/api/v4/projects", timeout=5) as r:
                     if r.status == 200 and isinstance(json.load(r), list):
                         break
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
                 # During bootstrap the proxy may return HTML before Rails is ready.
-                pass
+                last_error = exc
             time.sleep(4)
         else:
-            raise TimeoutError("CE startup")
+            raise TimeoutError("CE startup") from last_error
         self.verify()
         prefix = "/opt/gitlab/embedded/service/gitlab-rails/"
         if (self.cmd("cat", prefix+"VERSION").strip() != b"19.6.2" or
