@@ -573,6 +573,39 @@ GitCrab encrypts values and import records with the CI key. Back up that key and
 
 After restore, compare schedule owner, ref, time zone, inputs, variables and history. Confirm that disabled schedules enqueue nothing. Enable one controlled test schedule, let it become due and verify one new pipeline on the expected SHA, the next IID and the expected job output. Check again for duplicates on the following scheduler pass.
 
+## Freeze and validate one GitCrab node
+
+Use the current binary on a dedicated, current GitCrab database with its own public schema and repository directory. Run as the table owner. Plan enough time and temporary PostgreSQL space for two complete scans and sorts of the rows and two reads of the stored bytes. Keep the approved origin, checkpoint, hashes and decision record with your private manifest.
+
+1. Fence every route to the source and target. Disable service auto-restart. Drain existing HTTP, SSH and Runner requests, record running jobs and accepted deliveries, then stop the service and all CLI writers. Stop any direct database and storage writers, including replication into this database. Independently fence CE and Sidekiq, Runners, OCI registry, Pages, object stores, exports, mail and webhook receivers. A local command cannot verify those external fences. Check that running jobs cannot publish results elsewhere.
+2. With the existing database and storage settings, run the following command only when those fences have been verified.
+
+```sh
+gitcrab cutover --repos "$FORGE_REPOS" freeze --public-url "$FORGE_PUBLIC_URL" --external-fences-confirmed
+```
+
+The command requires the exclusive database lease and storage lock. It waits for Git writers, installs statement guards against inserts, updates, deletes and truncation, then records a checkpoint UUID and two matching database, queue and storage scans in one transaction. If it fails, keep the external fences in place. The command reports a hold only after commit. Retrieve a lost checkpoint ID with `SELECT checkpoint FROM public.forge_cutover`. While held, restarting `serve` or running a write CLI fails before migrations, cleanup and recovery. No application write, token touch, schedule, export, package cleanup, mail or webhook delivery is permitted. An offline backup carries the hold to a restored copy.
+
+Database monitoring, planner statistics and offline backups may continue. The database scan includes logical sequence state and excludes the three transient browser credential tables omitted by backup. Those tables are still guarded. The storage scan ignores regenerated hook launchers and empty staging directories. Never change sequences, run DDL, disable triggers or allow a separate process to mount the same storage for writes. Any changed watermark blocks validation and resume. Investigate against the approved snapshot while both sides remain fenced.
+
+3. Assign the returned UUID to `CHECKPOINT`. Verify and start the isolated validation listener on the target.
+
+```sh
+gitcrab cutover --repos "$FORGE_REPOS" verify --checkpoint "$CHECKPOINT"
+gitcrab cutover --repos "$FORGE_REPOS" validate --checkpoint "$CHECKPOINT" --listen 127.0.0.1:3030
+```
+
+Only authenticated GET and HEAD requests to `/api/v4/user` and `/api/v4/projects/:numeric_id` are available. Check a current credential, a revoked credential and a user without private project access. Check the returned project and Git URLs. This listener has no browser sessions, Git transports, GraphQL, LFS, uploads, package, registry, Runner or worker routes. At the isolated edge check the planned DNS answers, TLS certificate chain, redirects, callback and Registry origins against the approved manifest. Match the reported SSH host fingerprint to the pinned identity if SSH is enabled. Keep the real listeners isolated during these checks.
+
+4. Stop the validation process and run `verify` again. Reconcile all external effects. Record which active administrator owns the decision and the single target authorized to accept writes. On that target only, with the old source isolated, run
+
+```sh
+gitcrab cutover --repos "$FORGE_REPOS" resume --checkpoint "$CHECKPOINT" \
+  --public-url "$FORGE_PUBLIC_URL" --owner "$CUTOVER_OWNER" --source-isolated --edge-verified
+```
+
+The flags attest to checks performed outside GitCrab. A changed origin or checkpoint, inactive owner, missing guard or drift blocks this operation. Resume removes the database hold atomically. It does not start a service or change routing. Start the selected target with the same public origin and run the authorized probes below. Keep the old source and any other restored copies fenced.
+
 ## Rehearse cutover and rollback
 
 1. **Verify the restored target.** Run `verify-backup --git-fsck` and restore into a fresh PostgreSQL database and repository directory. Recheck IDs, paths, redirects, permissions, revoked credentials, Git refs, files and registry digests. Account for every skipped object. Stop if any mandatory item is missing.

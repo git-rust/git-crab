@@ -629,3 +629,6 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         )
     );
 }
+
+#[path = "migration_rehearsal/cutover.rs"]
+mod cutover;
