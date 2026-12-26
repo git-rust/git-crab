@@ -24,9 +24,10 @@ def fixture():
 def junit_fixture():
     source = fixture()
     archive, = source["jobs"][0]["artifacts"]
+    archive["locked"] = 77
     archive["expires_at"] = "2026-01-05T03:04:05.123456Z"
     source["jobs"][0]["artifacts"].append({
-        "id": 15, "type": 4, "format": 3, "store": 1, "expires_at": "2026-01-05T03:04:06Z",
+        "id": 15, "type": 4, "format": 3, "store": 1, "locked": 77, "expires_at": "2026-01-05T03:04:06Z",
         "size": len(history.JUNIT), "sha256": sha256(history.JUNIT).hexdigest(),
     })
     return source
@@ -106,17 +107,43 @@ class Capture(unittest.TestCase):
                               request.data)
 
     def test_missing_or_different_blocker_is_not_a_valid_control(self):
-        failed = {"passed": False, "counts": {"jobs": 1, "pipelines": 1, "artifacts": 1},
+        expected = {"jobs": 1, "pipelines": 1, "artifacts": 2, "new_pipelines": 1,
+                    "unarchived_traces": 1, "locked_artifacts": 2}
+        failed = {"passed": False, "counts": expected,
                   "blockers": {"missing_artifact": 1}, "examples": [{"reason": "missing_artifact", "source_id": 14}]}
-        history.check_preflight(failed, 1, 14, 1)
+        history.check_preflight(failed, 1, 14, expected)
         for key, value in (("passed", True), ("examples", []), ("blockers", {"wrong_source_project": 1}),
                            ("counts", {"jobs": 0})):
             with self.assertRaises(ValueError):
-                history.check_preflight(failed | {key: value}, 1, 14, 1)
+                history.check_preflight(failed | {key: value}, 1, 14, expected)
         accepted = failed | {"passed": True, "blockers": {}, "examples": []}
-        history.check_preflight(accepted, 0, None, 1)
+        history.check_preflight(accepted, 0, None, expected)
         with self.assertRaises(ValueError):
-            history.check_preflight(accepted, 1, None, 1)
+            history.check_preflight(accepted, 1, None, expected)
+
+    def test_preflight_matches_trace_metadata_and_retention_with_the_export(self):
+        codes = {"locked": 77, "unlocked": 1}
+        job, = junit_fixture()["jobs"]
+        job["artifacts"].extend([{"type": 2}, {"type": 3}])
+        expected = {"jobs": 1, "pipelines": 1, "new_pipelines": 1, "artifacts": 4,
+                    "archived_traces": 1, "skipped_metadata": 1, "locked_artifacts": 2}
+        self.assertEqual(history.preflight_counts(job, codes), expected)
+        report = {"passed": True, "counts": expected, "blockers": {}, "examples": []}
+        history.check_preflight(report, 0, None, expected)
+        for change in ({"jobs": True}, {"archived_traces": 0}, {"unarchived_traces": 1},
+                       {"skipped_metadata": 0}, {"locked_artifacts": 1}, {"new_pipelines": 0}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                history.check_preflight(report | {"counts": expected | change}, 0, None, expected)
+        job["artifacts"][0]["locked"] = 1
+        with self.assertRaises(ValueError):
+            history.preflight_counts(job, codes)
+        job["artifacts"][1]["locked"] = 1
+        job["artifacts"] = job["artifacts"][:2]
+        job["unarchived_trace"] = {}
+        self.assertEqual(history.preflight_counts(job, codes), {
+            "jobs": 1, "pipelines": 1, "new_pipelines": 1, "artifacts": 2,
+            "unarchived_traces": 1, "unlocked_artifacts": 2,
+        })
 
     def test_receipt_must_keep_source_ids_and_exact_counts(self):
         source = fixture()
@@ -133,6 +160,7 @@ class Capture(unittest.TestCase):
         # The simulated importer can repair a damaged snapshot. A check only
         # after a matched receipt would miss each of these restore failures.
         source = junit_fixture()
+        source["jobs"][0]["unarchived_trace"] = {}
         timestamp = "2026-01-02T03:04:05Z"
         source.update(created_at=timestamp, updated_at=timestamp, started_at=timestamp, finished_at=timestamp)
         job, = source["jobs"]
@@ -147,8 +175,12 @@ class Capture(unittest.TestCase):
             nonlocal phase
             if command == "psql":
                 if "ci_job_artifacts" in args[-1]:
-                    rows = [[10, "archive", "2026-01-05T04:04:05.123456+01:00"],
-                            [10, "junit", "2026-01-05T03:04:06+00:00"]]
+                    rows = [[10, "archive", "2026-01-05T04:04:05.123456+01:00", True, False],
+                            [10, "junit", "2026-01-05T03:04:06+00:00", True, False]]
+                    if phase == "restored" and fault == "lost_lock":
+                        rows[0][3] = False
+                    if phase == "restored" and fault == "released":
+                        rows[1][4] = True
                     if phase == "restored" and fault == "archive_expiry":
                         rows[0][2] = "2026-01-05T03:04:05.123455Z"
                     if phase == "restored" and fault == "junit_expiry":
@@ -159,7 +191,14 @@ class Capture(unittest.TestCase):
                 return SimpleNamespace(stdout=b"1|1|0|0" if phase else b"0|0|0|0")
             if args[0] == "restore":
                 phase = "restored"
-            elif args[0] == "import-ci-history" and "--preflight" not in args:
+            elif args[0] == "import-ci-history" and "--preflight" in args:
+                ready = (Path(work) / "files/14.bin").exists()
+                counts = {"jobs": 1, "pipelines": 1, "new_pipelines": 1, "artifacts": 2,
+                          "unarchived_traces": 1, "locked_artifacts": 2}
+                report = {"passed": ready, "counts": counts, "blockers": {} if ready else {"missing_artifact": 1},
+                          "examples": [] if ready else [{"reason": "missing_artifact", "source_id": 14}]}
+                return SimpleNamespace(stdout=json.dumps(report), returncode=0 if ready else 1)
+            elif args[0] == "import-ci-history":
                 phase = "matched" if phase else "imported"
                 self.events.append(phase)
                 row = {"source_id": 11, "target_id": 11, "action": phase, "jobs": {"10": 10}}
@@ -205,9 +244,9 @@ class Capture(unittest.TestCase):
         smoke = SimpleNamespace(run=cli, api=api, cluster=lambda *_: nullcontext("fixture"),
                                 application=lambda *_: nullcontext("fixture"))
         with tempfile.TemporaryDirectory() as work, patch("builtins.print"), \
-                patch.object(history, "check_preflight"), \
                 patch.dict(sys.modules, ci_migration_drain=SimpleNamespace(smoke=smoke, wire=wire)):
             (Path(work) / "files").mkdir()
+            (Path(work) / "files/artifact-locks.json").write_text('{"locked":77,"unlocked":1}')
             history.target(Path(work), {}, source, 14, b"sample")
 
     def test_inspect_before_replay_and_after_each_restart(self):
@@ -216,7 +255,7 @@ class Capture(unittest.TestCase):
         self.assertEqual(self.events, ["imported", "read-imported", "matched", "read-matched",
                                        "read-restored", "matched", "read-matched", "delete", *absent, "matched", *absent])
         for fault in ("identity", "archive", "trace", "outsider", "play", "junit", "outsider_junit",
-                      "archive_expiry", "junit_expiry"):
+                      "archive_expiry", "junit_expiry", "lost_lock", "released"):
             with self.subTest(fault=fault):
                 with self.assertRaises(ValueError):
                     self.exercise_target(fault)

@@ -54,10 +54,26 @@ def stage_files(source, folder, project, commit, job_id, archive, trace, *, juni
     return artifacts[1]["id"]
 
 
-def check_preflight(result, code, missing, files):
+def preflight_counts(job, codes):
+    # The two expiring uploads belong to one tag pipeline. Decode its lock
+    # against the pinned CE export, independently of the importer's report.
+    files = job["artifacts"]
+    locks = [f["locked"] for f in files if f["type"] in (1, 4)]
+    require(len(locks) == 2 and locks[0] == locks[1] and locks[0] in (codes["locked"], codes["unlocked"]))
+    archived = any(f["type"] == 3 for f in files)
+    require(archived != ("unarchived_trace" in job))
+    counts = {"jobs": 1, "pipelines": 1, "new_pipelines": 1, "artifacts": len(files)}
+    counts["locked_artifacts" if locks[0] == codes["locked"] else "unlocked_artifacts"] = 2
+    counts["archived_traces" if archived else "unarchived_traces"] = 1
+    if any(f["type"] == 2 for f in files):
+        counts["skipped_metadata"] = 1
+    return counts
+
+
+def check_preflight(result, code, missing, expected):
     require(result["passed"] is (missing is None) and (code == 0) == result["passed"])
     counts = result["counts"]
-    require(counts.get("jobs") == counts.get("pipelines") == 1 and counts.get("artifacts") == files)
+    require(counts == expected and all(type(n) is int for n in counts.values()))
     if missing is None:
         require(result["blockers"] == {} and result["examples"] == [])
     else:
@@ -83,12 +99,16 @@ def instant(value):
     return date
 
 
-def check_expiry(job, rows):
+def check_expiry(job, rows, locked):
     # The job-level timestamp alone cannot establish the retention of each upload.
     types = {1: "archive", 4: "junit"}
     expected = {types[f["type"]]: instant(f["expires_at"]) for f in job["artifacts"] if f["type"] in types}
     require(len(expected) == 2 and all(expected.values()) and isinstance(rows, list) and len(rows) == 2)
-    require({name: instant(expiry) for job_id, name, expiry in rows if job_id == job["id"]} == expected)
+    actual = {}
+    for job_id, name, expiry, held, released in rows:
+        require(job_id == job["id"] and held is locked and released is (not locked))
+        actual[name] = instant(expiry)
+    require(actual == expected)
 
 
 def check_deleted(api, link):
@@ -242,6 +262,9 @@ def target(directory, env, source, archive_id, archive):
     route = scope + f"/pipelines/{source['id']}"
     link = scope + f"/jobs/{job['id']}"
 
+    files = directory / "files"
+    counts = preflight_counts(job, json.loads((files / "artifact-locks.json").read_text()))
+
     def inspect(root, owner, outsider):
         require(totals() == b"1|1|0|0")
         with smoke.application(root, env) as base:
@@ -249,9 +272,12 @@ def target(directory, env, source, archive_id, archive):
             saved_job, = wire(base, owner, route + "/jobs")
             check_history(source, saved, saved_job)
             rows = smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1", "-c",
-                             "SELECT json_agg(json_build_array(job_id,file_type,expires_at)) FROM ci_job_artifacts",
+                             "SELECT json_agg(json_build_array(a.job_id,a.file_type,a.expires_at,"
+                             "p.keep_latest_artifact,forge_ci_artifacts_released(p.id))) "
+                             "FROM ci_job_artifacts a JOIN ci_jobs j ON a.job_id=j.id "
+                             "JOIN ci_pipelines p ON j.pipeline_id=p.id",
                              env=env).stdout
-            check_expiry(job, json.loads(rows))
+            check_expiry(job, json.loads(rows), "locked_artifacts" in counts)
             for suffix, payload in (("/artifacts", archive), (JUNIT_PATH, JUNIT), ("/trace", TRACE)):
                 require(wire(base, owner, link + suffix, raw=True) == payload)
             for path in (route, link, link + "/artifacts", link + JUNIT_PATH, link + "/trace"):
@@ -262,7 +288,6 @@ def target(directory, env, source, archive_id, archive):
         require(totals() == b"1|1|0|0")
 
     name = ["--owner", "owner", "--name", "history"]
-    files = directory / "files"
     backup = directory / "backup"
     for phase in ("converted", "restored"):
         root = directory / phase
@@ -282,10 +307,10 @@ def target(directory, env, source, archive_id, archive):
                 plan = json.loads(cli(*repo, "--dry-run").stdout)
                 cli(*repo, "--expect-snapshot", plan["snapshot_sha256"])
                 failed = cli(*history, "--preflight", check=False)
-                check_preflight(json.loads(failed.stdout), failed.returncode, archive_id, len(job["artifacts"]))
+                check_preflight(json.loads(failed.stdout), failed.returncode, archive_id, counts)
                 require(totals() == b"0|0|0|0")
                 (files / f"{archive_id}.bin").write_bytes(archive)
-                check_preflight(json.loads(cli(*history, "--preflight").stdout), 0, None, len(job["artifacts"]))
+                check_preflight(json.loads(cli(*history, "--preflight").stdout), 0, None, counts)
                 require(totals() == b"0|0|0|0")
                 stage("gitcrab.preflight", 2)
                 receipt(source, json.loads(cli(*history).stdout), "imported")
@@ -308,6 +333,7 @@ def target(directory, env, source, archive_id, archive):
                 require(totals() == b"1|1|0|0")
                 stage("gitcrab.artifact-deletion", 1)
             stage("gitcrab." + phase, 1)
+    return counts
 
 
 def exercise():
@@ -327,12 +353,16 @@ def exercise():
                "GIT_TERMINAL_PROMPT": "0", "LANG": "C.UTF-8"}
         with disposable(project_runner=True, with_container=True) as (private, cid):
             source, archive_id, archive = capture(Path(work), private, cid, env, with_junit=True)
-        target(Path(work), env, source, archive_id, archive)
+        counts = target(Path(work), env, source, archive_id, archive)
     require(digest() == binary and run("git", "rev-parse", "HEAD").strip() == revision
             and not run("git", "status", "--porcelain"))
     print(json.dumps({"ce": VERSION[0], "revision": VERSION[1], "candidate": revision, "binary_sha256": binary,
                       "tag_pipelines": 1, "jobs": 1, "archives": 1, "junit": 1, "traces": 1, "replays": 3,
-                      "metadata_skipped": sum(f["type"] == 2 for f in source["jobs"][0]["artifacts"]),
+                      "metadata_skipped": counts.get("skipped_metadata", 0),
+                      "archived_traces": counts.get("archived_traces", 0),
+                      "unarchived_traces": counts.get("unarchived_traces", 0),
+                      "locked_artifacts": counts.get("locked_artifacts", 0),
+                      "unlocked_artifacts": counts.get("unlocked_artifacts", 0),
                       "additional_jobs": 0, "deliveries": 0}))
 
 
