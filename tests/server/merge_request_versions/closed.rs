@@ -362,6 +362,11 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     let event = api.get(&events)[0].clone();
     let detail = format!("{events}/{}", event["id"]);
     let verify = |base: &str| {
+        // The restored server listens on a new port. Require its own profile URLs.
+        let mut event = event.clone();
+        let actor = &mut event["user"];
+        actor["avatar_url"] = json!(format!("{base}/api/v4/users/{}/avatar", actor["id"]));
+        actor["web_url"] = json!(format!("{base}/owner"));
         for user in [&owner, &reviewer] {
             let client = Api::new(base, user);
             let mr = client.get(&review);
