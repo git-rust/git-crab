@@ -1,10 +1,13 @@
-use super::{Api, GitAccount, Postgres, serve, webhook_queue::Receipt};
+use super::{
+    Api, GitAccount, Postgres, serve, wait_for,
+    webhook_queue::{Receipt, queue_state},
+};
 use serde_json::{Value, json};
-use std::net::TcpListener;
+use std::{net::TcpListener, thread};
 
 const ACTION: &str = "/owner/bulk/-/merge_requests/bulk_update";
 
-fn with_project(check: impl FnOnce(Api<'_>, Api<'_>, &str, &TcpListener)) {
+fn with_project(check: impl FnOnce(Api<'_>, Api<'_>, &str, &TcpListener, &Postgres)) {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
     let receiver = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -26,7 +29,7 @@ fn with_project(check: impl FnOnce(Api<'_>, Api<'_>, &str, &TcpListener)) {
         &format!("{scope}/members"),
         json!({"user_id":developer.get("/api/v4/user")["id"],"access_level":30}),
     );
-    check(owner, developer, &scope, &receiver);
+    check(owner, developer, &scope, &receiver, &db);
 }
 
 fn branch(owner: Api<'_>, scope: &str, name: &str) {
@@ -55,7 +58,7 @@ fn bulk(api: Api<'_>, fields: Value, status: u16) -> String {
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn reopen_precedes_metadata_and_failed_items_can_be_retried() {
-    with_project(|owner, developer, scope, receiver| {
+    with_project(|owner, developer, scope, receiver, db| {
         let (first, one) = review(owner, scope, "first");
         let (second, two) = review(owner, scope, "second");
         let ids = format!("{one},{two}");
@@ -95,7 +98,25 @@ fn reopen_precedes_metadata_and_failed_items_can_be_retried() {
             "issuable_ids":ids,"state_event":"reopen","subscription_event":"unsubscribe",
             "milestone_id":milestone["id"].to_string()
         });
-        bulk(owner, reopen.clone(), 422);
+        let mut missing = reopen.clone();
+        missing["issuable_ids"] = json!(two);
+        bulk(owner, missing, 422);
+        assert_eq!(queue_state(db), "0|0");
+
+        // The worker locks the hook until our reply. The metadata transaction
+        // can need that same hook before the bulk HTTP request returns.
+        let events: [Value; 3] = thread::scope(|scope| {
+            let deliveries = scope.spawn(|| {
+                std::array::from_fn(|_| {
+                    let mut receipt = Receipt::receive(receiver);
+                    receipt.respond("200 OK");
+                    assert_eq!(receipt.headers["x-gitlab-event"], "Merge Request Hook");
+                    serde_json::from_slice(&receipt.body).unwrap()
+                })
+            });
+            bulk(owner, reopen.clone(), 422);
+            deliveries.join().unwrap()
+        });
         let done = owner.get(&first);
         assert_eq!(done["state"], "opened");
         assert_eq!(done["milestone"]["id"], milestone["id"]);
@@ -105,24 +126,34 @@ fn reopen_precedes_metadata_and_failed_items_can_be_retried() {
         assert!(failed["milestone"].is_null());
         assert_eq!(failed["subscribed"], true);
 
-        // GitCrab emits a state hook, a companion update and a metadata update.
-        let mut actions = Vec::new();
-        for _ in 0..3 {
-            let mut receipt = Receipt::receive(receiver);
-            let event: Value = serde_json::from_slice(&receipt.body).unwrap();
-            receipt.respond("200 OK");
+        // GitCrab serializes deliveries per hook. The state event and its
+        // companion update must both precede the milestone change.
+        for (event, action) in events.iter().zip(["reopen", "update", "update"]) {
             let attrs = &event["object_attributes"];
             assert_eq!(attrs["id"], done["id"]);
             assert_eq!(attrs["state"], "opened");
-            if attrs["milestone_id"].is_null() {
-                actions.push(attrs["action"].as_str().unwrap().to_owned());
-            } else {
-                assert_eq!(attrs["action"], "update");
-                assert_eq!(event["changes"]["milestone_id"]["current"], milestone["id"]);
-            }
+            assert_eq!(attrs["action"], action);
         }
-        actions.sort();
-        assert_eq!(actions, ["reopen", "update"]);
+        for event in &events[..2] {
+            assert_eq!(
+                event["object_attributes"].get("milestone_id"),
+                Some(&Value::Null)
+            );
+            assert!(event["changes"].get("milestone_id").is_none());
+            assert_eq!(
+                event["changes"]["state_id"],
+                json!({"previous":2,"current":1})
+            );
+        }
+        assert_eq!(events[2]["object_attributes"]["milestone_id"], milestone["id"]);
+        assert!(events[2]["changes"].get("state_id").is_none());
+        assert_eq!(
+            events[2]["changes"]["milestone_id"],
+            json!({"previous":null,"current":milestone["id"]})
+        );
+        wait_for(5, "only the successful edit's three deliveries", || {
+            (queue_state(db) == "0|3").then_some(())
+        });
         owner.expect(
             "DELETE",
             &format!("{scope}/hooks/{}", hook["id"]),
@@ -145,7 +176,7 @@ fn reopen_precedes_metadata_and_failed_items_can_be_retried() {
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn explicit_unsubscribe_survives_assignment_and_lost_write_access() {
-    with_project(|owner, developer, scope, _| {
+    with_project(|owner, developer, scope, _, _| {
         let (item, id) = review(owner, scope, "topic");
         let user = developer.get("/api/v4/user")["id"].clone();
         assert_eq!(developer.get(&item)["subscribed"], false);
