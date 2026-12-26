@@ -821,12 +821,20 @@ fn member_from(all: bool) -> &'static str {
 }
 #[derive(sqlx::FromRow, serde::Serialize)]
 pub(super) struct Member {
+    #[sqlx(skip)]
+    web_url: String,
     id: i64,
     username: String,
     name: String,
     access_level: i32,
     state: String,
     expires_at: Option<chrono::NaiveDate>,
+}
+impl Member {
+    fn with_profile(mut self, app: &App) -> Self {
+        self.web_url = format!("{}{}", app.origin, self.username);
+        self
+    }
 }
 const MEMBER: &str = "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u.username) AS name,g.access_level,'active'::text AS state";
 fn member_expiry(all: bool) -> &'static str {
@@ -911,6 +919,7 @@ async fn members(
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
+    let rows = rows.into_iter().map(|row| row.with_profile(&app)).collect();
     page.response(&app.origin, &uri, rows, total as u64)
 }
 async fn member(
@@ -922,7 +931,11 @@ async fn member(
     let actor = identify_v4(&app.db, &headers).await?;
     let mut tx = issues::snapshot(&app.db).await?;
     let ns = visible_members_group(&mut tx, &actor, &id).await?;
-    Ok(Json(member_row(&mut tx, ns.id, user, all).await?))
+    Ok(Json(
+        member_row(&mut tx, ns.id, user, all)
+            .await?
+            .with_profile(&app),
+    ))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -958,7 +971,7 @@ async fn membership(
     lock(&mut tx).await?;
     let row = change_membership(&mut tx, &actor, &id, user, change, expires_at).await?;
     tx.commit().await.map_err(internal)?;
-    Ok(row)
+    Ok(row.map(|member| member.with_profile(app)))
 }
 
 pub(super) async fn invitation_group(

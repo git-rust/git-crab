@@ -60,6 +60,14 @@ fn group_lifecycle_moves_routes_and_permissions_together() {
     let sub = format!("/groups/{}", child["id"]);
     let project = format!("/projects/{}", nested["id"]);
     let peer_id = peer_call("/user", "GET", 200)["id"].clone();
+    let members_path = format!("{source}/members");
+    peer_call(&members_path, "GET", 404);
+    let members = call(&members_path, "GET", None, 200);
+    let me = call("/user", "GET", None, 200);
+    assert_eq!(members[0]["id"], me["id"]);
+    assert_eq!(members[0]["access_level"], 50);
+    assert!(me["web_url"].is_string());
+    assert_eq!(members[0]["web_url"], me["web_url"]);
     peer_call(&source, "DELETE", 404);
     create(
         &format!("{source}/members"),
