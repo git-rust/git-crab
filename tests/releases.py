@@ -6,10 +6,43 @@ from pathlib import Path
 import tempfile
 from urllib.parse import quote
 import gitlab
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 import requests
 import smoke
 from work_item_session import password, sign_in
+
+
+def overview_links(context, project, base, credentials):
+    endpoint = f"/api/v4/projects/{project.id}/environments"
+    status, body = smoke.api(base, endpoint, credentials, "POST", {"name": "preview"})
+    assert status == 201
+    environment = json.loads(body)["id"]
+    count = len(project.releases.list(get_all=True))
+    assert count > 1
+    for width, height in ((390, 844), (1440, 900)):
+        view = context.new_page()
+        view.set_viewport_size({"width": width, "height": height})
+        stats = view.get_by_test_id("project-page-sidebar").locator("nav.project-stats")
+        for route, label in (("releases", f"{count} Releases"), ("environments", "1 Environment")):
+            view.goto(project.web_url)
+            link = stats.get_by_role("link", name=label, exact=True)
+            expect(link).to_be_visible(timeout=20000)
+            bounds = link.bounding_box()
+            assert bounds and 0 <= bounds["x"] and bounds["x"] + bounds["width"] <= width
+            if width == 390:
+                link.click()
+            else:
+                link.focus()
+                expect(link).to_be_focused()
+                link.press("Enter")
+            view.wait_for_url(project.web_url + "/-/" + route)
+            if route == "releases":
+                expect(view.get_by_test_id("release-block").first).to_be_visible(timeout=20000)
+            else:
+                destination = view.locator(f'main a[href$="/-/environments/{environment}"]')
+                expect(destination).to_be_visible(timeout=20000)
+                expect(destination).to_have_text("preview")
+        view.close()
 
 
 def exercise(root):
@@ -101,8 +134,9 @@ def exercise(root):
             assert "refs/forge/" not in git("ls-remote","origin")
             with sync_playwright() as pw:
                 browser=pw.chromium.launch(executable_path=os.environ["CHROMIUM"])
-                page=browser.new_page()
+                page=browser.new_context().new_page()
                 sign_in(page,base,"owner",owner_password)
+                overview_links(page.context, p, base, auth["owner"])
                 page.goto(p.web_url)
                 deploy=page.locator('[data-testid="menu-section-button"][data-qa-section-name="Deploy"]')
                 if deploy.get_attribute("aria-expanded")=="false":
