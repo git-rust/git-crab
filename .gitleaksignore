@@ -10,3 +10,5 @@
 7ad11bb3e4a4bebb49764b8b09dacec658087d15:tests/compat/ci_cross_project_trigger.py:generic-api-key:121
 # Public Discord ID in the profile form fixture.
 7ad11bb3e4a4bebb49764b8b09dacec658087d15:tests/visual/ce_profile_write.py:discord-client-id:128
+# Same public Discord ID as the profile form fixture, checked against synthetic CE account data.
+9e6323224b0d0ebeb6b4e3ddfc57bc956200c3c1:tests/server/import_accounts.rs:discord-client-id:389
