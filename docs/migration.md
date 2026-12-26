@@ -670,3 +670,37 @@ into a new cluster. The summary counts skipped index records separately.
 A result covers this single tag pipeline. It leaves bridges, JUnit,
 variable snapshots and production retention policies for separate runs.
 Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
+
+### Private uploads, secure files and packages
+
+Run [Isolated CE project file import](../.github/workflows/ce-package-import.yml)
+manually on `main`. Its [driver](../deploy/ce_package_import.py) requires
+the native upload recovery and npm import regressions before opening
+a fresh pinned CE lab. It creates a private project, two same-name
+attachments, one secure file, one Generic package and two npm versions
+with different tags. All six downloads must match the original bytes.
+The sole publishing account supplies ownership where the API omits it.
+The private checkpoint covers the lab's bounded API read window. No other
+client writes files during capture. It cannot certify a production
+freeze or inventory other projects and storage backends.
+
+After CE cleanup the workflow imports the prepared files under the
+original numeric project ID. The first npm import lacks its last staged
+tarball and must leave no npm records. A new process retries with the
+original bytes. The workflow repeats all imports, renames the project
+and restores a backup to a fresh cluster. Secure file replay must fail
+while the key is withheld. Package and file mappings must survive replay.
+
+The workflow checks a second account on CE, the renamed candidate and
+the restored copy. On each server the account must be denied before
+joining, read every file as Maintainer, then lose access to the same
+URLs on removal while its token remains valid and the owner can still read.
+GitCrab also checks numeric web links and both project paths. Each npm
+install uses an empty cache and disables lifecycle scripts. The final
+replay checks that a deleted attachment and secure file stay deleted
+and the other attachment still works.
+
+Run `python3 -B deploy/test-ce-package-import.py` and
+`python3 -B scripts/test_prepare_migration_files.py` for offline failure
+controls. Only the manual job can supply the paired evidence. It prints
+counts and revision information, and keeps no raw file artifacts.
