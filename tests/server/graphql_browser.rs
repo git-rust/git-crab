@@ -1,19 +1,267 @@
 use super::{deploy_keys::api, paired::with_project};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     time::{Duration, Instant, SystemTime},
 };
 use tempfile::NamedTempFile;
 
+const DENIED: &str = "The resource that you are attempting to access does not exist or you don't have permission to perform this action";
+const SIDEBAR: &str = "mergeRequestSetSubscription";
+const SIDEBAR_SOURCE: &str =
+    "app/assets/javascripts/sidebar/queries/update_merge_request_subscription.mutation.graphql";
+const UPSTREAM: &str = "1d622aeef067af01274e9569ac3760c8c15c7e1d";
+
+struct Bundle {
+    queries: Vec<Value>,
+    mutation: Option<Value>,
+    digest: String,
+}
+
+impl Bundle {
+    fn load(bytes: Option<Vec<u8>>, paired: bool) -> Self {
+        use async_graphql::parser::types::{OperationType, Selection};
+        let Some(bytes) = bytes else {
+            assert!(
+                !paired,
+                "paired GraphQL requires FORGE_TEST_GRAPHQL_OPERATIONS"
+            );
+            return Self {
+                queries: vec![
+                    json!({"name":"currentUser","variables":{},"query":"query currentUser { currentUser { ...User } } fragment User on User { id avatarUrl name username webUrl webPath }"}),
+                    json!({"name":"hasWorkItems","variables":{"fullPath":"ID!"},"query":"query hasWorkItems($fullPath: ID!, $workItemTypeIds: [WorkItemsTypeID!], $includeDescendants: Boolean = true) { namespace(fullPath: $fullPath) { id workItems(workItemTypeIds: $workItemTypeIds, includeDescendants: $includeDescendants) { count(limit: 1) } } }"}),
+                ],
+                mutation: None,
+                digest: String::new(),
+            };
+        };
+        let mut queries: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+        let control: Value =
+            serde_json::from_str(include_str!("../fixtures/ce-19.6.2/ce-graphql-19.6.2.json"))
+                .unwrap();
+        let required = control["browser"]["observed_operations"]
+            .as_array()
+            .unwrap();
+        let mutation = if queries.len() == required.len() + 1 {
+            queries.pop()
+        } else {
+            None
+        };
+        assert!(
+            !paired || mutation.is_some(),
+            "generate the full bundle with --paired"
+        );
+        assert_eq!(queries.len(), required.len(), "incomplete browser bundle");
+        let mut seen = std::collections::BTreeSet::new();
+        for row in queries.iter().chain(mutation.iter()) {
+            let name = row["name"].as_str().unwrap();
+            assert!(seen.insert(name), "duplicate operation {name}");
+            let mut request = async_graphql::Request::new(row["query"].as_str().unwrap());
+            let document = request.parsed_query().expect("invalid browser operation");
+            let mut operations = document.operations.iter();
+            let (id, op) = operations.next().unwrap();
+            assert!(operations.next().is_none());
+            assert_eq!(id.unwrap().as_str(), name);
+            assert!(row["variables"].is_object());
+            if name == SIDEBAR {
+                assert_eq!(row["source"], SIDEBAR_SOURCE);
+                assert_eq!(op.node.ty, OperationType::Mutation);
+                let items = &op.node.selection_set.node.items;
+                assert_eq!(items.len(), 1);
+                assert!(matches!(&items[0].node,
+                    Selection::Field(field) if field.node.name.node.as_str() == SIDEBAR));
+            } else {
+                assert_eq!(op.node.ty, OperationType::Query);
+                let expected = required
+                    .iter()
+                    .find(|r| r["name"] == name)
+                    .expect("unknown query");
+                assert_eq!(row["source"], expected["source"], "{name}");
+            }
+        }
+        if let Some(row) = &mutation {
+            assert_eq!(row["name"], SIDEBAR);
+        }
+        assert!(
+            required
+                .iter()
+                .all(|op| seen.contains(op["name"].as_str().unwrap()))
+        );
+        Self {
+            queries,
+            mutation,
+            digest: format!("{:x}", Sha256::digest(bytes)),
+        }
+    }
+}
+
+fn pagination(value: &Value, out: &mut Vec<Value>) {
+    match value {
+        Value::Array(values) => values.iter().for_each(|v| pagination(v, out)),
+        Value::Object(object) => {
+            if let Some(info) = object.get("pageInfo") {
+                let mut page = json!({});
+                for key in ["hasNextPage", "hasPreviousPage"] {
+                    if let Some(flag) = info.get(key) {
+                        assert!(flag.is_boolean());
+                        page[key] = flag.clone();
+                    }
+                }
+                for key in ["startCursor", "endCursor"] {
+                    if let Some(cursor) = info.get(key) {
+                        assert!(cursor.is_string() || cursor.is_null());
+                        page[key] = json!(!cursor.is_null());
+                    }
+                }
+                for key in ["nodes", "edges"] {
+                    if let Some(rows) = object.get(key) {
+                        page[key] = json!(rows.as_array().map(Vec::len));
+                    }
+                }
+                out.push(if info.is_null() { Value::Null } else { page });
+            }
+            object.values().for_each(|v| pagination(v, out));
+        }
+        _ => {}
+    }
+}
+
+fn query_result(
+    name: &str,
+    reply: &Value,
+    baseline: &Value,
+    revoked: bool,
+    ce: bool,
+) -> Result<Value, &'static str> {
+    let roots = &baseline["browser_roots"][name];
+    let one_error = || {
+        reply["errors"]
+            .as_array()
+            .is_some_and(|errors| errors.len() == 1)
+    };
+    if name == "projectGenerateDescriptionPermissions" && ce {
+        if !one_error()
+            || reply["errors"][0]["message"] != baseline["ce_missing_field"]
+            || !reply["data"].is_null()
+        {
+            return Err("wrong_missing_field_response");
+        }
+        return Ok(json!({"error":"ce_missing_field","data":null,"pagination":[]}));
+    }
+    let missing = revoked && roots[0] == "workItem";
+    if missing {
+        if !one_error()
+            || reply["errors"][0]["message"] != DENIED
+            || &reply["errors"][0]["path"] != roots
+        {
+            return Err("wrong_denial");
+        }
+    } else if reply.get("errors").is_some() {
+        return Err("unexpected_graphql_errors");
+    }
+    let data = reply["data"].as_object().ok_or("missing_data")?;
+    let mut keys = data.keys().collect::<Vec<_>>();
+    keys.sort();
+    if &json!(keys) != roots {
+        return Err("wrong_selection");
+    }
+    let mut summary = json!({});
+    for (key, value) in data {
+        let private = !matches!(key.as_str(), "currentUser" | "gitpodEnabled");
+        if value.is_null() != (revoked && private) {
+            return Err("wrong_visibility");
+        }
+        summary[key] = json!(if value.is_null() { "null" } else { "present" });
+    }
+    let mut pages = Vec::new();
+    pagination(&reply["data"], &mut pages);
+    Ok(json!({"error":missing.then_some("denied"),"data":summary,"pagination":pages}))
+}
+
+#[test]
+fn paired_browser_runs_reject_absent_and_short_bundles() {
+    assert_eq!(Bundle::load(None, false).queries.len(), 2);
+    assert!(std::panic::catch_unwind(|| Bundle::load(None, true)).is_err());
+    assert!(std::panic::catch_unwind(|| Bundle::load(Some(b"[]".to_vec()), true)).is_err());
+}
+
+#[test]
+fn browser_evidence_checks_errors_permissions_and_hides_values() {
+    let baseline = json!({"browser_roots":{"x":["project"]}});
+    let owner = json!({"data":{"project":{"nodes":[{"title":"secret"}],
+        "pageInfo":{"endCursor":"secret","hasNextPage":true}}}});
+    let report = query_result("x", &owner, &baseline, false, false).unwrap();
+    assert_eq!(
+        report["pagination"],
+        json!([{"nodes":1,"endCursor":true,"hasNextPage":true}])
+    );
+    assert!(!report.to_string().contains("secret"));
+    let invalid = json!({"errors":[{"message":"unexpected"}],"data":{"project":null}});
+    for reply in [invalid, owner] {
+        assert!(query_result("x", &reply, &baseline, true, false).is_err());
+    }
+}
+
+struct Evidence {
+    file: fs::File,
+    run: String,
+    candidate: String,
+    binary_sha256: String,
+}
+
+impl Evidence {
+    fn new(path: std::ffi::OsString) -> Self {
+        use std::io::Read;
+        let run = env::var("FORGE_TEST_GRAPHQL_RUN").expect("missing GraphQL run ID");
+        assert_eq!(uuid::Uuid::parse_str(&run).unwrap().to_string(), run);
+        let candidate = env::var("E8_FORGE_SHA").expect("missing candidate revision");
+        assert!(
+            candidate.len() == 40
+                && candidate
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        let mut file = fs::File::open(env!("CARGO_BIN_EXE_forge-server")).unwrap();
+        let mut digest = Sha256::new();
+        let mut buffer = vec![0; 65536];
+        loop {
+            let count = file.read(&mut buffer).unwrap();
+            if count == 0 {
+                break;
+            }
+            digest.update(&buffer[..count]);
+        }
+        let binary_sha256 = format!("{:x}", digest.finalize());
+        let file = fs::File::create_new(path).expect("provide a fresh GraphQL evidence path");
+        Self {
+            file,
+            run,
+            candidate,
+            binary_sha256,
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
 fn browser_queries_on_private_project() {
+    let evidence = env::var_os("FORGE_TEST_GRAPHQL_EVIDENCE");
+    let paired = evidence.is_some()
+        || env::var_os("FORGE_TEST_CE_URL").is_some()
+        || env::var_os("FORGE_TEST_GRAPHQL_RUN").is_some();
+    let bundle = Bundle::load(
+        env::var_os("FORGE_TEST_GRAPHQL_OPERATIONS")
+            .map(|path| fs::read(path).expect("cannot read browser operations")),
+        paired,
+    );
+    let output =
+        paired.then(|| Evidence::new(evidence.expect("missing FORGE_TEST_GRAPHQL_EVIDENCE")));
     with_project(
         json!({
             "visibility":"private","default_branch":"main","initialize_with_readme":true
         }),
-        exercise,
+        |base, owner, peer, project| exercise(base, owner, peer, project, bundle, output),
     );
 }
 
@@ -72,7 +320,21 @@ impl ExpectedDiff<'_> {
     }
 }
 
-fn exercise(base: &str, owner: &NamedTempFile, peer: &NamedTempFile, project: &Value) {
+fn exercise(
+    base: &str,
+    owner: &NamedTempFile,
+    peer: &NamedTempFile,
+    project: &Value,
+    bundle: Bundle,
+    output: Option<Evidence>,
+) {
+    let ce = env::var_os("FORGE_TEST_CE_URL").is_some();
+    if ce {
+        let version = api(base, "/api/v4/version", owner, "GET", None, 200);
+        assert_eq!(version["version"], "19.6.2");
+        assert_eq!(version["enterprise"], false);
+        assert!(version["revision"] == UPSTREAM || version["revision"] == UPSTREAM[..11]);
+    }
     let path = format!("/api/v4/projects/{}", project["id"]);
     let create = |suffix: &str, body| {
         api(
@@ -182,24 +444,15 @@ fn exercise(base: &str, owner: &NamedTempFile, peer: &NamedTempFile, project: &V
     });
     let baseline: Value =
         serde_json::from_str(include_str!("../fixtures/ce-19.6.2/api-contracts.json")).unwrap();
-    let roots = baseline["browser_roots"].as_object().unwrap();
-    // CI can exercise the same fixture without a second GitLab checkout. A
-    // paired acceptance run provides all observed operations from that checkout.
-    let operations: Vec<Value> = if let Some(source) = env::var_os("FORGE_TEST_GRAPHQL_OPERATIONS")
-    {
-        let docs: Vec<Value> = serde_json::from_slice(&fs::read(source).unwrap()).unwrap();
-        assert_eq!(docs.len(), roots.len());
-        docs
-    } else {
-        vec![
-            json!({"name":"currentUser","variables":{},"query":"query currentUser { currentUser { ...User } } fragment User on User { id avatarUrl name username webUrl webPath }"}),
-            json!({"name":"hasWorkItems","variables":{"fullPath":"ID!"},"query":"query hasWorkItems($fullPath: ID!, $workItemTypeIds: [WorkItemsTypeID!], $includeDescendants: Boolean = true) { namespace(fullPath: $fullPath) { id workItems(workItemTypeIds: $workItemTypeIds, includeDescendants: $includeDescendants) { count(limit: 1) } } }"}),
-        ]
-    };
-    let mut seen = std::collections::BTreeSet::new();
-    for op in &operations {
+    let mut rows = Vec::new();
+    let mut actors = vec![("owner", owner)];
+    if let Some(mutation) = &bundle.mutation {
+        rows = check_subscription(base, owner, peer, project, &review, mutation);
+        actors.push(("revoked", peer));
+    }
+    let mut failures = Vec::new();
+    for op in &bundle.queries {
         let name = op["name"].as_str().unwrap();
-        assert!(seen.insert(name) && roots.contains_key(name), "{name}");
         let mut variables = json!({});
         for (key, kind) in op["variables"].as_object().unwrap() {
             let kind = kind.as_str().unwrap();
@@ -224,34 +477,188 @@ fn exercise(base: &str, owner: &NamedTempFile, peer: &NamedTempFile, project: &V
                 };
             }
         }
-        let reply = api(
+        let mut shape = json!({});
+        for key in variables.as_object().unwrap().keys() {
+            shape[key] = op["variables"][key].clone();
+        }
+        for &(role, actor) in &actors {
+            let reply = api(
+                base,
+                "/api/graphql",
+                actor,
+                "POST",
+                Some(json!({"query":op["query"],"variables":variables,"operationName":name})),
+                200,
+            );
+            let result = query_result(name, &reply, &baseline, role == "revoked", ce)
+                .unwrap_or_else(|error| {
+                    failures.push((name, role, error));
+                    json!({"error":error})
+                });
+            rows.push(json!({"name":name,"role":role,"variables":shape,"result":result}));
+        }
+    }
+    println!(
+        "Checked {} page queries and {} GraphQL requests",
+        bundle.queries.len(),
+        rows.len()
+    );
+    if let Some(output) = output {
+        let result = json!({
+            "run":output.run,"upstream":UPSTREAM,"side":if ce {"ce"} else {"forge"},
+            "candidate":output.candidate, "binary_sha256":output.binary_sha256,
+            "bundle_sha256":bundle.digest,"page_queries":bundle.queries.len(),
+            "requests_executed":rows.len(),"rows":rows
+        });
+        serde_json::to_writer(output.file, &result).unwrap();
+    }
+    assert!(
+        failures.is_empty(),
+        "browser operation failures {failures:?}"
+    );
+}
+
+// The sidebar action in tests/visual/ce_merge_request_subscription.py.
+// The peer is a Reporter. They can change their own notification setting
+// without being able to edit the merge request.
+const SUBSCRIPTION: &str = r#"
+mutation mergeRequestSetSubscription($fullPath: ID!, $iid: String!, $subscribedState: Boolean!) {
+  updateIssuableSubscription: mergeRequestSetSubscription(input: {
+    projectPath: $fullPath, iid: $iid, subscribedState: $subscribedState
+  }) { errors issuable: mergeRequest { id subscribed } }
+}
+"#;
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn reporter_subscription_is_personal_and_rechecks_private_access() {
+    with_project(
+        json!({"visibility":"private","default_branch":"main","initialize_with_readme":true}),
+        |base, owner, peer, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            api(
+                base,
+                &format!("{path}/repository/commits"),
+                owner,
+                "POST",
+                Some(json!({
+                    "branch":"topic","start_branch":"main","commit_message":"Fixture",
+                    "actions":[{"action":"create","file_path":"sample","content":"Test"}]
+                })),
+                201,
+            );
+            let mr = api(
+                base,
+                &format!("{path}/merge_requests"),
+                owner,
+                "POST",
+                Some(json!({
+                    "title":"Notifications","source_branch":"topic","target_branch":"main"
+                })),
+                201,
+            );
+            check_subscription(
+                base,
+                owner,
+                peer,
+                project,
+                &mr,
+                &json!({
+                    "query":SUBSCRIPTION,"variables":{"fullPath":"ID!","iid":"String!","subscribedState":"Boolean!"}
+                }),
+            );
+        },
+    );
+}
+
+fn check_subscription(
+    base: &str,
+    owner: &NamedTempFile,
+    peer: &NamedTempFile,
+    project: &Value,
+    mr: &Value,
+    mutation: &Value,
+) -> Vec<Value> {
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let detail = format!("{path}/merge_requests/{}", mr["iid"]);
+    let peer_id = &api(base, "/api/v4/user", peer, "GET", None, 200)["id"];
+    let add = || {
+        api(
             base,
-            "/api/graphql",
+            &format!("{path}/members"),
             owner,
             "POST",
-            Some(json!({"query":op["query"],"variables":variables,"operationName":name})),
+            Some(json!({"user_id":peer_id,"access_level":20})),
+            201,
+        )
+    };
+    let read = |actor| {
+        api(base, &detail, actor, "GET", None, 200)["subscribed"]
+            .as_bool()
+            .unwrap()
+    };
+    let toggle = |desired: bool| {
+        api(
+            base,
+            "/api/graphql",
+            peer,
+            "POST",
+            Some(json!({
+                "query":mutation["query"],"operationName":SIDEBAR,
+                "variables":{"fullPath":project["path_with_namespace"],
+                "iid":mr["iid"].to_string(),"subscribedState":desired}
+            })),
             200,
-        );
-        if name == "projectGenerateDescriptionPermissions"
-            && env::var_os("FORGE_TEST_CE_URL").is_some()
-        {
-            let errors = reply["errors"].as_array().unwrap();
-            assert_eq!(errors.len(), 1);
-            assert_eq!(errors[0]["message"], baseline["ce_missing_field"]);
-            assert!(reply["data"].is_null());
-            continue;
-        }
-        assert!(reply.get("errors").is_none(), "{name}: {}", reply["errors"]);
-        let data = reply["data"].as_object().unwrap();
-        assert!(
-            !data.is_empty() && data.values().all(|field| !field.is_null()),
-            "{name}"
-        );
-        let mut keys = data.keys().collect::<Vec<_>>();
-        keys.sort();
-        assert_eq!(json!(keys), roots[name], "{name}");
+        )
+    };
+    let initial = read(owner);
+    add();
+    assert!(!read(peer));
+    let mut rows = Vec::new();
+    for want in [true, false, true] {
+        let reply = toggle(want);
+        assert!(reply.get("errors").is_none());
+        let data = &reply["data"]["updateIssuableSubscription"];
+        assert_eq!(data["errors"], json!([]));
+        assert_eq!(data["issuable"]["subscribed"], want);
+        assert_eq!(read(peer), want);
+        assert_eq!(read(owner), initial);
+        rows.push(json!({"name":SIDEBAR,"role":"reporter",
+            "variables":mutation["variables"],
+            "result":{"error":null,"desired":want,"persisted":want,"owner_unchanged":true}}));
     }
-    println!("Checked {} page queries", seen.len());
+    api(
+        base,
+        &format!("{path}/members/{peer_id}"),
+        owner,
+        "DELETE",
+        None,
+        204,
+    );
+    let denied = toggle(false);
+    let errors = denied["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0]["path"], json!(["updateIssuableSubscription"]));
+    assert_eq!(errors[0]["message"], DENIED);
+    assert!(denied["data"]["updateIssuableSubscription"].is_null());
+    api(base, &detail, peer, "GET", None, 404);
+    add();
+    assert!(read(peer));
+    assert_eq!(read(owner), initial);
+    api(
+        base,
+        &format!("{path}/members/{peer_id}"),
+        owner,
+        "DELETE",
+        None,
+        204,
+    );
+    api(base, &detail, peer, "GET", None, 404);
+    rows.push(
+        json!({"name":SIDEBAR,"role":"revoked","variables":mutation["variables"],
+        "result":{"error":"denied","desired":false,"persisted":true,"owner_unchanged":true}}),
+    );
+    rows
 }
 
 fn project_query(base: &str, owner: &NamedTempFile, project: &Value, selection: &str) -> Value {

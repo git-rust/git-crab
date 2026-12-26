@@ -3321,6 +3321,14 @@ impl Mutation {
         mutation_payload(ctx, work_items::detail::notes::destroy(ctx, input).await)
     }
 
+    async fn merge_request_set_subscription(
+        &self,
+        ctx: &Context<'_>,
+        input: mr_list::MergeRequestSetSubscriptionInput,
+    ) -> Option<mr_list::MergeRequestSetSubscriptionPayload> {
+        mutation_payload(ctx, mr_list::set_subscription(ctx, input).await)
+    }
+
     async fn merge_request_set_reviewers(
         &self,
         ctx: &Context<'_>,
