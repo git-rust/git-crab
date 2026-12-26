@@ -813,6 +813,13 @@ fn project_overview_links_visible_releases_and_available_environments() {
     assert!(!empty.contains("/-/releases"));
     assert!(!empty.contains("/-/environments"));
 
+    // The first owner sidebar queues a size measurement. Its exclusive
+    // repository lock can otherwise overlap the first release's shared lock.
+    let statistics = format!("{scope}?statistics=true");
+    super::wait_for(15, "the initial README commit to be measured", || {
+        let detail = api(&base, &statistics, &owner, "GET", None, 200);
+        (detail["statistics"]["commit_count"] == 1).then_some(())
+    });
     let publish = |tag: &str| {
         post(
             &format!("{scope}/releases"),
