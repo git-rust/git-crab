@@ -62,6 +62,20 @@ python3 tests/compat/route_inventory.py "$OUT/ce-rest-routes.json" --forge . \
   --catalog "$OUT/ce-rest-catalog.json"
 ```
 
+### Public follow-ups
+
+Catalog format 3 preserves the method, template, subsystem and evidence fields from format 2. Use `tracking.key` for ownership. Both `tracking.issue` and `tests[].issue` are now nullable. A null value means no scoped public issue is assigned. Each test has its own `key`. Old bare numbers referred to a different tracker. Regenerate reports before following links.
+
+Run `python3 tests/compat/public_tracking.py` to resolve web states and the missing list from the exchange rehearsal in `tools/e8/coverage.json`. Web work belongs to [#20](https://github.com/git-rust/git-crab/issues/20). Native QA and schema integration belong to [#43](https://github.com/git-rust/git-crab/issues/43). The exchange report keeps its list of strings. The separate tracking report maps each label to a key and an optional public issue. Its web keys are the original family and state joined by a slash.
+
+```sh
+python3 tests/compat/test_tracking.py
+python3 tests/compat/test_route_inventory.py
+python3 tests/compat/public_tracking.py --online > "$OUT/public-tracking.json"
+```
+
+The optional online check compares the public issue number and title and rejects pull requests. Verify the scope before changing a destination in `public_tracking.py`.
+
 ## Upstream GitLab QA
 
 Install Ruby, Bundler and the gems in the checkout’s `qa/Gemfile.lock`. Browser suites also need Chromium and a matching ChromeDriver. Run selected upstream RSpec examples through `bin/qa` and check each `report.json` for executed and skipped examples.
