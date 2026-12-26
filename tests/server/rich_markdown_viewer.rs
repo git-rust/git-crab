@@ -459,9 +459,12 @@ fn project_summary_links_load_safe_markdown_and_plain_readme_viewers() {
             "content":format!("{text}\n\n<script>window.untrusted_readme=true</script>")}),
         );
     };
-    write("readme.txt", "A plain text edition");
+    write("readme.txt", "# A plain text edition");
     let plain = preview("readme.txt", "simple");
     assert!(plain.contains("A plain text edition"));
+    let overview = preview("readme.txt", "rich");
+    assert!(overview.contains("<pre># A plain text edition"));
+    assert!(!overview.contains("<h1"));
     write("README.md", "# Seen by readers\n\nA safe README edition");
     let markdown = preview("README.md", "rich");
     assert!(
@@ -475,4 +478,5 @@ fn project_summary_links_load_safe_markdown_and_plain_readme_viewers() {
         204,
     );
     assert_eq!(preview("readme.txt", "simple"), plain);
+    assert_eq!(preview("readme.txt", "rich"), overview);
 }
