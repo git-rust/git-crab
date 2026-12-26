@@ -813,22 +813,41 @@ fn project_overview_links_visible_releases_and_available_environments() {
     assert!(!empty.contains("/-/releases"));
     assert!(!empty.contains("/-/environments"));
 
-    // The first owner sidebar queues a size measurement. Its exclusive
-    // repository lock can otherwise overlap the first release's shared lock.
-    let statistics = format!("{scope}?statistics=true");
-    super::wait_for(15, "the initial README commit to be measured", || {
-        let detail = api(&base, &statistics, &owner, "GET", None, 200);
-        (detail["statistics"]["commit_count"] == 1).then_some(())
+    // The sidebar may time out before scheduling the initial measurement.
+    // Request it once, then observe completion without queuing more work.
+    post(&format!("{scope}/repository_size"), json!({}));
+    let repo = super::wait_for(15, "the README measurement to settle", || {
+        let result = checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            "SELECT u.project_id FROM project_repository_usage u JOIN projects p ON p.id=u.project_id
+             WHERE p.owner='owner' AND p.name='stats' AND u.commit_count=1
+             AND NOT EXISTS (SELECT FROM project_repository_tasks t
+                             WHERE t.project_id=u.project_id AND t.kind='measure')",
+        ]));
+        let id = std::str::from_utf8(&result).unwrap().trim();
+        (!id.is_empty()).then(|| root.path().join("repos").join(format!("{id}.git")))
     });
-    let publish = |tag: &str| {
-        post(
+    let publish = |tag: &str, expected: u16| {
+        let header = format!("@{}", owner.path().display());
+        let payload =
+            json!({"tag_name":tag,"ref":project["default_branch"],"name":tag}).to_string();
+        let (status, body) = request(
+            &base,
             &format!("{scope}/releases"),
-            json!({"tag_name":tag,"ref":project["default_branch"],"name":tag}),
+            &["-H", &header, "--json", &payload],
         );
+        let result: Value = serde_json::from_str(&body).unwrap();
+        let busy = result["message"] == "Repository is busy; retry";
+        assert_eq!(status, expected, "POST release {tag}, repository busy={busy}");
+        assert_eq!(busy, expected == 409);
     };
     let create =
         |name: &str| post(&format!("{scope}/environments"), json!({"name":name}))["id"].clone();
-    publish("v1");
+    publish("v1", 201);
     let first = create("production");
     let one = sidebar(&reader);
     assert!(one.contains(r#"href="/owner/stats/-/releases""#));
@@ -846,13 +865,22 @@ fn project_overview_links_visible_releases_and_available_environments() {
             "{page}"
         );
     }
-    publish("v2");
+    publish("v2", 201);
     let second = create("staging");
     let two = sidebar(&owner);
     assert!(two.contains(">2</strong> Releases</a>"));
     assert!(two.contains(">2</strong> Environments</a>"));
     assert!(two.find("#rocket-launch").unwrap() < two.find("#environment").unwrap());
     assert!(!sidebar(&guest).contains("project-stats"));
+
+    // Hold the same lock as housekeeping. A busy repository must reject a
+    // distinct release before creating a tag, without retrying the write.
+    let lock = fs::File::open(repo).unwrap();
+    lock.lock().unwrap();
+    publish("busy", 409);
+    drop(lock);
+    let tag = format!("{scope}/repository/tags/busy");
+    api(&base, &tag, &owner, "GET", None, 404);
 
     let stop = |id: &Value| {
         let row = api(
