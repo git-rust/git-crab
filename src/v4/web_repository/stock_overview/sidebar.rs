@@ -12,7 +12,7 @@ use std::{fmt::Write, time::Duration};
 #[derive(Default)]
 pub(super) struct Sidebar {
     pub languages: String,
-    pub storage: String,
+    pub extra_stats: String,
     pub buttons: String,
 }
 
@@ -66,6 +66,64 @@ async fn storage(app: &App, repo: &Repo, lang: &str) -> Option<String> {
     ))
 }
 
+// CE ProjectPresenter#statistics_anchors places these after storage. Do not
+// count an inaccessible resource or expose a link to a disabled page.
+async fn additional_stats(
+    app: &App,
+    project: &Project,
+    root: &str,
+    lang: &str,
+) -> WebResult<String> {
+    let (release_link, environment_link) = tokio::try_join!(
+        crate::v4::releases::check_read(app, project),
+        super::super::stock_environment::show_link(app, project),
+    )?;
+    if !release_link && !environment_link {
+        return Ok(String::new());
+    }
+    let (releases, environments): (i64, i64) = sqlx::query_as(
+        "SELECT CASE WHEN $2 THEN (SELECT count(*) FROM project_releases WHERE project_id=$1) ELSE 0 END,
+                CASE WHEN $3 THEN (SELECT count(*) FROM ci_environments
+                    WHERE project_id=$1 AND state='available') ELSE 0 END",
+    )
+    .bind(project.id)
+    .bind(release_link)
+    .bind(environment_link)
+    .fetch_one(&app.db)
+    .await
+    .map_err(internal)?;
+    let mut html = String::new();
+    if releases > 0 {
+        super::statistic(
+            &mut html,
+            lang,
+            releases as usize,
+            "rocket-launch",
+            &format!("{root}/-/releases"),
+            if lang == "ru" {
+                ["Релиз", "Релиза", "Релизов"]
+            } else {
+                ["Release", "Releases", "Releases"]
+            },
+        );
+    }
+    if environments > 0 {
+        super::statistic(
+            &mut html,
+            lang,
+            environments as usize,
+            "environment",
+            &format!("{root}/-/environments"),
+            if lang == "ru" {
+                ["Окружение", "Окружения", "Окружений"]
+            } else {
+                ["Environment", "Environments", "Environments"]
+            },
+        );
+    }
+    Ok(html)
+}
+
 fn anchor(html: &mut String, link: &str, icon: &str, label: &str) {
     let (class, color) = if icon == "plus" {
         (
@@ -106,7 +164,7 @@ pub(super) async fn build(
     } else {
         let head = format!("refs/heads/{branch}");
         let args = ["ls-tree", "-rlz", "--abbrev=4", &head, "--"];
-        let (tree, size) = tokio::join!(
+        let (tree, size, links) = tokio::join!(
             tokio::time::timeout(budget, repo.read(&args, LIST_LIMIT)),
             async {
                 if manage {
@@ -117,9 +175,11 @@ pub(super) async fn build(
                 } else {
                     None
                 }
-            }
+            },
+            additional_stats(app, project, root, lang)
         );
-        sidebar.storage = size.unwrap_or_default();
+        sidebar.extra_stats = size.unwrap_or_default();
+        sidebar.extra_stats.push_str(&links?);
         tree.ok().and_then(Result::ok)
     };
     let ru = lang == "ru";

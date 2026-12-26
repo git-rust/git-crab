@@ -1,0 +1,68 @@
+name: Isolated native CE QA and REST schemas
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [native, design]
+    env:
+      PROFILE: ${{ matrix.profile }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the reviewed source and evidence guards offline
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          python3 -B tests/compat/test_qa_report.py
+          python3 -B deploy/test-ce-native-qa.py
+          python3 -B deploy/test-ce-design-qa.py
+          node --check deploy/ce_design_documents.cjs
+      - name: Build this checkout's candidate
+        run: cargo build --locked --package forge-server --bin forge-server
+      - name: Prepare the locked QA and schema tools before starting CE
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libyaml-dev libssl-dev libffi-dev libgmp-dev libpq-dev libcurl4-openssl-dev zlib1g-dev
+          bash deploy/prepare-ce-qa.sh "$PROFILE"
+          docker pull "$(python3 -B -c 'from deploy.ce_lab import PIN; print(PIN)')"
+          echo "$RUNNER_TEMP/paired-$PROFILE/ruby/bin" >> "$GITHUB_PATH"
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+      - name: Record public design inputs before creating disposable accounts
+        if: matrix.profile == 'design'
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/paired-design/source"
+          revision=$(git -C "$source_dir" rev-parse --verify HEAD)
+          test "$revision" = 1d622aeef067af01274e9569ac3760c8c15c7e1d
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          {
+            echo '## Design QA inputs'
+            echo '~~~'
+            git rev-parse --verify HEAD
+            git -C "$source_dir" rev-parse --verify HEAD
+            sha256sum target/debug/forge-server
+            git -C "$source_dir" show HEAD:qa/qa/fixtures/designs/testfile.png | sha256sum
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run stock RSpec and REST validation against both private targets
+        if: matrix.profile == 'native'
+        run: python3 -B deploy/ce_native_qa.py
+      - name: Verify the original design annotation example and paired upload reads
+        if: matrix.profile == 'design'
+        run: python3 -B deploy/ce_design_qa.py

@@ -202,7 +202,24 @@ fn anonymous_merge_request_detail_hides_the_private_project() {
         json!({"title":"Sample change","source_branch":"topic","target_branch":"main"}),
     );
     let detail = format!("{collection}/{}", mr["iid"]);
-    assert_eq!(reporter.get(&detail)["id"], mr["id"]);
+    let stats = format!("{detail}/time_stats");
+    let empty = json!({
+        "time_estimate":0, "total_time_spent":0,
+        "human_time_estimate":null, "human_total_time_spent":null
+    });
+    let check = |response: &Value| {
+        assert_eq!(response["id"], mr["id"]);
+        assert_eq!(response["time_stats"], empty);
+        assert_eq!(reporter.get(&stats), empty);
+    };
+    check(&mr);
+    check(&reporter.get(&detail));
+    reporter.post(&format!("{detail}/notes"), json!({"body":"Checked"}));
+    for event in ["close", "reopen"] {
+        check(&owner.put(&detail, json!({"state_event":event})));
+    }
+    check(&reporter.get(&detail));
+    assert_eq!(request(&base, &stats, &[]).0, 404);
     for (actor, iid) in [(reporter, 999999), (owner, 999998)] {
         let missing = actor.expect("GET", &format!("{collection}/{iid}"), None, 404);
         assert_eq!(

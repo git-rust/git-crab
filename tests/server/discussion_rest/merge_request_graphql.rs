@@ -24,6 +24,53 @@ fn data(api: Api<'_>, query: &str, variables: Value) -> Value {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_progress_counts_markdown_table_cells() {
+    with_project(|api, other, project| {
+        // GitLab FOSS spec/models/concerns/taskable_spec.rb, table task items.
+        let table = "|     | Action       | When    |
+| --- | ------------ | ------- |
+| [ ] | Do something | Soon    |
+| [x] | Do nothing   | **Now** |";
+        let mr = merge_request(api, project, table);
+        let vars = json!({"path":PROJECT,"iid":api.get(&mr)["iid"].to_string()});
+        let query = "query($path: ID!, $iid: String!) {
+            project(fullPath: $path) {
+                mergeRequest(iid: $iid) {
+                    taskCompletionStatus { completedCount count }
+                }
+            }
+        }";
+        assert!(data(other, query, vars.clone())["project"].is_null());
+        let progress = || {
+            data(api, query, vars.clone())["project"]["mergeRequest"]["taskCompletionStatus"]
+                .clone()
+        };
+        assert_eq!(progress(), json!({"completedCount":1,"count":2}));
+
+        let edited = r#"- [x] regular item
+
+| Task | Done |
+| --- | --- |
+| checked | [X] |
+| code | `[x]` |
+| escaped | \[x] |
+| extra | [ ] later |
+| inapplicable | [~] |
+
+```
+| Task | Done |
+| --- | --- |
+| code | [x] |
+```"#;
+        api.put(&mr, json!({"description":edited}));
+        assert_eq!(progress(), json!({"completedCount":2,"count":2}));
+        api.put(&mr, json!({"description":"No remaining checklist"}));
+        assert_eq!(progress(), json!({"completedCount":0,"count":0}));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn widget_respects_the_project_discussion_policy() {
     with_project(|api, other, project| {
         let mr = merge_request(api, project, "");

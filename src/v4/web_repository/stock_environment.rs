@@ -65,6 +65,18 @@ pub(crate) fn routes() -> Router<App> {
         )
 }
 
+async fn disabled(app: &App, project: &v4::Project) -> WebResult<bool> {
+    Ok(ci_visibility::stored(&app.db, project)
+        .await?
+        .is_some_and(|settings| settings.builds_access_level == ci_visibility::Level::Disabled))
+}
+
+pub(super) async fn show_link(app: &App, project: &v4::Project) -> WebResult<bool> {
+    Ok(enabled(app)
+        && environments::permission(project, Permission::Read).is_ok()
+        && !disabled(app, project).await?)
+}
+
 async fn context(app: &App, headers: &HeaderMap, requested: &str) -> WebResult<issues::Context> {
     if !enabled(app) {
         return Err(missing());
@@ -72,10 +84,7 @@ async fn context(app: &App, headers: &HeaderMap, requested: &str) -> WebResult<i
     let actor = v4::viewer(app, headers).await?;
     let project = v4::find_from(app, &actor, requested, v4::READABLE_PROJECTS).await?;
     let permission = environments::permission(&project, Permission::Read)?;
-    if ci_visibility::stored(&app.db, &project)
-        .await?
-        .is_some_and(|settings| settings.builds_access_level == ci_visibility::Level::Disabled)
-    {
+    if disabled(app, &project).await? {
         return Err(missing());
     }
     Ok(issues::Context {

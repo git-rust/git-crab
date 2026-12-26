@@ -120,10 +120,24 @@ fn project_issue_relative_references_follow_the_issue_iid() {
     super::paired::with_project(
         json!({"visibility":"private"}),
         |base, owner, outsider, project| {
-            let issues = format!("/api/v4/projects/{}/issues", project["id"]);
+            let root = format!("/api/v4/projects/{}", project["id"].as_i64().unwrap());
+            api(base, &root, outsider, "GET", None, 404);
+            let issues = format!("{root}/issues");
             let path = project["path_with_namespace"].as_str().unwrap();
             let check = |row: &serde_json::Value| {
-                let short = format!("#{}", row["iid"].as_i64().unwrap());
+                let iid = row["iid"].as_i64().unwrap();
+                let short = format!("#{iid}");
+                let url = format!("{base}{issues}/{iid}");
+                assert_eq!(
+                    row["_links"],
+                    json!({
+                        "self": url,
+                        "notes": format!("{url}/notes"),
+                        "award_emoji": format!("{url}/award_emoji"),
+                        "project": format!("{base}{root}"),
+                        "closed_as_duplicate_of": null
+                    })
+                );
                 assert_eq!(
                     row["web_url"],
                     format!("{base}/{path}/-/work_items/{}", row["iid"])

@@ -47,6 +47,8 @@ pub(super) struct Row {
     pub(super) author: String,
     pub(super) author_id: i64,
     author_bot: bool,
+    time_estimate: i32,
+    total_time_spent: i32,
     user_notes_count: i64,
     upvotes: i64,
     downvotes: i64,
@@ -65,6 +67,8 @@ const FROM: &str = "FROM review_details r JOIN reviews timestamps ON timestamps.
 const COLUMNS: &str = "EXISTS(SELECT FROM gitlab_review_approvals a WHERE a.review_id=r.id) AS has_imported_approvals,(SELECT p.api_id FROM review_sources s JOIN projects p ON p.id=s.source_project_id WHERE s.review_id=r.id) AS source_api_id, h.review_id IS NOT NULL AS historical,
     h.squash_sha AS historical_squash_sha,h.merge_sha AS historical_merge_sha,h.head_sha AS historical_head,h.merged_at AS historical_merged_at,timestamps.retarget_diff_refs,r.remove_source_branch,r.squash,forge_ready_title(r.title)<>r.title AS draft,r.id,r.api_id,r.iid,r.title,r.description,r.author,r.author_id,r.source_branch,r.target_branch,r.created_at,timestamps.updated_at,r.milestone,r.labels,r.assignee_id,r.assignee_name,assignee_user.display_name AS assignee_display_name,
     (SELECT resource_bot FROM accounts WHERE api_id=r.author_id) AS author_bot,
+    timestamps.time_estimate,
+    (SELECT coalesce(sum(t.time_spent),0)::int FROM timelogs t WHERE t.review_id=r.id) AS total_time_spent,
     (SELECT count(*) FROM review_comments WHERE review_id=r.id) AS user_notes_count,
     (SELECT count(*) FROM review_awards WHERE review_id=r.api_id AND name='thumbsup') AS upvotes,
     (SELECT count(*) FROM review_awards WHERE review_id=r.api_id AND name='thumbsdown') AS downvotes,
@@ -110,6 +114,7 @@ impl Row {
             .zip(self.reviewer_name.as_ref())
             .map(|(id, name)| super::profiles::basic(app, id, name));
         json!({
+            "time_stats":super::graphql::time_tracking::Stats::totals(self.time_estimate, self.total_time_spent),
             "user_notes_count":self.user_notes_count,"upvotes":self.upvotes,"downvotes":self.downvotes,
             "reviewers":reviewers.iter().collect::<Vec<_>>(),"squash":self.squash,"squash_on_merge":project.squash_option.effective(self.squash),"force_remove_source_branch":self.remove_source_branch,"draft":self.draft,"work_in_progress":self.draft,"labels":self.labels,"assignee":assignee,"assignees":assignee.iter().collect::<Vec<_>>(),"id":self.api_id,"iid":self.iid,"project_id":project.api_id,"source_project_id":self.source_api_id.unwrap_or(project.api_id),
             "target_project_id":project.api_id,"milestone":self.milestone.clone().map(|m|super::milestones::body(app,project,m)),"title":self.title,"description":self.description,
@@ -148,6 +153,7 @@ impl Row {
                 status.state
             },
         );
+        self.add_references(&mut body, project, None);
         body["author"]["bot"] = json!(self.author_bot);
         body["subscribed"] = json!(
             super::notifications::subscribed(
@@ -177,16 +183,14 @@ impl Row {
             }
             body["squash_commit_sha"] = json!(status.squash_sha);
         }
-        let detailed = reviews::mergeability_for(app, repo, self.id)
-            .await?
-            .0
-            .detailed_status();
-        body["detailed_merge_status"] = json!(detailed);
-        body["merge_status"] = json!(match detailed {
-            "mergeable" => "can_be_merged",
-            "unchecked" => "unchecked",
-            _ => "cannot_be_merged",
+        let Json(check) = reviews::mergeability_for(app, repo, self.id).await?;
+        let closed_refs = self.retarget_diff_refs.as_ref().filter(|_| {
+            status.state == "closed" && status.archive.is_none() && self.source_api_id.is_none()
         });
+        let merge_status = check.public_merge_status(repo, closed_refs).await?;
+        body["detailed_merge_status"] = json!(check.detailed_status());
+        body["merge_status"] = json!(merge_status);
+        body["has_conflicts"] = json!(merge_status == "cannot_be_merged");
         body["blocking_discussions_resolved"] =
             json!(!crate::discussion_policy::blocked(&app.db, self.id).await?);
         if let Some(h) = &status.archive {
@@ -228,6 +232,20 @@ impl Row {
             }
         }
         Ok(Json(body))
+    }
+
+    // CE passes the group to IssuableReferences only for a group collection.
+    // The deprecated reference still uses the target project's short form.
+    fn add_references(&self, body: &mut Value, project: &Project, group: Option<i64>) {
+        let short = format!("!{}", self.iid);
+        let full = format!("{}/{}{short}", project.owner, project.name);
+        let relative = match group {
+            Some(id) if id == project.namespace_id => format!("{}{short}", project.name),
+            Some(_) => full.clone(),
+            None => short.clone(),
+        };
+        body["reference"] = json!(short);
+        body["references"] = json!({"short":short, "relative":relative, "full":full});
     }
 }
 pub(super) async fn find_row(app: &App, project: Uuid, iid: i64) -> WebResult<Row> {
@@ -1041,6 +1059,7 @@ async fn list_items(
     repo: &Repo,
     rows: &[&Row],
     states: &HashMap<Uuid, &'static str>,
+    group: Option<i64>,
 ) -> WebResult<Vec<Value>> {
     let mut names = std::collections::BTreeSet::new();
     let mut sources = HashMap::new();
@@ -1084,6 +1103,7 @@ async fn list_items(
         .map(|row| {
             let state = states.get(&row.id).copied().unwrap_or("opened");
             let mut body = row.json(app, project, state);
+            row.add_references(&mut body, project, group);
             let prefix = format!("refs/forge/merged/{}/", row.id);
             let receipt = |kind: &str| refs.get(&format!("{prefix}{kind}"));
             let head = if state == "merged" {
@@ -1244,7 +1264,7 @@ pub(super) async fn for_commit(
         .await
         .map_err(internal)?;
     q.graphql.matching_reviews = Some(commit_reviews(&app, &repo, &sha).await?);
-    list_across(&app, vec![(project, repo)], &uri, q, None).await
+    list_across(&app, vec![(project, repo)], &uri, q, None, None).await
 }
 
 async fn commit_reviews(app: &App, repo: &Repo, sha: &str) -> WebResult<Vec<Uuid>> {
@@ -1328,7 +1348,7 @@ async fn list_for(
     crate::push_events::drain(app, repo.id)
         .await
         .map_err(internal)?;
-    list_across(app, vec![(project, repo)], uri, q, fixed).await
+    list_across(app, vec![(project, repo)], uri, q, fixed, None).await
 }
 
 pub(super) async fn global_list(
@@ -1409,7 +1429,7 @@ async fn collection(
             .map_err(internal)?;
         repos.push((project, repo));
     }
-    list_across(&app, repos, &uri, q, milestone).await
+    list_across(&app, repos, &uri, q, milestone, group).await
 }
 
 async fn list_across(
@@ -1418,6 +1438,7 @@ async fn list_across(
     uri: &axum::http::Uri,
     q: List,
     fixed: Option<i64>,
+    group: Option<i64>,
 ) -> WebResult<Response> {
     let page = q.pagination.validate()?;
     let Selection {
@@ -1435,7 +1456,7 @@ async fn list_across(
     let mut items = HashMap::with_capacity(rows.len());
     for (project, repo) in &repos {
         if let Some(project_rows) = grouped.remove(&project.id) {
-            let bodies = list_items(app, project, repo, &project_rows, &states).await?;
+            let bodies = list_items(app, project, repo, &project_rows, &states, group).await?;
             items.extend(
                 project_rows
                     .into_iter()
@@ -1732,6 +1753,7 @@ pub(super) async fn related(
         &repo,
         &rows.iter().collect::<Vec<_>>(),
         &states,
+        None,
     )
     .await?;
     page.response(&app.origin, &uri, items, total)

@@ -169,6 +169,118 @@ fn merge_request(api: Api, project: &str, description: &str) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_request_conflicts_follow_branch_contents() {
+    with_project(|api, reader, project| {
+        let commits = format!("{project}/repository/commits");
+        api.post(
+            &commits,
+            json!({"branch":"topic","start_branch":"main","commit_message":"Add topic guide",
+                   "actions":[{"action":"create","file_path":"guide","content":"topic"}]}),
+        );
+        let created = api.post(
+            &format!("{project}/merge_requests"),
+            json!({"title":"Review guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let mr = format!("{project}/merge_requests/{}", created["iid"]);
+        let check = |row: &Value, state: &str, conflicts: bool| {
+            assert_eq!(row["id"], created["id"]);
+            assert_eq!(row["iid"], created["iid"]);
+            assert_eq!(row["state"], state);
+            assert_eq!(row["has_conflicts"].as_bool(), Some(conflicts));
+            assert!(row["merge_status"].is_string());
+            assert_eq!(row["merge_status"] == "cannot_be_merged", conflicts);
+        };
+        check(&created, "opened", false);
+        reader.expect("GET", &mr, None, 404);
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&mr), "opened", false);
+        check(
+            &api.put(&mr, json!({"state_event":"close"})),
+            "closed",
+            false,
+        );
+        check(
+            &api.put(&mr, json!({"state_event":"reopen"})),
+            "opened",
+            false,
+        );
+        check(&api.get(&mr), "opened", false);
+
+        let draft = |conflicts| {
+            let row = api.put(&mr, json!({"title":"Draft: Review guide"}));
+            assert_eq!(row["detailed_merge_status"], "draft_status");
+            check(&row, "opened", conflicts);
+            check(&reader.get(&mr), "opened", conflicts);
+            check(
+                &api.put(&mr, json!({"title":"Review guide"})),
+                "opened",
+                conflicts,
+            );
+        };
+        draft(false);
+        api.put(
+            project,
+            json!({"only_allow_merge_if_all_discussions_are_resolved":true}),
+        );
+        let thread = discussion(api, &mr);
+        let blocked = |conflicts| {
+            let row = reader.get(&mr);
+            assert_eq!(row["blocking_discussions_resolved"], false);
+            assert_eq!(row["detailed_merge_status"], "discussions_not_resolved");
+            check(&row, "opened", conflicts);
+        };
+        blocked(false);
+
+        // Both branches add the same previously absent file with different contents.
+        api.post(
+            &commits,
+            json!({"branch":"main","commit_message":"Add competing guide",
+                   "actions":[{"action":"create","file_path":"guide","content":"main"}]}),
+        );
+        blocked(true);
+        api.put(&thread, json!({"resolved":true}));
+        draft(true);
+        for row in [reader.get(&mr), api.get(&mr)] {
+            assert_eq!(row["detailed_merge_status"], "conflict");
+            check(&row, "opened", true);
+        }
+        let linear = |conflicts| {
+            api.put(project, json!({"merge_method":"ff"}));
+            let row = reader.get(&mr);
+            assert_eq!(row["detailed_merge_status"], "need_rebase");
+            check(&row, "opened", conflicts);
+            api.put(project, json!({"merge_method":"merge"}));
+        };
+        linear(true);
+        let closed = api.put(&mr, json!({"state_event":"close"}));
+        assert_eq!(closed["detailed_merge_status"], "not_open");
+        check(&closed, "closed", true);
+        // Keep a useful source change after resolving the add/add conflict.
+        api.post(
+            &commits,
+            json!({"branch":"topic","commit_message":"Resolve guide and keep supplement",
+                   "actions":[{"action":"update","file_path":"guide","content":"main"},
+                              {"action":"create","file_path":"supplement","content":"topic details"}]}),
+        );
+        check(&reader.get(&mr), "closed", true);
+        check(
+            &api.put(&mr, json!({"state_event":"reopen"})),
+            "opened",
+            false,
+        );
+        for row in [reader.get(&mr), api.get(&mr)] {
+            assert_eq!(row["detailed_merge_status"], "mergeable");
+            check(&row, "opened", false);
+        }
+        linear(false);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn plain_issue_and_merge_request_notes_return_empty_commands_changes() {
     with_project(|api, outsider, project| {
         for parent in [issue(api, project), merge_request(api, project, "")] {
@@ -352,6 +464,94 @@ fn review_drawer_publishes_two_drafts_without_a_summary_or_approval() {
         for body in ["First", "Second"] {
             let note = rows.iter().find(|row| row["body"] == body).unwrap();
             assert_eq!(note["author"]["username"], "owner");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_request_references_follow_the_target_iid() {
+    with_project(|api, other, project| {
+        // Allocate another global ID first. The two projects share the same first IID.
+        let first = api.get(&merge_request(api, project, ""));
+        let parent = api.post(
+            "/api/v4/groups",
+            json!({"name":"Team","path":"team","visibility":"private"}),
+        );
+        let child = api.post(
+            "/api/v4/groups",
+            json!({"name":"Delivery","path":"delivery","visibility":"private","parent_id":parent["id"]}),
+        );
+        let target = api.post(
+            "/api/v4/projects",
+            json!({"name":"target-fixture","visibility":"private","namespace_id":child["id"],
+                   "initialize_with_readme":true,"default_branch":"main"}),
+        );
+        let root = format!("/api/v4/projects/{}", target["id"]);
+        let mr = merge_request(api, &root, "");
+        other.expect("GET", &mr, None, 404);
+        other.expect("GET", &format!("{root}/merge_requests"), None, 404);
+        api.post(
+            &format!("{root}/members"),
+            json!({"user_id":other.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let row = other.get(&mr);
+        assert_ne!(row["id"], first["id"]);
+        assert_eq!(row["iid"], first["iid"]);
+        let iid = row["iid"].as_i64().unwrap();
+        let check = |value: &Value| {
+            let short = format!("!{}", value["iid"].as_i64().unwrap());
+            assert_eq!(value["reference"], short);
+            assert_eq!(
+                value["references"],
+                json!({"short":short,"relative":short,"full":format!("team/delivery/target-fixture{short}")})
+            );
+        };
+        check(&row);
+        other.post(&format!("{mr}/notes"), json!({"body":"Checked"}));
+        for event in ["close", "reopen"] {
+            check(&api.put(&mr, json!({"state_event":event})));
+        }
+        check(&api.get(&mr));
+
+        api.post(
+            &format!("{root}/repository/commits"),
+            json!({"branch":"next","start_branch":"main","commit_message":"Second change",
+                   "actions":[{"action":"create","file_path":"next","content":"next"}]}),
+        );
+        let created = api.post(
+            &format!("{root}/merge_requests"),
+            json!({"title":"Second change","source_branch":"next","target_branch":"main"}),
+        );
+        let next = created["iid"].as_i64().unwrap();
+        assert_ne!(next, iid);
+        check(&created);
+        check(&other.get(&format!("{root}/merge_requests/{next}")));
+        let listed = other.get(&format!("{root}/merge_requests"));
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), 2);
+        for value in listed {
+            check(value);
+        }
+
+        for (group, prefix) in [
+            (&child, "target-fixture"),
+            (&parent, "team/delivery/target-fixture"),
+        ] {
+            let path = format!("/api/v4/groups/{}/merge_requests", group["id"]);
+            let rows = api.get(&path);
+            let rows = rows.as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            for item in rows {
+                let short = format!("!{}", item["iid"]);
+                assert_eq!(item["reference"], short);
+                assert_eq!(item["references"]["short"], short);
+                assert_eq!(item["references"]["relative"], format!("{prefix}{short}"));
+                assert_eq!(
+                    item["references"]["full"],
+                    format!("team/delivery/target-fixture{short}")
+                );
+            }
         }
     });
 }
@@ -696,6 +896,45 @@ fn issue_resource_history_preserves_add_remove_and_restricts_confidential_items(
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_issue_checklist_fields_follow_ce_semantics() {
+    with_project(|api, reader, project| {
+        let listing = format!("{project}/issues");
+        let created = api.post(&listing, json!({"title":"Verify guide"}));
+        let issue = format!("{listing}/{}", created["iid"]);
+        let check = |row: &Value, status: Option<&str>, count: i32| {
+            assert_eq!(row["id"], created["id"]);
+            assert_eq!(row["has_tasks"].as_bool(), Some(count == 0));
+            assert_eq!(row.get("task_status"), status.map(|s| json!(s)).as_ref());
+            assert_eq!(row["task_completion_status"]["count"], count);
+        };
+        check(&created, Some(""), 0);
+        reader.expect("GET", &issue, None, 404);
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        check(&reader.get(&issue), Some(""), 0);
+        for (description, status, count) in [
+            (
+                "No remaining checklist",
+                Some("0 of 0 checklist items completed"),
+                0,
+            ),
+            ("- [x] Build\n- [ ] Verify", None, 2),
+            ("- [x] Build\n- [x] Verify", None, 2),
+            ("", Some(""), 0),
+        ] {
+            let changed = api.put(&issue, json!({"description":description}));
+            check(&changed, status, count);
+            check(&reader.get(&issue), status, count);
+            let rows = api.get(&listing);
+            check(&rows[0], status, count);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_and_merge_request_progress_tracks_description_tasks() {
     with_project(|api, outsider, project| {
         let empty = json!({"count":0,"completed_count":0});
@@ -710,6 +949,14 @@ fn issue_and_merge_request_progress_tracks_description_tasks() {
                 (
                     "- [x] Build\n- [x] Verify",
                     json!({"count":2,"completed_count":2}),
+                ),
+                (
+                    "| Done | Work |\n| --- | --- |\n| [ ] | Verify |\n| [x] | Build |",
+                    json!({"count":2,"completed_count":1}),
+                ),
+                (
+                    "| Done | Work |\n| --- | --- |\n| \\[x] | Escaped |\n| `[x]` | Code |",
+                    empty.clone(),
                 ),
                 ("No remaining checklist", empty.clone()),
             ] {
