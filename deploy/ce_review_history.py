@@ -164,6 +164,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin):
             if (len(items) == count and items[0]["state"] == "collected"
                     and items[0]["head_commit_sha"] == head and items[0]["patch_id_sha"]):
                 return items
+            return None
 
         initial, = wait_for(lambda: collected(1, first), "first CE version")
         initial_detail = owner(versions + f"/{initial['id']}")
