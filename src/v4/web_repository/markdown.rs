@@ -365,6 +365,7 @@ pub(in crate::v4) async fn render_gfm(
     };
     let mut references = References {
         tracker: tracker.as_ref(),
+        remaining_emoji: references::LIMIT,
         ..Default::default()
     };
     if let Some(project) = project
@@ -379,7 +380,7 @@ pub(in crate::v4) async fn render_gfm(
 fn render_document(
     source: &str,
     uploads: Option<Uploads<'_>>,
-    references: References<'_>,
+    mut references: References<'_>,
     links: Option<&RepositoryLinks<'_>>,
 ) -> String {
     let mut link_budget = RESOLVED_LINKS_LIMIT;
@@ -397,7 +398,7 @@ fn render_document(
             Some(event)
         }
         Event::Text(ref text) if !code && destinations.is_empty() => {
-            if let Some(html) = references.linkify(text, &mut remaining) {
+            if let Some(html) = references.render(text, &mut remaining) {
                 Some(Event::InlineHtml(html.into()))
             } else {
                 Some(event)
@@ -498,6 +499,29 @@ mod tests {
         assert!(!output.contains("href="));
         assert!(output.contains(r#"<input disabled="" type="checkbox" checked=""/>"#));
         assert!(output.contains("<input disabled=\"\" type=\"checkbox\"/>"));
+    }
+
+    #[test]
+    fn gfm_emoji_expand_only_recognized_shortcodes_in_prose() {
+        let references = References {
+            remaining_emoji: 2,
+            ..Default::default()
+        };
+        let html = render_document(
+            ":party_popper: & <img> :unknown: foo:tada: :100:bar `:100:` [link](https://example.test/:tada:)\n\n\
+             ```\n:tada:\n```\n\n**:100:** :tada:",
+            None,
+            references,
+            None,
+        );
+        assert_eq!(html.matches("<gl-emoji ").count(), 2);
+        assert!(html.contains(r#"data-name="tada""#));
+        assert!(html.contains(r#"data-name="100""#));
+        assert!(html.contains("&amp; &lt;img&gt; :unknown: foo:tada: :100:bar"));
+        assert!(html.contains("<code>:100:</code>"));
+        assert!(html.contains(r#"href="https://example.test/:tada:""#));
+        assert!(html.contains("<pre><code>:tada:\n</code></pre>"));
+        assert!(html.contains("</strong> :tada:"));
     }
 
     #[test]

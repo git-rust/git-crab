@@ -99,3 +99,39 @@ fn markdown_api_links_only_readable_project_issues_in_gfm_prose() {
     api.expect("DELETE", &format!("{scope}/members/{id}"), None, 204);
     guest.expect("POST", markdown, Some(request), 404);
 }
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
+fn markdown_api_expands_gfm_emoji_with_and_without_project_context() {
+    let root = tempfile::tempdir().unwrap();
+    let postgres = Postgres::start(root.path());
+    let (_app, base) = serve(postgres.forge(), root.path());
+    let owner = GitAccount::create(&postgres, root.path(), &base, "owner");
+    let api = Api::new(&base, &owner);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"preview", "visibility":"private"}),
+    );
+    api.post(
+        &format!("/api/v4/projects/{}/issues", project["id"]),
+        json!({"title":"Calendar"}),
+    );
+    let markdown = "/api/v4/markdown";
+    let text = ":tada: Hello world! :100: #1";
+    let mut request = json!({"text":text,"gfm":true});
+    for with_project in [false, true] {
+        if with_project {
+            request["project"] = project["path_with_namespace"].clone();
+        }
+        let response = api.post(markdown, request.clone());
+        let html = response["html"].as_str().unwrap();
+        assert_eq!(html.matches("<gl-emoji ").count(), 2);
+        for name in ["tada", "100"] {
+            assert!(html.contains(&format!(r#"data-name="{name}""#)), "{html}");
+            assert!(!html.contains(&format!(":{name}:")));
+        }
+        assert_eq!(html.contains(">#1</a>"), with_project);
+    }
+    let plain = api.post(markdown, json!({"text":text,"gfm":false}));
+    assert_eq!(plain["html"], format!("<p>{text}</p>\n"));
+}

@@ -83,24 +83,50 @@ fn escape(value: &str) -> String {
         .replace('\n', "&#x000A;")
 }
 
+impl Emoji {
+    fn html(&self) -> String {
+        format!(
+            r#"<gl-emoji title="{}" data-name="{}" data-unicode-version="{}">{}</gl-emoji>"#,
+            escape(&self.d).replace('"', "&quot;"),
+            escape(&self.n).replace('"', "&quot;"),
+            self.u,
+            self.e
+        )
+    }
+}
+
+fn shortcode(text: &str, index: usize) -> Option<(&'static Emoji, usize)> {
+    let rest = text[index..].strip_prefix(':')?;
+    if text[..index].ends_with(char::is_alphanumeric) {
+        return None;
+    }
+    let (name, after) = rest.split_once(':')?;
+    if after.starts_with(char::is_alphanumeric) {
+        return None;
+    }
+    Some((CATALOG.by_name(name)?, name.len() + 2))
+}
+
+/// Match named emoji in Markdown prose, leaving literal Unicode untouched.
+pub(super) fn shortcodes(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, String)> {
+    let mut end = 0;
+    text.match_indices(':').filter_map(move |(start, _)| {
+        if start < end {
+            return None;
+        }
+        let (emoji, bytes) = shortcode(text, start)?;
+        end = start + bytes;
+        Some((start..end, emoji.html()))
+    })
+}
+
 pub(super) fn render_message(text: &str) -> String {
     let mut out = String::new();
     let mut index = 0;
     while index < text.len() {
         let tail = &text[index..];
         let first = tail.chars().next().expect("at a character boundary");
-        let mut found = None;
-        if let Some(rest) = tail.strip_prefix(':')
-            && !text[..index]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric)
-            && let Some((name, after)) = rest.split_once(':')
-            && !after.chars().next().is_some_and(char::is_alphanumeric)
-            && let Some(emoji) = CATALOG.by_name(name)
-        {
-            found = Some((emoji, name.len() + 2));
-        }
+        let mut found = shortcode(text, index);
         if found.is_none()
             && let Some(indices) = CATALOG.unicode.get(&first)
         {
@@ -111,16 +137,7 @@ pub(super) fn render_message(text: &str) -> String {
                 .map(|e| (e, e.e.len()));
         }
         if let Some((emoji, bytes)) = found {
-            use std::fmt::Write;
-            write!(
-                out,
-                "<gl-emoji title=\"{}\" data-name=\"{}\" data-unicode-version=\"{}\">{}</gl-emoji>",
-                escape(&emoji.d).replace('"', "&quot;"),
-                escape(&emoji.n).replace('"', "&quot;"),
-                emoji.u,
-                emoji.e
-            )
-            .expect("writing to String");
+            out.push_str(&emoji.html());
             index += bytes;
         } else {
             let end = index + first.len_utf8();
@@ -347,5 +364,21 @@ impl StatusChange {
         .bind(preserve_message).bind(preserve_expiry)
         .fetch_one(conn).await.map_err(internal)?;
         Ok(entity(Some(row)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_handles_named_and_literal_emoji_with_the_same_markup() {
+        let party = render_message("🎉");
+        assert!(party.contains(r#"data-name="tada""#));
+        assert_eq!(render_message(":party_popper:"), party);
+        assert_eq!(
+            render_message("a:tada:b <tag>\n:tada: & 🎉"),
+            format!("a:tada:b &lt;tag&gt;&#x000A;{party} &amp; {party}")
+        );
     }
 }

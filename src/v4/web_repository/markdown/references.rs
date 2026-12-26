@@ -1,7 +1,7 @@
 use crate::{
     App,
     access::{WebResult, internal},
-    v4::{Project, integrations::tracker::Tracker},
+    v4::{Project, integrations::tracker::Tracker, user_status},
     web::escape,
 };
 use regex::Regex;
@@ -14,6 +14,7 @@ pub(super) const LIMIT: usize = 1000;
 pub(super) struct References<'a> {
     pub tracker: Option<&'a Tracker>,
     pub issues: HashMap<i64, String>,
+    pub remaining_emoji: usize,
 }
 
 fn local_issues(text: &str) -> impl Iterator<Item = (regex::Match<'_>, i64)> {
@@ -68,7 +69,35 @@ pub(super) async fn visible_links(
 
 impl References<'_> {
     // Only the Markdown parser decides which text nodes may contain links.
-    pub(super) fn linkify(&self, text: &str, remaining: &mut usize) -> Option<String> {
+    pub(super) fn render(&mut self, text: &str, remaining: &mut usize) -> Option<String> {
+        if self.remaining_emoji == 0 || !text.contains(':') {
+            return self.linkify(text, remaining);
+        }
+        let mut html = String::new();
+        let mut offset = 0;
+        // Apply issue matching to the original text between shortcodes, never
+        // to the HTML produced by the emoji or tracker renderer.
+        for (range, emoji) in user_status::shortcodes(text).take(self.remaining_emoji) {
+            let before = &text[offset..range.start];
+            html.push_str(
+                &self
+                    .linkify(before, remaining)
+                    .unwrap_or_else(|| escape(before)),
+            );
+            html.push_str(&emoji);
+            offset = range.end;
+            self.remaining_emoji -= 1;
+        }
+        let tail = &text[offset..];
+        let linked = self.linkify(tail, remaining);
+        if offset == 0 {
+            return linked;
+        }
+        html.push_str(&linked.unwrap_or_else(|| escape(tail)));
+        Some(html)
+    }
+
+    fn linkify(&self, text: &str, remaining: &mut usize) -> Option<String> {
         if let Some(tracker) = self.tracker {
             return tracker.linkify(text, remaining);
         }
