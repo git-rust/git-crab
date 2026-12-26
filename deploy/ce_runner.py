@@ -151,7 +151,8 @@ def register(base, owner, project, tag=TAG):
         "tag_list": [tag], "run_untagged": False}, 201)
     route = f"/api/v4/runners/{runner['id']}"
     details = api(base, owner, route)
-    require(details["runner_type"] == "project_type" and details["access_level"] == "ref_protected"
+    require(details["id"] == runner["id"] and details["paused"] is False
+            and details["runner_type"] == "project_type" and details["access_level"] == "ref_protected"
             and details["run_untagged"] is False and details["tag_list"] == [tag])
     listed = api(base, owner, f"/api/v4/projects/{project}/runners")
     require(sum(row["id"] == runner["id"] for row in listed) == 1)
@@ -175,11 +176,27 @@ def verify_credential(base, runner, expected=200):
     require(status == expected and (status != 200 or json.loads(data)["id"] == runner["id"]))
 
 
-def idle(base, runner):
+def idle(base, runner, *, ce_owner=None):
     body = {"token": runner["token"], "system_id": "s_abcdef123456",
             "info": {"name": "gitlab-runner", "version": "19.6.0", "executor": "shell",
                      "platform": "linux", "architecture": "amd64"}}
-    require(coordinator(base, gate.ASSIGN, body)[0] == 204)
+
+    def check():
+        status = coordinator(base, gate.ASSIGN, body)[0]
+        if status == 409 and ce_owner:
+            return False
+        require(status == 204)
+        return True
+
+    if not check():
+        from ci_migration_drain import wait_for
+
+        # CE can report a queue conflict without assigning a job. A paused
+        # runner also gets 204, so recheck its state after the successful poll.
+        wait_for(check, "idle CE runner", timeout=30)
+        details = api(base, ce_owner, f"/api/v4/runners/{runner['id']}")
+        require(details["id"] == runner["id"] and details["paused"] is False
+                and details["job_execution_status"] == "idle")
 
 
 def queued(rows):
@@ -275,7 +292,8 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
         {"key": "LAB_MASK", "value": mask, "masked": True, "raw": True, "protected": True}, 201)
     old_route, old = register(base, owner, project)
     verify_credential(base, old)
-    idle(base, old)
+    ce_owner = owner if phase == "ce" else None
+    idle(base, old, ce_owner=ce_owner)
     require(api(base, owner, old_route, "PUT", {"paused": True})["paused"] is True)
     smoke.git(env, "-c", "http.followRedirects=false", "push", base + gate.REPO, "HEAD:refs/heads/main",
               cwd=directory / "proof", credentials=smoke.auth("root", owner))
@@ -290,10 +308,10 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
     verify_credential(base, old, 403)
     other = api(base, owner, "/api/v4/projects", "POST", {"name": "unrelated", "visibility": "private"}, 201)
     unrelated, wrong = register(base, owner, other["id"])
-    idle(base, wrong)
+    idle(base, wrong, ce_owner=ce_owner)
     api(base, owner, unrelated, "DELETE", expected=204)
     mismatch, wrong_tag = register(base, owner, project, tag="other-tag")
-    idle(base, wrong_tag)
+    idle(base, wrong_tag, ce_owner=ce_owner)
     api(base, owner, mismatch, "DELETE", expected=204)
     route, runner = register(base, owner, project)
     require(runner["id"] != old["id"])
@@ -313,7 +331,7 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
         require(policy.artifact)
         pending = scope + f"/jobs/{jobs['untagged']}"
         wait_for(lambda: api(base, owner, pending)["status"] == "pending", "untagged job")
-        idle(base, runner)
+        idle(base, runner, ce_owner=ce_owner)
         api(base, owner, pending + "/cancel", "POST", expected=201)
         wait_for(lambda: api(base, owner, pending)["status"] == "canceled", "canceled job")
         wait_for(lambda: api(base, owner, scope + f"/pipelines/{pipeline['id']}")["status"] == "canceled",

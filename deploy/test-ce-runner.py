@@ -39,6 +39,50 @@ def fixture(job="producer"):
 
 
 class Gate(unittest.TestCase):
+    def test_idle_control_cannot_start_with_an_already_paused_registration(self):
+        created = {"id": 8, "token": "fixture"}
+        active = {"id": 8, "runner_type": "project_type", "access_level": "ref_protected",
+                  "run_untagged": False, "tag_list": [lab.TAG], "paused": False}
+        for change in ({}, {"id": 9}, {"paused": True}, {"paused": 0}):
+            replies = [created, active | change, [{"id": 8}]]
+            with self.subTest(change=change), patch.object(lab, "api", side_effect=replies):
+                with self.assertRaises(ValueError) if change else nullcontext():
+                    self.assertEqual(lab.register(BASE, "owner", 12), ("/api/v4/runners/8", created))
+
+    def test_idle_only_retries_a_ce_queue_conflict_and_requires_an_active_unassigned_runner(self):
+        registration = {"id": 8, "token": "fixture"}
+        active = {"id": 8, "paused": False, "job_execution_status": "idle"}
+
+        def wait(read, _, timeout):
+            self.assertEqual(timeout, 30)
+            for _ in range(2):
+                if read():
+                    return True
+            raise AssertionError("deadline")
+
+        for statuses, detail, failure in (
+                ((204,), None, None), ((409, 204), active, None), ((409, 409, 204), active, None),
+                ((409, 409, 409), None, AssertionError), ((201,), None, ValueError),
+                ((409, 201), None, ValueError), ((409, 403), None, ValueError), ((429,), None, ValueError),
+                ((409, 204), active | {"id": 9}, ValueError), ((409, 204), active | {"paused": True}, ValueError),
+                ((409, 204), active | {"job_execution_status": "active"}, ValueError)):
+            replies = [(code, b"private") for code in statuses]
+            with self.subTest(statuses=statuses, detail=detail), \
+                    patch.dict("sys.modules", {"ci_migration_drain": Mock(wait_for=wait)}), \
+                    patch.object(lab, "coordinator", side_effect=replies) as request, \
+                    patch.object(lab, "api", return_value=detail) as read:
+                with self.assertRaises(failure) if failure else nullcontext():
+                    lab.idle(BASE, registration, ce_owner="owner")
+                self.assertEqual(request.call_args_list, [request.call_args_list[0]] * len(statuses))
+                if detail:
+                    read.assert_called_once_with(BASE, "owner", "/api/v4/runners/8")
+                else:
+                    read.assert_not_called()
+        # A paused registration or the converted coordinator must still return 204 immediately.
+        with patch.object(lab, "coordinator", return_value=(409, b"")) as request, self.assertRaises(ValueError):
+            lab.idle(BASE, registration)
+        request.assert_called_once()
+
     def test_source_progress_stops_before_the_failed_check_without_printing_inputs(self):
         private = {"FORGE_TEST_CE_URL": BASE, "QA_TOKEN": "owner-secret", "QA_PEER_TOKEN": "peer-secret"}
         stages = ("image.pinned", "ce.history-captured", "ce.archive-verified", "ce.commit-prepared",
