@@ -82,11 +82,17 @@ class Paired(unittest.TestCase):
     def test_graphql_short_or_unmeasured_suite_never_qualifies(self):
         ready = "REST merge request diff ready in 200 ms\n"
         counts = "Checked 66 page queries and 136 GraphQL requests\n"
-        complete = ready + counts + markers("graphql") + SUMMARY
+        probes = "".join(f"GQL_PROBE {number}\n" for number in range(1, 137))
+        complete = ready + probes + counts + markers("graphql") + SUMMARY
         self.assertTrue(profiles.evidence("graphql", "forge", complete, 0)["passed"])
         for log in (complete.replace(counts, ""), complete.replace("66", "2"), complete.replace("136", "135"),
-                    complete + counts, complete.replace("CE_CASE graphql.operations", "")):
+                    complete + counts, complete.replace("CE_CASE graphql.operations", ""),
+                    complete.replace("GQL_PROBE 84", "GQL_PROBE 85"), complete.replace(probes, "")):
             self.assertFalse(profiles.evidence("graphql", "forge", log, 0)["passed"])
+        aborted = profiles.evidence("graphql", "ce", "GQL_PROBE 1\nGQL_PROBE 2\nPRIVATE_TOKEN", 1)
+        self.assertEqual(aborted["last_started"], {"index": 2, "operation": "mergeRequestSetSubscription",
+                                                  "role": "reporter"})
+        self.assertNotIn("PRIVATE_TOKEN", json.dumps(aborted))
 
     def test_comparison_rejects_repeated_or_wrong_side_evidence(self):
         catalog = profiles.ROOT / "tests/fixtures/ce-19.6.2/ce-graphql-19.6.2.json"
@@ -108,6 +114,15 @@ class Paired(unittest.TestCase):
             valid = profiles.comparison(report, env, "a" * 64)
             self.assertEqual(valid["matched"], 134)
             self.assertEqual(valid["known_ce_missing_field"], 2)
+            self.assertEqual(len(valid["outcomes"]), 136)
+            with patch.dict(rows[4], status="different", variables={"private": "PRIVATE_TOKEN"},
+                            forge={"failure": "unexpected_graphql_errors", "raw": "PRIVATE_TOKEN"}):
+                result = profiles.comparison(report | {"differences": 1}, env, "a" * 64)
+                self.assertEqual(result["outcomes"][4], {"index": 5, "operation": docs[0]["name"], "role": "owner",
+                                                         "status": "different", "forge": "unexpected_graphql_errors"})
+                self.assertNotIn("PRIVATE_TOKEN", json.dumps(result))
+            with patch.dict(rows[4], status="different", forge={"failure": "PRIVATE_TOKEN"}), self.assertRaises(ValueError):
+                profiles.comparison(report | {"differences": 1}, env, "a" * 64)
             for change in ({"run": "other"}, {"candidate": "d" * 40}, {"rows": rows[:-1] + [rows[0]]},
                            {"requests_executed": {"ce": 135, "forge": 136}}, {"differences": 1},
                            {"bundle_sha256": "b" * 64}, {"upstream": "e" * 40}):
@@ -155,13 +170,17 @@ class Paired(unittest.TestCase):
             with patch.object(profiles, "run", return_value="a" * 40), \
                     patch.object(profiles, "candidate", return_value=(binary, executable)), \
                     patch.object(profiles, "graphql_control", return_value={}), \
-                    patch.object(profiles, "compare", return_value=True), \
+                    patch.object(profiles, "compare", return_value=True) as compare, \
                     patch.object(profiles, "disposable") as lab_context, \
                     patch.object(profiles, "check", return_value=True) as calls:
                 lab_context.return_value.__enter__.return_value = fake
                 for name in ("readme", "rebase", "diff", "graphql"):
                     profiles.exercise(name)
                 self.assertEqual(len(calls.call_args_list), 10)
+                calls.side_effect = [False, True]
+                with self.assertRaises(ValueError):
+                    profiles.exercise("graphql")
+                self.assertEqual(compare.call_count, 2)
                 for call in calls.call_args_list:
                     name, side, env, suite = call.args
                     if side == "forge":

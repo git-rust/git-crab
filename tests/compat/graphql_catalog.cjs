@@ -261,7 +261,7 @@ function pairedDocuments(gql, upstream) {
 
 // Read the documents from pinned Git objects again instead of trusting the
 // contents of a caller-supplied bundle. Never echo values from a failed run.
-function compareResponses(docs, ce, forge, run, candidate) {
+function compareResponses(docs, ce, forge, run, candidate, { collectFailures = false } = {}) {
   const { browser_roots: expected } = require('../fixtures/ce-19.6.2/api-contracts.json');
   const hash = digest(JSON.stringify(docs) + '\n');
   const queries = docs.slice(0, -1);
@@ -290,8 +290,14 @@ function compareResponses(docs, ce, forge, run, candidate) {
       const variables = Object.fromEntries(Object.entries(op.variables).filter(([key, type]) =>
         type.endsWith('!') || ['id', 'path', 'targetBranch', 'pageSize'].includes(key)));
       if (!isDeepStrictEqual(row.variables, variables)) throw new Error('Wrong variable shape for ' + id);
+      // A paired run must retain all rejected operations for diagnosis. Never copy
+      // any field from an invalid response, even when both sides failed identically.
+      function invalid(failure) {
+        if (!collectFailures) throw new Error(failure + ' for ' + id);
+        rows.push({ name: op.name, role, variables, result: { failure } });
+      }
       if (result) {
-        if (!isDeepStrictEqual(row.result, result)) throw new Error('Unexpected mutation outcome for ' + id);
+        if (!isDeepStrictEqual(row.result, result)) return invalid('mutation_contract');
       } else {
         const roots = expected[op.name];
         const revoked = role === 'revoked';
@@ -304,7 +310,9 @@ function compareResponses(docs, ce, forge, run, candidate) {
         if (row.result?.error !== error || !isDeepStrictEqual(row.result.data, data)
           || !isDeepStrictEqual(Object.keys(row.result).sort(), ['data', 'error', 'pagination'])
           || !Array.isArray(row.result.pagination)) {
-          throw new Error('Unexpected GraphQL response for ' + id);
+          const reasons = ['wrong_missing_field_response', 'wrong_denial', 'unexpected_graphql_errors',
+            'missing_data', 'wrong_selection', 'wrong_visibility'];
+          return invalid(reasons.includes(row.result?.error) ? row.result.error : 'response_contract');
         }
         for (const page of row.result.pagination) {
           if (page === null) continue;
@@ -313,7 +321,7 @@ function compareResponses(docs, ce, forge, run, candidate) {
               ? value !== null && !(Number.isSafeInteger(value) && value >= 0)
               : !['hasNextPage', 'hasPreviousPage', 'startCursor', 'endCursor'].includes(field)
                 || typeof value !== 'boolean')) {
-            throw new Error('Invalid pagination summary for ' + id);
+            return invalid('pagination_contract');
           }
         }
       }
@@ -334,7 +342,8 @@ function compareResponses(docs, ce, forge, run, candidate) {
   const rows = left.map((row, i) => {
     const { name, role, variables, result } = row;
     const target = right[i].result;
-    const status = result.error === 'ce_missing_field' ? 'known_ce_missing_field'
+    const status = result.failure || target.failure ? 'different'
+      : result.error === 'ce_missing_field' ? 'known_ce_missing_field'
       : isDeepStrictEqual(result, target) ? 'match' : 'different';
     return { name, role, variables, status, ce: result, forge: target };
   });
@@ -768,7 +777,7 @@ if (args['validate-operations']) {
 if (args['compare-responses']) {
   const result = compareResponses(pairedDocuments(gql, resolve(args.upstream)),
     JSON.parse(readFileSync(args['ce-responses'])), JSON.parse(readFileSync(args['forge-responses'])),
-    process.env.FORGE_TEST_GRAPHQL_RUN, process.env.E8_FORGE_SHA);
+    process.env.FORGE_TEST_GRAPHQL_RUN, process.env.E8_FORGE_SHA, { collectFailures: true });
   writeFileSync(args.output, JSON.stringify(result) + '\n');
   console.log(JSON.stringify({ requests: result.requests_executed, differences: result.differences }));
   process.exit(result.differences ? 1 : 0);

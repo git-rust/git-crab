@@ -166,3 +166,30 @@ test('reject fallback, dropped roles, repeats, wrong run, unexpected errors and 
     assert.throws(() => compareResponses(docs, ce, changed, run, candidate));
   }
 });
+
+test('diagnostic comparison retains every rejected role without passing or copying response data', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const raw = 'PRIVATE_FIXTURE_DATA';
+  ce.rows[0].result.owner_unchanged = false;
+  ce.rows[4].result = { error: 'wrong_visibility', data: raw };
+  forge.rows[4].result = { error: 'wrong_visibility', data: raw };
+  forge.rows[5].result = { error: raw };
+  forge.rows[6].result.pagination = [{ startCursor: raw }];
+  const known = forge.rows.findIndex((row) => row.name === 'projectGenerateDescriptionPermissions');
+  forge.rows[known].result = { error: 'unexpected_graphql_errors' };
+  const measure = () => compareResponses(docs, ce, forge, run, candidate, { collectFailures: true });
+  const result = measure();
+  assert.equal(result.rows.length, 136);
+  assert.equal(result.differences, 5);
+  assert.equal(result.rows[0].ce.failure, 'mutation_contract');
+  assert.equal(result.rows[4].status, 'different');
+  assert.equal(result.rows[4].ce.failure, 'wrong_visibility');
+  assert.equal(result.rows[4].forge.failure, 'wrong_visibility');
+  assert.equal(result.rows[5].forge.failure, 'response_contract');
+  assert.equal(result.rows[6].forge.failure, 'pagination_contract');
+  assert.equal(result.rows[known].status, 'different');
+  assert.equal(result.rows[known].forge.failure, 'unexpected_graphql_errors');
+  assert.ok(!JSON.stringify(result).includes(raw));
+  forge.rows.pop();
+  assert.throws(measure, /Incomplete/);
+});

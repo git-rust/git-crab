@@ -496,6 +496,7 @@ fn exercise(
             shape[key] = op["variables"][key].clone();
         }
         for &(role, actor) in &actors {
+            println!("\nGQL_PROBE {}", rows.len() + 1);
             let reply = api(
                 base,
                 "/api/graphql",
@@ -631,6 +632,7 @@ fn check_subscription(
     assert!(!read(peer));
     let mut rows = Vec::new();
     for want in [true, false, true] {
+        println!("\nGQL_PROBE {}", rows.len() + 1);
         let reply = toggle(want);
         assert!(reply.get("errors").is_none());
         let data = &reply["data"]["updateIssuableSubscription"];
@@ -650,6 +652,7 @@ fn check_subscription(
         None,
         204,
     );
+    println!("\nGQL_PROBE {}", rows.len() + 1);
     let denied = toggle(false);
     let errors = denied["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1);
