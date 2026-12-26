@@ -797,12 +797,9 @@ fn project_overview_links_visible_releases_and_available_environments() {
             json!({"username":name,"access_level":level}),
         );
     }
-    let get = |account: &tempfile::NamedTempFile, url: &str| {
-        let header = format!("@{}", account.path().display());
-        request(&base, url, &["-H", &header])
-    };
     let sidebar = |account: &tempfile::NamedTempFile| {
-        let (status, html) = get(account, path);
+        let header = format!("@{}", account.path().display());
+        let (status, html) = request(&base, path, &["-H", &header]);
         assert_eq!(status, 200);
         html.split_once(r#"data-testid="project-page-sidebar">"#)
             .unwrap()
@@ -831,8 +828,16 @@ fn project_overview_links_visible_releases_and_available_environments() {
     assert!(one.contains(r#"href="/owner/stats/-/environments""#));
     assert!(one.contains(r#"class="project-stat-value">1</strong> Release</a>"#));
     assert!(one.contains(r#"class="project-stat-value">1</strong> Environment</a>"#));
+    let jar = root.path().join("reader.cookies");
+    let jar = jar.to_str().unwrap();
+    super::integration_commands::login(&db, &base, "reader", jar);
     for page in ["releases", "environments"] {
-        assert_eq!(get(&reader, &format!("{path}/-/{page}")).0, 200);
+        let destination = format!("{path}/-/{page}");
+        assert_eq!(
+            request(&base, &destination, &["--cookie", jar]).0,
+            200,
+            "{page}"
+        );
     }
     publish("v2");
     let second = create("staging");
