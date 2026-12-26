@@ -131,6 +131,11 @@ then verify them again after replay. The group created during B has a
 different name and ID. Missing or changed namespace IDs block direct
 interchange. Conversions can remap global IDs using their verified links.
 
+Preflight requires a distinct SQL dump for each origin. A successful
+restore cannot override a blocked startup, an incompatible schema or an
+error from the direct probe. A verified conversion may reuse the restored
+dump after a failed direct probe.
+
 For a separate two-version merge request rehearsal with a target branch update and a post-restore push, follow [the history check](review-history.md). It uses fresh copies so the measured Git workloads keep their original refs.
 
 ## Check write revocation

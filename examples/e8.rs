@@ -634,7 +634,19 @@ fn preflight(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
         manifest(&a[src]) && a[src]["events"] == 44,
         "incomplete source manifest"
     );
+    let copy = &transfer["direct"];
     if direct {
+        ensure!(
+            copy.get("compatible").is_none_or(|value| value == true)
+                && !matches!(
+                    copy["startup"].as_str(),
+                    Some("blocked before SQLx migration" | "blocked before Rails boot")
+                )
+                && ["error", "sqlstate"]
+                    .iter()
+                    .all(|&key| copy[key].is_null() || copy[key] == ""),
+            "direct success conflicts with startup diagnostics"
+        );
         ensure!(
             proof["projects"] == a[src]["projects"]
                 && ["id", "iid", "project_id"]
@@ -652,7 +664,6 @@ fn preflight(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
             "missing or changed namespace IDs before direct replay"
         );
     }
-    let copy = &transfer["direct"];
     let hash = &copy["source_sha256"];
     ensure!(
         copy["projects"] == 4
@@ -660,6 +671,13 @@ fn preflight(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
             && copy["restore"] == "passed"
             && copy["origins"] == json!([source]),
         "unverified SQL copy or incorrect origin"
+    );
+    let other = &input["exchange"][format!("{dst}_to_{src}")]["direct"]["source_sha256"];
+    ensure!(
+        hash.as_str()
+            .zip(other.as_str())
+            .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b)),
+        "one SQL dump cannot verify both origins"
     );
     if converted {
         let report = &transfer["converted"];
@@ -1393,9 +1411,10 @@ mod tests {
                 extras["standalone_access"]["manifestTag"] = tag;
             }
             let source = &input["rounds"]["A"]["state"][src];
+            let dump = (if src == "ce" { "a" } else { "b" }).repeat(64);
             input["exchange"][format!("{src}_to_{dst}")] = json!({
-                "direct":{"projects":4,"passed":true,"restore":"passed","origins":[src],"source_sha256":"a".repeat(64)},
-                "converted":{"passed":false,"complete":true,"single_checkpoint":true,"version":1,"origin":src,"source_sha256":"a".repeat(64),
+                "direct":{"projects":4,"passed":true,"restore":"passed","origins":[src],"source_sha256":dump},
+                "converted":{"passed":false,"complete":true,"single_checkpoint":true,"version":1,"origin":src,"source_sha256":dump,
                     "checks":STORES.map(|s|(s, true)).into_iter().collect::<std::collections::BTreeMap<_,_>>()},
                 "proof":{"observed":src,"expected":src,"manifest_equal":true,"namespace_ids":namespaces,
                 "projects":source["projects"],"marker":{"id":12,"iid":2,"project_id":4},
@@ -1614,6 +1633,50 @@ mod tests {
             web["mappings"].as_array().unwrap().len()
         );
         assert_eq!(result["passed"], false);
+    }
+
+    #[test]
+    fn a_failed_schema_probe_is_not_a_direct_start() {
+        let mut input = fixture();
+        input["rounds"]["B"] = Value::Null;
+        for (src, dst) in TRANSFERS {
+            let name = format!("{src}_to_{dst}");
+            input["exchange"][&name]["direct"]["compatible"] = json!(true);
+            assert_eq!(admission(&input)["passed"], true, "{dst}");
+            let startup = if src == "ce" {
+                "blocked before SQLx migration"
+            } else {
+                "blocked before Rails boot"
+            };
+            for (key, value) in [
+                ("compatible", json!(false)),
+                ("startup", json!(startup)),
+                ("error", json!("incompatible schema")),
+                ("sqlstate", json!("42P07")),
+            ] {
+                let mut changed = input.clone();
+                changed["exchange"][&name]["direct"][key] = value;
+                assert_eq!(admission(&changed)["passed"], false, "{dst}/{key}");
+            }
+            // Conversion reuses a verified dump after the diagnostic startup failure.
+            let path = &mut input["exchange"][&name];
+            path["direct"]["passed"] = json!(false);
+            path["direct"]["compatible"] = json!(false);
+            path["direct"]["startup"] = json!(startup);
+            path["direct"]["error"] = json!("incompatible schema");
+            path["converted"]["passed"] = json!(true);
+        }
+        assert_eq!(admission(&input)["passed"], true);
+    }
+
+    #[test]
+    fn admission_requires_two_distinct_sql_dumps() {
+        let mut input = fixture();
+        input["rounds"]["B"] = Value::Null;
+        for hash in ["a".repeat(64), "A".repeat(64)] {
+            input["exchange"]["forge_to_ce"]["direct"]["source_sha256"] = json!(hash);
+            assert_eq!(admission(&input)["passed"], false);
+        }
     }
 
     #[test]
