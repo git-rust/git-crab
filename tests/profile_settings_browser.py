@@ -80,17 +80,18 @@ def capture(page, form, name):
                         mask=[form.locator("input:not([type=hidden]), textarea, .avatar-image")])
 
 
-def saved_zone_profile(owner, base):
+def saved_zone_profile(owner, base, timezone):
     def clock(at):
         suffix = "AM" if at.hour < 12 else "PM"
         return f"{at.hour % 12 or 12}:{at.minute:02d} {suffix}"
 
-    zone = ZoneInfo("America/New_York")
+    zone = ZoneInfo(timezone)
     before = datetime.now(zone)
     response = owner.request.get(base + "/api/v4/user")
     after = datetime.now(zone)
     assert response.status == 200
     profile = response.json()
+    assert "timezone" not in profile
     assert profile["local_time"] in (clock(before), clock(after))
     return profile
 
@@ -135,7 +136,7 @@ def exercise(root, env):
                 expect(private).to_be_checked()
                 assert save(page, form, base)["message"] == "Profile was successfully updated"
                 expect(page.get_by_text("Profile was successfully updated", exact=True)).to_be_visible()
-                own = saved_zone_profile(owner, base)
+                own = saved_zone_profile(owner, base, "America/New_York")
                 for name in ("name", "pronouns", "website_url", "location", "job_title", "bio", "discord"):
                     assert own[name] == CHANGE[name], name
                 assert own["organization"] == CHANGE["company"]
@@ -152,10 +153,16 @@ def exercise(root, env):
                 assert rejected["status"] == "error" and "discord" in rejected["message"].lower()
                 expect(page.get_by_role("alert")).to_contain_text(re.compile("discord", re.IGNORECASE))
                 assert owner.request.get(base + "/api/v4/user").json()["bio"] == CHANGE["bio"]
+                invalid_zone = owner.request.put(
+                    base + SETTINGS, form={"user[timezone]": "Unknown/Zone", "user[bio]": "Rejected"},
+                    headers={"Origin": base, "Accept": "application/json"},
+                )
+                assert invalid_zone.status == 200
+                assert invalid_zone.json() == {"status": "error", "message": "Time zone is invalid"}
                 partial = owner.request.put(base + SETTINGS, form={"user[location]": "Updated city"},
                                             headers={"Origin": base, "Accept": "application/json"})
                 assert partial.status == 200 and partial.json()["message"] == "Profile was successfully updated"
-                reread = saved_zone_profile(owner, base)
+                reread = saved_zone_profile(owner, base, "America/New_York")
                 assert reread["location"] == "Updated city"
                 assert (reread["name"], reread["bio"], reread["organization"], reread["private_profile"]) == (
                     CHANGE["name"], CHANGE["bio"], CHANGE["company"], True,
@@ -165,15 +172,22 @@ def exercise(root, env):
                 work_item_session.sign_in(other_page, base, "peer", peer_password)
                 public = peer.request.get(base + f"/api/v4/users/{identifier}").json()
                 assert public["name"] == CHANGE["name"] and public["bio"] == CHANGE["bio"]
-                assert "private_profile" not in public
-                peer_body = {"_method": "put", "user[id]": str(identifier), "user[bio]": "Peer's own settings"}
+                assert {"private_profile", "timezone"}.isdisjoint(public)
+                [basic] = peer.request.get(base + "/api/v4/users?username=alice").json()
+                assert basic["id"] == identifier and {"local_time", "timezone"}.isdisjoint(basic)
+                assert peer.request.get(base + "/api/v4/user").json()["local_time"] is None
+                peer_body = {
+                    "_method": "put", "user[id]": str(identifier), "user[bio]": "Peer's own settings",
+                    "user[timezone]": "Asia/Kathmandu",
+                }
                 posted = peer.request.post(base + SETTINGS, form=peer_body,
                                            headers={"Origin": base, "Accept": "application/json"})
                 assert posted.status == 200 and posted.json()["message"] == "Profile was successfully updated"
-                assert peer.request.get(base + "/api/v4/user").json()["bio"] == peer_body["user[bio]"]
-                assert owner.request.get(base + "/api/v4/user").json()["bio"] == CHANGE["bio"]
+                assert saved_zone_profile(peer, base, "Asia/Kathmandu")["bio"] == peer_body["user[bio]"]
+                assert saved_zone_profile(owner, base, "America/New_York")["bio"] == CHANGE["bio"]
                 assert owner.request.post(base + SETTINGS, form=peer_body, headers={"Origin": "https://other.test"}).status == 403
                 with session(browser, base, large, external) as anonymous:
+                    assert anonymous.request.get(base + "/api/v4/user").status == 401
                     guest = anonymous.request.get(base + SETTINGS, headers={"Accept": "text/html"}, max_redirects=0)
                     assert guest.status == 302 and guest.headers["location"] == "/users/sign_in"
                     assert anonymous.request.post(base + SETTINGS, form=peer_body, headers={"Origin": base}).status == 401
