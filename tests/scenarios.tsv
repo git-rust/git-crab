@@ -326,6 +326,7 @@ review_metadata	tests/review_metadata.py	helper	0	review-metadata	caller	python	
 review_text	tests/review_text.py	manual	1	review-text	temp	local	-	-
 scale	tests/scale.py	manual	1	scale	temp	local	-	-
 search_browser	tests/search_browser.py	manual	1	search-browser	temp	browser,local	-	-
+server.migration_rehearsal.pooled_fork	tests/server/migration_rehearsal/pooled_fork.py	helper	0	git-lfs	caller	git,git-lfs	tests/server/migration_rehearsal.rs	-
 server.migration_rehearsal.tls	tests/server/migration_rehearsal/tls.py	helper	0	transport	caller	openssl	tests/server/migration_rehearsal.rs	-
 shell_navigation	tests/shell_navigation.py	manual	1	shell-navigation	temp	browser	-	-
 smoke	tests/smoke.py	existing	17	smoke	temp	local,ssh	-	-
