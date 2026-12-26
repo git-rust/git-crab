@@ -148,6 +148,7 @@ impl Row {
                 status.state
             },
         );
+        self.add_references(&mut body, project, None);
         body["author"]["bot"] = json!(self.author_bot);
         body["subscribed"] = json!(
             super::notifications::subscribed(
@@ -228,6 +229,20 @@ impl Row {
             }
         }
         Ok(Json(body))
+    }
+
+    // CE passes the group to IssuableReferences only for a group collection.
+    // The deprecated reference still uses the target project's short form.
+    fn add_references(&self, body: &mut Value, project: &Project, group: Option<i64>) {
+        let short = format!("!{}", self.iid);
+        let full = format!("{}/{}{short}", project.owner, project.name);
+        let relative = match group {
+            Some(id) if id == project.namespace_id => format!("{}{short}", project.name),
+            Some(_) => full.clone(),
+            None => short.clone(),
+        };
+        body["reference"] = json!(short);
+        body["references"] = json!({"short":short, "relative":relative, "full":full});
     }
 }
 pub(super) async fn find_row(app: &App, project: Uuid, iid: i64) -> WebResult<Row> {
@@ -1041,6 +1056,7 @@ async fn list_items(
     repo: &Repo,
     rows: &[&Row],
     states: &HashMap<Uuid, &'static str>,
+    group: Option<i64>,
 ) -> WebResult<Vec<Value>> {
     let mut names = std::collections::BTreeSet::new();
     let mut sources = HashMap::new();
@@ -1084,6 +1100,7 @@ async fn list_items(
         .map(|row| {
             let state = states.get(&row.id).copied().unwrap_or("opened");
             let mut body = row.json(app, project, state);
+            row.add_references(&mut body, project, group);
             let prefix = format!("refs/forge/merged/{}/", row.id);
             let receipt = |kind: &str| refs.get(&format!("{prefix}{kind}"));
             let head = if state == "merged" {
@@ -1244,7 +1261,7 @@ pub(super) async fn for_commit(
         .await
         .map_err(internal)?;
     q.graphql.matching_reviews = Some(commit_reviews(&app, &repo, &sha).await?);
-    list_across(&app, vec![(project, repo)], &uri, q, None).await
+    list_across(&app, vec![(project, repo)], &uri, q, None, None).await
 }
 
 async fn commit_reviews(app: &App, repo: &Repo, sha: &str) -> WebResult<Vec<Uuid>> {
@@ -1328,7 +1345,7 @@ async fn list_for(
     crate::push_events::drain(app, repo.id)
         .await
         .map_err(internal)?;
-    list_across(app, vec![(project, repo)], uri, q, fixed).await
+    list_across(app, vec![(project, repo)], uri, q, fixed, None).await
 }
 
 pub(super) async fn global_list(
@@ -1409,7 +1426,7 @@ async fn collection(
             .map_err(internal)?;
         repos.push((project, repo));
     }
-    list_across(&app, repos, &uri, q, milestone).await
+    list_across(&app, repos, &uri, q, milestone, group).await
 }
 
 async fn list_across(
@@ -1418,6 +1435,7 @@ async fn list_across(
     uri: &axum::http::Uri,
     q: List,
     fixed: Option<i64>,
+    group: Option<i64>,
 ) -> WebResult<Response> {
     let page = q.pagination.validate()?;
     let Selection {
@@ -1435,7 +1453,7 @@ async fn list_across(
     let mut items = HashMap::with_capacity(rows.len());
     for (project, repo) in &repos {
         if let Some(project_rows) = grouped.remove(&project.id) {
-            let bodies = list_items(app, project, repo, &project_rows, &states).await?;
+            let bodies = list_items(app, project, repo, &project_rows, &states, group).await?;
             items.extend(
                 project_rows
                     .into_iter()
@@ -1732,6 +1750,7 @@ pub(super) async fn related(
         &repo,
         &rows.iter().collect::<Vec<_>>(),
         &states,
+        None,
     )
     .await?;
     page.response(&app.origin, &uri, items, total)
