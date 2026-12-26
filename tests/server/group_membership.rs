@@ -215,7 +215,7 @@ async fn project_members_upgrade_without_inventing_a_grantor() {
     let db = Postgres::start(root.path());
     let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
     let mut older = gitcrab_schema::migrator();
-    older.migrations.to_mut().retain(|m| m.version < 363);
+    older.migrations.to_mut().retain(|m| m.version < 364);
     older.run(&mut conn).await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO accounts(username,token_digest) SELECT name,sha256(name::bytea)
@@ -244,7 +244,7 @@ async fn project_members_upgrade_without_inventing_a_grantor() {
     assert!(!preview.status.success());
     assert!(String::from_utf8_lossy(&preview.stderr).contains("target schema is missing"));
     let pending: bool =
-        sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM _sqlx_migrations WHERE version=363)")
+        sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM _sqlx_migrations WHERE version=364)")
             .fetch_one(&mut conn)
             .await
             .unwrap();
