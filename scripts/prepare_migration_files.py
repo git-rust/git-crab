@@ -155,7 +155,8 @@ class Project:
         self.project = project
         self.source = f'project-files/{self.id}'
         self.target = f'projects/{self.id}'
-        self.store, _, raw = snapshot.read(f'{self.source}/metadata.json', 'postgresql', 32 * MIB)
+        self.store, entry, raw = snapshot.read(f'{self.source}/metadata.json', 'postgresql', 32 * MIB)
+        self.metadata_sha256 = entry['sha256']
         self.meta = json.loads(raw)
         require(self.meta['source_instance'] == snapshot.instance and self.meta['project_id'] == self.id,
                 'mixed_checkpoint')
@@ -193,6 +194,7 @@ class Project:
 
     def attachments(self):
         uploads = []
+        links = set()
         for row in self.meta['uploads']:
             secret = row['secret']
             require(re.fullmatch('[a-f0-9]{32}', secret))
@@ -200,9 +202,14 @@ class Project:
             if isinstance(owner, dict):
                 owner = owner['id']
             name = safe(row['filename'])
-            checksum = self.extract('uploads', row, f'uploads/{secret}/{name}', owner)
+            require((secret, name) not in links, 'repeated_upload_link')
+            links.add((secret, name))
+            # The importer resolves the original URL in memory from the approved frozen metadata.
+            identity = number(row['id'])
+            checksum = self.extract('uploads', row, f'uploads/{identity}/{name}', owner)
             require(row.get('sha256') in (None, checksum), 'upload_digest_mismatch')
-            uploads.append({'project_id': self.id, 'id': row['id'], 'secret': secret,
+            uploads.append({'project_id': self.id, 'id': identity,
+                            'source_metadata_sha256': self.metadata_sha256,
                             'filename': name, 'sha256': checksum, 'created_at': row['created_at'],
                             'uploaded_by': owner})
         if uploads:

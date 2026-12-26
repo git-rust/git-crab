@@ -129,6 +129,19 @@ def relative(url):
     return parts.path + ('?' + parts.query if parts.query else '')
 
 
+def launch(driver, base, local_only):
+    args = []
+    if local_only:
+        # Playwright routes only the first URL in a redirect chain. Force Chromium
+        # through a closed proxy for every destination except the selected host:port.
+        scheme, host, port = origin(base)
+        if scheme not in ('http', 'https') or not host or any(c in host for c in '*;,<>'):
+            raise ValueError('invalid local browser origin')
+        address = f'[{host}]' if ':' in host else host
+        args = ['--proxy-server=http://127.0.0.1:0', f'--proxy-bypass-list=<-loopback>;{address}:{port}']
+    return driver.chromium.launch(executable_path=os.environ.get('CHROMIUM') or None, args=args)
+
+
 def context(browser, size, local_only=False, locale='en-US'):
     width, height = SIZES[size]
     return browser.new_context(viewport={'width': width, 'height': height}, screen={'width': width, 'height': height},
@@ -175,7 +188,7 @@ def authenticate(ctx, cfg):
         page.get_by_test_id('sign-in-button').click()
         page.wait_for_url(lambda url: urlsplit(url).path != '/users/sign_in')
         # This API request uses only the browser cookie jar, never the seeding token.
-        response = ctx.request.get(cfg['base'] + '/api/v4/user')
+        response = ctx.request.get(cfg['base'] + '/api/v4/user', max_redirects=0)
         if response.status != 200 or response.json().get('username') != cfg['username']:
             raise RuntimeError(f'Browser session did not authenticate the fixture account (HTTP {response.status})')
     finally:
@@ -204,7 +217,7 @@ def capture_page(ctx, base, route, out, size, controls_only, trace=None):
             # For example, Chromium abandons an empty 404 without committing a DOM.
             if 'ERR_HTTP_RESPONSE_CODE_FAILURE' not in str(exc):
                 raise
-            probe = ctx.request.get(base + path, fail_on_status_code=False)
+            probe = ctx.request.get(base + path, fail_on_status_code=False, max_redirects=0)
             row.update(status=probe.status, destination=relative(probe.url), result='no-browser-document')
             if trace:
                 row['contract'] = trace.report(page, None)
@@ -289,6 +302,8 @@ def main():
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text())
     cfg['base'] = cfg['base'].rstrip('/')
+    if args.local_origin_only:
+        cfg['no_redirects'] = True
     fixture = json.loads(args.fixture.read_text())[args.side]
     trace_fixture = None
     auto_devops = False
@@ -322,7 +337,7 @@ def main():
                            'viewports': SIZES, 'mobile_emulation': True, 'reduced_motion': True, 'masked_regions': []}, 'results': []}
     blocked = set()
     with sync_playwright() as driver:
-        browser = driver.chromium.launch(executable_path=os.environ.get('CHROMIUM') or None)
+        browser = launch(driver, cfg['base'], args.local_origin_only)
         report['chromium'] = browser.version
         for size in SIZES:
             ctx = context(browser, size, args.local_origin_only or trace_fixture is not None, args.locale)
