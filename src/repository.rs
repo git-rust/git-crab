@@ -142,6 +142,16 @@ impl Repo {
 
     pub async fn run_with_stdin(
         &self,
+        command: tokio::process::Command,
+        args: &[&str],
+        limit: u64,
+        stdin: Stdio,
+    ) -> WebResult<(std::process::ExitStatus, Vec<u8>)> {
+        Self::run_at(&self.path, command, args, limit, stdin).await
+    }
+
+    async fn run_at(
+        path: &std::path::Path,
         mut command: tokio::process::Command,
         args: &[&str],
         limit: u64,
@@ -149,7 +159,7 @@ impl Repo {
     ) -> WebResult<(std::process::ExitStatus, Vec<u8>)> {
         let mut child = command
             .arg("--git-dir")
-            .arg(&self.path)
+            .arg(path)
             .args(repository_args(args)?)
             .stdin(stdin)
             .stderr(Stdio::null())
@@ -182,19 +192,43 @@ impl Repo {
 
     /// A tag or a non-default branch counts. Internal refs do not.
     pub async fn has_visible_refs(&self) -> WebResult<bool> {
-        let refs = self
-            .read(
-                &[
-                    "for-each-ref",
-                    "--count=1",
-                    "--format=%(objectname)",
-                    "refs/heads/",
-                    "refs/tags/",
-                ],
-                128,
-            )
-            .await?;
-        Ok(!refs.is_empty())
+        Self::has_visible_refs_at(&self.path).await
+    }
+
+    /// The caller has already checked the private project, Guest role and enabled repository.
+    /// No repository handle or ref data is returned to the caller.
+    pub(crate) async fn guest_empty_repo(app: &App, id: Uuid) -> Option<bool> {
+        let _slot = app.transfers.clone().try_acquire_owned().ok()?;
+        let path = app.repos.join(format!("{id}.git"));
+        Self::has_visible_refs_at(&path)
+            .await
+            .ok()
+            .map(|visible| !visible)
+    }
+
+    async fn has_visible_refs_at(path: &std::path::Path) -> WebResult<bool> {
+        let (status, marker) = Self::run_at(
+            path,
+            git(),
+            &[
+                "for-each-ref",
+                "--count=1",
+                "--format=1",
+                "refs/heads/",
+                "refs/tags/",
+            ],
+            2,
+            Stdio::null(),
+        )
+        .await?;
+        if !status.success() {
+            return Err(missing());
+        }
+        match marker.as_slice() {
+            b"" => Ok(false),
+            b"1\n" => Ok(true),
+            _ => Err(internal("invalid repository marker")),
+        }
     }
 
     pub async fn read(&self, args: &[&str], limit: u64) -> WebResult<Vec<u8>> {

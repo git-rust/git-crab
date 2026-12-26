@@ -192,6 +192,15 @@ pub(super) async fn page(
                 let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
                 row["empty_repo"] = json!(!repo.has_visible_refs().await?);
             }
+            if !viewer.is_empty()
+                && !p.code_visible()
+                && p.visibility == "private"
+                && p.direct_level.max(p.group_level) == Some(10)
+                && meta.repository_access_level == Some(super::ci_visibility::Level::Enabled)
+                && let Some(empty) = Repo::guest_empty_repo(app, p.id).await
+            {
+                row["empty_repo"] = json!(empty);
+            }
             row["shared_with_groups"] = shares.remove(&p.id).unwrap_or_else(|| json!([]));
             row["lfs_enabled"] = json!(meta.lfs_enabled);
             row["archived"] = json!(meta.archived);
