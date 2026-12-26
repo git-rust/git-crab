@@ -3,34 +3,18 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
-import shlex
-import shutil
 import tempfile
-from urllib.parse import urlsplit
 
 import gitlab
 from playwright.sync_api import expect, sync_playwright
 
 import smoke
+from merge_support import merge_tree_gate, submit_merge
 from work_item_session import password, sign_in
 
 
 def exercise(root):
-    bindir=root/"wrappers"
-    bindir.mkdir()
-    armed,waiting,resume=(root/name for name in ("armed","waiting","resume"))
-    git_exe=shlex.quote(shutil.which("git"))
-    q=lambda p:shlex.quote(str(p))
-    wrapper=bindir/"git"
-    wrapper.write_text(f"""#!/bin/sh
-if [ "$3" = merge-tree ] && [ "$4" = --write-tree ] && [ -f {q(armed)} ] &&
-   [ "$(cat {q(armed)})" = "$8 $9" ] && mv {q(armed)} {q(waiting)} 2>/dev/null; then
-    for i in $(seq 1 450); do [ -f {q(resume)} ] && break; sleep .025; done
-    [ -f {q(resume)} ] || exit 1
-fi
-exec {git_exe} "$@"
-""")
-    wrapper.chmod(0o700)
+    bindir, armed, waiting, resume = merge_tree_gate(root)
     env=os.environ|{"PATH":str(bindir)+":"+os.environ["PATH"],"GIT_AUTHOR_NAME":"A","GIT_COMMITTER_NAME":"A",
                     "GIT_AUTHOR_EMAIL":"a@test.invalid","GIT_COMMITTER_EMAIL":"a@test.invalid"}
     with smoke.cluster(root,env) as dsn:
@@ -142,34 +126,8 @@ exec {git_exe} "$@"
                     page.get_by_test_id("save-merge-request-changes-button").click()
                 assert owner.projects.get(project.id).merge_method=="rebase_merge"
                 expect(page.locator("#project_merge_method_rebase_merge")).to_be_checked()
-                assert page.goto(web.web_url).status == 200
-                widget = page.locator("#js-vue-mr-widget")
-                button = widget.get_by_test_id("merge-button")
-                expect(button).to_be_enabled(timeout=20000)
-                remove = widget.locator("#remove-source-branch-input")
-                if remove.is_checked():
-                    widget.locator('label[for="remove-source-branch-input"]').click()
-                expect(remove).not_to_be_checked()
-                squash = widget.locator('input[name="squash"]')
-                expect(squash).not_to_be_checked()
-                widget.get_by_text("Squash commits", exact=True).click()
-                expect(squash).to_be_checked()
-                widget.get_by_text("Edit commit message", exact=True).click()
-                widget.get_by_label("Squash commit message", exact=True).fill("Inner in browser")
-                widget.get_by_label("Merge commit message", exact=True).fill("Outer in browser")
-                action = urlsplit(web.web_url).path + "/merge"
-                with page.expect_response(lambda response: response.request.method == "POST"
-                                          and urlsplit(response.url).path == action) as submitted:
-                    button.click()
-                response = submitted.value
-                assert response.status == 200 and response.json()["status"] == "success"
-                payload = response.request.post_data_json
-                assert payload["sha"] == head and payload["squash"] is True
-                assert payload["should_remove_source_branch"] is False
-                assert payload["squash_commit_message"] == "Inner in browser"
-                assert payload["commit_message"] == "Outer in browser"
-                assert page.reload().status == 200
-                expect(page.get_by_test_id("merged-status-content")).to_be_visible(timeout=20000)
+                submit_merge(page, web.web_url, head, squash=True,
+                             squash_message="Inner in browser", merge_message="Outer in browser")
                 browser.close()
             published=project.mergerequests.get(web.iid)
             assert published.state == "merged" and project.branches.get("topic").commit["id"] == head
