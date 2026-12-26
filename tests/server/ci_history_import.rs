@@ -254,6 +254,76 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let refused = |command: &mut Command| {
         assert!(!command.output().unwrap().status.success());
     };
+    let preview = |command: &mut Command, passed: bool| {
+        let output = command.arg("--preflight").output().unwrap();
+        assert_eq!(output.status.success(), passed);
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            for hidden in [
+                "synthetic historical value",
+                "HISTORY_TEST",
+                "secret filename",
+                "secret stage",
+            ] {
+                assert!(!text.contains(hidden));
+            }
+        }
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["passed"], passed);
+        report
+    };
+    let before_import = || {
+        checked(Command::new("psql").args(["-XAt","-d",db.dsn.as_str(),"-c",
+        "SELECT (SELECT count(*) FROM ci_pipelines),(SELECT count(*) FROM ci_jobs),
+        (SELECT count(*) FROM ci_job_artifacts),(SELECT count(*) FROM gitlab_ci_pipeline_imports),
+        (SELECT count(*) FROM pipeline_webhook_deliveries),(SELECT last_value FROM ci_pipelines_id_seq),
+        (SELECT is_called FROM ci_pipelines_id_seq),(SELECT last_value FROM ci_jobs_id_seq),(SELECT is_called FROM ci_jobs_id_seq)"]))
+    };
+    let untouched = before_import();
+    let blocked = root.join("blocked.ndjson");
+    let mut broken = pipeline.clone();
+    broken["merge_request_id"] = json!(7);
+    broken["jobs"][0]["stage"] = json!("secret stage");
+    broken["jobs"][0]["artifacts"][0]["filename"] = json!("secret filename");
+    broken["jobs"][0]["artifacts"][0]["store"] = json!(2);
+    broken["jobs"][0]["artifacts"][0]["accessibility"] = json!(2);
+    broken["jobs"][0]["artifacts"][0]["size"] = json!(16 * 1024 * 1024 + 1);
+    broken["jobs"][0]["artifacts"][1]["id"] = json!(999);
+    broken["jobs"][0]["artifacts"][2]["type"] = json!(99);
+    let mut unfinished = push.clone();
+    unfinished["finished_at"] = Value::Null;
+    unfinished["jobs"][0]["status"] = json!("running");
+    fs::write(&blocked, format!("{broken}\n{unfinished}\n{scheduled}\n")).unwrap();
+    let invalid_variables = tempfile::NamedTempFile::new_in(root).unwrap();
+    fs::write(invalid_variables.path(),json!([{"pipeline_id":8},{"pipeline_id":99,"project_id":93,
+        "partition_id":100,"sha":sha,"variables":[{"key":"HISTORY_TEST","value":"synthetic historical value",
+        "raw":false,"variable_type":"env_var"}]}]).to_string()).unwrap();
+    let report = preview(
+        import(&blocked)
+            .arg("--variables-snapshot")
+            .arg(invalid_variables.path()),
+        false,
+    );
+    assert_eq!(report["counts"]["pipelines"], 3);
+    assert_eq!(report["counts"]["jobs"], 3);
+    assert_eq!(report["counts"]["artifacts"], 6);
+    assert_eq!(report["counts"]["variable_snapshots"], 2);
+    for code in [
+        "unsupported_pipeline_source",
+        "unsupported_job_state",
+        "unsupported_artifact_storage",
+        "unsupported_artifact_access",
+        "artifact_too_large",
+        "missing_artifact",
+        "unsupported_artifact_type",
+        "missing_schedule_receipt",
+        "invalid_variable_snapshot",
+        "variable_pipeline_missing",
+    ] {
+        assert_eq!(report["blockers"][code], 1, "{code}");
+    }
+    refused(&mut import(&blocked));
+    assert_eq!(before_import(), untouched);
     let mut modified = archive.clone();
     modified[0] ^= 1;
     fs::write(&archive_file, &modified).unwrap();
@@ -305,6 +375,9 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let schedule_id = schedule_report["schedules"][0]["schedule_id"]
         .as_i64()
         .unwrap();
+    let ready = preview(&mut import(&source), true);
+    assert_eq!(ready["counts"]["new_pipelines"], 3);
+    assert_eq!(before_import(), untouched);
     let report: Value = serde_json::from_slice(&checked(&mut import(&source))).unwrap();
     assert_eq!(report["skipped_junit"], 0);
     let imported = &report["pipelines"][0];
@@ -380,6 +453,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     refused(&mut import(&topology));
 
     fs::write(&topology, format!("{child}\n{parent}\n")).unwrap();
+    let ready = preview(&mut import(&topology), true);
+    assert_eq!(ready["counts"]["bridges"], 1);
     let results: Value = serde_json::from_slice(&checked(&mut import(&topology))).unwrap();
     let root_id = results["pipelines"][0]["target_id"].as_i64().unwrap();
     let bridge_id = results["pipelines"][0]["jobs"]["18"].as_i64().unwrap();
@@ -428,8 +503,16 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         serde_json::from_slice::<Value>(&checked(&mut import_variables())).unwrap(),
         replayed
     );
+    assert_eq!(
+        preview(&mut import_variables(), true)["counts"]["variable_snapshots"],
+        1
+    );
     snapshot[0]["variables"][0]["value"] = json!("changed value");
     write_variables(&snapshot);
+    assert_eq!(
+        preview(&mut import_variables(), false)["blockers"]["variable_receipt_differs_or_key_missing"],
+        1
+    );
     refused(&mut import_variables());
     snapshot[0]["variables"][0]["value"] = json!(value);
     write_variables(&snapshot);
@@ -725,6 +808,10 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert!(String::from_utf8_lossy(&collision.stderr).contains("external commit status"));
 
     fs::write(&numeric_snapshot, format!("{numeric}\n")).unwrap();
+    assert_eq!(
+        preview(&mut preserve(), true)["counts"]["skipped_metadata"],
+        1
+    );
     let preserved: Value = serde_json::from_slice(&checked(&mut preserve())).unwrap();
     assert_eq!(preserved["skipped_metadata"], 1);
     assert_eq!(preserved["pipelines"][0]["target_id"], 81);
@@ -771,6 +858,10 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         ]));
     };
     point_tag(sha);
+    assert_eq!(
+        preview(&mut preserve(), false)["blockers"]["tag_missing_or_moved"],
+        1
+    );
     refused(&mut preserve());
     point_tag(original.trim());
     checked(&mut preserve());

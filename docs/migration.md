@@ -524,6 +524,10 @@ gitcrab import-ci-history \
   --source ci-history.ndjson --files ./ci-history-files
 ```
 
+Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
+
+Only local storage with default artifact access is supported. Preserve restricted access by treating other access levels as blockers. Metadata sidecars are counted as skipped. An export that lacks any trace record cannot establish whether a live log still needs archival. Verify that separately before importing.
+
 Compare source and target IDs and IIDs, trigger type, owner, SHA, job results, parent links, reports, traces and retention. Verify that users can read permitted history and cannot retry imported jobs. A replay must respect local deletions and avoid new jobs or webhook deliveries. Check unauthenticated downloads explicitly, since CE and GitCrab can return different denial codes.
 
 ### Pipeline variables and schedule recovery
