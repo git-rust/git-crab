@@ -376,7 +376,8 @@ def behavior(case):
 
 def apply_observations(rows, artifact, revision, dirty):
     if not artifact:
-        return
+        return None
+
     def unique(pairs):
         values = dict(pairs)
         if len(values) != len(pairs):
