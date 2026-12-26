@@ -81,7 +81,7 @@ fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
     let import = |db: &Postgres,
                   instance: &str,
                   rows: &[Value],
-                  alias: Option<i64>,
+                  alias: Option<(i64, &str)>,
                   strict: bool|
      -> Output {
         let data = rows
@@ -95,8 +95,8 @@ fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
         if strict {
             cmd.arg("--preserve-source-user-ids");
         }
-        if let Some(id) = alias {
-            fs::write(&aliases, format!("{id}\tlocal-owner\n")).unwrap();
+        if let Some((id, name)) = alias {
+            fs::write(&aliases, format!("{id}\t{name}\n")).unwrap();
             cmd.arg("--existing").arg(&aliases);
         }
         cmd.output().unwrap()
@@ -114,7 +114,7 @@ fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
     let expected =
         format!("{local}\tlocal-owner\n41001\towner\n92003\treader\n4294967301\thistorical\n");
     let replay = |db: &Postgres| {
-        let result = import(db, "ce-lab", &rows, Some(local), true);
+        let result = import(db, "ce-lab", &rows, Some((local, "local-owner")), true);
         assert!(result.status.success());
         assert_eq!(result.stdout, expected.as_bytes());
     };
@@ -122,7 +122,7 @@ fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
     {
         let (_app, _) = crate::serve(db.forge(), root.path());
         let before = state(&db);
-        let busy = import(&db, "ce-lab", &rows, Some(local), true);
+        let busy = import(&db, "ce-lab", &rows, Some((local, "local-owner")), true);
         assert!(!busy.status.success());
         assert!(busy.stdout.is_empty());
         assert_eq!(state(&db), before);
@@ -147,7 +147,7 @@ fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
     replay(&db);
     assert_eq!(state(&db), saved);
 
-    let reject = |instance: &str, rows: &[Value], alias: Option<i64>| {
+    let reject = |instance: &str, rows: &[Value], alias: Option<(i64, &str)>| {
         let before = state(&db);
         let sequence = "SELECT last_value,is_called FROM accounts_api_id_seq";
         let prior = sql(&db, sequence);
@@ -163,7 +163,11 @@ fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
         &[account(50001, "partial"), account(92003, "collision")],
         None,
     );
-    reject("ce-alias", &[account(99001, "mismatch")], Some(99001));
+    reject(
+        "ce-alias",
+        &[account(99001, "mismatch")],
+        Some((99001, "local-owner")),
+    );
     reject(
         "ce-max",
         &[account(99002, "partial"), account(i64::MAX, "overflow")],
@@ -172,12 +176,34 @@ fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
 
     // Check an existing mismatched receipt created by an ordinary import.
     let old = [account(99003, "prior")];
-    let ordinary = import(&db, "ce-prior", &old, Some(99003), false);
+    let ordinary = import(&db, "ce-prior", &old, Some((99003, "local-owner")), false);
     assert!(ordinary.status.success());
     assert_eq!(ordinary.stdout, b"99003\tlocal-owner\n");
-    reject("ce-prior", &old, Some(99003));
+    reject("ce-prior", &old, None);
 
-    let next = create(&db, "fresh");
+    // A restricted author with an invalid name needs an explicit mapping.
+    let mut restricted = account(99005, "invalid.name");
+    restricted["state"] = json!("blocked");
+    let batch = [account(99004, "ordinary"), restricted];
+    reject("ce-author", &batch, None);
+    let alias = Some((99005, "old-author"));
+    let retry = import(&db, "ce-author", &batch, alias, true);
+    assert!(retry.status.success());
+    assert_eq!(retry.stdout, b"99004\tordinary\n99005\told-author\n");
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT api_id,blocked FROM accounts WHERE username='old-author'"
+        ),
+        "99005|t"
+    );
+
+    let fresh = import(&db, "ce-default", &[account(99006, "fresh")], None, false);
+    assert!(fresh.status.success());
+    assert_eq!(fresh.stdout, b"99006\tfresh\n");
+    let next: i64 = sql(&db, "SELECT api_id FROM accounts WHERE username='fresh'")
+        .parse()
+        .unwrap();
     assert!(next > 4_294_967_301);
     let low = import(&db, "ce-gap", &[account(40001, "gap")], None, true);
     assert!(low.status.success());
@@ -188,4 +214,11 @@ fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
     );
     assert!(create(&db, "after-gap") > next);
     assert_eq!(sql(&db, original), owner);
+
+    // An already exhausted sequence fails after the last import row was processed.
+    sql(
+        &db,
+        "SELECT setval('accounts_api_id_seq',9223372036854775807,true)",
+    );
+    reject("ce-exhausted", &[account(99007, "last-row")], None);
 }

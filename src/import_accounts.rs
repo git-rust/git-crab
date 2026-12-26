@@ -508,6 +508,8 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
         .fetch_optional(&mut *tx)
         .await?;
         let requested = mappings.get(&id);
+        // Fresh accounts get their ID directly from INSERT ... OVERRIDING SYSTEM VALUE.
+        let verify_mapping = preserve && (prior.is_some() || requested.is_some());
         let username = if let Some((prior, was_restricted)) = prior {
             ensure!(
                 requested.is_none_or(|name| *name == prior),
@@ -569,7 +571,7 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
             .with_context(|| format!("record mapping for source account {id}"))?;
             target.to_owned()
         };
-        if preserve {
+        if verify_mapping {
             let actual: i64 = sqlx::query_scalar("SELECT api_id FROM accounts WHERE username=$1")
                 .bind(&username)
                 .fetch_one(&mut *tx)
@@ -588,22 +590,11 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
         writeln!(&mut output, "{id}\t{username}")?;
     }
     if preserve && !output.is_empty() {
-        let (last, called, highest): (i64, bool, i64) = sqlx::query_as(
-            "SELECT last_value, is_called, (SELECT max(api_id) FROM accounts) FROM accounts_api_id_seq"
-        ).fetch_one(&mut *tx).await?;
-        let next = last
-            .checked_add(i64::from(called))
-            .context("user ID sequence exhausted")?;
-        if next <= highest {
-            let restart = highest
-                .checked_add(1)
-                .context("user ID sequence exhausted")?;
-            sqlx::query(&format!(
-                "ALTER SEQUENCE accounts_api_id_seq RESTART WITH {restart}"
-            ))
-            .execute(&mut *tx)
+        let highest: i64 = sqlx::query_scalar("SELECT max(api_id) FROM accounts")
+            .fetch_one(&mut *tx)
             .await?;
-        }
+        import_export::records::advance_identity_sequence(&mut tx, "accounts_api_id_seq", highest)
+            .await?;
     }
     tx.commit().await?;
     std::io::stdout().lock().write_all(&output)?;
