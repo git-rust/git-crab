@@ -40,11 +40,11 @@ class Sampling(unittest.TestCase):
         window = sample.Window(self.budget)
         window.observe(0, lambda: self.cg, {'ce': session, 'forge': session})
         mid = self.cg | {'io_full_us': 370, 'memory_high': 9}
-        window.observe(1004, lambda: mid, {'ce': lambda: session(blocked=2), 'forge': session})
+        window.observe(1004, lambda: mid, {'ce': lambda: session(active=3, blocked=2), 'forge': session})
         window.observe(2032, lambda: mid | {'memory_high': 12, 'cpu_throttled': 23},
                        {'ce': lambda: session(active=4, temp_bytes=50000), 'forge': lambda: session(deadlocks=6)})
         data = window.data
-        self.assertEqual(set(data), set(c.template()['rounds']['A']['load']))
+        self.assertEqual(set(data) | {'elapsed_ms'}, set(c.template()['rounds']['A']['load']))
         self.assertEqual(data['samples'], 3)
         self.assertEqual(data['first_ms'], {'memory_high': 1004, 'io_full_us': 1004, 'cpu_throttled': 2032,
                                            'ce.db_full': 2032})
@@ -52,7 +52,10 @@ class Sampling(unittest.TestCase):
                                           'io_full_us': 49, 'lost_samples': 0})
         self.assertEqual(data['database']['ce'], {'max_connections': 4, 'peak_active': 4, 'blocked_samples': 1,
                                                  'temp_bytes': 10000, 'deadlocks': 0, 'samples': 3, 'lost_samples': 0})
-        self.record['rounds']['A']['load'] = data
+        for i in range(3, 61):
+            window.observe(i * 1000, lambda: window.last['cgroup'],
+                           {side: lambda side=side: window.last[side] for side in c.SIDES})
+        self.record['rounds']['A']['load'] = dict(data, elapsed_ms=60000)
         result = c.assess(self.report, self.record, 'e' * 64)
         self.assertEqual(result['misses'], ['A.load.forge.deadlocks'])
         self.assertEqual(result['first_saturation']['offset_ms'], 1004)
@@ -72,7 +75,8 @@ class Sampling(unittest.TestCase):
                 window.observe(1000, lambda: self.cg | {key: 0}, dict.fromkeys(c.SIDES, session))
 
     def test_database_gaps_negative_values_resets_and_configuration_changes(self):
-        for change in ({'active': -1}, {'blocked': -1}, {'temp_bytes': 39999}, {'deadlocks': 4},
+        for change in ({'active': -1}, {'active': 0}, {'active': 1, 'blocked': 1},
+                       {'active': 2, 'blocked': 3}, {'blocked': -1}, {'temp_bytes': 39999}, {'deadlocks': 4},
                        {'max_connections': 12}, {'active': 5}, {'epoch': [10, 'start', 'reset']},
                        {'epoch': [10, 'restarted', None]}, {'epoch': []}, {'active': None}):
             window = sample.Window(self.budget)
@@ -202,15 +206,15 @@ echo '{"fixture":true}'
             results.mkdir(parents=True)
             for name in c.WINDOWS:
                 obs = self.record['rounds'][label][name]
-                obs['samples'] = 62
+                obs['database_includes_observer'] = True
+                elapsed = obs.pop('elapsed_ms')
                 bound = sample.binding(label, name, self.report['run_id'], env)
                 hashes = {}
                 for side in c.SIDES:
-                    obs['database'][side]['samples'] = 62
                     raw = json.dumps(self.report['rounds'][label]['resources'][name][side]).encode()
                     (results / f'{side}-{name}.json').write_bytes(raw)
                     hashes[side] = hashlib.sha256(raw).hexdigest()
-                bound.update(observation=obs, status='complete', elapsed_ms=60010, e7_sha256=hashes)
+                bound.update(observation=obs, status='complete', elapsed_ms=elapsed, e7_sha256=hashes)
                 file = results / f'capacity-{name}.json'
                 file.write_text(json.dumps(bound))
         final = self.root / 'b/results/final.json'
@@ -218,14 +222,30 @@ echo '{"fixture":true}'
         manual = self.record | {key: c.template()[key] for key in ('candidate', 'input_sha256', 'rounds')}
         record = sample.collect(self.root, manual)
         self.assertEqual(record['input_sha256'], hashlib.sha256(final.read_bytes()).hexdigest())
+        self.assertEqual(record['rounds']['B']['load']['elapsed_ms'], 60010)
         self.assertEqual(c.assess(self.report, record, record['input_sha256'])['status'], 'within_profile')
         with self.assertRaisesRegex(ValueError, 'overwrite'):
             sample.collect(self.root, record)
-        for change in ({'status': 'blocked'}, {'round': 'A'}, {'window': 'idle'}, {'candidate': {}},
-                       {'elapsed_ms': 10000}, {'e7_sha256': dict.fromkeys(c.SIDES, '0' * 64)}):
+        for change in ({'observation': obs | {'database_includes_observer': False}},
+                       {'observation': obs | {'database': obs['database'] | {
+                           'ce': obs['database']['ce'] | {'peak_active': 0}}}},
+                       {'status': 'blocked'}, {'round': 'A'}, {'window': 'idle'}, {'candidate': {}},
+                       {'elapsed_ms': 10000}, {'elapsed_ms': 60000}, {'observation': obs | {'elapsed_ms': 60000}},
+                       {'e7_sha256': dict.fromkeys(c.SIDES, '0' * 64)}):
             file.write_text(json.dumps(bound | change))
             with self.assertRaises(ValueError):
                 sample.collect(self.root, c.template())
+        # A complete sidecar bound to the right resource bytes can still
+        # contain a gap. Replace the 30th second with another poll in slot 31.
+        row = self.report['rounds']['B']['resources']['load']['forge']
+        row['periodic_offsets_ms'][30] = 31001
+        raw = json.dumps(row).encode()
+        (results / 'forge-load.json').write_bytes(raw)
+        hashes['forge'] = hashlib.sha256(raw).hexdigest()
+        final.write_text(json.dumps(self.report))
+        file.write_text(json.dumps(bound))
+        with self.assertRaisesRegex(ValueError, 'invalid process sampling slot'):
+            sample.collect(self.root, c.template())
         file.rename(file.with_suffix('.partial.json'))
         with self.assertRaises(FileNotFoundError):
             sample.collect(self.root, c.template())
