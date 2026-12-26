@@ -198,7 +198,10 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                         (!rows.is_empty()).then_some(rows)
                     });
                     assert_eq!(rows.len(), 1);
-                    assert_eq!(rows.values().next().unwrap(), source["id"].as_str().unwrap());
+                    assert_eq!(
+                        rows.values().next().unwrap(),
+                        source["id"].as_str().unwrap()
+                    );
                     rows
                 });
                 let initial = client.versions(&path);
