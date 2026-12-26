@@ -54,6 +54,13 @@ fn merge_error_is_present_in_new_and_edited_requests() {
             check(&owner.put(&path, json!({"state_event":event})));
             check(&owner.get(&path));
         }
+        let merged = owner.put(&format!("{path}/merge"), json!({"sha":mr["sha"]}));
+        assert_eq!(merged["state"], "merged");
+        check(&merged);
+        check(&owner.get(&path));
+        let listed = owner.get(&format!("{list}?state=merged"));
+        assert_eq!(listed[0]["iid"], mr["iid"]);
+        assert!(listed[0].get("merge_error").is_none());
     });
 }
 

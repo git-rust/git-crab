@@ -106,6 +106,50 @@ impl Client<'_> {
 }
 
 #[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn failed_rebase_error_survives_edits_but_not_close_and_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let (_app, base) = serve(db.forge(), root.path());
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"lifecycle","default_branch":"main","initialize_with_readme":true})),
+        201,
+    );
+    let client = Client {
+        base: &base,
+        owner: &owner,
+        scope: format!("/api/v4/projects/{}", project["id"]),
+    };
+    let (path, source, target) = client.diverge(true, false);
+    client.enqueue(&path, true);
+    let failed = client.finish(&path);
+    let error = &failed["merge_error"];
+    assert!(error.is_string());
+    let edit = |change: Value, state: &str, expected: &Value| {
+        let updated = client.call(&path, "PUT", Some(change), 200);
+        for row in [updated, client.get(&path)] {
+            assert_eq!(row["state"], state);
+            assert_eq!(row.get("merge_error"), Some(expected));
+            assert!(row.get("rebase_in_progress").is_none());
+        }
+    };
+    edit(json!({"title":"Updated after failure"}), "opened", error);
+    edit(json!({"state_event":"close"}), "closed", &Value::Null);
+    edit(json!({"state_event":"reopen"}), "opened", &Value::Null);
+    assert_eq!(client.status(&path).get("merge_error"), Some(&Value::Null));
+    // The conflict is unchanged. A new failed job must still be reported.
+    client.enqueue(&path, true);
+    assert_eq!(client.finish(&path).get("merge_error"), Some(error));
+    assert_eq!(client.tip("topic"), source["id"]);
+    assert_eq!(client.tip("development"), target["id"]);
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL, Git and curl or a disposable CE with two users"]
 fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
     for conflict in [false, true] {
@@ -131,14 +175,6 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                             .as_str()
                             .is_some_and(|error| error.to_lowercase().contains("rebase"))
                     );
-                    let updated = client.call(
-                        &path,
-                        "PUT",
-                        Some(json!({"title":"Updated after failure"})),
-                        200,
-                    );
-                    assert_eq!(updated["merge_error"], failed["merge_error"]);
-                    assert_eq!(client.get(&path)["merge_error"], failed["merge_error"]);
                     assert_eq!(client.tip("topic"), source["id"]);
                     assert_eq!(client.tip("development"), target["id"]);
                 } else {
