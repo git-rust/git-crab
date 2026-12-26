@@ -217,11 +217,13 @@ fn partial_diff_preferences_survive_another_sign_in() {
     assert_eq!(read(&base, &peer), expected);
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires local PostgreSQL executables and curl"]
-fn partial_diff_preference_validation_and_scopes_do_not_create_rows() {
+async fn partial_diff_preference_validation_and_scopes_do_not_create_rows() {
     use super::request;
+    use sqlx::{Connection, PgConnection};
     use std::io::Write;
+    use tokio::time::{Duration, interval, timeout};
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
     let admin = auth_for(&db, "admin");
@@ -253,9 +255,9 @@ fn partial_diff_preference_validation_and_scopes_do_not_create_rows() {
             issued["token"].as_str().unwrap()
         )
         .unwrap();
-        header
+        (header, issued["id"].as_i64().unwrap())
     };
-    let reader = issue("read_api");
+    let (reader, _) = issue("read_api");
     assert_eq!(api(&base, PATH, &reader, "GET", None, 200), settings);
     api(&base, PATH, &reader, "PUT", Some(valid.clone()), 403);
     for invalid in [
@@ -268,12 +270,44 @@ fn partial_diff_preference_validation_and_scopes_do_not_create_rows() {
         api(&base, PATH, &user, "PUT", Some(invalid), 400);
         assert_eq!(api(&base, PATH, &user, "GET", None, 200), settings);
     }
-    let writer = issue("api");
+    let (writer, token_id) = issue("api");
     let saved = api(&base, PATH, &writer, "PUT", Some(valid), 200);
     assert_eq!(saved["show_whitespace_in_diffs"], false);
-    let revoke = "/api/v4/personal_access_tokens/self";
-    api(&base, revoke, &writer, "DELETE", None, 204);
-    let undo = json!({"show_whitespace_in_diffs":true});
+
+    // Let authentication finish, but hold the account until the admin has
+    // revoked the token. Wait for the actual lock conflict before revoking.
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut gate = conn.begin().await.unwrap();
+    sqlx::query("SELECT username FROM accounts WHERE api_id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
+    let url = base.clone();
+    let pending = tokio::task::spawn_blocking(move || {
+        let undo = json!({"show_whitespace_in_diffs":true});
+        api(&url, PATH, &writer, "PUT", Some(undo.clone()), 401);
+        (writer, undo)
+    });
+    timeout(Duration::from_secs(4), async {
+        let mut poll = interval(Duration::from_millis(10));
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted
+             AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+        )
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap()
+        {
+            poll.tick().await;
+        }
+    })
+    .await
+    .expect("preference update did not wait for the account");
+    let revoke = format!("/api/v4/personal_access_tokens/{token_id}");
+    api(&base, &revoke, &admin, "DELETE", None, 204);
+    gate.commit().await.unwrap();
+    let (writer, undo) = pending.await.unwrap();
     api(&base, PATH, &writer, "PUT", Some(undo), 401);
     assert_eq!(api(&base, PATH, &user, "GET", None, 200), saved);
 }
