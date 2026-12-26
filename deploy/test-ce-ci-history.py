@@ -1,8 +1,12 @@
 """Offline negative controls for isolated CI history capture and replay."""
+from contextlib import nullcontext
 from copy import deepcopy
 from hashlib import sha256
+import json
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -77,6 +81,75 @@ class Capture(unittest.TestCase):
             edited["pipelines"][0][field] = None
             with self.assertRaises(ValueError):
                 history.receipt(source, edited, "matched")
+
+    def exercise_target(self, fault=None):
+        # The simulated importer can repair a damaged snapshot. A check only
+        # after a matched receipt would miss each of these restore failures.
+        source = fixture()
+        timestamp = "2026-01-02T03:04:05Z"
+        source.update(created_at=timestamp, updated_at=timestamp, started_at=timestamp, finished_at=timestamp)
+        job, = source["jobs"]
+        job.update(name="proof", stage="test", created_at=timestamp, started_at=timestamp,
+                   finished_at=timestamp, artifacts_expire_at=None)
+        pipeline = {key: value for key, value in source.items() if key != "jobs"}
+        phase = None
+        self.events = []
+
+        def cli(command, *args, **kwargs):
+            nonlocal phase
+            if command == "psql":
+                if phase == "matched" and fault == "delivery":
+                    return SimpleNamespace(stdout=b"1|1|1|0")
+                return SimpleNamespace(stdout=b"1|1|0|0" if phase else b"0|0|0|0")
+            if args[0] == "restore":
+                phase = "restored"
+            elif args[0] == "import-ci-history" and "--preflight" not in args:
+                phase = "matched" if phase else "imported"
+                self.events.append(phase)
+                row = {"source_id": 11, "target_id": 11, "action": phase, "jobs": {"10": 10}}
+                report = {"pipelines": [row], "skipped_junit": 0, "skipped_metadata": 0}
+                return SimpleNamespace(stdout=json.dumps(report))
+            return SimpleNamespace(stdout=b'{"snapshot_sha256":"fixture"}', returncode=0)
+
+        def wire(base, token, path, **kwargs):
+            if path.endswith("/artifacts"):
+                return b"corrupt" if phase == "restored" and fault == "archive" else b"sample"
+            if path.endswith("/trace"):
+                return b"" if phase == "restored" and fault == "trace" else history.TRACE
+            if path.endswith("/jobs"):
+                return [job | {"pipeline": pipeline}]
+            self.events.append("read-" + phase)
+            return pipeline | {"iid": 99} if phase == "restored" and fault == "identity" else pipeline
+
+        def api(base, path, auth, method="GET"):
+            if phase == "restored" and ((method == "GET" and path.endswith("/jobs/10") and fault == "outsider")
+                                        or (path.endswith("/play") and fault == "play")):
+                return 200, b"unexpected access"
+            return (404, b"") if method == "GET" else (403, b"Imported CI history cannot be executed")
+
+        smoke = SimpleNamespace(run=cli, api=api, cluster=lambda *_: nullcontext("fixture"),
+                                application=lambda *_: nullcontext("fixture"))
+        with tempfile.TemporaryDirectory() as work, patch("builtins.print"), \
+                patch.object(history, "check_preflight"), \
+                patch.dict(sys.modules, ci_migration_drain=SimpleNamespace(smoke=smoke, wire=wire)):
+            (Path(work) / "files").mkdir()
+            history.target(Path(work), {}, source, 14, b"sample")
+
+    def test_inspect_before_replay_and_after_each_restart(self):
+        self.exercise_target()
+        self.assertEqual(self.events, ["imported", "read-imported", "matched", "read-matched",
+                                       "read-restored", "matched", "read-matched"])
+        for fault in ("identity", "archive", "trace", "outsider", "play"):
+            with self.subTest(fault=fault):
+                with self.assertRaises(ValueError):
+                    self.exercise_target(fault)
+                self.assertEqual(self.events[-1], "read-restored")
+                self.assertEqual(self.events.count("matched"), 1)
+
+    def test_matched_receipt_cannot_hide_an_additional_delivery(self):
+        with self.assertRaises(ValueError):
+            self.exercise_target("delivery")
+        self.assertEqual(self.events, ["imported", "read-imported", "matched"])
 
     def test_api_must_preserve_job_parent_dates_and_expiry(self):
         created = "2026-01-02T03:04:05.123456+00:00"
