@@ -139,6 +139,36 @@ fn design_annotations_bind_the_image_and_recheck_permissions() {
             let first = upload(owner, project, &issue, &blue);
             let sibling = upload(owner, project, &other, &blue);
             let design = upload(owner, project, &issue, &red);
+            let link = format!(
+                "/{}/-/work_items/{}/designs/testfile.png",
+                project["path_with_namespace"].as_str().unwrap(),
+                issue["iid"]
+            );
+            let open = |client: Client<'_>, path: &str| {
+                let header = format!("@{}", client.auth.unwrap().path().display());
+                request(base, path, &["-H", &header])
+            };
+            let (status, html) = open(owner, &link);
+            assert_eq!(status, 200);
+            assert!(html.contains(r#"data-page="projects:work_items:show""#));
+            assert_eq!(open(peer, &link).0, 404);
+            for (source, status) in [(&first, 200), (&sibling, 404)] {
+                let version = source["versions"]["nodes"][0]["id"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap();
+                assert_eq!(open(owner, &format!("{link}?version={version}")).0, status);
+            }
+            for bad in [
+                format!("{link}/extra"),
+                format!("{link}?version=bad"),
+                link.replace("testfile.png", "unknown.png"),
+                link.replace("/work_items/", "/issues/"),
+            ] {
+                assert_eq!(open(owner, &bad).0, 404);
+            }
             let id = &design["id"];
             let detail = format!("{DETAIL}{NOTE}");
             let create = format!("{CREATE}{NOTE}");
@@ -196,6 +226,7 @@ fn design_annotations_bind_the_image_and_recheck_permissions() {
             let resolve = json!({"id":discussion,"resolve":true});
             let remove = json!({"id":root["id"]});
             fixture.grant_guest();
+            assert_eq!(open(peer, &link).0, 200);
             let seen = fetch(peer);
             assert_eq!(
                 seen["discussions"]["nodes"][0]["notes"]["nodes"][0]["userPermissions"]["adminNote"],
@@ -234,6 +265,7 @@ fn design_annotations_bind_the_image_and_recheck_permissions() {
                 2
             );
             fixture.revoke();
+            assert_eq!(open(peer, &link).0, 404);
             assert_eq!(
                 peer.graphql(&detail, at.clone())["errors"][0]["message"],
                 DENIED
