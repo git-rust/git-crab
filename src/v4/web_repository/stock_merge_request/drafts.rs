@@ -382,9 +382,11 @@ pub(super) async fn publish(
     State(app): State<App>,
     headers: HeaderMap,
     Path((owner, name, iid)): Path<(String, String, i64)>,
-    Json(input): Json<Publish>,
+    Json(mut input): Json<Publish>,
 ) -> WebResult<Response> {
     let view = open(&app, &headers, &owner, &name, iid).await?;
+    // The drawer sends an empty string when the optional review summary is blank.
+    input.note = input.note.filter(|note| !note.is_empty());
     let summary = publish_drafts(&app, &headers, &view, input).await?;
     crate::v4::json::response(&json!({"summary_note_id":summary}))
 }
@@ -400,7 +402,7 @@ async fn publish_drafts(
         || input
             .reviewer_state
             .as_deref()
-            .is_some_and(|state| state != "commented")
+            .is_some_and(|state| !matches!(state, "commented" | "reviewed"))
     {
         return Err(bad_request(
             "This draft action supports publishing comments only",
