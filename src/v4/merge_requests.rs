@@ -86,6 +86,12 @@ impl Row {
         )
     }
 
+    // No auto-merge strategy is enabled. Scheduling requests are rejected and
+    // the importer skips open merge requests that already have a scheduled merge.
+    pub(super) fn auto_merge_enabled(&self) -> bool {
+        false
+    }
+
     pub(super) fn json(&self, app: &App, project: &Project, state: &str) -> Value {
         let url = format!(
             "{}{}/{}/-/merge_requests/{}",
@@ -108,6 +114,7 @@ impl Row {
             "reviewers":reviewers.iter().collect::<Vec<_>>(),"squash":self.squash,"squash_on_merge":project.squash_option.effective(self.squash),"force_remove_source_branch":self.remove_source_branch,"draft":self.draft,"work_in_progress":self.draft,"labels":self.labels,"assignee":assignee,"assignees":assignee.iter().collect::<Vec<_>>(),"id":self.api_id,"iid":self.iid,"project_id":project.api_id,"source_project_id":self.source_api_id.unwrap_or(project.api_id),
             "target_project_id":project.api_id,"milestone":self.milestone.clone().map(|m|super::milestones::body(app,project,m)),"title":self.title,"description":self.description,
             "source_branch":self.source_branch,"target_branch":self.target_branch,"created_at":self.created_at,"updated_at":self.updated_at,
+            "merge_when_pipeline_succeeds":self.auto_merge_enabled(),
             "author":super::profiles::basic(app,self.author_id,&self.author),"state":state,"web_url":url})
     }
     async fn detail(&self, app: &App, project: &Project, repo: &Repo) -> WebResult<Json<Value>> {

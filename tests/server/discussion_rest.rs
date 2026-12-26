@@ -541,6 +541,37 @@ fn owner_can_delete_a_merge_request_without_deleting_the_branch() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn rejected_auto_merge_keeps_the_merge_request_unscheduled() {
+    with_project(|api, other, project| {
+        api.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let requests = format!("{project}/merge_requests");
+        let created = api.post(
+            &requests,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        assert_eq!(created["merge_when_pipeline_succeeds"], false);
+        let path = format!("{requests}/{}", created["iid"]);
+        other.expect("GET", &path, None, 404);
+        for options in [
+            json!({"auto_merge":true}),
+            json!({"merge_when_pipeline_succeeds":true}),
+        ] {
+            api.expect("PUT", &format!("{path}/merge"), Some(options), 400);
+            let saved = api.get(&path);
+            assert_eq!(saved["state"], "opened");
+            assert_eq!(saved["merge_when_pipeline_succeeds"], false);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn context_commits_are_ordered_and_can_be_removed_idempotently() {
     with_project(|api, other, project| {
         let mr = merge_request(api, project, "");

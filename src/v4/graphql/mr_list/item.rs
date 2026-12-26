@@ -557,7 +557,7 @@ impl MergeRequestObject {
     }
 
     async fn auto_merge_enabled(&self) -> bool {
-        false
+        self.row.auto_merge_enabled()
     }
 
     async fn preparing(&self) -> bool {
