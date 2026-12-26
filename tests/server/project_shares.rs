@@ -7,6 +7,85 @@ use serde_json::json;
 use std::process::Command;
 
 #[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn project_links_follow_feature_settings_and_survive_pagination() {
+    super::paired::with_project(
+        json!({"visibility":"private","issues_access_level":"enabled","merge_requests_access_level":"enabled"}),
+        |base, owner, reader, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            let slug = project["path"].as_str().unwrap();
+            let full = project["path_with_namespace"]
+                .as_str()
+                .unwrap()
+                .replace('/', "%2F");
+            let list = format!("/api/v4/projects?search={slug}&page=1&per_page=1");
+            let check = |row: &serde_json::Value, issues: bool, mrs: bool| {
+                assert_eq!(row["id"], project["id"]);
+                let links = row["_links"].as_object().expect("full project links");
+                for (key, suffix) in [
+                    ("self", ""),
+                    ("repo_branches", "/repository/branches"),
+                    ("labels", "/labels"),
+                    ("events", "/events"),
+                    ("members", "/members"),
+                ] {
+                    assert_eq!(links[key], format!("{base}{path}{suffix}"), "{key}");
+                }
+                for (key, enabled) in [("issues", issues), ("merge_requests", mrs)] {
+                    if enabled {
+                        assert_eq!(links[key], format!("{base}{path}/{key}"));
+                    } else {
+                        assert!(!links.contains_key(key), "{key}");
+                    }
+                }
+            };
+            check(project, true, true);
+            let user = api(base, "/api/v4/user", reader, "GET", None, 200);
+            api(
+                base,
+                &format!("{path}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":user["id"],"access_level":20})),
+                201,
+            );
+            for actor in [owner, reader] {
+                for url in [&path, &format!("/api/v4/projects/{full}")] {
+                    check(&api(base, url, actor, "GET", None, 200), true, true);
+                }
+                let page = api(base, &list, actor, "GET", None, 200);
+                check(&page[0], true, true);
+                let simple = api(
+                    base,
+                    &format!("{list}&simple=true"),
+                    actor,
+                    "GET",
+                    None,
+                    200,
+                );
+                assert_eq!(simple[0]["id"], project["id"]);
+                assert!(simple[0].get("_links").is_none());
+            }
+            for (issues, mrs) in [("disabled", "enabled"), ("enabled", "disabled")] {
+                api(
+                    base,
+                    &path,
+                    owner,
+                    "PUT",
+                    Some(json!({"issues_access_level":issues,"merge_requests_access_level":mrs})),
+                    200,
+                );
+                check(
+                    &api(base, &path, reader, "GET", None, 200),
+                    issues == "enabled",
+                    mrs == "enabled",
+                );
+            }
+        },
+    );
+}
+
+#[test]
 #[ignore = "requires PostgreSQL, Git and curl"]
 fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
     let root = tempfile::tempdir().unwrap();

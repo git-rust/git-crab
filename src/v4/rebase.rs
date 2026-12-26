@@ -107,17 +107,6 @@ fn check_source(repo: &Repo, branch: &str) -> WebResult<()> {
     Ok(())
 }
 
-pub(super) async fn status(app: &App, review: Uuid) -> WebResult<(bool, bool)> {
-    Ok(
-        sqlx::query_as("SELECT completed_at IS NULL,failed FROM review_rebases WHERE review_id=$1")
-            .bind(review)
-            .fetch_optional(&app.db)
-            .await
-            .map_err(internal)?
-            .unwrap_or_default(),
-    )
-}
-
 fn changed() -> WebError {
     WebError(StatusCode::CONFLICT, "Merge request changed before rebase")
 }

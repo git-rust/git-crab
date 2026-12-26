@@ -281,3 +281,159 @@ fn imports_group_hierarchies_with_retries_collisions_and_rollback() {
             .all(|group| !forbidden.contains(&group["path"].as_str().unwrap()))
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and Git"]
+fn preserves_sparse_group_ids_and_rejects_personal_collisions() {
+    use std::process::{Command, Stdio};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let create = |name| {
+        assert!(
+            db.forge()
+                .args(["create-user", name])
+                .stdout(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    create("operator");
+    let sql = |statement: &str| {
+        String::from_utf8(checked(Command::new("psql").args([
+            "-XAtqw",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            db.dsn.as_str(),
+            "-c",
+            statement,
+        ])))
+        .unwrap()
+        .trim()
+        .to_owned()
+    };
+    let snapshot = || {
+        sql("SELECT json_build_array(
+       (SELECT json_agg(json_build_array(id,full_path,traversal_ids,personal_owner) ORDER BY id) FROM namespaces),
+       (SELECT count(*) FROM namespace_routes),(SELECT count(*) FROM group_members),
+       (SELECT count(*) FROM gitlab_group_imports),(SELECT count(*) FROM gitlab_group_nodes),
+       (SELECT json_build_array(last_value,is_called) FROM namespaces_id_seq))")
+    };
+    let personal: i64 = sql("SELECT id FROM namespaces WHERE personal_owner='operator'")
+        .parse()
+        .unwrap();
+    let tree = root.path().join("tree");
+    fs::create_dir(&tree).unwrap();
+    let import = |slug: &str, parent: i64, child: i64, flags: &[&str]| {
+        fs::write(tree.join("_all.ndjson"), format!("{child}\n{parent}\n")).unwrap();
+        for row in [
+            json!({"id":parent,"name":slug,"path":slug,"parent_id":null}),
+            json!({"id":child,"name":"Leaf","path":"leaf","parent_id":parent}),
+        ] {
+            fs::write(tree.join(format!("{}.json", row["id"])), row.to_string()).unwrap();
+        }
+        db.forge()
+            .args(["import-groups", "--owner", "operator", "--source"])
+            .arg(&tree)
+            .arg("--source-root")
+            .arg(parent.to_string())
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let strict = ["--preserve-source-group-ids", "--source-instance", "ce-lab"];
+    let reject = |slug: &str, parent, child, opts: &[&str]| {
+        let before = snapshot();
+        let out = import(slug, parent, child, opts);
+        assert!(!out.status.success());
+        assert_eq!(snapshot(), before);
+    };
+    let replay = || {
+        let result = import("free", 101, 4_294_967_301, &strict);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    {
+        let (_app, _) = crate::serve(db.forge(), root.path());
+        reject("free", 101, 4_294_967_301, &strict);
+    }
+    reject("collision", 202, personal, &strict);
+    reject("limit", 303, i64::MAX, &strict);
+    reject("label", 404, 405, &strict[..1]);
+    reject("label", 404, 405, &strict[1..]);
+    replay();
+    assert_eq!(
+        sql("SELECT n.id,n.full_path,n.traversal_ids,n.visibility
+        FROM namespaces n JOIN namespace_routes r ON n.id=r.namespace_id AND n.full_path=r.full_path
+        JOIN gitlab_group_nodes k ON k.namespace_id=n.id AND k.source_group=n.id
+        WHERE k.root_namespace_id=101 ORDER BY n.id"),
+        "101|free|{101}|private\n4294967301|free/leaf|{101,4294967301}|private"
+    );
+    let saved = snapshot();
+    replay();
+    assert_eq!(snapshot(), saved);
+    // A restored sequence can lag the rows even when all receipts survived.
+    sql("ALTER SEQUENCE namespaces_id_seq RESTART WITH 101");
+    replay();
+    assert_eq!(snapshot(), saved);
+    reject(
+        "free",
+        101,
+        4_294_967_301,
+        &[
+            "--preserve-source-group-ids",
+            "--source-instance",
+            "another",
+        ],
+    );
+    reject("free", 101, 4_294_967_301, &[]);
+    reject("overlap", 111, 4_294_967_301, &strict);
+    assert!(import("lower", 19, 43, &strict).status.success());
+    let nested = |path: &'static str| [strict[0], strict[1], strict[2], "--parent", path];
+    assert!(import("tree", 501, 502, &nested("lower")).status.success());
+    // Renaming the same destination keeps the attachment valid.
+    sql(
+        "UPDATE namespaces SET path=CASE WHEN id=19 THEN 'renamed' ELSE path END,
+         full_path=regexp_replace(full_path,'^lower','renamed') WHERE 19=ANY(traversal_ids)",
+    );
+    let renamed = snapshot();
+    assert!(
+        import("tree", 501, 502, &nested("renamed"))
+            .status
+            .success()
+    );
+    assert_eq!(snapshot(), renamed);
+    // Move the complete imported subtree to another group owned by the same user.
+    sql(
+        "UPDATE namespaces SET parent_id=CASE WHEN id=501 THEN 101 ELSE parent_id END,
+         full_path=regexp_replace(full_path,'^renamed/','free/'),
+         traversal_ids=array_replace(traversal_ids,19::bigint,101::bigint)
+         WHERE 501=ANY(traversal_ids)",
+    );
+    assert_eq!(
+        sql("SELECT full_path,traversal_ids FROM namespaces WHERE id=502"),
+        "free/tree/leaf|{101,501,502}"
+    );
+    reject("tree", 501, 502, &nested("free"));
+    create("after");
+    assert_eq!(
+        sql("SELECT id FROM namespaces WHERE personal_owner='after'"),
+        "4294967302"
+    );
+    assert_eq!(
+        sql("SELECT id FROM namespaces WHERE personal_owner='operator'"),
+        personal.to_string()
+    );
+    assert!(import("legacy", 77, 88, &[]).status.success());
+    let mapped = snapshot();
+    assert!(import("legacy", 77, 88, &[]).status.success());
+    assert_eq!(snapshot(), mapped);
+    reject("legacy", 77, 88, &strict);
+    reject("another", 77, 88, &strict);
+    sql("DELETE FROM gitlab_group_nodes WHERE root_namespace_id=101 AND source_group=4294967301");
+    reject("free", 101, 4_294_967_301, &strict);
+}

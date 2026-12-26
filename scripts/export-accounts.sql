@@ -28,10 +28,25 @@ SELECT json_build_object(
         'pronouns', d.pronouns,
         'preferred_language', u.preferred_language,
         'private_profile', u.private_profile
-    )
+    )::jsonb || jsonb_strip_nulls(jsonb_build_object(
+        'pronunciation', nullif(d.pronunciation, ''),
+        'linkedin', nullif(d.linkedin, ''),
+        'twitter', nullif(d.twitter, ''),
+        'discord', nullif(d.discord, ''),
+        'bluesky', nullif(d.bluesky, ''),
+        'mastodon', nullif(d.mastodon, ''),
+        'github', nullif(d.github, ''),
+        'orcid', nullif(d.orcid, ''),
+        'text_editor', CASE p.text_editor_type
+            WHEN 0 THEN 'not_set'
+            WHEN 1 THEN 'plain_text_editor'
+            WHEN 2 THEN 'rich_text_editor'
+        END
+    ))
 )
 FROM users u
 LEFT JOIN user_details d ON d.user_id = u.id
+LEFT JOIN user_preferences p ON p.user_id = u.id
 WHERE (:'username' = '' OR u.username = :'username')
 ORDER BY u.id;
 

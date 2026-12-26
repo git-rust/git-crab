@@ -93,12 +93,16 @@ def checked_row(row, phase, case, allow):
         return "wrong_visibility"
     if transport in ("git_http", "ssh"):
         valid = (status == 0 and form == "refs") if allow else (status in (1, 128) and form == "denied")
+    elif action == "protected_tag":
+        # A missing route or an authentication failure cannot establish tag protection.
+        # The recorder checks the protection message before reporting a 400 denial.
+        valid = ((status, form) == (201, "object") if allow
+                 else status in (400, 403) and form == "denied")
     elif allow:
         valid = ((status == 200 and form == VISIBLE_FORM[transport]) or
                  (action in WRITES and (status, form) in ((201, "object"), (204, "empty"))))
     else:
         valid = ((status in (401, 403, 404) and form == "denied") or
-                 (status == 400 and action == "protected_tag" and form == "denied") or
                  (transport == "graphql" and status == 200 and form == "masked") or
                  (transport in ("web", "browser") and status in (200, 302, 303) and form == "login"))
     if not valid:
