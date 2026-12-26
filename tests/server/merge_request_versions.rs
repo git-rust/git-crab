@@ -303,6 +303,8 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         Some(("merge_request_notes", "live_content_differs")),
     );
     let discussion = get(&format!("{project}/merge_requests/3/discussions/{thread}"));
+    assert_eq!(discussion["resolvable"], true);
+    assert_eq!(discussion["resolved"], true);
     assert_eq!(discussion["notes"][0]["position"], position);
     assert_eq!(discussion["notes"][0]["resolved"], true);
     let approval = get(&format!("{project}/merge_requests/3/imported_approvals"));
@@ -515,6 +517,8 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
                 assert_eq!(ids(&restored), ids(expected));
             }
             let notes = api.get(&comments);
+            assert_eq!(notes["resolvable"], true);
+            assert_eq!(notes["resolved"], true);
             let note = &notes["notes"][0];
             assert_eq!(note["id"], discussion["notes"][0]["id"]);
             assert_eq!(note["author"]["username"], "reviewer");
