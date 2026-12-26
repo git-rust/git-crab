@@ -138,6 +138,18 @@ def environment(row, work):
     return env
 
 
+def readme_checks(log):
+    expected = (b"dom.empty", b"dom.markdown-anonymous", b"dom.markdown-reporter",
+                b"dom.plain-anonymous", b"dom.plain-reporter", b"dom.private", b"dom.revoked")
+    confirmed = 0
+    for line in log:
+        if line.startswith(b"CE_CASE "):
+            if confirmed == len(expected) or line.rstrip() != b"CE_CASE " + expected[confirmed]:
+                return 0
+            confirmed += 1
+    return confirmed
+
+
 def run_child(row, work, seed, timeout, output=None):
     params = dict(seed=seed, work=str(work), ce=os.getenv("CE_URL", "").rstrip("/"),
                   owner=str(Path(os.getenv("CE_LFS_OWNER", "")).resolve()),
@@ -164,6 +176,8 @@ def run_child(row, work, seed, timeout, output=None):
             summary = log.read()
             ran = re.search(rb"^Ran (\d+) tests? in ", summary, re.M)
             count = int(ran[1]) if ran and summary.rstrip().endswith(b"\nOK") else 0
+        elif row["name"] in ("compat.project_summary.browser", "ce.project_summary.browser"):
+            count = readme_checks(log)
         else:
             count = sum(line.startswith((b"PASS ", b"PASS:")) for line in log)
         return status if status >= 0 else 128 - status, count

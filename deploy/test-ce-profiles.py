@@ -48,6 +48,14 @@ class Paired(unittest.TestCase):
             self.assertFalse(profiles.evidence("rebase", "ce", bad, 0)["passed"])
         self.assertFalse(profiles.evidence("rebase", "ce", complete, 1)["passed"])
 
+    def test_matrix_checks_each_paired_readme_marker_once(self):
+        log = markers("dom").encode().splitlines()
+        for name in ("compat.project_summary.browser", "ce.project_summary.browser"):
+            self.assertEqual(matrix.inventory()[name]["expected"], len(log))
+        self.assertEqual(matrix.readme_checks(log), len(log))
+        for bad in (log[:-1], log + log[:1], log[:-1] + log[:1], log[::-1], [b"PASS fake"] * 7):
+            self.assertNotEqual(matrix.readme_checks(bad), len(log))
+
     def test_browser_and_api_have_separate_denominators(self):
         for side in ("ce", "forge"):
             self.assertTrue(profiles.evidence("dom", side, markers("dom"), 0)["passed"])
