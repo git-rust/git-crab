@@ -1,5 +1,9 @@
+#[path = "migration_rehearsal/access.rs"]
+mod access;
 #[path = "migration_rehearsal/companions.rs"]
 mod companions;
+#[path = "migration_rehearsal/pooled_fork.rs"]
+mod pooled_fork;
 #[path = "migration_rehearsal/rollback.rs"]
 mod rollback;
 
@@ -629,3 +633,6 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         )
     );
 }
+
+#[path = "migration_rehearsal/cutover.rs"]
+mod cutover;

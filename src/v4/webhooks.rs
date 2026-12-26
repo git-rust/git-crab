@@ -522,6 +522,7 @@ async fn resend(
             &saved.trigger,
             &key,
             &journal_payload(&saved.request_data),
+            None,
         )
         .await
         .map_err(internal)?;
@@ -960,7 +961,14 @@ impl Delivery {
             self.payload["project"]["web_url"] = json!(project.as_str());
         }
         self.destination
-            .send(app, tx, trigger, &self.event_id.to_string(), &self.payload)
+            .send(
+                app,
+                tx,
+                trigger,
+                &self.event_id.to_string(),
+                &self.payload,
+                Some(self.id),
+            )
             .await?;
         Ok(())
     }
@@ -974,6 +982,7 @@ impl Destination {
         trigger: &str,
         key: &str,
         payload: &Value,
+        queued: Option<i64>,
     ) -> Result<Option<u16>> {
         let event = match trigger {
             "pipeline_hooks" => "Pipeline Hook",
@@ -1034,6 +1043,17 @@ impl Destination {
                 signature(&signing_key, key, &timestamp, &body),
             ));
         }
+        let attempt = queued.map(|queue_id| crate::cutover::dispatch::Attempt {
+            destination: "project_hook",
+            queue_id,
+            part: 0,
+            source_id: key,
+            object_id: crate::cutover::dispatch::object_id(payload),
+            object_kind: trigger,
+        });
+        if let Some(attempt) = &attempt {
+            attempt.claim(&app.db, &body, None).await?;
+        }
         let started = Instant::now();
         let response = app
             .webhook_remote
@@ -1073,6 +1093,9 @@ impl Destination {
         .bind(status.map_or_else(|| "internal error".to_owned(), |status| status.to_string()))
         .execute(&mut **tx)
         .await?;
+        if let Some(attempt) = attempt {
+            attempt.hook_response(tx, status).await?;
+        }
         Ok(status)
     }
 }

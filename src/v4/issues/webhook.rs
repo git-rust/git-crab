@@ -93,7 +93,7 @@ pub(in crate::v4) async fn note_parent(
         &app.origin,
         project.api_id,
     ));
-    snapshot.attributes["url"] = json!(format!("{}{}/-/issues/{iid}", app.origin, project.path));
+    snapshot.attributes["url"] = json!(issue.web_url(app, &project.path));
     snapshot.attributes["labels"] = snapshot.labels;
     snapshot.attributes["updated_by_id"] = Value::Null;
     Ok(snapshot.attributes)
@@ -246,7 +246,6 @@ pub(super) async fn enqueue(
     issue: &Issue,
     change: Change<'_>,
 ) -> WebResult<()> {
-    let url = app.origin.join(&project.path).map_err(internal)?;
     let actor: i64 = sqlx::query_scalar("SELECT api_id FROM accounts WHERE username=$1")
         .bind(username)
         .fetch_one(&mut **tx)
@@ -260,7 +259,7 @@ pub(super) async fn enqueue(
     let mut current = Snapshot::load(app, tx, project.id, project.api_id, issue).await?;
     let (action, changes) = change.describe(&current);
     current.attributes["action"] = json!(action);
-    current.attributes["url"] = json!(format!("{url}/-/issues/{}", issue.iid));
+    current.attributes["url"] = json!(issue.web_url(app, &project.path));
     current.attributes["labels"] = current.labels.clone();
     current.attributes["updated_by_id"] = json!((action == "update").then_some(actor));
     let project_attrs = project.attributes(app)?;
