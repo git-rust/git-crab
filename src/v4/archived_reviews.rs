@@ -21,6 +21,8 @@ pub(crate) struct DiffRefs {
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct Metrics {
     pub latest_closed_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing)]
+    pub latest_closed_by_id: Option<i64>,
     pub merged_at: Option<DateTime<Utc>>,
 }
 #[derive(Serialize)]
@@ -56,6 +58,8 @@ impl Source {
 #[derive(sqlx::FromRow, Serialize)]
 pub(crate) struct Historical {
     pub state: String,
+    #[serde(skip)]
+    pub closure_event_id: Option<i64>,
     pub base_sha: Option<String>,
     pub start_sha: Option<String>,
     pub head_sha: Option<String>,
@@ -89,7 +93,12 @@ pub(crate) fn immutable() -> WebError {
 }
 pub(crate) async fn get(db: &PgPool, id: Uuid) -> WebResult<Option<Historical>> {
     sqlx::query_as("SELECT r.imported_state AS state,h.base_sha,h.start_sha,h.head_sha,h.merge_sha,h.squash_sha,h.closed_at,h.merged_at,
-        h.patch IS NOT NULL AS has_patch,h.commits IS NOT NULL AS has_commits FROM gitlab_review_history h JOIN reviews r ON r.id=h.review_id WHERE r.id=$1")
+        h.patch IS NOT NULL AS has_patch,h.commits IS NOT NULL AS has_commits,
+        (SELECT e.id FROM resource_events e JOIN gitlab_review_closures c ON c.event_id=e.id
+         JOIN gitlab_review_imports i USING(target_project,source_project,source_review)
+         WHERE e.review_id=r.api_id AND e.kind='state' AND e.action='closed'
+           AND i.review_id=r.id AND i.target_project=r.project_id) AS closure_event_id
+        FROM gitlab_review_history h JOIN reviews r ON r.id=h.review_id WHERE r.id=$1")
         .bind(id).fetch_optional(db).await.map_err(internal)
 }
 pub(crate) async fn bytes(db: &PgPool, id: Uuid) -> WebResult<Option<Vec<u8>>> {

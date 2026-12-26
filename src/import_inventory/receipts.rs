@@ -35,6 +35,9 @@ const LIVE: &str = "
         FROM gitlab_review_imports i JOIN gitlab_review_approvals a USING (review_id)
         WHERE i.target_project=$1
         UNION ALL
+        SELECT 'merge_request_state_events',source_project,source_event::text
+        FROM gitlab_review_closures WHERE target_project=$1 AND event_id IS NOT NULL
+        UNION ALL
         SELECT 'releases',source_project,source_tag
         FROM gitlab_release_imports WHERE target_project=$1 AND release_id IS NOT NULL
         UNION ALL

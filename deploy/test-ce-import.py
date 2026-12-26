@@ -433,10 +433,17 @@ class ReviewSource(unittest.TestCase):
         latest = dict(id=45, base_commit_sha="c" * 40, start_commit_sha="c" * 40, head_commit_sha=heads[1])
         row = dict(id=11, target_project_id=5, source_project_id=5, state_id=2, notes=notes,
                    inline_diffs=[{"id": 44}, latest], inline_diff_ids=[44, 45])
-        event = dict(merge_request_id=11, state="closed", latest_closed_at="2026-03-01T08:31:01.123456Z", merged_at=None)
+        event = dict(id=19, merge_request_id=11, issue_id=None, state="closed", user_id=8,
+                     created_at="2026-03-01T08:31:01.012345Z", latest_closed_by_id=8,
+                     latest_closed_at="2026-03-01T08:31:01.123456Z", merged_at=None,
+                     source_commit=None, source_merge_request_id=None, close_after_error_tracking_resolve=False,
+                     close_auto_resolve_prometheus_alert=False)
         result = prepare(row, event, discussion)
         self.assertEqual(result["state"], "closed")
         self.assertEqual(result["metrics"]["latest_closed_at"], event["latest_closed_at"])
+        self.assertEqual(result["metrics"]["latest_closed_by_id"], 8)
+        self.assertEqual(result["resource_state_events"][0]["id"], 19)
+        self.assertEqual(result["resource_state_events"][0]["created_at"], event["created_at"])
         self.assertEqual(result["merge_request_diff"]["head_commit_sha"], heads[1])
         self.assertEqual(result["notes"][0]["resolved_at"], "2026-03-01T08:30:01.123456+00:00")
         self.assertEqual(result["notes"][0]["original_position"]["head_sha"], heads[1])
@@ -446,8 +453,9 @@ class ReviewSource(unittest.TestCase):
                        {"notes": [notes[0] | {"original_position": "moved"}, notes[1]]}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 prepare(row | change, event, discussion)
-        with self.assertRaises(ValueError):
-            prepare(row, event | {"merge_request_id": 12}, discussion)
+        for change in ({"merge_request_id": 12}, {"id": 0}, {"latest_closed_by_id": 9}):
+            with self.assertRaises(ValueError):
+                prepare(row, event | change, discussion)
 
     def test_tagged_control_requires_three_authenticated_readers_after_restore(self):
         from ce_review_control import reader_ids
@@ -476,24 +484,26 @@ class ReviewSource(unittest.TestCase):
     def test_tagged_review_and_ordered_notes_must_match_private_receipts(self):
         from ce_review_control import check_receipts
 
-        row = dict(id=41, iid=7, notes=[{"id": 31}, {"id": 32}], approvals=[{"user_id": 8}])
+        row = dict(id=41, iid=7, notes=[{"id": 31}, {"id": 32}], approvals=[{"user_id": 8}],
+                   resource_state_events=[{"id": 19}])
         target = dict(id="14", iid=7)
         receipts = [dict(object=kind, source_id=source, action="verified", target=actual)
                     for kind, source, actual in (
                         ("merge_requests", "41", target),
                         ("merge_request_notes", "32", {"id": "10"}),
                         ("merge_request_notes", "31", {"id": "11"}),
-                        ("merge_request_approvals", "41:user:8", target))]
-        observed = (14, [11, 10])
+                        ("merge_request_approvals", "41:user:8", target),
+                        ("merge_request_state_events", "19", {"id": "51"}))]
+        observed = (14, [11, 10], 51)
         check_receipts(row, observed, receipts)
-        for change in ((15, [11, 10]), (14, [10, 11]), (14, ["11", 10])):
+        for change in ((15, [11, 10], 51), (14, [10, 11], 51), (14, ["11", 10], 51), (14, [11, 10], 52)):
             with self.assertRaises(ValueError):
                 check_receipts(row, change, receipts)
         with self.assertRaises(ValueError):
             check_receipts(row, observed, receipts[:-1])
         for index, patch_row in [(0, {"target": target | {"iid": 8}}), (1, receipts[2]),
                                  (2, {"action": "changed"}), (3, {"source_id": "41:user:9"}),
-                                 (3, {"target": target | {"id": "15"}})]:
+                                 (3, {"target": target | {"id": "15"}}), (4, {"source_id": "20"})]:
             changed = deepcopy(receipts)
             changed[index].update(patch_row)
             with self.subTest(index=index), self.assertRaises(ValueError):
@@ -513,9 +523,10 @@ class ReviewSource(unittest.TestCase):
                  for text in reviews.COMMENTS]
         source = times | dict(title="Review", iid=7, merge_request_diff={"head_commit_sha": head},
                               metrics={"latest_closed_at": stamp}, inline_diff_ids=[1, 2], inline_diffs=versions,
-                              notes=notes, approvals=[{"created_at": stamp}])
+                              notes=notes, approvals=[{"created_at": stamp}],
+                              resource_state_events=[{"id": 19, "created_at": stamp}])
         mr = times | dict(id=14, title="Review", iid=7, author={"username": "rollbackpeer"}, sha=head,
-                          state="closed", closed_at=stamp, has_imported_approvals=True)
+                          state="closed", closed_at=stamp, closed_by={"id": 15}, has_imported_approvals=True)
         thread = dict(id=address, individual_note=False, resolvable=True, resolved=True, notes=[
             times | dict(id=i + 10, author={"username": username}, body=notes[i]["note"],
                          position=notes[i]["position"], resolved=True, resolved_by={"username": "owner"})
@@ -524,23 +535,33 @@ class ReviewSource(unittest.TestCase):
                    for item in versions]
         votes = [dict(user={"id": 15, "username": "owner"}, approved_at=stamp)]
         status = dict(approved=True, user_has_approved=True, user_can_approve=False, approved_by=votes)
-        replies = [mr, [{"id": 2}, {"id": 1}], *details, thread, [thread], votes, status]
+        event = dict(id=51, user={"id": 15}, created_at=stamp, state="closed", resource_id=14,
+                     resource_type="MergeRequest", source_commit=None, source_merge_request_id=None)
+        replies = [mr, [{"id": 2}, {"id": 1}], *details, thread, [thread], votes, status, [event], event]
 
         def check(data):
             with patch("ce_package_import.api", side_effect=data):
                 return observe("unused", "fixture", "/projects/42", source, 15, reviewer=True)
 
         found, paths = check(replies)
-        self.assertEqual(found, (14, [10, 11]))
+        self.assertEqual(found, (14, [10, 11], 51))
         path = "/projects/42/merge_requests/7"
-        self.assertEqual(paths[-4:], [path + "/discussions/" + address, path + "/discussions",
-                                     path + "/imported_approvals", path + "/approvals"])
+        self.assertEqual(paths[-6:], [path + "/discussions/" + address, path + "/discussions",
+                                     path + "/imported_approvals", path + "/approvals",
+                                     path + "/resource_state_events", path + "/resource_state_events/51"])
+        for change in ({"resource_id": 13}, {"state": "reopened"}, {"user": {"id": 16}},
+                       {"source_commit": head}, {"created_at": "2026-03-01T08:30:01.123Z"}):
+            with self.assertRaises(ValueError):
+                check(replies[:-2] + [[event | change], event | change])
+        with self.assertRaises(ValueError):
+            check(replies[:-1] + [event | {"id": 52}])
         for listing in ([], [thread, thread], [thread | {"resolved": False}]):
             changed = deepcopy(replies)
             changed[5] = listing
             with self.subTest(count=len(listing)), self.assertRaises(ValueError):
                 check(changed)
-        for index, key, value in [(0, "sha", base), (2, "diffs", []), (3, "merge_request_id", 15),
+        for index, key, value in [(0, "sha", base), (0, "closed_by", {"id": 16}),
+                                  (2, "diffs", []), (3, "merge_request_id", 15),
                                   (4, "resolvable", False), (4, "resolved", False),
                                   (4, "notes", thread["notes"][::-1]), (0, "has_imported_approvals", False),
                                   (7, "user_can_approve", True), (7, "user_has_approved", False), (7, "approved_by", [])]:

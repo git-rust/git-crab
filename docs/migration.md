@@ -865,7 +865,21 @@ source branch exists. The Git bundle includes only those tags and
 head. The check matches the SQL approval to the project, MR and final
 patch and compares the reviewer and timestamp with both CE readers.
 After source cleanup a fresh GitCrab cluster imports the repository,
-closed MR, both versions, resolved discussion and historical approval.
+closed MR, both versions, resolved discussion, historical approval and
+the manual closure event. Both readers compare the closing account,
+event list and event detail against the private audit identity map.
+The event time and the closure metric keep their original timestamps.
+
+For a closed same-project MR, supply one `resource_state_events` entry
+from the same snapshot as `metrics.latest_closed_by_id` and
+`metrics.latest_closed_at`. Keep the original event ID, MR ID, actor and
+time. The event must be a manual close with no issue, commit, source MR
+or automation flag. Include its source ID under
+`merge_request_state_events` in the strict manifest. An older archive
+without this evidence leaves attribution unknown. An unchanged archive
+can receive the missing proof once. Conflicting evidence, multiple events
+and replays after local event deletion stop the import.
+
 The check uses the REST positions only when the original and current
 SQL position columns match. It rejects a missing version in the strict
 audit while the MR is still present. The author and reviewer read the
