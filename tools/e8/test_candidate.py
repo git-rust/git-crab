@@ -255,6 +255,19 @@ class Evidence(unittest.TestCase):
             with self.subTest(change=changes), patch.dict(section, changes):
                 self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
 
+    def test_replacing_the_restored_round_with_the_first_cannot_hide_a_failure(self):
+        rounds = self.attach_capacity()["rounds"]
+        for label, windows in rounds.items():
+            for name, window in windows.items():
+                window.update(round=label, window=name)
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        rounds["B"]["load"]["cgroup"]["oom_kill"] = 1
+        self.assertEqual(self.evaluate_receipt()["capacity"], "failed")
+        rounds["B"] = deepcopy(rounds["A"])
+        result = self.evaluate_receipt()
+        self.assertEqual(result["capacity"], "unverified")
+        self.assertEqual(result["verdict"], "NO-GO")
+
     def test_independent_ledger_order_does_not_change_the_decision(self):
         record = self.attach_capacity()
         after = record["acknowledgments"]["ce_to_forge"]

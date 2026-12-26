@@ -224,6 +224,17 @@ echo '{"fixture":true}'
         self.assertEqual(record['input_sha256'], hashlib.sha256(final.read_bytes()).hexdigest())
         self.assertEqual(record['rounds']['B']['load']['elapsed_ms'], 60010)
         self.assertEqual(c.assess(self.report, record, record['input_sha256'])['status'], 'within_profile')
+        # Equal measurement intervals are valid. Reusing the first round
+        # after collection must not hide an OOM on the restored system.
+        rounds = record['rounds']
+        with patch.dict(rounds['B']['load']['cgroup'], oom_kill=1):
+            self.assertEqual(c.assess(self.report, record, record['input_sha256'])['status'], 'failed')
+            with patch.dict(rounds, B=rounds['A']), self.assertRaisesRegex(ValueError, 'capacity window'):
+                c.assess(self.report, record, record['input_sha256'])
+        unbound = {k: v for k, v in rounds['B']['load'].items() if k not in ('round', 'window')}
+        for replacement in (rounds['B']['idle'], rounds['A']['load'], unbound):
+            with patch.dict(rounds['B'], load=replacement), self.assertRaisesRegex(ValueError, 'capacity window'):
+                c.assess(self.report, record, record['input_sha256'])
         with self.assertRaisesRegex(ValueError, 'overwrite'):
             sample.collect(self.root, record)
         for change in ({'observation': obs | {'database_includes_observer': False}},
@@ -231,6 +242,7 @@ echo '{"fixture":true}'
                            'ce': obs['database']['ce'] | {'peak_active': 0}}}},
                        {'status': 'blocked'}, {'round': 'A'}, {'window': 'idle'}, {'candidate': {}},
                        {'elapsed_ms': 10000}, {'elapsed_ms': 60000}, {'observation': obs | {'elapsed_ms': 60000}},
+                       {'observation': obs | {'round': 'A'}}, {'observation': obs | {'window': 'idle'}},
                        {'e7_sha256': dict.fromkeys(c.SIDES, '0' * 64)}):
             file.write_text(json.dumps(bound | change))
             with self.assertRaises(ValueError):

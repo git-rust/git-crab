@@ -301,9 +301,10 @@ def collect(lab, record):
             c.require(item['status'] == 'complete' and all(item[key] == val for key, val in expected.items()),
                       'incorrect capacity window')
             pair = data['rounds'][label]['resources'][name]
-            c.require('elapsed_ms' not in item['observation'], 'duplicate observation duration')
+            c.require(not {'elapsed_ms', 'round', 'window'}.intersection(item['observation']),
+                      'duplicate observation metadata')
             c.require(item['observation'].get('database_includes_observer') is True, 'missing automated observer')
-            observation = dict(item['observation'], elapsed_ms=item['elapsed_ms'])
+            observation = dict(item['observation'], elapsed_ms=item['elapsed_ms'], round=label, window=name)
             c.resources(pair, observation, label, name, env['limits'], set())
             for side in c.SIDES:
                 source = (results / f'{side}-{name}.json').read_bytes()

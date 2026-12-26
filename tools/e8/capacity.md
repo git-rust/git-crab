@@ -87,6 +87,12 @@ candidate and exact CE and Forge resource files and binds the result to the
 completed round B `final.json`. The intermediate `input.json` predates the
 B measurements. The collector does not evaluate the exchange.
 
+The collector keeps the original `round` and `window` on all four
+observations. Both evaluators check these labels again before issuing a
+decision. Manual and older records without labels remain readable, but
+cannot detect a misplaced window from its label. Keep the four original
+window files for review.
+
 ```sh
 python3 -B tools/e8/capacity_sample.py --collect "$E8_LAB" \
   --record "$PRIVATE/capacity-manual.json" > "$PRIVATE/capacity.json"

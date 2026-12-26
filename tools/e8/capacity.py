@@ -368,6 +368,7 @@ def assess(report, record, source_sha, *, direct=False):
     try:
         limits = check_identity(report, record, source_sha, direct=direct)
         check_checkpoint(report)
+        labeled = 0
         for label in "AB":
             data = report["rounds"][label]
             budget = report["budgets"][label]
@@ -383,13 +384,19 @@ def assess(report, record, source_sha, *, direct=False):
                 for family in PROFILE["operations"].values()
             )
             for window in WINDOWS:
-                result = resources(data["resources"][window], record["rounds"][label][window],
-                                   label, window, limits, misses)
+                observation = record["rounds"][label][window]
+                if "round" in observation or "window" in observation:
+                    require(observation.get("round") == label and observation.get("window") == window,
+                            "incorrect capacity window")
+                    labeled += 1
+                result = resources(data["resources"][window], observation, label, window, limits, misses)
                 # E7 truncates the monotonic pre-barrier interval to whole milliseconds.
                 duration = 60000 if window == "idle" else math.floor(active)
                 for side in SIDES:
                     require(0 < duration <= result[side]["periodic_ms"], "incomplete process window")
                 windows.append(result)
+        # Older and manual records have no labels. Never mix them with a labeled set.
+        require(labeled in (0, len(windows)), "missing capacity window label")
         timing = recovery(report, record, misses)
     except (KeyError, TypeError, AttributeError, OverflowError) as error:
         raise ValueError("incomplete or invalid evidence") from error
