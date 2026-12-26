@@ -61,11 +61,14 @@ def exercise(root,env):
             # Native QA fabricates users as standard URL-encoded forms.
             status,user,_=api(users,operator,"POST",new|{"skip_confirmation":"true","admin":"false"},form=True)
             assert status==201,(status,user)
-            assert user["name"]==new["name"] and not user["is_admin"]
+            assert user["name"] == new["name"] and user["is_admin"] is False
             uid=user["id"]
             assert api(users,operator,"POST",new)[0]==409
-            assert api(users+"/"+str(uid),operator)[1]["email"]==new["email"]
-            assert {"email", "commit_email"}.isdisjoint(api(users+"/"+str(uid),other)[1])
+            status, managed, _ = api(f"{users}/{uid}", operator)
+            assert status == 200 and managed["email"] == new["email"] and managed["is_admin"] is False
+            status, public, _ = api(f"{users}/{uid}", other)
+            assert status == 200 and public["id"] == uid
+            assert {"email", "commit_email", "is_admin"}.isdisjoint(public)
             create=users+"/"+str(uid)+"/personal_access_tokens"
             expires=(datetime.datetime.now(datetime.timezone.utc).date()+datetime.timedelta(days=2)).isoformat()
             def mint(scopes):
@@ -80,7 +83,8 @@ def exercise(root,env):
             account = identity(full["token"])
             assert account["name"] == new["name"]
             assert user["commit_email"] == account["commit_email"] == "qa-dev@forge.invalid"
-            assert identity(read_api["token"])["id"]==uid
+            for current in (account, identity(read_api["token"])):
+                assert current["id"] == uid and "is_admin" not in current
             assert api(profile,read["token"])[0]==403
             assert api(profile,write["token"])[0]==403
             projects="/api/v4/projects"
