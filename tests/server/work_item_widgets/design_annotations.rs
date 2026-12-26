@@ -1,4 +1,7 @@
 // CE pages.work_items design viewer and annotation inputs (chunks 61180 and 66881).
+#[path = "design_transfer.rs"]
+mod transfer;
+
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
@@ -60,6 +63,12 @@ const MOVE: &str = "mutation($input:RepositionImageDiffNoteInput!){ repositionIm
 const DELETE: &str =
     "mutation($input:DestroyNoteInput!){ destroyNote(input:$input){ errors note {id} } }";
 const RESOLVE: &str = "mutation($input:DiscussionToggleResolveInput!){discussionToggleResolve(input:$input){ discussion {id resolved resolvedBy {id} noteable {... on Design {id}}} errors }}";
+
+fn images() -> (Vec<u8>, Vec<u8>) {
+    let blue=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgqP8PAAIBAX+15rfNAAAAAElFTkSuQmCC").unwrap();
+    let red=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438EAAAQRAYhxoDirAAAAAElFTkSuQmCC").unwrap();
+    (blue, red)
+}
 
 fn upload(client: Client<'_>, project: &Value, issue: &Value, image: &[u8]) -> Value {
     let file = NamedTempFile::new().unwrap();
@@ -134,8 +143,7 @@ fn design_annotations_bind_the_image_and_recheck_permissions() {
             let other = owner.post(&issues, json!({"title":"Separate review"}));
             let comments = format!("{issues}/{}/notes", issue["iid"]);
             let plain = owner.post(&comments, json!({"body":"Ordinary issue note"}));
-            let blue=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgqP8PAAIBAX+15rfNAAAAAElFTkSuQmCC").unwrap();
-            let red=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438EAAAQRAYhxoDirAAAAAElFTkSuQmCC").unwrap();
+            let (blue, red) = images();
             let first = upload(owner, project, &issue, &blue);
             let sibling = upload(owner, project, &other, &blue);
             let design = upload(owner, project, &issue, &red);

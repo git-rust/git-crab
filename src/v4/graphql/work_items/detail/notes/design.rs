@@ -143,8 +143,9 @@ impl<'a> Writer<'a> {
         // specific revision. A SHA from a sibling issue must never match.
         let id = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO issue_design_discussions(id,issue_id,design_id,version_id,x,y,width,height)
-             SELECT $1,v.issue_id,d.design_id,v.id,$2,$3,$4,$5 FROM issue_design_versions v
+            "INSERT INTO issue_design_discussions(id,issue_id,design_id,version_id,x,y,width,height,
+                     original_x,original_y,original_width,original_height)
+             SELECT $1,v.issue_id,d.design_id,v.id,$2,$3,$4,$5,$2,$3,$4,$5 FROM issue_design_versions v
              JOIN LATERAL forge_issue_designs($6,$7,v.issue_id,v.id) d ON d.design_id=$8
              WHERE v.issue_id=$9 AND v.sha=$10 AND d.base_sha=$11 AND d.base_sha=$12
                AND 'designs/issue-'||d.iid||'/'||d.filename=$13 RETURNING id")
@@ -299,7 +300,7 @@ pub(super) async fn update(
         .validate(&input.body)
         .map_err(graphql_error)?;
     sqlx::query(
-        "UPDATE issue_design_notes SET body=$1,updated_at=now(),editor=$2 WHERE id=$3 AND body<>$1",
+        "UPDATE issue_design_notes SET body=$1,updated_at=now(),editor=$2,last_edited_at=now() WHERE id=$3 AND body<>$1",
     )
     .bind(input.body)
     .bind(&req.actor)
