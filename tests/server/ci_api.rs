@@ -278,6 +278,15 @@ fn resource_groups_are_shared_by_gates_and_serialize_runner_claims() {
         assert_eq!(original["key"], "serial");
         assert_eq!(original["process_mode"], "unordered");
         assert_eq!(owner.get(&groups), json!([original]));
+        let current = format!("{group}/current_job");
+        let upcoming = format!("{group}/upcoming_jobs");
+        for endpoint in ["current_job", "upcoming_jobs"] {
+            reader.expect("GET", &format!("{group}/{endpoint}"), None, 403);
+            owner.expect("GET", &format!("{groups}/missing/{endpoint}"), None, 404);
+        }
+        owner.expect("GET", &format!("{upcoming}?page=0"), None, 400);
+        assert_eq!(owner.get(&current), Value::Null);
+        assert_eq!(owner.get(&upcoming), json!([]));
         let mode = json!({"process_mode":"oldest_first"});
         reader.expect("PUT", &group, Some(mode.clone()), 403);
         assert_eq!(owner.get(&group), original);
@@ -288,6 +297,8 @@ fn resource_groups_are_shared_by_gates_and_serialize_runner_claims() {
         for _ in 0..2 {
             assert_eq!(owner.get(&group), updated);
             assert_eq!(owner.get(&groups), json!([updated]));
+            assert_eq!(owner.get(&current), Value::Null);
+            assert_eq!(owner.get(&upcoming), json!([]));
         }
 
         let play = |url: &str| {
@@ -297,13 +308,37 @@ fn resource_groups_are_shared_by_gates_and_serialize_runner_claims() {
         };
         let later = play(&second);
         let earlier = play(&first);
+        let queued = owner.get(&upcoming);
+        assert_eq!(queued.as_array().unwrap().len(), 2);
+        assert_eq!(queued[0]["id"], earlier);
+        assert_eq!(queued[1]["id"], later);
+        assert_eq!(
+            owner.get(&format!("{upcoming}?per_page=1&page=2"))[0]["id"],
+            later
+        );
+        owner.put(&group, json!({"process_mode":"newest_ready_first"}));
+        assert_eq!(owner.get(&upcoming)[0]["id"], later);
+        owner.put(&group, json!({"process_mode":"oldest_first"}));
         let runner=owner.post("/api/v4/user/runners",json!({"runner_type":"project_type","project_id":owner.get(p)["id"],"run_untagged":true}));
         let claim = || json!({"token":runner["token"],"system_id":"s_serial_test"});
         let path = "/api/v4/jobs/request";
         assert_eq!(owner.post(path, claim())["id"], earlier);
+        let running = owner.get(&current);
+        assert_eq!(running["id"], earlier);
+        assert_eq!(running["name"], "gate");
+        assert_eq!(running["ref"], "main");
+        assert_eq!(running["status"], "running");
+        assert_eq!(running["pipeline"]["id"], owner.get(&first)["id"]);
+        assert_eq!(running["commit"]["id"], running["pipeline"]["sha"]);
+        assert!(running.get("runner").is_none());
+        let waiting = owner.get(&upcoming);
+        assert_eq!(waiting.as_array().unwrap().len(), 1);
+        assert_eq!(waiting[0]["id"], later);
         owner.expect("POST", path, Some(claim()), 204);
         owner.post(&format!("{p}/jobs/{earlier}/cancel"), json!({}));
         assert_eq!(owner.post(path, claim())["id"], later);
+        assert_eq!(owner.get(&current)["id"], later);
+        assert_eq!(owner.get(&upcoming), json!([]));
     });
 }
 
