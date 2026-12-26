@@ -13,6 +13,15 @@ Only complete migration histories are supported. Upgrade snapshots missing
 296–299 before recording a new checkpoint. The converter rejects issue start
 dates introduced by migration 300. Migration 301 adds reviewer notifications.
 
+Restore issue and merge request estimates only after four confirmed creates
+on a fresh target. Write the seconds directly to avoid fabricating system
+notes or changing timestamps. Keep `estimate-receipt.json` with the private
+recovery state. A retry verifies all values without modifying them. A legacy
+relations receipt is usable only if the mappings and all estimates already
+match. After a partial import with divergent values, use a fresh disposable
+target. Any populated timelogs table remains unsupported. Run the
+[SQL regression](../test-reverse-estimates.sql) in a disposable session.
+
 Migration 294 renamed the project visit table to `navigation_namespace_visits`.
 The checkpoint accepts project visits only. A group visit makes the row counts diverge.
 
