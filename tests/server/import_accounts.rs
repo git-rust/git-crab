@@ -24,12 +24,13 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
         CREATE TEMP TABLE user_details(user_id bigint, bio text, location text,
             website_url text, company text, job_title text, pronouns text, pronunciation text,
             linkedin text, twitter text, discord text, bluesky text, mastodon text, github text, orcid text);
-        CREATE TEMP TABLE user_preferences(user_id bigint PRIMARY KEY, text_editor_type smallint NOT NULL);
+        CREATE TEMP TABLE user_preferences(user_id bigint PRIMARY KEY, text_editor_type smallint NOT NULL,
+            achievements_enabled boolean DEFAULT true NOT NULL);
         INSERT INTO users (id,username,name,state,user_type,external,preferred_language,private_profile)
             SELECT n,'editor-'||n,'Editor '||n,'active',0,false,'en',false FROM generate_series(1,5) n;
         UPDATE users SET email=username||'@example.invalid' WHERE id IN (2,3);
         UPDATE users SET confirmed_at='2026-01-01' WHERE id=2;
-        INSERT INTO user_preferences VALUES (3,2),(1,0),(2,1),(5,99);";
+        INSERT INTO user_preferences VALUES (3,2,true),(1,0,false),(2,1,true),(5,99,false);";
     let rows = checked(psql().args(["-c", setup, "-f", "scripts/export-accounts.sql"]));
     let snapshots = serde_json::Deserializer::from_slice(&rows)
         .into_iter::<Value>()
@@ -40,6 +41,14 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
     for (row, editor) in snapshots.iter().zip(expected) {
         assert_eq!(row["profile"]["text_editor"], editor);
     }
+    for (index, enabled) in [(0, false), (1, true), (2, true), (4, false)] {
+        assert_eq!(snapshots[index]["profile"]["achievements_enabled"], enabled);
+    }
+    assert!(
+        snapshots[3]["profile"]
+            .get("achievements_enabled")
+            .is_none()
+    );
     for row in &snapshots[3..] {
         assert!(row["profile"].get("text_editor").is_none());
         assert_eq!(row["profile"].get("pronouns"), Some(&Value::Null));
@@ -96,6 +105,12 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
             stored,
             json!([expected[0], expected[1], expected[2], null, null])
         );
+        let flags=checked(psql().args(["-c",
+            "SELECT json_agg(profile_details->'achievements_enabled' ORDER BY username) FROM accounts WHERE username IN ('editor-1','editor-2','editor-3','editor-4','editor-5')"]));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&flags).unwrap(),
+            json!([false, true, true, null, false])
+        );
     }
 }
 
@@ -117,8 +132,9 @@ fn account_export_preserves_populated_profile_fields_on_import_and_replay() {
         CREATE TEMP TABLE user_details(user_id bigint, bio text, location text,
             website_url text, company text, job_title text, pronouns text, pronunciation text,
             linkedin text, twitter text, discord text, bluesky text, mastodon text, github text, orcid text);
-        CREATE TEMP TABLE user_preferences(user_id bigint PRIMARY KEY, text_editor_type smallint NOT NULL);
-        INSERT INTO user_preferences VALUES (41,2);
+        CREATE TEMP TABLE user_preferences(user_id bigint PRIMARY KEY, text_editor_type smallint NOT NULL,
+            achievements_enabled boolean DEFAULT true NOT NULL);
+        INSERT INTO user_preferences VALUES (41,2,false);
         INSERT INTO users VALUES
             (41,'profile-a','Example A','active',0,false,NULL,NULL,'en',false),
             (42,'profile-b','Example B','active',0,false,NULL,NULL,'en',false);
@@ -136,6 +152,8 @@ fn account_export_preserves_populated_profile_fields_on_import_and_replay() {
         .unwrap();
     assert_eq!(users.len(), 2);
     assert_eq!(users[1]["profile"].get("pronouns"), Some(&Value::Null));
+    assert_eq!(users[0]["profile"]["achievements_enabled"], json!(false));
+    assert!(users[1]["profile"].get("achievements_enabled").is_none());
     let fields = [
         ("pronunciation", "Example pronunciation"),
         (
@@ -165,6 +183,8 @@ fn account_export_preserves_populated_profile_fields_on_import_and_replay() {
         let stored: Vec<Value> = serde_json::from_slice(&result).unwrap();
         assert_eq!(stored.len(), 2);
         assert_eq!(stored[0]["bio"], "Example bio");
+        assert_eq!(stored[0]["achievements_enabled"], json!(false));
+        assert!(stored[1]["achievements_enabled"].is_null());
         for (field, expected) in fields {
             assert_eq!(stored[0][field], expected, "{field}");
             assert!(stored[1][field].is_null(), "{field}");
