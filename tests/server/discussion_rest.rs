@@ -35,6 +35,59 @@ fn discussion(api: Api, parent: &str) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn unmerged_detail_counts_prior_merges_by_author_and_project() {
+    with_project(|owner, peer, project| {
+        let list = format!("{project}/merge_requests");
+        let open = |actor: Api<'_>, topic: &str| {
+            owner.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":topic,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":topic,"content":"one"}]
+                }),
+            );
+            let created = actor.post(
+                &list,
+                json!({"title":"Add work","source_branch":topic,"target_branch":"main"}),
+            );
+            assert!(created.get("first_contribution").is_none());
+            format!("{list}/{}", created["iid"])
+        };
+        let earlier = open(owner, "earlier");
+        peer.expect("GET", &earlier, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":peer.get("/api/v4/user")["id"],"access_level":30}),
+        );
+        let later = open(owner, "later");
+        let check = |path: &str, expected: bool| {
+            for actor in [owner, peer] {
+                assert_eq!(actor.get(path)["first_contribution"], expected);
+            }
+        };
+        check(&earlier, true);
+        check(&later, true);
+        let closed = owner.put(&earlier, json!({"state_event":"close"}));
+        assert!(closed.get("first_contribution").is_none());
+        check(&earlier, true);
+        check(&later, true);
+        assert_eq!(
+            owner.put(&format!("{later}/merge"), json!({}))["state"],
+            "merged"
+        );
+        check(&earlier, false);
+        owner.put(&earlier, json!({"state_event":"reopen"}));
+        check(&earlier, false);
+        let independent = open(peer, "independent");
+        check(&independent, true);
+        for row in owner.get(&list).as_array().unwrap() {
+            assert!(row.get("first_contribution").is_none());
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_reply_paths_check_the_thread_and_share_edits_and_deletes() {
     with_project(|api, other, project| {
         let issue = issue(api, project);

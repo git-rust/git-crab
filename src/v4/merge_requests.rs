@@ -298,16 +298,40 @@ pub(super) async fn detail(
         result => result?,
     };
     let (project, repo) = super::open_repository(&app, actor, project)?;
-    let row = find_row(&app, project.id, iid)
-        .await
-        .map_err(|error| match error.0 {
-            StatusCode::NOT_FOUND => super::issues::item_missing(),
-            _ => error,
-        })?;
+    #[derive(sqlx::FromRow)]
+    struct Detail {
+        #[sqlx(flatten)]
+        row: Row,
+        first_contribution: bool,
+    }
+
+    let Detail {
+        row,
+        first_contribution,
+    }: Detail = sqlx::query_as(&format!(
+        "SELECT {COLUMNS}, NOT EXISTS (
+            SELECT FROM reviews prior
+            WHERE prior.project_id=r.project_id AND prior.author=r.author AND prior.id<>r.id
+              AND (prior.imported_state='merged' OR EXISTS (
+                  SELECT FROM review_activity accepted
+                  WHERE accepted.review_id=prior.id AND accepted.action='accepted'))
+         ) AS first_contribution
+         {FROM} WHERE r.project_id=$1 AND r.iid=$2"
+    ))
+    .bind(project.id)
+    .bind(iid)
+    .fetch_optional(&app.db)
+    .await
+    .map_err(internal)?
+    .ok_or_else(super::issues::item_missing)?;
     // Read the rebase state before the diff so a completed poll sees the
     // version recorded by the push worker.
     let (pending, failed) = super::rebase::status(&app, row.id).await?;
     let Json(mut body) = row.detail(&app, &project, &repo).await?;
+    // Merged requests use a frozen metric in CE. A live count cannot recover it.
+    if matches!(body["state"].as_str(), Some("opened" | "closed")) {
+        body["first_contribution"] = json!(first_contribution);
+    }
     if query.include_rebase_in_progress {
         body["rebase_in_progress"] = json!(pending);
     }
