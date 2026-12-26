@@ -428,6 +428,12 @@ Use the [nested Registry restore rehearsal](../tools/e8/registry-checkpoint.md) 
 
 ## Import project records
 
+### Direct project grant dates
+
+For an eligible, mapped project member, supply an optional RFC 3339 `created_at` with an explicit time zone and up to microsecond precision. A new grant or a replacement for an expired grant keeps that instant. An undated grant uses the database statement time. REST reports milliseconds. Existing active access and its original creator and date remain unchanged.
+
+The membership receipt records the supplied instant, including whether it was absent. Replay accepts equivalent time zones and leaves local edits and revocations in place. A changed, added or removed source date requires review. Receipts from before migration 0365 have no recorded date. Replay those with the original undated input. If the source contains an explicit date that was never recorded, compare the live grant and the frozen input before proceeding. Use a clean target to rebuild the original history. Strict audit reports any mismatch with a supplied date.
+
 ### Webhooks
 
 Save one `GET /api/v4/projects/:id/hooks/:hook_id` response per NDJSON line. Prepare a private JSON array of `id`, `source_url`, `target_url` and any applicable `token` and `signing_token`. Obtain the secrets separately from the REST snapshot, which only records their presence. Use test receivers and keep delivery disabled during the import.
