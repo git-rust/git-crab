@@ -1,5 +1,6 @@
 """Offline controls for the private CE file rehearsal. No lab, npm or live URLs."""
 from base64 import b64encode
+from contextlib import contextmanager
 from copy import deepcopy
 from hashlib import sha1, sha256, sha512
 import json
@@ -143,10 +144,31 @@ class Controls(unittest.TestCase):
         with self.assertRaises(ValueError):
             files.attachments(rows, posted, 9)
 
+    def test_capture_does_not_follow_an_existing_metadata_root(self):
+        meta, objects = fixture()
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            other = root / "other"
+            other.mkdir()
+            (root / "frozen").symlink_to(other, target_is_directory=True)
+            with self.assertRaises(FileExistsError):
+                files.prepare(root, meta, objects, TIME, TIME, 8)
+            self.assertFalse(any(other.iterdir()))
+
     def test_real_preparation_binds_all_six_records_and_private_bytes(self):
         meta, objects = fixture()
         with tempfile.TemporaryDirectory() as work:
-            folder = files.prepare(Path(work), meta, objects, TIME, TIME, 8)
+            root = Path(work)
+            folder = files.prepare(root, meta, objects, TIME, TIME, 8)
+            inputs = files.upload_inputs(root, folder)
+            frozen = inputs[inputs.index("--upload-metadata-root") + 1]
+            self.assertEqual(frozen.resolve(strict=True), root / "frozen")
+            self.assertEqual(frozen.stat().st_mode & 0o777, 0o700)
+            source = frozen / "project-files/13/metadata.json"
+            self.assertEqual(source.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(source.read_bytes()), meta)
+            self.assertEqual(inputs[inputs.index("--metadata") + 1], folder / "uploads.ndjson")
+            self.assertEqual(inputs[inputs.index("--source") + 1], folder / "uploads")
             index = json.loads((folder / "file-inventory.json").read_text())
             self.assertEqual(len(index["files"]), 6)
             self.assertTrue(all(row["owner"] == 8 and row["project_id"] == 13 for row in index["files"]))
@@ -169,7 +191,7 @@ class Controls(unittest.TestCase):
         self.assertEqual(routes[old], routes[new])
         self.assertNotEqual(routes[old], routes[SCOPE + "/uploads/2"])
 
-        def probe(failure=None):
+        def probe(failure=None, *, read_only=False):
             phase, hits = "outsider", set()
 
             def request(base, token, path, method="GET", data=None, media=None):
@@ -178,6 +200,8 @@ class Controls(unittest.TestCase):
                 if path == files.USER:
                     reader = 12 if failure == "identity" and phase == "revoked" else 9
                     return 200, json.dumps({"id": 8 if token == "owner" else reader}).encode()
+                if read_only:
+                    self.assertEqual(method, "GET")
                 if method == "POST":
                     self.assertEqual((token, path), ("owner", SCOPE + "/members"))
                     phase = "member"
@@ -204,16 +228,72 @@ class Controls(unittest.TestCase):
 
             with patch.object(files, "request", side_effect=request), patch.object(files, "installs") as installs, \
                     patch("builtins.print"):
-                files.check_access(None, "restored", BASE, "owner", "peer", meta, objects)
+                files.check_access(None, "restored", BASE, "owner", "peer", meta, objects, read_only=read_only)
+                if read_only:
+                    installs.assert_called_once_with(None, BASE, SCOPE, "owner")
+                    for actor in ("owner", "peer"):
+                        self.assertTrue(all(("outsider", actor, path) in hits for path in routes))
+                    return
                 self.assertEqual(installs.call_count, 2)
                 self.assertTrue(installs.call_args.kwargs["revoked"])
             for state, token in (("outsider", "peer"), ("member", "peer"), ("revoked", "peer"), ("revoked", "owner")):
                 self.assertTrue(all((state, token, path) in hits for path in routes))
 
         probe()
+        probe(read_only=True)
+        with self.assertRaises(ValueError):
+            probe("changed", read_only=True)
         for failure in ("identity", "leak", "deleted", "changed"):
             with self.assertRaises(ValueError):
                 probe(failure)
+
+    def test_restore_withholds_import_inputs_until_the_independent_read_finishes(self):
+        meta, objects = fixture()
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            root = directory / "restored"
+            originals = [directory / name for name in ("frozen", "prepared")]
+            for index, path in enumerate(originals):
+                path.mkdir()
+                (path / "marker").write_text(str(index))
+
+            def isolated():
+                self.assertTrue(all(not path.exists() for path in originals))
+
+            def restore(binary, command, *args, **kwargs):
+                isolated()
+                self.assertEqual((binary, command), (files.BINARY, "restore"))
+                self.assertEqual(args, ("--source", directory / "backup", "--repos", root / "repos"))
+                events.append("restore")
+
+            @contextmanager
+            def serve(*args, **kwargs):
+                isolated()
+                events.append("start")
+                yield BASE
+
+            def check(path, phase, base, owner, peer, metadata, data, *, read_only):
+                isolated()
+                self.assertTrue(read_only)
+                self.assertEqual((path, phase, base), (directory, "restored-before-replay", BASE))
+                events.append("read")
+                if broken:
+                    raise ValueError("damaged backup")
+
+            module = SimpleNamespace(smoke=SimpleNamespace(run=restore, application=serve))
+            project = {"path_with_namespace": "root/renamed", "visibility": "private"}
+            with patch.dict(files.sys.modules, {"run": module}), patch.object(files, "api", return_value=project), \
+                    patch.object(files, "check_access", side_effect=check):
+                for broken in (False, True):
+                    events = []
+                    args = directory, root, {}, "owner", "peer", meta, objects
+                    if broken:
+                        with self.assertRaisesRegex(ValueError, "damaged backup"):
+                            files.restore_and_verify(*args)
+                    else:
+                        files.restore_and_verify(*args)
+                    self.assertEqual(events, ["restore", "start", "read"])
+                    self.assertEqual([(path / "marker").read_text() for path in originals], ["0", "1"])
 
     def test_npm_isolates_credentials_and_cache_and_rejects_transport_failures(self):
         with tempfile.TemporaryDirectory() as work:

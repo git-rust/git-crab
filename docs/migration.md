@@ -310,11 +310,23 @@ gitcrab plan-migration --capture prepared/capture.json --inventory prepared/inve
 
 Preparation verifies the captured bytes and writes a new private directory only on success. Each `file-inventory.json` binds source project, record ID, type, visibility, owner when available, size, digest and storage location to that checkpoint. The report lists counts and bytes per package family. Installed Maven, NuGet, PyPI, Helm, Terraform and unrecognized families block preparation. The original snapshot stays unchanged. Resolve each blocker before retrying with a new report name.
 
+For uploads, keep the frozen source directory private (0700) and each original `project-files/ID/metadata.json` private (0600). The helper writes attachment bytes to `projects/ID/uploads/UPLOAD_ID/filename` and puts the SHA-256 of that project's frozen metadata in each `uploads.ndjson` row as `source_metadata_sha256`. This keeps the URL secret out of the generated upload paths and metadata. Treat the entire snapshot as confidential. Other exported content such as issue text can still contain links.
+
+When importing or resuming a prepared snapshot with uploads, add `--upload-metadata-root "$(realpath frozen)"` to `run-migration`. Use a resolved absolute path to the read-only frozen source, separate from the prepared snapshot. The coordinator checks the metadata digest before opening the target database. The importer rechecks it and matches the project, upload IDs and filenames to recover the original links in memory. Missing, linked or changed metadata blocks the import. Keep the source available for reimports. Planning, `--verify-only`, backup and restore do not need that directory.
+
 Use `prepared` as the coordinator snapshot. After import, run `--verify-only` with the approved manifest and each accepted finding. Recheck old numeric upload links, both project paths after a rename, secure downloads, Generic file IDs and npm versions and tags using the protocol clients. Remove a member in the disposable rehearsal and confirm those reads fail for that member. Keep credentials, raw snapshots, reports and file inventories out of version control.
 
 ### Uploads and secure files
 
-For `import-uploads`, supply the extracted `uploads/` directory with paths `<secret from original URL>/<filename>`. To preserve upload IDs, add `--source-project 42 --metadata uploads.ndjson --users users.tsv`. Record `project_id`, `id`, `secret`, `filename`, `sha256`, `created_at` and `uploaded_by`. Use `GET /api/v4/projects/:id/uploads` and the original bytes. Stop on ID collisions. Check the original `/-/project/<id>/uploads/…` URLs as well as path-based URLs. Original numeric links also depend on the project ID.
+To import prepared uploads directly, pass both the generated upload metadata and the frozen root.
+
+```sh
+gitcrab import-uploads --owner alice --name demo --source-project 42 \
+  --source prepared/projects/42/uploads --metadata prepared/projects/42/uploads.ndjson \
+  --upload-metadata-root "$(realpath frozen)" --users users.tsv
+```
+
+For a legacy CE export, omit `--upload-metadata-root` and supply the extracted `uploads/` directory with paths `<secret from original URL>/<filename>`. To preserve upload IDs, add `--source-project 42 --metadata uploads.ndjson --users users.tsv`. Record `project_id`, `id`, `secret`, `filename`, `sha256`, `created_at` and `uploaded_by`. Use `GET /api/v4/projects/:id/uploads` and the original bytes. Stop on ID collisions. Check the original `/-/project/<id>/uploads/…` URLs as well as path-based URLs. Original numeric links also depend on the project ID.
 
 For secure files, put the array from `GET /api/v4/projects/:id/secure_files` in the `secure_files` field of a JSON manifest with `source_instance` and `project_id`. Save each authenticated download as `<id>.bin` in a private directory.
 
@@ -511,7 +523,7 @@ List the inputs in `capture.json` before running `plan-migration`. Include the i
 | `project.json` | Optional project API response for `project_policies`. Include it when the export lacks complete policy fields. The final strict audit uses the same file. |
 | `deploy-keys.ndjson`, `protected-branches.ndjson` | Role-only branch rules and deploy keys. Supply `protected-tags.ndjson` for tag rules. When keys have branch exceptions include `protected-branches-full.ndjson` as well. |
 | `lfs/` | Project-local Git LFS client layout. Include only the objects for this repository. |
-| `uploads.ndjson` and `uploads/` | Original attachment IDs, owners and files in the exported directory structure. |
+| `uploads.ndjson` and `uploads/` | Original attachment IDs, owners and files. [Prepared uploads](#prepare-a-checkpoint-of-project-files) use ID directories and require the frozen metadata during import. |
 | `secure-files.json` and `secure/` | Secure-file inventory and authenticated downloads. |
 | `generic.ndjson` and `generic-files/`, `npm.ndjson` and `npm-files/` | Package metadata and payloads named by source file ID. |
 | `project.wiki.bundle` | Wiki with its original `tree/project_feature.ndjson`. |
@@ -539,6 +551,8 @@ migrate --plan
 migrate --report run-1.json
 migrate --verify-only --report verification.json
 ```
+
+For the prepared example above, use `--snapshot ./prepared` in the function and run `migrate --upload-metadata-root "$(realpath frozen)" --report run-1.json` for the import step.
 
 `--plan` prints the ordered steps with target paths and prerequisites without opening the database. After an interruption repeat the import with a new report name. The coordinator verifies the build, storage path, approved files, mappings, refs, aliases, grants, receipts and completed imports before starting the next step. It checks bytes as well as metadata. A change to a completed step requires investigation. Never delete checkpoints to force a retry.
 
@@ -786,8 +800,11 @@ After CE cleanup the workflow imports the prepared files under the
 original numeric project ID. The first npm import lacks its last staged
 tarball and must leave no npm records. A new process retries with the
 original bytes. The workflow repeats all imports, renames the project
-and restores a backup to a fresh cluster. Secure file replay must fail
-while the key is withheld. Package and file mappings must survive replay.
+and restores a backup to a fresh cluster. With the frozen and prepared
+inputs moved aside, the owner must read all files and install both npm
+versions while the former member remains denied. Only then can replay
+begin. Secure file replay must fail while the key is withheld. Package and
+file mappings must survive replay.
 
 The workflow checks a second account on CE, the renamed candidate and
 the restored copy. On each server the account must be denied before

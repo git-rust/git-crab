@@ -87,7 +87,7 @@ class Rehearsal(unittest.TestCase):
         project = self.output / 'projects/42'
         self.assertEqual((project / 'secure/3.bin').read_bytes(), self.data)
         for number in (1, 2):
-            self.assertEqual((project / 'uploads' / (str(number) * 32) / 'same.dat').read_bytes(), self.data)
+            self.assertEqual((project / 'uploads' / str(number) / 'same.dat').read_bytes(), self.data)
         npm = (project / 'npm.ndjson').read_text()
         self.assertNotIn('private-tarball', npm)
         self.assertEqual([json.loads(line)['npm']['tags'] for line in npm.splitlines()], [['stable'], ['latest']])
@@ -106,6 +106,38 @@ class Rehearsal(unittest.TestCase):
                 path = self.output / row['path']
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), row['sha256'])
+
+    def test_upload_urls_stay_in_the_frozen_source(self):
+        self.assertEqual(self.prepare(), 0)
+        frozen = self.root / 'project-files/42/metadata.json'
+        expected = hashlib.sha256(frozen.read_bytes()).hexdigest()
+        rows = (self.output / 'projects/42/uploads.ndjson').read_text().splitlines()
+        for number, line in enumerate(rows, start=1):
+            row = json.loads(line)
+            self.assertEqual(row['id'], number)
+            self.assertEqual(row['source_metadata_sha256'], expected)
+            self.assertNotIn('secret', row)
+        self.assertEqual(len(rows), 2)
+        for original in self.metadata['uploads']:
+            token = original['secret']
+            self.assertIn(token, frozen.read_text())
+            for path in [self.report, *self.output.rglob('*')]:
+                self.assertNotIn(token, path.name)
+                if path.is_file():
+                    self.assertNotIn(token.encode(), path.read_bytes())
+
+    def test_repeated_upload_link_blocks_publication(self):
+        uploads = self.metadata['uploads']
+        uploads[1]['secret'] = uploads[0]['secret']
+        self.assertNotEqual(self.prepare(), 0)
+        self.assertEqual(json.loads(self.report.read_text())['code'], 'repeated_upload_link')
+        self.assertFalse(self.output.exists())
+
+    def test_invalid_upload_secret_blocks_publication_without_disclosure(self):
+        self.metadata['uploads'][0]['secret'] = 'malformed-test-value'
+        self.assertNotEqual(self.prepare(), 0)
+        self.assertNotIn('malformed-test-value', self.report.read_text())
+        self.assertFalse(self.output.exists())
 
     def test_all_unsupported_families_stay_in_the_failure_report(self):
         families = ['maven', 'nuget', 'pypi', 'helm', 'terraform_module', 'future_kind']
