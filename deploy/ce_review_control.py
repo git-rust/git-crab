@@ -59,7 +59,7 @@ def reader_ids(base, owner, peer, outsider):
     return tuple(ids)
 
 
-def observe(base, token, scope, row):
+def observe(base, token, scope, row, reviewer_id, *, reviewer):
     from ce_package_import import api
 
     path = scope + f"/merge_requests/{row['iid']}"
@@ -95,6 +95,15 @@ def observe(base, token, scope, row):
             require(datetime.fromisoformat(note[key]) == datetime.fromisoformat(saved[key]))
     ids = [note["id"] for note in thread["notes"]]
     require(len(set(ids)) == 2)
+    paths.extend([path + "/imported_approvals", path + "/approvals"])
+    history = api(base, token, paths[-2])
+    status = api(base, token, paths[-1])
+    vote, = history
+    require(review["has_imported_approvals"] is True and status["approved"] is True
+            and status["user_can_approve"] is False and status["user_has_approved"] is reviewer
+            and status["approved_by"] == history and vote["user"]["id"] == reviewer_id
+            and vote["user"]["username"] == "owner"
+            and datetime.fromisoformat(vote["approved_at"]) == datetime.fromisoformat(row["approvals"][0]["created_at"]))
     return (review["id"], ids), paths
 
 
@@ -115,7 +124,8 @@ def target(directory, env, binary):
     tree.mkdir()
     manifest = directory / "review-manifest.json"
     relations = {"merge_requests": inventory([row["id"]]),
-                 "merge_request_notes": inventory([n["id"] for n in row["notes"]])}
+                 "merge_request_notes": inventory([n["id"] for n in row["notes"]]),
+                 "merge_request_approvals": inventory([f"{row['id']}:user:{row['approvals'][0]['user_id']}"])}
     manifest.write_text(json.dumps({"format_version": 1,
                                     "projects": [{"source_project": project, "relations": relations}]}))
 
@@ -163,7 +173,7 @@ def target(directory, env, binary):
                 with smoke.application(root, env, binary=binary) as base:
                     require(reader_ids(base, owner, peer, outsider) == readers)
                     for token in (owner, peer):
-                        ids, paths = observe(base, token, scope, row)
+                        ids, paths = observe(base, token, scope, row, readers[0], reviewer=token == owner)
                         if expected is None:
                             expected = ids
                         require(ids == expected)
@@ -175,4 +185,5 @@ def target(directory, env, binary):
             if phase == "converted":
                 cli("backup", "--repos", repos, "--destination", backup)
     return {"projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
-            "diff_notes": 2, "replays": 2, "restored_before_replay_verified": True, "missing_version_rejected": True}
+            "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
+            "missing_version_rejected": True}

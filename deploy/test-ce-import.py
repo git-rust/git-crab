@@ -382,6 +382,9 @@ class ReviewSource(unittest.TestCase):
     def test_denial_covers_both_versions_and_resolved_discussion(self):
         paths = ["mr", "events", "versions", "versions/80", "versions/81", "discussions/id"]
         reviews.check_denied(paths, lambda _: 404)
+        reviews.check_denied(paths + ["mr/approvals"], lambda _: 404)
+        with self.assertRaises(ValueError):
+            reviews.check_denied(paths + ["mr/approvals"], lambda path: 200 if path == "mr/approvals" else 404)
         for invalid in (paths[:-1], paths[:-1] + [paths[3]]):
             with self.assertRaises(ValueError):
                 reviews.check_denied(invalid, lambda _: 404)
@@ -389,6 +392,28 @@ class ReviewSource(unittest.TestCase):
             for status in (200, 302, 500):
                 with self.assertRaises(ValueError):
                     reviews.check_denied(paths, lambda path: status if path == affected else 403)
+
+    def test_tagged_ce_approval_belongs_to_the_rewritten_patch_and_reviewer(self):
+        stamp = "2026-03-01T08:30:01.123456Z"
+        vote = dict(project_id=5, merge_request_id=11, user_id=7, created_at=stamp, patch_id_sha="a" * 64)
+        row = dict(id=11, target_project_id=5, inline_diffs=[{"patch_id_sha": "b" * 64},
+                   {"patch_id_sha": vote["patch_id_sha"], "created_at": stamp}])
+        entry = dict(user={"id": 7}, approved_at="2026-03-01T08:30:01.123Z")
+        status = dict(approved=True, user_has_approved=True, approved_by=[entry])
+        reviews.check_approval(row, vote, status, 7, True)
+        reviews.check_approval(row, vote, status | {"user_has_approved": False}, 7, False)
+        for change in ({"project_id": 6}, {"merge_request_id": 12}, {"user_id": 8}, {"patch_id_sha": "b" * 64}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                reviews.check_approval(row, vote | change, status, 7, True)
+        for change in ({"approved": False}, {"user_has_approved": False}, {"approved_by": []},
+                       {"approved_by": [entry, entry]}, {"approved_by": [entry | {"user": {"id": 8}}]},
+                       {"approved_by": [entry | {"approved_at": "2026-03-01T08:30:01.124Z"}]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                reviews.check_approval(row, vote, status | change, 7, True)
+        earlier = "2026-03-01T08:30:00Z"
+        with self.assertRaises(ValueError):
+            reviews.check_approval(row, vote | {"created_at": earlier},
+                                   status | {"approved_by": [entry | {"approved_at": earlier}]}, 7, True)
 
     def test_tagged_control_cannot_cover_fork_or_unretained_heads(self):
         from ce_review_control import TAGS, prepare, check_tags
@@ -462,29 +487,38 @@ class ReviewSource(unittest.TestCase):
                  for text in reviews.COMMENTS]
         source = times | dict(title="Review", iid=7, merge_request_diff={"head_commit_sha": head},
                               metrics={"latest_closed_at": stamp}, inline_diff_ids=[1, 2], inline_diffs=versions,
-                              notes=notes)
+                              notes=notes, approvals=[{"created_at": stamp}])
         mr = times | dict(id=14, title="Review", iid=7, author={"username": "rollbackpeer"}, sha=head,
-                          state="closed", closed_at=stamp)
+                          state="closed", closed_at=stamp, has_imported_approvals=True)
         thread = dict(id=address, individual_note=False, notes=[
             times | dict(id=i + 10, author={"username": username}, body=notes[i]["note"],
                          position=notes[i]["position"], resolved=True, resolved_by={"username": "owner"})
             for i, username in enumerate(("owner", "rollbackpeer"))])
         details = [item | dict(merge_request_id=14, diffs=item["files"], commits=[{"id": item["head_commit_sha"]}])
                    for item in versions]
-        replies = [mr, [{"id": 2}, {"id": 1}], *details, thread]
+        votes = [dict(user={"id": 15, "username": "owner"}, approved_at=stamp)]
+        status = dict(approved=True, user_has_approved=True, user_can_approve=False, approved_by=votes)
+        replies = [mr, [{"id": 2}, {"id": 1}], *details, thread, votes, status]
 
         def check(data):
             with patch("ce_package_import.api", side_effect=data):
-                return observe("unused", "fixture", "/projects/42", source)
+                return observe("unused", "fixture", "/projects/42", source, 15, reviewer=True)
 
         found, paths = check(replies)
         self.assertEqual(found, (14, [10, 11]))
-        self.assertEqual(paths[-1], "/projects/42/merge_requests/7/discussions/" + address)
+        path = "/projects/42/merge_requests/7"
+        self.assertEqual(paths[-3:], [path + "/discussions/" + address, path + "/imported_approvals", path + "/approvals"])
         for index, key, value in [(0, "sha", base), (2, "diffs", []), (3, "merge_request_id", 15),
-                                  (4, "notes", thread["notes"][::-1])]:
+                                  (4, "notes", thread["notes"][::-1]), (0, "has_imported_approvals", False),
+                                  (6, "user_can_approve", True), (6, "user_has_approved", False), (6, "approved_by", [])]:
             changed = deepcopy(replies)
             changed[index][key] = value
             with self.subTest(key=key), self.assertRaises(ValueError):
+                check(changed)
+        for change in ({"user": {"id": 16, "username": "owner"}}, {"approved_at": "2026-03-01T08:30:01.123Z"}):
+            changed = deepcopy(replies)
+            changed[5][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
                 check(changed)
         for key, value in [("position", {}), ("id", 10), ("resolved_by", {"username": "rollbackpeer"})]:
             changed = deepcopy(replies)

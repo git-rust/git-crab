@@ -820,14 +820,20 @@ exclude these histories.
 A separate third private project tests a supported case. CE creates
 `review-first` and `review-last` tags for the two commits while the
 source branch exists. The Git bundle includes only those tags and
-`main`. After source cleanup a fresh GitCrab cluster imports the
-repository, closed MR, both versions and the resolved discussion.
+`main`. Before closing the MR, the reviewer approves the exact rewritten
+head. The check matches the SQL approval to the project, MR and final
+patch and compares the reviewer and timestamp with both CE readers.
+After source cleanup a fresh GitCrab cluster imports the repository,
+closed MR, both versions, resolved discussion and historical approval.
 The check uses the REST positions only when the original and current
 SQL position columns match. It rejects a missing version in the strict
 audit while the MR is still present. The author and reviewer read the
-versions and notes again after replay, backup and restore, before any
-repairing write and after another replay. The outsider must still get
-404 and the deleted branch must stay absent. The `tagged_control`
+versions, notes and approval again after replay, backup and restore,
+before any repairing write and after another replay. Both GitCrab
+approval endpoints must show the same reviewer and timestamp. Only the
+reviewer sees `user_has_approved: true`, and neither reader can approve
+the closed MR. The outsider must still get 404 and the deleted branch
+must stay absent. The `tagged_control`
 result covers only this same-project case. It does not establish that
 fork or unreferenced revisions can be migrated.
 

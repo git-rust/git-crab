@@ -28,6 +28,12 @@ FROM resource_state_events e
 LEFT JOIN merge_request_metrics m ON m.merge_request_id=e.merge_request_id
 WHERE e.merge_request_id=:'review_id'::bigint ORDER BY e.id;
 """
+APPROVAL = b"""
+SELECT json_build_object(
+    'project_id',a.project_id,'merge_request_id',a.merge_request_id,'user_id',a.user_id,
+    'created_at',a.created_at::timestamptz,'patch_id_sha',encode(a.patch_id_sha,'hex'))
+FROM approvals a WHERE a.merge_request_id=:'review_id'::bigint;
+"""
 
 
 def milliseconds(value, *, sql_utc=False):
@@ -41,10 +47,22 @@ def milliseconds(value, *, sql_utc=False):
 
 
 def check_denied(paths, status):
-    # MR, events, versions, both version details and the resolved thread.
-    require(len(set(paths)) == len(paths) == 6)
+    # MR, events, versions, both version details, thread and optional approval.
+    require(len(set(paths)) == len(paths) and (len(paths) == 6 or
+            (len(paths) == 7 and paths[-1] == paths[0] + "/approvals")))
     for path in paths:
         require(status(path) in (401, 403, 404))
+
+
+def check_approval(row, vote, status, admin, reviewer):
+    latest = row["inline_diffs"][-1]
+    approved, = status["approved_by"]
+    require(vote["project_id"] == row["target_project_id"] and vote["merge_request_id"] == row["id"]
+            and vote["user_id"] == approved["user"]["id"] == admin
+            and vote["patch_id_sha"] and vote["patch_id_sha"] == latest["patch_id_sha"]
+            and status["approved"] is True and status["user_has_approved"] is reviewer)
+    require(milliseconds(latest["created_at"]) <= milliseconds(vote["created_at"])
+            == milliseconds(approved["approved_at"]))
 
 
 def push(git, checkout, base, index, previous=""):
@@ -297,6 +315,8 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
                     and milliseconds(commit["committed_date"]) == milliseconds(committed))
 
     thread = resolve_line(owner, peer, path, base, last)
+    if retained:
+        owner(path + "/approve", "POST", {"sha": last}, 201)
     require(owner(path, "PUT", {"state_event": "close"})["state"] == "closed")
     remove = peer if fork else owner
     remove(source_branch, "DELETE", expected=204)
@@ -312,17 +332,24 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
     wait_for(lambda: owner(events), "manual CE review closure")
     snapshot = run(*sql, "-v", f"project_id={project}", "-v", f"review_id={created['id']}",
                    data=b"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL TIME ZONE 'UTC';\n"
-                        + VERSIONS.read_bytes() + b"\n" + CLOSURE + b"COMMIT;\n")
-    row, event = map(json.loads, snapshot.splitlines())
-    require(row["target_branch"] == target)
+                        + VERSIONS.read_bytes() + b"\n" + CLOSURE + (APPROVAL if retained else b"") + b"COMMIT;\n")
+    row, event, *approvals = map(json.loads, snapshot.splitlines())
+    require(row["target_branch"] == target and len(approvals) == int(retained))
     endpoints = [versions + f"/{item['id']}" for item in listing]
+    paths = [path, events, versions, *endpoints, thread[0]]
+    if retained:
+        paths.append(path + "/approvals")
+        require(milliseconds(approvals[0]["created_at"]) <= milliseconds(event["latest_closed_at"]))
     for api in (owner, peer):
         check_closure(row, api(path), created, api(events), [event], project, actor, admin, source=source["id"])
         discussion = api(thread[0])
         check_thread(row, discussion, thread, actor, admin)
+        if retained:
+            check_approval(row, approvals[0], api(paths[-1]), admin, api is owner)
         require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
     check_versions(row, listing, details, base, heads, author)
     if retained:
         record = control.prepare(row, event, discussion)
+        record["approvals"] = approvals
         (directory / "review.ndjson").write_text(json.dumps(record) + "\n")
-    return row["id"], row["iid"], [path, events, versions, *endpoints, thread[0]]
+    return row["id"], row["iid"], paths
