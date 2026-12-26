@@ -804,9 +804,13 @@ Compare the two versions with the [regular diff inventory](../tools/e8/forward-r
 and CE REST, including SHA triples, commit identities and patch bytes.
 Verify closure metrics independently of state events. Both readers open
 the original discussion address. Compare the order, authors, timestamps,
-text and resolver of both notes with SQL. Check the line and SHA triple
-against the rewritten version. Anonymous and blocked readers must lose
-access to all six endpoints per MR.
+text and resolver of both notes with SQL. Both readers must see ordinary
+notes in the private project. Reject internal notes and any resolution
+attributed to a push. For each note, require matching, nonempty original
+and current SQL position strings. These are opaque Ruby YAML values.
+The check uses CE REST to compare the line and SHA triple with the
+rewritten version. Anonymous and blocked readers must lose access to
+all six endpoints per MR.
 
 The `ce.review_source_only` record lists both histories, both resolved
 threads and all four notes under `not_imported`. No branch or tag

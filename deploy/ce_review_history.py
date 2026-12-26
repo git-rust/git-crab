@@ -174,6 +174,14 @@ def check_thread(row, thread, created, actor, admin):
                 and saved["author_id"] == note["author"]["id"] == author and saved["note"] == note["body"] == body
                 and note["resolvable"] is True and note["resolved"] is True
                 and saved["resolved_by_id"] == note["resolved_by"]["id"] == admin)
+        # CE leaves these two SQL flags nullable on ordinary, manually resolved notes.
+        require(saved["resolved_by_push"] is None or saved["resolved_by_push"] is False)
+        require((saved["confidential"] is None or saved["confidential"] is False)
+                and saved["internal"] is note["internal"] is note["confidential"] is False)
+        # Compare opaque CE position columns without loading Ruby YAML. REST
+        # supplies the structured coordinates checked against the rewritten diff.
+        position = saved.get("position")
+        require(isinstance(position, str) and position.strip() and position == saved.get("original_position"))
         require(all(note["position"].get(key) == value for key, value in expected.items())
                 and note["position"].get("old_line") is None)
         require(previous <= milliseconds(saved["created_at"]) == milliseconds(note["created_at"]))

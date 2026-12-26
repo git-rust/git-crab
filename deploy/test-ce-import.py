@@ -317,10 +317,14 @@ class ReviewSource(unittest.TestCase):
         thread = dict(id=address, resolvable=True, individual_note=False, resolved=True, notes=[])
         for note_id, author, body in [(81, 7, "Check the rewritten line"), (82, 6, "Checked the rewritten line")]:
             common = dict(id=note_id, project_id=11, noteable_id=41, noteable_type="MergeRequest",
-                          type="DiffNote", system=False, created_at=opened, updated_at=resolved)
+                          type="DiffNote", system=False, internal=False, created_at=opened, updated_at=resolved)
+            nullable = None if note_id == 81 else False
             review["notes"].append(common | dict(note=body, author_id=author, discussion_id=address,
+                                                  position="opaque text", original_position="opaque text",
+                                                  resolved_by_push=nullable, confidential=nullable,
                                                   resolved_by_id=7, resolved_at="2026-03-01T08:31:01.123789"))
             thread["notes"].append(common | dict(body=body, author=dict(id=author), noteable_iid=1,
+                                                  confidential=False,
                                                   position=position | {"old_line": None}, resolvable=True,
                                                   resolved=True, resolved_by=dict(id=7), resolved_at=resolved))
         calls = []
@@ -354,6 +358,7 @@ class ReviewSource(unittest.TestCase):
         for index in (0, 1):
             for key, value in (("noteable_iid", 2), ("position", position | {"head_sha": "f" * 40}),
                                ("position", position | {"new_line": 2}), ("resolved_by", {"id": 6}),
+                               ("internal", True), ("confidential", True),
                                ("resolved", False), ("resolved_at", opened), ("author", {"id": 8})):
                 changed = deepcopy(thread)
                 changed["notes"][index][key] = value
@@ -361,10 +366,17 @@ class ReviewSource(unittest.TestCase):
                     check(data=changed)
             for key, value in (("discussion_id", "e" * 40), ("project_id", 12), ("noteable_id", 42),
                                ("author_id", 8), ("note", "edited"), ("resolved_by_id", 6),
+                               ("position", None), ("original_position", "moved"), ("resolved_by_push", True),
+                               ("internal", True), ("confidential", True),
                                ("resolved_at", opened), ("created_at", resolved), ("id", 83)):
                 changed = deepcopy(review)
                 changed["notes"][index][key] = value
                 with self.subTest(key=key, index=index), self.assertRaises(ValueError):
+                    check(row=changed)
+            for value in (None, " ", {"new_line": 1}):
+                changed = deepcopy(review)
+                changed["notes"][index].update(position=value, original_position=value)
+                with self.subTest(position=value, index=index), self.assertRaises(ValueError):
                     check(row=changed)
 
     def test_denial_covers_both_versions_and_resolved_discussion(self):
