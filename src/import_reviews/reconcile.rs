@@ -7,11 +7,11 @@ use crate::{
         reconcile::{self, LiveLinks, NoteRow},
         records,
     },
-    import_forks::ProjectMap,
+    import_inventory::strict::Source,
     import_outcomes::{Ledger, Object, Receipt, Target},
     v4::metadata::Kind,
 };
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
 use std::{collections::BTreeMap, path::Path};
@@ -28,6 +28,16 @@ pub(crate) const OBJECTS: &[Object] = &[
 #[derive(sqlx::FromRow)]
 struct Row {
     source_review: i64,
+    review_id: Option<Uuid>,
+    version_ids: Vec<i64>,
+    base_sha: Option<String>,
+    start_sha: Option<String>,
+    head_sha: Option<String>,
+    squash_sha: Option<String>,
+    merge_sha: Option<String>,
+    closed_at: Option<DateTime<Utc>>,
+    merged_at: Option<DateTime<Utc>>,
+    complete: bool,
     fingerprint: Vec<u8>,
     api_id: Option<i64>,
     iid: Option<i64>,
@@ -43,6 +53,7 @@ struct Row {
     source_branch: Option<String>,
     target_branch: Option<String>,
     created_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
     #[sqlx(flatten)]
     links: LiveLinks,
 }
@@ -72,7 +83,27 @@ impl Row {
             && self.source_branch.as_ref() == Some(&review.source_branch)
             && self.target_branch.as_ref() == Some(&review.target_branch)
             && self.created_at == Some(review.created_at)
+            && self.updated_at == Some(review.updated_at)
             && self.links.only(&review.labels, review.milestone)
+    }
+
+    fn archive_problem(&self, review: &Review) -> Option<&'static str> {
+        let archive = review.archive.as_ref()?;
+        if !self.complete
+            || self.base_sha.is_none()
+            || self.start_sha.is_none()
+            || self.head_sha.is_none()
+        {
+            return Some("incomplete_archived_history");
+        }
+        (self.base_sha != archive.refs.base_commit_sha
+            || self.start_sha != archive.refs.start_commit_sha
+            || self.head_sha != archive.refs.head_commit_sha
+            || self.merge_sha != archive.merge_sha
+            || self.squash_sha != archive.squash_sha
+            || self.closed_at != archive.metrics.latest_closed_at
+            || self.merged_at != archive.metrics.merged_at)
+            .then_some("archived_history_differs")
     }
 
     fn target(&self) -> Option<Target> {
@@ -91,17 +122,29 @@ struct ApprovalRow {
 pub(crate) async fn reconcile(
     db: &mut PgConnection,
     target: Uuid,
-    project: i64,
     source: &Path,
-    users: &Path,
-    projects: Option<&ProjectMap>,
+    input: &Source<'_>,
     ledger: &mut Ledger,
 ) -> Result<()> {
-    let parsed = records::users(users)
-        .and_then(|users| super::read(source, &users, project, projects, false));
+    let project = input.project;
+    let projects = input.projects;
+    let parsed = records::users(input.users)
+        .and_then(|users| super::read(source, &users, project, projects, super::History::Audit))
+        .and_then(|mut batch| {
+            if let Some(path) = input.external_diffs {
+                let versions = batch.diffs.get_or_insert_default();
+                versions.include_external(path, project)?;
+                ensure!(
+                    versions.reviews().all(|id| batch.rows.contains_key(id)),
+                    "diff manifest references a missing or unsupported review"
+                );
+            }
+            Ok(batch)
+        });
     let Some(batch) = ledger.accept(OBJECTS, parsed) else {
         return Ok(());
     };
+    let mut versions = batch.diffs.unwrap_or_default();
     ledger.add_skips(batch.skips);
     let titles = titles(db, &batch.rows).await?;
     let mut rows = reviews(db, target, project).await?;
@@ -119,7 +162,19 @@ pub(crate) async fn reconcile(
                 .target()
                 .map(|target| (target, row.matches(&review, &title, fork))),
         });
-        ledger.record(Object::MergeRequests, id, Some(&digest), receipt);
+        let problem = if batch.invalid_versions.contains(&id) {
+            Some("invalid_inline_diff_history")
+        } else if let Some(live) = &row
+            && let Some(review_id) = live.review_id
+        {
+            versions
+                .problem(db, id, review_id, review.latest_diff, &live.version_ids)
+                .await?
+                .or_else(|| live.archive_problem(&review))
+        } else {
+            None
+        };
+        ledger.record_checked(Object::MergeRequests, id, Some(&digest), receipt, problem);
         let live = row.as_ref().map(|row| (row.target(), &row.links));
         reconcile::links(
             ledger,
@@ -132,7 +187,8 @@ pub(crate) async fn reconcile(
         let texts = std::mem::take(&mut review.notes)
             .into_iter()
             .chain(std::mem::take(&mut review.diff_notes));
-        for (note_id, note) in texts {
+        for (note_id, mut note) in texts {
+            note.thread = review.threads.remove(&note_id);
             let live = notes.remove(&note_id);
             reconcile::note(ledger, Object::MergeRequestNotes, id, note_id, &note, live)?;
         }
@@ -181,13 +237,18 @@ async fn titles(db: &mut PgConnection, reviews: &BTreeMap<i64, Review>) -> Resul
 
 async fn reviews(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BTreeMap<i64, Row>> {
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT i.source_review,i.fingerprint,r.api_id,r.iid,forge_ready_title(r.title) AS ready_title,
+        "SELECT i.source_review,r.id AS review_id,i.fingerprint,r.api_id,r.iid,forge_ready_title(r.title) AS ready_title,
+                h.base_sha,h.start_sha,h.head_sha,h.merge_sha,h.squash_sha,h.closed_at,h.merged_at,
+                h.patch IS NOT NULL AND h.commits IS NOT NULL AS complete,
+                ARRAY(SELECT v.id FROM review_diff_versions v
+                      JOIN gitlab_review_external_diffs d ON d.version_id=v.id
+                      WHERE v.review_id=r.id ORDER BY v.id) AS version_ids,
                 forge_ready_title(r.title)<>r.title AS draft,r.imported_state,r.squash,
                 r.remove_source_branch,
                 (SELECT p.owner||'/'||p.name FROM review_sources s
                  JOIN projects p ON p.id=s.source_project_id
                  WHERE s.review_id=r.id AND NOT s.detached) AS fork,
-                r.description,r.author,r.source_branch,r.target_branch,r.created_at,
+                r.description,r.author,r.source_branch,r.target_branch,r.created_at,r.updated_at,
                 r.milestone_id IS NOT NULL AS has_milestone,
                 ARRAY(SELECT x.source_label FROM review_labels l
                       LEFT JOIN gitlab_label_imports x ON x.label_id=l.label_id
@@ -198,6 +259,7 @@ async fn reviews(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BT
                    AND x.source_project=i.source_project) AS milestone
          FROM gitlab_review_imports i
          LEFT JOIN reviews r ON r.id=i.review_id AND r.project_id=i.target_project
+         LEFT JOIN gitlab_review_history h ON h.review_id=r.id
          WHERE i.target_project=$1 AND i.source_project=$2",
     )
     .bind(target)
@@ -216,11 +278,13 @@ async fn notes(
     project: i64,
 ) -> Result<BTreeMap<i64, NoteRow>> {
     let rows: Vec<NoteRow> = sqlx::query_as(
-        "SELECT i.source_note,i.source_review AS source_parent,c.id,c.author,c.body,c.created_at,false AS internal,
-                c.review_id IS NOT DISTINCT FROM r.review_id AS parent_matches
+        "SELECT i.source_note,i.source_review AS source_parent,c.id,c.author,c.body,c.created_at,c.updated_at,false AS internal,
+                c.thread_id,c.position,c.original_position,t.resolved_at,t.resolved_by,
+                c.review_id IS NOT DISTINCT FROM r.review_id AND (c.thread_id IS NULL OR t.imported IS TRUE) AS parent_matches
          FROM gitlab_review_note_imports i
          JOIN gitlab_review_imports r USING (target_project,source_project,source_review)
          LEFT JOIN review_comments c ON c.id=i.comment_id
+         LEFT JOIN review_threads t ON t.review_id=c.review_id AND t.id=c.thread_id
          WHERE i.target_project=$1 AND i.source_project=$2",
     )
     .bind(target)

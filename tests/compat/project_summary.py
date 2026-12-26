@@ -54,6 +54,7 @@ def exercise(fixture, local):
     assert empty["topics"]==empty["tag_list"]==["Build Tools","git"]
     for field in ("last_activity_at","created_at"):
         assert datetime.fromisoformat(empty[field]).tzinfo is not None
+    print("CE_CASE summary.empty", flush=True)
     assert call(scope+"/star","POST",expected=201)["star_count"]==1
     call(scope+"/star","POST",expected=304)
     assert row("&starred=true")["star_count"]==1
@@ -64,20 +65,25 @@ def exercise(fixture, local):
     assert updated["topics"]==["alpha","zeta"]
     assert row("&topic=alpha")["id"]==project["id"]
     assert call("/projects?simple=true&search="+name+"&topic=missing")==[]
+    print("CE_CASE summary.stars-topics", flush=True)
     write("readme.txt",PLAIN)
     readme("readme.txt")
+    print("CE_CASE summary.plain", flush=True)
     write("README.md",MARKDOWN)
     readme("README.md")
     assert b64decode(call(scope+"/repository/files/README.md?ref=main")["content"]).decode()==MARKDOWN
+    print("CE_CASE summary.markdown", flush=True)
     call(scope+"/repository/files/README.md","DELETE",{"branch":"main","commit_message":"Keep plain README"},204)
     readme("readme.txt")
     assert b64decode(call(scope+"/repository/files/readme.txt?ref=main")["content"]).decode()==PLAIN
+    print("CE_CASE summary.fallback", flush=True)
     if local:
         # Forge publishes the activity timestamp when its durable push event is drained.
         deadline=time.monotonic()+5
         while time.monotonic()<deadline and row()["last_activity_at"]<=empty["last_activity_at"]:
             time.sleep(.1)
         assert row()["last_activity_at"]>empty["last_activity_at"]
+        print("CE_CASE summary.activity", flush=True)
 
 
 def browser_preview(env, base, fixture, local):
@@ -134,23 +140,26 @@ def browser_preview(env, base, fixture, local):
             for page in [public, member]:
                 assert page.goto(overview).status == 200
                 expect(page.get_by_text("The repository for this project is empty", exact=False).first).to_be_visible()
+            print("CE_CASE dom.empty", flush=True)
             write("readme.txt", PLAIN)
             write("README.md", MARKDOWN)
             link = readme("README.md")
-            for page in [public, member]:
+            for label, page in [("anonymous", public), ("reporter", member)]:
                 navigate(page, link, "README.md", BODY)
+                print(f"CE_CASE dom.markdown-{label}", flush=True)
             call(scope+"/repository/files/README.md","DELETE",{"branch":"main","commit_message":"Keep plain README"},204)
             link = readme("readme.txt")
             for role, page in [("signed out", public), ("reporter", member)]:
                 navigate(page, link, "readme.txt", PLAIN)
-                print("PASS README DOM for", role, "with empty, Markdown and plain text views")
+                print("CE_CASE dom.plain-" + ("anonymous" if role == "signed out" else "reporter"), flush=True)
             call(scope, "PUT", {"visibility":"private"})
             navigate(member, link, "readme.txt", PLAIN)
+            print("CE_CASE dom.private", flush=True)
             call(f"{scope}/members/{reader_id}", "DELETE", expected=204)
             for url in [overview, base + urlsplit(link).path]:
                 assert member.goto(url).status in (403, 404)
                 expect(member.locator("body")).not_to_contain_text(PLAIN)
-            print("PASS private README denied after reporter removal")
+            print("CE_CASE dom.revoked", flush=True)
         finally:
             browser.close()
 

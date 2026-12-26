@@ -21,6 +21,15 @@ PROBES = (
         "PUT /projects/:/merge_requests/:/rebase", "GET /projects/:/merge_requests/:",
         "GET /projects/:/merge_requests/:/versions", "GET /projects/:/repository/commits/:",
     )),
+    ("tests/compat/route_observations.py", "Synthetic integration client", "integrations", (
+        "PUT /projects/:/integrations/asana", "PUT /groups/:/integrations/asana",
+    )),
+    ("tests/compat/route_observations.py", "Synthetic slash-ref client", "ci_artifacts_and_variables", (
+        "GET /projects/:/jobs/artifacts/:/raw/*",
+    )),
+    ("tests/compat/route_observations.py", "Synthetic repository metadata client", "repository_history", (
+        "HEAD /projects/:/repository/files/:",
+    )),
     ("tests/server/integration_trackers.rs", "Rust issue tracker links and permissions", "integrations", (
         "POST /markdown", "PUT /groups/:/integrations/redmine", "DELETE /groups/:/integrations/:",
         "PUT /projects/:/integrations/bugzilla", "PUT /projects/:/integrations/clickup",

@@ -74,6 +74,20 @@ struct Candidate {
     imported_approval: bool,
 }
 
+impl Candidate {
+    fn review_state(&self, head: Option<&str>) -> Review {
+        if (self.imported && self.imported_approval)
+            || (head.is_some() && self.approved_sha.as_deref() == head)
+        {
+            Review::Approved
+        } else if head.is_some() && self.unapproved_sha.as_deref() == head {
+            Review::Unapproved
+        } else {
+            Review::Unreviewed
+        }
+    }
+}
+
 impl Filters {
     fn append(&self, query: &mut QueryBuilder<'_, Postgres>, scope: Scope) -> Result<()> {
         match scope {
@@ -354,15 +368,7 @@ impl Filters {
                 return Ok(false);
             }
         }
-        let state = reviewer.map(|_| {
-            if row.imported_approval || (head.is_some() && row.approved_sha == head) {
-                Review::Approved
-            } else if head.is_some() && row.unapproved_sha == head {
-                Review::Unapproved
-            } else {
-                Review::Unreviewed
-            }
-        });
+        let state = reviewer.map(|_| row.review_state(head.as_deref()));
         if self.review_state.is_some_and(|s| Some(s) != state)
             || (!states.is_empty() && !state.is_some_and(|s| states.contains(&s)))
             || state.is_some_and(|s| excludes.contains(&s))
@@ -472,4 +478,24 @@ impl Filters {
         }
         Ok(MergeRequestConnection::page(total, offset, nodes))
     }
+}
+
+#[test]
+fn historical_vote_cannot_approve_a_live_review() {
+    let mut row = Candidate {
+        project_id: Uuid::nil(),
+        id: Uuid::nil(),
+        api_id: 1,
+        source_branch: "topic".into(),
+        target_branch: "main".into(),
+        reviewer: Some("reviewer".into()),
+        approved_sha: Some("old".into()),
+        unapproved_sha: None,
+        imported: false,
+        imported_approval: true,
+    };
+    assert!(matches!(row.review_state(Some("new")), Review::Unreviewed));
+    assert!(matches!(row.review_state(Some("old")), Review::Approved));
+    row.imported = true;
+    assert!(matches!(row.review_state(None), Review::Approved));
 }

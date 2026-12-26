@@ -109,10 +109,11 @@ class Probe:
         env = dict(PATH=os.environ["PATH"], HOME=str(self.root), LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
                    GIT_SSH_VARIANT="ssh", GIT_SSH_COMMAND=shlex.join(ssh), GIT_TERMINAL_PROMPT="0")
         result = subprocess.run(["git", *args], env=env, cwd=self.root, capture_output=True, timeout=60)
+        action = args[2] if args[0] == "-C" else args[0]
         if denial:
-            assert result.returncode and denial in result.stderr, (args[0], result.stderr)
+            assert result.returncode and denial in result.stderr, (key, action, "expected denial", result.returncode)
         else:
-            assert result.returncode == 0, (args[0], result.stderr)
+            assert result.returncode == 0, (key, action, result.returncode)
         return result.stdout
 
     def exercise(self, sql):
@@ -127,13 +128,15 @@ class Probe:
         self.project = f"/api/v4/projects/{project['id']}"
         self.original = self.advertised("lab/child/demo")
         self.new_key("owner")
-        deploy = self.new_key("reader", deploy=True)
+        self.new_key("reader", deploy=True)
+        deploy = self.new_key("revoked-deploy", deploy=True)
+        expired_deploy = self.new_key("expired-deploy", deploy=True)
         revoked = self.new_key("revoked")
         expired = self.new_key("expired")
         wrong = self.root / "wrong"
         wrong.write_bytes(f"[127.0.0.1]:{self.ssh_port} ".encode() + (self.root / "reader.pub").read_bytes())
         self.git("owner", "ls-remote", self.original, pin=wrong, denial=b"Host key verification failed")
-        for key in ["owner", "reader", "revoked", "expired"]:
+        for key in ["owner", "reader", "revoked", "expired", "revoked-deploy", "expired-deploy"]:
             assert b"refs/heads/main" in self.git(key, "ls-remote", self.original)
         self.git("owner", "clone", self.original, "work")
         self.git("owner", "-C", "work", "-c", "user.name=Test", "-c", "user.email=ci@example.test",
@@ -153,21 +156,30 @@ class Probe:
         assert self.git("reader", "ls-remote", self.original) == self.git("owner", "ls-remote", self.url)
         self.api(f"{self.project}/deploy_keys/{deploy}", "DELETE", status=204)
         self.api(f"/api/v4/user/keys/{revoked}", "DELETE", status=204)
-        # Age one previously working key in the disposable database, without a clock race.
-        assert sql(f"UPDATE ssh_keys SET expires_at=now()-interval '1 day' "
-                   f"WHERE api_id={int(expired)} RETURNING 1").strip() == b"1"
+        # Age previously working keys in the disposable database, without a clock race.
+        for key_id in (expired, expired_deploy):
+            assert sql(f"UPDATE ssh_keys SET expires_at=now()-interval '1 day' "
+                       f"WHERE api_id={int(key_id)} RETURNING 1").strip() == b"1"
         self.check("renamed")
 
     def check(self, phase):
         assert self.identity() == self.fingerprint
         assert self.advertised("renamed/child/demo") == self.url
         self.request("GET", "/api/v4/projects/lab%2Fchild%2Fdemo", {"Authorization": self.auth}, status=301)
-        for key in ["reader", "revoked", "expired"]:
-            self.git(key, "ls-remote", self.url, denial=b"Permission denied")
+        self.git("owner", "ls-remote", self.url, pin=self.root / "wrong", denial=b"Host key verification failed")
         for url in (self.original, self.url):
-            self.git("owner", "-C", "work", "fetch", url, "refs/heads/permitted")
-            assert self.git("owner", "-C", "work", "rev-parse", "FETCH_HEAD").strip() == self.commit
-        print(phase, self.url, self.fingerprint, flush=True)
+            for key in ["revoked", "expired", "revoked-deploy", "expired-deploy"]:
+                self.git(key, "ls-remote", url, denial=b"Permission denied")
+            for key in ("owner", "reader"):
+                self.git(key, "-C", "work", "fetch", url, "refs/heads/permitted")
+                assert self.git(key, "-C", "work", "rev-parse", "FETCH_HEAD").strip() == self.commit
+            assert not self.git("owner", "ls-remote", url, "refs/heads/blocked", "refs/heads/readonly")
+        if phase == "restored":
+            # An existing clone already has the object. Retrieve it into a fresh client as well.
+            self.git("reader", "clone", "--single-branch", "--branch", "permitted", self.url, "recovered")
+            assert self.git("reader", "-C", "recovered", "rev-parse", "HEAD").strip() == self.commit
+            self.git("reader", "-C", "recovered", "fsck", "--full")
+        print(phase, self.url, self.fingerprint, self.commit.decode("ascii"), flush=True)
 
 
 def image_test(root):
@@ -189,6 +201,18 @@ def image_test(root):
                        *options, *args, env=env, **kwargs)
         return command
 
+    def bindings(project):
+        def published(service):
+            container = project("ps", "-q", service).decode().strip()
+            ports = run("docker", "inspect", "--format", "{{json .NetworkSettings.Ports}}", container)
+            return {name: rules for name, rules in json.loads(ports).items() if rules}
+
+        assert not published("db")
+        assert published("app") == {
+            "3030/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(http_port)}],
+            "2222/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(ssh_port)}],
+        }
+
     source = compose(name)
     target = compose(name + "-restore", "-f", override)
     up = ("up", "-d", "--no-build", "--wait", "--wait-timeout", "180")
@@ -199,6 +223,7 @@ def image_test(root):
         cleanup.callback(run, "docker", "volume", "rm", snapshot)
         cleanup.callback(source, *down)
         source(*up)
+        bindings(source)
         token = source("exec", "-T", "app", "gitcrab", "create-user", "imagecheck").strip()
         password = secrets.token_hex(24)
         source("exec", "-T", "app", "gitcrab", "set-password", "imagecheck",
@@ -209,6 +234,7 @@ def image_test(root):
         previous = source("ps", "-q", "app").strip()
         source(*up, "--no-deps", "--force-recreate", "app")
         assert previous and previous != source("ps", "-q", "app").strip()
+        bindings(source)
         probe.check("replaced")
 
         # Stop writers. Only the read-only backup crosses to the new project.
@@ -222,6 +248,7 @@ def image_test(root):
         target(*once, snapshot + ":/backup:ro", "app", "restore", "--source", "/backup/snapshot",
                "--repos", restored)
         target(*up)
+        bindings(target)
         probe.check("restored")
 
 

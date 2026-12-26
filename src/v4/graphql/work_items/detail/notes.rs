@@ -1,3 +1,4 @@
+pub(in crate::v4::graphql) mod design;
 pub(in crate::v4::graphql) mod merge_request;
 pub(in crate::v4::graphql) mod wiki;
 use crate::{
@@ -15,6 +16,7 @@ use async_graphql::{
     connection::{CursorType, Edge, EmptyFields, OpaqueCursor, PageInfo},
 };
 use serde::Deserialize;
+use std::sync::Arc;
 
 use super::{WidgetType, awards::AwardEmojiConnection, readable_path};
 
@@ -180,6 +182,7 @@ fn discussion_object(
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(WorkItemDiscussion {
+        design_id: None,
         id: ID(format!("gid://gitlab/Discussion/{}", group.id)),
         resolved: group.resolved.unwrap_or(false),
         resolvable: group.resolvable,
@@ -361,8 +364,10 @@ struct NoteAuthor {
 }
 
 #[derive(SimpleObject)]
-#[graphql(name = "Discussion")]
+#[graphql(name = "Discussion", complex)]
 struct WorkItemDiscussion {
+    #[graphql(skip)]
+    design_id: Option<i64>,
     id: ID,
     resolved: bool,
     resolvable: bool,
@@ -371,6 +376,18 @@ struct WorkItemDiscussion {
     resolved_at: Option<Time>,
     user_permissions: DiscussionPermissions,
     notes: NoteConnection,
+}
+
+#[ComplexObject]
+impl WorkItemDiscussion {
+    async fn noteable(&self, ctx: &Context<'_>) -> Result<Option<super::designs::Design>> {
+        match self.design_id {
+            Some(id) => super::designs::Design::find(ctx.data::<ApiRequest>()?, id, None)
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
+    }
 }
 
 #[derive(SimpleObject)]
@@ -460,7 +477,7 @@ pub(in crate::v4::graphql) struct WorkItemNote {
     award_emoji: AwardEmojiConnection,
     user_permissions: NotePermissions,
     system_note_metadata: Option<SystemNoteMetadata>,
-    discussion: Option<Box<WorkItemDiscussion>>,
+    discussion: Option<Arc<WorkItemDiscussion>>,
 }
 
 #[derive(SimpleObject)]
@@ -482,6 +499,7 @@ pub(super) enum Target {
     Item(i64),
     MergeRequest(i64),
     Wiki(i64),
+    Design(i64),
     Note(i64),
 }
 
@@ -493,6 +511,7 @@ impl Target {
             "WorkItem" => Some(Self::Item(id)),
             "MergeRequest" => Some(Self::MergeRequest(id)),
             "WikiPage::Meta" => Some(Self::Wiki(id)),
+            "DesignManagement::Design" => Some(Self::Design(id)),
             "Note" => Some(Self::Note(id)),
             _ => None,
         }
@@ -503,6 +522,7 @@ impl Target {
             Self::Item(id) => ("WorkItem", id),
             Self::MergeRequest(id) => ("MergeRequest", id),
             Self::Wiki(id) => ("WikiPage::Meta", id),
+            Self::Design(id) => ("DesignManagement::Design", id),
             Self::Note(id) => ("Note", id),
         };
         Value::String(format!("gid://gitlab/{kind}/{id}"))
@@ -564,6 +584,7 @@ pub(in crate::v4::graphql) async fn create(
                 .map_err(graphql_error);
         }
         Target::Wiki(page) => return wiki::create(request, page, input).await,
+        Target::Design(id) => return design::reply(request, id, input).await,
         Target::Note(_) => return Err(Error::new(DENIED)),
     };
     let (project, iid) = readable_path(request, id)
@@ -600,7 +621,7 @@ pub(in crate::v4::graphql) async fn create(
         .map_err(graphql_error)?;
     let mut note = note_object(request, &issue, &project, iid, row, tracker.as_ref());
     let discussion = discussion_object(request, &issue, &project, iid, group, tracker.as_ref())?;
-    note.discussion = Some(Box::new(discussion));
+    note.discussion = Some(Arc::new(discussion));
     Ok(CreateNotePayload {
         note: Some(note),
         quick_actions_status: None,
@@ -665,6 +686,9 @@ pub(in crate::v4::graphql) async fn update(
     input: UpdateNoteInput,
 ) -> Result<UpdateNotePayload> {
     let request = ctx.data::<ApiRequest>()?;
+    if let Some(id) = design::note_design(request, input.id.0).await? {
+        return design::update(request, id, input).await;
+    }
     if let Some(page) = wiki::note_page(request, input.id.0).await? {
         return wiki::update(request, page, input).await;
     }
@@ -730,6 +754,9 @@ pub(in crate::v4::graphql) async fn destroy(
     input: DestroyNoteInput,
 ) -> Result<DestroyNotePayload> {
     let request = ctx.data::<ApiRequest>()?;
+    if let Some(id) = design::note_design(request, input.id.0).await? {
+        return design::destroy(request, id, input).await;
+    }
     if let Some(page) = wiki::note_page(request, input.id.0).await? {
         return wiki::destroy(request, page, input).await;
     }
@@ -784,6 +811,9 @@ pub(in crate::v4::graphql) async fn resolve(
     let req = ctx.data::<ApiRequest>()?;
     let id = &input.id.0;
     let discussion = match id.strip_prefix("gid://gitlab/Discussion/") {
+        Some(thread) if thread.starts_with("design-") => {
+            design::resolve(req, id, input.resolve).await?
+        }
         Some(thread) if thread.len() == 40 && thread.bytes().all(|b| b.is_ascii_hexdigit()) => {
             merge_request::resolve(req, thread, input.resolve)
                 .await

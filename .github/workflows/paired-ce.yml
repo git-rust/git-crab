@@ -1,0 +1,65 @@
+name: Isolated CE compatibility profiles
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [readme, rebase, diff, graphql, ce.paired_lfs, ce.route_observations]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check lab evidence handling offline
+        run: |
+          python3 -B deploy/test-rollback-evidence.py
+          python3 -B deploy/test-ce-profiles.py
+          python3 -B scripts/compat.py check
+          python3 -B tests/compat/test_route_inventory.py
+          python3 -B tests/compat/test_route_observations.py
+      - name: Build this checkout's locked candidate
+        run: cargo build --locked --package forge-server --bin forge-server
+      - name: Prepare the Rust integration test binary
+        if: matrix.profile == 'rebase' || matrix.profile == 'diff' || matrix.profile == 'graphql'
+        run: cargo test --locked --package forge-server --test server --no-run
+      - name: Prepare Chromium for the README contract
+        if: matrix.profile == 'readme'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/preview"
+          "$RUNNER_TEMP/preview/bin/python" -m pip install playwright==1.56.0
+          "$RUNNER_TEMP/preview/bin/python" -m playwright install --with-deps chromium
+          echo "$RUNNER_TEMP/preview/bin" >> "$GITHUB_PATH"
+      - name: Prepare pinned browser documents before starting the lab
+        if: matrix.profile == 'graphql'
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/paired-graphql"
+          pin=1d622aeef067af01274e9569ac3760c8c15c7e1d
+          mkdir -m700 "$work"
+          npm install --prefix "$work" --ignore-scripts --no-audit --no-fund --save-exact graphql@16.11.0
+          git init -q "$work/source"
+          git -C "$work/source" remote add origin https://gitlab.com/gitlab-org/gitlab-foss.git
+          git -C "$work/source" fetch --no-tags --depth=1 --filter=blob:none origin "$pin"
+          git -C "$work/source" sparse-checkout set --no-cone '*.graphql'
+          git -C "$work/source" checkout --detach "$pin"
+          test "$(git -C "$work/source" rev-parse HEAD)" = "$pin"
+          git -C "$work/source" remote remove origin
+      - name: Compare both sides and verify isolated cleanup
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          python3 -B deploy/ce_profiles.py "$PROFILE"

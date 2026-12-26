@@ -1,0 +1,5 @@
+[
+  ["asana", "api_key", "restrict_to_branch", "main, feature"],
+  ["assembla", "token", "subdomain", "team"],
+  ["pivotaltracker", "token", "restrict_to_branch", "main"]
+]

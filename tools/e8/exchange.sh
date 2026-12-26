@@ -284,6 +284,19 @@ e8_trace_hashes() {
     local project job digest witness=
     target ce
     project=$(jq -er '.projects.ci | tonumber' "$E7_ROOT/manifest.json")
+    local expiring
+    expiring=$(docker exec -i "$E7_CE_CONTAINER" gitlab-psql -XqAt -v ON_ERROR_STOP=1 \
+        -d gitlabhq_production -v project="$project" <<'SQL'
+SELECT EXISTS(SELECT FROM p_ci_job_artifacts
+    WHERE project_id=:'project' AND file_type IN (1,4) AND expire_at IS NOT NULL);
+SQL
+    )
+    if [[ $expiring == t ]]; then
+        docker exec -i "$E7_CE_CONTAINER" gitlab-rails runner - \
+            < scripts/export-ci-artifact-locks.rb > "$E7_ROOT/artifact-locks.json"
+    else
+        [[ $expiring == f ]]
+    fi
     e8_api 200 owner GET "$project/jobs?per_page=100"
     jq -er 'select(length>0 and length<100 and all(.[]; .status=="success")) | .[].id' \
         "$E7_ROOT/response" > "$E7_ROOT/trace-jobs"
@@ -301,6 +314,7 @@ e8_export() {
     local source=$E8_CHECKPOINT/ce projects ui user registry ci
     mkdir "$source"
     cp "$E7_RUN/ce/traces.sha256" "$source/"
+    if [[ -f $E7_RUN/ce/artifact-locks.json ]]; then cp "$E7_RUN/ce/artifact-locks.json" "$source/"; fi
     projects=$(jq -er '.projects | [ .[] | tonumber ] | join(",")' "$E7_RUN/ce/manifest.json")
     ui=$(jq -er '.projects.ui|tonumber' "$E7_RUN/ce/manifest.json")
     ci=$(jq -er '.projects.ci|tonumber' "$E7_RUN/ce/manifest.json")

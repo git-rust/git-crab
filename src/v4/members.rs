@@ -64,6 +64,7 @@ struct Member {
     username: String,
     name: String,
     access_level: i32,
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
     expires_at: Option<chrono::NaiveDate>,
 }
 impl Member {
@@ -71,6 +72,10 @@ impl Member {
         let mut member = super::profiles::basic(app, self.id, &self.username);
         member["name"] = json!(self.name);
         member["access_level"] = json!(self.access_level);
+        if let Some(created) = self.created_at {
+            member["created_at"] =
+                json!(created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        }
         member["expires_at"] = json!(self.expires_at);
         member
     }
@@ -83,6 +88,17 @@ pub(super) struct List {
 }
 const FROM: &str = "FROM project_membership p JOIN accounts a ON a.username=p.actor WHERE p.id=$1";
 const ACCOUNT: &str = "a.api_id AS id,a.username,coalesce(a.display_name,a.username) AS name";
+// CE prefers the direct membership even when a group grants higher access.
+// Personal owners and share-only access have no matching membership here.
+const CREATED_AT: &str = "CASE WHEN p.direct_level IS NOT NULL THEN
+    (SELECT m.created_at FROM members m WHERE m.project_id=p.id AND m.username=p.actor
+     AND forge_project_member_level(m.role)=p.direct_level AND forge_membership_active(m.expires_at))
+    ELSE
+    (SELECT g.created_at FROM namespaces n JOIN group_members g ON g.namespace_id=ANY(n.traversal_ids)
+     WHERE n.id=p.namespace_id AND n.kind='group' AND g.username=p.actor
+       AND g.access_level=p.group_level AND forge_membership_active(g.expires_at)
+     ORDER BY (g.namespace_id=n.id) DESC,g.expires_at DESC NULLS FIRST,g.created_at LIMIT 1)
+    END AS created_at";
 pub(super) async fn list(
     State(app): State<App>,
     axum::Extension(scope): axum::Extension<Inherited>,
@@ -109,7 +125,7 @@ pub(super) async fn list(
         .await
         .map_err(internal)?;
     let members: Vec<Member> = sqlx::query_as(&format!(
-        "SELECT {ACCOUNT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at {filter}
+        "SELECT {ACCOUNT},{CREATED_AT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at {filter}
         ORDER BY a.username LIMIT $3 OFFSET $4"
     ))
     .bind(project.id)
@@ -140,7 +156,7 @@ pub(super) async fn get(
     let level = scope.level();
     let all = scope.0;
     let member: Member = sqlx::query_as(&format!(
-        "SELECT {ACCOUNT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at {FROM} AND {level} IS NOT NULL AND a.api_id=$2"
+        "SELECT {ACCOUNT},{CREATED_AT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at {FROM} AND {level} IS NOT NULL AND a.api_id=$2"
     ))
     .bind(project.id)
     .bind(user)
@@ -330,7 +346,7 @@ async fn modify(
         None
     } else {
         let row: Member = sqlx::query_as(&format!(
-            "SELECT {ACCOUNT},m.expires_at,forge_project_member_level(m.role) AS access_level
+            "SELECT {ACCOUNT},m.created_at,m.expires_at,forge_project_member_level(m.role) AS access_level
              FROM members m JOIN accounts a ON a.username=m.username WHERE m.project_id=$1 AND a.api_id=$2"
         ))
         .bind(ctx.project.id)

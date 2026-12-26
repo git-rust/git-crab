@@ -84,6 +84,10 @@ impl Key {
 
     /// Verify existing encrypted imports without initializing a missing key or database binding.
     pub(crate) async fn verify_existing(root: &Path, db: &PgPool) -> Result<()> {
+        Self::load_existing(root, db).await.map(|_| ())
+    }
+
+    pub(crate) async fn load_existing(root: &Path, db: &PgPool) -> Result<Self> {
         let bytes =
             Self::read_bytes(&root.join(KEY_FILE)).context("read existing CI variable key")?;
         let expected: Vec<u8> =
@@ -95,7 +99,7 @@ impl Key {
             expected.as_slice() == Sha256::digest(bytes).as_slice(),
             "CI variable key does not match this database"
         );
-        Ok(())
+        Self::from_bytes(&bytes)
     }
 
     fn read_bytes(path: &Path) -> Result<[u8; 32]> {
