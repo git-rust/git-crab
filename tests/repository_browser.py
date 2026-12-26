@@ -193,7 +193,8 @@ def exercise(root):
             expect.set_options(timeout=20000)
             browser = pw.chromium.launch(executable_path=os.environ["CHROMIUM"])
             topic_links(browser, project)
-            page = browser.new_page(locale="en-US")
+            context = browser.new_context(locale="en-US")
+            page = context.new_page()
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.goto(url)
@@ -406,6 +407,7 @@ def exercise(root):
                 expect(tab.get_by_test_id("file-tree-table")).to_have_count(0)
                 assert requests.get(private_blob, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
             assert not errors, errors
+            context.close()
             browser.close()
 
 
