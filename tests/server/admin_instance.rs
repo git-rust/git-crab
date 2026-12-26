@@ -83,6 +83,11 @@ fn self_color_scheme_captures_the_instance_default_on_creation() {
     assert_eq!(entries[0]["id"], account["id"]);
     assert!(detail.get("color_scheme_id").is_none());
     assert!(entries[0].get("color_scheme_id").is_none());
+    sql(
+        &db,
+        "UPDATE accounts SET color_scheme_id=NULL WHERE username='reader'",
+    );
+    assert!(read(&reader).get("color_scheme_id").is_none());
 }
 
 #[test]
@@ -851,4 +856,105 @@ fn worker_status_bounds_unconfirmed_mail_and_recovers_from_a_sampling_timeout() 
     let restarted = api(&base, STATUS, &admin, "GET", None, 200);
     assert_eq!(restarted["queues"]["mail"]["uncertain"], 1001);
     assert_eq!(restarted["queues"]["mail"]["state"], "reconcile");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn current_user_exposes_the_account_confirmation_instant_after_provisioning() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "operator");
+    let other = auth_for(&db, "observer");
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=6",
+    );
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    let (_app, base) = serve(db.forge(), root.path());
+    let created = api(
+        &base,
+        USERS,
+        &admin,
+        "POST",
+        Some(json!({
+            "username":"fixture","name":"Fixture User","email":"fixture@example.invalid",
+            "force_random_password":true,"skip_confirmation":true
+        })),
+        201,
+    );
+    let path = format!("{USERS}/{}", created["id"]);
+    let issued = api(
+        &base,
+        &format!("{path}/personal_access_tokens"),
+        &admin,
+        "POST",
+        Some(json!({"name":"profile","scopes":["api"]})),
+        201,
+    );
+    let mut credential = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        credential,
+        "Private-Token: {}",
+        issued["token"].as_str().unwrap()
+    )
+    .unwrap();
+    let current = || api(&base, "/api/v4/user", &credential, "GET", None, 200);
+    let saved = sql(
+        &db,
+        "SELECT to_char(account_confirmed_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') FROM accounts WHERE username='fixture'",
+    );
+    assert!(!saved.trim().is_empty());
+    let initial = current();
+    assert_eq!(initial["confirmed_at"], saved.trim());
+    assert_eq!(initial["color_scheme_id"], 6);
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=1",
+    );
+    api(
+        &base,
+        &path,
+        &admin,
+        "PUT",
+        Some(json!({"name":"Renamed Fixture"})),
+        200,
+    );
+    let edited = current();
+    assert_eq!(edited["name"], "Renamed Fixture");
+    assert_eq!(edited["color_scheme_id"], 6);
+    assert_eq!(initial.get("current_sign_in_at"), Some(&json!(null)));
+    assert_eq!(initial.get("last_sign_in_at"), Some(&json!(null)));
+    assert!(
+        api(&base, &path, &other, "GET", None, 200)
+            .get("confirmed_at")
+            .is_none()
+    );
+    assert!(
+        api(
+            &base,
+            "/api/v4/users?username=fixture",
+            &other,
+            "GET",
+            None,
+            200
+        )[0]
+        .get("confirmed_at")
+        .is_none()
+    );
+    // Changing the verification time of a particular email is not a new account confirmation.
+    sql(
+        &db,
+        "UPDATE accounts SET primary_email_verified_at=TIMESTAMPTZ '2022-01-02 03:04:05+02' WHERE username='fixture'",
+    );
+    assert_eq!(current()["confirmed_at"], saved.trim());
+    sql(
+        &db,
+        "UPDATE accounts SET account_confirmed_at=TIMESTAMPTZ '2024-01-02 03:04:05.123987+02' WHERE username='fixture'",
+    );
+    assert_eq!(current()["confirmed_at"], "2024-01-02T01:04:05.123Z");
+    sql(
+        &db,
+        "UPDATE accounts SET account_confirmed_at=NULL WHERE username='fixture'",
+    );
+    assert!(current().get("confirmed_at").is_none());
 }

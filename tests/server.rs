@@ -50,6 +50,8 @@ mod commit_api;
 mod commit_statuses;
 #[path = "server/compare_export.rs"]
 mod compare_export;
+#[path = "server/current_sign_in.rs"]
+mod current_sign_in;
 #[path = "server/deploy_keys.rs"]
 mod deploy_keys;
 #[path = "server/discussion_rest.rs"]

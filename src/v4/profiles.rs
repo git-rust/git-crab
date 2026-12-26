@@ -275,12 +275,15 @@ fn local_time(timezone: Option<&str>, now: DateTime<Utc>) -> Option<String> {
 struct CurrentAccount {
     api_id: i64,
     created_at: DateTime<Utc>,
+    current_sign_in_at: Option<DateTime<Utc>>,
     name: String,
     primary_email: Option<String>,
+    account_confirmed_at: Option<DateTime<Utc>>,
     selected_commit_email: Option<String>,
     public_email: Option<String>,
     instance_admin: bool,
     resource_bot: bool,
+    imported: bool,
     projects_limit: i32,
     color_scheme_id: Option<i64>,
     can_create_group: bool,
@@ -288,6 +291,8 @@ struct CurrentAccount {
     external: Option<bool>,
     use_primary_commit_email: bool,
     profile_details: Option<SqlJson<Profile>>,
+    last_sign_in_at: Option<DateTime<Utc>>,
+    sign_ins_tracked_from_creation: bool,
 }
 
 pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebResult<Json<Value>> {
@@ -298,8 +303,10 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
             _ => error,
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
-        "SELECT api_id,created_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
-                {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,color_scheme_id,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details
+        "SELECT api_id,created_at,current_sign_in_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
+                {PUBLIC_EMAIL} AS public_email,account_confirmed_at,instance_admin,resource_bot,projects_limit,color_scheme_id,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details,
+                EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1) AS imported,
+                last_sign_in_at,sign_ins_tracked_from_creation
          FROM accounts u WHERE username=$1"
     ))
     .bind(&actor)
@@ -317,6 +324,35 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     }
     if let Some(scheme) = account.color_scheme_id {
         user["color_scheme_id"] = json!(scheme);
+    }
+    // Previous installations and imported accounts may lack an account confirmation event.
+    if let Some(confirmed) = account.account_confirmed_at {
+        user["confirmed_at"] = json!(confirmed.to_rfc3339_opts(SecondsFormat::Millis, true));
+    }
+    // Imported snapshots do not include prior sign-ins.
+    if !account.imported || account.current_sign_in_at.is_some() {
+        user["current_sign_in_at"] = json!(
+            account
+                .current_sign_in_at
+                .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))
+        );
+    }
+    // Unknown histories stay absent until a real prior sign-in is available.
+    if account.last_sign_in_at.is_some()
+        || (account.sign_ins_tracked_from_creation
+            && !account.imported
+            && account.current_sign_in_at.is_none())
+    {
+        user["last_sign_in_at"] = json!(
+            account
+                .last_sign_in_at
+                .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))
+        );
+    }
+    // Native accounts have no linked login providers. CE exports omit these
+    // associations, so leave their status unknown for every imported mapping.
+    if !account.imported && !account.resource_bot {
+        user["identities"] = json!([]);
     }
     user["bot"] = Value::Bool(account.resource_bot);
     user["projects_limit"] = json!(account.projects_limit);
