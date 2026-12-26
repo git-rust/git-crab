@@ -1,3 +1,4 @@
+mod preflight;
 mod variables;
 
 use crate::{
@@ -39,6 +40,9 @@ pub struct CiHistoryOptions {
     /// Keep original numeric pipeline and job URLs on a target with free IDs.
     #[arg(long)]
     preserve_source_ids: bool,
+    /// Report all blockers and skipped records without changing the target.
+    #[arg(long)]
+    pub(crate) preflight: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -187,113 +191,9 @@ impl Pipeline {
         }
     }
 
-    fn validate(&self, source_project: i64, report: &mut Report) -> Result<()> {
-        ensure!(
-            self.project_id == source_project
-                && self.partition_id > 0
-                && self.id > 0
-                && (1..i64::MAX).contains(&self.iid)
-                && self.user_id > 0,
-            "invalid or differently scoped source pipeline identity"
-        );
-        let source = self.source_name()?;
-        ensure!(
-            !self.tag
-                && terminal(&self.status)
-                && self.trigger_id.is_none()
-                && self.merge_request_id.is_none(),
-            "only terminal pipelines on branches are supported"
-        );
-        ensure!(
-            self.parent.is_some() == (source == "parent_pipeline"),
-            "only a child pipeline can reference a parent, and it must have one"
-        );
-        ensure!(
-            self.pipeline_schedule_id.is_some() == (source == "schedule")
-                && self.pipeline_schedule_id.is_none_or(|id| id > 0),
-            "only scheduled history can reference a source schedule, and it must have one"
-        );
-        ensure!(
-            label(&self.reference)
-                && matches!(self.sha.len(), 40 | 64)
-                && lower_hex(&self.sha, self.sha.len())
-                && self
-                    .before_sha
-                    .as_deref()
-                    .is_none_or(|sha| lower_hex(sha, self.sha.len())),
-            "invalid source branch or commit"
-        );
-        ensure!(
-            self.updated_at >= self.created_at
-                && self.finished_at >= self.created_at
-                && self
-                    .started_at
-                    .is_none_or(|start| start >= self.created_at && start <= self.finished_at)
-                && !self.jobs.is_empty(),
-            "invalid source pipeline chronology or missing jobs"
-        );
-        let mut job_ids = BTreeSet::new();
-        let mut names = BTreeSet::new();
-        let mut artifact_ids = BTreeSet::new();
-        for job in &self.jobs {
-            ensure!(
-                job.id > 0
-                    && job_ids.insert(job.id)
-                    && names.insert(job.name.as_str())
-                    && label(&job.name)
-                    && label(&job.stage)
-                    && job.stage_index >= 0,
-                "invalid or duplicate source job identity"
-            );
-            ensure!(
-                matches!(job.kind.as_str(), "Ci::Build" | "Ci::Bridge")
-                    && (job.kind == "Ci::Bridge") == job.trigger.is_some()
-                    && terminal(&job.status)
-                    && job.user_id == self.user_id
-                    && job.reference == self.reference
-                    && !job.tag
-                    && !job.retried
-                    && job.erased_at.is_none()
-                    && job.failure_reason.is_none()
-                    && matches!(job.when.as_str(), "on_success" | "on_failure" | "always"),
-                "unsupported source job type, state, actor or failure reason"
-            );
-            if let Some(trigger) = &job.trigger {
-                ensure!(
-                    self.parent.is_none() && job.runner_id.is_none() && job.artifacts.is_empty(),
-                    "a historical bridge must be a root job without a runner or artifacts"
-                );
-                crate::ci::historical_child_include(&trigger.include.local)?;
-            }
-            ensure!(
-                job.finished_at >= job.created_at
-                    && job
-                        .queued_at
-                        .is_none_or(|queued| queued >= job.created_at && queued <= job.finished_at)
-                    && job
-                        .started_at
-                        .is_none_or(|start| start >= job.created_at && start <= job.finished_at),
-                "invalid source job chronology"
-            );
-            let mut types = BTreeSet::new();
-            for artifact in &job.artifacts {
-                ensure!(
-                    artifact.id > 0
-                        && artifact_ids.insert(artifact.id)
-                        && types.insert(artifact.kind),
-                    "invalid or ambiguous source artifact identity"
-                );
-                artifact.validate()?;
-                if artifact.kind == 2 {
-                    report.skipped_metadata += 1;
-                }
-            }
-        }
-        Ok(())
-    }
-
     async fn verify_git(&self, repo: &Path) -> Result<()> {
-        let reference = format!("refs/heads/{}", self.reference);
+        let namespace = if self.tag { "tags" } else { "heads" };
+        let reference = format!("refs/{namespace}/{}", self.reference);
         ensure!(
             git()
                 .args(["check-ref-format", reference.as_str()])
@@ -301,7 +201,7 @@ impl Pipeline {
                 .await?
                 .status
                 .success(),
-            "invalid source branch ref"
+            "invalid source ref"
         );
         let object = git()
             .arg("--git-dir")
@@ -313,17 +213,38 @@ impl Pipeline {
             object.status.success() && object.stdout == b"commit\n",
             "source pipeline commit is absent"
         );
-        ensure!(
-            git()
+        if self.tag {
+            // An ancestor is insufficient for a tag. Peel annotated tags, and never
+            // resolve against a same-named branch.
+            let output = git()
                 .arg("--git-dir")
                 .arg(repo)
-                .args(["merge-base", "--is-ancestor", &self.sha, &reference])
+                .args([
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    &format!("{reference}^{{commit}}"),
+                ])
                 .output()
-                .await?
-                .status
-                .success(),
-            "source pipeline commit is not reachable from the imported branch"
-        );
+                .await?;
+            ensure!(
+                output.status.success()
+                    && output.stdout.strip_suffix(b"\n") == Some(self.sha.as_bytes()),
+                "source pipeline tag is missing or moved"
+            );
+        } else {
+            ensure!(
+                git()
+                    .arg("--git-dir")
+                    .arg(repo)
+                    .args(["merge-base", "--is-ancestor", &self.sha, &reference])
+                    .output()
+                    .await?
+                    .status
+                    .success(),
+                "source pipeline commit is not reachable from the imported branch"
+            );
+        }
         for trigger in self.jobs.iter().filter_map(|job| job.trigger.as_ref()) {
             let object = format!("{}:{}", self.sha, trigger.include.local);
             let output = git()
@@ -348,34 +269,6 @@ impl Artifact {
             4 => Some("junit"),
             _ => None,
         }
-    }
-
-    fn validate(&self) -> Result<()> {
-        ensure!(
-            self.store == 1
-                && self.accessibility == 0
-                && label(&self.filename)
-                && !self.filename.contains(['/', '\\'])
-                && !matches!(self.filename.as_str(), "." | "..")
-                && lower_hex(&self.sha256, 64),
-            "unsupported artifact storage, access or metadata for source file {}",
-            self.id
-        );
-        ensure!(
-            match self.kind {
-                1 => self.format == Some(2) && self.size <= ZIP_LIMIT,
-                2 => self.format == Some(3),
-                4 => self.format == Some(3) && self.size <= ZIP_LIMIT,
-                3 =>
-                    matches!(self.format, None | Some(1))
-                        && self.size <= TRACE_LIMIT
-                        && self.expires_at.is_none(),
-                _ => false,
-            },
-            "unsupported format, type or size for source artifact {}",
-            self.id
-        );
-        Ok(())
     }
 
     fn bytes(&self, directory: &File) -> Result<Vec<u8>> {
@@ -521,6 +414,9 @@ async fn import_pipeline(
     .fetch_optional(&mut *db)
     .await?;
     if let Some(receipt) = receipt {
+        if pipeline.tag {
+            pipeline.verify_git(repo).await?;
+        }
         ensure!(
             receipt.source_digest == digest,
             "source pipeline snapshot changed"
@@ -602,10 +498,10 @@ async fn import_pipeline(
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO ci_pipelines
          (id,iid,project_id,checkout_id,source,sha,before_sha,branch,actor,status,created_at,updated_at,
-          protected_ref,schedule_id,child_depth,imported_history)
+          protected_ref,schedule_id,child_depth,imported_history,tag,history_started_at,history_finished_at)
          OVERRIDING SYSTEM VALUE
          VALUES(coalesce($15,nextval('ci_pipelines_id_seq')),
-                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true)
+                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,$16,$17,$18)
          RETURNING id",
     )
     .bind(pipeline.iid)
@@ -623,6 +519,9 @@ async fn import_pipeline(
     .bind(schedule_id)
     .bind(i16::from(pipeline.parent.is_some()))
     .bind(options.preserve_source_ids.then_some(pipeline.id))
+    .bind(pipeline.tag)
+    .bind(pipeline.started_at)
+    .bind(pipeline.finished_at)
     .fetch_one(&mut *db)
     .await
     .map_err(|error| conflicting_id(error, "ci_pipelines_pkey", "pipeline", pipeline.id))
@@ -659,61 +558,6 @@ struct ChildEdge {
     parent_iid: i64,
     bridge_id: i64,
     child_iid: i64,
-}
-
-fn child_edges(
-    pipelines: &BTreeMap<i64, Pipeline>,
-    identities: &BTreeMap<(i64, i64), i64>,
-) -> Result<Vec<ChildEdge>> {
-    let mut linked_parents = BTreeMap::new();
-    let mut edges = Vec::new();
-    for child in pipelines.values() {
-        let Some(link) = &child.parent else { continue };
-        let parent_iid = *identities
-            .get(&(link.partition_id, link.id))
-            .context("historical child parent must be in the same source snapshot")?;
-        let root = &pipelines[&parent_iid];
-        ensure!(
-            root.parent.is_none()
-                && root.iid < child.iid
-                && root.project_id == child.project_id
-                && root.reference == child.reference
-                && root.sha == child.sha
-                && root.before_sha == child.before_sha,
-            "historical child must share its root project's branch and commit"
-        );
-        ensure!(
-            root.jobs
-                .iter()
-                .any(|job| job.id == link.bridge_id && job.trigger.is_some())
-                && linked_parents.insert(parent_iid, link.bridge_id).is_none(),
-            "a historical root must have one matching bridge and child"
-        );
-        edges.push(ChildEdge {
-            parent_iid,
-            bridge_id: link.bridge_id,
-            child_iid: child.iid,
-        });
-    }
-    let mut scoped_jobs = BTreeSet::new();
-    for pipeline in pipelines.values() {
-        if linked_parents.contains_key(&pipeline.iid) || pipeline.parent.is_some() {
-            ensure!(
-                pipeline
-                    .jobs
-                    .iter()
-                    .all(|job| scoped_jobs.insert((pipeline.partition_id, job.id))),
-                "duplicate source job identity in the historical topology"
-            );
-        }
-        for bridge in pipeline.jobs.iter().filter(|job| job.trigger.is_some()) {
-            ensure!(
-                linked_parents.get(&pipeline.iid) == Some(&bridge.id),
-                "historical bridge is missing its child in the source snapshot"
-            );
-        }
-    }
-    Ok(edges)
 }
 
 async fn link_child(
@@ -775,65 +619,49 @@ async fn link_child(
     Ok(())
 }
 
+async fn target(
+    db: &mut PgConnection,
+    options: &CiHistoryOptions,
+    lock: bool,
+) -> Result<Option<Uuid>> {
+    let query = "SELECT p.id FROM projects p
+         JOIN gitlab_repository_import_projects r ON r.target_project=p.id
+         WHERE p.owner=$1 AND p.name=$2 AND p.ready AND p.visibility='private' AND NOT p.archived
+           AND p.deletion_marked_at IS NULL AND r.source_instance=$3 AND r.source_id=$4";
+    let query = if lock {
+        format!("{query} FOR NO KEY UPDATE OF p")
+    } else {
+        query.to_owned()
+    };
+    Ok(sqlx::query_scalar(&query)
+        .bind(&options.target.owner)
+        .bind(&options.target.name)
+        .bind(&options.source_instance)
+        .bind(options.target.source_project)
+        .fetch_optional(db)
+        .await?)
+}
+
 pub async fn run(db: &PgPool, options: CiHistoryOptions) -> Result<()> {
     import_export::validate_source_instance(&options.source_instance)?;
-    let mut report = Report::default();
-    let mut pipelines = BTreeMap::new();
-    let mut identities = BTreeMap::new();
-    let mut pipeline_ids = BTreeSet::new();
-    let mut job_ids = BTreeSet::new();
-    import_export::read_rows(&options.target.source, |line, _| {
-        let pipeline: Pipeline = serde_json::from_slice(line)?;
-        pipeline.validate(options.target.source_project, &mut report)?;
-        if options.preserve_source_ids {
-            ensure!(
-                pipeline.id < i64::MAX && pipeline_ids.insert(pipeline.id),
-                "duplicate or exhausted source pipeline ID {}",
-                pipeline.id
-            );
-            for job in &pipeline.jobs {
-                ensure!(
-                    job.id < i64::MAX && job_ids.insert(job.id),
-                    "duplicate or exhausted source job ID {}",
-                    job.id
-                );
-            }
-        }
-        ensure!(
-            identities
-                .insert((pipeline.partition_id, pipeline.id), pipeline.iid)
-                .is_none()
-                && pipelines.insert(pipeline.iid, pipeline).is_none(),
-            "duplicate source pipeline or IID"
-        );
-        Ok(())
-    })?;
-    ensure!(
-        !pipelines.is_empty(),
-        "source snapshot contains no pipelines"
-    );
-    let edges = child_edges(&pipelines, &identities)?;
-    let variable_snapshots = options
-        .variables_snapshot
-        .as_deref()
-        .map(variables::read)
-        .transpose()?
-        .unwrap_or_default();
-    for (identity, snapshot) in &variable_snapshots {
-        let iid = identities
-            .get(identity)
-            .context("variable snapshot has no pipeline in the same import")?;
-        let pipeline = &pipelines[iid];
-        ensure!(
-            snapshot.project_id == pipeline.project_id && snapshot.sha == pipeline.sha,
-            "variable snapshot has a different source project or Git commit"
-        );
-    }
-    let directory = File::options()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(&options.files)
-        .context("open staged CI artifact directory")?;
+    let Some(batch) = preflight::inspect(db, &options).await? else {
+        return Ok(());
+    };
+    let preflight::Batch {
+        pipelines,
+        identities,
+        pipeline_ids,
+        job_ids,
+        edges,
+        variable_snapshots,
+        directory,
+        skipped_metadata,
+    } = batch;
+    let directory = directory.context("missing artifact directory")?;
+    let mut report = Report {
+        skipped_metadata,
+        ..Report::default()
+    };
     let mut tx = db.begin().await?;
     if options.preserve_source_ids {
         // The lock excludes inserts while the preserved identities and sequences are updated.
@@ -843,20 +671,7 @@ pub async fn run(db: &PgPool, options: CiHistoryOptions) -> Result<()> {
         .execute(&mut *tx)
         .await?;
     }
-    let project: Uuid = sqlx::query_scalar(
-        "SELECT p.id FROM projects p
-         JOIN gitlab_repository_import_projects r ON r.target_project=p.id
-         WHERE p.owner=$1 AND p.name=$2 AND p.ready AND p.visibility='private' AND NOT p.archived
-           AND p.deletion_marked_at IS NULL AND r.source_instance=$3 AND r.source_id=$4
-         FOR NO KEY UPDATE OF p",
-    )
-    .bind(&options.target.owner)
-    .bind(&options.target.name)
-    .bind(&options.source_instance)
-    .bind(options.target.source_project)
-    .fetch_optional(&mut *tx)
-    .await?
-    .context(
+    let project = target(&mut tx, &options, true).await?.context(
         "ready private writable target does not have the requested repository import receipt",
     )?;
     if options.preserve_source_ids {

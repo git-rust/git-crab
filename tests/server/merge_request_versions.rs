@@ -55,6 +55,7 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         format!("@{}", header.display())
     };
     let owner = account("owner");
+    let _reviewer = account("reviewer");
     let outsider = account("outsider");
     let repos = dir.join("repos");
     checked(
@@ -111,15 +112,23 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     first["files"][0]["diff"] = json!("@@ -1 +1 @@\n-before\n+during\n");
     first["commits_count"] = json!(1);
     first["commits"] = json!([first_head]);
+    let thread = "d".repeat(40);
+    let position = json!({"base_sha":ancestor,"start_sha":ancestor,"head_sha":first_head,
+        "position_type":"text","old_path":"file.bin","new_path":"file.bin","old_line":null,"new_line":1});
     let row = json!({
         "id":61,"iid":3,"target_project_id":8,"source_project_id":8,"state":"opened",
         "title":"Review binary","author_id":1,"created_at":opened,"updated_at":date,
         "source_branch":"feature","target_branch":"main","source_branch_sha":head,
         "target_branch_sha":start,"latest_merge_request_diff_id":87,
-        "inline_diff_ids":[84,87],"inline_diffs":[first,version]
+        "inline_diff_ids":[84,87],"inline_diffs":[first,version],
+        "approvals":[{"user_id":2,"created_at":date}],
+        "notes":[{"id":91,"noteable_id":61,"noteable_type":"MergeRequest","project_id":8,
+            "author_id":2,"system":false,"type":"DiffNote","discussion_id":thread,"note":"First patch",
+            "created_at":opened,"updated_at":date,"resolved_at":date,"resolved_by_id":1,
+            "position":position,"original_position":position}]
     });
     let users = dir.join("users.tsv");
-    fs::write(&users, "1\towner\n").unwrap();
+    fs::write(&users, "1\towner\n2\treviewer\n").unwrap();
     let import = |source: &Value| {
         let input = dir.join("reviews.ndjson");
         fs::write(&input, format!("{source}\n")).unwrap();
@@ -201,6 +210,105 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     assert_eq!(get(&format!("{project}/merge_requests")), json!([]));
     checked(import(&row).arg("--inline-diffs"));
     checked(import(&row).arg("--inline-diffs"));
+    let audit = |data: &Value,
+                 extra: Option<(&Value, &std::path::Path)>,
+                 expected_reason: Option<(&str, &str)>| {
+        use super::import_reconciliation::expected;
+        let tree = dir.join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        let mut source = format!("{data}\n");
+        let mut ids = vec!["61"];
+        let mut command = db.forge();
+        if let Some((other, path)) = extra {
+            ids.push("62");
+            source.push_str(&format!("{other}\n"));
+            command
+                .args(["audit-project-export", "--external-diffs"])
+                .arg(path);
+        } else {
+            command.arg("audit-project-export");
+        }
+        fs::write(tree.join("merge_requests.ndjson"), source).unwrap();
+        let manifest = dir.join("manifest.json");
+        fs::write(
+            &manifest,
+            json!({"format_version":1,"projects":[{"source_project":8,
+            "relations":{"merge_requests":expected(&ids),"merge_request_notes":expected(&["91"]),
+            "merge_request_approvals":expected(&["61:user:2"])}}]})
+            .to_string(),
+        )
+        .unwrap();
+        let result = command
+            .args([
+                "--owner",
+                "owner",
+                "--name",
+                "archive",
+                "--source-project",
+                "8",
+                "--users",
+            ])
+            .arg(&users)
+            .arg("--source")
+            .arg(tree)
+            .arg("--manifest")
+            .arg(manifest)
+            .output()
+            .unwrap();
+        let summary = String::from_utf8_lossy(&result.stdout);
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let check = &report["reconciliation"];
+        assert_eq!(
+            result.status.success(),
+            expected_reason.is_none(),
+            "{summary}"
+        );
+        assert_eq!(check["passed"], expected_reason.is_none(), "{summary}");
+        if let Some((relation, reason)) = expected_reason {
+            assert_eq!(
+                check["relations"][relation]["outcomes"]["changed"][reason], 1,
+                "{summary}"
+            );
+        }
+    };
+    audit(&row, None, None);
+    audit(
+        &omitted,
+        None,
+        Some(("merge_requests", "invalid_inline_diff_history")),
+    );
+    audit(
+        &legacy,
+        None,
+        Some(("merge_requests", "diff_version_set_differs")),
+    );
+    let mut changed = row.clone();
+    changed["inline_diffs"][0]["files"][0]["diff"] = json!("tampered");
+    audit(
+        &changed,
+        None,
+        Some(("merge_requests", "diff_version_content_differs")),
+    );
+    let mut moved = row.clone();
+    moved["notes"][0]["position"]["new_line"] = json!(2);
+    audit(
+        &moved,
+        None,
+        Some(("merge_request_notes", "live_content_differs")),
+    );
+    let mut resolved = row.clone();
+    resolved["notes"][0]["resolved_by_id"] = json!(2);
+    audit(
+        &resolved,
+        None,
+        Some(("merge_request_notes", "live_content_differs")),
+    );
+    let discussion = get(&format!("{project}/merge_requests/3/discussions/{thread}"));
+    assert_eq!(discussion["notes"][0]["position"], position);
+    assert_eq!(discussion["notes"][0]["resolved"], true);
+    let approval = get(&format!("{project}/merge_requests/3/imported_approvals"));
+    assert_eq!(approval[0]["user"]["username"], "reviewer");
+    assert_eq!(approval[0]["approved_at"], date);
     let list = get(&versions);
     assert_eq!(list.as_array().unwrap().len(), 2);
     let earlier = get(&first_detail);
@@ -261,6 +369,14 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     });
     assert!(pushed[0]["id"].as_i64().unwrap() > 87);
     assert_ne!(pushed[0]["head_commit_sha"], head);
+    assert_eq!(
+        get(&format!("{project}/merge_requests/3/imported_approvals")),
+        approval
+    );
+    assert_eq!(
+        get(&format!("{project}/merge_requests/3/approvals"))["approved"],
+        false
+    );
     assert_eq!(pushed[1], list[0]);
     assert_eq!(pushed[2], list[1]);
     checked(import(&row).arg("--inline-diffs"));
@@ -290,6 +406,8 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     // External snapshots still use the sibling file and its digest.
     let mut external = row.clone();
     external["id"] = json!(62);
+    external["notes"] = json!([]);
+    external["approvals"] = json!([]);
     external["iid"] = json!(4);
     external["source_branch"] = json!("external");
     external["latest_merge_request_diff_id"] = json!(99);
@@ -310,6 +428,11 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     checked(import(&external).arg("--external-diffs").arg(&path));
     checked(import(&external).arg("--external-diffs").arg(&path));
     fs::write(dir.join("diff.bin"), diff.replace("file.bin", "fake.bin")).unwrap();
+    audit(
+        &row,
+        Some((&external, &path)),
+        Some(("merge_requests", "missing_or_invalid_external_diff_blob")),
+    );
     let rejected = import(&external)
         .arg("--external-diffs")
         .arg(&path)

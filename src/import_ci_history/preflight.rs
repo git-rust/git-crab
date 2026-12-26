@@ -1,0 +1,657 @@
+//! Classify the whole snapshot before reserving IDs or loading encryption keys
+//! for writes. Only numeric identities and fixed reason codes leave this module.
+
+use super::*;
+use serde_json::{Value, json};
+
+#[derive(Default)]
+pub(super) struct Batch {
+    pub pipelines: BTreeMap<i64, Pipeline>,
+    pub identities: BTreeMap<(i64, i64), i64>,
+    pub pipeline_ids: BTreeSet<i64>,
+    pub job_ids: BTreeSet<i64>,
+    pub edges: Vec<ChildEdge>,
+    pub variable_snapshots: BTreeMap<(i64, i64), variables::Snapshot>,
+    pub directory: Option<File>,
+    pub skipped_metadata: usize,
+}
+
+#[derive(Default, Serialize)]
+struct Check {
+    counts: BTreeMap<&'static str, usize>,
+    blockers: BTreeMap<&'static str, usize>,
+    examples: Vec<Value>,
+}
+
+impl Check {
+    fn count(&mut self, kind: &'static str) {
+        *self.counts.entry(kind).or_default() += 1;
+    }
+
+    fn block(&mut self, reason: &'static str, id: Option<i64>) {
+        *self.blockers.entry(reason).or_default() += 1;
+        if self.examples.len() < 100 {
+            self.examples.push(json!({"reason":reason,"source_id":id}));
+        }
+    }
+
+    fn artifact(&mut self, file: &Artifact, directory: Option<&File>) {
+        self.count("artifacts");
+        let id = Some(file.id);
+        let mut supported = true;
+        let first = self.examples.len();
+        for (ok, reason) in [
+            (file.store == 1, "unsupported_artifact_storage"),
+            (file.accessibility == 0, "unsupported_artifact_access"),
+            (
+                label(&file.filename)
+                    && !file.filename.contains(['/', '\\'])
+                    && !matches!(file.filename.as_str(), "." | "..")
+                    && lower_hex(&file.sha256, 64),
+                "invalid_artifact_metadata",
+            ),
+            ((1..=4).contains(&file.kind), "unsupported_artifact_type"),
+            (
+                match file.kind {
+                    1 => file.format == Some(2),
+                    2 | 4 => file.format == Some(3),
+                    3 => matches!(file.format, None | Some(1)) && file.expires_at.is_none(),
+                    _ => true,
+                },
+                "unsupported_artifact_format_or_expiry",
+            ),
+            (
+                match file.kind {
+                    1 | 4 => file.size <= ZIP_LIMIT,
+                    3 => file.size <= TRACE_LIMIT,
+                    _ => true,
+                },
+                "artifact_too_large",
+            ),
+        ] {
+            if !ok {
+                supported = false;
+                self.block(reason, id);
+            }
+        }
+        for entry in &mut self.examples[first..] {
+            entry["artifact_type"] = json!(file.kind);
+            entry["store"] = json!(file.store);
+            entry["access"] = json!(file.accessibility);
+            entry["size"] = json!(file.size);
+        }
+        if file.kind == 2 {
+            self.count("skipped_metadata");
+        } else if supported {
+            let Some(directory) = directory else {
+                self.block("missing_artifact", id);
+                return;
+            };
+            if let Err(error) = file.bytes(directory) {
+                let reason = if error.downcast_ref::<rustix::io::Errno>()
+                    == Some(&rustix::io::Errno::NOENT)
+                {
+                    "missing_artifact"
+                } else {
+                    "invalid_artifact_bytes"
+                };
+                self.block(reason, id);
+            }
+        }
+    }
+
+    fn jobs(&mut self, pipeline: &Pipeline, batch: &mut Batch, preserve: bool) {
+        let mut names = BTreeSet::new();
+        let mut job_ids = BTreeSet::new();
+        for job in &pipeline.jobs {
+            self.count("jobs");
+            let id = Some(job.id);
+            if job.id <= 0
+                || !job_ids.insert(job.id)
+                || !names.insert(&job.name)
+                || !label(&job.name)
+                || !label(&job.stage)
+                || job.stage_index < 0
+                || (preserve && (job.id == i64::MAX || !batch.job_ids.insert(job.id)))
+            {
+                self.block("invalid_or_duplicate_job", id);
+            }
+            if !matches!(job.kind.as_str(), "Ci::Build" | "Ci::Bridge") {
+                self.block("unsupported_job_type", id);
+            }
+            if job.kind == "Ci::Bridge" {
+                self.count("bridges");
+            }
+            if (job.kind == "Ci::Bridge") != job.trigger.is_some() {
+                self.block("missing_or_unexpected_bridge_definition", id);
+            }
+            if let Some(trigger) = &job.trigger
+                && (pipeline.parent.is_some()
+                    || job.runner_id.is_some()
+                    || !job.artifacts.is_empty()
+                    || crate::ci::historical_child_include(&trigger.include.local).is_err())
+            {
+                self.block("unsupported_bridge", id);
+            }
+            if job.user_id != pipeline.user_id
+                || job.reference != pipeline.reference
+                || job.tag != pipeline.tag
+            {
+                self.block("job_actor_or_ref_mismatch", id);
+            }
+            if !terminal(&job.status)
+                || job.retried
+                || job.erased_at.is_some()
+                || job.failure_reason.is_some()
+                || !matches!(job.when.as_str(), "on_success" | "on_failure" | "always")
+            {
+                self.block("unsupported_job_state", id);
+            }
+            if job.finished_at < job.created_at
+                || [job.queued_at, job.started_at]
+                    .into_iter()
+                    .flatten()
+                    .any(|time| time < job.created_at || time > job.finished_at)
+            {
+                self.block("invalid_job_dates", id);
+            }
+            let mut types = BTreeSet::new();
+            for file in &job.artifacts {
+                if file.id <= 0 || !types.insert(file.kind) {
+                    self.block("invalid_or_duplicate_artifact", Some(file.id));
+                }
+                self.artifact(file, batch.directory.as_ref());
+            }
+        }
+    }
+
+    // CE can supply null completion times or unfamiliar job shapes. The row
+    // remains blocked, but still inspect every independently readable artifact.
+    fn malformed(&mut self, line: &[u8], directory: Option<&File>) {
+        let Ok(raw) = serde_json::from_slice::<Value>(line) else {
+            self.block("invalid_pipeline_json", None);
+            return;
+        };
+        self.block("invalid_pipeline_record", raw["id"].as_i64());
+        for job in raw["jobs"].as_array().into_iter().flatten() {
+            self.count("jobs");
+            if job["type"] == "Ci::Bridge" {
+                self.count("bridges");
+            }
+            if !job["status"].as_str().is_some_and(terminal) || job["finished_at"].is_null() {
+                self.block("unsupported_job_state", job["id"].as_i64());
+            }
+            for file in job["artifacts"].as_array().into_iter().flatten() {
+                if let Ok(artifact) = serde_json::from_value(file.clone()) {
+                    self.artifact(&artifact, directory);
+                } else {
+                    self.count("artifacts");
+                    self.block("invalid_artifact_record", file["id"].as_i64());
+                }
+            }
+        }
+    }
+
+    fn pipeline(&mut self, row: &Pipeline, project: i64) {
+        let id = Some(row.id);
+        if row.project_id != project {
+            self.block("wrong_source_project", id);
+        }
+        if row.id <= 0
+            || row.partition_id <= 0
+            || !(1..i64::MAX).contains(&row.iid)
+            || row.user_id <= 0
+        {
+            self.block("invalid_pipeline_identity", id);
+        }
+        if row.source_name().is_err() || row.merge_request_id.is_some() || row.trigger_id.is_some()
+        {
+            self.block("unsupported_pipeline_source", id);
+        }
+        if !terminal(&row.status) {
+            self.block("nonterminal_pipeline", id);
+        }
+        if row.parent.is_some() != (row.source == 12) {
+            self.block("missing_or_unexpected_parent", id);
+        }
+        if row.pipeline_schedule_id.is_some() != (row.source == 4)
+            || row.pipeline_schedule_id.is_some_and(|id| id <= 0)
+        {
+            self.block("missing_or_unexpected_schedule", id);
+        }
+        if !label(&row.reference)
+            || !matches!(row.sha.len(), 40 | 64)
+            || !lower_hex(&row.sha, row.sha.len())
+            || row
+                .before_sha
+                .as_deref()
+                .is_some_and(|sha| !lower_hex(sha, row.sha.len()))
+        {
+            self.block("invalid_pipeline_ref_or_commit", id);
+        }
+        if row.updated_at < row.created_at
+            || row.finished_at < row.created_at
+            || row
+                .started_at
+                .is_some_and(|start| start < row.created_at || start > row.finished_at)
+        {
+            self.block("invalid_pipeline_dates", id);
+        }
+        if row.jobs.is_empty() {
+            self.block("missing_jobs", id);
+        }
+    }
+
+    fn relationships(&mut self, batch: &mut Batch) {
+        let mut linked = BTreeMap::new();
+        for child in batch.pipelines.values() {
+            let Some(link) = &child.parent else { continue };
+            let Some(root) = batch
+                .identities
+                .get(&(link.partition_id, link.id))
+                .and_then(|iid| batch.pipelines.get(iid))
+            else {
+                self.block("missing_parent_pipeline", Some(child.id));
+                continue;
+            };
+            if root.parent.is_some()
+                || root.iid >= child.iid
+                || root.project_id != child.project_id
+                || root.tag != child.tag
+                || root.reference != child.reference
+                || root.sha != child.sha
+                || root.before_sha != child.before_sha
+            {
+                self.block("child_pipeline_mismatch", Some(child.id));
+            }
+            if !root
+                .jobs
+                .iter()
+                .any(|job| job.id == link.bridge_id && job.trigger.is_some())
+            {
+                self.block("missing_bridge_job", Some(child.id));
+                continue;
+            }
+            if linked.insert(root.iid, link.bridge_id).is_some() {
+                self.block("ambiguous_bridge", Some(link.bridge_id));
+            }
+            batch.edges.push(ChildEdge {
+                parent_iid: root.iid,
+                bridge_id: link.bridge_id,
+                child_iid: child.iid,
+            });
+        }
+        let mut jobs = BTreeSet::new();
+        let mut files = BTreeSet::new();
+        for pipeline in batch.pipelines.values() {
+            for job in &pipeline.jobs {
+                if !jobs.insert((pipeline.partition_id, job.id)) {
+                    self.block("duplicate_partition_job", Some(job.id));
+                }
+                if job.trigger.is_some() && linked.get(&pipeline.iid) != Some(&job.id) {
+                    self.block("missing_child_pipeline", Some(job.id));
+                }
+                for file in &job.artifacts {
+                    if !files.insert(file.id) {
+                        self.block("duplicate_staged_artifact", Some(file.id));
+                    }
+                }
+            }
+        }
+    }
+
+    fn variables(&mut self, path: &Path, batch: &mut Batch) {
+        let Ok(rows) = variables::read(path) else {
+            self.block("invalid_or_insecure_variable_file", None);
+            return;
+        };
+        for row in rows {
+            self.count("variable_snapshots");
+            let variables::Entry::Parsed(snapshot) = row else {
+                self.block("invalid_variable_snapshot", None);
+                continue;
+            };
+            let identity = (snapshot.partition_id, snapshot.pipeline_id);
+            let id = Some(snapshot.pipeline_id);
+            if !snapshot.valid() {
+                self.block("invalid_or_duplicate_variable", id);
+            }
+            match batch
+                .identities
+                .get(&identity)
+                .and_then(|iid| batch.pipelines.get(iid))
+            {
+                None => self.block("variable_pipeline_missing", id),
+                Some(p) if p.sha != snapshot.sha || p.project_id != snapshot.project_id => {
+                    self.block("variable_pipeline_mismatch", id)
+                }
+                _ => (),
+            }
+            if batch
+                .variable_snapshots
+                .insert(identity, snapshot)
+                .is_some()
+            {
+                self.block("duplicate_variable_snapshot", id);
+            }
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Prior {
+    source_partition: i64,
+    source_id: i64,
+    #[sqlx(flatten)]
+    receipt: Receipt,
+    encrypted_variable_snapshot: Option<Vec<u8>>,
+    has_variables: bool,
+}
+
+impl Check {
+    async fn destination(
+        &mut self,
+        pool: &PgPool,
+        options: &CiHistoryOptions,
+        batch: &Batch,
+    ) -> Result<()> {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        let Some(project) = target(&mut tx, options, false).await? else {
+            self.block("missing_project_receipt_or_unwritable_target", None);
+            return Ok(());
+        };
+        let repo = options.repos.join(format!("{project}.git"));
+        let receipts:Vec<Prior>=sqlx::query_as(
+            "SELECT source_partition,source_id,source_digest,pipeline_id,job_ids,encrypted_variable_snapshot,
+             EXISTS(SELECT FROM ci_pipeline_variables v WHERE v.pipeline_id=i.pipeline_id) AS has_variables
+             FROM gitlab_ci_pipeline_imports i WHERE source_instance=$1 AND source_project=$2")
+            .bind(&options.source_instance).bind(options.target.source_project).fetch_all(&mut *tx).await?;
+        let mut previous = BTreeMap::new();
+        for row in receipts {
+            let identity = (row.source_partition, row.source_id);
+            if batch.identities.contains_key(&identity) {
+                previous.insert(identity, row);
+            } else if options.preserve_source_ids {
+                if batch.pipeline_ids.contains(&row.source_id) {
+                    self.block("pipeline_id_reserved", Some(row.source_id));
+                }
+                for id in row
+                    .receipt
+                    .job_ids
+                    .keys()
+                    .filter(|id| batch.job_ids.contains(*id))
+                {
+                    self.block("job_id_reserved", Some(*id));
+                }
+            }
+        }
+        let (latest,live):(Option<i64>,bool)=sqlx::query_as(
+            "SELECT greatest(max(iid),(SELECT last_iid FROM ci_pipeline_counters WHERE project_id=$1)),
+             coalesce(bool_or(NOT imported_history),false) FROM ci_pipelines WHERE project_id=$1")
+             .bind(project).fetch_one(&mut *tx).await?;
+        let mut new_ids = Vec::new();
+        let mut new_jobs = Vec::new();
+        let mut key = None;
+        for pipeline in batch.pipelines.values() {
+            let identity = (pipeline.partition_id, pipeline.id);
+            let id = Some(pipeline.id);
+            let prior = previous.get(&identity);
+            if (prior.is_none() || pipeline.tag)
+                && label(&pipeline.reference)
+                && matches!(pipeline.sha.len(), 40 | 64)
+                && lower_hex(&pipeline.sha, pipeline.sha.len())
+                && pipeline.verify_git(&repo).await.is_err()
+            {
+                self.block(
+                    if pipeline.tag {
+                        "tag_missing_or_moved"
+                    } else {
+                        "missing_commit_branch_or_include"
+                    },
+                    id,
+                );
+            }
+            if let Some(prior) = prior {
+                let receipt = &prior.receipt;
+                self.count(if receipt.pipeline_id.is_some() {
+                    "matched_receipts"
+                } else {
+                    "removed_receipts"
+                });
+                if receipt.source_digest != import_export::fingerprint(pipeline)? {
+                    self.block("source_pipeline_changed", id);
+                }
+                if options.preserve_source_ids
+                    && (receipt
+                        .pipeline_id
+                        .is_some_and(|target| target != pipeline.id)
+                        || receipt
+                            .job_ids
+                            .iter()
+                            .any(|(source, target)| source != target))
+                {
+                    self.block("receipt_uses_other_ids", id);
+                }
+                if let Some(snapshot) = batch.variable_snapshots.get(&identity) {
+                    if let Some(encrypted) = &prior.encrypted_variable_snapshot {
+                        if key.is_none() {
+                            key = Key::load_existing(&options.repos, pool).await.ok();
+                        }
+                        if !key.as_ref().is_some_and(|key| {
+                            snapshot
+                                .unchanged(project, &options.source_instance, key, encrypted)
+                                .unwrap_or(false)
+                        }) {
+                            self.block("variable_receipt_differs_or_key_missing", id);
+                        }
+                    } else if prior.has_variables || receipt.pipeline_id.is_none() {
+                        self.block("variable_target_removed_or_changed", id);
+                    }
+                }
+                continue;
+            }
+            self.count("new_pipelines");
+            if live {
+                self.block("target_has_live_history", id);
+            }
+            if latest.is_some_and(|max| pipeline.iid <= max) {
+                self.block("pipeline_iid_conflict", id);
+            }
+            let actor: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM gitlab_account_imports
+                WHERE source_instance=$1 AND source_user=$2)",
+            )
+            .bind(&options.source_instance)
+            .bind(pipeline.user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !actor {
+                self.block("unmapped_pipeline_actor", id);
+            }
+            if let Some(schedule) = pipeline.pipeline_schedule_id {
+                let found:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM gitlab_ci_schedule_imports r
+                    JOIN ci_pipeline_schedules s ON s.id=r.schedule_id AND s.project_id=r.target_project
+                    WHERE r.target_project=$1 AND r.source_instance=$2 AND r.source_project=$3 AND r.source_schedule=$4)")
+                    .bind(project).bind(&options.source_instance).bind(pipeline.project_id).bind(schedule)
+                    .fetch_one(&mut *tx).await?;
+                if !found {
+                    self.block("missing_schedule_receipt", id);
+                }
+            }
+            if options.preserve_source_ids {
+                new_ids.push(pipeline.id);
+                new_jobs.extend(pipeline.jobs.iter().map(|job| job.id));
+            }
+        }
+        if options.preserve_source_ids {
+            for (table, ids, reason) in [
+                ("ci_pipelines", &new_ids, "pipeline_id_in_use"),
+                ("ci_jobs", &new_jobs, "job_id_in_use"),
+                (
+                    "ci_external_statuses",
+                    &new_jobs,
+                    "external_status_id_in_use",
+                ),
+            ] {
+                for id in sqlx::query_scalar::<_, i64>(&format!(
+                    "SELECT id FROM {table} WHERE id=ANY($1) ORDER BY id"
+                ))
+                .bind(ids)
+                .fetch_all(&mut *tx)
+                .await?
+                {
+                    self.block(reason, Some(id));
+                }
+            }
+        }
+        for edge in &batch.edges {
+            let prior = |iid| {
+                let pipeline = &batch.pipelines[&iid];
+                previous.get(&(pipeline.partition_id, pipeline.id))
+            };
+            let parent = prior(edge.parent_iid);
+            let child = prior(edge.child_iid);
+            if parent.is_some() != child.is_some() {
+                self.block("incomplete_bridge_receipts", Some(edge.bridge_id));
+            } else if let (Some(parent), Some(child)) = (parent, child)
+                && let Some(parent_id) = parent.receipt.pipeline_id
+            {
+                let linked: Option<Option<i64>> = sqlx::query_scalar(
+                    "SELECT downstream_pipeline_id FROM ci_jobs WHERE pipeline_id=$1 AND id=$2
+                     AND bridge_includes IS NOT NULL AND bridge_strategy IS NULL",
+                )
+                .bind(parent_id)
+                .bind(parent.receipt.job_ids.get(&edge.bridge_id).copied())
+                .fetch_optional(&mut *tx)
+                .await?;
+                if linked != Some(child.receipt.pipeline_id) {
+                    self.block("bridge_link_differs", Some(edge.bridge_id));
+                }
+            }
+        }
+        tx.rollback().await?;
+        Ok(())
+    }
+}
+
+pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result<Option<Batch>> {
+    let mut check = Check::default();
+    let mut batch = Batch {
+        directory: File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&options.files)
+            .ok(),
+        ..Batch::default()
+    };
+    if batch.directory.is_none() {
+        check.block("missing_artifact_directory", None);
+    }
+    import_export::read_rows(&options.target.source, |line, _| {
+        check.count("pipelines");
+        let Ok(pipeline) = serde_json::from_slice::<Pipeline>(line) else {
+            check.malformed(line, batch.directory.as_ref());
+            return Ok(());
+        };
+        check.pipeline(&pipeline, options.target.source_project);
+        check.jobs(&pipeline, &mut batch, options.preserve_source_ids);
+        let id = pipeline.id;
+        if options.preserve_source_ids && (id == i64::MAX || !batch.pipeline_ids.insert(id)) {
+            check.block("duplicate_or_exhausted_pipeline_id", Some(id));
+        }
+        if batch
+            .identities
+            .insert((pipeline.partition_id, id), pipeline.iid)
+            .is_some()
+            || batch.pipelines.insert(pipeline.iid, pipeline).is_some()
+        {
+            check.block("duplicate_pipeline_or_iid", Some(id));
+        }
+        Ok(())
+    })?;
+    if batch.pipelines.is_empty() {
+        check.block("no_readable_pipelines", None);
+    }
+    // Duplicates may leave the identity map ambiguous. Do not follow its links.
+    if !check.blockers.contains_key("duplicate_pipeline_or_iid") {
+        check.relationships(&mut batch);
+    }
+    if let Some(path) = &options.variables_snapshot {
+        check.variables(path, &mut batch);
+    }
+    batch.skipped_metadata = check
+        .counts
+        .get("skipped_metadata")
+        .copied()
+        .unwrap_or_default();
+    check.destination(pool, options, &batch).await?;
+    let passed = check.blockers.is_empty();
+    if options.preflight || !passed {
+        println!(
+            "{}",
+            json!({"passed":passed,"counts":check.counts,"blockers":check.blockers,"examples":check.examples})
+        );
+    }
+    ensure!(
+        !check.blockers.contains_key("external_status_id_in_use"),
+        "source job ID is already in use by an external commit status"
+    );
+    ensure!(passed, "CI history preflight found blockers");
+    Ok((!options.preflight).then_some(batch))
+}
+
+#[test]
+fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
+    use std::{fs, io::Write};
+
+    fn zip_bytes(size: usize) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(
+            "fixture",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+        zip.write_all(&vec![0; size]).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = File::open(dir.path()).unwrap();
+    for (kind, format, limit, mut data) in [
+        (
+            1,
+            Some(2),
+            ZIP_LIMIT,
+            zip_bytes(ZIP_LIMIT - zip_bytes(0).len()),
+        ),
+        (3, None, TRACE_LIMIT, vec![0; TRACE_LIMIT]),
+    ] {
+        for extra in 0..=1 {
+            if extra == 1 {
+                data.push(0);
+            }
+            assert_eq!(data.len(), limit + extra);
+            fs::write(dir.path().join("1.bin"), &data).unwrap();
+            let artifact: Artifact = serde_json::from_value(json!({
+                "id":1,"type":kind,"format":format,"store":1,"filename":"fixture",
+                "size":data.len(),"sha256":format!("{:x}",Sha256::digest(&data)),
+                "accessibility":0,"created_at":"2026-01-02T03:04:05Z"
+            }))
+            .unwrap();
+            let mut check = Check::default();
+            check.artifact(&artifact, Some(&folder));
+            assert_eq!(check.blockers.len(), extra);
+            assert_eq!(
+                check
+                    .blockers
+                    .get("artifact_too_large")
+                    .copied()
+                    .unwrap_or_default(),
+                extra
+            );
+        }
+    }
+}

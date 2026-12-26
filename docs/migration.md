@@ -363,9 +363,9 @@ GitCrab checks destination URLs against its network policy. Unsupported active s
 
 Use `import-issues` with NDJSON containing original issue IDs and `--users` for the author map. Review confidential issues separately before opting in with `--include-confidential`. CE exports can omit state event IDs and the originating merge request. Match each event to the same snapshot by issue, actor, state and timestamp. Supply an explicit ID map for ambiguous matches.
 
-For manual `closed` and `reopened` events, include the original `id` and `issue_id` under `resource_state_events`. Set `source_commit` and `source_merge_request_id` to explicit `null`, and `close_after_error_tracking_resolve` and `close_auto_resolve_prometheus_alert` to `false`. Inspect skipped counts for missing fields and automatic events.
+For `closed` and `reopened` events, include the original `id` and `issue_id` under `resource_state_events`. Include the original `source_commit` as a full 40-digit Git object ID for commit-driven closures and explicit `null` for manual events. GitCrab records the source's statement of origin. Verify reachability separately in the repository snapshot. Require `source_merge_request_id` to be explicit `null` and `close_after_error_tracking_resolve` and `close_auto_resolve_prometheus_alert` to be `false`. Leave unknown values unknown and review the skipped counts. Never fill these fields by inference. Replaying a verified export can add commit-driven closures to existing manual-only history while preserving local note removals.
 
-REST uses local event IDs. Map old event URLs and check ordering for equal timestamps. You can add events from the same snapshot to an earlier import while the target issue has no state events. Verify that a replay avoids duplicates.
+REST uses local event IDs. Map old event URLs and check ordering for equal timestamps. Backfill requires that the existing event IDs still match the old receipt and that nobody added local events. Verify that a replay avoids duplicates.
 
 ### External merge request diffs
 
@@ -387,6 +387,10 @@ gitcrab import-merge-requests \
 ```
 
 Changed content or a conflicting version ID stops the import. Repeat with the same manifest and verify zero new versions. Compare commits, diffs and permissions at `/api/v4/projects/:id/merge_requests/:iid/versions/:version_id` using the mapped project ID.
+
+For an open same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import external versions in a separate batch. For strict reconciliation, pass the same `--external-diffs` manifest to `audit-project-export` outside the project NDJSON directory. The audit checks the imported version set, timestamps, SHA triples, commit order, metadata and patch bytes. Later local pushes cannot replace a missing source version. A missing manifest for a declared version and an incomplete archive both stop reconciliation.
+
+A plain export with neither a diff inventory nor a latest diff ID cannot establish the complete version history. Obtain those details independently from the approved snapshot. The migration runner cannot stage a separate external diff manifest. Use the standalone commands for those projects.
 
 ### Check that nothing was lost
 
@@ -508,9 +512,9 @@ PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 -v pipeline_id=5 \
 
 Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. A trace can reside in `builds.tar.gz` before archival. Use an archived trace from `artifacts.tar.gz` for import. Stage each file as `<artifact ID>.bin`. Supported payloads include ZIP archives and gzip JUnit reports up to 16 MiB each, plus archived traces up to 8 MiB. Check the report for skipped metadata and unsupported files.
 
-- Select completed branch pipelines from `api`, `push` or `schedule` and finished jobs. Require the commit to be reachable from the imported branch.
+- Select completed branch or tag pipelines from `api`, `push` or `schedule` and finished jobs. Require the commit to be reachable from the imported branch. A tag must resolve to that exact commit, including on replay. A branch of the same name cannot substitute for a tag.
 - For scheduled history, import the schedule first with `import-ci-schedules`, the same source instance and project, and the user map. Use full branch or tag refs and `raw=false` for schedule variables. GitCrab creates disabled schedules. A missing or deleted schedule mapping blocks the initial history import.
-- For parent and child pipelines, omit `pipeline_id` and export both records together. Keep `parent` and the bridge's local include path. The importer supports one child level, one bridge link and one local configuration file on the same project and branch.
+- For parent and child pipelines, omit `pipeline_id` and export both records together. Keep `parent` and the bridge's local include path. The importer supports one child level, one bridge link and one local configuration file on the same project and ref.
 - To preserve original pipeline, job or schedule URLs, add `--preserve-source-ids` to the corresponding history or schedule command. Resolve any ID collisions before continuing.
 
 ```sh
@@ -519,6 +523,10 @@ gitcrab import-ci-history \
   --source-project 42 --source-instance ce-lab \
   --source ci-history.ndjson --files ./ci-history-files
 ```
+
+Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
+
+Only local storage with default artifact access is supported. Preserve restricted access by treating other access levels as blockers. Metadata sidecars are counted as skipped. An export that lacks any trace record cannot establish whether a live log still needs archival. Verify that separately before importing.
 
 Compare source and target IDs and IIDs, trigger type, owner, SHA, job results, parent links, reports, traces and retention. Verify that users can read permitted history and cannot retry imported jobs. A replay must respect local deletions and avoid new jobs or webhook deliveries. Check unauthenticated downloads explicitly, since CE and GitCrab can return different denial codes.
 
