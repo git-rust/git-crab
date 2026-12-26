@@ -749,3 +749,99 @@ FOR EACH ROW EXECUTE FUNCTION pause_issue_import();";
             .contains("0 issues imported, 2 previously imported")
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_import_keeps_an_individual_discussion_address_through_the_first_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (_app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let reader = GitAccount::create(&db, root, &base, "reader");
+    let outsider = GitAccount::create(&db, root, &base, "outsider");
+    let api = Api::new(&base, &owner);
+    let peer = Api::new(&base, &reader);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"history","visibility":"private","initialize_with_readme":true}),
+    );
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    api.post(
+        &format!("{project}/members"),
+        json!({"user_id":peer.get("/api/v4/user")["id"],"access_level":20}),
+    );
+
+    let users = root.join("users.tsv");
+    fs::write(&users, "1\towner\n20\treader\n").unwrap();
+    let source = root.join("issues.ndjson");
+    let stamp = "2020-01-02T03:04:05Z";
+    let note = |id: i64, kind: Option<&str>, discussion: Option<&str>| {
+        json!({
+            "id":id,"project_id":8,"noteable_type":"Issue","noteable_id":70,"author_id":20,
+            "type":kind,"discussion_id":discussion,"note":format!("Message {id}"),
+            "system":false,"created_at":stamp,"updated_at":stamp
+        })
+    };
+    let ordinary = "a".repeat(40);
+    let nested = "b".repeat(40);
+    let explicit = "c".repeat(40);
+    let load = |address: &str| {
+        let issue = json!({
+            "project_id":8,"author_id":1,"id":70,"iid":18,"title":"Read after import",
+            "state":"opened","description":"text","confidential":false,"created_at":stamp,"updated_at":stamp,
+            "notes":[note(71,None,Some(address)),note(72,Some("DiscussionNote"),Some(&nested)),note(73,Some("Note"),Some(&explicit)),note(74,None,None)]
+        });
+        fs::write(&source, format!("{issue}\n")).unwrap();
+        db.forge()
+            .args([
+                "import-issues",
+                "--owner",
+                "owner",
+                "--name",
+                "history",
+                "--source-project",
+                "8",
+                "--source",
+            ])
+            .arg(&source)
+            .arg("--users")
+            .arg(&users)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let discussions = format!("{project}/issues/18/discussions");
+    let url = format!("{discussions}/{ordinary}");
+    assert!(load(&ordinary));
+    let before = api.get(&discussions);
+    assert_eq!(before.as_array().unwrap().len(), 4);
+    let one = api.get(&url);
+    assert_eq!(one["id"], ordinary);
+    assert_eq!(one["individual_note"], true);
+    assert_eq!(one["notes"][0]["body"], "Message 71");
+    assert_eq!(one["notes"][0]["author"]["username"], "reader");
+    assert_eq!(
+        api.get(&format!("{discussions}/{nested}"))["individual_note"],
+        false
+    );
+    assert_eq!(
+        api.get(&format!("{discussions}/{explicit}"))["individual_note"],
+        true
+    );
+    Api::new(&base, &outsider).expect("GET", &url, None, 404);
+    assert!(load(&ordinary));
+    assert!(!load(&"d".repeat(40)));
+    assert_eq!(api.get(&discussions), before);
+    assert_eq!(peer.get(&url)["id"], ordinary);
+    peer.post(&format!("{url}/notes"), json!({"body":"Reply"}));
+    let after = api.get(&url);
+    assert_eq!(after["id"], ordinary);
+    assert_eq!(after["individual_note"], false);
+    assert_eq!(after["notes"].as_array().unwrap().len(), 2);
+    assert_eq!(after["notes"][0]["id"], one["notes"][0]["id"]);
+    assert_eq!(after["notes"][1]["body"], "Reply");
+    assert!(load(&ordinary));
+    assert_eq!(api.get(&url), after);
+}

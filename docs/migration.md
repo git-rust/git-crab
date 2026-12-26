@@ -136,6 +136,22 @@ Maintain one mapping per `(source_instance, source_type, source_id)`. Record the
 3. Use [export-project-identities.sql](../scripts/export-project-identities.sql) and `prepare-export-relation` to recover IDs missing from portable exports of labels, milestones, issues and merge requests. Require an unambiguous match from the same snapshot. Import dependencies before references. Use `audit-project-export` to compare counts with surviving import records. List missing and unsupported objects separately. Before switching, run the [strict check](#check-that-nothing-was-lost).
 4. Verify old and new URLs and Git refs after any transfer through `PUT /api/v4/projects/:id/transfer`. Check group redirects separately. Numeric IDs can already belong to unrelated target projects. Update clients to use the map unless you preserve the source IDs.
 
+### Account profile example
+
+Start with the active synthetic account `profile-a` on GitLab FOSS CE 19.6.2 and a fresh GitCrab target. Configure the libpq service `ce_snapshot` for the source and `DATABASE_URL` for the separate target. In a private working directory, set `SCRIPTS` to the absolute path of the checkout’s `scripts` directory. Run the import twice and compare the mappings.
+
+```sh
+set -eu
+umask 077
+psql service=ce_snapshot -XAtq -v username=profile-a -f "$SCRIPTS/export-accounts.sql" > accounts.ndjson
+test -s accounts.ndjson
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > users.tsv
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > replay.tsv
+cmp users.tsv replay.tsv
+```
+
+Profile data can identify users. Protect the snapshot and mapping files. The exporter includes saved pronunciation, LinkedIn, Twitter, Discord, Bluesky, Mastodon, GitHub and ORCID values and omits these optional keys when empty. The importer validates these values when provisioning active accounts. Replaying a previous mapping preserves local edits, so repeating an old import cannot recover fields omitted from the original snapshot.
+
 ### Restricted accounts
 
 `import-accounts` keeps the authors of old issues, comments and pipelines without giving them access.
@@ -413,6 +429,8 @@ gitcrab import-project-webhooks \
 GitCrab checks destination URLs against its network policy. Unsupported active settings stop the batch. Confirm that replay respects target edits and deletions.
 
 ### Issues and state changes
+
+For individual issue notes, `import-issues` preserves an exported 40-digit hexadecimal `discussion_id` through the first reply. Notes without a source ID retain the local address. Older databases keep their existing URLs. If an earlier import omitted a supplied discussion ID from its receipt, replaying the source with that ID fails the receipt check. Use a fresh target to preserve those source addresses.
 
 Use `import-issues` with NDJSON containing original issue IDs and `--users` for the author map. Review confidential issues separately before opting in with `--include-confidential`. CE exports can omit state event IDs and the originating merge request. Match each event to the same snapshot by issue, actor, state and timestamp. Supply an explicit ID map for ambiguous matches.
 
@@ -790,10 +808,12 @@ The target must reject the missing ZIP in read-only preflight, accept
 the complete capture and leave job and delivery counts unchanged in
 both checks. The workflow verifies one imported job, the original
 project, pipeline and job URLs, tag SHA, trace and ZIP bytes, outsider
-denial and rejection of retries. The job must refer to the correct
-pipeline and retain its status, stage, timestamps and artifact expiry.
-The workflow repeats these checks after restoring
-into a new cluster. The summary counts skipped index records separately.
+denial and rejection of retries and manual execution. The job must refer
+to the correct pipeline and retain its status, stage, timestamps and
+artifact expiry. The driver reads the imported state before replay, then
+restarts the server to repeat the checks after replay. It performs both
+checks again on a fresh restore so reimport cannot hide lost data. The
+summary counts skipped index records separately.
 A result covers this single tag pipeline. It leaves bridges, JUnit,
 variable snapshots and production retention policies for separate runs.
 Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
@@ -834,3 +854,66 @@ Run `python3 -B deploy/test-ce-package-import.py` and
 `python3 -B scripts/test_prepare_migration_files.py` for offline failure
 controls. Only the manual job can supply the paired evidence. It prints
 counts and revision information, and keeps no raw file artifacts.
+
+### Private project Runner rehearsal
+
+Run [Isolated CE project Runner](../.github/workflows/ce-runner.yml)
+manually on `main` on a GitHub-hosted Linux worker. It accepts no inputs.
+The [driver](../deploy/ce_runner.py) requires exactly one native pass for
+each of `ci_history_import::preserves_imported_ci_history_and_artifact_permissions`
+and `run_migration::stores::push::one_push_after_import_survives_restart_without_delivery_or_job_replay`.
+These regressions check archived data and interrupted trace upload
+using the coordinator protocol.
+
+The independent client check builds an image containing the official
+Linux amd64 Runner 19.6.0, revision `9e4c6b50`. The [gate](../deploy/runner_gate.py)
+pins the binary SHA-256 and Python image. Each shell execution gets a
+fresh unprivileged container with no network, host mounts or Docker socket.
+The filesystem is read-only except for temporary storage. A loopback
+[adapter](../deploy/runner_box.py) forwards framed requests over the
+container's standard streams. The host allows only the lab coordinator,
+the fixed project's Git reads and the expected job and artifact routes.
+It checks the assigned project, pipeline, commit, job, protected branch,
+masked variable and literal commands before passing a job to the Runner.
+Any mismatch blocks the run. Never supply another repository or runner.
+
+The [tag history fixture](../deploy/ce_ci_history.py) first creates
+the private `root/tag-history` project on pinned CE. A coordinator
+client completes its tag pipeline with a synthetic trace and ZIP. No
+executor runs that job. The driver saves the bundle and history, replaces
+the tag configuration with the two trusted scripts and pushes that
+commit once on CE and once after importing the bundle and CI history
+into GitCrab.
+Each side drains and revokes an idle project runner. With the producer
+pending and its dependents still waiting, the driver checks that neither
+an unrelated project nor a mismatched tag can claim it. It then registers
+a matching replacement. A producer checks
+out the pushed SHA and publishes it as an artifact. Its dependent consumer
+must download the same ZIP in a separate container. The driver compares
+the payload and traces, checks masking and outsider denial, and cancels
+the untagged job. For each producer the adapter closes one connection
+after the coordinator accepts the first nonempty trace upload. The
+Runner must retry the same bytes. An overlapping retry must resume
+from the coordinator's stored cursor. The driver checks the SHA-256
+of each accepted trace against the raw job log, including after restart.
+Each isolated loopback receiver must see one authenticated push.
+
+On GitCrab a hook subscribes to job and pipeline events for the initial
+history import and the replay after the live push. It subscribes only to
+pushes during the live run. The server stops before each import. The
+driver checks that the queues stay empty, the archived job cannot retry,
+and the revoked CE runner token fails on GitCrab. After restart the job
+IDs, statuses, project and pipeline IDs, stages, tags, trace digests and
+artifact digests must match. The canceled untagged job must have no
+start time, Runner or Runner manager. The
+`archived_tag` report covers the single historical job. The top-level
+pipeline, job, delivery and trace recovery counts cover only the two new
+pushes. The converted inventory includes both pipelines and all four jobs.
+
+Use `python3 -B deploy/test-ce-ci-history.py` and
+`python3 -B deploy/test-ce-runner.py` for offline controls. They
+cannot establish that the real executor or webhook worked. A successful
+manual run covers the fixed repository conversion and client sequence.
+The interruption affects the upload connection while the Runner process
+stays alive. Process recovery and migration of an existing installation's
+Runner configuration remain unverified.

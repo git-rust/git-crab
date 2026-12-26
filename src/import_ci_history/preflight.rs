@@ -19,6 +19,15 @@ pub(super) struct Batch {
     pub skipped_metadata: usize,
 }
 
+// A nullable CE field can prevent decoding an entire artifact. Keep only the
+// independently readable numbers in the report, never the original JSON.
+struct ArtifactDimensions {
+    kind: Option<i64>,
+    store: Option<i64>,
+    access: Option<i64>,
+    size: Option<u64>,
+}
+
 #[derive(Default, Serialize)]
 struct Check {
     counts: BTreeMap<&'static str, usize>,
@@ -38,54 +47,83 @@ impl Check {
         }
     }
 
-    fn artifact(&mut self, file: &Artifact, directory: Option<&File>) {
-        self.count("artifacts");
-        let id = Some(file.id);
+    fn artifact_dimensions(
+        &mut self,
+        id: Option<i64>,
+        first: usize,
+        fields: ArtifactDimensions,
+    ) -> bool {
         let mut supported = true;
-        let first = self.examples.len();
-        for (ok, reason) in [
-            (file.store == 1, "unsupported_artifact_storage"),
-            (file.accessibility == 0, "unsupported_artifact_access"),
+        let limit = match fields.kind {
+            Some(1 | 4) => Some(ZIP_LIMIT as u64),
+            Some(3) => Some(TRACE_LIMIT as u64),
+            _ => None,
+        };
+        for (blocked, reason) in [
             (
-                label(&file.filename)
-                    && !file.filename.contains(['/', '\\'])
-                    && !matches!(file.filename.as_str(), "." | "..")
-                    && lower_hex(&file.sha256, 64),
-                "invalid_artifact_metadata",
-            ),
-            ((1..=4).contains(&file.kind), "unsupported_artifact_type"),
-            (
-                match file.kind {
-                    1 => file.format == Some(2),
-                    2 | 4 => file.format == Some(3),
-                    3 => matches!(file.format, None | Some(1)) && file.expires_at.is_none(),
-                    _ => true,
-                },
-                "unsupported_artifact_format_or_expiry",
+                fields.store.is_some_and(|store| store != 1),
+                "unsupported_artifact_storage",
             ),
             (
-                match file.kind {
-                    1 | 4 => file.size <= ZIP_LIMIT,
-                    3 => file.size <= TRACE_LIMIT,
-                    _ => true,
-                },
+                fields.access.is_some_and(|access| access != 0),
+                "unsupported_artifact_access",
+            ),
+            (
+                fields.kind.is_some_and(|kind| !(1..=4).contains(&kind)),
+                "unsupported_artifact_type",
+            ),
+            (
+                fields.size.zip(limit).is_some_and(|(size, max)| size > max),
                 "artifact_too_large",
             ),
         ] {
-            if !ok {
+            if blocked {
                 supported = false;
                 self.block(reason, id);
             }
         }
         for entry in &mut self.examples[first..] {
-            entry["artifact_type"] = json!(file.kind);
-            entry["store"] = json!(file.store);
-            entry["access"] = json!(file.accessibility);
-            entry["size"] = json!(file.size);
+            entry["artifact_type"] = json!(fields.kind);
+            entry["store"] = json!(fields.store);
+            entry["access"] = json!(fields.access);
+            entry["size"] = json!(fields.size);
         }
+        supported
+    }
+
+    fn artifact(&mut self, file: &Artifact, directory: Option<&File>) {
+        self.count("artifacts");
+        let id = Some(file.id);
+        let first = self.examples.len();
+        let valid = label(&file.filename)
+            && !file.filename.contains(['/', '\\'])
+            && !matches!(file.filename.as_str(), "." | "..")
+            && lower_hex(&file.sha256, 64);
+        if !valid {
+            self.block("invalid_artifact_metadata", id);
+        }
+        let format = match file.kind {
+            1 => file.format == Some(2),
+            2 | 4 => file.format == Some(3),
+            3 => matches!(file.format, None | Some(1)) && file.expires_at.is_none(),
+            _ => true,
+        };
+        if !format {
+            self.block("unsupported_artifact_format_or_expiry", id);
+        }
+        let supported = self.artifact_dimensions(
+            id,
+            first,
+            ArtifactDimensions {
+                kind: Some(file.kind),
+                store: Some(file.store),
+                access: Some(file.accessibility),
+                size: Some(file.size as u64),
+            },
+        );
         if file.kind == 2 {
             self.count("skipped_metadata");
-        } else if supported {
+        } else if supported && valid && format {
             let Some(directory) = directory else {
                 self.block("missing_artifact", id);
                 return;
@@ -236,7 +274,19 @@ impl Check {
                     self.artifact(&artifact, directory);
                 } else {
                     self.count("artifacts");
-                    self.block("invalid_artifact_record", file["id"].as_i64());
+                    let id = file["id"].as_i64();
+                    let first = self.examples.len();
+                    self.block("invalid_artifact_record", id);
+                    self.artifact_dimensions(
+                        id,
+                        first,
+                        ArtifactDimensions {
+                            kind: file["type"].as_i64(),
+                            store: file["store"].as_i64(),
+                            access: file["accessibility"].as_i64(),
+                            size: file["size"].as_u64(),
+                        },
+                    );
                 }
             }
         }
@@ -666,6 +716,40 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
     );
     ensure!(passed, "CI history preflight found blockers");
     Ok((!options.preflight).then_some(batch))
+}
+
+#[test]
+fn malformed_artifacts_keep_independent_numeric_blockers_without_exposing_source_fields() {
+    let raw = json!({"id":8,"jobs":[{"id":9,"status":"success","finished_at":"2026-01-02T03:04:05Z",
+    "artifacts":[
+        {"id":11,"type":3,"store":2,"accessibility":2,"size":TRACE_LIMIT+1,
+         "filename":"private filename","sha256":null},
+        {"id":12,"type":99,"store":"private store","size":null,"accessibility":0}
+    ]}]});
+    let mut check = Check::default();
+    check.malformed(&serde_json::to_vec(&raw).unwrap(), None);
+    assert_eq!(check.counts["artifacts"], 2);
+    assert_eq!(check.blockers["invalid_artifact_record"], 2);
+    for code in [
+        "unsupported_artifact_storage",
+        "unsupported_artifact_access",
+        "artifact_too_large",
+        "unsupported_artifact_type",
+    ] {
+        assert_eq!(check.blockers.get(code), Some(&1), "{code}");
+    }
+    assert!(!check.blockers.contains_key("missing_artifact"));
+    assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+    let sample = check
+        .examples
+        .iter()
+        .find(|entry| entry["reason"] == "artifact_too_large")
+        .unwrap();
+    assert_eq!(sample["source_id"], 11);
+    assert_eq!(sample["artifact_type"], 3);
+    assert_eq!(sample["store"], 2);
+    assert_eq!(sample["access"], 2);
+    assert_eq!(sample["size"], TRACE_LIMIT + 1);
 }
 
 #[test]
