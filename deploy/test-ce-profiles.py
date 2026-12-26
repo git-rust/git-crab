@@ -23,7 +23,21 @@ SUMMARY = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 200 filte
 
 
 def markers(name):
-    return "".join(f"CE_CASE {key}\n" for key in profiles.CASES[name])
+    log = ""
+    for key in profiles.CASES[name]:
+        log += f"CE_CASE {key}\n"
+        if name in profiles.RUST and key in ("rebase.clean", profiles.CASES[name][-1]):
+            log += "CE_PROJECT_DELETE 202\n"
+    return log
+
+
+def graphql_run():
+    ready = "REST merge request diff ready in 200 ms\n"
+    counts = "Checked 66 page queries and 136 GraphQL requests\n"
+    probes = "".join(f"GQL_PROBE {number}\n" for number in range(1, 137))
+    captures = "GQL_CAPTURE responses\nGQL_CAPTURE schema\n"
+    return ready + markers("graphql").replace("CE_CASE graphql.operations", probes + counts + captures
+                                               + "CE_CASE graphql.operations") + SUMMARY
 
 
 @contextmanager
@@ -79,14 +93,65 @@ class Paired(unittest.TestCase):
                     complete.replace("CE_CASE diff.blobs", "")):
             self.assertFalse(profiles.evidence("diff", "ce", log, 0)["passed"])
 
+    def test_project_cleanup_is_separate_from_blob_checks_and_never_retried(self):
+        complete = "REST merge request diff ready in 745 ms\n" + markers("diff") + SUMMARY
+        accepted = "CE_PROJECT_DELETE 202\n"
+        for side in ("forge", "ce"):
+            for result in ("timeout", "transport", "invalid", "403", "500", "204", "PRIVATE_TOKEN"):
+                log = complete.replace(accepted, f"CE_PROJECT_DELETE {result}\n")
+                row = profiles.evidence("diff", side, log, 0)
+                self.assertEqual(row["confirmed"], 2)
+                self.assertFalse(row["passed"])
+                self.assertEqual(row["failed_at"], "project_delete")
+                self.assertEqual(row["project_deletes"], ["invalid" if result == "PRIVATE_TOKEN" else result])
+                self.assertNotIn("PRIVATE_TOKEN", json.dumps(row))
+            for log in (complete.replace(accepted, ""), complete + accepted, complete + "CE_PROJECT_DELETE\n",
+                        accepted + complete.replace(accepted, "")):
+                self.assertFalse(profiles.evidence("diff", side, log, 0)["passed"])
+            rebase = markers("rebase").replace(accepted, "", 1) + SUMMARY
+            self.assertFalse(profiles.evidence("rebase", side, rebase, 0)["passed"])
+            aborted = markers("rebase").split(accepted)[0] + "CE_PROJECT_DELETE timeout\n"
+            self.assertEqual(profiles.evidence("rebase", side, aborted, 1)["failed_at"], "project_delete")
+
     def test_graphql_short_or_unmeasured_suite_never_qualifies(self):
-        ready = "REST merge request diff ready in 200 ms\n"
         counts = "Checked 66 page queries and 136 GraphQL requests\n"
-        complete = ready + counts + markers("graphql") + SUMMARY
+        probes = "".join(f"GQL_PROBE {number}\n" for number in range(1, 137))
+        complete = graphql_run()
         self.assertTrue(profiles.evidence("graphql", "forge", complete, 0)["passed"])
         for log in (complete.replace(counts, ""), complete.replace("66", "2"), complete.replace("136", "135"),
-                    complete + counts, complete.replace("CE_CASE graphql.operations", "")):
+                    complete + counts, complete.replace("CE_CASE graphql.operations", ""),
+                    complete.replace("GQL_PROBE 84", "GQL_PROBE 85"), complete.replace(probes, "")):
             self.assertFalse(profiles.evidence("graphql", "forge", log, 0)["passed"])
+        aborted = profiles.evidence("graphql", "ce", "GQL_PROBE 1\nGQL_PROBE 2\nPRIVATE_TOKEN", 1)
+        self.assertEqual(aborted["last_started"], {"index": 2, "operation": "mergeRequestSetSubscription",
+                                                  "role": "reporter"})
+        self.assertNotIn("PRIVATE_TOKEN", json.dumps(aborted))
+
+    def test_graphql_after_requests_distinguishes_contract_write_and_schema_failures(self):
+        complete = graphql_run()
+        original = complete.replace("CE_CASE graphql.operations\n", "")
+        for side in ("forge", "ce"):
+            failed = original.replace("GQL_PROBE 6\n", "GQL_PROBE 6\nGQL_REJECT 6 wrong_visibility\n")
+            for cut, reason in (("GQL_CAPTURE responses", "graphql.write"),
+                                ("GQL_CAPTURE schema", "graphql.introspection"),
+                                ("CE_PROJECT_DELETE", "graphql.responses")):
+                row = profiles.evidence("graphql", side, failed.split(cut)[0], 1)
+                self.assertFalse(row["passed"])
+                self.assertEqual(row["failed_at"], reason)
+                self.assertEqual((row["confirmed"], row["queries"], row["requests"]), (2, 66, 136))
+                self.assertEqual(row["rejected"], [{"index": 6, "operation": "reviewDrawer",
+                                                     "role": "revoked", "reason": "wrong_visibility"}])
+            # Even a successful exit and case marker cannot override an invalid trace.
+            for extra in ("GQL_REJECT 6 wrong_visibility\n", "GQL_REJECT 6 PRIVATE_TOKEN\n",
+                          "GQL_REJECT 7 unexpected_graphql_errors\n", "GQL_CAPTURE responses\n",
+                          "GQL_REJECT 6 wrong_visibility\n" * 2, "GQL_PROBE untrusted\n"):
+                log = complete.replace("GQL_PROBE 7\n", extra + "GQL_PROBE 7\n")
+                row = profiles.evidence("graphql", side, log, 0)
+                self.assertFalse(row["passed"])
+                self.assertNotIn("PRIVATE_TOKEN", json.dumps(row))
+            for bad in (complete.replace("GQL_CAPTURE schema\n", ""), complete + "GQL_CAPTURE schema\n",
+                        complete.replace("GQL_CAPTURE responses\n", "")):
+                self.assertFalse(profiles.evidence("graphql", side, bad, 0)["passed"])
 
     def test_comparison_rejects_repeated_or_wrong_side_evidence(self):
         catalog = profiles.ROOT / "tests/fixtures/ce-19.6.2/ce-graphql-19.6.2.json"
@@ -108,6 +173,15 @@ class Paired(unittest.TestCase):
             valid = profiles.comparison(report, env, "a" * 64)
             self.assertEqual(valid["matched"], 134)
             self.assertEqual(valid["known_ce_missing_field"], 2)
+            self.assertEqual(len(valid["outcomes"]), 136)
+            with patch.dict(rows[4], status="different", variables={"private": "PRIVATE_TOKEN"},
+                            forge={"failure": "unexpected_graphql_errors", "raw": "PRIVATE_TOKEN"}):
+                result = profiles.comparison(report | {"differences": 1}, env, "a" * 64)
+                self.assertEqual(result["outcomes"][4], {"index": 5, "operation": docs[0]["name"], "role": "owner",
+                                                         "status": "different", "forge": "unexpected_graphql_errors"})
+                self.assertNotIn("PRIVATE_TOKEN", json.dumps(result))
+            with patch.dict(rows[4], status="different", forge={"failure": "PRIVATE_TOKEN"}), self.assertRaises(ValueError):
+                profiles.comparison(report | {"differences": 1}, env, "a" * 64)
             for change in ({"run": "other"}, {"candidate": "d" * 40}, {"rows": rows[:-1] + [rows[0]]},
                            {"requests_executed": {"ce": 135, "forge": 136}}, {"differences": 1},
                            {"bundle_sha256": "b" * 64}, {"upstream": "e" * 40}):
@@ -172,13 +246,22 @@ class Paired(unittest.TestCase):
             with patch.object(profiles, "run", return_value="a" * 40), \
                     patch.object(profiles, "candidate", return_value=(binary, executable)), \
                     patch.object(profiles, "graphql_control", return_value={}), \
-                    patch.object(profiles, "compare", return_value=True), \
+                    patch.object(profiles, "compare", return_value=True) as compare, \
+                    patch.object(profiles, "schemas", return_value=True) as schemas, \
                     patch.object(profiles, "disposable") as lab_context, \
                     patch.object(profiles, "check", return_value=True) as calls:
                 lab_context.return_value.__enter__.return_value = fake
                 for name in ("readme", "rebase", "diff", "graphql"):
                     profiles.exercise(name)
                 self.assertEqual(len(calls.call_args_list), 10)
+                calls.side_effect = [False, True]
+                with self.assertRaises(ValueError):
+                    profiles.exercise("graphql")
+                self.assertEqual(compare.call_count, 2)
+                self.assertEqual(schemas.call_count, 2)
+                for call in calls.call_args_list[-2:]:
+                    _, side, env, _ = call.args
+                    self.assertEqual(Path(env["FORGE_TEST_GRAPHQL_SCHEMA"]).name, side + "-schema.json")
                 for call in calls.call_args_list:
                     name, side, env, suite = call.args
                     if side == "forge":
@@ -192,6 +275,38 @@ class Paired(unittest.TestCase):
                         self.assertEqual(suite, executable)
                         self.assertEqual(env["FORGE_TEST_PAIRED_BINARY"], str(binary))
             self.assertEqual(Path.cwd(), profiles.ROOT)
+
+    def test_graphql_schema_totals_bind_both_captures_and_hide_raw_fields(self):
+        roots = json.loads((profiles.ROOT / "tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json").read_bytes())
+        rows = {name: {"status": "missing", "ce": {"reason": "PRIVATE_TOKEN"}, "forge": None}
+                for name in roots["graphql_roots"]}
+        totals = {kind: {"ce": n, "forge": 0, "matched": 0}
+                  for kind, n in (("query", 176), ("mutation", 733), ("subscription", 44))}
+        names = [name for name, role in profiles.graphql_cases() if role == "owner"] + ["mergeRequestSetSubscription"]
+        docs = [{"name": name, "ce": "known_ce_missing_field" if name == "projectGenerateDescriptionPermissions"
+                 else "valid", "forge": "invalid", "error": "PRIVATE_TOKEN"} for name in names]
+        report = {"upstream": profiles.UPSTREAM, "requests_executed": 0, "documents_validated": {"ce": 67, "forge": 67},
+                  "operations": docs, "roots": {"rows": rows, "totals": totals}}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            for key, file in (("ce", "ce-schema.json"), ("forge", "forge-schema.json"), ("bundle", "operations.json")):
+                (root / file).write_text(key)
+                report[key + "_sha256"] = hashlib.sha256(key.encode()).hexdigest()
+            summary = profiles.schema_evidence(report, root)
+            self.assertFalse(summary["documents_valid"])
+            self.assertFalse(summary["root_signatures_equal"])
+            self.assertNotIn("PRIVATE_TOKEN", json.dumps(summary))
+            self.assertEqual(summary["roots"]["subscription"]["missing"], 44)
+            self.assertEqual(summary["documents_validated_per_side"], 67)
+            for change in ({"ce_sha256": "wrong"}, {"forge_sha256": "wrong"}, {"bundle_sha256": "wrong"},
+                           {"operations": docs[:-1]}, {"operations": docs[1:] + docs[:1]}, {"requests_executed": 136}):
+                with self.assertRaises(ValueError):
+                    profiles.schema_evidence(report | change, root)
+            with patch.dict(docs[-1], forge="PRIVATE_TOKEN"), self.assertRaises(ValueError):
+                profiles.schema_evidence(report, root)
+            rows.pop(next(iter(rows)))
+            with self.assertRaises(ValueError):
+                profiles.schema_evidence(report, root)
 
     def test_route_catalog_is_bound_to_four_cases_and_a_separate_negative_control(self):
         ce = {"version": "19.6.2", "edition": "CE", "registry_sha256": profiles.REGISTRY_SHA}
