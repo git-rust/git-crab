@@ -10,6 +10,10 @@ const REVIEW: [&str; 2] = [
 ];
 
 fn fixture(root: &Path) -> Source {
+    files_fixture(root, false)
+}
+
+fn files_fixture(root: &Path, rename: bool) -> Source {
     Source::create_with(
         root,
         |snapshot| {
@@ -142,6 +146,9 @@ fn fixture(root: &Path) -> Source {
         },
         |inventory| {
             let project = &mut inventory[4];
+            if rename {
+                project["target_path"] = json!("alice/renamed");
+            }
             project["relations"]["project_policies"] = relation(&[
                 "packages_enabled",
                 "package_registry_access_level",
@@ -337,6 +344,14 @@ fn rejects_target_drift_before_the_next_stage() {
     }
     let key = target.root.join("repos/.forge-ci-variable-key");
     let contents = fs::read(&key).unwrap();
+    let moved = key.with_extension("withheld");
+    fs::rename(&key, &moved).unwrap();
+    target.refuses(
+        &mut target.command("missing-key.json"),
+        "read existing CI variable key",
+    );
+    assert!(!key.exists());
+    fs::rename(moved, &key).unwrap();
     fs::write(&key, [0; 32]).unwrap();
     target.refuses(&mut target.command("wrong-key.json"), "key does not match");
     assert_eq!(sql(&target.db, pending), "0");
@@ -388,4 +403,119 @@ fn checks_pending_inputs_and_never_uses_verification_to_import() {
         &mut target.command("resume.json"),
         "changed since the manifest was approved",
     );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn restored_files_follow_renames_and_revocation_and_upload_replay_checks_chunks() {
+    let root = tempfile::tempdir().unwrap();
+    let source = files_fixture(root.path(), true);
+    let target = Target::with_bob(&source, root.path(), "files");
+    checked(target.command("run.json").args(REVIEW));
+    let package = "/api/v4/projects/42/packages/generic/demo/1/test.bin";
+    let token = checked(target.db.forge().args(["rotate-token", "alice"]));
+    let (app, base) = serve(target.db.forge(), &target.root);
+    let account = GitAccount::with_token(
+        &target.root,
+        &base,
+        "alice",
+        String::from_utf8(token).unwrap().trim(),
+    );
+    assert_eq!(
+        crate::request_bytes(&base, package, &["--header", &account.bearer]),
+        (200, DATA.to_vec())
+    );
+    drop(app);
+    checked(
+        target
+            .command("verified.json")
+            .arg("--verify-only")
+            .args(REVIEW),
+    );
+    let backup = root.path().join("backup");
+    checked(
+        target
+            .db
+            .forge()
+            .args(["backup", "--repos"])
+            .arg(target.root.join("repos"))
+            .arg("--destination")
+            .arg(&backup),
+    );
+
+    let restored = Target::create(&source, root.path(), "new");
+    checked(
+        restored
+            .db
+            .forge()
+            .args(["restore", "--source"])
+            .arg(&backup)
+            .arg("--repos")
+            .arg(restored.root.join("repos")),
+    );
+    let replay = || {
+        let mut command = restored.db.forge();
+        command
+            .args([
+                "import-uploads",
+                "--owner",
+                "alice",
+                "--name",
+                "renamed",
+                "--source",
+            ])
+            .arg(source.snapshot.join("projects/42/uploads"));
+        command
+    };
+    let report: Value = serde_json::from_slice(&checked(&mut replay())).unwrap();
+    assert_eq!(report["matched"], 1);
+    sql(
+        &restored.db,
+        "UPDATE project_upload_chunks SET contents='damaged!'",
+    );
+    restored.refuses(&mut replay(), "stored upload");
+    sql(
+        &restored.db,
+        "UPDATE project_upload_chunks SET contents='snapshot'",
+    );
+    let (_app, base) = serve(restored.db.forge(), &restored.root);
+    let [owner, bob] = ["alice", "bob"].map(|name| {
+        let token = checked(restored.db.forge().args(["rotate-token", name]));
+        GitAccount::with_token(
+            &restored.root,
+            &base,
+            name,
+            String::from_utf8(token).unwrap().trim(),
+        )
+    });
+    let paths = [
+        format!("/-/project/42/uploads/{SECRET}/note.txt"),
+        format!("/alice/demo/uploads/{SECRET}/note.txt"),
+        format!("/alice/renamed/uploads/{SECRET}/note.txt"),
+        "/api/v4/projects/42/secure_files/8/download".to_owned(),
+        package.to_owned(),
+    ];
+    let read = |account: &GitAccount, path: &str| {
+        crate::request_bytes(&base, path, &["--header", &account.bearer, "--location"])
+    };
+    for path in &paths {
+        assert_eq!(read(&bob, path), (200, DATA.to_vec()), "{path}");
+    }
+    let api = crate::Api::new(&base, &owner);
+    api.expect(
+        "DELETE",
+        "/api/projects/alice/renamed/members/bob",
+        None,
+        204,
+    );
+    for path in &paths {
+        assert!(matches!(read(&bob, path).0, 403 | 404), "{path}");
+        assert_eq!(read(&owner, path), (200, DATA.to_vec()), "{path}");
+    }
+    let numeric = "/api/v4/projects/42/uploads/20";
+    assert_eq!(read(&owner, numeric), (200, DATA.to_vec()));
+    api.expect("DELETE", numeric, None, 204);
+    let report: Value = serde_json::from_slice(&checked(&mut replay())).unwrap();
+    assert_eq!(report["locally_deleted"], 1);
+    assert_eq!(read(&owner, numeric).0, 404);
 }
