@@ -46,6 +46,28 @@ class Capture(unittest.TestCase):
             with patch.object(history, "run", return_value=bad), self.assertRaises(ValueError):
                 history.baseline()
 
+    def test_tag_claim_retries_queue_conflicts_only_within_the_original_deadline(self):
+        with patch.dict(sys.modules), patch.object(sys, "path", [str(history.ROOT / "tests/compat"), *sys.path]):
+            import ci_deployments
+            import runner_execution as runner
+
+        args = ("http://127.0.0.1:1", "fixture", "s_123456789abc")
+        for statuses in ((409, 204, 201), (409, 409, 409), (409, 403), (422,), (429,)):
+            replies = [(code, b'{"id":10}' if code == 201 else b"private") for code in statuses]
+            with self.subTest(statuses=statuses), patch.object(ci_deployments, "time") as clock, \
+                    patch.object(runner.smoke, "api", side_effect=replies) as api:
+                clock.monotonic.side_effect = (0, 0, 1, 2, 30)
+                if statuses[-1] == 201:
+                    self.assertEqual(runner.claim_job(*args, retry_conflict=True), {"id": 10})
+                else:
+                    error = "coordinator did not issue a job assignment" if statuses[-1] == 409 else str(statuses[-1])
+                    with self.assertRaisesRegex(AssertionError, "^" + error + "$"):
+                        runner.claim_job(*args, retry_conflict=True)
+                self.assertEqual(api.call_args_list, [api.call_args_list[0]] * len(statuses))
+        with patch.object(runner.smoke, "api", return_value=(409, b"private")) as api, self.assertRaises(AssertionError):
+            runner.claim_job(*args)
+        api.assert_called_once()
+
     def test_tag_capture_reports_only_confirmed_steps_and_retires_the_runner(self):
         private = {"FORGE_TEST_CE_URL": "http://127.0.0.1:1", "QA_TOKEN": "fixture-owner"}
         sha = "a" * 40
@@ -76,13 +98,14 @@ class Capture(unittest.TestCase):
                 "ci_deployments": SimpleNamespace(wait_for=lambda read, _: read()),
                 "ci_job_protocol": SimpleNamespace(upload_archive=Mock(side_effect=uploads)),
                 "ci_migration_drain": SimpleNamespace(WIRE=coordinator, smoke=smoke, snapshot=None, wire=wire),
-                "runner_execution": SimpleNamespace(claim_job=lambda *a: claim),
+                "runner_execution": SimpleNamespace(claim_job=Mock(return_value=claim)),
             }
             with self.subTest(junit=junit, last=last), tempfile.TemporaryDirectory() as work, \
                     patch.dict(sys.modules, modules), patch.object(history, "run", return_value='{"id":5}'), \
                     patch("builtins.print") as output:
                 with self.assertRaises(RuntimeError if last == "tag" else ValueError):
                     history.capture(Path(work), private, "a" * 64, {}, with_junit=junit)
+                self.assertEqual(modules["runner_execution"].claim_job.call_args.kwargs, {"retry_conflict": True})
                 self.assertEqual(retired, [("/runners/12", 204)])
                 self.assertEqual([json.loads(call.args[0]) for call in output.call_args_list], [
                     {"stage": "ce." + name, "confirmed": 1}
