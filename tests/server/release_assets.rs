@@ -772,3 +772,105 @@ fn release_asset_bookmarks_follow_the_live_tag_and_project_permissions() {
     );
     assert_eq!(archive_commit(), moved_commit);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL, Git and curl"]
+fn project_overview_links_visible_releases_and_available_environments() {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let reader = auth_for(&db, "reader");
+    let guest = auth_for(&db, "guest");
+    let (_app, base) = serve(db.forge(), root.path());
+    let post = |path: &str, data: Value| api(&base, path, &owner, "POST", Some(data), 201);
+    let project = post(
+        "/api/v4/projects",
+        json!({"name":"stats","visibility":"private","initialize_with_readme":true}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let path = "/owner/stats";
+    for (name, level) in [("reader", 20), ("guest", 10)] {
+        post(
+            &format!("{scope}/members"),
+            json!({"username":name,"access_level":level}),
+        );
+    }
+    let get = |account: &tempfile::NamedTempFile, url: &str| {
+        let header = format!("@{}", account.path().display());
+        request(&base, url, &["-H", &header])
+    };
+    let sidebar = |account: &tempfile::NamedTempFile| {
+        let (status, html) = get(account, path);
+        assert_eq!(status, 200);
+        html.split_once(r#"data-testid="project-page-sidebar">"#)
+            .unwrap()
+            .1
+            .split_once("</aside>")
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    let empty = sidebar(&owner);
+    assert!(!empty.contains("/-/releases"));
+    assert!(!empty.contains("/-/environments"));
+
+    let publish = |tag: &str| {
+        post(
+            &format!("{scope}/releases"),
+            json!({"tag_name":tag,"ref":project["default_branch"],"name":tag}),
+        );
+    };
+    let create = |name: &str| {
+        post(&format!("{scope}/environments"), json!({"name":name}))["id"].clone()
+    };
+    publish("v1");
+    let first = create("production");
+    let one = sidebar(&reader);
+    assert!(one.contains(r#"href="/owner/stats/-/releases""#));
+    assert!(one.contains(r#"href="/owner/stats/-/environments""#));
+    assert!(one.contains(r#"class="project-stat-value">1</strong> Release</a>"#));
+    assert!(one.contains(r#"class="project-stat-value">1</strong> Environment</a>"#));
+    for page in ["releases", "environments"] {
+        assert_eq!(get(&reader, &format!("{path}/-/{page}")).0, 200);
+    }
+    publish("v2");
+    let second = create("staging");
+    let two = sidebar(&owner);
+    assert!(two.contains(">2</strong> Releases</a>"));
+    assert!(two.contains(">2</strong> Environments</a>"));
+    assert!(two.find("#rocket-launch").unwrap() < two.find("#environment").unwrap());
+    assert!(!sidebar(&guest).contains("project-stats"));
+
+    let stop = |id: &Value| {
+        let row = api(
+            &base,
+            &format!("{scope}/environments/{id}/stop"),
+            &owner,
+            "POST",
+            Some(json!({"force":true})),
+            200,
+        );
+        assert_eq!(row["state"], "stopped");
+    };
+    stop(&first);
+    assert!(sidebar(&reader).contains(">1</strong> Environment</a>"));
+    stop(&second);
+    assert!(!sidebar(&reader).contains("/-/environments"));
+    create("preview");
+    api(
+        &base,
+        &scope,
+        &owner,
+        "PUT",
+        Some(json!({"releases_access_level":"disabled","builds_access_level":"disabled","public_jobs":false})),
+        200,
+    );
+    for account in [&owner, &reader] {
+        let disabled = sidebar(account);
+        assert!(disabled.contains("project-stats"));
+        assert!(!disabled.contains("/-/releases"));
+        assert!(!disabled.contains("/-/environments"));
+    }
+}
