@@ -72,6 +72,7 @@ struct Label {
     name: String,
     color: String,
     description: String,
+    description_provided: bool,
     archived: bool,
     priority: Option<i32>,
     opened: i64,
@@ -81,7 +82,11 @@ struct Label {
 }
 impl Label {
     fn json(&self, counts: bool) -> Value {
-        let mut body = json!({"id":self.id,"name":self.name,"description":self.description,"color":self.color,
+        // Group labels and older writers use the text column alone.
+        let description =
+            (self.description_provided || self.group_id.is_some() || !self.description.is_empty())
+                .then_some(&self.description);
+        let mut body = json!({"id":self.id,"name":self.name,"description":description,"color":self.color,
             "text_color":text_color(&self.color),
             "description_html":description_html(&self.description),
             "archived":self.archived,"subscribed":self.subscribed,"priority":self.priority,"is_project_label":self.group_id.is_none()});
@@ -283,8 +288,7 @@ pub(super) async fn get(
 pub(super) struct New {
     name: String,
     color: String,
-    #[serde(default)]
-    description: String,
+    description: Option<String>,
     #[serde(default)]
     archived: bool,
     priority: Option<i32>,
@@ -309,17 +313,19 @@ pub(super) async fn create(
 ) -> WebResult<(StatusCode, Json<Value>)> {
     let ctx = Context::load(&app, &headers, &id).await?;
     ctx.require_writer()?;
-    validate_text(&input.description, 4096, false)?;
+    let description = input.description.as_deref().unwrap_or_default();
+    validate_text(description, 4096, false)?;
     let mut tx = app.db.begin().await.map_err(internal)?;
     lock(&mut tx, ctx.project.id).await?;
     let key: i64 = sqlx::query_scalar(
-        "INSERT INTO project_labels(project_id,name,color,description,archived,priority)
-        VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+        "INSERT INTO project_labels(project_id,name,color,description,description_provided,archived,priority)
+        VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
     )
     .bind(ctx.project.id)
     .bind(name(&input.name)?)
     .bind(color(&input.color)?)
-    .bind(input.description)
+    .bind(description)
+    .bind(input.description.is_some())
     .bind(input.archived)
     .bind(input.priority)
     .fetch_one(&mut *tx)
@@ -336,7 +342,8 @@ pub(super) struct Edit {
     label_id: Option<i64>,
     new_name: Option<String>,
     color: Option<String>,
-    description: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    description: Option<Option<String>>,
     archived: Option<bool>,
     #[serde(default, deserialize_with = "super::present")]
     priority: Option<Option<i32>>,
@@ -359,17 +366,31 @@ async fn change(
     {
         return Err(bad_request("No label attributes were supplied"));
     }
-    if let Some(text) = &input.description {
+    if let Some(Some(text)) = &input.description {
         validate_text(text, 4096, false)?;
     }
+    // Omission preserves both columns. JSON null clears the text and its presence bit.
+    let provided = input.description.as_ref().map(Option::is_some);
+    let description = input.description.map(Option::unwrap_or_default);
     let mut tx = app.db.begin().await.map_err(internal)?;
     lock(&mut tx, ctx.project.id).await?;
     let current = lookup(&mut tx, ctx.project.id, key, None, None).await?;
-    sqlx::query("UPDATE project_labels SET name=coalesce($2,name),color=coalesce($3,color),
-        description=coalesce($4,description),archived=coalesce($5,archived),priority=CASE WHEN $6 THEN $7 ELSE priority END WHERE id=$1")
-        .bind(current.id).bind(input.new_name.as_deref().map(name).transpose()?)
-        .bind(input.color.as_deref().map(color).transpose()?).bind(input.description).bind(input.archived)
-        .bind(input.priority.is_some()).bind(input.priority.flatten()).execute(&mut *tx).await.map_err(db_error)?;
+    sqlx::query(
+        "UPDATE project_labels SET name=coalesce($2,name),color=coalesce($3,color),
+        description=coalesce($4,description),description_provided=coalesce($8,description_provided),
+        archived=coalesce($5,archived),priority=CASE WHEN $6 THEN $7 ELSE priority END WHERE id=$1",
+    )
+    .bind(current.id)
+    .bind(input.new_name.as_deref().map(name).transpose()?)
+    .bind(input.color.as_deref().map(color).transpose()?)
+    .bind(description)
+    .bind(input.archived)
+    .bind(input.priority.is_some())
+    .bind(input.priority.flatten())
+    .bind(provided)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
     let result = lookup(
         &mut tx,
         ctx.project.id,
@@ -413,7 +434,7 @@ pub(super) async fn save_form(
         let edit = Edit {
             new_name: Some(name),
             color: Some(color),
-            description: Some(description),
+            description: Some(Some(description)),
             name: None,
             label_id: None,
             archived: None,
@@ -424,7 +445,7 @@ pub(super) async fn save_form(
         let new = New {
             name,
             color,
-            description,
+            description: Some(description),
             archived: false,
             priority: None,
         };

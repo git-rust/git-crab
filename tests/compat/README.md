@@ -31,6 +31,24 @@ python3 tests/compat/run.py . "$CE_CHECKOUT" --output "$OUT/forge-schemas"
 python3 tests/compat/run.py . "$CE_CHECKOUT" --base "$CE_URL" --label ce --output "$OUT/ce-schemas"
 ```
 
+## Project summary and README
+
+Run the API contract with the local PostgreSQL tools on `PATH`. It checks the empty project, stars, topics, README URL, Markdown precedence, plain text fallback, file contents and local activity timestamp. The Rust `project_summary_links_load_safe_markdown_and_plain_readme_viewers` regression in Quality follows the URL into the blob viewer and checks escaping.
+
+```sh
+python3 -B tests/compat/project_summary.py
+python3 -B tests/compat/project_summary.py --base "$CE_URL"
+```
+
+The [packaged browser tier](../../CONTRIBUTING.md#integration-and-browser-tests) needs Playwright and Chromium. Run it against the default embedded archive and repeat with `FORGE_STOCK_ASSETS_DIR` for an external repository asset package. For CE, supply the disposable project owner's `QA_USERNAME` and `QA_TOKEN` and a second ordinary account's `QA_PEER_USERNAME`, `QA_PEER_PASSWORD` and `QA_PEER_TOKEN` in the environment. The script creates a public project, adds the second account as Reporter, changes visibility to private, revokes the grant and schedules project deletion.
+
+```sh
+python3 -B tests/compat/project_summary.py --browser
+python3 -B tests/compat/project_summary.py --browser --base "$CE_URL"
+```
+
+The blob page loads its viewer after navigation. Compare the signed-out and Reporter results for the empty page, heading, body, file selection, navigation and script safety inside the viewer. Check private denial after removal separately. A pass of the API contract leaves the browser comparison open.
+
 ## REST routes
 
 Set `CE_CONTAINER` to the running CE container and `CE_CAPTURE` to the [Chromium capture](../visual/README.md#ce-page-contracts) at `contracts-ce/controls.json`. Export the Grape route registrations and match them to GitCrab handlers, upstream docs, request specs and browser traffic. Compare the raw and normalized registry checksums between runs.
