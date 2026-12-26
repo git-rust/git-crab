@@ -163,7 +163,7 @@ def target(directory, env, binary):
             require((result.returncode != 0) == omit and report["passed"] is (not omit))
             if omit:
                 require(report["relations"]["merge_requests"]["outcomes"]["changed"]["invalid_inline_diff_history"] == 1)
-                return
+                return []
             return [json.loads(line) for line in details.read_text().splitlines()]
 
     expected = None
