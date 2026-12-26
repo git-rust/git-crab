@@ -126,7 +126,7 @@ def exercise(root, env, previous=None):
             assert req.assignee["id"]==issue.assignee["id"]==ids["bob"]
             assert smoke.api(base,native+"/members/bob",creds["alice"],"PUT",{"role":"reader"})[0]==204
             group.members.delete(ids["bob"])
-            assert bob.projects.get(project.id).permissions=={"group_access":None,"project_access":{"access_level":20}}
+            assert bob.projects.get(project.id).permissions=={"group_access":None,"project_access":{"access_level":20,"notification_level":3}}
             assert bp.issues.get(issue.iid).assignee["id"]==ids["bob"]
             assert git("push",remote,"HEAD:refs/heads/no-write",on=ssh,check=False).returncode
             assert smoke.api(base,native+"/members/bob",creds["alice"],"DELETE")[0]==204
