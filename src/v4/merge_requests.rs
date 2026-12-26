@@ -605,7 +605,7 @@ pub(super) async fn changes(
     }
 }
 
-pub(super) struct CreateInput(reviews::NewReview);
+pub(super) struct CreateInput(pub(super) reviews::NewReview);
 impl<S: Send + Sync> FromRequest<S> for CreateInput {
     type Rejection = Response;
 
