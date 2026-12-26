@@ -62,6 +62,96 @@ function rootCounts(types) {
   ]));
 }
 
+// Compare introspection directly. A missing default is JSON null, while an
+// explicit GraphQL null is the literal string "null". Do not coerce either
+// through JavaScript input values or discard a missing subscription root.
+function typeRef(type) {
+  if (type?.kind === 'NON_NULL') return typeRef(type.ofType) + '!';
+  if (type?.kind === 'LIST') return '[' + typeRef(type.ofType) + ']';
+  if (!type?.name) throw new Error('Incomplete GraphQL type reference');
+  return type.name;
+}
+
+function signatures(response, kind) {
+  if (response.errors) throw new Error('GraphQL introspection returned errors');
+  const schema = (response.data ?? response).__schema;
+  const root = schema[kind.toLowerCase() + 'Type'];
+  if (root === null && kind !== 'Query') return new Map();
+  const types = schema.types.filter((type) => type.name === root.name);
+  if (types.length !== 1 || !types[0].fields?.length) throw new Error('Missing root ' + kind);
+  const fields = new Map();
+  for (const field of types[0].fields) {
+    if (!field.name || fields.has(field.name) || typeof field.isDeprecated !== 'boolean'
+      || !Object.hasOwn(field, 'deprecationReason')) throw new Error('Invalid root field');
+    const args = new Map();
+    for (const arg of field.args) {
+      if (!arg.name || args.has(arg.name) || !Object.hasOwn(arg, 'defaultValue')) {
+        throw new Error('Invalid root argument');
+      }
+      args.set(arg.name, { type: typeRef(arg.type), default: arg.defaultValue });
+    }
+    fields.set(field.name, {
+      type: typeRef(field.type), deprecated: field.isDeprecated, reason: field.deprecationReason,
+      arguments: Object.fromEntries([...args.keys()].sort().map((name) => [name, args.get(name)])),
+    });
+  }
+  return fields;
+}
+
+function rootDiff(ce, forge) {
+  const rows = {};
+  const totals = {};
+  for (const kind of ['Query', 'Mutation', 'Subscription']) {
+    const expected = signatures(ce, kind);
+    const actual = signatures(forge, kind);
+    const sizes = { ce: expected.size, forge: actual.size, matched: 0 };
+    totals[kind.toLowerCase()] = sizes;
+    for (const name of [...new Set([...expected.keys(), ...actual.keys()])].sort()) {
+      const left = expected.get(name);
+      const right = actual.get(name);
+      const id = kind + '.' + name;
+      if (!left || !right) {
+        rows[id] = { status: left ? 'missing' : 'additional', ce: left ?? null, forge: right ?? null };
+        continue;
+      }
+      const differences = [];
+      function compareType(a, b, prefix = '') {
+        if (a !== b) differences.push(prefix +
+          (a.replaceAll('!', '') === b.replaceAll('!', '') ? 'nullability' : 'type'));
+      }
+      compareType(left.type, right.type);
+      if (left.deprecated !== right.deprecated || left.reason !== right.reason) {
+        differences.push('deprecation');
+      }
+      const names = new Set([...Object.keys(left.arguments), ...Object.keys(right.arguments)]);
+      for (const arg of [...names].sort()) {
+        const a = Object.hasOwn(left.arguments, arg) && left.arguments[arg];
+        const b = Object.hasOwn(right.arguments, arg) && right.arguments[arg];
+        if (!a || !b) differences.push(arg + (a ? '.missing' : '.additional'));
+        else {
+          compareType(a.type, b.type, arg + '.');
+          if (a.default !== b.default) differences.push(arg + '.default');
+        }
+      }
+      if (!differences.length) sizes.matched++;
+      rows[id] = { status: differences.length ? 'changed' : 'match', differences, ce: left, forge: right };
+    }
+  }
+  return { totals, rows };
+}
+
+function compareRoots(args) {
+  const control = require('../fixtures/ce-19.6.2/ce-graphql-19.6.2.json');
+  const ids = require('../fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json').graphql_roots;
+  const ce = readFileSync(args['ce-introspection']);
+  const forge = readFileSync(args['forge-introspection']);
+  if (digest(ce) !== control.ce_schema_sha256) throw new Error('Expected the pinned CE introspection');
+  const result = rootDiff(JSON.parse(ce), JSON.parse(forge));
+  const names = Object.keys(result.rows).filter((k) => result.rows[k].ce).sort();
+  if (JSON.stringify(names) !== JSON.stringify(ids)) throw new Error('CE root inventory changed');
+  return { upstream: PIN, ce_sha256: digest(ce), forge_sha256: digest(forge), ...result };
+}
+
 function documentedStatuses(text) {
   const sections = text.split(/^## `([_A-Za-z][_0-9A-Za-z]*)`\s*$/m);
   const result = new Map();
@@ -197,7 +287,9 @@ function validateOperations(gql, args) {
   });
   const totals = {};
   for (const { status } of operations) totals[status] = (totals[status] || 0) + 1;
-  return { ce_sha256: ce.sha256, forge_sha256: forge.sha256, missing, totals, operations };
+  const documentsValidated = (totals.valid ?? 0) + (totals.ce_invalid ?? 0) + (totals.forge_invalid ?? 0);
+  return { ce_sha256: ce.sha256, forge_sha256: forge.sha256, missing, totals, operations,
+    catalog_documents: operations.length, documents_validated: documentsValidated, requests_executed: 0 };
 }
 
 function directConsumers(upstream, paths, sources) {
@@ -543,12 +635,13 @@ function inventory(gql, ts, compiler, upstream, target, ceIntrospection, browser
   };
 }
 
-module.exports = { operationLoader };
+module.exports = { operationLoader, rootDiff };
 if (require.main !== module) return;
 
 const args = parseArgs({ options: {
   upstream: { type: 'string' },
   'browser-operations': { type: 'boolean' },
+  'compare-roots': { type: 'boolean' },
   'validate-operations': { type: 'string' },
   'graphql-module': { type: 'string' },
   'typescript-module': { type: 'string' },
@@ -557,6 +650,12 @@ const args = parseArgs({ options: {
   'forge-introspection': { type: 'string' },
   output: { type: 'string' },
 } }).values;
+if (args['compare-roots']) {
+  const result = compareRoots(args);
+  writeFileSync(args.output, JSON.stringify(result) + '\n');
+  console.log(JSON.stringify(result.totals));
+  process.exit(0);
+}
 if (!args.upstream || !args.output || !args['graphql-module']) {
   throw new Error('Usage: node graphql_catalog.cjs --upstream PATH --graphql-module PATH --output PATH [--typescript-module PATH] [--ce-introspection PATH] [--forge-introspection PATH] [--ce-browser-capture PATH]');
 }

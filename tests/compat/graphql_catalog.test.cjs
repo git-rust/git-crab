@@ -39,3 +39,59 @@ test('validate the original catalog and reject changes to either control', {
     assert.match(mismatch.stderr, /Expected the original CE 19\.6\.2 catalog and introspection/);
   }
 });
+
+const { rootDiff } = require('./graphql_catalog.cjs');
+
+const scalar = (name) => ({ kind: 'SCALAR', name });
+const wrapped = (kind, ofType) => ({ kind, ofType });
+const field = (name, type, args = []) => ({
+  name, args, type, isDeprecated: false, deprecationReason: null,
+});
+function snapshot(query, mutation = [], subscription = []) {
+  const types = [];
+  function object(name, fields) {
+    if (!fields.length) return null;
+    types.push({ name, fields });
+    return { name };
+  }
+  return { data: { __schema: {
+    queryType: object('Query', query), mutationType: object('Mutation', mutation),
+    subscriptionType: object('Subscription', subscription), types,
+  } } };
+}
+
+test('root contracts compare defaults, wrappers, optional args and deprecation separately', () => {
+  const str = scalar('String');
+  const list = wrapped('LIST', str);
+  const arg = { name: 'first', type: scalar('Int'), defaultValue: null };
+  const filter = { name: 'filter', type: str, defaultValue: '"sample"' };
+  const project = field('project', list, [arg, filter]);
+  const changed = { ...project, type: wrapped('LIST', wrapped('NON_NULL', str)),
+    isDeprecated: true, deprecationReason: 'Use projects',
+    args: [{ ...arg, defaultValue: 'null' }, { ...filter, type: scalar('ID') },
+      { ...arg, name: 'optional' }] };
+  const ce = snapshot([project], [field('save', str)], [field('review', str)]);
+  const forge = snapshot([field('extra', str), changed], [field('save', scalar('ID'))]);
+  const diff = rootDiff(ce, forge);
+  assert.deepEqual(diff.totals.subscription, { ce: 1, forge: 0, matched: 0 });
+  assert.equal(diff.rows['Query.extra'].status, 'additional');
+  assert.equal(diff.rows['Subscription.review'].status, 'missing');
+  assert.deepEqual(diff.rows['Mutation.save'].differences, ['type']);
+  const row = diff.rows['Query.project'];
+  assert.equal(row.forge.type, '[String!]');
+  assert.deepEqual(row.differences, ['nullability', 'deprecation', 'filter.type',
+    'first.default', 'optional.additional']);
+  assert.equal(row.ce.arguments.first.default, null);
+  assert.equal(row.forge.arguments.first.default, 'null');
+  assert.equal(rootDiff(ce, snapshot([{ ...project, args: [filter, arg] }]))
+    .rows['Query.project'].status, 'match');
+});
+
+test('missing introspection, incomplete wrappers and partial responses fail closed', () => {
+  const good = snapshot([field('group', scalar('String'))]);
+  for (const bad of [{}, { ...good, errors: [{ message: 'denied' }] },
+    snapshot([field('group', { kind: 'NON_NULL' })]),
+    snapshot([field('group', scalar('String')), field('group', scalar('ID'))])]) {
+    assert.throws(() => rootDiff(good, bad));
+  }
+});
