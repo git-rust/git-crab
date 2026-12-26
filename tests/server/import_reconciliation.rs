@@ -324,6 +324,33 @@ fn strict_audit_requires_an_explained_copy_of_the_source() {
     assert_eq!(issue["source_sha256"].as_str().unwrap().len(), 64);
     let audit = export.audit(Some(&export.manifest()), &private);
     assert!(!audit.status.success(), "private details were overwritten");
+
+    // Keep the MR and its IID intact. Only the author's mapping is missing.
+    let file = export.tree.join("merge_requests.ndjson");
+    let mut review: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let unknown = 9_876_543_210_123_i64;
+    review["author_id"] = json!(unknown);
+    export.write("merge_requests", &[review]);
+    let details = export.root.join("unmapped.ndjson");
+    let audit = export.audit(
+        Some(&export.manifest()),
+        &["--details", details.to_str().unwrap()],
+    );
+    assert!(!audit.status.success());
+    let shared = String::from_utf8(audit.stdout).unwrap();
+    assert!(!shared.contains("Proposal") && !shared.contains(&unknown.to_string()));
+    let report: Value = serde_json::from_str(&shared).unwrap();
+    let check = &report["reconciliation"];
+    assert_eq!(check["passed"], false);
+    assert_eq!(check["relations"]["merge_requests"]["source"], "unreadable");
+    assert_eq!(
+        fs::metadata(&details).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let private = fs::read_to_string(details).unwrap();
+    assert!(private.contains(&format!(
+        "no local username mapped for source user {unknown}"
+    )));
 }
 
 #[test]
