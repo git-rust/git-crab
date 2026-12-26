@@ -1,4 +1,5 @@
 mod metadata;
+mod prepared;
 
 use super::storage::{LIMIT, Writer};
 use anyhow::{Context, Result, ensure};
@@ -6,7 +7,13 @@ use futures_util::TryStreamExt;
 use rustix::fs::{Dir, Mode, OFlags, openat};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use std::{collections::BTreeSet, fs::File, io::Read, os::unix::fs::OpenOptionsExt, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 #[derive(clap::Args)]
@@ -21,6 +28,9 @@ pub(crate) struct Options {
     /// Optional scoped NDJSON with the original upload IDs and owners.
     #[arg(long, requires_all = ["source_project", "users"])]
     metadata: Option<PathBuf>,
+    /// Private frozen capture root for uploads prepared by prepare_migration_files.py.
+    #[arg(long, requires = "metadata")]
+    upload_metadata_root: Option<PathBuf>,
     #[arg(long, requires = "metadata")]
     source_project: Option<i64>,
     /// TSV mapping source numeric user IDs to GitCrab usernames.
@@ -39,10 +49,10 @@ fn entries(dir: &File) -> Result<Vec<String>> {
     names.sort();
     Ok(names)
 }
-fn child(parent: &File, name: &str, kind: OFlags) -> Result<File> {
+fn child(parent: &File, name: impl AsRef<std::ffi::OsStr>, kind: OFlags) -> Result<File> {
     Ok(File::from(openat(
         parent,
-        name,
+        name.as_ref(),
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK | kind,
         Mode::empty(),
     )?))
@@ -100,7 +110,20 @@ async fn verify_stored(
     Ok(())
 }
 
+pub(crate) fn check_metadata(source: i64, path: &Path, root: Option<&Path>) -> Result<()> {
+    metadata::read(source, path, root).map(|_| ())
+}
+
 pub(crate) async fn run(db: &PgPool, opts: Options) -> Result<()> {
+    let metadata = if let Some(path) = opts.metadata {
+        Some(metadata::read(
+            opts.source_project.context("missing source upload project")?,
+            &path,
+            opts.upload_metadata_root.as_deref(),
+        )?)
+    } else {
+        None
+    };
     let root = File::options()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -119,32 +142,21 @@ pub(crate) async fn run(db: &PgPool, opts: Options) -> Result<()> {
     let mut deleted = 0;
     let mut buffer = vec![0; 256 * 1024];
     let mut verified = BTreeSet::new();
-    let metadata = if let Some(path) = opts.metadata {
+    if let Some(catalog) = &metadata {
         sqlx::query("LOCK TABLE project_uploads IN SHARE ROW EXCLUSIVE MODE")
             .execute(&mut *tx)
             .await?;
-        Some(
-            metadata::read(
-                &mut tx,
-                opts.source_project
-                    .context("missing source upload project")?,
-                &path,
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
-    for secret in entries(&root)? {
-        ensure!(
-            secret.len() == 32
-                && secret
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-            "Invalid upload directory"
-        );
-        let dir = child(&root, &secret, OFlags::DIRECTORY)?;
-        for name in entries(&dir)? {
+        catalog.reserve(&mut tx).await?;
+    }
+    for directory in entries(&root)? {
+        let dir = child(&root, &directory, OFlags::DIRECTORY)?;
+        let names = entries(&dir)?;
+        let secret = match &metadata {
+            Some(catalog) => catalog.location(directory, &names)?,
+            None => directory,
+        };
+        ensure!(prepared::valid(&secret), "Invalid upload directory");
+        for name in names {
             ensure!(
                 name.len() <= 255 && !name.chars().any(|c| c.is_control() || c == '\\'),
                 "Invalid upload filename"
@@ -195,7 +207,7 @@ pub(crate) async fn run(db: &PgPool, opts: Options) -> Result<()> {
         metadata::apply(
             &mut tx,
             project,
-            metadata,
+            metadata.rows,
             &opts.users.context("missing upload user mapping")?,
             &verified,
         )
