@@ -13,6 +13,10 @@ from urllib import request, error
 
 PIN = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 HERE = Path(__file__).resolve().parent
+REST_SCHEMAS = tuple(f"public_api/v4/{name}.json" for name in (
+    "projects", "branches", "branch", "commits", "commit/detail", "commits_with_stats", "tags", "tag",
+    "issues", "issue", "milestones", "milestone", "releases", "release",
+))
 sys.path.insert(0, str(HERE.parent))
 import ce_tools
 import smoke
@@ -107,7 +111,8 @@ def run(args):
             (output/"report.json").write_text(json.dumps(report, indent=2)+"\n")
             for case in checks:
                 print(case["schema"], case["http"], len(case["errors"]))
-            return int(any(case["errors"] for case in checks))
+            return int(tuple(sorted(case["schema"] for case in checks)) != tuple(sorted(REST_SCHEMAS))
+                       or any(case["errors"] or case["http"] != 200 for case in checks))
 
 
 if __name__ == "__main__":

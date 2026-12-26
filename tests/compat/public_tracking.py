@@ -12,6 +12,7 @@ TITLES = {
     22: "[Audit] GitLab CE 19.6.2 replacement readiness and migration decision",
     25: "[P1] Distinguish REST route shape, dynamic dispatch and verified behavior",
     43: "[P1] Connect native GitLab QA examples and REST schemas to the candidate report",
+    47: "[P1] Verify and implement the CE merge request rebase contract for protected workflows",
 }
 # Only the stable key is stored at call sites. Null is a deliberate lack of an owner.
 TARGETS = dict.fromkeys("""
@@ -25,7 +26,7 @@ TARGETS = dict.fromkeys("""
 REST_SECTIONS = {"project_repository", "project_planning", "project_reviews", "project_ci",
                  "project_registries", "project_other", "instance_runner", "instance_other"}
 TARGETS.update(dict.fromkeys(REST_SECTIONS, 25))
-TARGETS.update(frontend=20, replacement_audit=22, rest_contracts=25, native_qa=43)
+TARGETS.update(frontend=20, replacement_audit=22, rest_contracts=25, native_qa=43, rebase=47)
 
 GAPS = {
     "transfer of populated projects": "project_transfer_and_publication",

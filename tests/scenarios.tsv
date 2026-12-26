@@ -1,0 +1,422 @@
+name	source	tier	expected	area	lifecycle	needs	via	arguments
+account_settings_browser	tests/account_settings_browser.py	manual	1	account-settings-browser	temp	browser,local	-	-
+active_sessions_browser	tests/active_sessions_browser.py	manual	1	active-sessions-browser	temp	browser,local	-	-
+administrator_browser	tests/administrator_browser.py	manual	1	administrator-browser	temp	browser,local	-	-
+approval_import	tests/approval_import.py	manual	1	approval-import	external	baseline,browser,local,python-gitlab	-	--old <old> --upstream-fixture <upstream-fixture>
+approvals	tests/approvals.py	manual	1	approvals	temp	browser,local,python-gitlab	-	-
+boards_browser	tests/boards_browser.py	manual	1	boards-browser	temp	browser,local	-	-
+branch_policy	tests/branch_policy.py	manual	1	branch-policy	temp	local,python-gitlab,ssh	-	-
+browser_sessions	tests/browser_sessions.py	manual	1	browser-sessions	temp	browser,local	-	-
+ce.files	tests/compat/files.py	isolated	1	files	external	ce,git	-	--base {ce}
+ce.issue_visibility	tests/compat/issue_visibility.py	isolated	1	issue-visibility	external	ce,reader	-	--base {ce}
+ce.paired_lfs	tests/compat/paired_lfs.py	isolated	2	git-lfs	external	local,git-lfs,ce-lfs	-	--seed {seed} --output {work} --base {ce} --ce-owner {owner} --ce-peer {peer}
+ce.project_lifecycle	tests/compat/project_lifecycle.py	isolated	1	project-lifecycle	external	ce,git	-	--base {ce}
+ce.project_summary	tests/compat/project_summary.py	isolated	1	project-summary	external	ce	-	--base {ce}
+ce.project_summary.browser	tests/compat/project_summary.py	isolated	3	readme/dom	external	ce,browser,peer	-	--browser --base {ce}
+ce_tools	tests/ce_tools.py	helper	0	ce-tools	caller	python	import	-
+ce_web_gateway	tests/ce_web_gateway.py	manual	1	ce-web-gateway	external	python	-	<binary>
+ce_web_gateway_tls	tests/ce_web_gateway_tls.py	manual	1	ce-web-gateway-tls	external	python	-	<binary> <caddy>
+ci_job_protocol	tests/ci_job_protocol.py	manual	1	ci/job-protocol	temp	local	-	-
+ci_performance	tests/ci_performance.py	manual	1	ci/performance	external	git	-	--base <base> --label <label> --output <output>
+ci_play_contention	tests/ci_play_contention.py	manual	1	ci/play-contention	temp	browser,local	-	-
+ci_retained_checkout	tests/ci_retained_checkout.py	manual	1	ci/retained-checkout	runner	local,runner	-	-
+ci_retry_contention	tests/ci_retry_contention.py	manual	1	ci/retry-contention	temp	local	-	-
+ci_variables	tests/ci_variables.py	manual	1	ci/variables	temp	local	-	-
+commit_comments_browser	tests/commit_comments_browser.py	manual	1	commit-comments-browser	temp	browser,local,requests	-	-
+commit_history_browser	tests/commit_history_browser.py	manual	1	commit-history-browser	temp	browser,local	-	-
+compare	tests/compare.py	manual	1	compare	temp	local,python-gitlab	-	-
+compat.assignment_todos	tests/compat/assignment_todos.py	manual	1	assignment-todos	temp	local	-	-
+compat.batch_commits	tests/compat/batch_commits.py	manual	1	batch-commits	temp	local	-	-
+compat.cancel_jobs	tests/compat/cancel_jobs.py	manual	1	cancel-jobs	runner	local,runner	-	-
+compat.ce_web_migrate_repository	tests/compat/ce_web_migrate_repository.py	manual	1	ce-web-migrate-repository	external	local	-	--gateway <gateway> --ce <ce> --fixture <fixture> --output <output> --revision <revision>
+compat.ce_web_performance	tests/compat/ce_web_performance.py	manual	1	ce-web-performance	external	python	-	--binary <binary> --ce <ce> --fixture <fixture> --assets <assets> --asset <asset> --output <output>
+compat.ci_allow_failure_exit_codes	tests/compat/ci_allow_failure_exit_codes.py	manual	1	ci/allow-failure-exit-codes	runner	ce-source,local,runner	-	--runner <runner> --upstream <upstream> --output <output>
+compat.ci_artifact_access	tests/compat/ci_artifact_access.py	manual	1	ci/artifact-access	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_artifact_bulk_retention	tests/compat/ci_artifact_bulk_retention.py	manual	1	ci/artifact-bulk-retention	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_artifact_delete	tests/compat/ci_artifact_delete.py	manual	1	ci/artifact-delete	runner	ce-source,ce-tools,local,runner	-	--runner <runner> --upstream <upstream> --output <output>
+compat.ci_artifact_refs	tests/compat/ci_artifact_refs.py	manual	1	ci/artifact-refs	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_artifact_retention	tests/compat/ci_artifact_retention.py	manual	1	ci/artifact-retention	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_artifact_upgrade	tests/compat/ci_artifact_upgrade.py	manual	1	ci/artifact-upgrade	runner	baseline,local,runner	-	--baseline-forge <baseline-forge> --runner <runner> --output <output>
+compat.ci_builtin_templates	tests/compat/ci_builtin_templates.py	manual	1	ci/builtin-templates	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_child_artifact	tests/compat/ci_child_artifact.py	manual	1	ci/child-artifact	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_child_external	tests/compat/ci_child_external.py	manual	1	ci/child-external	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_child_forward	tests/compat/ci_child_forward.py	manual	1	ci/child-forward	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_child_mirror	tests/compat/ci_child_mirror.py	manual	1	ci/child-mirror	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_child_needs	tests/compat/ci_child_needs.py	manual	1	ci/child-needs	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_child_pipeline	tests/compat/ci_child_pipeline.py	manual	1	ci/child-pipeline	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_child_scoped_variables	tests/compat/ci_child_scoped_variables.py	manual	1	ci/child-scoped-variables	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_component_catalog	tests/compat/ci_component_catalog.py	manual	1	ci/component-catalog	runner	local,runner	-	-
+compat.ci_component_include	tests/compat/ci_component_include.py	manual	1	ci/component-include	runner	local,runner	-	-
+compat.ci_conditional_input_query	tests/compat/ci_conditional_input_query.py	manual	1	ci/conditional-input-query	files	ce-source,local	-	--upstream <upstream> --output <output>
+compat.ci_conditional_inputs	tests/compat/ci_conditional_inputs.py	manual	1	ci/conditional-inputs	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_cross_project_mirror	tests/compat/ci_cross_project_mirror.py	manual	1	ci/cross-project-mirror	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_cross_project_mirror_retry	tests/compat/ci_cross_project_mirror_retry.py	manual	1	ci/cross-project-mirror-retry	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_cross_project_trigger	tests/compat/ci_cross_project_trigger.py	manual	1	ci/cross-project-trigger	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_debug_trace_access	tests/compat/ci_debug_trace_access.py	manual	1	ci/debug-trace-access	runner	local,runner	-	-
+compat.ci_delayed_authorization	tests/compat/ci_delayed_authorization.py	manual	1	ci/delayed-authorization	files	local	-	--output <output>
+compat.ci_delayed_jobs	tests/compat/ci_delayed_jobs.py	manual	1	ci/delayed-jobs	files	local	-	--output <output>
+compat.ci_deployment_webhooks	tests/compat/ci_deployment_webhooks.py	manual	1	ci/deployment-webhooks	runner	git,runner	-	-
+compat.ci_deployments	tests/compat/ci_deployments.py	manual	1	ci/deployments	runner	ce-source,ce-tools,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_downstream_dotenv	tests/compat/ci_downstream_dotenv.py	manual	1	ci/downstream-dotenv	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_downstream_graphql	tests/compat/ci_downstream_graphql.py	manual	1	ci/downstream-graphql	files	ce-source,local	-	--upstream <upstream> --output <output>
+compat.ci_environment_branch_delete	tests/compat/ci_environment_branch_delete.py	manual	1	ci/environment-branch-delete	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_environment_branch_stop_action	tests/compat/ci_environment_branch_stop_action.py	manual	1	ci/environment-branch-stop-action	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_environment_browser	tests/compat/ci_environment_browser.py	manual	1	ci/environment-browser	runner	browser,local,runner	-	--runner <runner> --output <output>
+compat.ci_environment_expiry	tests/compat/ci_environment_expiry.py	manual	1	ci/environment-expiry	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_environment_graphql	tests/compat/ci_environment_graphql.py	manual	1	ci/environment-graphql	runner	local,runner	-	-
+compat.ci_environment_lifecycle	tests/compat/ci_environment_lifecycle.py	manual	1	ci/environment-lifecycle	files	ce-source,ce-tools,local	-	--upstream <upstream> --output <output>
+compat.ci_environment_stop_jobs	tests/compat/ci_environment_stop_jobs.py	manual	1	ci/environment-stop-jobs	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_environment_vars	tests/compat/ci_environment_vars.py	manual	1	ci/environment-vars	runner	local,runner	-	--runner <runner>
+compat.ci_exists_project	tests/compat/ci_exists_project.py	manual	1	ci/exists-project	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_include_compare_to	tests/compat/ci_include_compare_to.py	manual	1	ci/include-compare-to	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_include_inputs	tests/compat/ci_include_inputs.py	manual	1	ci/include-inputs	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_include_rules	tests/compat/ci_include_rules.py	manual	1	ci/include-rules	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_include_settings	tests/compat/ci_include_settings.py	manual	1	ci/include-settings	runner	browser,ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_include_variables	tests/compat/ci_include_variables.py	manual	1	ci/include-variables	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_input_expand_vars	tests/compat/ci_input_expand_vars.py	manual	1	ci/input-expand-vars	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_input_functions	tests/compat/ci_input_functions.py	manual	1	ci/input-functions	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_input_regex	tests/compat/ci_input_regex.py	manual	1	ci/input-regex	files	ce-source,local	-	--upstream <upstream> --output <output>
+compat.ci_instance_variables	tests/compat/ci_instance_variables.py	manual	1	ci/instance-variables	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_job_lists	tests/compat/ci_job_lists.py	manual	1	ci/job-lists	temp	local	-	-
+compat.ci_job_timeout	tests/compat/ci_job_timeout.py	manual	1	ci/job-timeout	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_job_token_triggers	tests/compat/ci_job_token_triggers.py	manual	1	ci/job-token-triggers	runner	local,runner	-	--runner <runner>
+compat.ci_lint	tests/compat/ci_lint.py	manual	1	ci/lint	temp	local,yaml	-	-
+compat.ci_manual_bridge	tests/compat/ci_manual_bridge.py	manual	1	ci/manual-bridge	temp	local	-	-
+compat.ci_manual_bridge_access	tests/compat/ci_manual_bridge_access.py	manual	1	ci/manual-bridge-access	temp	local	-	-
+compat.ci_manual_job_variables	tests/compat/ci_manual_job_variables.py	manual	1	ci/manual-job-variables	runner	local,runner	-	-
+compat.ci_merge_request_pipelines	tests/compat/ci_merge_request_pipelines.py	manual	1	ci/merge-request-pipelines	runner	local,runner	-	-
+compat.ci_migration_drain	tests/compat/ci_migration_drain.py	manual	1	ci/migration-drain	external	git	-	--output-dir <output-dir>
+compat.ci_moving_include_during_lint	tests/compat/ci_moving_include_during_lint.py	manual	1	ci/moving-include-during-lint	files	ce-source,local,runner	-	--upstream <upstream> --output <output>
+compat.ci_moving_template_ref	tests/compat/ci_moving_template_ref.py	manual	1	ci/moving-template-ref	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_native_job_stuck	tests/compat/ci_native_job_stuck.py	manual	1	ci/native-job-stuck	files	browser	-	--output <output>
+compat.ci_parallel	tests/compat/ci_parallel.py	manual	1	ci/parallel	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_path_regexp	tests/compat/ci_path_regexp.py	manual	1	ci/path-regexp	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_pipeline_details_graphql	tests/compat/ci_pipeline_details_graphql.py	manual	1	ci/pipeline-details-graphql	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_pipeline_header_graphql	tests/compat/ci_pipeline_header_graphql.py	manual	1	ci/pipeline-header-graphql	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_pipeline_hierarchy	tests/compat/ci_pipeline_hierarchy.py	manual	1	ci/pipeline-hierarchy	temp	local	-	-
+compat.ci_pipeline_inputs	tests/compat/ci_pipeline_inputs.py	manual	1	ci/pipeline-inputs	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_pipeline_needs_graphql	tests/compat/ci_pipeline_needs_graphql.py	manual	1	ci/pipeline-needs-graphql	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_pipeline_sources	tests/compat/ci_pipeline_sources.py	manual	1	ci/pipeline-sources	runner	browser,ce-source,local,python-gitlab,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_pipeline_triggers	tests/compat/ci_pipeline_triggers.py	manual	1	ci/pipeline-triggers	runner	local,runner	-	-
+compat.ci_pipeline_webhooks	tests/compat/ci_pipeline_webhooks.py	manual	1	ci/pipeline-webhooks	runner	jsonschema,local,runner	-	-
+compat.ci_project_include	tests/compat/ci_project_include.py	manual	1	ci/project-include	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_project_include_file	tests/compat/ci_project_include_file.py	manual	1	ci/project-include-file	files	ce-source,local	-	--upstream <upstream> --output <output>
+compat.ci_project_include_missing_ref	tests/compat/ci_project_include_missing_ref.py	manual	1	ci/project-include-missing-ref	files	ce-source,local	-	--upstream <upstream> --output <output>
+compat.ci_project_rule_variables	tests/compat/ci_project_rule_variables.py	manual	1	ci/project-rule-variables	temp	git,local	-	-
+compat.ci_remote_include	tests/compat/ci_remote_include.py	manual	1	ci/remote-include	runner	ce-source,local,runner	-	--runner <runner> --upstream <upstream> --output <output>
+compat.ci_report_artifacts	tests/compat/ci_report_artifacts.py	manual	1	ci/report-artifacts	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_rule_paths	tests/compat/ci_rule_paths.py	manual	1	ci/rule-paths	temp	local	-	-
+compat.ci_rules	tests/compat/ci_rules.py	manual	1	ci/rules	runner	local,runner	-	-
+compat.ci_schedule_archive	tests/compat/ci_schedule_archive.py	manual	1	ci/schedule-archive	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_schedule_deleted_ref	tests/compat/ci_schedule_deleted_ref.py	manual	1	ci/schedule-deleted-ref	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_schedule_graphql	tests/compat/ci_schedule_graphql.py	manual	1	ci/schedule-graphql	runner	local,runner	-	-
+compat.ci_schedule_graphql_create	tests/compat/ci_schedule_graphql_create.py	manual	1	ci/schedule-graphql-create	runner	local,runner	-	-
+compat.ci_schedule_multi_instance	tests/compat/ci_schedule_multi_instance.py	manual	1	ci/schedule-multi-instance	runner	local,runner	-	--worker-test <worker-test> --runner <runner> --output <output>
+compat.ci_schedule_next_run	tests/compat/ci_schedule_next_run.py	manual	1	ci/schedule-next-run	files	ce-source,local	-	--upstream <upstream> --output <output>
+compat.ci_schedule_owner_check_restart	tests/compat/ci_schedule_owner_check_restart.py	manual	1	ci/schedule-owner-check-restart	files	local	-	--output <output>
+compat.ci_schedule_project_transfer	tests/compat/ci_schedule_project_transfer.py	manual	1	ci/schedule-project-transfer	files	ce-source,local	-	--upstream <upstream> --output <output>
+compat.ci_schedule_protected_ref	tests/compat/ci_schedule_protected_ref.py	manual	1	ci/schedule-protected-ref	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_schedule_table_graphql	tests/compat/ci_schedule_table_graphql.py	manual	1	ci/schedule-table-graphql	runner	local,runner	-	-
+compat.ci_schedule_timezones	tests/compat/ci_schedule_timezones.py	manual	1	ci/schedule-timezones	files	ce-source,local	-	--upstream <upstream> --output <output>
+compat.ci_schedule_transfer	tests/compat/ci_schedule_transfer.py	manual	1	ci/schedule-transfer	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.ci_schedule_variables	tests/compat/ci_schedule_variables.py	manual	1	ci/schedule-variables	runner	ce-source,ce-tools,local,runner	-	--runner <runner> --upstream <upstream> --output <output>
+compat.ci_schedules	tests/compat/ci_schedules.py	manual	1	ci/schedules	runner	local,runner	-	--runner <runner> --output <output>
+compat.ci_secure_files	tests/compat/ci_secure_files.py	manual	1	ci/secure-files	runner	local,runner	-	-
+compat.ci_signed_webhooks	tests/compat/ci_signed_webhooks.py	manual	1	ci/signed-webhooks	runner	git,runner	-	-
+compat.ci_skip	tests/compat/ci_skip.py	manual	1	ci/skip	temp	local	-	-
+compat.ci_stage_conditions	tests/compat/ci_stage_conditions.py	manual	1	ci/stage-conditions	runner	ce-source,local,runner	-	--runner <runner> --upstream <upstream> --output <output>
+compat.ci_stage_play	tests/compat/ci_stage_play.py	manual	1	ci/stage-play	files	browser,local	-	--output <output>
+compat.ci_trigger_missing_ref	tests/compat/ci_trigger_missing_ref.py	manual	1	ci/trigger-missing-ref	files	ce-source,local	-	--upstream <upstream> --output <output>
+compat.ci_typed_job_inputs	tests/compat/ci_typed_job_inputs.py	manual	1	ci/typed-job-inputs	runner	ce-source,local,runner	-	--runner <runner> --upstream <upstream> --output <output>
+compat.ci_webhook_history	tests/compat/ci_webhook_history.py	manual	1	ci/webhook-history	runner	local,runner	-	-
+compat.ci_webhook_resend	tests/compat/ci_webhook_resend.py	manual	1	ci/webhook-resend	runner	local,runner	-	-
+compat.commit_comments	tests/compat/commit_comments.py	manual	1	commit-comments	external	ce-source,ce-tools,local,requests	-	<upstream>
+compat.create_migration_fixture	tests/compat/create_migration_fixture.py	manual	1	create-migration-fixture	external	python	-	--base <base> --destination <destination>
+compat.db_swap.bench	tests/compat/db_swap/bench.py	manual	1	database-exchange	external	ce,docker,git,ssh,local	-	--out <new-directory>
+compat.db_swap.client	tests/compat/db_swap/client.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
+compat.db_swap.compare	tests/compat/db_swap/compare.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
+compat.db_swap.contracts	tests/compat/db_swap/contracts.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
+compat.db_swap.exchange	tests/compat/db_swap/exchange.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
+compat.db_swap.git_ops	tests/compat/db_swap/git_ops.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
+compat.db_swap.lab	tests/compat/db_swap/lab.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
+compat.db_swap.regression	tests/compat/db_swap/regression.py	manual	1	database-exchange	files	python	-	<before> <after>
+compat.db_swap.test_bench	tests/compat/db_swap/test_bench.py	pr	12	database-exchange	fixture	git,python	-	-
+compat.db_swap.test_compare	tests/compat/db_swap/test_compare.py	pr	15	database-exchange	fixture	git,python	-	-
+compat.db_swap.test_contracts	tests/compat/db_swap/test_contracts.py	pr	5	database-exchange	fixture	git,python	-	-
+compat.db_swap.test_git_ops	tests/compat/db_swap/test_git_ops.py	pr	6	database-exchange	fixture	git,python	-	-
+compat.db_swap.test_workload	tests/compat/db_swap/test_workload.py	pr	7	database-exchange	fixture	git,python	-	-
+compat.db_swap.upstream	tests/compat/db_swap/upstream.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
+compat.db_swap.workload	tests/compat/db_swap/workload.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
+compat.export_wiki	tests/compat/export_wiki.py	manual	1	export-wiki	external	ce,git	-	--base <base> --output <output>
+compat.files	tests/compat/files.py	pr	1	files	temp	local	-	-
+compat.generic_packages	tests/compat/generic_packages.py	manual	1	generic-packages	runner	local,runner	-	-
+compat.git_stock_ssh	tests/compat/git_stock_ssh.py	helper	0	git-stock-ssh	caller	python	import	-
+compat.git_transport	tests/compat/git_transport.py	manual	1	git-transport	files	ce-source,local,ssh	-	--upstream <upstream> --output <output>
+compat.group_archive	tests/compat/group_archive.py	manual	1	group-archive	temp	local	-	-
+compat.issue_auto_close_webhooks	tests/compat/issue_auto_close_webhooks.py	manual	1	issue-auto-close-webhooks	temp	local	-	-
+compat.issue_visibility	tests/compat/issue_visibility.py	pr	1	issue-visibility	temp	local	-	-
+compat.issue_webhooks	tests/compat/issue_webhooks.py	manual	1	issue-webhooks	temp	local	-	-
+compat.job_images	tests/compat/job_images.py	manual	1	job-images	runner	local,runner	-	-
+compat.job_needs	tests/compat/job_needs.py	manual	1	job-needs	runner	local,runner	-	-
+compat.local_includes	tests/compat/local_includes.py	manual	1	local-includes	runner	local,runner	-	-
+compat.manual_jobs	tests/compat/manual_jobs.py	manual	1	manual-jobs	runner	local,runner	-	-
+compat.manual_pipeline	tests/compat/manual_pipeline.py	manual	1	manual-pipeline	runner	local,runner	-	-
+compat.mr_reactions	tests/compat/mr_reactions.py	manual	1	mr-reactions	temp	local	-	-
+compat.mr_reviewers	tests/compat/mr_reviewers.py	manual	1	mr-reviewers	temp	local	-	-
+compat.native	tests/compat/native.py	manual	1	upstream/qa	files	ce-source,ce-tools,local	-	<upstream> --output <output>
+compat.npm_group_registry	tests/compat/npm_group_registry.py	manual	1	npm-group-registry	runner	local,runner	-	-
+compat.npm_project_registry	tests/compat/npm_project_registry.py	manual	1	npm-project-registry	runner	local,runner	-	-
+compat.package_job_token_scope	tests/compat/package_job_token_scope.py	manual	1	package-job-token-scope	runner	local,runner	-	--runner <runner>
+compat.paired_fixture	tests/compat/paired_fixture.py	manual	1	paired-fixture	external	ce-source,local	-	--ce-base <ce-base> --ce-actors <ce-actors> --upstream <upstream> --output <output>
+compat.paired_lfs	tests/compat/paired_lfs.py	pr	1	paired-lfs	temp	git-lfs,local	-	--seed {seed} --output {work}
+compat.pipeline_creation	tests/compat/pipeline_creation.py	manual	1	pipeline-creation	runner	browser,ce-tools,local,runner	-	-
+compat.pipeline_index	tests/compat/pipeline_index.py	manual	1	pipeline-index	temp	browser,local	-	-
+compat.pipeline_variables	tests/compat/pipeline_variables.py	manual	1	pipeline-variables	runner	local,runner	-	-
+compat.project_build_timeout	tests/compat/project_build_timeout.py	manual	1	project-build-timeout	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.project_lifecycle	tests/compat/project_lifecycle.py	pr	1	project-lifecycle	temp	local	-	-
+compat.project_summary	tests/compat/project_summary.py	pr	1	project-summary	temp	local	-	-
+compat.project_summary.browser	tests/compat/project_summary.py	packaged	3	readme/dom	temp	local,browser	-	--browser
+compat.public_projects	tests/compat/public_projects.py	manual	1	public-projects	temp	local,ssh	-	-
+compat.public_tracking	tests/compat/public_tracking.py	manual	1	public-issue-references	files	python	-	-
+compat.qa_catalog	tests/compat/qa_catalog.py	manual	1	qa-catalog	files	python	-	--declarations <declarations> --output <output>
+compat.qa_report	tests/compat/qa_report.py	helper	0	upstream/qa	files	python	compat.replacement_report	-
+compat.registry_auth	tests/compat/registry_auth.py	manual	1	registry-auth	external	local	-	--registry <registry>
+compat.registry_visibility	tests/compat/registry_visibility.py	manual	1	registry-visibility	temp	local	-	-
+compat.replacement_report	tests/compat/replacement_report.py	manual	1	replacement-report	external	ce-source,ce-tools,local	-	--ce-base <ce-base> --ce-actors <ce-actors> --ce-qa-group <ce-qa-group> --upstream <upstream> --output <output> --declarations <declarations> --round <A-or-B> --run-id <run-id>
+compat.rest_contract_catalog	tests/compat/rest_contract_catalog.py	helper	0	rest-contract-catalog	caller	python	import	-
+compat.retry_jobs	tests/compat/retry_jobs.py	manual	1	retry-jobs	runner	local,runner	-	-
+compat.route_inventory	tests/compat/route_inventory.py	manual	1	rest/routes	files	python	-	<ce>
+compat.run	tests/compat/run.py	manual	1	rest/schemas	files	ce-source,ce-tools,local	-	<forge> <upstream> --output <output>
+compat.runner_cache	tests/compat/runner_cache.py	manual	1	runner/cache	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.runner_contention	tests/compat/runner_contention.py	manual	1	runner/contention	runner	local,runner	-	--runner <runner> --output <output>
+compat.runner_docker	tests/compat/runner_docker.py	manual	1	runner/docker	runner	docker,local,runner	-	--runner <runner> --image <image> --helper-image <helper-image>
+compat.runner_docker_controls	tests/compat/runner_docker_controls.py	manual	1	runner/docker-controls	runner	ce-source,docker,local,runner	-	--runner <runner> --upstream <upstream> --output <output>
+compat.runner_execution	tests/compat/runner_execution.py	isolated	1	runner/execution	runner	local,runner	-	-
+compat.runner_maximum_timeout	tests/compat/runner_maximum_timeout.py	manual	1	runner/maximum-timeout	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.runner_registration	tests/compat/runner_registration.py	manual	1	runner/registration	runner	ce-tools,local,runner	-	-
+compat.runner_restart	tests/compat/runner_restart.py	manual	1	runner/restart	runner	local,runner	-	--runner <runner>
+compat.runner_status_list	tests/compat/runner_status_list.py	manual	1	runner/status-list	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.runner_trace_limit	tests/compat/runner_trace_limit.py	manual	1	runner/trace-limit	runner	ce-source,local	-	--upstream <upstream> --output <output>
+compat.runner_trace_masking	tests/compat/runner_trace_masking.py	manual	1	runner/trace-masking	runner	ce-source,local,runner	-	--upstream <upstream> --runner <runner> --output <output>
+compat.runner_trace_resume	tests/compat/runner_trace_resume.py	manual	1	runner/trace-resume	runner	ce-source,local,runner	-	--upstream <upstream> --output <output>
+compat.source_load	tests/compat/source_load.py	manual	1	source-load	external	ce-source	-	--upstream <upstream>
+compat.tag_pipelines	tests/compat/tag_pipelines.py	manual	1	tag-pipelines	temp	local	-	-
+compat.test_ci_manual_bridge	tests/compat/test_ci_manual_bridge.py	pr	3	test-ci-manual-bridge	fixture	python	-	-
+compat.test_qa_report	tests/compat/test_qa_report.py	pr	13	upstream/qa	fixture	python	-	-
+compat.test_route_inventory	tests/compat/test_route_inventory.py	manual	5	rest/routes	fixture	python	-	-
+compat.test_tracking	tests/compat/test_tracking.py	manual	4	public-issue-references	fixture	python	-	-
+compat.user_directory	tests/compat/user_directory.py	manual	1	user-directory	temp	local	-	-
+compat.wiki_attachments	tests/compat/wiki_attachments.py	manual	1	wiki-attachments	temp	local	-	-
+compat.wiki_pages	tests/compat/wiki_pages.py	manual	1	wiki-pages	temp	local	-	-
+compat.wiki_search	tests/compat/wiki_search.py	manual	1	wiki-search	files	ce-source,ce-tools,local	-	<upstream> --output <output>
+dashboard_ui	tests/dashboard_ui.py	manual	1	dashboard-ui	temp	browser,local	-	-
+diff_note_import	tests/diff_note_import.py	manual	1	diff-note-import	external	local,python-gitlab	-	--upstream-archive <upstream-archive> --previous-bin <previous-bin>
+discussion_policy	tests/discussion_policy.py	manual	1	discussion-policy	temp	local,python-gitlab	-	-
+discussions	tests/discussions.py	manual	1	discussions	temp	browser,local,python-gitlab	-	-
+disk_full	tests/disk_full.py	manual	1	disk-full	external	git	-	--image <image>
+expired_assignments	tests/expired_assignments.py	manual	1	expired-assignments	temp	local,python-gitlab	-	-
+expiry_merge	tests/expiry_merge.py	manual	1	expiry-merge	temp	local,python-gitlab	-	-
+export_inventory	tests/export_inventory.py	manual	1	export-inventory	external	local	-	--archive <archive> --source-project <source-project>
+file_blame	tests/file_blame.py	manual	1	file-blame	temp	browser,git-lfs,local,python-gitlab,requests	-	-
+file_edits	tests/file_edits.py	manual	1	file-edits	temp	git-lfs,local	-	-
+fork_checkpoint	tests/fork_checkpoint.py	manual	1	fork-checkpoint	temp	local,python-gitlab	-	-
+fork_compare	tests/fork_compare.py	manual	1	fork-compare	temp	browser,local,python-gitlab	-	-
+fork_import_scale	tests/fork_import_scale.py	manual	1	fork-import-scale	temp	local	-	-
+fork_recovery	tests/fork_recovery.py	manual	1	fork-recovery	temp	local,python-gitlab	-	-
+fork_review_races	tests/fork_review_races.py	manual	1	fork-review-races	temp	local,python-gitlab	-	-
+fork_review_recovery	tests/fork_review_recovery.py	manual	1	fork-review-recovery	temp	git-lfs,local,python-gitlab	-	-
+fork_reviews	tests/fork_reviews.py	manual	1	fork-reviews	temp	browser,git-lfs,local,python-gitlab	-	-
+forks	tests/forks.py	manual	1	forks	temp	browser,git-lfs,local,python-gitlab,ssh	-	-
+git_load	tests/git_load.py	manual	1	git-load	external	git	-	--base <base> --label <label> --round <round>
+global_work_items	tests/global_work_items.py	manual	1	global-work-items	temp	browser,local	-	-
+granular_profile_tokens	tests/granular_profile_tokens.py	manual	1	granular-profile-tokens	temp	browser,local	-	-
+group_browser	tests/group_browser.py	manual	1	group-browser	temp	browser,local,python-gitlab	-	-
+group_merge_requests	tests/group_merge_requests.py	manual	1	group-merge-requests	temp	browser,local	-	-
+group_work_items	tests/group_work_items.py	manual	1	group-work-items	temp	browser,local	-	-
+help_pages	tests/help_pages.py	manual	1	help-pages	temp	browser,local	-	-
+import_accounts	tests/import_accounts.py	manual	1	import-accounts	external	local	-	--ce-snapshot <ce-snapshot>
+import_bundle	tests/import_bundle.py	manual	1	import-bundle	temp	local,python-gitlab	-	-
+import_ci_variables	tests/import_ci_variables.py	manual	1	import-ci-variables	external	local	-	--ce <ce> --project <project>
+import_fork_recovery	tests/import_fork_recovery.py	manual	1	import-fork-recovery	temp	git-lfs,local,python-gitlab	-	-
+import_fork_reviews	tests/import_fork_reviews.py	manual	1	import-fork-reviews	external	local,python-gitlab	-	--upstream-fixture <upstream-fixture>
+import_forks	tests/import_forks.py	manual	1	import-forks	temp	local,python-gitlab	-	-
+import_groups	tests/import_groups.py	manual	1	import-groups	external	local,python-gitlab,ssh	-	--fixtures <fixtures>
+import_history	tests/import_history.py	manual	1	import-history	temp	local,python-gitlab	-	-
+import_issues	tests/import_issues.py	manual	1	import-issues	temp	local,python-gitlab	-	-
+import_labels	tests/import_labels.py	manual	1	import-labels	temp	local,python-gitlab	-	-
+import_members	tests/import_members.py	manual	1	import-members	external	local,python-gitlab	-	--fixtures <fixtures>
+import_merge_settings	tests/import_merge_settings.py	manual	1	import-merge-settings	external	local,python-gitlab	-	--upstream-archive <upstream-archive>
+import_milestones	tests/import_milestones.py	manual	1	import-milestones	temp	local,python-gitlab	-	-
+import_ref_policy	tests/import_ref_policy.py	manual	1	import-ref-policy	temp	local,python-gitlab,ssh	-	-
+import_release_recovery	tests/import_release_recovery.py	manual	1	import-release-recovery	temp	local,python-gitlab	-	-
+import_releases	tests/import_releases.py	manual	1	import-releases	external	browser,local,python-gitlab	-	--upstream-fixture <upstream-fixture>
+import_repo	tests/import_repo.py	helper	0	import-repo	caller	python	smoke	-
+import_reviews	tests/import_reviews.py	manual	1	import-reviews	temp	local,python-gitlab	-	-
+import_ssh_keys	tests/import_ssh_keys.py	manual	1	import-ssh-keys	external	local,ssh	-	--accounts <accounts> --fixture <fixture>
+instance_accounts	tests/instance_accounts.py	manual	1	instance-accounts	temp	local	-	-
+integration_accounts_browser	tests/integration_accounts_browser.py	manual	1	integration-accounts-browser	temp	browser,local	-	-
+issue_dates	tests/issue_dates.py	manual	1	issue-dates	temp	local,python-gitlab	-	-
+issue_delete	tests/issue_delete.py	manual	1	issue-delete	temp	browser,local	-	-
+issue_links	tests/issue_links.py	manual	1	issue-links	temp	browser,local	-	-
+issue_metadata	tests/issue_metadata.py	helper	0	issue-metadata	caller	python	smoke	-
+issue_recovery	tests/issue_recovery.py	manual	1	issue-recovery	temp	local	-	-
+issues	tests/issues.py	helper	0	issues	caller	python	smoke	-
+lfs	tests/lfs.py	manual	1	lfs	temp	git-lfs,local,ssh	-	-
+lfs_import	tests/lfs_import.py	manual	1	lfs-import	temp	git-lfs,local	-	-
+lfs_locks	tests/lfs_locks.py	helper	0	lfs-locks	caller	git,git-lfs	import	-
+maintainers	tests/maintainers.py	manual	1	maintainers	temp	local,python-gitlab	-	-
+membership_expiry_acl	tests/membership_expiry_acl.py	manual	1	membership-expiry-acl	temp	git-lfs,local,python-gitlab,ssh	-	-
+merge_messages	tests/merge_messages.py	manual	1	merge-messages	temp	browser,local,python-gitlab	-	-
+merge_methods	tests/merge_methods.py	manual	1	merge-methods	temp	browser,local,python-gitlab	-	-
+merge_request_browser	tests/merge_request_browser.py	manual	1	merge-request-browser	temp	browser,local	-	-
+merge_request_bulk	tests/merge_request_bulk.py	manual	1	merge-request-bulk	temp	browser,local	-	-
+merge_request_forms	tests/merge_request_forms.py	manual	1	merge-request-forms	temp	browser,local	-	-
+merge_request_list	tests/merge_request_list.py	manual	1	merge-request-list	temp	browser,local,python-gitlab	-	-
+merge_source	tests/merge_source.py	manual	1	merge-source	temp	local,python-gitlab	-	-
+milestones	tests/milestones.py	helper	0	milestones	caller	python	smoke	-
+mr_performance	tests/mr_performance.py	manual	1	mr-performance	external	git	-	--base <base> --label <label> --output <output>
+mr_push_options	tests/mr_push_options.py	manual	1	mr-push-options	temp	local,ssh	-	-
+namespace_scale	tests/namespace_scale.py	manual	1	namespace-scale	temp	local	-	-
+namespaces	tests/namespaces.py	manual	1	namespaces	temp	git-lfs,local,python-gitlab,ssh	-	-
+navigation_pins	tests/navigation_pins.py	manual	1	navigation-pins	temp	browser,local	-	-
+oauth_consent	tests/oauth_consent.py	manual	1	oauth-consent	temp	browser,local	-	-
+package_performance	tests/package_performance.py	manual	1	package-performance	external	python	-	--base <base> --label <label> --output <output>
+package_recovery	tests/package_recovery.py	manual	1	package-recovery	temp	browser,local	-	-
+pages_browser	tests/pages_browser.py	manual	1	pages-browser	runner	browser,local,runner	-	-
+passkeys	tests/passkeys.py	manual	1	passkeys	temp	browser,local	-	-
+password_recovery	tests/password_recovery.py	manual	1	password-recovery	temp	browser,local	-	-
+performance	tests/performance.py	manual	1	performance	external	local	-	--label <label>
+personal_dashboard	tests/personal_dashboard.py	manual	1	personal-dashboard	temp	browser,local	-	-
+pipeline_performance	tests/pipeline_performance.py	manual	1	pipeline-performance	external	git,runner	-	--base <base> --label <label> --output <output>
+pipeline_variable_recovery	tests/pipeline_variable_recovery.py	manual	1	pipeline-variable-recovery	external	local	-	--previous <previous>
+planning_browser	tests/planning_browser.py	manual	1	planning-browser	temp	browser,local	-	-
+portable_export	tests/portable_export.py	manual	1	portable-export	external	local,python-gitlab	-	--archive <archive> --identities <identities> --source-project <source-project> --author <author>
+portable_members	tests/portable_members.py	manual	1	portable-members	external	local,python-gitlab	-	<fixture>
+portable_project_policies	tests/portable_project_policies.py	manual	1	portable-project-policies	external	local	-	<fixture>
+portable_wiki	tests/portable_wiki.py	manual	1	portable-wiki	external	local	-	<archive> <versions>
+preferences_browser	tests/preferences_browser.py	manual	1	preferences-browser	temp	browser,local	-	-
+prepared_merge	tests/prepared_merge.py	manual	1	prepared-merge	temp	local	-	-
+profile_containers	tests/profile_containers.py	manual	1	profile-containers	files	python	-	--containers <containers> --output <output> <command>
+profile_settings_browser	tests/profile_settings_browser.py	manual	1	profile-settings-browser	temp	browser,local	-	-
+project_creation	tests/project_creation.py	manual	1	project-creation	temp	local,python-gitlab	-	-
+project_hooks_browser	tests/project_hooks_browser.py	manual	1	project-hooks-browser	temp	browser,local	-	-
+project_settings_browser	tests/project_settings_browser.py	manual	1	project-settings-browser	temp	browser,local	-	-
+project_state_restore	tests/project_state_restore.py	manual	1	project-state-restore	temp	browser,local,ssh	-	-
+project_transfer	tests/project_transfer.py	manual	1	project-transfer	temp	browser,git-lfs,local,python-gitlab,ssh	-	-
+project_uploads	tests/project_uploads.py	manual	1	project-uploads	temp	browser,local	-	-
+protection_settings	tests/protection_settings.py	manual	1	protection-settings	temp	browser,local,ssh	-	-
+public_groups	tests/public_groups.py	manual	1	public-groups	temp	local	-	-
+push_access	tests/push_access.py	manual	1	push-access	temp	local,python-gitlab,ssh	-	-
+push_events	tests/push_events.py	manual	1	push-events	temp	local,ssh	-	-
+recent_items	tests/recent_items.py	manual	1	recent-items	temp	browser,local	-	-
+ref_limits	tests/ref_limits.py	manual	1	ref-limits	temp	local	-	-
+ref_write	tests/ref_write.py	manual	1	ref-write	temp	local,python-gitlab,ssh	-	-
+reference_pages	tests/reference_pages.py	manual	1	reference-pages	temp	browser,local,requests	-	-
+registration	tests/registration.py	manual	1	registration	temp	browser,local	-	-
+registry_browser	tests/registry_browser.py	manual	1	registry-browser	temp	browser,local	-	-
+release_assets	tests/release_assets.py	manual	1	release-assets	temp	browser,local,python-gitlab,requests	-	-
+release_recovery	tests/release_recovery.py	manual	1	release-recovery	temp	local,python-gitlab	-	-
+releases	tests/releases.py	manual	1	releases	temp	browser,local,python-gitlab,requests	-	-
+repository_browser	tests/repository_browser.py	manual	1	repository-browser	temp	browser,local,python-gitlab,requests	-	-
+repository_usage	tests/repository_usage.py	manual	1	repository-usage	temp	local	-	-
+restore_interruption	tests/restore_interruption.py	manual	1	restore-interruption	temp	local,python-gitlab	-	-
+review_api	tests/review_api.py	helper	0	review-api	caller	python	smoke	-
+review_changes	tests/review_changes.py	manual	1	review-changes	temp	local,python-gitlab	-	-
+review_metadata	tests/review_metadata.py	helper	0	review-metadata	caller	python	smoke	-
+review_text	tests/review_text.py	manual	1	review-text	temp	local	-	-
+scale	tests/scale.py	manual	1	scale	temp	local	-	-
+search_browser	tests/search_browser.py	manual	1	search-browser	temp	browser,local	-	-
+shell_navigation	tests/shell_navigation.py	manual	1	shell-navigation	temp	browser	-	-
+smoke	tests/smoke.py	existing	17	smoke	temp	local,ssh	-	-
+smoke.packaged	tests/smoke.py	packaged	19	api-client/browser	temp	local,ssh,browser,python-gitlab	-	--browser --gitlab-client
+snippets_browser	tests/snippets_browser.py	manual	1	snippets-browser	temp	browser,local	-	-
+source_archives	tests/source_archives.py	manual	1	source-archives	temp	browser,git-lfs,local,python-gitlab,requests	-	-
+squash_merge	tests/squash_merge.py	manual	1	squash-merge	temp	browser,local,python-gitlab	-	-
+squash_policy	tests/squash_policy.py	manual	1	squash-policy	temp	browser,local,python-gitlab	-	-
+ssh_key_lifecycle	tests/ssh_key_lifecycle.py	manual	1	ssh-key-lifecycle	external	baseline,browser,git-lfs,local,python-gitlab,ssh	-	--old <old>
+ssh_keys_browser	tests/ssh_keys_browser.py	manual	1	ssh-keys-browser	temp	browser,local,ssh	-	-
+ssh_signatures	tests/ssh_signatures.py	manual	1	ssh-signatures	temp	browser,local,python-gitlab,ssh	-	-
+transfer_recovery	tests/transfer_recovery.py	manual	1	transfer-recovery	temp	local,python-gitlab	-	-
+two_factor_browser	tests/two_factor_browser.py	manual	1	two-factor-browser	temp	browser,local	-	-
+upgrade	tests/upgrade.py	manual	1	upgrade	external	local	-	--old-bin <old-bin>
+upgrade_ci_sources	tests/upgrade_ci_sources.py	manual	1	upgrade-ci-sources	external	baseline,local	-	--old <old>
+upgrade_hooks	tests/upgrade_hooks.py	manual	1	upgrade-hooks	temp	local,ssh	-	-
+upgrade_membership_expiry	tests/upgrade_membership_expiry.py	manual	1	upgrade-membership-expiry	external	baseline,local,python-gitlab	-	--old <old>
+upgrade_squash	tests/upgrade_squash.py	manual	1	upgrade-squash	external	baseline,local,python-gitlab	-	--old <old>
+user_profiles	tests/user_profiles.py	manual	1	user-profiles	temp	browser,local	-	-
+user_status	tests/user_status.py	manual	1	user-status	temp	browser,local	-	-
+v4	tests/v4.py	helper	0	v4	caller	python	smoke	-
+verify_backup	tests/verify_backup.py	manual	1	verify-backup	temp	local,python-gitlab	-	-
+visual.candidate	tests/visual/candidate.py	manual	1	ui/candidate	files	local	-	--binary <binary> --revision <revision> --fixture <fixture> --output <output>
+visual.capture	tests/visual/capture.py	manual	1	ui/capture	files	PIL,browser	-	--side <side> --config <config> --fixture <fixture> --revision <revision> --output <output>
+visual.ce_conditional_pipeline_browser	tests/visual/ce_conditional_pipeline_browser.py	manual	1	ui/ce-conditional-pipeline-browser	external	browser,ce-source,ce-tools,local,runner	-	--ce <ce> --upstream <upstream> --runner <runner> --output <output>
+visual.ce_forge_job_artifact	tests/visual/ce_forge_job_artifact.py	manual	1	ui/ce-forge-job-artifact	external	browser,ce-tools,runner	-	-
+visual.ce_forge_job_cancel	tests/visual/ce_forge_job_cancel.py	manual	1	ui/ce-forge-job-cancel	external	browser,ce-tools,runner	-	-
+visual.ce_forge_job_result	tests/visual/ce_forge_job_result.py	manual	1	ui/ce-forge-job-result	external	browser,ce-tools,runner	-	-
+visual.ce_forge_job_retry	tests/visual/ce_forge_job_retry.py	manual	1	ui/ce-forge-job-retry	external	browser,ce-tools,runner	-	-
+visual.ce_forge_log_format	tests/visual/ce_forge_log_format.py	manual	1	ui/ce-forge-log-format	external	browser,ce-tools,runner	-	-
+visual.ce_fork_merge_request_create	tests/visual/ce_fork_merge_request_create.py	manual	1	ui/ce-fork-merge-request-create	external	browser,ce-tools	-	--container <container>
+visual.ce_fork_merge_request_fast_forward	tests/visual/ce_fork_merge_request_fast_forward.py	manual	1	ui/ce-fork-merge-request-fast-forward	external	browser,ce-tools	-	--container <container>
+visual.ce_gateway_browser	tests/visual/ce_gateway_browser.py	manual	1	ui/ce-gateway-browser	external	PIL,browser,ce-tools	-	--binary <binary> --ce <ce> --fixture <fixture> --output <output>
+visual.ce_merge_request_assignee	tests/visual/ce_merge_request_assignee.py	manual	1	ui/ce-merge-request-assignee	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_comment_management	tests/visual/ce_merge_request_comment_management.py	manual	1	ui/ce-merge-request-comment-management	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_comments	tests/visual/ce_merge_request_comments.py	manual	1	ui/ce-merge-request-comments	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_create	tests/visual/ce_merge_request_create.py	manual	1	ui/ce-merge-request-create	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_diff_comments	tests/visual/ce_merge_request_diff_comments.py	manual	1	ui/ce-merge-request-diff-comments	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_discussion_lock	tests/visual/ce_merge_request_discussion_lock.py	manual	1	ui/ce-merge-request-discussion-lock	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_discussion_resolution	tests/visual/ce_merge_request_discussion_resolution.py	manual	1	ui/ce-merge-request-discussion-resolution	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_drafts	tests/visual/ce_merge_request_drafts.py	manual	1	ui/ce-merge-request-drafts	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_metadata	tests/visual/ce_merge_request_metadata.py	manual	1	ui/ce-merge-request-metadata	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_milestone	tests/visual/ce_merge_request_milestone.py	manual	1	ui/ce-merge-request-milestone	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_parent_group_label	tests/visual/ce_merge_request_parent_group_label.py	manual	1	ui/ce-merge-request-parent-group-label	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_project_label	tests/visual/ce_merge_request_project_label.py	manual	1	ui/ce-merge-request-project-label	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_reviewer	tests/visual/ce_merge_request_reviewer.py	manual	1	ui/ce-merge-request-reviewer	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_source_deletion	tests/visual/ce_merge_request_source_deletion.py	manual	1	ui/ce-merge-request-source-deletion	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_state	tests/visual/ce_merge_request_state.py	manual	1	ui/ce-merge-request-state	external	browser,ce-tools	-	--container <container>
+visual.ce_merge_request_subscription	tests/visual/ce_merge_request_subscription.py	manual	1	ui/ce-merge-request-subscription	external	browser,ce-tools	-	--container <container>
+visual.ce_native_branch	tests/visual/ce_native_branch.py	manual	1	ui/ce-native-branch	external	browser,ce-tools	-	--id <id>
+visual.ce_pipeline_forge_result	tests/visual/ce_pipeline_forge_result.py	manual	1	ui/ce-pipeline-forge-result	external	browser,ce-tools,git,runner	-	-
+visual.ce_pipeline_gateway_membership	tests/visual/ce_pipeline_gateway_membership.py	manual	1	ui/ce-pipeline-gateway-membership	external	browser,ce-tools,local	-	-
+visual.ce_pipeline_gateway_submit	tests/visual/ce_pipeline_gateway_submit.py	manual	1	ui/ce-pipeline-gateway-submit	external	browser,ce-tools,git,runner	-	-
+visual.ce_pipeline_inputs_gateway	tests/visual/ce_pipeline_inputs_gateway.py	manual	1	ui/ce-pipeline-inputs-gateway	external	browser,ce-tools	-	-
+visual.ce_pipeline_needs_gateway	tests/visual/ce_pipeline_needs_gateway.py	manual	1	ui/ce-pipeline-needs-gateway	external	browser,ce-tools,git,runner	-	-
+visual.ce_profile_privacy	tests/visual/ce_profile_privacy.py	manual	1	ui/ce-profile-privacy	external	browser,ce-tools	-	--id <id>
+visual.ce_profile_ssh_key_delete	tests/visual/ce_profile_ssh_key_delete.py	manual	1	ui/ce-profile-ssh-key-delete	external	browser,ce-tools,ssh	-	--container <container>
+visual.ce_profile_status	tests/visual/ce_profile_status.py	manual	1	ui/ce-profile-status	external	browser,ce-tools	-	--container <container>
+visual.ce_profile_write	tests/visual/ce_profile_write.py	manual	1	ui/ce-profile-write	external	browser,ce-tools	-	--id <id>
+visual.ce_schedule_browser	tests/visual/ce_schedule_browser.py	manual	1	ui/ce-schedule-browser	external	browser,ce-tools,local,runner	-	-
+visual.ce_work_item_comment_management	tests/visual/ce_work_item_comment_management.py	manual	1	ui/ce-work-item-comment-management	external	browser,ce-tools	-	-
+visual.ce_work_item_comments	tests/visual/ce_work_item_comments.py	manual	1	ui/ce-work-item-comments	external	browser,ce-tools	-	-
+visual.ce_work_item_confidentiality	tests/visual/ce_work_item_confidentiality.py	manual	1	ui/ce-work-item-confidentiality	external	browser,ce-tools	-	--id <id>
+visual.ce_work_item_create	tests/visual/ce_work_item_create.py	manual	1	ui/ce-work-item-create	external	browser,ce-tools	-	--id <id>
+visual.ce_work_item_discussion_lock	tests/visual/ce_work_item_discussion_lock.py	manual	1	ui/ce-work-item-discussion-lock	external	browser,ce-tools	-	--id <id>
+visual.ce_work_item_internal_notes	tests/visual/ce_work_item_internal_notes.py	manual	1	ui/ce-work-item-internal-notes	external	browser,ce-tools	-	--container <container>
+visual.ce_work_item_metadata	tests/visual/ce_work_item_metadata.py	helper	0	ui/ce-work-item-metadata	caller	browser	import	-
+visual.ce_work_item_updates	tests/visual/ce_work_item_updates.py	manual	1	ui/ce-work-item-updates	external	browser,ce-tools	-	--id <id>
+visual.compare	tests/visual/compare.py	manual	1	ui/compare	files	PIL,numpy	-	--reference <reference> --candidate <candidate> --output <output>
+visual.contracts	tests/visual/contracts.py	helper	0	ui/contracts	caller	browser	import	-
+visual.controls	tests/visual/controls.py	manual	1	ui/controls	files	python	-	--reference <reference> --candidate <candidate> --output <output>
+visual.fixture	tests/visual/fixture.py	manual	1	ui/fixture	external	python	-	--ce <ce> --forge <forge> --output <output>
+visual.journeys	tests/visual/journeys.py	manual	1	ui/journeys	files	browser	-	--side <side> --config <config> --fixture <fixture> --output <output>
+visual.native_ci_lists	tests/visual/native_ci_lists.py	manual	1	ui/native-ci-lists	files	browser	-	-
+visual.native_schedule_browser	tests/visual/native_schedule_browser.py	manual	1	ui/native-schedule-browser	files	browser,local	-	-
+visual.performance	tests/visual/performance.py	manual	1	ui/performance	files	browser	-	--ce-revision <ce-revision> --forge-revision <forge-revision> --environment <environment>
+visual.performance_summary	tests/visual/performance_summary.py	manual	1	ui/performance-summary	files	python	-	<report> --output <output>
+visual.pipeline_index	tests/visual/pipeline_index.py	manual	1	ui/pipeline-index	external	browser,local	-	--ce <ce> --binary <binary> --revision <revision> --output <output>
+visual.source_inventory	tests/visual/source_inventory.py	manual	1	ui/source-inventory	files	ce-source	-	--checkout <checkout> --revision <revision> --output <output>
+visual.stock_artifact_management	tests/visual/stock_artifact_management.py	manual	1	ui/stock-artifact-management	runner	browser,runner	-	--runner <runner>
+visual.stock_job	tests/visual/stock_job.py	manual	1	ui/stock-job	runner	browser,local,runner	-	--runner <runner>
+visual.stock_job_artifacts	tests/visual/stock_job_artifacts.py	manual	1	ui/stock-job-artifacts	runner	browser,runner	-	--runner <runner>
+visual.stock_pipeline_test_history	tests/visual/stock_pipeline_test_history.py	manual	1	ui/stock-pipeline-test-history	runner	browser,runner	-	--runner <runner>
+visual.stock_pipeline_tests	tests/visual/stock_pipeline_tests.py	manual	1	ui/stock-pipeline-tests	runner	browser,runner	-	--runner <runner>
+visual.test_compare	tests/visual/test_compare.py	manual	3	ui/test-compare	fixture	PIL,numpy	-	-
+visual.test_controls	tests/visual/test_controls.py	pr	1	ui/test-controls	fixture	python	-	-
+visual.test_journeys	tests/visual/test_journeys.py	manual	1	ui/test-journeys	fixture	browser	-	-
+visual.test_performance	tests/visual/test_performance.py	manual	2	ui/test-performance	fixture	browser	-	-
+wiki_concurrent	tests/wiki_concurrent.py	manual	1	wiki-concurrent	temp	local,ssh	-	-
+wiki_performance	tests/wiki_performance.py	manual	1	wiki-performance	external	git	-	--base <base> --label <label> --output <output>
+wiki_recovery	tests/wiki_recovery.py	manual	1	wiki-recovery	temp	local	-	-
+wiki_ssh	tests/wiki_ssh.py	manual	1	wiki-ssh	temp	local,ssh	-	-
+wiki_upstream_ui	tests/wiki_upstream_ui.py	manual	1	wiki-upstream-ui	temp	browser,local	-	-
+work_item_session	tests/work_item_session.py	helper	0	work-item-session	caller	browser	smoke.packaged	-
+work_item_templates	tests/work_item_templates.py	manual	1	work-item-templates	temp	browser,local	-	-

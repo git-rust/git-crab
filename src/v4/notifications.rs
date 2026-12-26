@@ -108,6 +108,51 @@ pub(super) async fn subscribed(
         .map_err(internal)
 }
 
+/// The sidebar changes only the authenticated reader's own preference.
+/// A Reporter does not need the edit permission used by the REST action.
+pub(super) async fn set_review_subscription(
+    app: &App,
+    headers: &HeaderMap,
+    path: &str,
+    iid: i64,
+    want: bool,
+) -> WebResult<i64> {
+    let (actor, digest) = authenticated_v4(&app.db, headers).await?;
+    let mut tx = app.db.begin().await.map_err(internal)?;
+    groups::lock_shared(&mut tx).await?;
+    let project =
+        super::find_from_connection(&mut *tx, &actor, path, super::READABLE_PROJECTS).await?;
+    sqlx::query("SELECT FROM projects WHERE id=$1 AND ready FOR SHARE")
+        .bind(project.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+    // Transfers lock the project, membership changes lock the account.
+    // Recheck the route and visibility after obtaining both locks.
+    lock_token(&mut tx, &actor, &digest).await?;
+    let (namespace, name) = path.rsplit_once('/').ok_or_else(missing)?;
+    let api_id = sqlx::query_scalar(
+        "SELECT r.api_id FROM reviews r
+         WHERE r.project_id=$2 AND r.iid=$3 AND forge_thread_visible($1,$2,NULL,$3,NULL)
+           AND forge_project_for_route($4,$5)=$2 FOR KEY SHARE",
+    )
+    .bind(&actor)
+    .bind(project.id)
+    .bind(iid)
+    .bind(namespace)
+    .bind(name)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    Target::new(project.id, Kind::Review, iid)
+        .set(&mut tx, &actor, want)
+        .await?;
+    tx.commit().await.map_err(internal)?;
+    Ok(api_id)
+}
+
 pub(super) async fn change(
     State(app): State<App>,
     headers: HeaderMap,
@@ -152,7 +197,15 @@ pub(super) async fn change(
     tx.commit().await.map_err(internal)?;
     let detail = match kind {
         Kind::Issue => issues::detail(State(app), headers, Path((id, iid))).await?,
-        Kind::Review => merge_requests::detail(State(app), headers, Path((id, iid))).await?,
+        Kind::Review => {
+            merge_requests::detail(
+                State(app),
+                headers,
+                Path((id, iid)),
+                axum::extract::Query(Default::default()),
+            )
+            .await?
+        }
     };
     Ok((StatusCode::CREATED, detail).into_response())
 }

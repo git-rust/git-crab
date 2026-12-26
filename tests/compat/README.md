@@ -4,6 +4,40 @@ Run commands from the GitCrab root. Use a clean checkout of [GitLab FOSS CE 19.6
 
 For clean instances, bidirectional PostgreSQL and Git storage exchange, and a per-case report, see the [direct database benchmark](db_swap/README.md).
 
+## Compatibility test matrix
+
+The [scenario inventory](../scenarios.tsv) covers Python entry points and imported helpers under `tests/`. Names are stable selectors. The list prints name, tier, coverage area, expected count, prerequisites, data lifecycle, caller and command. The inventory check compares with `git ls-files` and also reports untracked, non-ignored Python files. Add a row for each new helper or entry point. Keep new product behavior tests in Rust or upstream QA.
+
+```sh
+python3 -B scripts/compat.py check
+python3 -B scripts/compat.py list --tier pr
+python3 -B scripts/compat.py run visual.test_controls
+python3 -B scripts/compat.py run compat.project_summary --timeout 90
+python3 -B scripts/compat.py run --tier pr
+```
+
+| Tier | Scope | How to run |
+| --- | --- | --- |
+| `pr` | Repository files, confidential issue visibility, project lifecycle, project summary, the local half of paired Git LFS and offline tests for helpers and database exchange | Quality runs these after the existing smoke step with the default server binary and Git LFS installed |
+| `existing` | Existing Git, PostgreSQL, SSH, API, permission and recovery smoke | Quality keeps its original invocation. The selector `smoke` repeats it locally |
+| `packaged` | Chromium plus python-gitlab smoke and the [README DOM checks](#project-summary-and-readme) | Use the embedded assets or set `FORGE_STOCK_ASSETS_DIR` to an external package. Run `python3 -B scripts/compat.py run --tier packaged --timeout 600` |
+| `isolated` | Disposable CE writes, paired Git LFS and the official Runner | Select a name with `--allow-external` on an isolated machine. No CI credentials are required by the PR tier |
+| `manual` | Other scripts, including archive inputs, large workloads and visual comparisons | Use the listed command and substitute its input paths after reviewing the script. Existing standalone invocations stay unchanged |
+| `helper` | Imported code with zero independent scenarios | The `via` column marks smoke dependencies including the packaged-only session helper |
+
+All tiers require Python. `local` means a [built server, Git and PostgreSQL tools](../../CONTRIBUTING.md#integration-and-browser-tests), including the server binaries on `PATH`. `ssh` adds OpenSSH, `browser` adds Playwright and the `CHROMIUM` executable, and `runner` requires the official `GITLAB_RUNNER` executable. `ce-source` and `ce-tools` use the pinned checkout and helpers below. `baseline` is an older server for upgrade checks. Package and command names in other rows identify additional requirements such as Pillow (`PIL`), PyYAML (`yaml`), Docker and git-lfs. Manual rows list inputs for a single invocation. Check their help for optional modes and credentials.
+
+Run a named isolated case only with a disposable environment. For `ce` set `CE_URL` to a loopback HTTP origin with an explicit port for the pinned CE server. Supply the owner's `QA_USERNAME` and `QA_TOKEN`. The `reader` and `peer` cases require `QA_READER_TOKEN` and the separate browser credentials below, respectively. The `ce-lfs` case uses `CE_URL` and two credential files outside the checkout, `CE_LFS_OWNER` and `CE_LFS_PEER`, each with `username` and `token`. It runs CE first and then GitCrab with the same random seed, comparing checks and HTTP statuses before reporting both passes. Run the official Runner case only in a dedicated shell-executor sandbox.
+
+```sh
+python3 -B scripts/compat.py run ce.paired_lfs --allow-external --timeout 300
+python3 -B scripts/compat.py run compat.runner_execution --allow-external --timeout 600
+```
+
+Each wired invocation gets a private temporary working directory and home. `temp` fixtures use local disposable services, `fixture` cases use synthetic data, `files` cases read or write specified paths and `caller` helpers share their caller's lifecycle. Discard external CE projects and Runner environments after use. External scripts can leave projects, jobs or scheduled deletions. Never point them at production.
+
+For a persistent redacted report pass `--output` with a new directory outside the checkout. The runner retains only the case name, counts, status, missing dependency names and exit code. Wired checks count explicit PASS records or successful unittest cases. Manual entries count standalone invocations or unit cases. A missing dependency exits 2, a timeout exits 124, a missing success count exits 1 and a failing child preserves its exit status. Quality fails on any nonzero result. To debug a failing scenario, run the listed command privately without sharing raw fixtures, logs or credentials.
+
 ## Set up the CE helpers
 
 GitCrab builds and runs without Ruby. REST schema checks, Rails exports, the named QA launcher, Gitaly labs and exchange rehearsals use [git-crab-compat](https://github.com/git-rust/git-crab-compat). Fetch the pinned revision before running them and repeat after switching GitCrab revisions.
@@ -62,6 +96,14 @@ python3 tests/compat/route_inventory.py "$OUT/ce-rest-routes.json" --forge . \
   --catalog "$OUT/ce-rest-catalog.json"
 ```
 
+### REST dispatch and paired evidence
+
+A `candidate` records a possible non-literal match for integration slugs, artifact refs or implicit HEAD. Inspect the named handler and guard. A catalog entry can still be rejected for a particular scope. Exact matches and dynamic candidates earn no behavioral credit by themselves.
+
+Add `--paired "$OUT/paired.json"` to the catalog command for observations from a clean checkout. Use the complete `ce_revision` and `forge_revision` commits and one entry per normalized method and template in `cases`. Each entry contains `method`, `template`, `ce` and `forge`. Both sides record numeric success-path `status`, normalized `response`, a nonempty map of relevant string `headers`, numeric `denied` status and a non-null `persisted` observation. Only HEAD and 204 responses can omit the body with `response: null`. Exclude credentials and raw fixture data. Keep the redacted observations beside the generated catalog for its evidence links.
+
+A successful reference and a denied control are required. The four outcomes are untested, verified for the supplied case, divergent, or unsupported when the target returns 405 or 501. A 404 alone cannot establish that the route is absent. Applicability, including internal and conditional clients, is independent of these outcomes.
+
 ### Public follow-ups
 
 Catalog format 3 preserves the method, template, subsystem and evidence fields from format 2. Use `tracking.key` for ownership. Both `tracking.issue` and `tests[].issue` are now nullable. A null value means no scoped public issue is assigned. Each test has its own `key`. Old bare numbers referred to a different tracker. Regenerate reports before following links.
@@ -91,7 +133,7 @@ To use a disposable CE server, add `--base "$CE_URL" --label ce --group "$QA_GRO
 
 ### Run a named suite against an existing disposable server
 
-The paired report calls `tools/ce/qa/run-gitlab-qa` with selections from
+The standalone helper `tools/ce/qa/run-gitlab-qa` uses selections from
 `tools/ce/qa/qa-suites.tsv`. To repeat a suite, export the owner credentials above
 and set `GITLAB_SANDBOX_NAME` to the group path. Use a fresh output directory for each run.
 Set `QA_GROUP_VISIBILITY=private` for a private group.
@@ -136,6 +178,52 @@ python3 tests/compat/qa_catalog.py --upstream "$CE_CHECKOUT" --declarations "$QA
 
 Append `--native-report ce PATH` or `--native-report forge PATH` to the catalog command for each report from `tools/ce/qa/run-gitlab-qa` or `native.py`. Check the declaration count and digests against the [pinned QA data](../fixtures/ce-19.6.2/ce-qa-19.6.2.json).
 
+### Collect one paired candidate round
+
+Use the dry-run directory above and a fresh output directory for each round.
+The paired command reads a disposable CE owner's `auth.json` with
+`username`, `password` and `token` from the directory of
+[fixture actors](paired_fixture.py). That directory must also contain
+`ci.json`, `migration.json` and `runner.json` with username and token for
+the developer, reporter and outsider. Set `QA_GROUP` to a test group that
+owner controls. Supply the candidate's lab run ID. Use `--round B` for the
+second collection with the same candidate and a fresh output directory.
+
+```sh
+python3 tests/compat/replacement_report.py --upstream "$CE_CHECKOUT" \
+  --ce-base "$CE_URL" --ce-actors "$CE_ACTORS" --ce-qa-group "$QA_GROUP" \
+  --declarations "$QA_OUT" --run-id "$LAB_RUN_ID" --round A --output "$OUT/round-a"
+```
+
+The driver runs [native.py](native.py) with seed 20261 on CE and a disposable
+local server. Both sides select the same nine examples across six suites.
+The `api` suite has two examples, `browser` one sign-in example,
+`issue-create` one, `issue-edit-close` two, `repository-clone` two and
+`mr-create` one. Git, Ruby, Bundler, Chromium and ChromeDriver must be
+available to the test account. The 14 REST schema checks also require the
+pinned Ruby validator. The report binds this slice to the run ID, round,
+GitCrab revision and binary hash, CE revision and per-suite evidence hashes.
+Each run creates new local projects. A round label alone cannot establish
+that an instance was restored or that a full E8 exchange passed.
+
+In `report.json`, `qa_plan` retains the pinned declaration IDs, ordinary
+dry-run selection, exclusions, pending reasons, services and environment
+requirements. Unavailable services and unsupported environments need their
+own lab before they can receive credit. The stock service descriptions
+document the baseline. This command does not probe service availability.
+The driver checks per-example RSpec JSON against the selected IDs, counts
+and start messages. It retains IDs and outcomes and discards raw exception
+objects, which can include credentials. Summary-only logs confer no credit.
+Each side of `contracts.qa` and `contracts.schemas` keeps its own result.
+Missing or inconsistent reports produce `setup_error`. Failed, pending and
+explicitly skipped examples remain distinct. A case is covered only when
+both sides pass. `contracts.remaining_qa` lists all other IDs in sorted order,
+including unselected examples. Do not copy these results into another round.
+
+Run the parser and paired-driver controls without CE or credentials using
+`python3 -B tests/compat/test_qa_report.py`. Those controls use synthetic
+results and cannot establish compatibility.
+
 ## GraphQL
 
 Use `graphql` 16.11.0, TypeScript 4.1.5 and `@vue/compiler-sfc` 3.5.43 from the reference checkout. The catalog loads the Vue parser from the same `node_modules` directory as TypeScript. Set `CE_URL` and `FORGE_URL` to the disposable servers with introspection enabled. Use the same `CE_CAPTURE` as the REST catalog. Compare field types, nullability and arguments with the operations imported by each browser entry point.
@@ -155,20 +243,55 @@ node tests/compat/graphql_catalog.cjs --upstream "$CE_CHECKOUT" \
   --ce-browser-capture "$CE_CAPTURE" --output "$OUT/graphql-catalog.json"
 ```
 
-### Check permissions with browser operations
+### Compare schema signatures and validate documents
 
-Extract the queries from CE source and run the same tests locally and on CE. On CE, disable mail delivery and supply `QA_TOKEN` for the project owner and `QA_PEER_TOKEN` for a non-admin user with no initial project access. Each run creates a private project.
+Use the original CE introspection and catalog with the digests in the [pinned controls](../fixtures/ce-19.6.2/ce-graphql-19.6.2.json). Keep fresh captures separate. The root comparison reads the introspection JSON directly and checks every pinned root name. It preserves list and nullability wrappers, explicit null defaults, optional arguments and field deprecation reasons. The raw counts are 176 CE queries, 733 mutations and 44 subscriptions. Inspect missing and additional roots as well as signature changes.
 
 ```sh
-node tests/compat/graphql_catalog.cjs --browser-operations --upstream "$CE_CHECKOUT" \
-  --graphql-module "$CE_CHECKOUT/node_modules/graphql" --output "$OUT/page-operations.json"
-export FORGE_TEST_GRAPHQL_OPERATIONS="$OUT/page-operations.json"
-unset FORGE_TEST_CE_URL
-cargo test --locked --test server -- --ignored \
-  graphql_browser:: mr_work_item_relations:: work_item_widgets::widget_resources
-FORGE_TEST_CE_URL="$CE_URL" cargo test --locked --test server -- --ignored \
-  graphql_browser:: mr_work_item_relations:: work_item_widgets::widget_resources
+node --test tests/compat/graphql_catalog.test.cjs
+node tests/compat/graphql_catalog.cjs --compare-roots \
+  --ce-introspection "$CONTROL/ce-schema.json" --forge-introspection "$OUT/forge-schema.json" \
+  --output "$OUT/graphql-roots.json"
+node tests/compat/graphql_catalog.cjs --upstream "$CE_CHECKOUT" \
+  --graphql-module "$CE_CHECKOUT/node_modules/graphql" \
+  --ce-introspection "$CONTROL/ce-schema.json" --forge-introspection "$OUT/forge-schema.json" \
+  --validate-operations "$CONTROL/graphql-catalog.json" --output "$OUT/graphql-validation.json"
+jq '.totals' "$OUT/graphql-roots.json"
+jq '{catalog_documents, documents_validated, requests_executed, totals}' "$OUT/graphql-validation.json"
 ```
+
+The catalog lists 991 operations. Client-only and unresolved documents receive separate statuses and do not count as validated. Validation executes zero requests. GitCrab currently exposes only the reviewer update subscription through [the cable endpoint](../../src/v4/graphql/cable.rs). The browser HTTP replay below does not exercise streaming delivery or close the remaining subscription gaps.
+
+### Check permissions with browser operations
+
+For the fast local two-query check, leave `FORGE_TEST_CE_URL`, `FORGE_TEST_GRAPHQL_OPERATIONS`, `FORGE_TEST_GRAPHQL_RUN` and `FORGE_TEST_GRAPHQL_EVIDENCE` unset. Run `cargo test --locked --test server graphql_browser::browser_queries_on_private_project -- --ignored`.
+
+For paired evidence, use a clean candidate checkout and a fresh output directory outside Git. Disable CE mail delivery and supply `QA_TOKEN` for the project owner and `QA_PEER_TOKEN` for a non-admin user with no initial project access. Each side creates a private project. The local side starts its own server. The CE side checks the FOSS version and revision. Both record the candidate SHA and the digest of the candidate executable.
+
+```sh
+set -eu
+test -z "$(git status --porcelain)"
+export E8_FORGE_SHA=$(git rev-parse HEAD)
+export FORGE_TEST_GRAPHQL_RUN=$(node -p 'require("node:crypto").randomUUID()')
+export FORGE_TEST_GRAPHQL_OPERATIONS="$OUT/page-operations.json"
+node tests/compat/graphql_catalog.cjs --browser-operations --paired --upstream "$CE_CHECKOUT" \
+  --graphql-module "$CE_CHECKOUT/node_modules/graphql" --output "$FORGE_TEST_GRAPHQL_OPERATIONS"
+unset FORGE_TEST_CE_URL
+FORGE_TEST_GRAPHQL_EVIDENCE="$OUT/forge-responses.json" \
+  cargo test --locked --test server -- --ignored \
+    graphql_browser:: mr_work_item_relations:: work_item_widgets::widget_resources
+FORGE_TEST_GRAPHQL_EVIDENCE="$OUT/ce-responses.json" FORGE_TEST_CE_URL="$CE_URL" \
+  cargo test --locked --test server -- --ignored \
+    graphql_browser:: mr_work_item_relations:: work_item_widgets::widget_resources
+node tests/compat/graphql_catalog.cjs --compare-responses --upstream "$CE_CHECKOUT" \
+  --graphql-module "$CE_CHECKOUT/node_modules/graphql" \
+  --ce-responses "$OUT/ce-responses.json" --forge-responses "$OUT/forge-responses.json" \
+  --output "$OUT/browser-results.json"
+```
+
+Each side executes the 66 captured queries as the owner and again after revoking the peer. The additional `mergeRequestSetSubscription` sidebar mutation runs three times as a Reporter and once after removal. REST reads check the persisted preference and the owner's unchanged state. The total is 136 measured requests per side, excluding setup, readiness and independent verification. Evidence contains operation names, supplied variable types, root visibility, page sizes, page flags, cursor presence and expected errors. The known CE missing field in `projectGenerateDescriptionPermissions` receives its own status. Any unexpected GraphQL error fails even on HTTP 200.
+
+The comparison reconstructs the bundle from pinned source and rejects incomplete, duplicated or mismatched evidence. Keep the two endpoint reports private. A missing bundle, missing role, failed mutation, unexpected disclosure, pagination difference or skipped test prevents a successful paired result.
 
 ## Runner registration
 

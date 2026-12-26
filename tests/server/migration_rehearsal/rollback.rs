@@ -23,6 +23,7 @@ const PACKAGE: &str = "/packages/generic/rollback/1.0/proof.txt";
 struct Account {
     header: NamedTempFile,
     git_config: NamedTempFile,
+    basic: NamedTempFile,
 }
 
 impl Account {
@@ -37,7 +38,13 @@ impl Account {
             "[http]\n  extraHeader = Authorization: Basic {auth}"
         )
         .unwrap();
-        Self { header, git_config }
+        let mut basic = NamedTempFile::new().unwrap();
+        writeln!(basic, "Authorization: Basic {auth}").unwrap();
+        Self {
+            header,
+            git_config,
+            basic,
+        }
     }
 
     fn git_client(&self, dir: &Path) -> Command {
@@ -551,7 +558,14 @@ verify:
         "webhook_attempts":2,"webhook_ids":1,"webhook_body_sha256":format!("{:x}",Sha256::digest(&first.body)),
         "queued_after_drain":0,"lost_logical_writes":0
     });
-    println!("rollback report {report}");
+    let digest = format!("{:x}", Sha256::digest(report.to_string()));
+    println!(
+        "rollback report {}",
+        json!({
+            "ce":"19.6.2","ce_revision":"1d622aeef06","before_write_ms":before_write.as_millis(),
+            "freeze_to_verified_ce_ms":rto.as_millis(),"lost_logical_writes":0,"evidence_sha256":digest
+        })
+    );
 }
 
 #[test]
@@ -594,4 +608,19 @@ fn runner_pause_and_timeout_can_be_updated_independently() {
     let resumed = update(json!({"paused":false,"maximum_timeout":1200}), 200);
     assert_eq!(resumed["paused"], false);
     assert_eq!(resumed["maximum_timeout"], 1200);
+}
+
+#[path = "rollback/expanded.rs"]
+mod expanded;
+
+#[test]
+#[ignore = "requires an isolated loopback CE 19.6.2 with two disposable users"]
+fn replay_confirmed_writes_after_a_crash_two_projects() {
+    expanded::paired();
+}
+
+#[test]
+#[ignore = "requires PostgreSQL executables, Git and curl"]
+fn replay_two_projects_between_disposable_databases() {
+    expanded::local();
 }
