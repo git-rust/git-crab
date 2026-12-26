@@ -151,6 +151,23 @@ class Paired(unittest.TestCase):
                           {"target": artifact["target"] | {"src_path": str(outside)}}):
                 with patch.object(profiles, "run", return_value=json.dumps(artifact | extra)), self.assertRaises(ValueError):
                     profiles.candidate(True)
+            unit = "a5ef7882acb6a8d6"
+            folder = binary.parent / "build/forge-server" / unit / "out"
+            folder.mkdir(parents=True)
+            selected = folder / f"server-{unit}"
+            selected.write_bytes(b"fixture")
+            selected.chmod(0o700)
+            with patch.object(profiles, "run", return_value=json.dumps(artifact | {"executable": str(selected)})):
+                self.assertEqual(profiles.candidate(True), (binary, selected))
+            for wrong in (folder / "server-2222222222222222", folder / "unrelated", binary.parent / selected.name):
+                wrong.write_bytes(b"fixture")
+                wrong.chmod(0o700)
+                with patch.object(profiles, "run", return_value=json.dumps(artifact | {"executable": str(wrong)})), self.assertRaises(ValueError):
+                    profiles.candidate(True)
+            selected.unlink()
+            selected.symlink_to(outside)
+            with patch.object(profiles, "run", return_value=json.dumps(artifact | {"executable": str(selected)})), self.assertRaises(ValueError):
+                profiles.candidate(True)
             binary.unlink()
             binary.symlink_to(outside)
             with self.assertRaises(ValueError):
@@ -190,6 +207,11 @@ class Paired(unittest.TestCase):
                     name, side, env, suite = call.args
                     if side == "forge":
                         self.assertEqual(env["FORGE_BIN"], str(binary))
+                    elif name == "summary":
+                        self.assertEqual((env["QA_USERNAME"], env["QA_TOKEN"]), ("peer", "peer"))
+                        self.assertFalse(any(key.startswith("QA_PEER_") for key in env))
+                    elif name == "dom":
+                        self.assertEqual((env["QA_USERNAME"], env["QA_PEER_USERNAME"]), ("owner", "peer"))
                     if name in profiles.RUST:
                         self.assertEqual(suite, executable)
                         self.assertEqual(env["FORGE_TEST_PAIRED_BINARY"], str(binary))
