@@ -98,6 +98,7 @@ def exercise(root, env):
                 page.goto(start + scope)
                 form = page.get_by_role("form", name="Search filters")
                 form.get_by_role("button", name="Search", exact=True).nth(index).click()
+                page.get_by_test_id("listbox-search-input").filter(visible=True).fill(branch)
                 page.get_by_role("option", name=branch, exact=True).click()
                 form.get_by_role("button", name="Apply", exact=True).click()
                 param = f"{side}_branch={branch}"
