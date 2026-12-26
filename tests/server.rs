@@ -20,6 +20,8 @@ use std::{
 mod autocomplete;
 #[path = "server/backup.rs"]
 mod backup;
+#[path = "server/badges.rs"]
+mod badges;
 #[path = "server/ci_api.rs"]
 mod ci_api;
 #[path = "server/ci_dotenv_artifacts.rs"]

@@ -2,6 +2,7 @@ mod approvals;
 pub(crate) mod archive;
 pub(crate) mod archived_reviews;
 mod artifact_settings;
+mod badges;
 pub(crate) mod boards;
 mod changelog;
 pub(crate) mod ci_catalog;
@@ -245,6 +246,7 @@ pub fn routes(app: App) -> Router<App> {
             get(notification_settings::get).put(notification_settings::update),
         )
         .merge(approvals::routes())
+        .merge(badges::routes())
         .merge(boards::routes())
         .route("/merge_requests", get(merge_requests::global_list))
         .route(
