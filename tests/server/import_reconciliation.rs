@@ -335,6 +335,43 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
         export.import(relation);
     }
     export.passes();
+    let members = export.tree.join("project_members.ndjson");
+    let undated = fs::read_to_string(&members).unwrap();
+    let mut rows: Vec<Value> = undated
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    rows[1]["created_at"] = json!(TIME);
+    export.write("project_members", &rows);
+    let date_reason = |reason: &str| {
+        let output = export.audit(None, &[]);
+        assert!(output.status.success());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["relations"]["project_members"]["reasons"][reason], 1);
+    };
+    date_reason("source_creation_time_differs");
+    assert_eq!(
+        export.problems(),
+        ["project_members/unexplained_outcome/changed/source_changed_since_import"]
+    );
+    sql(
+        &export.db,
+        &format!(
+            "UPDATE gitlab_member_imports SET source_created_at='{TIME}' WHERE username='bob'"
+        ),
+    );
+    date_reason("target_creation_time_differs");
+    assert_eq!(
+        export.problems(),
+        ["project_members/unexplained_outcome/changed/live_content_differs"]
+    );
+    sql(
+        &export.db,
+        "UPDATE gitlab_member_imports SET source_created_at=NULL WHERE username='bob'",
+    );
+    fs::write(&members, undated).unwrap();
+    export.passes();
+
     let labels = export.tree.join("labels.ndjson");
     let original = fs::read_to_string(&labels).unwrap();
 
