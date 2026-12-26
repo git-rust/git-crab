@@ -110,7 +110,11 @@ pub(super) fn with_project(
         Ok(status) => println!("\nCE_PROJECT_DELETE {status}"),
         Err(reason) => println!("\nCE_PROJECT_DELETE {reason}"),
     }
-    assert_eq!(cleanup, Ok(202), "fixture project deletion was not accepted");
+    assert_eq!(
+        cleanup,
+        Ok(202),
+        "fixture project deletion was not accepted"
+    );
     if let Err(error) = result {
         panic::resume_unwind(error);
     }
