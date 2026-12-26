@@ -761,6 +761,10 @@ but have distinct titles and IDs. The first project also supplies a Generic
 package with a known payload. All records come from this disposable source.
 Before import, the job matches the SQL
 issue, note and closure event to the administrator's CE REST reads by ID.
+It finds each internal note in the CE discussion list and matches its
+discussion ID to SQL. Both the administrator and the author must be able
+to open that address and read the same single note. Anonymous requests
+and reads with the blocked account must fail.
 It checks the authors, parent links, visibility, closure origin and dates
 at REST millisecond precision. The import uses the original SQL timestamps.
 The capture excludes primary email and credentials. It is a scoped
@@ -772,9 +776,13 @@ The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
 test. The [additional checks](../tests/server/import_accounts/ce.rs) run
 only with the private fixture directory supplied by this workflow. The
-workflow requires seven checkpoints covering a missing package file,
+workflow requires eight checkpoints covering a missing package file,
 active access, blocked access, stale inventory replay, independent restore,
-restored issue assignments and replay on the restored copy. Before any replay can replace records,
+restored issue assignments, internal discussion addresses and replay on
+the restored copy. At every checkpoint that reads issues, the owner opens
+the original CE discussion ID under the mapped project and issue IID.
+The author must see the same note until blocked. The outsider must never
+gain access. Before any replay can replace records,
 it checks the restored data directly. At each read, a strict
 `audit-project-export` compares the source issue, internal note, manual
 closure, label, milestone and both links to their live records. The REST

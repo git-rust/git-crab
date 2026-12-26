@@ -13,7 +13,8 @@ from ce_lab import VERSION, disposable, require, run
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/debug/forge-server"
 CASE = "import_accounts::imports_account_snapshot_membership_and_restored_git_access"
-MARKERS = ("package-negative", "active", "blocked", "stale-replay", "restored", "issue-planning", "restored-replay")
+MARKERS = ("package-negative", "active", "blocked", "stale-replay", "restored", "issue-planning",
+           "issue-discussions", "restored-replay")
 ACCOUNT_PASS = {
     "PASS: CE profile import, collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
     "PASS: Account import, username and email collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
@@ -42,7 +43,7 @@ SELECT json_build_object(
         WHERE x.target_type='Issue' AND x.target_id=i.id),'[]'::json),
     'notes',(SELECT json_agg(json_build_object(
         'id',n.id,'project_id',n.project_id,'noteable_id',n.noteable_id,'noteable_type',n.noteable_type,
-        'author_id',n.author_id,'note',n.note,'system',n.system,'internal',n.internal,
+        'author_id',n.author_id,'note',n.note,'system',n.system,'internal',n.internal,'discussion_id',n.discussion_id,
         'created_at',n.created_at::timestamptz,'updated_at',n.updated_at::timestamptz) ORDER BY n.id)
         FROM notes n WHERE n.project_id=i.project_id AND n.noteable_type='Issue'
         AND n.noteable_id=i.id AND NOT n.system),
@@ -79,6 +80,7 @@ def issue_pair(rows, actor):
                 and event["source_commit"] is None and event["source_merge_request_id"] is None
                 and event["close_after_error_tracking_resolve"] is False
                 and event["close_auto_resolve_prometheus_alert"] is False)
+    require(rows[0]["notes"][0]["discussion_id"] != rows[1]["notes"][0]["discussion_id"])
     for relation in ("notes", "resource_state_events"):
         require(rows[0][relation][0]["id"] != rows[1][relation][0]["id"])
 
@@ -136,6 +138,23 @@ def check_history(row, issue, note, events):
             require(milliseconds(saved[key]) == milliseconds(observed[key]))
 
 
+def read_discussion(path, note, owner, peer):
+    # A plain note's REST representation omits the discussion ID. Find it
+    # independently of the SQL snapshot and ignore unrelated system activity.
+    entry, = [item for item in owner(path) if any(n["id"] == note["id"] for n in item["notes"])]
+    address = entry["id"]
+    require(isinstance(address, str) and re.fullmatch("[a-f0-9]{40}", address))
+    endpoint = f"{path}/{address}"
+    for discussion in (entry, owner(endpoint), peer(endpoint)):
+        require(discussion["id"] == address and discussion["individual_note"] is True)
+        item, = discussion["notes"]
+        require(item["author"]["id"] == note["author"]["id"])
+        for key in ("id", "project_id", "noteable_id", "noteable_type", "noteable_iid", "body",
+                    "internal", "system", "created_at", "updated_at"):
+            require(item[key] == note[key])
+    return address
+
+
 def capture(directory, private, cid):
     sys.path.insert(0, str(ROOT / "tests/compat"))
     from ci_migration_drain import PACKAGE, PAYLOAD, capture_package, smoke, wire
@@ -158,7 +177,7 @@ def capture(directory, private, cid):
     actor, admin = peer("/user")["id"], owner("/user")["id"]
     active = account()
     require(active["id"] == actor and active["state"] == "active" and actor != admin)
-    projects, controls = [], []
+    projects, controls, private_paths = [], [], []
     for label in ("first", "second"):
         project = owner("/projects", "POST", {"name": "source-" + label, "visibility": "private",
                                              "auto_devops_enabled": False}, 201)
@@ -183,8 +202,11 @@ def capture(directory, private, cid):
         internal = owner(path + f"/notes/{note['id']}")
         require(saved["id"] == issue["id"] and internal["id"] == note["id"] and internal["body"] == note["body"])
         require(saved["milestone"]["id"] == milestone["id"])
-        require(smoke.api(base, "/api/v4" + path)[0] in (401, 403, 404))
-        controls.append((path, saved, internal, owner(path + "/resource_state_events"), tag))
+        address = read_discussion(path + "/discussions", internal, owner, peer)
+        for endpoint in (path, f"{path}/discussions/{address}"):
+            require(smoke.api(base, "/api/v4" + endpoint)[0] in (401, 403, 404))
+            private_paths.append(endpoint)
+        controls.append((address, saved, internal, owner(path + "/resource_state_events"), tag))
     package = f"/projects/{projects[0]}" + PACKAGE
     owner(package, "PUT", PAYLOAD, 201)
     require(peer(package, raw=True) == PAYLOAD)
@@ -194,13 +216,13 @@ def capture(directory, private, cid):
             in (200, 201))
     blocked = account()
     identities(active, blocked, actor)
-    for path in ("/user", package, *(record[0] for record in controls)):
+    for path in ("/user", package, *private_paths):
         require(smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0] in (401, 403, 404))
     source = run(*sql, "-v", f"first={projects[0]}", "-v", f"second={projects[1]}", data=HISTORY)
     rows = [json.loads(line) for line in source.splitlines()]
     issue_pair(rows, actor)
-    for row, project, (_, issue, note, events, tag) in zip(rows, projects, controls, strict=True):
-        require(row["project_id"] == project)
+    for row, project, (address, issue, note, events, tag) in zip(rows, projects, controls, strict=True):
+        require(row["project_id"] == project and row["notes"][0]["discussion_id"] == address)
         check_history(row, issue, note, events)
         check_planning(row, issue, tag)
     require(rows[0]["milestone"]["iid"] == rows[1]["milestone"]["iid"] > 0
@@ -260,7 +282,7 @@ def exercise():
             and not run("git", "status", "--porcelain"))
     print(json.dumps(dict(result, candidate=revision, binary_sha256=binary, ce=VERSION[0], revision=VERSION[1],
                           projects=2, issues=2, internal_notes=2, manual_closures=2,
-                          issue_label_links=2, issue_milestone_links=2, generic_files=1)))
+                          issue_discussions=2, issue_label_links=2, issue_milestone_links=2, generic_files=1)))
 
 
 if __name__ == "__main__":

@@ -47,6 +47,30 @@ fn check_planning(owner: Api<'_>, scope: &str, saved: &Value, source: &Value) ->
     label.clone()
 }
 
+fn check_discussion(api: Api<'_>, path: &str, address: &str, note: &Value) {
+    let discussion = api.get(path);
+    assert_eq!(discussion["id"], address);
+    assert_eq!(discussion["individual_note"], true);
+    let [item] = discussion["notes"].as_array().unwrap().as_slice() else {
+        panic!("expected one note at the original discussion address")
+    };
+    for key in [
+        "id",
+        "project_id",
+        "noteable_id",
+        "noteable_iid",
+        "noteable_type",
+        "internal",
+        "system",
+        "body",
+        "created_at",
+        "updated_at",
+    ] {
+        assert_eq!(item[key], note[key]);
+    }
+    assert_eq!(item["author"]["id"], note["author"]["id"]);
+}
+
 // Database IDs can change. Match each API resource to the original CE record
 // through the private audit details, including after replay and restore.
 fn verify_receipts(
@@ -266,6 +290,15 @@ pub(super) fn verify(source: &Path) {
             for field in ["created_at", "updated_at"] {
                 assert_eq!(date(&note[field]), date(&expected["notes"][0][field]));
             }
+            let address = expected["notes"][0]["discussion_id"].as_str().unwrap();
+            let path = format!("{issue}/discussions/{address}");
+            check_discussion(owner, &path, address, note);
+            outside.expect("GET", &path, None, 404);
+            if blocked {
+                actor.expect("GET", &path, None, 403);
+            } else {
+                check_discussion(actor, &path, address, note);
+            }
             let events = owner.get(&format!("{issue}/resource_state_events"));
             assert_eq!(events.as_array().unwrap().len(), 1);
             assert_eq!(events[0]["state"], "closed");
@@ -341,6 +374,7 @@ pub(super) fn verify(source: &Path) {
     observe(&restored, root, true);
     println!("\nCE_IMPORT restored");
     println!("\nCE_IMPORT issue-planning");
+    println!("\nCE_IMPORT issue-discussions");
     assert_eq!(account(&restored, "active"), mapping);
     import(&restored, root, false);
     observe(&restored, root, true);

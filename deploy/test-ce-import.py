@@ -14,7 +14,7 @@ class ImportEvidence(unittest.TestCase):
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
         marks = "".join(f"CE_IMPORT {marker}\n" for marker in trial.MARKERS)
         self.assertEqual(trial.evidence(marks + summary)["confirmed"], len(trial.MARKERS))
-        for marker in ("restored", "issue-planning", "restored-replay"):
+        for marker in ("restored", "issue-planning", "issue-discussions", "restored-replay"):
             with self.assertRaises(ValueError):
                 trial.evidence(marks.replace(f"CE_IMPORT {marker}\n", "") + summary)
         for bad in (summary, marks, marks + summary * 2, marks * 2 + summary,
@@ -39,7 +39,8 @@ class ImportEvidence(unittest.TestCase):
         def row(index):
             return {"id": index, "project_id": index + 10, "iid": 1, "author_id": 6, "confidential": True,
                     "state": "closed", "title": f"Report {index}", "closed_by_id": 6,
-                    "notes": [{"id": index + 100, "author_id": 6, "internal": True, "system": False,
+                    "notes": [{"id": index + 100, "discussion_id": str(index) * 40,
+                               "author_id": 6, "internal": True, "system": False,
                                "noteable_id": index, "project_id": index + 10}],
                     "resource_state_events": [{"id": index + 90, "state": "closed", "user_id": 6,
                                                "issue_id": index, "source_commit": None,
@@ -52,6 +53,7 @@ class ImportEvidence(unittest.TestCase):
         for change in ({"project_id": 11}, {"id": 1}, {"iid": 2}, {"author_id": 7}, {"closed_by_id": 7}, {"notes": []},
                        {"confidential": False}, {"resource_state_events": []},
                        {"notes": [note | {"internal": False}]}, {"notes": [note | {"id": 101}]},
+                       {"notes": [note | {"discussion_id": "1" * 40}]},
                        {"resource_state_events": [event | {"id": 91}]},
                        {"resource_state_events": [event | {"source_commit": "a" * 40}]},
                        {"resource_state_events": [event | {"source_merge_request_id": 123}]},
@@ -59,6 +61,32 @@ class ImportEvidence(unittest.TestCase):
                        {"resource_state_events": [event | {"close_auto_resolve_prometheus_alert": True}]}):
             with self.assertRaises(ValueError):
                 trial.issue_pair([first, second | change], 6)
+
+    def test_private_note_requires_one_stable_discussion_for_both_readers(self):
+        note = {"id": 91, "project_id": 11, "noteable_id": 31, "noteable_iid": 1, "noteable_type": "Issue",
+                "author": {"id": 6}, "internal": True, "system": False, "body": "private fixture",
+                "created_at": "2026-03-01T08:30:01.123Z", "updated_at": "2026-03-01T08:31:00.010Z"}
+        entry = {"id": "a" * 40, "individual_note": True, "notes": [note]}
+        other = {"id": "b" * 40, "individual_note": True, "notes": [note | {"id": 92, "system": True}]}
+        path = "/projects/11/issues/1/discussions"
+        endpoint = path + "/" + entry["id"]
+
+        def check(items, owner=entry, peer=entry):
+            return trial.read_discussion(path, note, {path: items, endpoint: owner}.__getitem__,
+                                         {endpoint: peer}.__getitem__)
+
+        self.assertEqual(check([other, entry]), entry["id"])
+        for items in ([other], [entry, entry], [entry | {"id": "../other"}]):
+            with self.assertRaises(ValueError):
+                check(items)
+        for bad in (entry | {"id": other["id"]}, entry | {"individual_note": False},
+                    entry | {"notes": [note, note]}, entry | {"notes": [note | {"internal": False}]},
+                    entry | {"notes": [note | {"project_id": 12}]}, entry | {"notes": [note | {"author": {"id": 7}}]},
+                    entry | {"notes": [note | {"body": "changed"}]}):
+            for role in ("owner", "peer"):
+                with self.assertRaises(ValueError) as error:
+                    check([entry], **{role: bad})
+                self.assertNotIn(note["body"], str(error.exception))
 
     def test_equal_counts_cannot_hide_a_change_between_ce_rest_and_sql(self):
         created = "2026-03-01T08:30:01.123456+00:00"
