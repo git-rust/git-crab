@@ -571,7 +571,7 @@ Add `--projects` with the mapping you used for fork merge requests. Read `reconc
 | `verified` | The live row matches the source record |
 | `changed` | The source changed after the import, or the live content differs |
 | `locally_deleted` | The record was imported and its target is gone |
-| `absent` | No import receipt. Run or resume the import |
+| `absent` | No import receipt. Correct any `invalid_inline_diff_history` in the source inventory before retrying |
 | `skipped`, `unsupported` | The importer left the record out for the stated reason |
 
 The report holds counts, reasons and digests without titles or user names. `--details` creates a new file readable only by you with source and target IDs, target IIDs and a content digest for each record. Keep it in the private migration directory. The check compares content, authors, dates, who closed an issue, draft and squash flags, the source project of fork merge requests, note visibility, release assets and links to labels and milestones. A record that was imported from another file, source project or user mapping and is missing from this source counts as `changed` with the reason `unexpected_import_receipt`. A record with an extra link counts as `changed`, a missing link as `locally_deleted`. Compare assignees, thread resolution and diff positions by hand. Also check whether an open merge request was merged or closed on the target, because Git stores that state.

@@ -296,7 +296,23 @@ fn strict_audit_requires_an_explained_copy_of_the_source() {
             format!("merge_request_approvals/{absent}"),
         ]
     );
+    // A declared version with no data cannot be recovered by retrying the import.
+    let path = export.tree.join("merge_requests.ndjson");
+    let original = fs::read_to_string(&path).unwrap();
+    let mut incomplete: Value = serde_json::from_str(&original).unwrap();
+    incomplete["latest_merge_request_diff_id"] = json!(84);
+    incomplete["inline_diff_ids"] = json!([84]);
+    incomplete["inline_diffs"] = json!([]);
+    let check_history = |action: &str| {
+        export.write("merge_requests", std::slice::from_ref(&incomplete));
+        assert!(export.problems().contains(&format!(
+            "merge_requests/unexplained_outcome/{action}/invalid_inline_diff_history"
+        )));
+        fs::write(&path, &original).unwrap();
+    };
+    check_history("absent");
     export.import(IMPORTS[5]);
+    check_history("changed");
     let first = export.passes();
     for relation in IMPORTS {
         export.import(relation);
