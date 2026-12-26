@@ -302,19 +302,22 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
         const roots = expected[op.name];
         const revoked = role === 'revoked';
         const missing = side === 'ce' && op.name === 'projectGenerateDescriptionPermissions';
-        const data = missing ? null : Object.fromEntries(roots.map((root) => [
-          root, revoked && !['currentUser', 'gitpodEnabled'].includes(root) ? 'null' : 'present',
-        ]));
+        const flag = row.result?.data?.gitpodEnabled;
+        const data = missing ? null : Object.fromEntries(roots.map((root) => {
+          if (root === 'gitpodEnabled') return [root, flag];
+          return [root, revoked && root !== 'currentUser' ? 'null' : 'present'];
+        }));
         const error = missing ? 'ce_missing_field'
           : revoked && roots.includes('workItem') ? 'denied' : null;
         if (row.result?.error !== error || !isDeepStrictEqual(row.result.data, data)
+          || (roots.includes('gitpodEnabled') && !['enabled', 'disabled'].includes(flag))
           || !isDeepStrictEqual(Object.keys(row.result).sort(), ['data', 'error', 'pagination'])
           || !Array.isArray(row.result.pagination)) {
           const reasons = ['wrong_missing_field_response', 'wrong_denial', 'unexpected_graphql_errors',
             'missing_data', 'wrong_selection', 'wrong_visibility', 'pagination_contract'];
           return invalid(reasons.includes(row.result?.error) ? row.result.error : 'response_contract');
         }
-        if (row.result.pagination.length && (missing || roots.every((root) => data[root] === 'null'))) {
+        if (row.result.pagination.length && (missing || roots.every((root) => data[root] !== 'present'))) {
           return invalid('pagination_contract');
         }
         for (const page of row.result.pagination) {

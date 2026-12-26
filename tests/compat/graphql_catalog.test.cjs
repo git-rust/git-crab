@@ -122,7 +122,7 @@ function pairedFixture() {
         const missing = side === 'ce' && name === 'projectGenerateDescriptionPermissions';
         const hidden = role === 'revoked' && ['workItem', 'mergeRequest', 'project', 'namespace'].includes(root);
         rows.push({ name, role, variables: { path: 'String', fullPath: 'ID!' }, result: {
-          data: missing ? null : { [root]: hidden ? 'null' : 'present' },
+          data: missing ? null : { [root]: root === 'gitpodEnabled' ? 'disabled' : hidden ? 'null' : 'present' },
           error: missing ? 'ce_missing_field' : hidden && root === 'workItem' ? 'denied' : null,
           pagination: [],
         } });
@@ -142,6 +142,31 @@ test('complete paired evidence separates upstream missing field and pagination d
   assert.equal(report.differences, 0);
   forge.rows[4].result.pagination = [{ hasNextPage: true, endCursor: true, nodes: 1 }];
   assert.equal(compareResponses(docs, ce, forge, run, candidate).differences, 1);
+});
+
+test('application flag differences count for both roles without accepting arbitrary response values', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const compare = (options) => compareResponses(docs, ce, forge, run, candidate, options);
+  const flags = (side) => side.rows.filter((row) => row.name === 'getApplicationInfo');
+  assert.deepEqual(flags(ce).map((row) => row.role), ['owner', 'revoked']);
+  for (const side of [ce, forge]) {
+    for (const row of flags(side)) row.result.data.gitpodEnabled = 'present';
+  }
+  assert.throws(() => compare(), /response_contract/);
+  for (const row of flags(ce)) row.result.data.gitpodEnabled = 'disabled';
+  for (const row of flags(forge)) row.result.data.gitpodEnabled = 'enabled';
+  const result = compare();
+  assert.equal(result.differences, 2);
+  assert.deepEqual(flags(result).map((row) => row.status), ['different', 'different']);
+  for (const row of flags(ce)) row.result.data.gitpodEnabled = 'enabled';
+  assert.equal(compare().differences, 0);
+  flags(ce)[0].result.data.gitpodEnabled = 'PRIVATE_FIXTURE_DATA';
+  flags(forge)[1].result.pagination = [{ hasNextPage: false }];
+  const rejected = compare({ collectFailures: true });
+  assert.equal(rejected.differences, 2);
+  assert.equal(flags(rejected)[0].ce.failure, 'response_contract');
+  assert.equal(flags(rejected)[1].forge.failure, 'pagination_contract');
+  assert.ok(!JSON.stringify(rejected).includes('PRIVATE_FIXTURE_DATA'));
 });
 
 test('pagination must be possible for the observed root even when both sides agree', () => {

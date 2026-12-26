@@ -182,7 +182,16 @@ fn query_result(
         if value.is_null() != (revoked && private) {
             return Err("wrong_visibility");
         }
-        summary[key] = json!(if value.is_null() { "null" } else { "present" });
+        // The only scalar root in the pinned page queries is the application
+        // flag. Keep its two states distinct without copying response text.
+        summary[key] = match (key.as_str(), value) {
+            ("gitpodEnabled", Value::Bool(true)) => json!("enabled"),
+            ("gitpodEnabled", Value::Bool(false)) => json!("disabled"),
+            ("gitpodEnabled", _) => return Err("wrong_selection"),
+            (_, Value::Null) => json!("null"),
+            (_, Value::Object(_)) => json!("present"),
+            _ => return Err("wrong_selection"),
+        };
     }
     let mut pages = Vec::new();
     pagination(&reply["data"], &mut pages)?;
@@ -210,6 +219,32 @@ fn browser_evidence_checks_errors_permissions_and_hides_values() {
     let invalid = json!({"errors":[{"message":"unexpected"}],"data":{"project":null}});
     for reply in [invalid, owner] {
         assert!(query_result("x", &reply, &baseline, true, false).is_err());
+    }
+}
+
+#[test]
+fn browser_evidence_distinguishes_boolean_flags_and_rejects_invalid_root_types() {
+    let baseline = json!({"browser_roots":{"info":["gitpodEnabled"],"detail":["project"]}});
+    for revoked in [false, true] {
+        for (flag, label) in [(true, "enabled"), (false, "disabled")] {
+            let reply = json!({"data":{"gitpodEnabled":flag}});
+            let report = query_result("info", &reply, &baseline, revoked, false).unwrap();
+            assert_eq!(report["data"]["gitpodEnabled"], label);
+        }
+    }
+    for invalid in [json!("private"), json!([]), json!({})] {
+        let reply = json!({"data":{"gitpodEnabled":invalid}});
+        assert_eq!(
+            query_result("info", &reply, &baseline, false, true),
+            Err("wrong_selection")
+        );
+    }
+    for invalid in [json!("private"), json!([]), json!(false)] {
+        let reply = json!({"data":{"project":invalid}});
+        assert_eq!(
+            query_result("detail", &reply, &baseline, false, false),
+            Err("wrong_selection")
+        );
     }
 }
 
