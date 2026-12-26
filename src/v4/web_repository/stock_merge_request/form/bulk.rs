@@ -11,9 +11,9 @@ use crate::{
     },
 };
 use axum::{
-    Extension, Json,
+    Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::HeaderMap,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -72,7 +72,7 @@ pub(crate) async fn update(
     headers: HeaderMap,
     Path((owner, name, _, _)): Path<(String, String, String, String)>,
     Json(Request { update }): Json<Request>,
-) -> Result<StatusCode, merge_requests::EditError> {
+) -> Result<Json<Value>, merge_requests::EditError> {
     check_origin(&app, &headers)?;
     let path = format!("{owner}/{name}");
     let (project, repo) = v4::repository(&app, &headers, &path).await?;
@@ -92,8 +92,8 @@ pub(crate) async fn update(
         return Err(missing().into());
     }
     lifecycle::writable(&mut db, project.id).await?;
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT r.iid,r.author FROM reviews r WHERE r.project_id=$1 AND r.api_id=ANY($2)
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT r.iid,r.api_id,r.author FROM reviews r WHERE r.project_id=$1 AND r.api_id=ANY($2)
           AND NOT EXISTS(SELECT FROM gitlab_review_history WHERE review_id=r.id) ORDER BY r.iid",
     )
     .bind(project.id)
@@ -101,12 +101,11 @@ pub(crate) async fn update(
     .fetch_all(&mut *db)
     .await
     .map_err(internal)?;
-    drop(db);
     if rows.len() != ids.len()
         || !update.state_event.is_empty()
             && rows
                 .iter()
-                .any(|(_, author)| !reviews::may_edit_as(&repo, author, false))
+                .any(|(_, _, author)| !reviews::may_edit_as(&repo, author, false))
     {
         return Err(missing().into());
     }
@@ -118,13 +117,27 @@ pub(crate) async fn update(
         "unsubscribe" => Some(false),
         _ => return Err(bad_request("Invalid subscription").into()),
     };
+    let state = match update.state_event.as_str() {
+        "close" | "reopen" => Some(json!({"state_event":update.state_event})),
+        "" => None,
+        _ => return Err(bad_request("Invalid merge request state").into()),
+    };
+    // Reject invalid references before any state change. The metadata write
+    // still resolves them under its own locks in case the selection went stale.
     let mut fields = json!({});
     if !update.milestone_id.is_empty() {
-        fields["milestone_id"] = json!(number(&update.milestone_id)?);
+        let id = number(&update.milestone_id)?;
+        let _ = v4::milestones::resolve(&mut db, project.id, id).await?;
+        fields["milestone_id"] = json!(id);
     }
     if let Some(selected) = update.assignee_ids.first() {
-        fields["assignee_id"] = json!(number(selected)?);
+        let id = number(selected)?;
+        if id > 0 {
+            let _ = v4::members::Assignment::resolve(&mut db, project.id, Kind::Review, id).await?;
+        }
+        fields["assignee_id"] = json!(id);
     }
+    drop(db);
     for (field, labels) in [
         ("add_labels", update.add_label_ids),
         ("remove_labels", update.remove_label_ids),
@@ -133,37 +146,38 @@ pub(crate) async fn update(
             fields[field] = json!(label_names(&app, project.id, &labels).await?);
         }
     }
-    // GitCrab's v4 API handles metadata and Git-backed state separately.
-    // Reuse those operations and their permissions, notifications and hooks.
-    let mut edits = Vec::new();
-    if fields != json!({}) {
-        edits.push(fields);
-    }
-    match update.state_event.as_str() {
-        "close" | "reopen" => edits.push(json!({"state_event":update.state_event})),
-        "" => {}
-        _ => return Err(bad_request("Invalid merge request state").into()),
-    }
-    for (iid, _) in rows {
-        for edit in &edits {
-            let input = serde_json::from_value(edit.clone()).map_err(internal)?;
-            let _ = merge_requests::edit(
+    // CE's IssuableBaseService changes state and the actor's explicit
+    // subscription before saving metadata. Each review commits independently.
+    let count = rows.len();
+    let metadata = fields != json!({});
+    for (iid, api_id, _) in rows {
+        let edit = |input| {
+            merge_requests::edit(
                 State(app.clone()),
                 headers.clone(),
-                Path((path.clone(), iid)),
+                Path((project.api_id.to_string(), iid)),
                 NestedInput(input),
             )
-            .await?;
+        };
+        if let Some(state) = &state {
+            let _ = edit(serde_json::from_value(state.clone()).map_err(internal)?).await?;
         }
         if let Some(subscribed) = subscription {
-            let _ = notifications::change(
-                State(app.clone()),
-                headers.clone(),
-                Path((path.clone(), iid)),
-                Extension((Kind::Review, subscribed)),
+            notifications::set_review_subscription(
+                &app,
+                &headers,
+                &path,
+                iid,
+                subscribed,
+                notifications::ReviewSubscription::Bulk(api_id),
             )
             .await?;
         }
+        if metadata {
+            let _ = edit(serde_json::from_value(fields.clone()).map_err(internal)?).await?;
+        }
     }
-    Ok(StatusCode::NO_CONTENT)
+    let plural = if count == 1 { "" } else { "s" };
+    let notice = format!("{count} merge_request{plural} updated");
+    Ok(Json(json!({"notice":notice})))
 }

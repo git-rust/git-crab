@@ -62,7 +62,7 @@ RESPONSES = {
     "groups.create": GROUP, "groups.read": GROUP, "groups.members": [MEMBER],
     "projects.create": PROJECT, "projects.read": PROJECT | {"builds_access_level": str},
     "projects.allowed": PROJECT, "projects.repeat": PROJECT,
-    "projects.grant": MEMBER, "projects.members": [MEMBER],
+    "projects.grant": MEMBER | {"created_by": DIRECTORY}, "projects.members": [MEMBER],
     "labels.create": LABEL, "labels.read": LABEL, "issues.next": ISSUE,
     "git.api.main": BRANCH, "git.api.topic": BRANCH, "git.api.tag": TAG,
     "git.api.file": FILE, "git.api.compare": COMPARE,

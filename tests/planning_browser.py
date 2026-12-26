@@ -16,8 +16,11 @@ def exercise(root, env):
         env = env | {"DATABASE_URL": db}
         tokens = {
             user: smoke.run(smoke.BINARY, "create-user", user, env=env).stdout.decode().strip()
-            for user in ["owner", "outsider"]
+            for user in ["owner", "outsider", "assignee", "reviewer"]
         }
+        smoke.run("psql", "-Xq", db, "-v", "ON_ERROR_STOP=1", "-c",
+                  """UPDATE accounts SET display_name='Renée "Delivery" & Application Engineering Team'
+                     WHERE username='assignee'""")
         with smoke.application(root, env) as base, sync_playwright() as driver:
             def call(path, body=None):
                 method = "POST" if body else "GET"
@@ -104,16 +107,23 @@ def exercise(root, env):
             expect(page.locator("body")).to_have_attribute("data-page", "groups:milestones:show")
             expect(page.get_by_test_id("milestone-title-content")).to_have_text("Launch")
             milestone = call(group_api + "/milestones")[0]
-            call(api + "/issues", {
-                "title": "Test launch", "milestone_id": milestone["id"], "labels": "Ready",
-            })
+            assignee = call("/api/v4/users?username=assignee")[0]
+            reviewer = call("/api/v4/users?username=reviewer")[0]
+            for member in (assignee, reviewer):
+                call(api + "/members", {"user_id": member["id"], "access_level": 30})
+            for title in ("Test launch", "Check delivery"):
+                call(api + "/issues", {
+                    "title": title, "milestone_id": milestone["id"], "labels": "Ready",
+                    "assignee_id": assignee["id"],
+                })
             call(api + "/repository/files/change", {
                 "branch": "topic", "start_branch": "main", "content": "change", "commit_message": "Start review",
             })
-            call(api + "/merge_requests", {
+            assigned_review = call(api + "/merge_requests", {
                 "title": "Launch review", "source_branch": "topic", "target_branch": "main",
-                "milestone_id": milestone["id"], "labels": "Ready",
+                "milestone_id": milestone["id"], "labels": "Ready", "assignee_id": reviewer["id"],
             })
+            assert assigned_review["assignee"]["id"] == reviewer["id"]
             page.goto(group_path + "milestones")
             page.get_by_test_id("milestone-link").get_by_role("link").click()
             issue = page.get_by_role("link", name="Test launch", exact=True)
@@ -121,19 +131,45 @@ def exercise(root, env):
             page.get_by_role("tab", name="Merge requests").click()
             review = page.get_by_role("link", name="Launch review", exact=True)
             expect(review).to_have_attribute("href", project_path + "merge_requests/1")
-            page.get_by_role("tab", name="Participants").click()
-            expect(page.locator("#tab-participants")).to_contain_text("owner")
+
+            # CE Milestoneish counts distinct assignees of visible issues only.
+            def participants(view, count):
+                tab = view.get_by_role("tab", name="Participants")
+                expect(tab.locator(".gl-badge-content")).to_have_text(str(count))
+                tab.click()
+                rows = view.locator("#tab-participants ul.bordered-list")
+                expect(rows).to_be_attached()
+                links = rows.get_by_role("link")
+                expect(links).to_have_count(count)
+                return links
+
+            link = participants(page, 1)
+            expect(link).to_have_attribute("href", "/assignee")
+            display = assignee["name"]
+            assert len(display) > 40
+            expect(link).to_have_attribute("title", display)
+            expect(link.locator("strong")).to_have_text(display[:37] + "...")
+            expect(link.locator("small")).to_have_text("assignee")
+            link.click()
+            expect(page).to_have_url(assignee["web_url"])
+            expect(page.get_by_test_id("user-profile-header")).to_contain_text("@assignee")
+            page.goto(group_path + "milestones/1")
             page.get_by_role("tab", name="Labels").click()
             expect(page.locator("#tab-labels")).to_contain_text("Ready")
             page.get_by_role("link", name="Close milestone", exact=True).click()
             expect(page.get_by_role("link", name="Reopen milestone")).to_be_visible()
             assert call(group_api + "/milestones")[0]["state"] == "closed"
-            call(api + "/milestones", {"title": "Project beta"})
+            beta = call(api + "/milestones", {"title": "Project beta"})
+            call(api + "/issues", {
+                "title": "Private review", "milestone_id": beta["id"], "confidential": True,
+                "assignee_id": reviewer["id"],
+            })
             page.goto(project_path + "milestones")
             expect(page.locator("body")).to_have_attribute("data-page", "projects:milestones:index")
             page.get_by_test_id("milestone-link").filter(has_text="Project beta").get_by_role("link").click()
             expect(page.locator("body")).to_have_attribute("data-page", "projects:milestones:show")
             expect(page.get_by_test_id("milestone-title-content")).to_have_text("Project beta")
+            expect(participants(page, 1)).to_have_attribute("href", "/reviewer")
             page.goto("/dashboard/milestones")
             expect(page.locator("body")).to_have_attribute("data-page", "dashboard:milestones:index")
             title = page.get_by_test_id("milestone-link")
@@ -158,6 +194,12 @@ def exercise(root, env):
             expect(outsider.get_by_test_id("milestone-link")).to_have_count(0)
             expect(outsider.locator("main")).not_to_contain_text("Project beta")
             expect(outsider.locator("main")).not_to_contain_text("Launch")
+            guest = call("/api/v4/users?username=outsider")[0]
+            call(api + "/members", {"user_id": guest["id"], "access_level": 10})
+            outsider.goto(project_path + "milestones/1")
+            expect(outsider.get_by_test_id("milestone-title-content")).to_have_text("Project beta")
+            participants(outsider, 0)
+            expect(outsider.locator("#tab-participants")).not_to_contain_text("reviewer")
             assert not errors, errors
             browser.close()
     print("PASS: CE labels, archiving, milestone dashboard, tabs, state transitions and access")
