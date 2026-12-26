@@ -48,7 +48,8 @@ if __name__ == '__main__':
             subprocess.run([binary, 'set-password', username], input=password + '\n', env=env,
                            text=True, stdout=subprocess.DEVNULL, check=True)
             with smoke.application(root, env, with_process=True) as (base, app):
-                config = {'base': base, 'username': username, 'password': password, 'token': token}
+                config = {'base': base, 'username': username, 'password': password, 'token': token,
+                          'no_redirects': args.local_origin_only}
                 if is_empty:
                     metadata = empty_profile(config)
                 else:
