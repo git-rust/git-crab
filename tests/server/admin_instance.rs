@@ -834,7 +834,10 @@ fn current_user_exposes_the_account_confirmation_instant_after_provisioning() {
         "SELECT to_char(account_confirmed_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') FROM accounts WHERE username='fixture'",
     );
     assert!(!saved.trim().is_empty());
-    assert_eq!(current()["confirmed_at"], saved.trim());
+    let initial = current();
+    assert_eq!(initial["confirmed_at"], saved.trim());
+    assert_eq!(initial.get("current_sign_in_at"), Some(&json!(null)));
+    assert_eq!(initial.get("last_sign_in_at"), Some(&json!(null)));
     assert!(
         api(&base, &path, &other, "GET", None, 200)
             .get("confirmed_at")
