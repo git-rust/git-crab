@@ -61,10 +61,6 @@ impl Context {
             permission,
         })
     }
-    pub(super) async fn reader(app: &App, headers: &HeaderMap, id: &str) -> WebResult<Self> {
-        let actor = super::viewer(app, headers).await?;
-        Self::reader_for(app, actor, id).await
-    }
     pub(super) async fn reader_for(app: &App, actor: String, id: &str) -> WebResult<Self> {
         let project = super::find_from(app, &actor, id, super::READABLE_PROJECTS).await?;
         Self::with_project(actor, project)

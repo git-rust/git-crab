@@ -42,6 +42,7 @@ pub(super) struct Params {
     from_project_id: Option<i64>,
     straight: Option<String>,
     search: Option<String>,
+    only_branches: Option<bool>,
     old_path: Option<String>,
     new_path: Option<String>,
     offset: Option<usize>,
@@ -196,6 +197,9 @@ async fn project_refs(
             .take(100)
             .collect::<Vec<_>>()
     };
+    if input.only_branches == Some(true) {
+        return Ok(Json(json!(select("refs/heads/"))));
+    }
     Ok(Json(
         json!({"Branches":select("refs/heads/"),"Tags":select("refs/tags/")}),
     ))

@@ -38,6 +38,30 @@ fn fixture(check: impl FnOnce(&str, &str, &str, &NamedTempFile, &NamedTempFile))
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_detail_includes_legacy_and_detailed_merge_status() {
+    fixture(|base, scope, _, owner, other| {
+        let post = |path: &str, data: Value| api(base, path, owner, "POST", Some(data), 201);
+        post(
+            &format!("{scope}/repository/branches"),
+            json!({"branch":"development","ref":"main"}),
+        );
+        let mr = post(
+            &format!("{scope}/merge_requests"),
+            json!({"title":"Update guide","source_branch":"feature","target_branch":"development"}),
+        );
+        let path = format!("{scope}/merge_requests/{}", mr["iid"]);
+        api(base, &path, other, "GET", None, 404);
+        let detail = api(base, &path, owner, "GET", None, 200);
+        assert!(detail["detailed_merge_status"].is_string());
+        assert!(matches!(
+            detail["merge_status"].as_str(),
+            Some("can_be_merged" | "cannot_be_merged" | "unchecked" | "checking")
+        ));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn commit_discussions_include_flat_comments_and_keep_replies_together() {
     fixture(|base, scope, sha, owner, other| {
         let commit = format!("{scope}/repository/commits/{sha}");
@@ -78,6 +102,22 @@ fn commit_discussions_include_flat_comments_and_keep_replies_together() {
         );
         let reply = post(&format!("{path}/notes"), json!({"body":"reply"}));
         let note = format!("{path}/notes/{}", reply["id"]);
+        let notes = format!("{path}/notes");
+        assert_eq!(get(&notes), json!([thread["notes"][0], reply]));
+        assert_eq!(get(&note), reply);
+        api(base, &notes, other, "GET", None, 404);
+        api(base, &note, other, "GET", None, 404);
+        let wrong = format!("{unrelated}/notes/{}", reply["id"]);
+        for method in ["GET", "DELETE"] {
+            api(base, &wrong, owner, method, None, 404);
+        }
+        let peer = api(base, "/api/v4/user", other, "GET", None, 200);
+        post(
+            &format!("{scope}/members"),
+            json!({"user_id":peer["id"],"access_level":20}),
+        );
+        api(base, &note, other, "DELETE", None, 403);
+        assert_eq!(get(&note), reply);
         let edited = api(
             base,
             &note,
@@ -91,6 +131,12 @@ fn commit_discussions_include_flat_comments_and_keep_replies_together() {
         assert_eq!(updated["notes"].as_array().unwrap().len(), 2);
         assert_eq!(updated["notes"][1], edited);
         assert_eq!(get(&format!("{url}?per_page=1&page=2")), json!([updated]));
+        assert_eq!(get(&note), edited);
+        api(base, &note, owner, "DELETE", None, 204);
+        api(base, &note, owner, "GET", None, 404);
+        api(base, &note, owner, "DELETE", None, 404);
+        assert_eq!(get(&notes), thread["notes"]);
+        assert_eq!(get(&path), thread);
     });
 }
 
@@ -152,5 +198,256 @@ fn commit_merge_requests_distinguish_missing_unlinked_and_introduced_commits() {
             200,
         );
         api(base, &url(sha), owner, "GET", None, 403);
+    });
+}
+
+fn web(
+    base: &str,
+    path: &str,
+    auth: &NamedTempFile,
+    data: Option<&str>,
+    expected: u16,
+) -> (String, String) {
+    let header = format!("@{}", auth.path().display());
+    let mut args = vec!["-H", &header];
+    if let Some(data) = data {
+        args.extend(["--data", data]);
+    }
+    let response_headers = NamedTempFile::new().unwrap();
+    let (observed, headers, body) =
+        super::request_with_headers(base, path, &args, response_headers.path());
+    assert_eq!(observed, expected, "{path} returned {body}");
+    (headers, body)
+}
+
+fn review_branch(
+    base: &str,
+    owner: &NamedTempFile,
+    sha: &str,
+    action: &str,
+    branch: &str,
+    description: Option<&str>,
+) -> String {
+    let path = format!("/owner/history/-/commit/{sha}/{action}");
+    let mut form = format!("start_branch={branch}&create_merge_request=true");
+    if description.is_some() {
+        form.push_str("&copy_merge_request_description=on");
+    }
+    let (headers, _) = web(base, &path, owner, Some(&form), 303);
+    let source = format!("{}-{}", action.replace('_', "-"), &sha[..8]);
+    let url = headers
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once(": ")?;
+            key.eq_ignore_ascii_case("location").then_some(value)
+        })
+        .unwrap();
+    assert!(
+        url.starts_with("/owner/history/-/merge_requests/new?"),
+        "{url}"
+    );
+    assert!(url.contains(&format!("merge_request%5Bsource_branch%5D={source}")));
+    assert!(url.contains(&format!("merge_request%5Btarget_branch%5D={branch}")));
+    let (_, page) = web(base, url, owner, None, 200);
+    assert!(page.contains(&source));
+    if let Some(text) = description {
+        assert!(url.contains("cherry_picked_merge_request_id="));
+        assert!(page.contains(text));
+    }
+    web(base, &path, owner, Some(&form), 400);
+    source
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn commit_options_apply_cherry_pick_and_revert_on_separate_review_branches() {
+    fixture(|base, scope, sha, owner, other| {
+        let path = format!("/owner/history/-/commit/{sha}");
+        let pick = format!("{path}/cherry_pick");
+        let revert = format!("{path}/revert");
+        let get = |url: &str| {
+            api(
+                base,
+                &format!("{scope}/repository/{url}"),
+                owner,
+                "GET",
+                None,
+                200,
+            )
+        };
+        let head = |branch: &str| get(&format!("branches/{branch}"))["commit"]["id"].clone();
+        let original = head("main");
+        let form = "start_branch=main&create_merge_request=true";
+        web(base, &pick, other, Some(form), 404);
+        let peer = api(base, "/api/v4/user", other, "GET", None, 200);
+        api(
+            base,
+            &format!("{scope}/members"),
+            owner,
+            "POST",
+            Some(json!({"user_id":peer["id"],"access_level":20})),
+            201,
+        );
+        for viewer in [owner, other] {
+            let allowed = viewer.path() == owner.path();
+            for _ in 0..2 {
+                let (_, html) = web(base, &path, viewer, None, 200);
+                for action in ["cherry-pick", "revert"] {
+                    assert!(html.contains(&format!("data-can-{action}=\"{allowed}\"")));
+                    assert_eq!(
+                        html.contains(&format!("class=\"js-{action}-commit-modal\"")),
+                        allowed
+                    );
+                }
+                for ext in ["patch", "diff"] {
+                    assert!(html.contains(&format!("{path}.{ext}")));
+                }
+            }
+        }
+        web(base, &pick, other, Some(form), 403);
+        web(base, &revert, other, Some("start_branch=feature"), 403);
+        web(
+            base,
+            &pick,
+            owner,
+            Some(&format!("{form}&target_project_id=-1")),
+            404,
+        );
+        web(
+            base,
+            &pick,
+            owner,
+            Some("start_branch=feature&create_merge_request=true"),
+            400,
+        );
+        let (_, names) = web(
+            base,
+            "/owner/history/-/refs?only_branches=true&search=feat",
+            owner,
+            None,
+            200,
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&names).unwrap(),
+            json!(["feature"])
+        );
+        let picked = review_branch(base, owner, sha, "cherry_pick", "main", None);
+        let reverted = review_branch(base, owner, sha, "revert", "feature", None);
+        assert_eq!(
+            get(&format!("commits/{picked}"))["parent_ids"],
+            json!([original])
+        );
+        assert_eq!(
+            get(&format!("commits/{reverted}"))["parent_ids"],
+            json!([sha])
+        );
+        let file = "files/docs%2Fqa%20scenario.txt";
+        assert_eq!(get(&format!("{file}?ref={picked}"))["content"], "b25lCg==");
+        api(
+            base,
+            &format!("{scope}/repository/{file}?ref={reverted}"),
+            owner,
+            "GET",
+            None,
+            404,
+        );
+        assert_eq!(head("main"), original);
+        assert_eq!(head("feature"), sha);
+        api(base, &format!("{scope}/archive"), owner, "POST", None, 201);
+        let (_, html) = web(base, &path, owner, None, 200);
+        assert!(html.contains("data-can-revert=\"false\""));
+        web(base, &revert, owner, Some("start_branch=feature"), 403);
+        assert_eq!(head("feature"), sha);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merged_request_offers_a_cherry_pick_of_the_recorded_result_to_writers() {
+    fixture(|base, scope, sha, owner, other| {
+        let post = |path: &str, data: Value| {
+            api(
+                base,
+                &format!("{scope}/{path}"),
+                owner,
+                "POST",
+                Some(data),
+                201,
+            )
+        };
+        let head = |branch: &str| {
+            api(
+                base,
+                &format!("{scope}/repository/branches/{branch}"),
+                owner,
+                "GET",
+                None,
+                200,
+            )["commit"]["id"]
+                .clone()
+        };
+        let initial = head("main");
+        post(
+            "repository/branches",
+            json!({"branch":"development","ref":"main"}),
+        );
+        let description = "Copy the guide to the release branch";
+        let mr = post(
+            "merge_requests",
+            json!({"source_branch":"feature","target_branch":"development","title":"Update guide","description":description}),
+        );
+        let path = format!("/owner/history/-/merge_requests/{}", mr["iid"]);
+        let widget = |user: &NamedTempFile| {
+            let (_, body) = web(base, &format!("{path}/widget.json"), user, None, 200);
+            let value: Value = serde_json::from_str(&body).unwrap();
+            value["current_user"]["can_cherry_pick_on_current_merge_request"]
+                .as_bool()
+                .unwrap()
+        };
+        assert!(!widget(owner));
+        let merged = api(
+            base,
+            &format!("{scope}/merge_requests/{}/merge", mr["iid"]),
+            owner,
+            "PUT",
+            Some(json!({"sha":sha,"should_remove_source_branch":false})),
+            200,
+        );
+        assert_eq!(merged["state"], "merged");
+        let result = merged["merge_commit_sha"].as_str().unwrap();
+        assert_eq!(head("development"), result);
+        let peer = api(base, "/api/v4/user", other, "GET", None, 200);
+        post("members", json!({"user_id":peer["id"],"access_level":20}));
+        for _ in 0..2 {
+            let (_, html) = web(base, &path, owner, None, 200);
+            assert!(html.contains("js-cherry-pick-commit-modal"));
+            assert!(html.contains(&format!("/owner/history/-/commit/{result}/cherry_pick")));
+            assert!(widget(owner));
+            let (_, html) = web(base, &path, other, None, 200);
+            assert!(!html.contains("js-cherry-pick-commit-modal"));
+            assert!(!widget(other));
+        }
+        let picked = review_branch(
+            base,
+            owner,
+            result,
+            "cherry_pick",
+            "main",
+            Some(description),
+        );
+        let file = api(
+            base,
+            &format!("{scope}/repository/files/docs%2Fqa%20scenario.txt?ref={picked}"),
+            owner,
+            "GET",
+            None,
+            200,
+        );
+        assert_eq!(file["content"], "b25lCg==");
+        assert_eq!(head("main"), initial);
+        assert_eq!(head("feature"), sha);
+        assert_eq!(head("development"), result);
+        api(base, &format!("{scope}/archive"), owner, "POST", None, 201);
+        assert!(!widget(owner));
     });
 }

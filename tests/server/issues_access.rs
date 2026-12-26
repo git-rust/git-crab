@@ -3,7 +3,7 @@ use super::{
     deploy_keys::{api, auth_for},
     request, serve,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::net::TcpListener;
 
 #[test]
@@ -376,6 +376,29 @@ fn project_search_filters_before_pagination_even_without_repository_access() {
                     ),
                     201,
                 );
+            }
+            for (page, count, previous) in [(2, 3, "1"), (3, 0, "")] {
+                let headers = tempfile::NamedTempFile::new().unwrap();
+                let (code, response, body) = super::request_with_headers(
+                    base,
+                    &format!("{path}/issues?per_page=3&page={page}"),
+                    &["-H", &format!("@{}", owner.path().display())],
+                    headers.path(),
+                );
+                assert_eq!(code, 200);
+                assert_eq!(
+                    serde_json::from_str::<Vec<Value>>(&body).unwrap().len(),
+                    count
+                );
+                assert_eq!(
+                    super::header_value(&response, "x-prev-page"),
+                    Some(previous)
+                );
+                let links = super::header_value(&response, "link").unwrap();
+                assert_eq!(links.contains(r#"rel="prev""#), page == 2);
+                for rel in ["first", "last"] {
+                    assert!(links.contains(&format!(r#"rel="{rel}""#)));
+                }
             }
             let search = |project: &str, user: &tempfile::NamedTempFile, query: &str, status| {
                 api(

@@ -408,3 +408,6 @@ async fn execute<C: Connect + Clone + Send + Sync + 'static>(
     .context("encode merge response")?;
     Ok(grpc_response(data, "0", true))
 }
+
+#[cfg(test)]
+mod tests;

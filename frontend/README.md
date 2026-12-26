@@ -53,4 +53,4 @@ cargo fmt --all -- --check
 
 The first command checks the distribution against the per-file manifests and verifies that the route inventory references complete Rspack entries. The second checks the [GraphQL fixtures](vendor/gitlab/) used in integration tests and the API probe against the pinned source tree. You can substitute an existing GitLab FOSS checkout.
 
-GitCrab serves the verified CE bundles directly. The [asset loader](../src/stock_ce_assets/) adapts the user picker, single-file editor and Pages wizard. When upgrading CE, inspect those changes against the new source and run the merge request, editor and Pages browser tests before updating their expected digests.
+GitCrab serves the verified CE bundles directly. The [asset loader](../src/stock_ce_assets/) adapts the user picker, single-file editor, Pages wizard and Basic Search branch filters. When upgrading CE, inspect those changes against the new source and run the merge request, editor, Pages and search browser tests before updating their expected digests.
