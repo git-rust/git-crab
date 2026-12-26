@@ -82,9 +82,13 @@ def candidate(needs_test):
                  if row.get("reason") == "compiler-artifact" and row["target"]["name"] == "server"
                  and row["target"]["kind"] == ["test"] and row.get("executable")]
     executable = Path(artifact["executable"])
+    # Verify the exact Cargo artifact, including the unit hash shared by
+    # the isolated build directory and its executable in newer toolchains.
+    location = executable.relative_to(binary.parent).as_posix()
+    require(re.fullmatch(r"deps/server-[a-f0-9]+|build/forge-server/([a-f0-9]{16})/out/server-\1", location))
     require(Path(artifact["manifest_path"]) == ROOT / "Cargo.toml"
             and Path(artifact["target"]["src_path"]) == ROOT / "tests/server.rs"
-            and executable.parent == binary.parent / "deps" and executable.resolve() == executable
+            and executable.resolve() == executable
             and executable.is_file() and os.access(executable, os.X_OK))
     return binary, executable
 
@@ -319,6 +323,12 @@ def exercise(profile):
         for name in PROFILES[profile]:
             for side in ("forge", "ce"):
                 env = environment(private, side)
+                if side == "ce" and name == "summary":
+                    # BasicProjectDetails exposes repository_storage to admins.
+                    # Match the ordinary project creator on the GitCrab side.
+                    env["QA_USERNAME"] = env.pop("QA_PEER_USERNAME")
+                    env["QA_TOKEN"] = env.pop("QA_PEER_TOKEN")
+                    del env["QA_PEER_PASSWORD"]
                 if side == "forge":
                     env["FORGE_BIN"] = str(binary)
                 if name in RUST:
