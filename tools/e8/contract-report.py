@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Check an E8 report against the pinned CE inventory and emit one TSV row per contract."""
 
+import argparse
 import csv
+import subprocess
 import json
 import sys
 from collections import Counter
@@ -70,16 +72,45 @@ def rows(coverage, ids):
                 raise ValueError(f"{family}: incorrect totals in {k}")
 
 
-if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Usage: python3 tools/e8/contract-report.py REPORT.json")
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path, help="E8 report, static inventory or original candidate input")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inventory", action="store_true", help="Export the static catalog without results")
+    mode.add_argument("--candidate", type=Path, metavar="RECORD", help="Require a separate lab receipt")
+    parser.add_argument("--evaluator", type=Path, help="Trusted local E8 executable for --candidate")
+    args = parser.parse_args()
+    if bool(args.candidate) != bool(args.evaluator):
+        parser.error("--candidate and --evaluator must be used together")
+    import candidate
+
     fixtures = Path(__file__).resolve().parents[2] / "tests/fixtures/ce-19.6.2"
     try:
-        report = json.loads(Path(sys.argv[1]).read_bytes())
-        # Validate all groups before writing even the first line.
-        results = list(rows(report["coverage"], catalogs(fixtures)))
-    except (OSError, KeyError, TypeError, ValueError) as error:
+        ids = catalogs(fixtures)
+        if args.candidate:
+            result = candidate.evaluate(args.report, args.candidate, args.evaluator, rows, ids)
+            print(json.dumps(result, sort_keys=True))
+            return 0 if result["verdict"] == "GO" else 1
+        report = json.loads(args.report.read_bytes(), object_pairs_hook=candidate.unique)
+        if args.inventory != (report.get("kind") == "inventory"):
+            raise ValueError("use --inventory only with an inventory export")
+        results = list(rows(report["coverage"], ids))
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, subprocess.SubprocessError) as error:
+        if args.candidate:
+            # Paths, client output and malformed evidence may contain private data.
+            print(json.dumps({"verdict": "NO-GO", "reason": "invalid or incomplete candidate evidence"}))
+            return 2
         sys.exit(f"Invalid exchange inventory: {error}")
     output = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
-    output.writerow(["family", "contract", "A", "B", "scenario", "roles", "expected", "client"])
-    output.writerows(results)
+    if args.inventory:
+        output.writerow(["family", "contract", "scenario", "roles", "expected", "client", "applicability"])
+        for family, key, _, _, *mapping in results:
+            output.writerow([family, key, *(mapping if mapping[0] else ["unassigned"] * 4), "required"])
+    else:
+        output.writerow(["family", "contract", "A", "B", "scenario", "roles", "expected", "client"])
+        output.writerows(results)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

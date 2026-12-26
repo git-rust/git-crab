@@ -372,3 +372,39 @@ documents that passed CE validation and failed against Forge. Inspect
 `ce_invalid`, `client_only` and `unresolved` separately. Validation never sends
 these operations to a server. Only the paired clients can produce a passing
 workload result.
+
+## Check a candidate against the pinned inventory
+
+Build the evaluator from the reviewed checkout. Static mapping does not require either service.
+
+```bash
+cargo test --locked --example e8
+cargo build --locked --example e8
+python3 -B tools/e8/test_candidate.py
+E8_EXE=target/debug/examples/e8
+"$E8_EXE" --inventory > "$E8_LAB/inventory.json"
+python3 -B tools/e8/contract-report.py --inventory "$E8_LAB/inventory.json" > "$E8_LAB/plan.tsv"
+```
+
+Every catalog ID is required for a full replacement. An unassigned ID has no mapped client or role. The TSV contains no execution verdict. Keep the compiled evaluator, server and the separate lab record under operator control. Use a fresh run ID. The lab records an exact candidate before accepting results from a collector.
+
+| Private record field | Expected value |
+| --- | --- |
+| `candidate.run_id` | Fresh E7 label from the lab |
+| `candidate.revision`, `candidate.binary_sha256` | Approved GitCrab commit and hash of the tested executable |
+| `candidate.ce_revision` | Pinned CE commit in [upstream.md](../../docs/upstream.md) |
+| `candidate.clients_sha256` | Digest of the expected `environment.clients` object including versions |
+| `candidate.fixtures_sha256` | Digest of the initial manifest containing `ce` and `forge`, each restricted to `origin`, `projects` and `marker` from round A |
+| `started`, `finished`, `expires` | Integer UTC epoch seconds from the operator clock and the approved evidence window |
+| `input_sha256` | Digest of the original complete E8 input recorded when the lab seals the run |
+
+Compute JSON digests with [candidate.digest](candidate.py), which hashes sorted, compact, ASCII-escaped JSON encoded as UTF-8. Keep the receipt outside the collector's writable directory. Reconstructing it from an untrusted report defeats the identity check. The receipt is a trusted input, without any signature verification.
+
+```bash
+python3 -B tools/e8/contract-report.py --candidate "$E8_LAB/receipt.json" \
+  --evaluator "$E8_EXE" "$E8_LAB/b/results/input.json" > "$E8_LAB/summary.json"
+```
+
+The command recomputes the original paired input with the trusted evaluator. It checks all rows against a second, static export. It returns 2 for invalid evidence, 1 for a measured NO-GO and 0 only for full direct replacement. A successful conversion has a separate flag and cannot approve a direct swap. A limited pilot requires its own approved scope and decision outside this command. Publish only the redacted summary with reviewed run IDs. Keep all raw data private.
+
+On the `2d419a9` inventory the 4,000 contracts included 601 mapped IDs and 3,399 unassigned IDs. The catalog also listed 21 capability gaps. With no paired observations the full replacement verdict is **NO-GO**. This inventory snapshot leaves historical release decisions unchanged.

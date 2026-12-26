@@ -169,6 +169,29 @@ fn merge_request(api: Api, project: &str, description: &str) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn plain_issue_and_merge_request_notes_return_empty_commands_changes() {
+    with_project(|api, outsider, project| {
+        for parent in [issue(api, project), merge_request(api, project, "")] {
+            let path = format!("{parent}/notes");
+            let created = api.post(&path, json!({"body":"Checked the guide"}));
+            outsider.expect("GET", &path, None, 404);
+            let notes = api.get(&path);
+            let listed = notes
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|note| note["id"] == created["id"])
+                .unwrap();
+            for note in [&created, listed] {
+                assert_eq!(note["body"], "Checked the guide");
+                assert_eq!(note["commands_changes"], json!({}), "{path}");
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_discussion_returns_all_notes_even_at_page_boundary() {
     with_project(|api, _, project| {
         let mr = merge_request(api, project, "");
