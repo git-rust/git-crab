@@ -251,7 +251,61 @@ def digest_routes(routes):
     return hashlib.sha256(normalized).hexdigest()
 
 
-def catalog(source, source_bytes, tree, registered, forge, common, aliases, checkout=None, capture=None):
+def candidate(signature, forge, slugs):
+    """Recognize only dispatchers mounted in the inspected tree. Never infer a pass."""
+    if signature in forge:
+        return None
+    method, path = signature
+    slug = re.fullmatch(r"(/projects/:/(?:integrations|services)|/groups/:/integrations)/([a-z0-9-]+)", path)
+    if method == "PUT" and slug and (method, slug[1] + "/:") in forge and slug[2] in slugs:
+        return {"kind": "integration_slug", "route": slug[1] + "/:", "slug": slug[2],
+                "handler": "src/v4/integrations.rs#update",
+                "catalog": "src/v4/integrations/catalog.json", "guard": "src/v4/integrations/catalog.rs#spec"}
+    prefix = "/projects/:/jobs/artifacts/"
+    if (method == "GET" and (method, prefix + "*") in forge
+            and path in {prefix + ":/download", prefix + ":/raw/*"}):
+        return {"kind": "artifact_ref", "route": prefix + "*",
+                "handler": "src/v4/coordinator/artifacts/by_ref.rs#download"}
+    files = "/projects/:/repository/files/:"
+    if method == "HEAD" and ("GET", path) in forge and path in {files, files + "/blame"}:
+        handler = "files.rs#file" if path == files else "files/blame.rs#get"
+        return {"kind": "implicit_head", "route": "GET " + path, "handler": "src/v4/" + handler}
+    return None
+
+
+def behavior(case):
+    ce, forge = case.get("ce"), case.get("forge")
+    required = {"status", "response", "headers", "denied", "persisted"}
+    for result in (ce, forge):
+        if not isinstance(result, dict) or not required <= result.keys():
+            return "untested"
+        if not isinstance(result["headers"], dict) or not isinstance(result["status"], int):
+            return "untested"
+    if not 200 <= ce["status"] < 300 or ce["denied"] not in (401, 403, 404):
+        return "untested"
+    if forge["status"] in (405, 501):
+        return "unsupported"
+    # JSON comparison distinguishes false, zero and null, including inside the response.
+    return "verified" if json.dumps(ce, sort_keys=True) == json.dumps(forge, sort_keys=True) else "divergent"
+
+
+def apply_observations(rows, artifact, revision, dirty):
+    if not artifact:
+        return
+    data = json.loads(artifact.read_text())
+    if dirty or data["ce_revision"] != CE_REVISION or data["forge_revision"] != revision:
+        raise ValueError("Paired contract evidence must match both clean revisions")
+    lookup = {(row["method"], row["template"]): row for row in rows}
+    for i, case in enumerate(data["cases"]):
+        signature = case["method"], case["template"]
+        if signature not in lookup or "evidence" in lookup[signature]:
+            raise ValueError(f"Unknown or repeated paired contract {signature}")
+        row = lookup[signature]
+        row["behavior"] = behavior(case)
+        row["evidence"] = f"{artifact.name}#/cases/{i}"
+
+
+def catalog(source, source_bytes, tree, registered, forge, common, aliases, checkout=None, capture=None, paired=None):
     evidence = route_evidence(registered, Path(__file__).resolve().parents[2])
     source_evidence = upstream_evidence(checkout, registered) if checkout else {}
     observed = browser_evidence(capture, registered) if capture else {}
@@ -266,6 +320,7 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
         for endpoint in endpoints:
             if endpoint not in owners[signature]:
                 owners[signature].append(endpoint)
+    slugs = json.loads((tree / "src/v4/integrations/catalog.json").read_text())
     rows = []
     for method, path in sorted(registered):
         signature = method, path
@@ -324,12 +379,16 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
             "ce_sources": references,
             "ce_browser": browser,
             "ce_endpoints": endpoints,
+            "behavior": "untested",
+            "candidate": None if signature in common else candidate(signature, forge, slugs),
             "forge_signature": "match" if signature in common else "no_exact_match",
         })
     forge_revision = subprocess.check_output(["git", "-C", tree, "rev-parse", "HEAD"], text=True).strip()
     forge_route_status = subprocess.check_output(
         ["git", "-C", tree, "status", "--porcelain", "--", "src/v4"], text=True,
     )
+    apply_observations(rows, paired, forge_revision, bool(forge_route_status))
+    outcomes = Counter(row["behavior"] for row in rows)
     return {
         "format": 3,
         "ce": {
@@ -361,6 +420,8 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
         },
         "totals": {
             "ce_routes": len(rows), "forge_routes": len(forge), "matching_signatures": len(common),
+            "candidate_dispatch": dict(Counter(r["candidate"]["kind"] for r in rows if r["candidate"])),
+            "behavior": {key: outcomes[key] for key in ("untested", "verified", "divergent", "unsupported")},
             "forge_probe_sources": len(evidence), "ce_doc_or_spec_sources": len(source_evidence),
             "ce_browser_observed": len(observed), "ce_handler_sources": len(owners),
             "applicability": dict(sorted(Counter(row["applicability"] for row in rows).items())),
@@ -376,6 +437,7 @@ if __name__=="__main__":
     parser.add_argument("ce",type=Path)
     parser.add_argument("--forge",type=Path,default=Path.cwd())
     parser.add_argument("--catalog", type=Path, help="Write the full REST contract catalog to this JSON file")
+    parser.add_argument("--paired", type=Path, help="Paired client observations from these revisions")
     parser.add_argument("--ce-checkout", type=Path, help="Git repository containing the pinned CE docs and request specs")
     parser.add_argument("--ce-browser-capture", type=Path, help="CE frontend-contracts controls.json from the disposable fixture")
     args=parser.parse_args()
@@ -383,6 +445,6 @@ if __name__=="__main__":
     source = json.loads(source_bytes)
     sets = route_sets(source, args.forge)
     if args.catalog:
-        result = catalog(source, source_bytes, args.forge, *sets, args.ce_checkout, args.ce_browser_capture)
+        result = catalog(source, source_bytes, args.forge, *sets, args.ce_checkout, args.ce_browser_capture, args.paired)
         args.catalog.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps(summarize(source, *sets), indent=2))

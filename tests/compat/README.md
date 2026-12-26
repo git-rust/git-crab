@@ -96,6 +96,14 @@ python3 tests/compat/route_inventory.py "$OUT/ce-rest-routes.json" --forge . \
   --catalog "$OUT/ce-rest-catalog.json"
 ```
 
+### REST dispatch and paired evidence
+
+A `candidate` records a possible non-literal match for integration slugs, artifact refs or implicit HEAD. Inspect the named handler and guard. A catalog entry can still be rejected for a particular scope. Exact matches and dynamic candidates earn no behavioral credit by themselves.
+
+Add `--paired "$OUT/paired.json"` to the catalog command for observations from a clean checkout. Use the complete `ce_revision` and `forge_revision` commits and one entry per normalized method and template in `cases`. Each entry contains `method`, `template`, `ce` and `forge`. Both sides record numeric success-path `status`, normalized `response`, relevant `headers`, numeric `denied` status and the observed `persisted` effect. Exclude credentials and raw fixture data. Keep the redacted observations beside the generated catalog for its evidence links.
+
+A successful reference and a denied control are required. The four outcomes are untested, verified for the supplied case, divergent, or unsupported when the target returns 405 or 501. A 404 alone cannot establish that the route is absent. Applicability, including internal and conditional clients, is independent of these outcomes.
+
 ### Public follow-ups
 
 Catalog format 3 preserves the method, template, subsystem and evidence fields from format 2. Use `tracking.key` for ownership. Both `tracking.issue` and `tests[].issue` are now nullable. A null value means no scoped public issue is assigned. Each test has its own `key`. Old bare numbers referred to a different tracker. Regenerate reports before following links.

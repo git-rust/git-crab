@@ -201,7 +201,7 @@ compat.runner_trace_resume	tests/compat/runner_trace_resume.py	manual	1	runner/t
 compat.source_load	tests/compat/source_load.py	manual	1	source-load	external	ce-source	-	--upstream <upstream>
 compat.tag_pipelines	tests/compat/tag_pipelines.py	manual	1	tag-pipelines	temp	local	-	-
 compat.test_ci_manual_bridge	tests/compat/test_ci_manual_bridge.py	pr	3	test-ci-manual-bridge	fixture	python	-	-
-compat.test_route_inventory	tests/compat/test_route_inventory.py	manual	1	rest/routes	fixture	python	-	-
+compat.test_route_inventory	tests/compat/test_route_inventory.py	manual	5	rest/routes	fixture	python	-	-
 compat.test_tracking	tests/compat/test_tracking.py	manual	4	public-issue-references	fixture	python	-	-
 compat.user_directory	tests/compat/user_directory.py	manual	1	user-directory	temp	local	-	-
 compat.wiki_attachments	tests/compat/wiki_attachments.py	manual	1	wiki-attachments	temp	local	-	-
