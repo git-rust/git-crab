@@ -171,6 +171,7 @@ class Paired(unittest.TestCase):
                     patch.object(profiles, "candidate", return_value=(binary, executable)), \
                     patch.object(profiles, "graphql_control", return_value={}), \
                     patch.object(profiles, "compare", return_value=True) as compare, \
+                    patch.object(profiles, "schemas", return_value=True) as schemas, \
                     patch.object(profiles, "disposable") as lab_context, \
                     patch.object(profiles, "check", return_value=True) as calls:
                 lab_context.return_value.__enter__.return_value = fake
@@ -181,6 +182,10 @@ class Paired(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     profiles.exercise("graphql")
                 self.assertEqual(compare.call_count, 2)
+                self.assertEqual(schemas.call_count, 2)
+                for call in calls.call_args_list[-2:]:
+                    _, side, env, _ = call.args
+                    self.assertEqual(Path(env["FORGE_TEST_GRAPHQL_SCHEMA"]).name, side + "-schema.json")
                 for call in calls.call_args_list:
                     name, side, env, suite = call.args
                     if side == "forge":
@@ -189,6 +194,38 @@ class Paired(unittest.TestCase):
                         self.assertEqual(suite, executable)
                         self.assertEqual(env["FORGE_TEST_PAIRED_BINARY"], str(binary))
             self.assertEqual(Path.cwd(), profiles.ROOT)
+
+    def test_graphql_schema_totals_bind_both_captures_and_hide_raw_fields(self):
+        roots = json.loads((profiles.ROOT / "tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json").read_bytes())
+        rows = {name: {"status": "missing", "ce": {"reason": "PRIVATE_TOKEN"}, "forge": None}
+                for name in roots["graphql_roots"]}
+        totals = {kind: {"ce": n, "forge": 0, "matched": 0}
+                  for kind, n in (("query", 176), ("mutation", 733), ("subscription", 44))}
+        names = [name for name, role in profiles.graphql_cases() if role == "owner"] + ["mergeRequestSetSubscription"]
+        docs = [{"name": name, "ce": "known_ce_missing_field" if name == "projectGenerateDescriptionPermissions"
+                 else "valid", "forge": "invalid", "error": "PRIVATE_TOKEN"} for name in names]
+        report = {"upstream": profiles.UPSTREAM, "requests_executed": 0, "documents_validated": {"ce": 67, "forge": 67},
+                  "operations": docs, "roots": {"rows": rows, "totals": totals}}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            for key, file in (("ce", "ce-schema.json"), ("forge", "forge-schema.json"), ("bundle", "operations.json")):
+                (root / file).write_text(key)
+                report[key + "_sha256"] = hashlib.sha256(key.encode()).hexdigest()
+            summary = profiles.schema_evidence(report, root)
+            self.assertFalse(summary["documents_valid"])
+            self.assertFalse(summary["root_signatures_equal"])
+            self.assertNotIn("PRIVATE_TOKEN", json.dumps(summary))
+            self.assertEqual(summary["roots"]["subscription"]["missing"], 44)
+            self.assertEqual(summary["documents_validated_per_side"], 67)
+            for change in ({"ce_sha256": "wrong"}, {"forge_sha256": "wrong"}, {"bundle_sha256": "wrong"},
+                           {"operations": docs[:-1]}, {"operations": docs[1:] + docs[:1]}, {"requests_executed": 136}):
+                with self.assertRaises(ValueError):
+                    profiles.schema_evidence(report | change, root)
+            with patch.dict(docs[-1], forge="PRIVATE_TOKEN"), self.assertRaises(ValueError):
+                profiles.schema_evidence(report, root)
+            rows.pop(next(iter(rows)))
+            with self.assertRaises(ValueError):
+                profiles.schema_evidence(report, root)
 
     def test_route_catalog_is_bound_to_four_cases_and_a_separate_negative_control(self):
         ce = {"version": "19.6.2", "edition": "CE", "registry_sha256": profiles.REGISTRY_SHA}

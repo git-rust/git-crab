@@ -243,11 +243,38 @@ impl Evidence {
     }
 }
 
+fn capture_schema(base: &str, owner: &NamedTempFile, path: std::ffi::OsString) {
+    use std::io::Write;
+    let mut file = fs::File::create_new(path).expect("provide a fresh schema path");
+    let payload = json!({
+        "query": include_str!("../compat/graphql_introspection.graphql"),
+        "operationName": "IntrospectionQuery",
+    });
+    let header = format!("@{}", owner.path().display());
+    let (status, body) = super::request_bytes(
+        base,
+        "/api/graphql",
+        &[
+            "--max-time",
+            "60",
+            "-H",
+            &header,
+            "-H",
+            "Content-Type: application/json",
+            "--data-binary",
+            &payload.to_string(),
+        ],
+    );
+    assert_eq!(status, 200);
+    file.write_all(&body).unwrap();
+}
+
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
 fn browser_queries_on_private_project() {
     let evidence = env::var_os("FORGE_TEST_GRAPHQL_EVIDENCE");
     let paired = evidence.is_some()
+        || env::var_os("FORGE_TEST_GRAPHQL_SCHEMA").is_some()
         || env::var_os("FORGE_TEST_CE_URL").is_some()
         || env::var_os("FORGE_TEST_GRAPHQL_RUN").is_some();
     let bundle = Bundle::load(
@@ -526,6 +553,10 @@ fn exercise(
             "requests_executed":rows.len(),"rows":rows
         });
         serde_json::to_writer(output.file, &result).unwrap();
+        // Keep schema collection independent of the browser request count.
+        if let Some(path) = env::var_os("FORGE_TEST_GRAPHQL_SCHEMA") {
+            capture_schema(base, owner, path);
+        }
     }
     assert!(
         failures.is_empty(),

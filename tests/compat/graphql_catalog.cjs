@@ -353,6 +353,32 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
     differences: rows.filter((row) => row.status === 'different').length, rows };
 }
 
+// Runtime introspection is a fresh observation, independent of the byte-pinned
+// archived controls. Validate every selected document against both schemas.
+function pairedSchemas(gql, docs, ce, forge) {
+  const identities = require('../fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json').graphql_roots;
+  const { browser } = require('../fixtures/ce-19.6.2/ce-graphql-19.6.2.json');
+  const expected = [...browser.observed_operations, SIDEBAR].map((row) => row.name);
+  if (!isDeepStrictEqual(docs.map((row) => row.name), expected)) throw new Error('Incomplete browser bundle');
+  const diff = rootDiff(ce, forge);
+  const names = Object.keys(diff.rows).filter((key) => diff.rows[key].ce).sort();
+  if (!isDeepStrictEqual(names, identities)) throw new Error('Unexpected live CE root inventory');
+  const reference = gql.buildClientSchema(ce.data);
+  const target = gql.buildClientSchema(forge.data);
+  const operations = docs.map(({ name, query }) => {
+    const doc = gql.parse(query);
+    const errors = gql.validate(reference, doc);
+    const candidate = gql.validate(target, doc);
+    const known = name === 'projectGenerateDescriptionPermissions' && errors.length === 1
+      && errors[0].message.startsWith('Cannot query field "generateDescription" on type "ProjectPermissions".');
+    return { name, ce: known ? 'known_ce_missing_field' : errors.length ? 'invalid' : 'valid',
+      forge: candidate.length ? 'invalid' : 'valid' };
+  });
+  return { upstream: PIN, bundle_sha256: digest(JSON.stringify(docs) + '\n'),
+    roots: diff, operations, documents_validated: { ce: operations.length, forge: operations.length },
+    requests_executed: 0 };
+}
+
 // Validate the server documents only. This never executes a mutation or
 // awards workload credit. Keep failures of the CE control in a separate set.
 function validateOperations(gql, args) {
@@ -738,7 +764,7 @@ function inventory(gql, ts, compiler, upstream, target, ceIntrospection, browser
   };
 }
 
-module.exports = { operationLoader, rootDiff, compareResponses };
+module.exports = { operationLoader, rootDiff, compareResponses, pairedSchemas };
 if (require.main !== module) return;
 
 const args = parseArgs({ options: {
@@ -749,6 +775,7 @@ const args = parseArgs({ options: {
   'ce-responses': { type: 'string' },
   'forge-responses': { type: 'string' },
   'compare-roots': { type: 'boolean' },
+  'compare-live-schemas': { type: 'boolean' },
   'validate-operations': { type: 'string' },
   'graphql-module': { type: 'string' },
   'typescript-module': { type: 'string' },
@@ -768,6 +795,16 @@ if (!args.upstream || !args.output || !args['graphql-module']) {
 }
 const gql = require(resolve(args['graphql-module']));
 if (gql.version !== '16.11.0') throw new Error('Use graphql 16.11.0 from the pinned GitLab lockfile');
+if (args['compare-live-schemas']) {
+  const ce = readFileSync(args['ce-introspection']);
+  const forge = readFileSync(args['forge-introspection']);
+  const report = pairedSchemas(gql, pairedDocuments(gql, resolve(args.upstream)), JSON.parse(ce), JSON.parse(forge));
+  writeFileSync(args.output, JSON.stringify({ ...report, ce_sha256: digest(ce), forge_sha256: digest(forge) }) + '\n',
+    { flag: 'wx', mode: 0o600 });
+  const invalid = report.operations.filter((row) => row.ce === 'invalid' || row.forge === 'invalid');
+  console.log(JSON.stringify({ documents_validated: report.documents_validated, invalid: invalid.length }));
+  process.exit(invalid.length ? 1 : 0);
+}
 if (args['validate-operations']) {
   const result = validateOperations(gql, args);
   writeFileSync(args.output, JSON.stringify(result) + '\n');

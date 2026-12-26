@@ -193,3 +193,49 @@ test('diagnostic comparison retains every rejected role without passing or copyi
   forge.rows.pop();
   assert.throws(measure, /Incomplete/);
 });
+
+test('live schema validation separates root signatures, 67 documents and zero browser requests', {
+  skip: !process.env.GRAPHQL_MODULE,
+}, () => {
+  const gql = require(process.env.GRAPHQL_MODULE);
+  assert.equal(gql.version, '16.11.0');
+  const { pairedSchemas } = require('./graphql_catalog.cjs');
+  const ids = require('../fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json').graphql_roots;
+  const source = readFileSync(join(__dirname, 'graphql_introspection.graphql'), 'utf8');
+  function introspect(ce) {
+    const types = ['Query', 'Mutation', 'Subscription'].map((kind) => {
+      if (!ce && kind === 'Subscription') return '';
+      const fields = ids.filter((id) => id.startsWith(kind + '.')).map((id) => {
+        const name = id.split('.')[1];
+        return name + ': ' + (id === 'Query.project' ? 'ProjectPermissions' : 'Boolean');
+      });
+      return 'type ' + kind + ' { ' + fields.join(' ') + ' }';
+    });
+    types.push('type ProjectPermissions { read: Boolean ' + (ce ? '' : 'generateDescription: Boolean') + ' }');
+    const schema = gql.buildSchema(types.join('\n'));
+    const result = gql.graphqlSync({ schema, source, operationName: 'IntrospectionQuery' });
+    assert.equal(result.errors, undefined);
+    return result;
+  }
+
+  const ce = introspect(true);
+  const forge = introspect(false);
+  const docs = control.browser.observed_operations.map(({ name }) => ({
+    name, query: name === 'projectGenerateDescriptionPermissions'
+      ? 'query { project { generateDescription } }' : 'query { gitpodEnabled }',
+  }));
+  docs.push({ name: 'mergeRequestSetSubscription', query: 'mutation { mergeRequestSetSubscription }' });
+  const result = pairedSchemas(gql, docs, ce, forge);
+  assert.deepEqual(result.documents_validated, { ce: 67, forge: 67 });
+  assert.equal(result.requests_executed, 0);
+  assert.deepEqual(result.roots.totals.subscription, { ce: 44, forge: 0, matched: 0 });
+  assert.equal(result.operations.filter((op) => op.ce === 'known_ce_missing_field').length, 1);
+  assert.ok(result.operations.every((op) => op.forge === 'valid' && op.ce !== 'invalid'));
+  assert.throws(() => pairedSchemas(gql, docs.slice(1), ce, forge), /Incomplete/);
+  assert.throws(() => pairedSchemas(gql, docs, forge, ce), /root inventory/);
+  docs[0].query = 'query { PRIVATE_UNKNOWN_FIELD }';
+  const invalid = pairedSchemas(gql, docs, ce, forge).operations;
+  assert.equal(invalid[0].ce, 'invalid');
+  assert.equal(invalid[0].forge, 'invalid');
+  assert.ok(!JSON.stringify(invalid).includes('PRIVATE_UNKNOWN_FIELD'));
+});

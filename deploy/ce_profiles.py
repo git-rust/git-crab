@@ -363,6 +363,59 @@ def compare(root, env, digest):
     return result.returncode == 0 and not report["differences"] and report["known_ce_missing_field"] == 2
 
 
+def schema_evidence(report, root):
+    require(report["upstream"] == UPSTREAM and report["requests_executed"] == 0
+            and report["documents_validated"] == {"ce": 67, "forge": 67})
+    for key, file in (("ce", "ce-schema.json"), ("forge", "forge-schema.json"), ("bundle", "operations.json")):
+        require(report[key + "_sha256"] == hashlib.sha256((root / file).read_bytes()).hexdigest())
+    roots = report["roots"]
+    pinned = json.loads((ROOT / "tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json").read_bytes())["graphql_roots"]
+    require(sorted(name for name, row in roots["rows"].items() if row["ce"] is not None) == pinned)
+    counts = {}
+    for kind, size in (("Query", 176), ("Mutation", 733), ("Subscription", 44)):
+        values = dict.fromkeys(("match", "changed", "missing", "additional"), 0)
+        for name, row in roots["rows"].items():
+            if name.startswith(kind + "."):
+                state = row["status"]
+                require(state in values and (row["ce"] is None) == (state == "additional")
+                        and (row["forge"] is None) == (state == "missing"))
+                values[state] += 1
+        total = sum(values.values())
+        require(size == total - values["additional"])
+        actual = total - values["missing"]
+        require(roots["totals"][kind.lower()] == {"ce": size, "forge": actual, "matched": values["match"]})
+        counts[kind.lower()] = {"ce": size, "forge": actual, **values}
+    require(sum(v["ce"] + v["additional"] for v in counts.values()) == len(roots["rows"]))
+    names = [name for name, role in graphql_cases() if role == "owner"] + ["mergeRequestSetSubscription"]
+    require([row["name"] for row in report["operations"]] == names)
+    outcomes = []
+    for name, row in zip(names, report["operations"], strict=True):
+        known = row["ce"] == "known_ce_missing_field" and name == "projectGenerateDescriptionPermissions"
+        require((known or row["ce"] in ("valid", "invalid")) and row["forge"] in ("valid", "invalid"))
+        outcomes.append({"operation": name, "ce": row["ce"], "forge": row["forge"]})
+    return {"stage": "graphql.schemas", "roots": counts, "documents_validated_per_side": len(outcomes),
+            "introspection_requests_per_side": 1, "validation_requests": 0, "outcomes": outcomes,
+            "root_signatures_equal": all(v["ce"] == v["forge"] == v["match"] for v in counts.values()),
+            "documents_valid": all("invalid" not in (row["ce"], row["forge"]) for row in outcomes)}
+
+
+def schemas(root, env):
+    output = root / "schema-comparison.json"
+    require(not output.exists())
+    stage("graphql.schemas", "both", 67)
+    result = subprocess.run([*documents(root), "--compare-live-schemas", "--ce-introspection", root / "ce-schema.json",
+                             "--forge-introspection", root / "forge-schema.json", "--output", output],
+                            capture_output=True, env=env, timeout=120)
+    if not output.is_file():
+        print(json.dumps({"stage": "graphql.schemas", "invalid_evidence": True, "passed": False}), flush=True)
+        return False
+    report = schema_evidence(json.loads(output.read_bytes()), root)
+    for outcome in report.pop("outcomes"):
+        print(json.dumps({"stage": "graphql.document", **outcome}), flush=True)
+    print(json.dumps(report), flush=True)
+    return result.returncode == 0 and report["documents_valid"]
+
+
 def exercise(profile):
     os.chdir(ROOT)
     revision = run("git", "rev-parse", "HEAD").strip()
@@ -394,13 +447,15 @@ def exercise(profile):
                 if name in RUST:
                     env["FORGE_TEST_PAIRED_BINARY"] = str(binary)
                 if profile == "graphql":
-                    env.update(control, FORGE_TEST_GRAPHQL_EVIDENCE=str(root / f"{side}.json"))
+                    env.update(control, FORGE_TEST_GRAPHQL_EVIDENCE=str(root / f"{side}.json"),
+                               FORGE_TEST_GRAPHQL_SCHEMA=str(root / f"{side}-schema.json"))
                 results.append(check(name, side, env, executable))
     if profile == "graphql":
         # Unexpected GraphQL errors fail the Rust test after it writes a complete
         # report. Compare that evidence too, without overriding either failed side.
         results.append(compare(root, control, digest))
-    expected = 2 if profile == ROUTES else len(PROFILES[profile]) * 2 + int(profile in {"graphql", LFS})
+        results.append(schemas(root, control))
+    expected = {ROUTES: 2, "graphql": 4, LFS: 1}.get(profile, len(PROFILES[profile]) * 2)
     print(json.dumps({"profile": profile, "candidate": revision, "binary_sha256": digest,
                       "ce": VERSION[0], "revision": VERSION[1], "completed_stages": sum(results),
                       "expected_stages": expected, "skipped": expected - len(results)}))

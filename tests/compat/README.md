@@ -36,7 +36,11 @@ checkout, CE account or external browser asset directory is required.
   sidebar mutation four times. The comparison reports matches, differences
   and the two known CE missing-field responses separately. Missing files,
   fallback queries, wrong identities, skipped roles or extra responses fail
-  the job. The schema inventory and streaming subscriptions are separate.
+  the job. Each endpoint also answers one named introspection request.
+  The job checks all pinned CE root names, reports field signature totals
+  by root type and validates the 67 documents against both live schemas.
+  Unexpected validation errors fail the job. Other missing schema fields
+  remain visible in the counts. Streaming subscriptions require separate tests.
 - `ce.paired_lfs` checks the installed Git LFS client, then calls the
   [matrix runner](../../scripts/compat.py) once with a fresh seed. CE and
   GitCrab must each produce one pass and a matching report for the private
@@ -319,7 +323,7 @@ node tests/compat/graphql_catalog.cjs --upstream "$CE_CHECKOUT" \
 Use the original CE introspection and catalog with the digests in the [pinned controls](../fixtures/ce-19.6.2/ce-graphql-19.6.2.json). Keep fresh captures separate. The root comparison reads the introspection JSON directly and checks every pinned root name. It preserves list and nullability wrappers, explicit null defaults, optional arguments and field deprecation reasons. The raw counts are 176 CE queries, 733 mutations and 44 subscriptions. Inspect missing and additional roots as well as signature changes.
 
 ```sh
-node --test tests/compat/graphql_catalog.test.cjs
+GRAPHQL_MODULE="$CE_CHECKOUT/node_modules/graphql" node --test tests/compat/graphql_catalog.test.cjs
 node tests/compat/graphql_catalog.cjs --compare-roots \
   --ce-introspection "$CONTROL/ce-schema.json" --forge-introspection "$OUT/forge-schema.json" \
   --output "$OUT/graphql-roots.json"
@@ -333,9 +337,18 @@ jq '{catalog_documents, documents_validated, requests_executed, totals}' "$OUT/g
 
 The catalog lists 991 operations. Client-only and unresolved documents receive separate statuses and do not count as validated. Validation executes zero requests. GitCrab currently exposes only the reviewer update subscription through [the cable endpoint](../../src/v4/graphql/cable.rs). The browser HTTP replay below does not exercise streaming delivery or close the remaining subscription gaps.
 
+For fresh paired schemas, use this separate comparison. The runtime CE root names must match the pinned set. The archived controls above still require exact file digests. The output contains the full signature diff and validation status per document. Validation sends zero browser requests. Keep schema files and the full diff private.
+
+```sh
+node tests/compat/graphql_catalog.cjs --compare-live-schemas --upstream "$CE_CHECKOUT" \
+  --graphql-module "$CE_CHECKOUT/node_modules/graphql" \
+  --ce-introspection "$OUT/ce-schema.json" --forge-introspection "$OUT/forge-schema.json" \
+  --output "$OUT/live-schemas.json"
+```
+
 ### Check permissions with browser operations
 
-For the fast local two-query check, leave `FORGE_TEST_CE_URL`, `FORGE_TEST_GRAPHQL_OPERATIONS`, `FORGE_TEST_GRAPHQL_RUN` and `FORGE_TEST_GRAPHQL_EVIDENCE` unset. Run `cargo test --locked --test server graphql_browser::browser_queries_on_private_project -- --ignored`.
+For the fast local two-query check, leave `FORGE_TEST_CE_URL`, `FORGE_TEST_GRAPHQL_OPERATIONS`, `FORGE_TEST_GRAPHQL_RUN`, `FORGE_TEST_GRAPHQL_SCHEMA` and `FORGE_TEST_GRAPHQL_EVIDENCE` unset. Run `cargo test --locked --test server graphql_browser::browser_queries_on_private_project -- --ignored`.
 
 For paired evidence, use a clean candidate checkout and a fresh output directory outside Git. Disable CE mail delivery and supply `QA_TOKEN` for the project owner and `QA_PEER_TOKEN` for a non-admin user with no initial project access. Each side creates a private project. The local side starts its own server. The CE side checks the FOSS version and revision. Both record the candidate SHA and the digest of the candidate executable.
 
@@ -359,6 +372,8 @@ node tests/compat/graphql_catalog.cjs --compare-responses --upstream "$CE_CHECKO
   --ce-responses "$OUT/ce-responses.json" --forge-responses "$OUT/forge-responses.json" \
   --output "$OUT/browser-results.json"
 ```
+
+To save introspection from the same two servers, also set `FORGE_TEST_GRAPHQL_SCHEMA` to a separate fresh file for each invocation, such as `$OUT/forge-schema.json` or `$OUT/ce-schema.json`. The manual workflow enables this capture after the replay and validates the two files before reporting success.
 
 Each side executes the 66 captured queries as the owner and again after revoking the peer. The additional `mergeRequestSetSubscription` sidebar mutation runs three times as a Reporter and once after removal. REST reads check the persisted preference and the owner's unchanged state. The total is 136 measured requests per side, excluding setup, readiness and independent verification. Evidence contains operation names, supplied variable types, root visibility, page sizes, page flags, cursor presence and expected errors. The known CE missing field in `projectGenerateDescriptionPermissions` receives its own status. Any unexpected GraphQL error fails even on HTTP 200.
 
