@@ -346,6 +346,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         .get_or_insert_with(|| "en".into());
     user["local_time"] = json!(local_time(profile.timezone.as_deref(), Utc::now()));
     profile.fill_entity(&mut user, true);
+    user["theme_id"] = json!(profile.appearance.unwrap_or_default().theme_id());
     Ok(profile_response(user))
 }
 
