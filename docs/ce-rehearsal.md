@@ -87,6 +87,32 @@ The successful jobs recorded these GitCrab binary SHA-256 digests.
 - `a3e24f3a` — `3bd4be0210d6f6569db64fe79979c7db04b4e428a65d04d7a9b6fb18e7985530`
 - `15c89158` — `2465c721cb2b0dc3a689030949739fd311b5288ced06b73a6319f9e7c340ecf1`
 
+### Desktop and mobile comparison
+
+The [26 December browser run](https://github.com/git-rust/git-crab/actions/runs/52014322210/job/160823730618)
+compared CE 19.6.2 with GitCrab [ccfa51cc](https://github.com/git-rust/git-crab/commit/ccfa51cc959fc0e7152985af9d368c5df261e6c4).
+All eight navigation checks matched. Both viewports reached the same source file,
+issue drawer, merge request and repository tree, including the sign-out check.
+The visual check failed. None of the 26 screenshot pairs matched exactly.
+
+The CE issue page failed its own shell check at both sizes. Verify the reference
+page before attributing those two differences to GitCrab. The other 24 pairs
+rendered on both sides. These selected pages show the percentage of pixels
+where at least one RGB channel differed by more than 16.
+
+| Page | 1440 × 900 | 390 × 844 |
+| --- | ---: | ---: |
+| Profile | 5.837% | 15.221% |
+| Project overview | 1.451% | 8.821% |
+| README | 2.419% | 5.264% |
+| Merge request | 1.695% | 0.848% |
+
+The mobile profile had the largest difference. The percentages help prioritize
+investigation in [#20](https://github.com/git-rust/git-crab/issues/20).
+The [comparison](../deploy/ce_visual.py) requires an exact match.
+This run used fresh stores and does not cover migration or recovery.
+GitCrab binary SHA-256 was `ce56b98c3d8786d9fa1587a5b3746b9f1751a5ce3d328c11e58cb0bf19755ac6`.
+
 ### README preview
 
 The [isolated README comparison](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657208959) passed on `c783f17`. The [E8 notes](../tools/e8/exchange.md#readme-preview) record the role-specific assertions. The separate diff job failed during completion on CE and remains open under [#46](https://github.com/git-rust/git-crab/issues/46).
