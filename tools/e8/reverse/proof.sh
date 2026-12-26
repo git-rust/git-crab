@@ -47,7 +47,7 @@ while read -r uuid id project; do
     [[ $code == 404 ]]
     git ls-remote --refs "$CE_REVERSE_URL/$project.git" 'refs/heads/*' 'refs/tags/*' |cmp - "$id.refs" >&2
     api_id=$(jq -er --arg u "$uuid" '.projects[$u].api_id' "$MAP")
-    api owner GET "projects/$id/members/all?per_page=100" | jq -r --arg id "$api_id" '.[]|[$id,.username,.access_level]|@tsv'
+    api owner GET "projects/$id/members/all?per_page=100" | jq -er --arg id "$api_id" -f "$base/project-grants.jq"
 done <projects >observed.unsorted
 LC_ALL=C sort observed.unsorted >observed.grants
 ui=$(jq -er .id ui.project)
