@@ -489,7 +489,7 @@ fn number(text: &str) -> WebResult<i64> {
         .ok_or_else(|| bad_request("Invalid merge request reference"))
 }
 
-fn check_origin(app: &App, headers: &HeaderMap) -> WebResult<()> {
+pub(in crate::v4::web_repository) fn check_origin(app: &App, headers: &HeaderMap) -> WebResult<()> {
     if has_session_cookie(headers) && !same_origin(app, headers) {
         return Err(WebError(
             StatusCode::FORBIDDEN,
