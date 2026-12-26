@@ -173,6 +173,8 @@ pub(super) struct Directory {
     external: bool,
     #[serde(default, deserialize_with = "super::boolean")]
     exclude_external: bool,
+    #[serde(default, deserialize_with = "super::boolean")]
+    exclude_active: bool,
 }
 
 pub(super) async fn list(
@@ -217,10 +219,12 @@ pub(super) async fn list(
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
+    // Blocked entries are the only non-active state in this directory.
+    let inactive = query.blocked || query.exclude_active;
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
         .bind(&query.username)
         .bind(term)
-        .bind(query.blocked)
+        .bind(inactive)
         .bind(public_email)
         .bind(query.external)
         .bind(query.exclude_external)
@@ -237,7 +241,7 @@ pub(super) async fn list(
     let rows: Vec<Entry> = sqlx::query_as(&statement)
         .bind(&query.username)
         .bind(term)
-        .bind(query.blocked)
+        .bind(inactive)
         .bind(public_email)
         .bind(query.external)
         .bind(query.exclude_external)
@@ -261,16 +265,24 @@ pub(super) async fn list(
     page.response(&app.origin, &uri, users, total as u64)
 }
 
+fn local_time(timezone: Option<&str>, now: DateTime<Utc>) -> Option<String> {
+    let name = timezone.filter(|name| !name.trim().is_empty())?;
+    let zone = super::pipeline_schedules::parse_timezone(name).unwrap_or(chrono_tz::UTC);
+    Some(now.with_timezone(&zone).format("%-I:%M %p").to_string())
+}
+
 #[derive(FromRow)]
 struct CurrentAccount {
     api_id: i64,
     created_at: DateTime<Utc>,
+    current_sign_in_at: Option<DateTime<Utc>>,
     name: String,
     primary_email: Option<String>,
     selected_commit_email: Option<String>,
     public_email: Option<String>,
     instance_admin: bool,
     resource_bot: bool,
+    imported: bool,
     projects_limit: i32,
     can_create_group: bool,
     can_create_project: bool,
@@ -287,8 +299,9 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
             _ => error,
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
-        "SELECT api_id,created_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
-                {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details
+        "SELECT api_id,created_at,current_sign_in_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
+                {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details,
+                EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1) AS imported
          FROM accounts u WHERE username=$1"
     ))
     .bind(&actor)
@@ -303,6 +316,19 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     );
     if account.instance_admin {
         user["is_admin"] = Value::Bool(true);
+    }
+    // Imported snapshots do not include prior sign-ins.
+    if !account.imported || account.current_sign_in_at.is_some() {
+        user["current_sign_in_at"] = json!(
+            account
+                .current_sign_in_at
+                .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))
+        );
+    }
+    // Native accounts have no linked login providers. CE exports omit these
+    // associations, so leave their status unknown for every imported mapping.
+    if !account.imported && !account.resource_bot {
+        user["identities"] = json!([]);
     }
     user["bot"] = Value::Bool(account.resource_bot);
     user["projects_limit"] = json!(account.projects_limit);
@@ -334,15 +360,19 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     profile
         .preferred_language
         .get_or_insert_with(|| "en".into());
+    user["local_time"] = json!(local_time(profile.timezone.as_deref(), Utc::now()));
     profile.fill_entity(&mut user, true);
+    user["theme_id"] = json!(profile.appearance.unwrap_or_default().theme_id());
     Ok(profile_response(user))
 }
 
-// CE user_details.github is non-null and defaults to an empty string.
+// These CE user_details handles default to empty strings on both full reads.
 // Leave directory entries, admin writes and stored profile data unchanged.
 fn profile_response(mut user: Value) -> Json<Value> {
-    if user.get("github").is_none() {
-        user["github"] = json!("");
+    for handle in ["github", "linkedin", "twitter"] {
+        if user.get(handle).is_none() {
+            user[handle] = json!("");
+        }
     }
     Json(user)
 }
@@ -362,14 +392,25 @@ struct VisibleAccount {
     profile_details: Option<SqlJson<Profile>>,
 }
 
+#[derive(FromRow)]
+struct ProfileRead {
+    #[sqlx(flatten)]
+    account: VisibleAccount,
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 pub(super) async fn get(
     State(app): State<App>,
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> WebResult<Json<Value>> {
     let viewer = identify_v4(&app.db, &headers).await?;
-    let account: VisibleAccount = sqlx::query_as(&format!(
+    let profile: ProfileRead = sqlx::query_as(&format!(
         "SELECT u.username,coalesce(u.display_name,u.username) AS name,
+         CASE WHEN me.instance_admin OR me.api_id=u.api_id OR (
+             u.primary_email IS NOT NULL AND u.primary_email_verified_at IS NOT NULL
+             AND NOT u.blocked AND NOT coalesce((u.profile_details->>'private_profile')::boolean,false)
+         ) THEN u.created_at END AS created_at,
          CASE WHEN me.instance_admin THEN u.primary_email END AS email,
          {PUBLIC_EMAIL} AS public_email,
          CASE WHEN me.instance_admin THEN u.instance_admin END AS admin,u.blocked,u.projects_limit,u.can_create_group,forge_personal_project_allowed(u.username) AS can_create_project,u.external,u.profile_details
@@ -381,7 +422,12 @@ pub(super) async fn get(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    Ok(profile_response(visible_account(&app, id, account)))
+    let mut user = visible_account(&app, id, profile.account);
+    if let Some(created) = profile.created_at {
+        user["created_at"] =
+            Value::String(created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    }
+    Ok(profile_response(user))
 }
 
 pub(super) async fn admin_account(
@@ -463,4 +509,28 @@ fn avatar_response(content_type: &str, body: impl IntoResponse) -> Response {
         body,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod local_time_tests {
+    use super::{DateTime, Utc, local_time};
+
+    #[test]
+    fn current_profile_time_uses_saved_zone_and_daylight_saving() {
+        let summer = "2021-07-20T22:30:45Z".parse::<DateTime<Utc>>().unwrap();
+        let winter = "2021-01-20T22:30:45Z".parse::<DateTime<Utc>>().unwrap();
+        for empty in [None, Some(""), Some(" ")] {
+            assert_eq!(local_time(empty, summer), None);
+        }
+        let check = |zone, at, expected| {
+            assert_eq!(local_time(Some(zone), at).as_deref(), Some(expected));
+        };
+        check("America/Los_Angeles", summer, "3:30 PM");
+        check("America/Los_Angeles", winter, "2:30 PM");
+        check("Pacific Time (US & Canada)", summer, "3:30 PM");
+        check("Asia/Kathmandu", summer, "4:15 AM");
+        check("Foo/Bar", summer, "10:30 PM");
+        check("UTC", "2021-07-21T00:05:00Z".parse().unwrap(), "12:05 AM");
+        check("UTC", "2021-07-21T12:05:00Z".parse().unwrap(), "12:05 PM");
+    }
 }

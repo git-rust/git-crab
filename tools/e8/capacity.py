@@ -20,6 +20,11 @@ WINDOWS = ("idle", "load")
 DIRECTIONS = ("ce_to_forge", "forge_to_ce")
 COUNTERS = ("cpu_ms", "mean_pss_bytes", "peak_pss_bytes", "disk_read_bytes", "disk_write_bytes",
             "tcp_rx_bytes", "tcp_tx_bytes")
+# E7 host roots, the two namespace observers, and the mandatory Omnibus services.
+COMMON = {"runner", "proxy", "registry", "tcp"}
+SERVICES = {"ce": COMMON | {"omnibus", "ssh-forward", "ce-nginx", "ce-sshd", "ce-postgresql",
+                             "ce-gitaly", "ce-puma", "ce-sidekiq"},
+            "forge": COMMON | {"forge", "postgres"}}
 CGROUP = ("oom", "oom_kill", "cpu_throttled", "memory_high", "io_full_us", "lost_samples")
 DATABASE = ("max_connections", "peak_active", "blocked_samples", "temp_bytes", "deadlocks", "samples", "lost_samples")
 
@@ -33,7 +38,8 @@ def template():
         "acknowledgments": {key: dict.fromkeys(("accepted", "recovered", "rolled_back")) for key in DIRECTIONS},
         "rounds": {key: {window: {
             "limits": {side: dict.fromkeys(("cpu_max", "memory_max", "cpus", "shared")) for side in SIDES},
-            "samples": None, "cgroup": dict.fromkeys(CGROUP), "first_ms": None,
+            "elapsed_ms": None, "samples": None, "cgroup": dict.fromkeys(CGROUP), "first_ms": None,
+            "database_includes_observer": False,
             "database": {side: dict.fromkeys(DATABASE) for side in SIDES},
         } for window in WINDOWS} for key in "AB"},
     }
@@ -97,6 +103,44 @@ def check_identity(report, record, source_sha):
     return limits
 
 
+def queue_series(raw, metrics, expected):
+    # ci.sh rounds each queued_duration and the sum to whole microseconds.
+    def micros(value):
+        us = round(number(value) * 1000)
+        require(us / 1000 == value, "invalid CI timing precision")
+        return us
+
+    require(isinstance(raw, list) and all(isinstance(row, dict) for row in raw), "invalid client data")
+    totals, active = [], 0
+    for row in raw:
+        if row.get("op") != "ci.pipeline":
+            continue
+        require(number(row.get("bytes"), integer=True) == PROFILE["fixture"]["ci_payload_bytes"],
+                "wrong CI payload size")
+        elapsed = micros(row.get("ms"))
+        require(row.get("ok") is True and row.get("timeout", False) is False
+                and elapsed > 0 and micros(row.get("submit_ms")) <= elapsed, "invalid CI sample")
+        total = micros(row.get("producer_queue_ms")) + micros(row.get("consumer_queue_ms"))
+        require(total == micros(row.get("queue_ms")), "inconsistent CI queue")
+        totals.append(total)
+        active += elapsed
+    require(len(totals) == expected, "incomplete CI series")
+    require(active == round(number(metrics["active_ms"]) * 1000), "inconsistent CI duration")
+    totals.sort()
+    for p in (50, 95, 99):
+        rank = (p * expected + 99) // 100
+        require(micros(metrics["queue_ms"][f"p{p}_ms"]) == totals[rank - 1], "inconsistent CI queue percentile")
+
+
+def check_queues(source, report):
+    for label in "AB":
+        for stage in ("warm", "load"):
+            expected = counts(stage)["ci.pipeline"]
+            for side in SIDES:
+                queue_series(source["rounds"][label]["raw"][side][stage],
+                             report["rounds"][label][stage][side]["ci.pipeline"], expected)
+
+
 def operations(data, label, misses):
     for stage in ("warm", "load"):
         expected = counts(stage)
@@ -130,38 +174,92 @@ def operations(data, label, misses):
     return rows
 
 
+def service_totals(row, side):
+    samples = number(row["samples"], minimum=2, integer=True)
+    # The last snapshot is taken after a separate barrier. Every complete
+    # second before it must have its own poll, including client setup.
+    periodic = number(row["periodic_ms"], minimum=1, integer=True)
+    offsets = row["periodic_offsets_ms"]
+    require(isinstance(offsets, list) and len(offsets) == samples - 1 and periodic < row["elapsed_ms"]
+            and len(offsets) >= periodic // 1000, "incomplete process window")
+    for slot, offset in enumerate(offsets):
+        require(number(offset, integer=True) // 1000 == slot and offset <= periodic,
+                "invalid process sampling slot")
+    hz = number(row["clock_ticks_per_second"], minimum=1, integer=True)
+    services = row["services"]
+    require(isinstance(services, dict) and SERVICES[side] <= services.keys(), "missing sampled service")
+    totals = {key: row["total"][key] for key in COUNTERS}
+    for service in [totals, *services.values()]:
+        for key in COUNTERS:
+            number(service[key], integer=True)
+        require(0 < service["mean_pss_bytes"] <= service["peak_pss_bytes"]
+                and service["peak_pss_bytes"] % 1024 == 0, "invalid service PSS")
+
+    def reconcile(key, scale=1, divisor=1):
+        # E7 floors each published value after summing raw ticks or KiB.
+        # Recover the possible integer range before comparing the sums.
+        def interval(value):
+            lower = (value * divisor + scale - 1) // scale
+            upper = ((value + 1) * divisor - 1) // scale
+            require(lower <= upper, f"invalid {key} granularity")
+            return lower, upper
+
+        bounds = [interval(service[key]) for service in services.values()]
+        low, high = interval(totals[key])
+        require(sum(a for a, _ in bounds) <= high and low <= sum(b for _, b in bounds),
+                f"{key} does not match sampled services")
+
+    reconcile("cpu_ms", 1000, hz)
+    reconcile("mean_pss_bytes", 1024, samples)
+    for key in ("disk_read_bytes", "disk_write_bytes", "tcp_rx_bytes", "tcp_tx_bytes"):
+        reconcile(key)
+    # The simultaneous peak can be smaller than the sum of individual peaks.
+    peaks = [service["peak_pss_bytes"] for service in services.values()]
+    require(max(peaks) <= totals["peak_pss_bytes"] <= sum(peaks), "inconsistent simultaneous PSS peak")
+    return totals
+
+
 def resources(pair, obs, label, window, limits, misses):
     prefix = f"{label}.{window}"
     require(obs["limits"] == dict.fromkeys(SIDES, limits)
             and all(obs["limits"][side]["shared"] is True for side in SIDES), f"{prefix} unmatched cgroups")
-    elapsed = [number(pair[side]["elapsed_ms"], minimum=60000) for side in SIDES]
-    require(abs(elapsed[0] - elapsed[1]) < 100, f"{prefix} mismatched windows")
-    number(obs["samples"], minimum=2, integer=True)
+    elapsed = [number(pair[side]["elapsed_ms"], minimum=60000, integer=True) for side in SIDES]
+    barrier_ms = number(obs["elapsed_ms"], minimum=1, integer=True)
+    require(max(*elapsed, barrier_ms) - min(*elapsed, barrier_ms) < 100, f"{prefix} mismatched windows")
+    require(pair["ce"]["clock_ticks_per_second"] == pair["forge"]["clock_ticks_per_second"],
+            f"{prefix} inconsistent clock frequency")
+    # Both boundaries count, with one observation at each whole second strictly between them.
+    samples = number(obs["samples"], integer=True)
+    require(samples == (barrier_ms - 1) // 1000 + 2, f"{prefix} incomplete observer coverage")
     cg = {k: number(obs["cgroup"][k], integer=True) for k in CGROUP}
     require(not cg["lost_samples"], f"{prefix} missing cgroup samples")
     if cg["oom"] or cg["oom_kill"]:
         misses.add(f"{prefix}.oom")
     signals = {k for k in ("cpu_throttled", "memory_high", "io_full_us") if cg[k]}
-    result = {"round": label, "window": window, "cgroup": cg}
+    observer = obs["database_includes_observer"]
+    require(type(observer) is bool, "missing database sampling mode")
+    result = {"round": label, "window": window, "elapsed_ms": barrier_ms, "samples": samples, "cgroup": cg,
+              "database_includes_observer": observer}
     for side in SIDES:
-        numbers = {k: number(pair[side]["total"][k], integer=True) for k in COUNTERS}
-        require(0 < numbers["mean_pss_bytes"] <= numbers["peak_pss_bytes"], "invalid PSS")
-        number(pair[side]["samples"], minimum=2, integer=True)
+        numbers = service_totals(pair[side], side)
         db = {k: number(obs["database"][side][k], integer=True) for k in DATABASE}
-        require(db["samples"] >= 2 and not db["lost_samples"] and 0 < db["max_connections"]
-                and db["peak_active"] <= db["max_connections"], "invalid database sampling")
+        require(db["samples"] == samples and not db["lost_samples"] and db["blocked_samples"] <= samples
+                and 0 < db["max_connections"]
+                and int(observer) + int(db["blocked_samples"] > 0) <= db["peak_active"] <= db["max_connections"],
+                "invalid database sampling")
         if db["peak_active"] == db["max_connections"]:
             signals.add(f"{side}.db_full")
         if db["deadlocks"]:
             misses.add(f"{prefix}.{side}.deadlocks")
-        result[side] = {**numbers, "database": db, "elapsed_ms": pair[side]["elapsed_ms"]}
+        result[side] = {**numbers, "database": db, "elapsed_ms": pair[side]["elapsed_ms"],
+                        "periodic_ms": pair[side]["periodic_ms"], "samples": pair[side]["samples"]}
     for key in ("cpu_ms", "mean_pss_bytes", "peak_pss_bytes"):
         if result["forge"][key] > result["ce"][key]:
             misses.add(f"{prefix}.{key}")
     times = obs["first_ms"]
     require(isinstance(times, dict) and set(times) == signals, "incomplete first saturation evidence")
     for offset in times.values():
-        require(number(offset) <= max(elapsed), "signal outside observation window")
+        require(number(offset) <= min(max(elapsed), barrier_ms), "signal outside observation window")
     if times:
         offset, signal = min((v, k) for k, v in times.items())
         result["first_saturation"] = {"round": label, "window": window, "signal": signal, "offset_ms": offset}
@@ -208,9 +306,21 @@ def assess(report, record, source_sha):
             if budget["passed"] is not True or budget["misses"] != []:
                 misses.add(f"{label}.e8_budget")
             measured.extend(operations(data, label, misses))
+            # E7 waits for both sides after each family. API active_ms is
+            # the wall time of the entire group at one concurrency level.
+            active = math.fsum(
+                max(math.fsum(number(data["load"][side][op]["active_ms"]) for op in family)
+                    for side in SIDES)
+                for family in PROFILE["operations"].values()
+            )
             for window in WINDOWS:
-                windows.append(resources(data["resources"][window], record["rounds"][label][window],
-                                         label, window, limits, misses))
+                result = resources(data["resources"][window], record["rounds"][label][window],
+                                   label, window, limits, misses)
+                # E7 truncates the monotonic pre-barrier interval to whole milliseconds.
+                duration = 60000 if window == "idle" else math.floor(active)
+                for side in SIDES:
+                    require(0 < duration <= result[side]["periodic_ms"], "incomplete process window")
+                windows.append(result)
         timing = recovery(report, record, misses)
     except (KeyError, TypeError, AttributeError, OverflowError) as error:
         raise ValueError("incomplete or invalid evidence") from error
@@ -244,6 +354,7 @@ def evaluate(source, observations, evaluator):
             "unrelated evaluator output")
     require(result.returncode in (0, 1) and (result.returncode == 0) == (report["passed"] is True),
             "inconsistent E8 exit status")
+    check_queues(source_data, report)
     return assess(report, record, source_sha)
 
 
