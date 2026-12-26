@@ -72,6 +72,21 @@ Three isolated jobs ran GitCrab at `bbaddf3c880a3087f082bf3217b101a2fb2dcbe7` wi
 | [Tag history](https://github.com/git-rust/git-crab/actions/runs/51961227313/job/160654740809) | One completed tag pipeline and job with trace and archive. Two replays produced zero new jobs or deliveries | One artifact metadata entry was skipped. No real Runner executed a fresh push |
 | [Project files](https://github.com/git-rust/git-crab/actions/runs/51961230726/job/160654751406) | Six objects totaling 965 bytes, two npm versions and tags, rename, revoked access, missing tarball and key, two replays and two local deletions | One private project in a bounded capture window |
 
+### Follow-up runs on 26 December
+
+The three jobs below used separate builds and disposable stores. They leave the full-scope decision at **NO-GO**.
+
+| Job and build | Result | What remains open |
+| --- | --- | --- |
+| [Issue import and restore](https://github.com/git-rust/git-crab/actions/runs/52003688022/job/160789628569) · `a3e24f3a` | All seven target checks passed. The two projects retained two issues, two internal notes, two manual closures, both label and milestone links and one Generic file. | CE alone supplied the two versions of a closed MR after a force push and branch deletion. Its history was excluded from import and restore. [#31](https://github.com/git-rust/git-crab/issues/31) |
+| [CI history](https://github.com/git-rust/git-crab/actions/runs/51999307278/job/160775520060) · `15c89158` | One completed tag pipeline, one job, an archive and a trace survived conversion and restore. Two replays added zero jobs and zero deliveries. | One metadata entry was skipped. The job did not verify JUnit report bytes. [#32](https://github.com/git-rust/git-crab/issues/32) |
+| [Runner](https://github.com/git-rust/git-crab/actions/runs/52000831915/job/160780483062) · `f72a823f` | Failed after the CE tag checkpoint and before the first push job checkpoint. | No completed push, artifact transfer or delivery can be credited to this run. The job did not identify the failing step. [#40](https://github.com/git-rust/git-crab/issues/40) |
+
+The successful jobs recorded these GitCrab binary SHA-256 digests.
+
+- `a3e24f3a` — `3bd4be0210d6f6569db64fe79979c7db04b4e428a65d04d7a9b6fb18e7985530`
+- `15c89158` — `2465c721cb2b0dc3a689030949739fd311b5288ced06b73a6319f9e7c340ecf1`
+
 ### README preview
 
 The [isolated README comparison](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657208959) passed on `c783f17`. The [E8 notes](../tools/e8/exchange.md#readme-preview) record the role-specific assertions. The separate diff job failed during completion on CE and remains open under [#46](https://github.com/git-rust/git-crab/issues/46).

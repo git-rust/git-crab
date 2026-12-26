@@ -13,10 +13,11 @@ from uuid import uuid4
 import smoke
 
 
-def upload_archive(base, job, key, body, query=""):
+def upload_archive(base, job, key, body, query="", *, junit=False):
     boundary="archive-fixture-boundary"
-    form=(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="artifacts.zip"\r\n'
-          'Content-Type: application/zip\r\n\r\n').encode()+body+f"\r\n--{boundary}--\r\n".encode()
+    filename, mime = ("junit.xml.gz", "application/gzip") if junit else ("artifacts.zip", "application/zip")
+    form=(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+          f'Content-Type: {mime}\r\n\r\n').encode()+body+f"\r\n--{boundary}--\r\n".encode()
     req=request.Request(base+"/api/v4/jobs/"+str(job)+"/artifacts"+query,method="POST",data=form,
                         headers={"JOB-TOKEN":key,"Content-Type":"multipart/form-data; boundary="+boundary})
     try:
