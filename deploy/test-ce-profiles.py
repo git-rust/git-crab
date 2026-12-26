@@ -201,6 +201,8 @@ class Paired(unittest.TestCase):
             case = {"method": method, "template": path}
             rows.append(case | {"behavior": "verified", "evidence": f"ce.route_observations.json#/cases/{i}"})
             result = {"unknown_slug": {"status": 404}} if i == 0 else {}
+            if i == 2:
+                result = {"headers": {"type": "application/octet-stream"}}
             probes = [{"name": name, "ce_failed": [], "forge_failed": [], "different": [], "passed": True}
                       for name in profiles.ROUTE_PROBES[i]]
             cases.append(case | {"ce": result, "forge": result, "probes": probes})
@@ -260,6 +262,8 @@ class Paired(unittest.TestCase):
     def test_route_probes_allowlist_failure_fields_and_header_names(self):
         cases = [{"probes": [{"name": name, "ce_failed": [], "forge_failed": [], "different": [], "passed": True}
                              for name in names]} for names in profiles.ROUTE_PROBES]
+        cases[2].update(ce={"headers": {"type": "application/octet-stream"}},
+                        forge={"headers": {"type": "application/octet-stream"}})
         artifact = cases[2]["probes"][0]
         artifact.update(ce_failed=["headers"], different=["headers"], different_headers=["etag"],
                         private="PRIVATE_TOKEN", passed=False)
@@ -273,6 +277,25 @@ class Paired(unittest.TestCase):
                 profiles.route_probes(cases)
         with patch.dict(artifact, passed=True), self.assertRaises(ValueError):
             profiles.route_probes(cases)
+
+    def test_artifact_content_type_diagnostics_only_publish_known_categories(self):
+        cases = [{"probes": [{"name": name, "ce_failed": [], "forge_failed": [], "different": [], "passed": True}
+                             for name in names]} for names in profiles.ROUTE_PROBES]
+        entry = cases[2]
+        entry["forge"] = {"headers": {"type": "application/octet-stream"}}
+        entry["ce"] = entry["forge"]
+        matched = profiles.route_probes(cases)[3]
+        self.assertEqual(matched["artifact_media"], {"ce": "binary", "forge": "binary"})
+        self.assertTrue(matched["passed"])
+        entry["probes"][0].update(ce_failed=["headers"], different=["headers"],
+                                   different_headers=["type"], passed=False)
+        for mime, category in (("text/plain", "plain_text"), ("absent", "absent"), ("PRIVATE_TOKEN", "other")):
+            entry["ce"] = {"headers": {"type": mime, "secret": "PRIVATE_TOKEN"}}
+            result = profiles.route_probes(cases)
+            self.assertEqual(result[3]["artifact_media"], {"ce": category, "forge": "binary"})
+            self.assertFalse(result[3]["passed"])
+            self.assertNotIn("PRIVATE_TOKEN", json.dumps(result))
+            self.assertNotIn("application/octet-stream", json.dumps(result))
 
     def test_route_fixture_rejects_dirty_checkout_and_missing_or_short_observations(self):
         with tempfile.TemporaryDirectory() as work:

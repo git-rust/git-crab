@@ -299,6 +299,9 @@ report_only:
         .start_file("archive.txt", SimpleFileOptions::default())
         .unwrap();
     archive.write_all(b"archive fixture\n").unwrap();
+    archive
+        .start_file("empty.txt", SimpleFileOptions::default())
+        .unwrap();
     let archive = archive.finish().unwrap().into_inner();
     let report_path = root.path().join("junit.xml.gz");
     let failed_report_path = root.path().join("failed/junit.xml.gz");
@@ -810,6 +813,19 @@ report_only:
             Some(media_type)
         );
     }
+    let empty = format!("/api/v4{scope}/jobs/artifacts/main/raw/empty.txt?job=combined");
+    let (status, headers, body) = super::request_with_headers(
+        &base,
+        &empty,
+        &["-H", &owner],
+        &root.path().join("empty-entry-headers"),
+    );
+    assert_eq!(status, 200);
+    assert!(body.is_empty());
+    assert_eq!(
+        super::header_value(&headers, "Content-Type"),
+        Some("text/plain; charset=utf-8")
+    );
     let typed_reports = [
         (format!("{direct}?file_type=junit"), report.as_slice()),
         (

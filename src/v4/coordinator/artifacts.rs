@@ -720,7 +720,9 @@ async fn entry_response(
     let Some(file) = file else {
         return with_etag(StatusCode::NOT_MODIFIED.into_response(), &tag);
     };
-    let mut media = if by_job_id {
+    // Workhorse skips content detection for an empty buffer. In that case
+    // even the by-ref route retains the type set by the ZIP entry writer.
+    let mut media = if by_job_id || file.is_empty() {
         mime_guess::from_path(&filename)
             .first_or_octet_stream()
             .to_string()

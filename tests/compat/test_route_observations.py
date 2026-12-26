@@ -105,6 +105,23 @@ class RouteObservations(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     inventory.apply_observations(rows, path, "a" * 40, False)
 
+    def test_attachment_type_and_etag_come_from_the_slash_ref_download(self):
+        archive = b"fixture-archive"
+        digest = hashlib.sha256(archive).hexdigest()
+        tag = hashlib.sha256(f"{digest}:{client.FILE}".encode()).hexdigest()
+        for mime, expected in (("Application/Octet-Stream; private=FIXTURE", "application/octet-stream"),
+                               ("text/plain; charset=utf-8", "text/plain"), ("FIXTURE", "other"), ("", "absent")):
+            headers = {"Content-Type": mime, "ETag": f'"{tag}"'}
+            replies = [(200, headers, client.CONTENT), (404, {}, b"not found"), (200, {}, archive)]
+            with patch.object(client, "registry_request", side_effect=replies) as calls:
+                row = client.artifact("http://127.0.0.1:1", "FIXTURE", "/projects/5", 7, archive)
+            path = ("/projects/5/jobs/artifacts/route/fixture/raw/nested/value.txt"
+                    "?job=produce&search_recent_successful_pipelines=false")
+            self.assertEqual([c.args[1] for c in calls.call_args_list], [path, path, "/projects/5/jobs/7/artifacts"])
+            self.assertEqual(row["headers"], {"type": expected, "etag": "match"})
+            self.assertEqual(inventory.checks("artifact", row)["headers"], expected == "application/octet-stream")
+            self.assertNotIn("FIXTURE", json.dumps(row))
+
     def test_by_ref_attachment_type_is_required_even_when_the_payload_matches(self):
         candidate, reference = cases(), cases()
         candidate[client.ARTIFACT]["headers"]["type"] = "text/plain"

@@ -26,6 +26,7 @@ ROUTE_STEPS = set("startup identity group_create project_create commit runner pi
 ROUTE_FIELDS = {"status", "response", "headers", "denied", "denial_redacted", "persisted"}
 ROUTE_HEADERS = {"type", "etag", "file-name", "file-path", "size", "ref", "commit-id",
                  "last-commit-id", "blob-id", "content-sha256"}
+ARTIFACT_TYPES = {"application/octet-stream": "binary", "text/plain": "plain_text", "absent": "absent"}
 DIFF = ("diff.ready", "diff.blobs")
 CASES = {
     "summary": ("summary.empty", "summary.stars-topics", "summary.plain", "summary.markdown", "summary.fallback"),
@@ -213,6 +214,11 @@ def route_probes(cases):
             if "headers" in item["different"]:
                 require(isinstance(row["different_headers"], list) and set(row["different_headers"]) <= ROUTE_HEADERS)
                 item["different_headers"] = sorted(set(row["different_headers"]))
+            if item["name"] == "artifact":
+                item["artifact_media"] = {
+                    side: ARTIFACT_TYPES.get(case[side]["headers"]["type"], "other")
+                    for side in ("ce", "forge")
+                }
             item["passed"] = not (item["ce_failed"] or item["forge_failed"] or item["different"])
             require(item["passed"] is row["passed"])
             output.append(item)
