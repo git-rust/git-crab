@@ -106,6 +106,10 @@ fn readme_rank(name: &str) -> Option<u8> {
     }
 }
 
+pub(super) fn plain_readme(path: &str) -> bool {
+    readme_rank(path.rsplit('/').next().unwrap_or_default()) == Some(1)
+}
+
 async fn readme(app: &App, p: &Project, viewer: &str) -> WebResult<Option<String>> {
     let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
     let Some(raw) = repo

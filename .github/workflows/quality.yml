@@ -75,6 +75,8 @@ jobs:
           node tests/visual/web_inventory.cjs
       - run: python3 scripts/check-community.py
       - run: bash scripts/test-community.sh
+      - name: Check compatibility scenario inventory
+        run: python3 -B scripts/compat.py check
       - name: Parse issue forms and dependency configuration
         shell: /usr/bin/python3 {0}
         run: |
@@ -170,6 +172,13 @@ jobs:
             exit 1
           fi
           python3 tests/smoke.py
+      - name: Local compatibility contracts
+        if: env.RUN_RUST_CHECKS == 'true' && matrix.package == 'forge-server'
+        timeout-minutes: 5
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          export FORGE_BIN="$PWD/target/debug/forge-server"
+          python3 -B scripts/compat.py run --tier pr --timeout 90
 
   review:
     name: Dependency review

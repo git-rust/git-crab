@@ -327,6 +327,6 @@
     "transfer of populated projects", "administrative changes beyond the default project limit", "LFS", "protected refs", "boards",
     "merge requests", "reviews", "search", "wiki", "snippets", "releases", "attachments", "environments",
     "Pages", "integrations", "webhooks", "notifications", "background jobs",
-    "import/export", "full paired page inventory", "native QA and schemas (#13)"
+    "import/export", "full paired page inventory", "native QA and schemas"
   ]
 }
