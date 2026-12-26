@@ -30,9 +30,12 @@ all project deletions were accepted.
   systems. There are five API checkpoints per side and an additional
   GitCrab activity check. Each browser has seven checkpoints including
   signed-out and reporter navigation, private content and revocation.
-- `rebase` runs the exact paired Rust test on each side. Both the clean
-  and conflicting branch histories must reject the outsider before the
-  owner attempts a rebase. All four checkpoints must be present.
+- `rebase` requires six checkpoints per side. A clean replay and an
+  add/add conflict use `skip_ci=true` without a CI configuration. A third
+  project includes a CI job and uses `skip_ci=false`. The test expects one
+  topic pipeline before the rebase and one additional pipeline for the
+  new SHA after polling. Every case first denies an outsider and checks
+  both tips and the merge request versions. No runner is required.
 - `diff` waits up to 45 seconds for the expected REST merge request and
   all three commit IDs in `diff_refs`. It checks the peer's denial, the changed file and the
   unchanged README independently of the captured browser documents.
