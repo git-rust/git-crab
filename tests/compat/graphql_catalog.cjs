@@ -92,7 +92,17 @@ function signatures(response, kind) {
       if (!arg.name || args.has(arg.name) || !Object.hasOwn(arg, 'defaultValue')) {
         throw new Error('Invalid root argument');
       }
-      args.set(arg.name, { ...typeRef(arg.type), default: arg.defaultValue });
+      const signature = { ...typeRef(arg.type), default: arg.defaultValue };
+      // Archived captures predate these two fields. Unknown does not mean false.
+      if (Object.hasOwn(arg, 'isDeprecated') || Object.hasOwn(arg, 'deprecationReason')) {
+        if (typeof arg.isDeprecated !== 'boolean'
+          || (arg.deprecationReason !== null && typeof arg.deprecationReason !== 'string')) {
+          throw new Error('Invalid argument deprecation');
+        }
+        signature.deprecated = arg.isDeprecated;
+        signature.reason = arg.deprecationReason;
+      }
+      args.set(arg.name, signature);
     }
     fields.set(field.name, {
       ...typeRef(field.type), deprecated: field.isDeprecated, reason: field.deprecationReason,
@@ -136,6 +146,10 @@ function rootDiff(ce, forge) {
         else {
           compareType(a, b, arg + '.');
           if (a.default !== b.default) differences.push(arg + '.default');
+          if (a.deprecated !== undefined && b.deprecated !== undefined
+              && (a.deprecated !== b.deprecated || a.reason !== b.reason)) {
+            differences.push(arg + '.deprecation');
+          }
         }
       }
       if (!differences.length) sizes.matched++;

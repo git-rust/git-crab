@@ -333,7 +333,7 @@ node tests/compat/graphql_catalog.cjs --upstream "$CE_CHECKOUT" \
 
 ### Compare schema signatures and validate documents
 
-Use the original CE introspection and catalog with the digests in the [pinned controls](../fixtures/ce-19.6.2/ce-graphql-19.6.2.json). Keep fresh captures separate. The root comparison reads the introspection JSON directly and checks every pinned root name. It preserves list and nullability wrappers, explicit null defaults, optional arguments and field deprecation reasons. The raw counts are 176 CE queries, 733 mutations and 44 subscriptions. Inspect missing and additional roots as well as signature changes.
+Use the original CE introspection and catalog with the digests in the [pinned controls](../fixtures/ce-19.6.2/ce-graphql-19.6.2.json). Keep fresh captures separate. The root comparison reads the introspection JSON directly and checks every pinned root name. It preserves list and nullability wrappers, explicit null defaults, optional arguments and field deprecation reasons. It compares argument deprecation flags and reasons when both captures contain them. Older captures omit this metadata. The raw counts are 176 CE queries, 733 mutations and 44 subscriptions. Inspect missing and additional roots as well as signature changes.
 
 ```sh
 GRAPHQL_MODULE="$CE_CHECKOUT/node_modules/graphql" node --test tests/compat/graphql_catalog.test.cjs

@@ -102,6 +102,29 @@ test('a shared GraphQL type name does not hide a different return or argument ki
   assert.equal(row.forge.arguments.state.kind, 'SCALAR');
 });
 
+test('compare argument deprecation and preserve earlier captures without that metadata', () => {
+  function schema(metadata) {
+    const arg = { name: 'organizationId', type: scalar('ID'), defaultValue: null, ...metadata };
+    return snapshot([field('topics', scalar('String'), [arg])]);
+  }
+  const ce = schema({ isDeprecated: true, deprecationReason: 'Experiment' });
+  const compare = (metadata) => rootDiff(ce, schema(metadata)).rows['Query.topics'];
+  for (const metadata of [
+    { isDeprecated: true, deprecationReason: 'Retired' },
+    { isDeprecated: false, deprecationReason: null },
+  ]) {
+    const row = compare(metadata);
+    assert.deepEqual(row.differences, ['organizationId.deprecation']);
+    assert.equal(row.ce.arguments.organizationId.reason, 'Experiment');
+    assert.equal(row.forge.arguments.organizationId.deprecated, metadata.isDeprecated);
+  }
+  assert.equal(compare({}).status, 'match');
+  assert.equal(compare({}).forge.arguments.organizationId.deprecated, undefined);
+  assert.throws(() => compare({ isDeprecated: false }), /deprecation/);
+  assert.throws(() => compare({ deprecationReason: null }), /deprecation/);
+  assert.throws(() => compare({ isDeprecated: true, deprecationReason: 42 }), /deprecation/);
+});
+
 test('missing introspection, incomplete wrappers and partial responses fail closed', () => {
   const good = snapshot([field('group', scalar('String'))]);
   for (const bad of [{}, { ...good, errors: [{ message: 'denied' }] },
