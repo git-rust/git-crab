@@ -16,6 +16,8 @@ project_sequence target_sql ce saved-view | cmp "$FBASE/saved-view-sequence" -
 source "$base/../callouts.sh"
 callout_rows ce target_sql | cmp "$FBASE/callouts" -
 bash "$base/issues.sh" verify-edit
+bash "$base/reviews.sh" verify
+bash "$base/estimates.sh" verify
 bash "$base/relations.sh"
 bash "$base/sequences.sh"
 if [[ -s $FBASE/revoked-pat ]]; then
@@ -47,7 +49,7 @@ while read -r uuid id project; do
     [[ $code == 404 ]]
     git ls-remote --refs "$CE_REVERSE_URL/$project.git" 'refs/heads/*' 'refs/tags/*' |cmp - "$id.refs" >&2
     api_id=$(jq -er --arg u "$uuid" '.projects[$u].api_id' "$MAP")
-    api owner GET "projects/$id/members/all?per_page=100" | jq -r --arg id "$api_id" '.[]|[$id,.username,.access_level]|@tsv'
+    api owner GET "projects/$id/members/all?per_page=100" | jq -er --arg id "$api_id" -f "$base/project-grants.jq"
 done <projects >observed.unsorted
 LC_ALL=C sort observed.unsorted >observed.grants
 ui=$(jq -er .id ui.project)
@@ -67,6 +69,14 @@ pushes=$(source_sql -c 'SELECT count(*) FROM push_events')
 [[ $(target_sql -c 'SELECT count(*) FROM push_event_payloads') == "$pushes" ]]
 [[ $(target_sql -c 'SELECT count(*) FROM projects') == 4 ]]
 [[ $(target_sql -c 'SELECT count(*) FROM issues') == 3 ]]
+# Check source timestamps after the real restart, independent of receipt fields.
+source_sql -c "SELECT id, to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US') FROM issues ORDER BY id" >issue-times
+target_sql -v issues="$(<issue-map)" <<'SQL' | cmp issue-times -
+SELECT m.source, to_char(i.updated_at,'YYYY-MM-DD HH24:MI:SS.US')
+FROM json_to_recordset(:'issues'::json) m(source bigint, target bigint, project_id bigint, iid bigint)
+JOIN issues i ON i.id=m.target AND i.iid=m.iid AND i.project_id=m.project_id
+ORDER BY m.source;
+SQL
 [[ $(target_sql -c 'SELECT NOT EXISTS (SELECT FROM release_links)') == t ]]
 [[ $(target_sql -c 'SELECT NOT EXISTS (SELECT FROM ci_group_variables)
     AND NOT EXISTS (SELECT FROM ci_variables)

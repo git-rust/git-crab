@@ -188,6 +188,15 @@ fn anonymous_merge_request_detail_hides_the_private_project() {
                "initialize_with_readme":true}),
     );
     let scope = format!("/api/v4/projects/{}", project["id"]);
+    let unknown = format!("{scope}/merge_requests/999999/diffs");
+    let absent = "/api/v4/projects/999999/merge_requests/999999/diffs";
+    for path in [unknown.as_str(), absent] {
+        let hidden = reporter.expect("GET", path, None, 404);
+        assert_eq!(
+            serde_json::from_str::<Value>(&hidden).unwrap(),
+            json!({"message":"404 Project Not Found"})
+        );
+    }
     owner.post(
         &format!("{scope}/members"),
         json!({"user_id":reporter.get("/api/v4/user")["id"],"access_level":20}),
@@ -202,7 +211,24 @@ fn anonymous_merge_request_detail_hides_the_private_project() {
         json!({"title":"Sample change","source_branch":"topic","target_branch":"main"}),
     );
     let detail = format!("{collection}/{}", mr["iid"]);
-    assert_eq!(reporter.get(&detail)["id"], mr["id"]);
+    let stats = format!("{detail}/time_stats");
+    let empty = json!({
+        "time_estimate":0, "total_time_spent":0,
+        "human_time_estimate":null, "human_total_time_spent":null
+    });
+    let check = |response: &Value| {
+        assert_eq!(response["id"], mr["id"]);
+        assert_eq!(response["time_stats"], empty);
+        assert_eq!(reporter.get(&stats), empty);
+    };
+    check(&mr);
+    check(&reporter.get(&detail));
+    reporter.post(&format!("{detail}/notes"), json!({"body":"Checked"}));
+    for event in ["close", "reopen"] {
+        check(&owner.put(&detail, json!({"state_event":event})));
+    }
+    check(&reporter.get(&detail));
+    assert_eq!(request(&base, &stats, &[]).0, 404);
     for (actor, iid) in [(reporter, 999999), (owner, 999998)] {
         let missing = actor.expect("GET", &format!("{collection}/{iid}"), None, 404);
         assert_eq!(
@@ -210,7 +236,16 @@ fn anonymous_merge_request_detail_hides_the_private_project() {
             json!({"message":"404 Not found"})
         );
     }
-    for path in [&scope, &detail] {
+    let diffs = format!("{detail}/diffs");
+    assert_eq!(reporter.get(&diffs)[0]["new_path"], "change");
+    for (actor, iid) in [(reporter, 999999), (reporter, 999999), (owner, 999998)] {
+        let missing = actor.expect("GET", &format!("{collection}/{iid}/diffs"), None, 404);
+        assert_eq!(
+            serde_json::from_str::<Value>(&missing).unwrap(),
+            json!({"message":"404 Not found"})
+        );
+    }
+    for path in [&scope, &detail, &diffs, &unknown] {
         let (status, body) = request(&base, path, &[]);
         assert_eq!(status, 404);
         assert_eq!(
@@ -412,6 +447,16 @@ fn project_merge_request_visibility_controls_direct_and_related_reads() {
         json!([{"status":"FAILED","error":"Missing CI config file","userInitiated":false,"pipeline":null}])
     );
     let target = format!("{collection}/{}", mr["iid"]);
+    let diffs = format!("{target}/diffs");
+    let missing_diffs = format!("{collection}/999999/diffs");
+    assert_eq!(
+        api(None, "GET", &diffs, None, 200)[0]["new_path"],
+        "sample.txt"
+    );
+    assert_eq!(
+        api(None, "GET", &missing_diffs, None, 404),
+        json!({"message":"404 Not found"})
+    );
     let versions = format!("{target}/versions");
     let initial_versions = api(reporter, "GET", &versions, None, 200);
     assert_eq!(initial_versions.as_array().unwrap().len(), 1);
@@ -695,6 +740,7 @@ fn project_merge_request_visibility_controls_direct_and_related_reads() {
     for actor in [None, outsider] {
         api(actor, "GET", &collection, None, 403);
         api(actor, "GET", &target, None, 403);
+        api(actor, "GET", &diffs, None, 403);
         assert!(detail(actor).is_null());
         assert!(
             merge_request_list(&base, actor, json!({"fullPath":full_path}))["mergeRequests"]
@@ -748,6 +794,10 @@ fn project_merge_request_visibility_controls_direct_and_related_reads() {
     );
     api(owner, "GET", &target, None, 403);
     api(owner, "GET", &initial_version, None, 403);
+    for actor in [None, reporter, owner] {
+        api(actor, "GET", &diffs, None, 403);
+        api(actor, "GET", &missing_diffs, None, 403);
+    }
     for path in [
         index.to_owned(),
         web.clone(),

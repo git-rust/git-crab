@@ -20,9 +20,11 @@ in B.
 
 ```sh
 python3 -B tools/e8/test_capacity.py
+python3 -B tools/e8/test_capacity_sample.py
 ```
 
-These tests use generated input and substitute an in-memory E8 result. A
+These tests use generated input, synthetic sampler channels and an in-memory E8 result.
+The shell barrier check needs Bash and jq. No database or container is contacted. A
 slower HTTPS clone in B must fail even when the SSH clone improves. The tests
 also exercise queue drift, idle CPU drift, incomplete counters, a missing
 round, changed candidate, changed input, missing acknowledgments and an
@@ -44,13 +46,58 @@ is no approved objective. Create a fresh record with restricted permissions.
 
 ```sh
 umask 077
-python3 tools/e8/capacity.py --template > "$PRIVATE/capacity.json"
+python3 tools/e8/capacity.py --template > "$PRIVATE/capacity-manual.json"
 ```
 
-Run the [paired driver](exchange.md) with its normal clients and samplers.
-The companion reads observations supplied by the lab. It does not configure
-cgroups, open database sessions, perform conversions or initiate rollback.
-Collect the following additional measurements during that same run.
+### Optional automated window measurements
+
+Set `E8_CAPACITY=1` for the whole [paired run](exchange.md), including both
+rounds. The default E7 and E8 commands retain the original two samplers.
+The [additional observer](capacity_sample.py) runs only in the disposable
+E8 lab. It reads the shared host cgroup and compares the limits inside the
+pinned CE container and on the host before and after each window. It needs
+readable cgroup v2 pressure counters, the local Docker socket at
+`/var/run/docker.sock` and working PostgreSQL statistics on both sides.
+
+```sh
+E8_CAPACITY=1 bash tools/e8/paired.sh
+```
+
+The observer opens one read-only psql session per instance before the E7
+start barrier. CE uses its internal PostgreSQL socket. Forge uses its local
+lab PostgreSQL listener on loopback port 18452. The queries count active clients
+and samples with at least one blocked active client. Each observer connection
+occupies a slot, contributes to `peak_active` and adds work to its server. The database
+byte and deadlock deltas cover only `gitlabhq_production` and `postgres`
+respectively on CE and Forge. The two sides receive each request together.
+The shared boundary timestamps and monotonic clock determine the offsets.
+
+Each window writes a private `capacity-WINDOW.partial.json` under that
+round's `results` directory. Only a completed window with both E7 resource
+files gets the ordinary filename. A lost time slot, failed query, changed
+database statistics epoch, counter decrease or missing field blocks
+collection. Inspect `failed_at`, incomplete fields and `lost_samples` in
+private diagnostics. An interrupted workload retains partial observations
+even when the probes themselves succeeded.
+
+After filling the host and recovery sections of `capacity-manual.json`,
+assemble the record from all four windows. Keep its candidate, input digest
+and round fields blank for the collector. It checks each window against the
+candidate and exact CE and Forge resource files and binds the result to the
+completed round B `final.json`. The intermediate `input.json` predates the
+B measurements. The collector does not evaluate the exchange.
+
+```sh
+python3 -B tools/e8/capacity_sample.py --collect "$E8_LAB" \
+  --record "$PRIVATE/capacity-manual.json" > "$PRIVATE/capacity.json"
+```
+
+### Measurement definitions
+
+Record host details, recovery intervals and the acknowledgment ledger
+manually. With the optional observer disabled, also collect the window
+fields and input identity below and save the complete record as
+`$PRIVATE/capacity.json`.
 
 - In `host`, record the CPU model, installed RAM in bytes, storage type and
   filesystem, and network path and link speed where applicable. Use classes
@@ -60,18 +107,29 @@ Collect the following additional measurements during that same run.
   `cpu.max`, `memory.max` and `cpuset.cpus.effective` strings as
   `cpu_max`, `memory_max` and `cpus` on both sides. Confirm shared
   limits before recording `shared: true`. Both sides must match the E8
-  environment. Count `samples` and record `lost_samples` explicitly.
-- Sample the common cgroup at the E8 boundaries and approximately once a
-  second. Record deltas for `memory.events` fields `oom`, `oom_kill`
+  environment. Record `elapsed_ms` from the shared stop timestamp minus the
+  shared start timestamp. The collector retains this interval from each
+  private window file. If an older record lacks the interval, reassemble
+  it with a fresh template and the original files. Keep the existing host
+  and recovery evidence. Never estimate the interval from a sample count.
+- Sample the common cgroup at the E8 boundaries and every whole second
+  strictly between them. For example, 60000 ms gives 61 samples and
+  60001 ms gives 62 samples. Count `samples` and record `lost_samples`
+  explicitly. Record deltas for `memory.events` fields `oom`, `oom_kill`
   and `high` (as `memory_high`), `cpu.stat` field `nr_throttled`
   (as `cpu_throttled`) and `io.pressure` full-stall total microseconds
   (as `io_full_us`). Reject resets, gaps or missing counters. Shared
   pressure cannot identify which application caused contention.
 - For each PostgreSQL instance, record `max_connections`, peak active
-  client sessions and the count of samples containing blocked sessions
+  client sessions and the count of samples containing blocked active sessions
   from `pg_stat_activity` and `pg_blocking_pids`. Record deltas of
   `temp_bytes` and `deadlocks` from `pg_stat_database` for the tested
   database. Use the same cadence and count successful and lost samples.
+  Set `database_includes_observer` to true for each window that counts
+  the SQL observer as an active session on both sides. The automated
+  collector sets this flag and requires a positive active count at every
+  sample. A manual count that excludes the observer can be zero. A blocked
+  sample always requires at least one active client besides the observer.
 - In `first_ms`, record the first observed offset from the window start
   for each nonzero `cpu_throttled`, `memory_high` and `io_full_us`
   counter. Include `ce.db_full` or `forge.db_full` when sampled active
@@ -93,7 +151,7 @@ Collect the following additional measurements during that same run.
   lowercase hex digests. Empty, duplicate or differing sets fail. Retain
   the raw ledger for review. The comparator cannot detect an operation
   omitted from all three records.
-- Set `input_sha256` to the SHA-256 of the completed round B `input.json`
+- Set `input_sha256` to the SHA-256 of the completed round B `final.json`
   bytes. Copy its `run_id`, `environment.forge.revision` and
   `environment.forge.sha256` into `candidate` as `run_id`, `revision`
   and `binary_sha256`. Keep the template's profile digest unchanged.
@@ -107,11 +165,47 @@ It validates [E7 operation budgets](../../examples/e7/report.rs) and
 It retains nearest-rank p50, p95 and p99, successful throughput, pipeline
 queue p95, CPU, mean and peak PSS, disk and TCP counters, and database
 pressure. The [resource guide](../e7/resources.md) defines the IO boundary.
+
+The evaluator checks each raw `ci.pipeline` row against the
+[client](../e7/ci.sh) contract. For each round and side it requires two
+warm-ups and 20 timed pipelines. Each row must report the integer
+`bytes` in the profile (`ci_payload_bytes`, currently 65,536). Each `queue_ms` must equal the sum of
+the producer and consumer queue times at microsecond precision, even
+when a wrong value would leave the p95 unchanged. It recomputes the three
+nearest-rank queue percentiles independently for each series. Only the
+timed queue p95 enters the comparison.
+
+The cgroup observer and both databases must cover every scheduled slot.
+Their shared interval and the two E7 process intervals must differ by less
+than 100 ms. For each E7 process sampler, `periodic_ms` is the elapsed
+time before waiting at the final barrier. The array `periodic_offsets_ms`
+records the start of each poll from the monotonic clock. Each full second
+of that interval must contain one poll, including client setup. The last
+partial second may contain one poll if it started before the stop signal.
+Only the final boundary snapshot is outside the array. A new capture is
+required for records made before E7 recorded these offsets.
+
+The periodic phase must cover at least 60 seconds at idle. Under load the
+driver waits for both clients after each family. The evaluator sums the
+slower side's elapsed work for each family as a lower bound on that phase.
+It counts API group wall time once per concurrency level.
+
+Both collection and evaluation check the E7 process breakdown for every
+window. Each side must include the runner, edge proxy, registry and TCP
+relay. CE must also include the Omnibus root, SSH forwarder, NGINX, SSH
+daemon, PostgreSQL, Gitaly, Puma and Sidekiq. GitCrab includes the server
+and PostgreSQL. All reported services count toward the totals, including
+additional Omnibus workers. Disk and TCP bytes must sum exactly. CPU time
+and mean PSS must agree with the integer clock ticks and KiB samples after
+E7 rounds down. The simultaneous PSS peak must be at least the largest
+service peak and at most the sum of service peaks. The summary cannot
+reconstruct the timing of short peaks between snapshots.
+
 There is no tolerance for a slower p95, lower throughput, higher queue p95
 or higher idle or load CPU or PSS.
 
 ```sh
-python3 tools/e8/capacity.py --input "$E8_LAB/b/results/input.json" \
+python3 tools/e8/capacity.py --input "$E8_LAB/b/results/final.json" \
   --record "$PRIVATE/capacity.json" --evaluator "$E8_EXE" > "$PRIVATE/capacity-result.json"
 ```
 

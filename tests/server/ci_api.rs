@@ -760,6 +760,51 @@ fn topic_search_and_detail_use_stable_ids_and_visible_project_counts() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_topic_links_show_only_visible_matches() {
+    project("", |owner, reporter, p| {
+        let term = "language/rust+web";
+        let topic = "/explore/projects/topics/language%252Frust%252Bweb";
+        let other = owner.post(
+            "/api/v4/projects",
+            json!({"name":"private-match","visibility":"private","topics":[term]}),
+        );
+        let other_id = other["id"].as_i64().unwrap();
+        reporter.expect("GET", topic, None, 404);
+        let topics = json!(["ab", "cde", "fgh", term, "untrusted <tag> & value"]);
+        owner.put(p, json!({"topics":topics}));
+        let overview = reporter.expect("GET", "/owner/gate", None, 200);
+        assert!(overview.contains(r#"data-testid="project_topic_list""#));
+        assert!(overview.contains(r#"aria-label="Show 2 more""#));
+        assert!(overview.contains(&format!(r#"href="{topic}""#)));
+        assert!(overview.contains(r#"title="untrusted &lt;tag&gt; &amp; value""#));
+        assert!(!overview.contains("untrusted <tag>"));
+        let visible = reporter.expect("GET", topic, None, 200);
+        assert!(visible.contains("Projects with this topic"));
+        assert!(visible.contains(r#"href="/owner/gate""#));
+        assert!(!visible.contains("private-match"));
+        let both = owner.expect("GET", topic, None, 200);
+        assert!(both.contains(r#"href="/owner/private-match""#));
+        assert!(both.contains(r#"href="/owner/gate""#));
+        let filtered = owner.expect("GET", &format!("{topic}?name=gate"), None, 200);
+        assert!(filtered.contains(r#"href="/owner/gate""#));
+        assert!(!filtered.contains("private-match"));
+        let short = owner.expect("GET", &format!("{topic}?name=ga"), None, 200);
+        assert!(short.contains("Enter at least three characters"));
+        owner.expect("GET", &format!("{topic}?page=0"), None, 400);
+        let user = reporter.get("/api/v4/user");
+        owner.expect("DELETE", &format!("{p}/members/{}", user["id"]), None, 204);
+        reporter.expect("GET", topic, None, 404);
+        owner.put(p, json!({"topics":[]}));
+        owner.put(
+            &format!("/api/v4/projects/{other_id}"),
+            json!({"topics":[]}),
+        );
+        owner.expect("GET", topic, None, 404);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn feature_flags_settings_enforce_current_role_and_privileged_changes() {
     project("", |owner, member, p| {
         let path = format!("{p}/feature_flags_settings");
@@ -949,5 +994,72 @@ fn feature_flags_restrict_audience_links_and_rollback_invalid_edits() {
         assert_eq!(saved["strategies"].as_array().unwrap().len(), 1);
         assert_eq!(saved["strategies"][0]["name"], "gradualRolloutUserId");
         owner.expect("DELETE", &users, None, 204);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn feature_flags_validate_encoded_parameters_before_saving_strategies() {
+    project("", |owner, reader, p| {
+        let flags = format!("{p}/feature_flags");
+        let item = format!("{flags}/targeted");
+        let duplicate = r#"{"userIds":"red","userIds":"blue"}"#;
+        let create = |params: &str| json!({"name":"targeted","strategies":[{"name":"userWithId","parameters":params}]});
+        reader.expect("POST", &flags, Some(create(duplicate)), 403);
+        owner.expect("POST", &flags, Some(create(duplicate)), 400);
+        assert_eq!(owner.get(&flags), json!([]));
+        let users = json!({"userIds":"red,blue"});
+        let saved = owner.post(&flags, create(&users.to_string()));
+        let strategy = &saved["strategies"][0];
+        assert_eq!(strategy["parameters"], users);
+
+        let update = |params: &str| json!({"active":false,"strategies":[{"id":strategy["id"],"parameters":params}]});
+        reader.expect("PUT", &item, Some(update(duplicate)), 403);
+        for params in [duplicate, r#"{"userIds":"red,red"}"#, r#"{"userIds":[]}"#] {
+            owner.expect("PUT", &item, Some(update(params)), 400);
+            assert_eq!(owner.get(&item), saved);
+        }
+
+        let edited = owner.put(&item, update(r#"{"userIds":"blue"}"#));
+        assert_eq!(edited["active"], false);
+        assert_eq!(
+            edited["strategies"][0]["parameters"],
+            json!({"userIds":"blue"})
+        );
+        let retry = owner.put(&item, json!({"strategies":[{"id":strategy["id"]}]}));
+        assert_eq!(retry["strategies"], edited["strategies"]);
+        assert_eq!(owner.get(&item), retry);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn feature_flags_accept_rack_forms_with_encoded_parameters() {
+    project("", |owner, _, p| {
+        let flags = format!("{p}/feature_flags");
+        let params = json!({"groupId":"beta","percentage":"20"});
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("name", "targeted")
+            .append_pair("strategies[][name]", "gradualRolloutUserId")
+            .append_pair("strategies[][parameters]", &params.to_string())
+            .finish();
+        let (status, body) = super::request(
+            owner.base,
+            &flags,
+            &["--header", &owner.user.private, "--data-raw", &form],
+        );
+        assert_eq!(status, 201);
+        let saved: Value = serde_json::from_str(&body).unwrap();
+        let strategy = &saved["strategies"][0];
+        assert_eq!(strategy["parameters"], params);
+
+        let item = format!("{flags}/targeted");
+        let edit = json!({"id":strategy["id"],"name":"default"});
+        owner.expect("PUT", &item, Some(json!({"strategies":[edit]})), 400);
+        assert_eq!(owner.get(&item), saved);
+        let reset = json!({"id":strategy["id"],"name":"default","parameters":"{}"});
+        let updated = owner.put(&item, json!({"strategies":[reset]}));
+        assert_eq!(updated["strategies"][0]["parameters"], json!({}));
+        assert_eq!(owner.get(&item), updated);
     });
 }

@@ -1178,3 +1178,6 @@ fn a_member_kept_blocked_on_the_target_can_be_accepted_on_every_run() {
 
 #[path = "run_migration/stores.rs"]
 mod stores;
+
+#[path = "run_migration/graph.rs"]
+mod graph;

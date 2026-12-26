@@ -11,7 +11,7 @@ mod support;
 pub(crate) use capture::{Store, StoredFile, sha256};
 pub(crate) use inventory::{Namespace, NamespaceType};
 pub(crate) use manifest::FORMAT_VERSION;
-pub(crate) use support::Support;
+pub(crate) use support::{Support, classify};
 
 use crate::import_inventory::SIZE_LIMIT as MANIFEST_LIMIT;
 use anyhow::{Context, Result, ensure};

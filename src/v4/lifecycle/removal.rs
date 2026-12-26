@@ -128,12 +128,16 @@ async fn sweep(app: &App) -> WebResult<()> {
 
 pub(crate) async fn worker(app: App) {
     loop {
+        let mut healthy = true;
         if let Err(e) = groups::purge_due(&app).await {
+            healthy = false;
             eprintln!("Group removal deferred: {}", e.1);
         }
         if let Err(e) = sweep(&app).await {
+            healthy = false;
             eprintln!("Project removal deferred: {}", e.1);
         }
+        app.probe.workers.removal.record(healthy);
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }

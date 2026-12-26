@@ -38,6 +38,34 @@ fn remove(api: Api<'_>, path: &str, item: &str) {
 
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl"]
+fn api_failure_keeps_fixture_data_out_of_diagnostics() {
+    with_project(|owner, other, project| {
+        let issue = owner.post(
+            &format!("{project}/issues"),
+            json!({"title":"dummy-body-value"}),
+        );
+        let path = format!(
+            "{project}/issues/{}?fixture=dummy-query-value",
+            issue["iid"]
+        );
+        other.expect("GET", &path, None, 404);
+        assert!(owner.get(&path)["title"] == "dummy-body-value");
+
+        let Err(failure) = std::panic::catch_unwind(|| owner.expect("GET", &path, None, 404))
+        else {
+            panic!("a mismatched HTTP status must fail the fixture");
+        };
+        let message = failure.downcast_ref::<String>().unwrap();
+        assert!(message.contains("expected HTTP 404"));
+        assert!(message.contains("received HTTP 200"));
+        assert!(!message.contains(project));
+        assert!(!message.contains("dummy-query-value"));
+        assert!(!message.contains("dummy-body-value"));
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
 fn issue_comment_reactions_follow_the_parent_and_internal_note_permissions() {
     with_project(|owner, other, project| {
         let issues = format!("{project}/issues");

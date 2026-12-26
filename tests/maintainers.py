@@ -22,7 +22,8 @@ def exercise(root, env):
             group.members.create({"user_id":ids["maint"],"access_level":40})
             project=gl["maint"].projects.create({"name":"shared","namespace_id":group.id,"initialize_with_readme":True})
             prefix=f"/projects/{project.id}"
-            assert project.permissions["group_access"]["access_level"]==40
+            assert "permissions" not in project.attributes
+            assert gl["maint"].projects.get(project.id).permissions["group_access"]["access_level"]==40
             assert api(f"/groups/{group.id}/members","maint","POST",{"user_id":ids["reader"],"access_level":50})[0]==403
             assert api("/groups","maint","POST",{"name":"Sub","path":"sub","parent_id":group.id})[0]==403
             assert api(prefix+"/members","maint","POST",{"username":"reader","access_level":50})[0]==400
@@ -57,8 +58,15 @@ def exercise(root, env):
             mr=gl["writer"].projects.get(project.id).mergerequests.create({"title":"Feature","source_branch":"feature","target_branch":"main"})
             managed=project.mergerequests.get(mr.iid)
             managed.title="Maintainer edit";managed.save()
-            managed.merge(sha=managed.sha)
-            assert git("ls-remote","origin","main").stdout.split()[0].decode()==managed.sha
+            source=git("rev-parse","HEAD").stdout.decode().strip()
+            target=git("rev-parse","refs/heads/main").stdout.decode().strip()
+            assert project.merge_method=="merge" and managed.sha==source
+            managed.merge(sha=source)
+            saved=project.mergerequests.get(mr.iid)
+            assert saved.state=="merged" and saved.sha==source
+            assert git("ls-remote","origin","refs/heads/main").stdout.split()[0].decode()==saved.merge_commit_sha
+            git("fetch","origin","main")
+            assert git("show","-s","--format=%P",saved.merge_commit_sha).stdout.decode().split()==[target,source]
             assert api(f"/groups/{group.id}","maint","PUT",{"project_creation_level":"developer"})[0]==403
             owner_group=gl["owner"].groups.get(group.id)
             assert owner_group.project_creation_level=="maintainer" and owner_group.subgroup_creation_level=="owner"
@@ -70,7 +78,7 @@ def exercise(root, env):
             child=gl["maint"].groups.create({"path":"owned","name":"Owned","parent_id":group.id})
             assert child.members.get(ids["maint"]).access_level==50
             assert api(f"/groups/{group.id}","owner","PUT",{"subgroup_creation_level":"developer"})[0]==400
-            group.members.get(ids["maint"]).delete()
+            group.members.get(ids["maint"]).delete(query_parameters={"skip_subresources":"true"})
             assert gl["maint"].groups.get(child.id).access_level==50
             assert gl["maint"].projects.create({"name":"still-owned","namespace_id":child.id}).namespace["id"]==child.id
             assert api(prefix,"maint")[0]==404 and git("ls-remote","origin",check=False).returncode

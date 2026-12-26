@@ -653,7 +653,12 @@ async fn cleanup(db: &PgPool) -> Result<(), sqlx::Error> {
 
 pub(crate) async fn cleanup_worker(app: App) {
     loop {
-        if let Err(error) = cleanup(&app.db).await {
+        if let Err(error) = app
+            .probe
+            .workers
+            .package_cleanup
+            .observe(cleanup(&app.db).await)
+        {
             eprintln!("package registry cleanup: {error}");
         }
         tokio::time::sleep(Duration::from_secs(60)).await;

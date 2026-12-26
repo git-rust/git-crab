@@ -172,7 +172,19 @@ impl Source {
         }) {
             self.verify(file)?;
         }
-        for id in self.projects.keys() {
+        for (id, project) in &self.projects {
+            // The execution plan and remaining-work report both use support. A
+            // missing or edited classification must never silently omit history.
+            for name in ["lfs_objects", "wiki", "snippets"] {
+                let expected = project
+                    .records
+                    .get(name)
+                    .map(|&count| crate::migration_plan::classify(name, count).0);
+                ensure!(
+                    project.support.get(name).copied() == expected,
+                    "repository stage {name} disagrees with the approved counts for project {id}"
+                );
+            }
             let path = format!("projects/{id}/lfs");
             if self.has_directory(&path) {
                 self.directory(&path)?;

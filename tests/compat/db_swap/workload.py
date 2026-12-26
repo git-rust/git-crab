@@ -86,6 +86,10 @@ def accounts(client, ids, phase):
 
 
 def project(client, ids, phase):
+    def ci_disabled(row):
+        return row.get("builds_access_level") == "disabled" and row.get("jobs_enabled") is False
+
+    creation_ok = True
     if phase == "seed":
         created = record(client, "groups.create", "POST", "/groups", expect=(201,),
                          body={"name": GROUP, "path": GROUP, "visibility": "private"})
@@ -112,30 +116,45 @@ def project(client, ids, phase):
             "auto_devops_enabled": False, "builds_access_level": "disabled",
         })
         identity(client, ids, phase, "projects.id", created.get("id"))
+        creation_ok = ci_disabled(created)
     path = "/projects/" + quote(FULL_PATH, safe="")
     detail = record(client, "projects.read", "GET", path)
     pid = detail.get("id")
     valid = (positive(pid) and pid == ids.get("projects.id") and detail.get("visibility") == "private"
              and detail.get("path_with_namespace") == FULL_PATH)
     client.check("projects.private", valid)
-    client.check("projects.ci.disabled", detail.get("builds_access_level") == "disabled")
+    disabled = creation_ok and ci_disabled(detail)
     client.api("projects.anonymous", "GET", path, actor="guest", expect=(404,))
-    if not valid or detail.get("builds_access_level") != "disabled":
+    if not valid or not disabled:
+        client.check("projects.ci.disabled", disabled)
         return None
     root = f"/projects/{pid}"
-    uid = ids.get("auth.reader")
+    uid, owner = ids.get("auth.reader"), ids.get("auth.owner")
+
+    def granted_by_owner(member):
+        creator = member.get("created_by")
+        return (positive(owner) and positive(uid) and uid != owner
+                and member.get("id") == uid and member.get("access_level") == 20
+                and isinstance(creator, dict) and positive(creator.get("id")) and creator["id"] == owner
+                and creator.get("username") == client.user and "email" not in creator and "is_admin" not in creator)
+
     if phase == "seed":
         client.api("projects.outsider", "GET", root, actor="reader", expect=(404,))
         client.api("issues.outsider", "POST", root + "/issues", actor="reader",
                    body={"title": "Denied"}, expect=(404,))
-        if positive(uid) and uid != ids.get("auth.owner"):
-            client.api("projects.grant", "POST", root + "/members", expect=(201,),
-                       body={"user_id": uid, "access_level": 20})
+        if positive(uid) and uid != owner:
+            granted = record(client, "projects.grant", "POST", root + "/members", expect=(201,),
+                             body={"user_id": uid, "access_level": 20})
+            client.check("projects.grant.creator", granted_by_owner(granted))
         else:
             client.skip("projects.grant", "Missing distinct reader ID")
     _, members = client.api("projects.members", "GET", root + "/members/all")
-    client.check("projects.reporter", positive(uid) and any(
-        m.get("id") == uid and m.get("access_level") == 20 for m in rows(members)))
+    reporters = [m for m in rows(members) if m.get("id") == uid]
+    inherited = [m for m in rows(members) if m.get("id") == owner]
+    client.check("projects.reporter", positive(uid) and len(reporters) == 1 and reporters[0].get("access_level") == 20)
+    client.check("projects.reporter.creator", len(reporters) == 1 and granted_by_owner(reporters[0]))
+    client.check("projects.owner.inherited", positive(owner) and len(inherited) == 1
+                 and inherited[0].get("access_level") == 50 and "created_by" not in inherited[0])
     reader = record(client, "projects.allowed", "GET", root, actor="reader")
     client.check("projects.reader.id", reader.get("id") == pid)
     client.api("projects.denied", "PUT", root, actor="reader", expect=(403,),
@@ -143,7 +162,9 @@ def project(client, ids, phase):
     repeated = record(client, "projects.repeat", "GET", root)
     client.check("projects.unchanged", repeated.get("id") == pid
                  and repeated.get("description") == detail.get("description") == DESCRIPTION)
-    return root
+    disabled = ci_disabled(reader) and ci_disabled(repeated)
+    client.check("projects.ci.disabled", disabled)
+    return root if disabled else None
 
 
 def notes(client, ids, phase, key, path):
@@ -215,6 +236,8 @@ def issues(client, ids, phase, root):
     iid = new.get("iid")
     if phase == "seed":
         identity(client, ids, phase, "issues.second", iid)
+        if positive(new.get("id")):
+            ids["issues.second.id"] = new["id"]
     else:
         client.check("issues.sequence", positive(iid) and positive(ids.get("issues.second"))
                      and iid > ids["issues.second"])
@@ -227,8 +250,12 @@ def issues(client, ids, phase, root):
         if page > len(expected):
             client.check(case + ".empty", result == [])
         else:
-            client.check(case + ".iid", positive(number) and len(rows(result)) == 1
-                         and result[0].get("iid") == number)
+            same = positive(number) and len(rows(result)) == 1 and result[0].get("iid") == number
+            if page == 2:
+                # The original issue must retain its database ID as well as its project IID.
+                same = (same and positive(result[0].get("id"))
+                        and result[0]["id"] == ids.get("issues.second.id"))
+            client.check(case + ".iid", same)
 
 
 def run(client, workdir, phase):

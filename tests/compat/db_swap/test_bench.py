@@ -31,6 +31,32 @@ class Orchestration(unittest.TestCase):
             'while executing migration 1: error returned from database: relation "projects" already exists',
         ]))
 
+    def test_missing_column_is_not_a_missing_table(self):
+        missing = 'column "author_id" of relation "issues" does not exist'
+        table = 'relation "issues" does not exist'
+        self.assertEqual(exchange.signatures("ERROR: "+missing), [missing])
+        self.assertEqual(exchange.signatures(missing+"\nERROR: "+table), [missing, table])
+
+    def test_constraint_errors_omit_data_and_sql(self):
+        log = rb"""ERROR: null value in column \"title\" of relation \"issues\" violates not-null constraint
+        DETAIL: Failing row contains (1, never-return-this, null).
+        ERROR: duplicate key value violates unique constraint "issues_pkey"
+        DETAIL: Key (id)=(never-return-this) already exists.
+        STATEMENT: INSERT INTO issues VALUES (1, 'never-return-this', NULL);
+        """
+        self.assertEqual(exchange.signatures(log), [
+            'duplicate key value violates unique constraint "issues_pkey"',
+            'null value in column "title" of relation "issues" violates not-null constraint',
+        ])
+
+    def test_reject_unsafe_or_oversized_postgres_identifiers(self):
+        for name in ("unsafe value", "x"*64):
+            with self.subTest(name=name):
+                self.assertEqual(exchange.signatures(
+                    f'column "{name}" of relation "issues" does not exist\n'
+                    f'null value in column "title" of relation "{name}" violates not-null constraint\n'
+                    f'duplicate key value violates unique constraint "{name}"'), [])
+
     def test_refuse_foreign_container_and_nonlocal_connections(self):
         instance = lab.Lab()
         instance.cid = "a"*64

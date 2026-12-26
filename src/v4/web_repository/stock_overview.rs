@@ -104,19 +104,7 @@ pub(super) async fn build(
 {read_more}</span></button></div></div></div>"#
         );
     }
-    let mut topics = String::new();
-    if let Some(items) = meta["topics"].as_array().filter(|items| !items.is_empty()) {
-        topics.push_str(r#"<div class="gl-mb-5"><ul class="gl-flex gl-flex-wrap gl-gap-2 gl-list-none gl-p-0">"#);
-        for topic in items.iter().filter_map(|item| item.as_str()) {
-            write!(
-                topics,
-                r#"<li class="gl-badge badge badge-pill badge-muted">{}</li>"#,
-                escape(topic)
-            )
-            .expect("writing HTML to a String");
-        }
-        topics.push_str("</ul></div>");
-    }
+    let topics = crate::v4::topics::web::links(&meta["topics"], lang);
     let branches = format!("{}/-/branches", root.path());
     let tags = format!("{}/-/tags", root.path());
     let history = with_path(
@@ -145,33 +133,17 @@ pub(super) async fn build(
         ("branch", branches.as_str(), labels[1]),
         ("label", tags.as_str(), labels[2]),
     ]) {
-        let form = if lang == "ru" && (11..=14).contains(&(count % 100)) {
-            2
-        } else if (if lang == "ru" { count % 10 } else { count }) == 1 {
-            0
-        } else if lang == "ru" && (2..=4).contains(&(count % 10)) {
-            1
-        } else {
-            2
-        };
-        write!(
-            entries,
-            r#"<li class="nav-item gl-leading-1"><a class="nav-link stat-link !gl-px-0 !gl-pb-2" href="{}">{}<strong class="project-stat-value">{count}</strong> {}</a></li>"#,
-            escape(path),
-            sprite(icon, "gl-fill-icon-subtle gl-mr-3"),
-            words[form],
-        )
-        .expect("writing HTML to a String");
+        statistic(&mut entries, lang, count, icon, path, words);
     }
     let sidebar::Sidebar {
         languages,
-        storage,
+        extra_stats,
         buttons,
     } = details;
     let statistics = if can_read && !empty {
         format!(
             r#"<div class="project-page-sidebar-block gl-py-4 gl-border-b gl-border-b-subtle">
-<nav class="project-stats"><ul class="nav gl-gap-y-2 gl-gap-x-5">{entries}{storage}</ul></nav></div>
+<nav class="project-stats"><ul class="nav gl-gap-y-2 gl-gap-x-5">{entries}{extra_stats}</ul></nav></div>
 "#
         )
     } else {
@@ -330,6 +302,39 @@ git push --set-upstream origin {branch}</pre>"#,
         .unwrap();
     }
     Ok(body)
+}
+
+fn statistic(
+    entries: &mut String,
+    lang: &str,
+    count: usize,
+    icon: &str,
+    path: &str,
+    words: [&str; 3],
+) {
+    let form = if lang == "ru" && (11..=14).contains(&(count % 100)) {
+        2
+    } else if (if lang == "ru" { count % 10 } else { count }) == 1 {
+        0
+    } else if lang == "ru" && (2..=4).contains(&(count % 10)) {
+        1
+    } else {
+        2
+    };
+    let mut count = count.to_string();
+    let mut split = count.len();
+    while split > 3 {
+        split -= 3;
+        count.insert(split, if lang == "ru" { '\u{a0}' } else { ',' });
+    }
+    write!(
+        entries,
+        r#"<li class="nav-item gl-leading-1"><a class="nav-link stat-link !gl-px-0 !gl-pb-2" href="{}">{}<strong class="project-stat-value">{count}</strong> {}</a></li>"#,
+        escape(path),
+        sprite(icon, "gl-fill-icon-subtle gl-mr-3"),
+        words[form],
+    )
+    .expect("writing HTML to a String");
 }
 
 async fn statistics(repo: &Repo, project: &Project) -> WebResult<[usize; 3]> {

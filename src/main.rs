@@ -81,6 +81,8 @@ struct Args {
 enum Command {
     /// Freeze, validate or explicitly resume an isolated instance.
     Cutover(cutover::Options),
+    /// Inspect maintenance and durable freeze state, even during a restore.
+    WorkerStatus,
     /// Create an account and print its new token once.
     CreateUser { username: String },
     /// Grant instance administration to an existing account. Requires operator database access.
@@ -310,7 +312,8 @@ impl Command {
             Self::AuditProjectExport(_) | Self::CheckLfs { .. } | Self::Cutover(_) => {
                 RequireCurrent
             }
-            Self::Backup { .. }
+            Self::WorkerStatus
+            | Self::Backup { .. }
             | Self::Restore { .. }
             | Self::VerifyBackup { .. }
             | Self::VerifyCeAssets { .. }
@@ -499,6 +502,9 @@ async fn run() -> Result<()> {
         .await
         .context("connect to PostgreSQL")?;
     let schema_access = args.command.schema_access();
+    if matches!(&args.command, Command::WorkerStatus) {
+        return health::phase::report(&db).await;
+    }
     if let Command::AuditProjectExport(options) = args.command {
         schema::prepare(&db, schema_access).await?;
         return import_inventory::run(&db, options).await;
@@ -519,6 +525,22 @@ async fn run() -> Result<()> {
         );
     let rotation = matches!(&args.command, Command::RotateCiVariableKey { .. });
     let mut lease = backup::lease(&db, maintenance || offline_import || rotation).await?;
+    // Label only the dedicated connection, which closes with the lease.
+    let phase = match &args.command {
+        Command::Serve { .. } => Some("gitcrab:serve"),
+        Command::Cutover(options) => Some(options.lease_name()),
+        Command::Backup { .. } => Some("gitcrab:backup"),
+        Command::Restore { .. } => Some("gitcrab:restore"),
+        _ if offline_import => Some("gitcrab:import"),
+        _ if rotation => Some("gitcrab:key-rotation"),
+        _ => None,
+    };
+    if let Some(phase) = phase {
+        sqlx::query("SELECT set_config('application_name',$1,false)")
+            .bind(phase)
+            .execute(&mut *lease)
+            .await?;
+    }
     // Check under the same lease as migration and startup. A frozen database
     // must not run even startup recovery, a pending migration or a CLI write.
     if schema_access == schema::Access::Migrate || matches!(&args.command, Command::Restore { .. })
@@ -668,7 +690,7 @@ async fn run() -> Result<()> {
                 ssh_info: endpoint.as_ref().map(|e| e.info.clone()),
                 db,
                 repos: Arc::new(repos.canonicalize()?),
-                transfers: Arc::new(Semaphore::new(8)),
+                transfers: Arc::new(Semaphore::new(health::workers::TRANSFER_LIMIT)),
                 max_git_request_bytes,
             };
             default_branch::recover(&state).await?;
@@ -680,6 +702,7 @@ async fn run() -> Result<()> {
             let job_expirations = v4::ci_worker(state.clone());
             let delayed_jobs = ci::delayed::worker(state.clone());
             push_events::recover(&state).await?;
+            let worker_health = state.probe.workers.clone();
             let pushes = push_events::worker(state.clone());
             let rebases = v4::rebase::worker(state.clone());
             let housekeeping = v4::housekeeping::worker(state.clone());
@@ -980,7 +1003,7 @@ async fn run() -> Result<()> {
                 ()=expirations=>unreachable!(),
                 ()=job_expirations=>unreachable!(),
                 ()=delayed_jobs=>unreachable!(),
-                result=backup::monitor_lease(&mut lease)=>result?,
+                result=backup::monitor_lease(&mut lease,&worker_health.lease)=>result?,
             }
         }
         import => run_import(&db, import).await?,

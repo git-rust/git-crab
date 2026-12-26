@@ -609,18 +609,24 @@ pub(crate) async fn worker(app: App) {
     ));
     let db = &app.db;
     loop {
+        let mut healthy = true;
         if let Err(err) = expire(db).await {
+            healthy = false;
             eprintln!("CI expiration failed: {}", err.1);
         }
         if let Err(err) = artifacts::expire_archives(db).await {
+            healthy = false;
             eprintln!("CI artifact expiration failed: {}", err.1);
         }
         if let Err(err) = super::pipelines::test_reports::history::expire(db).await {
+            healthy = false;
             eprintln!("CI JUnit history expiration failed: {}", err.1);
         }
         if let Err(err) = super::environments::expire(&app).await {
+            healthy = false;
             eprintln!("CI environment expiration failed: {}", err.1);
         }
+        app.probe.workers.ci.record(healthy);
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
     }
 }

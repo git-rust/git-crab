@@ -32,7 +32,7 @@ async def main():
     subprocess.run(
         [
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-            "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+            "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1,DNS:rehearsal.example.invalid",
             "-keyout", "key.pem", "-out", "cert.pem",
         ],
         check=True,

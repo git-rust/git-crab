@@ -234,15 +234,20 @@ pub(crate) async fn worker(app: App) {
         )
         .fetch_all(&app.db)
         .await;
+        let mut healthy = true;
         match next {
             Ok(requests) => {
                 for (id, project, actor) in requests {
                     if let Err(error) = run(&app, id, project, actor).await {
+                        healthy = false;
                         eprintln!("Merge request pipeline request {id}: {}", error.1);
                     }
                 }
             }
-            Err(error) => eprintln!("Merge request pipeline requests: {error}"),
+            Err(error) => {
+                healthy = false;
+                eprintln!("Merge request pipeline requests: {error}");
+            }
         }
         if last_pruned.elapsed() >= Duration::from_secs(60) {
             if let Err(error) = sqlx::query(
@@ -252,10 +257,12 @@ pub(crate) async fn worker(app: App) {
             .execute(&app.db)
             .await
             {
+                healthy = false;
                 eprintln!("Expire merge request pipeline requests: {error}");
             }
             last_pruned = Instant::now();
         }
+        app.probe.workers.ci_merge_request.record(healthy);
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }

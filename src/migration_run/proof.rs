@@ -290,15 +290,33 @@ impl Run<'_> {
 }
 
 async fn verify_git(repo: &Path, tip: &str) -> Result<()> {
-    let output = git()
+    // Wiki and snippet imports publish a single branch named main. A detached
+    // HEAD or extra public refs can pass both rev-parse main and strict fsck.
+    let head = git()
         .arg("--git-dir")
         .arg(repo)
-        .args(["rev-parse", "refs/heads/main"])
+        .args(["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])
         .output()
         .await?;
     ensure!(
-        output.status.success() && std::str::from_utf8(&output.stdout)?.trim() == tip,
-        "imported repository tip changed"
+        head.status.success() && head.stdout == b"refs/heads/main\n",
+        "imported repository HEAD changed"
+    );
+    let refs = git()
+        .arg("--git-dir")
+        .arg(repo)
+        .args([
+            "for-each-ref",
+            "--count=2",
+            "--format=%(objectname) %(refname)",
+            "refs/heads/",
+            "refs/tags/",
+        ])
+        .output()
+        .await?;
+    ensure!(
+        refs.status.success() && refs.stdout == format!("{tip} refs/heads/main\n").as_bytes(),
+        "imported repository refs changed"
     );
     crate::import::verify_objects(repo, "verify imported repository objects").await
 }

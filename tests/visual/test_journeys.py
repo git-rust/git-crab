@@ -3,14 +3,24 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error, sync_playwright
 
+from capture import context, launch, restrict_network
+from fixture import api
 from journeys import flow
 
 
 class SlowDocument(BaseHTTPRequestHandler):
     def do_GET(self):
+        if getattr(self.server, 'redirect', None):
+            self.send_response(302)
+            self.send_header('Location', self.server.redirect)
+            self.end_headers()
+            return
+        if self.path == '/target':
+            self.server.reached = True
         if self.path == '/slow.js':
             time.sleep(0.65)
             content, kind = b'// parser blocked', 'application/javascript'
@@ -30,6 +40,36 @@ class SlowDocument(BaseHTTPRequestHandler):
 
 
 class JourneyNavigation(unittest.TestCase):
+    def test_local_only_blocks_redirect_before_it_reaches_the_other_origin(self):
+        with ThreadingHTTPServer(('127.0.0.1', 0), SlowDocument) as source, \
+                ThreadingHTTPServer(('127.0.0.1', 0), SlowDocument) as other, sync_playwright() as pw:
+            other.reached = False
+            source.redirect = f'http://127.0.0.1:{other.server_port}/target'
+            base = f'http://127.0.0.1:{source.server_port}'
+            for server in (source, other):
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+            try:
+                with self.assertRaises(HTTPError) as error:
+                    api({'base': base, 'token': 'synthetic', 'no_redirects': True}, '/user')
+                self.assertEqual(error.exception.code, 302)
+                browser = launch(pw, base, True)
+                ctx = context(browser, 'mobile', True)
+                blocked = set()
+                restrict_network(ctx, base, blocked)
+                page = ctx.new_page()
+                with self.assertRaises(Error):
+                    page.goto(base, timeout=5000)
+                self.assertIn(('http', '127.0.0.1', other.server_port), blocked)
+                self.assertFalse(other.reached)
+                page.close()
+                source.redirect = None
+                self.assertEqual(ctx.new_page().goto(base).status, 200)
+                browser.close()
+            finally:
+                for server in (source, other):
+                    server.shutdown()
+
     def test_slow_document_and_missing_marker(self):
         with ThreadingHTTPServer(('127.0.0.1', 0), SlowDocument) as server, sync_playwright() as pw:
             base = f'http://127.0.0.1:{server.server_port}'

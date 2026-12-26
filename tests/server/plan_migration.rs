@@ -591,6 +591,43 @@ fn manifest_follows_the_published_schema() {
 }
 
 impl Snapshot {
+    // Re-approving edited JSON must not substitute for inspecting the frozen inputs.
+    fn reject_edited(&self, manifest: &Value) -> String {
+        let root = self.root.path();
+        let content = manifest.to_string();
+        fs::write(root.join("edited.json"), &content).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_forge-server"))
+            .current_dir(root)
+            .env_remove("DATABASE_URL")
+            .args([
+                "run-migration",
+                "--plan",
+                "--manifest",
+                "edited.json",
+                "--snapshot",
+                ".",
+            ])
+            .args(["--approved-sha256", &sha256(content.as_bytes())])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    }
+
+    fn check_stage_selection(&self, manifest: &Value, kind: &str) {
+        let mut edited = manifest.clone();
+        let support = &mut edited["projects"][0]["support"];
+        assert_eq!(support[kind], "supported");
+        support[kind] = json!("absent");
+        let reason = format!("repository stage {kind}");
+        assert!(self.reject_edited(&edited).contains(&reason));
+        edited["projects"][0]["support"]
+            .as_object_mut()
+            .unwrap()
+            .remove(kind);
+        assert!(self.reject_edited(&edited).contains(&reason));
+    }
+
     fn record(&mut self, kind: &str, path: &str) {
         let bytes = fs::read(self.root.path().join(path)).unwrap();
         let entry = self.entry(kind);
@@ -663,31 +700,19 @@ fn checks_public_history_and_project_local_lfs_before_opening_a_target() {
     assert_eq!(graph["reachable_objects"], 6);
     assert_eq!(graph["lfs"][&oid], json!(11));
 
-    // Re-approving edited JSON must not substitute for inspecting the frozen inputs.
-    let verify = |manifest: &Value| {
-        let content = manifest.to_string();
-        fs::write(root.join("edited.json"), &content).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_forge-server"))
-            .current_dir(&root)
-            .env_remove("DATABASE_URL")
-            .args([
-                "run-migration",
-                "--plan",
-                "--manifest",
-                "edited.json",
-                "--snapshot",
-                ".",
-            ])
-            .args(["--approved-sha256", &sha256(content.as_bytes())])
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        String::from_utf8(output.stderr).unwrap()
-    };
+    snapshot.check_stage_selection(&manifest, "lfs_objects");
     manifest["repositories"][0]["default_branch"] = json!("main");
-    assert!(verify(&manifest).contains("repository graph"));
+    assert!(
+        snapshot
+            .reject_edited(&manifest)
+            .contains("repository graph")
+    );
     manifest["repositories"] = json!([]);
-    assert!(verify(&manifest).contains("repository graph"));
+    assert!(
+        snapshot
+            .reject_edited(&manifest)
+            .contains("repository graph")
+    );
 
     fs::write(root.join(&object), b"wrong bytes").unwrap();
     snapshot.record("lfs", &object);
@@ -793,6 +818,8 @@ fn binds_wiki_and_snippet_history_to_exported_project_ids() {
     assert_eq!(graph.len(), 3);
     assert_eq!(graph[1]["kind"], "wiki");
     assert_eq!(graph[2]["kind"], "snippet");
+    snapshot.check_stage_selection(&manifest, "wiki");
+    snapshot.check_stage_selection(&manifest, "snippets");
 
     describe(&mut snapshot, 42, 8);
     assert!(
