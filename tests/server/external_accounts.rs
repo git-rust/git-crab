@@ -511,3 +511,68 @@ fn external_account_import_preserves_visibility_and_rejects_mismatched_mappings(
     api(&visitor, "GET", &tree(&internal_scope), None, 404);
     assert!(!git_read(&internal));
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn current_user_identities_for_local_accounts_only() {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let reader = auth_for(&db, "reader");
+    let operator = auth_for(&db, "operator");
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+
+    // An explicit CE mapping also leaves the original login providers unknown.
+    let mapped = auth_for(&db, "mapped");
+    let source = root.path().join("accounts.ndjson");
+    let aliases = root.path().join("existing.tsv");
+    let row = json!({"id":923,"username":"source","state":"active","user_type":0,"external":false});
+    std::fs::write(&source, format!("{row}\n")).unwrap();
+    std::fs::write(&aliases, "923\tmapped\n").unwrap();
+    checked(
+        db.forge()
+            .args(["import-accounts", "--source-instance", "ce-lab", "--source"])
+            .arg(&source)
+            .arg("--existing")
+            .arg(&aliases),
+    );
+
+    let (_app, base) = serve(db.forge(), root.path());
+    let current =
+        |auth: &tempfile::NamedTempFile| api(&base, "/api/v4/user", auth, "GET", None, 200);
+    for (name, actor) in [
+        ("owner", &owner),
+        ("reader", &reader),
+        ("operator", &operator),
+    ] {
+        let own = current(actor);
+        assert_eq!(own["username"], name);
+        assert_eq!(own.get("identities"), Some(&json!([])));
+    }
+    let imported = current(&mapped);
+    assert_eq!(imported["username"], "mapped");
+    assert!(imported.get("identities").is_none());
+    let id = current(&owner)["id"].as_i64().unwrap();
+    let detail = api(
+        &base,
+        &format!("/api/v4/users/{id}"),
+        &reader,
+        "GET",
+        None,
+        200,
+    );
+    assert_eq!(detail["id"], id);
+    assert!(detail.get("identities").is_none());
+    let directory = api(
+        &base,
+        "/api/v4/users?username=owner",
+        &reader,
+        "GET",
+        None,
+        200,
+    );
+    assert_eq!(directory[0]["id"], id);
+    assert!(directory[0].get("identities").is_none());
+}
