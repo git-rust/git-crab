@@ -770,7 +770,7 @@ fn project_topic_links_show_only_visible_matches() {
         );
         let other_id = other["id"].as_i64().unwrap();
         reporter.expect("GET", topic, None, 404);
-        let topics = json!(["ab","cde","fgh",term,"untrusted <tag> & value"]);
+        let topics = json!(["ab", "cde", "fgh", term, "untrusted <tag> & value"]);
         owner.put(p, json!({"topics":topics}));
         let overview = reporter.expect("GET", "/owner/gate", None, 200);
         assert!(overview.contains(r#"data-testid="project_topic_list""#));
@@ -795,7 +795,10 @@ fn project_topic_links_show_only_visible_matches() {
         owner.expect("DELETE", &format!("{p}/members/{}", user["id"]), None, 204);
         reporter.expect("GET", topic, None, 404);
         owner.put(p, json!({"topics":[]}));
-        owner.put(&format!("/api/v4/projects/{other_id}"), json!({"topics":[]}));
+        owner.put(
+            &format!("/api/v4/projects/{other_id}"),
+            json!({"topics":[]}),
+        );
         owner.expect("GET", topic, None, 404);
     });
 }

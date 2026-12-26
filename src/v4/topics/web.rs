@@ -118,7 +118,10 @@ pub(in crate::v4) async fn page(
     let ru = crate::sessions::page_locale(&headers) == "ru";
     let text = |en, rus| if ru { rus } else { en };
     let projects = if !search.is_empty() && search.chars().count() < 3 {
-        let prompt = text("Enter at least three characters to search", "Введите не менее трёх символов для поиска");
+        let prompt = text(
+            "Enter at least three characters to search",
+            "Введите не менее трёх символов для поиска",
+        );
         format!(r#"<div class="nothing-here-block"><h5>{prompt}</h5></div>"#)
     } else {
         let mut rows: Vec<projects::Project> = sqlx::query_as(&format!(
@@ -146,7 +149,11 @@ pub(in crate::v4) async fn page(
     };
     tx.commit().await.map_err(internal)?;
     let heading = if topic.chars().count() > 50 {
-        format!(r#"<span class="gl-str-truncated has-tooltip" title="{}">{}</span>"#, escape(&topic), truncated(&topic, 50))
+        format!(
+            r#"<span class="gl-str-truncated has-tooltip" title="{}">{}</span>"#,
+            escape(&topic),
+            truncated(&topic, 50)
+        )
     } else {
         escape(&topic)
     };
@@ -161,7 +168,13 @@ pub(in crate::v4) async fn page(
         label = text("Projects with this topic", "Проекты с этой темой"),
         projects = projects,
     );
-    Ok(auxiliary_page(&headers, &topic, &body, actor.is_empty(), ""))
+    Ok(auxiliary_page(
+        &headers,
+        &topic,
+        &body,
+        actor.is_empty(),
+        "",
+    ))
 }
 
 #[cfg(test)]

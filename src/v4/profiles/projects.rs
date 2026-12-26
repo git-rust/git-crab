@@ -91,7 +91,10 @@ pub(in crate::v4) fn render(
             (page.saturating_add(1), "Next", next),
         ] {
             if show {
-                html.push_str(&format!(r#"<li class="page-item"><a class="page-link" href="{}">{label}</a></li>"#,escape(&page_url(number))));
+                html.push_str(&format!(
+                    r#"<li class="page-item"><a class="page-link" href="{}">{label}</a></li>"#,
+                    escape(&page_url(number))
+                ));
             }
         }
         html.push_str("</ul></nav>");
