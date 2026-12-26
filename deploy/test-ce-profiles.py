@@ -195,6 +195,22 @@ class Paired(unittest.TestCase):
             self.assertEqual(valid["matched"], 134)
             self.assertEqual(valid["known_ce_missing_field"], 2)
             self.assertEqual(len(valid["outcomes"]), 136)
+            notes = next(r for r in rows if r["name"] == "workItemNotesByIid" and r["role"] == "owner")
+            page = {"nodes": 3, "startCursor": False, "endCursor": False,
+                    "hasPreviousPage": False, "hasNextPage": False}
+            with patch.dict(notes, status="different", ce={"pagination": [page | {"nodes": 4}]},
+                            forge={"pagination": [page], "error": None, "raw": "PRIVATE_TOKEN"}):
+                result = profiles.comparison(report | {"differences": 1}, env, "a" * 64)
+                self.assertEqual(result["differences"], 1)
+                self.assertEqual(result["outcomes"][rows.index(notes)]["pages"],
+                                 {"ce": page | {"nodes": 4}, "forge": page})
+                self.assertNotIn("PRIVATE_TOKEN", json.dumps(result))
+                for bad in ({"nodes": True}, {"nodes": -1}, {"nodes": 16}, {"raw": "PRIVATE_TOKEN"},
+                            {"endCursor": "PRIVATE_TOKEN"}, {"hasNextPage": 0}):
+                    with patch.dict(notes["forge"], pagination=[page | bad]):
+                        result = profiles.comparison(report | {"differences": 1}, env, "a" * 64)
+                        self.assertEqual(result["outcomes"][rows.index(notes)]["pages"]["forge"], "unconfirmed")
+                        self.assertNotIn("PRIVATE_TOKEN", json.dumps(result))
             with patch.dict(rows[4], status="different", variables={"private": "PRIVATE_TOKEN"},
                             forge={"failure": "unexpected_graphql_errors", "raw": "PRIVATE_TOKEN"}):
                 result = profiles.comparison(report | {"differences": 1}, env, "a" * 64)
@@ -319,6 +335,15 @@ class Paired(unittest.TestCase):
             self.assertNotIn("PRIVATE_TOKEN", json.dumps(summary))
             self.assertEqual(summary["roots"]["subscription"]["missing"], 44)
             self.assertEqual(summary["documents_validated_per_side"], 67)
+            auto = next(i for i, op in enumerate(docs) if op["name"] == "workspaceAutocompleteUsersSearch")
+            reason = "autocomplete_identity_nullability"
+            with patch.dict(docs[auto], ce="invalid", forge="valid", ce_reason=reason):
+                diagnosed = profiles.schema_evidence(report, root)
+                self.assertEqual(diagnosed["outcomes"][auto]["ce_reason"], reason)
+                self.assertFalse(diagnosed["documents_valid"])
+                for bad in ({"ce_reason": "PRIVATE_TOKEN"}, {"ce": "valid"}, {"forge": "invalid"}):
+                    with patch.dict(docs[auto], bad), self.assertRaises(ValueError):
+                        profiles.schema_evidence(report, root)
             for change in ({"ce_sha256": "wrong"}, {"forge_sha256": "wrong"}, {"bundle_sha256": "wrong"},
                            {"operations": docs[:-1]}, {"operations": docs[1:] + docs[:1]}, {"requests_executed": 136}):
                 with self.assertRaises(ValueError):
