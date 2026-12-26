@@ -1,3 +1,5 @@
+pub(super) mod web;
+
 use super::{Pagination, issues, viewer};
 use crate::{
     App,
