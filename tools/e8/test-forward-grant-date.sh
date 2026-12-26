@@ -32,7 +32,9 @@ CREATE TEMP TABLE members(id bigint, source_id bigint, source_type text DEFAULT 
   user_id bigint DEFAULT 7, access_level int DEFAULT 20, state int DEFAULT 0, expires_at date,
   type text DEFAULT 'ProjectMember', requested_at timestamp, invite_token text, invite_email text,
   ldap boolean, override boolean, member_role_id bigint, created_at timestamp);
-INSERT INTO members(id,source_id,created_at) VALUES (1,41,'2019-12-31 23:59:59.123456'),(2,42,NULL);
+INSERT INTO members(id,source_id,created_at,expires_at,requested_at) VALUES
+  (1,41,'2019-12-31 23:59:59.123456',NULL,NULL),
+  (2,42,NULL,'2099-12-31','2020-01-01 01:00:00');
 $2;
 ROLLBACK;
 SQL
@@ -41,6 +43,9 @@ for zone in UTC Asia/Kathmandu; do
     e8_access_snapshot "$root" 41,42 fixture
     expected=2019-12-31T23:59:59.123456+00:00
     if [[ $zone == Asia/Kathmandu ]]; then expected=2020-01-01T05:44:59.123456+05:45; fi
-    jq -se --arg date "$expected" 'length==2 and .[0].created_at==$date and
-        .[1].created_at==null and all(.[]; .access_level==20 and .expires_at==null)' "$root/members" >/dev/null
+    jq -se --arg date "$expected" '
+        length==2 and all(.[]; has("created_at") and has("expires_at") and .access_level==20) and
+        (.[0] | .source_id==41 and .created_at==$date and .expires_at==null and .forge_import_restricted==false) and
+        (.[1] | .source_id==42 and .created_at==null and .expires_at=="2099-12-31" and .forge_import_restricted==true)
+    ' "$root/members" >/dev/null
 done
