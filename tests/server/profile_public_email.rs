@@ -230,3 +230,68 @@ fn published_email_requires_browser_opt_in_and_clears_on_address_change() {
     assert_eq!(json_get(&user_path, &peer)["public_email"], "");
     assert_eq!(json_get(&directory, &peer), json!([]));
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn profile_linkedin_round_trips_without_changing_directory_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    checked(db.forge().args(["create-user", "owner"]));
+    let peer = super::deploy_keys::auth_for(&db, "peer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let jar = root.path().join("profile.cookies");
+    let jar = jar.to_str().unwrap();
+    super::integration_commands::login(&db, &base, "owner", jar);
+    let read = || {
+        let (status, body) = request(&base, "/api/v4/user", &["--cookie", jar]);
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let id = read()["id"].as_i64().unwrap();
+    let path = format!("/api/v4/users/{id}");
+    let peer_read = |route: &str| super::deploy_keys::api(&base, route, &peer, "GET", None, 200);
+    let verify = |expected: &str| {
+        let current = read();
+        assert_eq!(current["username"], "owner");
+        assert_eq!(current["id"], id);
+        assert_eq!(current["linkedin"], expected);
+        assert_eq!(read()["linkedin"], expected);
+        let visible = peer_read(&path);
+        assert_eq!(visible["id"], id);
+        assert_eq!(visible["linkedin"], expected);
+        assert!(visible.get("email").is_none());
+        let list = peer_read("/api/v4/users?username=owner");
+        assert_eq!(list[0]["id"], id);
+        assert!(list[0].get("linkedin").is_none());
+    };
+    verify("");
+    for (field, expected) in [
+        ("user[bio]=Synthetic", ""),
+        ("user[linkedin]=fixture-first", "fixture-first"),
+        ("user[bio]=Updated", "fixture-first"),
+        ("user[linkedin]=fixture-next", "fixture-next"),
+        ("user[linkedin]=", ""),
+    ] {
+        let (status, body) = request(
+            &base,
+            PROFILE,
+            &[
+                "--cookie",
+                jar,
+                "--header",
+                &format!("Origin: {base}"),
+                "--header",
+                "Accept: application/json",
+                "--data",
+                "_method=put",
+                "--data-urlencode",
+                field,
+            ],
+        );
+        assert_eq!(status, 200);
+        let saved = serde_json::from_str::<Value>(&body).unwrap();
+        assert_eq!(saved["message"], "Profile was successfully updated");
+        assert!(saved.get("status").is_none());
+        verify(expected);
+    }
+}
