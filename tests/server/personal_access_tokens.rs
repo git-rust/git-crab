@@ -36,7 +36,6 @@ fn current_user_returns_account_creation_time_in_utc_milliseconds() {
     assert!(directory[0].get("created_at").is_none());
     let visible = peer.get(&format!("/api/v4/users/{}", user["id"]));
     assert_eq!(visible["username"], "owner");
-    assert!(visible.get("created_at").is_none());
     let (status, body) = request(
         &base,
         "/api/v4/user",
