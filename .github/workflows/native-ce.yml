@@ -11,7 +11,12 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [native, design]
     env:
+      PROFILE: ${{ matrix.profile }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -26,14 +31,21 @@ jobs:
           [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
           python3 -B tests/compat/test_qa_report.py
           python3 -B deploy/test-ce-native-qa.py
+          python3 -B deploy/test-ce-design-qa.py
+          node --check deploy/ce_design_documents.cjs
       - name: Build this checkout's candidate
         run: cargo build --locked --package forge-server --bin forge-server
       - name: Prepare the locked QA and schema tools before starting CE
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libyaml-dev libssl-dev libffi-dev libgmp-dev libpq-dev libcurl4-openssl-dev zlib1g-dev
-          bash deploy/prepare-ce-qa.sh native
+          bash deploy/prepare-ce-qa.sh "$PROFILE"
+          docker pull "$(python3 -B -c 'from deploy.ce_lab import PIN; print(PIN)')"
+          echo "$RUNNER_TEMP/paired-$PROFILE/ruby/bin" >> "$GITHUB_PATH"
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - name: Run stock RSpec and REST validation against both private targets
-        run: |
-          export PATH="$RUNNER_TEMP/paired-native/ruby/bin:/usr/lib/postgresql/16/bin:$PATH"
-          python3 -B deploy/ce_native_qa.py
+        if: matrix.profile == 'native'
+        run: python3 -B deploy/ce_native_qa.py
+      - name: Verify the original design annotation example and paired upload reads
+        if: matrix.profile == 'design'
+        run: python3 -B deploy/ce_design_qa.py
