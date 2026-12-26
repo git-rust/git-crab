@@ -133,7 +133,7 @@ class PipelineUpstream(Upstream):
         if (self.path != '/api/graphql' or payload['variables']['path'] != 'group/demo'
                 or self.headers.get('Cookie') != '_session=fixture' or 'private-token' in self.headers):
             return self.reply(403)
-        self.send_json({'data': {
+        return self.send_json({'data': {
             'currentUser': {'id': 'gid://gitlab/User/1', 'username': 'owner'},
             'project': {'id': 'gid://gitlab/Project/2', 'fullPath': 'group/demo',
                         'userPermissions': {'createPipeline': True}},
@@ -161,7 +161,7 @@ class PipelineUpstream(Upstream):
             return self.reply(304)
         if job == 14:
             return self.reply(200, b'not a zip', [('Content-Type', 'text/html')])
-        self.reply(200, self.server.archive, [('Content-Type', 'application/zip')])
+        return self.reply(200, self.server.archive, [('Content-Type', 'application/zip')])
 
 
 def assert_job_artifacts(binary, public):
