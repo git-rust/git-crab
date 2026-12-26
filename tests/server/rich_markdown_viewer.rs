@@ -48,6 +48,8 @@ fn private_rich_markdown_respects_code_access_and_ref_type() {
     );
     let scope = format!("/projects/{}", project["id"]);
     let path = project["path_with_namespace"].as_str().unwrap();
+    let overview = format!("/{path}/");
+    assert_eq!(request(&base, &overview, &["-H", &visitor]).0, 404);
     let source = "# Synthetic heading\n\n\
                   [guide](./guide.md) [unsafe](JaVaScRiPt&colon;alert%281%29)\n\n\
                   <script>synthetic()</script>\n\n\
@@ -303,6 +305,10 @@ fn signed_out_reader_follows_readme_links_from_every_repository_view() {
     };
 
     let overview = format!("/{path}");
+    // The CE router adds a slash when following a README fragment. A reload
+    // fetches the overview first, then resolves the README through GraphQL.
+    get(&format!("{overview}/#install"));
+    assert!(listed("main", "README.md").contains(r#"<h2 id="user-content-install">"#));
     let main_tree = format!("/{path}/-/tree/main");
     let main_blob = format!("/{path}/-/blob/main/README.md");
     let topic_tree = format!("/{path}/-/tree/topic/docs");

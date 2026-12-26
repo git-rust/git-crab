@@ -140,6 +140,14 @@ impl<'a> LookupScope<'a> {
         }
     }
 
+    fn read_error(self, error: WebError) -> WebError {
+        if self == Self::GlobalApi && error.0 == StatusCode::NOT_FOUND {
+            WebError(StatusCode::NOT_FOUND, "404 Snippet Not Found")
+        } else {
+            error
+        }
+    }
+
     async fn project(
         self,
         db: &mut PgConnection,
@@ -867,7 +875,9 @@ async fn show(
     let actor = viewer(&app, &headers).await?;
     let route = params.project_path();
     let scope = LookupScope::for_route(route.as_deref(), global.is_some());
-    let (project, snippet) = lookup(&app, &actor, params.id, scope, Access::Read).await?;
+    let (project, snippet) = lookup(&app, &actor, params.id, scope, Access::Read)
+        .await
+        .map_err(|error| scope.read_error(error))?;
     Ok(Json(snippet.json(
         &app,
         project.as_ref().map(ProjectScope::location),
@@ -917,7 +927,7 @@ async fn download(
                 &uri.path().parse().map_err(internal)?,
             ));
         }
-        result => result?.1,
+        result => result.map_err(|error| scope.read_error(error))?.1,
     };
     let file = if per_file {
         Some(

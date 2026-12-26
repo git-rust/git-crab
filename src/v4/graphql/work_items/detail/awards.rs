@@ -35,6 +35,7 @@ impl ScalarType for AwardableId {
             return Err(InputValueError::expected_type(value));
         };
         Target::parse(&text)
+            .filter(|target| !matches!(target, Target::MergeRequest(_)))
             .map(Self)
             .ok_or_else(|| InputValueError::custom("Invalid awardable ID"))
     }

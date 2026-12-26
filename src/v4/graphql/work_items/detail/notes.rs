@@ -1,3 +1,4 @@
+pub(in crate::v4::graphql) mod merge_request;
 pub(in crate::v4::graphql) mod wiki;
 use crate::{
     access::internal,
@@ -188,7 +189,7 @@ fn discussion_object(
         user_permissions: DiscussionPermissions {
             resolve_note: false,
         },
-        notes: NoteConnection { nodes: notes },
+        notes: NoteConnection::all(notes),
     })
 }
 
@@ -238,8 +239,9 @@ fn note_object(
         internal: row.internal,
         imported: row.imported,
         system_note_icon_name,
-        created_at: Time::millis(row.created_at),
-        updated_at: Time::millis(row.updated_at),
+        created_at: Some(Time::millis(row.created_at)),
+        updated_at: Some(Time::millis(row.updated_at)),
+        position: None,
         last_edited_at: last_edited.map(Time::millis),
         url,
         // CE only considers external authors for the contributor badge.
@@ -374,9 +376,55 @@ struct DiscussionPermissions {
     resolve_note: bool,
 }
 
-#[derive(SimpleObject)]
-struct NoteConnection {
+pub(in crate::v4::graphql) struct NoteConnection {
     nodes: Vec<WorkItemNote>,
+    offset: i64,
+    total: Option<i64>,
+}
+
+impl NoteConnection {
+    fn all(nodes: Vec<WorkItemNote>) -> Self {
+        Self {
+            nodes,
+            offset: 0,
+            total: None,
+        }
+    }
+}
+
+#[Object]
+impl NoteConnection {
+    async fn nodes(&self) -> &[WorkItemNote] {
+        &self.nodes
+    }
+
+    async fn count(&self) -> i64 {
+        self.total.unwrap_or(self.nodes.len() as i64)
+    }
+
+    async fn page_info(&self) -> PageInfo {
+        let end = self.offset + self.nodes.len() as i64;
+        PageInfo {
+            has_previous_page: self.offset > 0,
+            has_next_page: self.total.is_some_and(|total| end < total),
+            start_cursor: self
+                .nodes
+                .first()
+                .map(|_| OpaqueCursor(self.offset).encode_cursor()),
+            end_cursor: self
+                .nodes
+                .last()
+                .map(|_| OpaqueCursor(end - 1).encode_cursor()),
+        }
+    }
+}
+
+#[derive(SimpleObject, Deserialize)]
+struct DiffPosition {
+    old_path: String,
+    new_path: String,
+    old_line: Option<i32>,
+    new_line: Option<i32>,
 }
 
 #[derive(SimpleObject)]
@@ -389,8 +437,9 @@ pub(in crate::v4::graphql) struct WorkItemNote {
     internal: bool,
     imported: bool,
     system_note_icon_name: Option<&'static str>,
-    created_at: Time,
-    updated_at: Time,
+    created_at: Option<Time>,
+    updated_at: Option<Time>,
+    position: Option<DiffPosition>,
     last_edited_at: Option<Time>,
     url: String,
     author_is_contributor: Option<bool>,
@@ -420,6 +469,7 @@ struct SystemNoteMetadata {
 #[derive(Clone, Copy)]
 pub(super) enum Target {
     Item(i64),
+    MergeRequest(i64),
     Wiki(i64),
     Note(i64),
 }
@@ -430,6 +480,7 @@ impl Target {
         let id = id.parse::<i64>().ok().filter(|id| *id > 0)?;
         match kind {
             "WorkItem" => Some(Self::Item(id)),
+            "MergeRequest" => Some(Self::MergeRequest(id)),
             "WikiPage::Meta" => Some(Self::Wiki(id)),
             "Note" => Some(Self::Note(id)),
             _ => None,
@@ -439,6 +490,7 @@ impl Target {
     pub(super) fn value(self) -> Value {
         let (kind, id) = match self {
             Self::Item(id) => ("WorkItem", id),
+            Self::MergeRequest(id) => ("MergeRequest", id),
             Self::Wiki(id) => ("WikiPage::Meta", id),
             Self::Note(id) => ("Note", id),
         };
@@ -495,6 +547,11 @@ pub(in crate::v4::graphql) async fn create(
     let request = ctx.data::<ApiRequest>()?;
     let id = match input.noteable_id.0 {
         Target::Item(id) => id,
+        Target::MergeRequest(id) => {
+            return merge_request::create(request, id, input)
+                .await
+                .map_err(graphql_error);
+        }
         Target::Wiki(page) => return wiki::create(request, page, input).await,
         Target::Note(_) => return Err(Error::new(DENIED)),
     };
@@ -600,6 +657,17 @@ pub(in crate::v4::graphql) async fn update(
     if let Some(page) = wiki::note_page(request, input.id.0).await? {
         return wiki::update(request, page, input).await;
     }
+    if let Some(note) = merge_request::update(request, &input)
+        .await
+        .map_err(graphql_error)?
+    {
+        return Ok(UpdateNotePayload {
+            note: Some(note),
+            quick_actions_status: None,
+            errors: vec![],
+            client_mutation_id: input.client_mutation_id,
+        });
+    }
     let (project, iid) = note_path(request, input.id).await?;
     let (issue, note) = issue_notes::update(
         &request.app,
@@ -666,6 +734,55 @@ pub(in crate::v4::graphql) async fn destroy(
     Ok(DestroyNotePayload {
         note: None,
         errors: Vec::new(),
+        client_mutation_id: input.client_mutation_id,
+    })
+}
+
+struct DiscussionId(String);
+#[Scalar(name = "DiscussionID")]
+impl ScalarType for DiscussionId {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        match value {
+            Value::String(s) => Ok(Self(s)),
+            v => Err(InputValueError::expected_type(v)),
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+#[derive(InputObject)]
+pub(in crate::v4::graphql) struct DiscussionToggleResolveInput {
+    id: DiscussionId,
+    resolve: bool,
+    client_mutation_id: Option<String>,
+}
+
+#[derive(SimpleObject)]
+pub(in crate::v4::graphql) struct DiscussionToggleResolvePayload {
+    discussion: WorkItemDiscussion,
+    errors: Vec<String>,
+    client_mutation_id: Option<String>,
+}
+
+pub(in crate::v4::graphql) async fn resolve(
+    ctx: &Context<'_>,
+    input: DiscussionToggleResolveInput,
+) -> Result<DiscussionToggleResolvePayload> {
+    let req = ctx.data::<ApiRequest>()?;
+    let id = &input.id.0;
+    let discussion = match id.strip_prefix("gid://gitlab/Discussion/") {
+        Some(thread) if thread.len() == 40 && thread.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            merge_request::resolve(req, thread, input.resolve)
+                .await
+                .map_err(graphql_error)?
+        }
+        _ => wiki::resolve(req, id, input.resolve).await?,
+    };
+    Ok(DiscussionToggleResolvePayload {
+        discussion,
+        errors: vec![],
         client_mutation_id: input.client_mutation_id,
     })
 }
