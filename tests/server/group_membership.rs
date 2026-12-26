@@ -20,6 +20,30 @@ fn private_group_members_include_the_user_profile_url() {
     let members = api.get(&path);
     assert_eq!(members.as_array().unwrap().len(), 1);
     assert_eq!(members[0]["username"], "owner");
+    let child = api.post(
+        "/api/v4/groups",
+        json!({"name":"Child","path":"child","parent_id":group["id"],"visibility":"private"}),
+    );
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let id = Api::new(&base, &reader).get("/api/v4/user")["id"].clone();
+    api.post(&path, json!({"user_id":id,"access_level":20}));
+    let nested = format!("/api/v4/groups/{}/members", child["id"]);
+    api.expect("GET", &format!("{nested}/{id}"), None, 404);
+    for route in [format!("{nested}/all"), format!("{nested}/all/{id}")] {
+        Api::new(&base, &outsider).expect("GET", &route, None, 404);
+    }
+    for scope in [&path, &nested] {
+        let list = api.get(&format!("{scope}/all?query=reader"));
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["id"], id);
+        let detail = api.get(&format!("{scope}/all/{id}"));
+        assert_eq!(list[0]["web_url"], format!("{base}/reader"));
+        assert_eq!(detail["web_url"], list[0]["web_url"]);
+    }
+    assert_eq!(
+        api.get(&format!("{path}/{id}"))["web_url"],
+        format!("{base}/reader")
+    );
     assert_eq!(members[0]["web_url"], format!("{base}/owner"));
 }
 
