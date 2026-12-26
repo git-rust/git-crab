@@ -166,8 +166,7 @@ pub(super) struct Directory {
     public_email: Option<String>,
     order_by: Option<String>,
     sort: Option<String>,
-    #[serde(default, deserialize_with = "super::boolean")]
-    exclude_humans: bool,
+    exclude_humans: Option<String>,
     #[serde(default, deserialize_with = "super::boolean")]
     blocked: bool,
     #[serde(default, deserialize_with = "super::boolean")]
@@ -212,8 +211,25 @@ pub(super) async fn list(
          AND (NOT $3 OR blocked) AND (NOT $7 OR NOT blocked) AND ($4::text IS NULL OR {PUBLIC_EMAIL}=$4)
          AND (NOT $5 OR external IS TRUE) AND (NOT $6 OR external IS FALSE)"
     );
-    if query.exclude_humans {
-        filter.push_str(" AND u.resource_bot");
+    // Grape treats a blank optional Boolean as unset and accepts specific
+    // case variants. Other spellings have a parameter-specific error body.
+    match query.exclude_humans.as_deref() {
+        Some(
+            "1" | "on" | "On" | "ON" | "t" | "true" | "True" | "TRUE" | "T" | "y" | "yes" | "Yes"
+            | "YES" | "Y",
+        ) => filter.push_str(" AND u.resource_bot"),
+        None
+        | Some(
+            "" | "0" | "off" | "Off" | "OFF" | "f" | "false" | "False" | "FALSE" | "F" | "n" | "no"
+            | "No" | "NO" | "N",
+        ) => {}
+        Some(_) => {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "exclude_humans is invalid"})),
+            )
+                .into_response());
+        }
     }
     let public_email = query
         .public_email
@@ -375,7 +391,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
 // These CE user_details handles default to empty strings on both full reads.
 // Leave directory entries, admin writes and stored profile data unchanged.
 fn profile_response(mut user: Value) -> Json<Value> {
-    for handle in ["github", "linkedin", "twitter"] {
+    for handle in ["github", "linkedin", "twitter", "discord"] {
         if user.get(handle).is_none() {
             user[handle] = json!("");
         }

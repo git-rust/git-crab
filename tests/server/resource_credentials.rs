@@ -15,6 +15,49 @@ fn header(value: &str) -> tempfile::NamedTempFile {
 
 #[test]
 #[ignore = "requires PostgreSQL, curl and Git"]
+fn directory_exclude_humans_validates_grape_boolean_spellings() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let (_app, base) = serve(db.forge(), root.path());
+    let get = |flag: &str| {
+        super::request_with_headers(
+            &base,
+            &format!("/api/v4/users?username=owner&per_page=1&page=1&exclude_humans={flag}"),
+            &["--header", &format!("@{}", owner.path().display())],
+            &root.path().join("directory.headers"),
+        )
+    };
+    for flag in ["fAlSe", "invalid"] {
+        let (status, _, body) = get(flag);
+        assert_eq!(status, 400, "{flag}");
+        let error = serde_json::from_str::<serde_json::Value>(&body).unwrap();
+        assert_eq!(error, json!({"error": "exclude_humans is invalid"}));
+    }
+    for (flag, total) in [
+        ("", "1"),
+        ("0", "1"),
+        ("False", "1"),
+        ("off", "1"),
+        ("1", "0"),
+        ("TRUE", "0"),
+        ("yes", "0"),
+    ] {
+        let (status, headers, body) = get(flag);
+        assert_eq!(status, 200, "{flag}");
+        assert_eq!(super::header_value(&headers, "x-total"), Some(total));
+        let users = serde_json::from_str::<Vec<serde_json::Value>>(&body).unwrap();
+        if total == "0" {
+            assert!(users.is_empty());
+        } else {
+            assert_eq!(users.len(), 1);
+            assert_eq!(users[0]["username"], "owner");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, curl and Git"]
 fn directory_excludes_humans_before_counting_and_paging() {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());

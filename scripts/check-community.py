@@ -81,6 +81,13 @@ def check_skill(name):
 def problems():
     for name in DOCUMENTS:
         yield from check_document(name)
+    for folder in ("tools/e7", "tools/e8", "tools/e8/reverse"):
+        directory = ROOT / folder
+        if directory.resolve() != directory:
+            yield f"{folder}:1: expected a project directory"
+            continue
+        for guide in sorted(directory.glob("*.md")):
+            yield from check_document(guide.relative_to(ROOT))
     for name in FORMS:
         path = Path(f".github/ISSUE_TEMPLATE/{name}.yml")
         if (ROOT / path).is_symlink() or not (ROOT / path).is_file():

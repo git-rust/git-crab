@@ -4,6 +4,8 @@ from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
+from pathlib import Path
 import unittest
 from unittest.mock import MagicMock, Mock, call, patch
 from zipfile import ZipFile
@@ -460,6 +462,28 @@ class Gate(unittest.TestCase):
         for bad in ("http://127.0.0.2:90", "https://example.invalid", BASE + "/admin", BASE + "@example.invalid"):
             with self.assertRaises(ValueError):
                 gate.Policy(bad, SHA, 8, 11, {}, "producer", "example-mask")
+
+    def test_private_umask_keeps_only_the_two_bootstraps_readable_by_the_runner(self):
+        def check_build(*args, **kwargs):
+            self.assertEqual(args[:2], ("docker", "build"))
+            root = Path(args[-1])
+            scripts = ("runner_box.py", "runner_receiver.py")
+            self.assertEqual({p.name for p in root.iterdir()}, {"Dockerfile", *scripts})
+            for name in scripts:
+                self.assertEqual((root / name).read_bytes(), Path(gate.__file__).with_name(name).read_bytes())
+            steps = (root / "Dockerfile").read_text().splitlines()
+            self.assertEqual([line for line in steps if line.startswith("COPY ")],
+                             ["COPY --chown=0:10001 --chmod=0440 runner_box.py runner_receiver.py /"])
+            self.assertLess(steps.index("USER 10001:10001"),
+                            steps.index("RUN test -r /runner_box.py && test -r /runner_receiver.py"))
+            raise InterruptedError
+
+        previous = os.umask(0o077)
+        try:
+            with patch.object(gate, "run", side_effect=check_build), self.assertRaises(InterruptedError), gate.image():
+                self.fail("unexpected image build")
+        finally:
+            os.umask(previous)
 
     def test_container_requires_network_none_unprivileged_and_read_only(self):
         args = gate.create_args("image", "label")

@@ -4,6 +4,50 @@ mod merge_request_graphql;
 use super::{Api, GitAccount, Postgres, serve};
 use serde_json::{Value, json};
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merged_at_is_explicit_and_survives_repeated_reads() {
+    with_project(|owner, reader, project| {
+        let commit = owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        let unmerged = |row: &Value, state: &str| {
+            assert_eq!(row["state"], state);
+            assert_eq!(row.get("merged_at"), Some(&Value::Null));
+        };
+        unmerged(&mr, "opened");
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        unmerged(&reader.get(&path), "opened");
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            unmerged(&owner.put(&path, json!({"state_event":event})), state);
+            unmerged(&owner.get(&path), state);
+        }
+        let merged = owner.put(&format!("{path}/merge"), json!({"sha":commit["id"]}));
+        assert_eq!(merged["state"], "merged");
+        let parse =
+            |value: &Value| chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap()).unwrap();
+        assert!(parse(&merged["merged_at"]) >= parse(&mr["created_at"]));
+        for row in [owner.get(&path), reader.get(&path), owner.get(&path)] {
+            assert_eq!(row["state"], "merged");
+            assert_eq!(row["merged_at"], merged["merged_at"]);
+        }
+    });
+}
+
 fn with_project(run: impl FnOnce(Api, Api, &str)) {
     let dir = tempfile::tempdir().unwrap();
     let db = Postgres::start(dir.path());
@@ -107,6 +151,109 @@ fn discussion(api: Api, parent: &str) -> String {
     let path = format!("{parent}/discussions");
     let created = api.post(&path, json!({"body":"First"}));
     format!("{path}/{}", created["id"].as_str().unwrap())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn unmerged_detail_counts_prior_merges_by_author_and_project() {
+    with_project(|owner, peer, project| {
+        let list = format!("{project}/merge_requests");
+        let open = |actor: Api<'_>, topic: &str| {
+            owner.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":topic,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":topic,"content":"one"}]
+                }),
+            );
+            let created = actor.post(
+                &list,
+                json!({"title":"Add work","source_branch":topic,"target_branch":"main"}),
+            );
+            assert!(created.get("first_contribution").is_none());
+            format!("{list}/{}", created["iid"])
+        };
+        let earlier = open(owner, "earlier");
+        peer.expect("GET", &earlier, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":peer.get("/api/v4/user")["id"],"access_level":30}),
+        );
+        let later = open(owner, "later");
+        let check = |path: &str, expected: bool| {
+            for actor in [owner, peer] {
+                assert_eq!(actor.get(path)["first_contribution"], expected);
+            }
+        };
+        check(&earlier, true);
+        let poll = owner.get(&format!("{earlier}?include_rebase_in_progress=true"));
+        assert_eq!(poll["first_contribution"], true);
+        assert_eq!(poll["rebase_in_progress"], false);
+        assert_eq!(poll.get("merge_error"), Some(&Value::Null));
+        check(&later, true);
+        let closed = owner.put(&earlier, json!({"state_event":"close"}));
+        assert!(closed.get("first_contribution").is_none());
+        check(&earlier, true);
+        check(&later, true);
+        assert_eq!(
+            owner.put(&format!("{later}/merge"), json!({}))["state"],
+            "merged"
+        );
+        assert!(owner.get(&later).get("first_contribution").is_none());
+        check(&earlier, false);
+        owner.put(&earlier, json!({"state_event":"reopen"}));
+        check(&earlier, false);
+        let independent = open(peer, "independent");
+        check(&independent, true);
+        for row in owner.get(&list).as_array().unwrap() {
+            assert!(row.get("first_contribution").is_none());
+        }
+    });
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn upgrade_indexes_contributions_without_rewriting_review_history() {
+    use sqlx::{Connection, PgConnection};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Postgres::start(dir.path());
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut older = gitcrab_schema::migrator();
+    older.migrations.to_mut().retain(|m| m.version < 367);
+    older.run(&mut conn).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO accounts(username,token_digest) VALUES('owner',sha256('owner'::bytea));
+         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
+         INSERT INTO reviews(id,project_id,iid,author,title,source_branch,target_branch,imported_state)
+             SELECT gen_random_uuid(),id,n,'owner','Review','topic'||n,'main',
+                    CASE WHEN n=1 THEN 'merged' END
+             FROM projects CROSS JOIN generate_series(1,2) n;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let history = "SELECT id::text,iid,imported_state FROM reviews ORDER BY iid";
+    let before: Vec<(String, i64, Option<String>)> =
+        sqlx::query_as(history).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(before.len(), 2);
+
+    gitcrab_schema::migrator().run(&mut conn).await.unwrap();
+    let after: Vec<(String, i64, Option<String>)> =
+        sqlx::query_as(history).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(before, after);
+    // Guard the lookup shape without relying on a plan chosen for a two-row table.
+    let available: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM pg_index i
+         WHERE i.indrelid='reviews'::regclass AND i.indisvalid AND i.indisready
+           AND i.indpred IS NULL AND i.indnkeyatts >= 2
+           AND pg_get_indexdef(i.indexrelid,1,true)='project_id'
+           AND pg_get_indexdef(i.indexrelid,2,true)='author')",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(available);
 }
 
 #[test]

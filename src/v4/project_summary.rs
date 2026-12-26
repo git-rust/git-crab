@@ -190,7 +190,11 @@ pub(super) async fn page(
         if !simple {
             if p.code_visible() {
                 let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
-                row["empty_repo"] = json!(!repo.has_visible_refs().await?);
+                let empty = !repo.has_visible_refs().await?;
+                row["empty_repo"] = json!(empty);
+                if empty {
+                    row["readme_url"] = Value::Null;
+                }
             }
             row["shared_with_groups"] = shares.remove(&p.id).unwrap_or_else(|| json!([]));
             row["lfs_enabled"] = json!(meta.lfs_enabled);
@@ -275,8 +279,6 @@ pub(super) async fn page(
             row["ci_forward_deployment_enabled"] = json!(meta.ci_forward_deployment_enabled);
             row["ci_forward_deployment_rollback_allowed"] =
                 json!(meta.ci_forward_deployment_rollback_allowed);
-            row["packages_enabled"] = json!(meta.packages_enabled);
-            row["package_registry_access_level"] = json!(meta.package_registry_level);
             row["ci_pipeline_variables_minimum_override_role"] = json!(meta.pipeline_variable_role);
             row["build_timeout"] =
                 json!(meta.build_timeout.unwrap_or(crate::ci::DEFAULT_JOB_TIMEOUT));
@@ -284,6 +286,8 @@ pub(super) async fn page(
             row["keep_latest_artifact"] = json!(meta.keep_latest_artifact);
         }
         if !simple && !viewer.is_empty() {
+            row["packages_enabled"] = json!(meta.packages_enabled);
+            row["package_registry_access_level"] = json!(meta.package_registry_level);
             if let Some(policy) = &meta.container_expiration_policy {
                 row["container_expiration_policy"] = policy.clone();
             } else if app.registry_signer.is_some() {
