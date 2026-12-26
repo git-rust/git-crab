@@ -19,6 +19,9 @@ FROM p_ci_builds;
 SQL
     ) == t ]]
     "${E8_CI_EXE:?build --example e8_ci}" "$E8_CHECKPOINT" "$E8_MANIFEST" "$work" > "$work/manifest"
+    if [[ -f $E8_CHECKPOINT/ce/artifact-locks.json ]]; then
+        cp "$E8_CHECKPOINT/ce/artifact-locks.json" "$work/files/"
+    fi
     bash tools/e8/forward-queues.sh "$work/queues" > "$work/queue.json"
     [[ $(jq .unarchived "$work/queue.json") == "$(jq .unarchived "$work/manifest")" ]]
     owner=$(jq -er .owner.username "$E7_CE_CREDS")
@@ -41,7 +44,9 @@ SQL
     while read -r id; do
         mv "$work/files/$id.bin" "$work/metadata/$id.gz"
     done < <(jq -r '.jobs[].metadata.id // empty' "$work/manifest")
-    (cd "$work" && sha256sum manifest pipelines import.ndjson metadata/* queues/* queue.json > SHA256SUMS)
+    (cd "$work"
+     sha256sum manifest pipelines import.ndjson metadata/* queues/* queue.json > SHA256SUMS
+     if [[ -f files/artifact-locks.json ]]; then sha256sum files/artifact-locks.json >> SHA256SUMS; fi)
 }
 
 verify_rows() {

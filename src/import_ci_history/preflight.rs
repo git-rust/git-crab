@@ -1,6 +1,8 @@
 //! Classify the whole snapshot before reserving IDs or loading encryption keys
 //! for writes. Only numeric identities and fixed reason codes leave this module.
 
+mod retention;
+
 use super::*;
 use serde_json::{Value, json};
 
@@ -11,6 +13,7 @@ pub(super) struct Batch {
     pub pipeline_ids: BTreeSet<i64>,
     pub job_ids: BTreeSet<i64>,
     pub edges: Vec<ChildEdge>,
+    pub locks: BTreeMap<i64, bool>,
     pub variable_snapshots: BTreeMap<(i64, i64), variables::Snapshot>,
     pub directory: Option<File>,
     pub skipped_metadata: usize,
@@ -397,6 +400,7 @@ struct Prior {
     receipt: Receipt,
     encrypted_variable_snapshot: Option<Vec<u8>>,
     has_variables: bool,
+    stored_lock: Option<bool>,
 }
 
 impl Check {
@@ -417,6 +421,7 @@ impl Check {
         let repo = options.repos.join(format!("{project}.git"));
         let receipts:Vec<Prior>=sqlx::query_as(
             "SELECT source_partition,source_id,source_digest,pipeline_id,job_ids,encrypted_variable_snapshot,
+             (SELECT p.keep_latest_artifact FROM ci_pipelines p WHERE p.id=i.pipeline_id) AS stored_lock,
              EXISTS(SELECT FROM ci_pipeline_variables v WHERE v.pipeline_id=i.pipeline_id) AS has_variables
              FROM gitlab_ci_pipeline_imports i WHERE source_instance=$1 AND source_project=$2")
             .bind(&options.source_instance).bind(options.target.source_project).fetch_all(&mut *tx).await?;
@@ -439,6 +444,14 @@ impl Check {
                 }
             }
         }
+        self.check_locks(
+            &mut tx,
+            project,
+            batch,
+            &previous,
+            options.preserve_source_ids,
+        )
+        .await?;
         let (latest,live):(Option<i64>,bool)=sqlx::query_as(
             "SELECT greatest(max(iid),(SELECT last_iid FROM ci_pipeline_counters WHERE project_id=$1)),
              coalesce(bool_or(NOT imported_history),false) FROM ci_pipelines WHERE project_id=$1")
@@ -629,6 +642,7 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
     // Duplicates may leave the identity map ambiguous. Do not follow its links.
     if !check.blockers.contains_key("duplicate_pipeline_or_iid") {
         check.relationships(&mut batch);
+        check.retention(&mut batch);
     }
     if let Some(path) = &options.variables_snapshot {
         check.variables(path, &mut batch);

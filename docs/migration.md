@@ -555,6 +555,15 @@ PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 -v pipeline_id=5 \
 
 Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage each archived file from `artifacts.tar.gz` as `<artifact ID>.bin`. Supported payloads include ZIP archives and gzip JUnit reports up to 16 MiB each, plus traces up to 8 MiB. Check the report for skipped metadata and unsupported files.
 
+For a ZIP or JUnit artifact with an expiration date, export the numeric lock mapping from the same pinned CE installation and include it in the checksummed snapshot. Run this read-only helper before stopping the disposable CE instance.
+
+```sh
+docker exec -i "$CE_CONTAINER" gitlab-rails runner - \
+  < scripts/export-ci-artifact-locks.rb > ci-history-files/artifact-locks.json
+```
+
+GitCrab keeps the original file expiration and applies the lock at the root pipeline. Expiring files in its jobs and child pipeline must agree. Missing or unknown codes, an incompatible revision, or a protected file that would immediately lose protection to a newer result or deleted ref block import. A later successful pipeline on the same ref can release protection normally. Files with no expiration need no mapping.
+
 - Select completed branch or tag pipelines from `api`, `push` or `schedule` and finished jobs. Require the commit to be reachable from the imported branch. A tag must resolve to that exact commit, including on replay. A branch of the same name cannot substitute for a tag.
 - For scheduled history, import the schedule first with `import-ci-schedules`, the same source instance and project, and the user map. Use full branch or tag refs and `raw=false` for schedule variables. GitCrab creates disabled schedules. A missing or deleted schedule mapping blocks the initial history import.
 - For parent and child pipelines, omit `pipeline_id` and export both records together. Keep `parent` and the bridge's local include path. The importer supports one child level, one bridge link and one local configuration file on the same project and ref.
