@@ -216,7 +216,7 @@ impl Fixture {
         self.call(path, full(frame(message).unwrap())).await
     }
 
-    pub async fn call(&self, path: &str, body: Body) -> Response<Incoming> {
+    pub async fn call(&self, rpc: &str, body: Body) -> Response<Incoming> {
         let calls = self.calls.clone();
         let inspect = self.hook.clone();
         let path = self.route.repository.clone();
@@ -224,7 +224,7 @@ impl Fixture {
             let calls = calls.clone();
             let inspect = inspect.clone();
             let path = path.clone();
-            async move {
+            Box::pin(async move {
                 let (client, server) = UnixStream::pair()?;
                 let hook = service_fn(move |request: Request<Incoming>| {
                     let calls = calls.clone();
@@ -253,7 +253,7 @@ impl Fixture {
                         .await;
                 });
                 Ok::<_, std::io::Error>(TokioIo::new(client))
-            }
+            })
         });
         let upstream = Client::builder(TokioExecutor::new())
             .http2_only(true)
@@ -265,7 +265,7 @@ impl Fixture {
                 .await
                 .unwrap();
         tokio::spawn(connection);
-        let request = Request::post(format!("http://fixture.local{path}"))
+        let request = Request::post(format!("http://fixture.local{rpc}"))
             .header(
                 "authorization",
                 signed_token(self.route.key.as_ref().unwrap()).unwrap(),
