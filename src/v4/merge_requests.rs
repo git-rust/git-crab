@@ -992,6 +992,7 @@ pub(super) async fn merge(
 
 #[derive(Default, Deserialize)]
 pub(super) struct List {
+    view: Option<String>,
     pub(super) scope: Option<String>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     pub(super) draft: Option<bool>,
@@ -1419,6 +1420,10 @@ async fn list_across(
     q: List,
     fixed: Option<i64>,
 ) -> WebResult<Response> {
+    // CE uses the simple serializer for MR collections, excluding commit and milestone relations.
+    let simple = q.view.as_deref() == Some("simple")
+        && fixed.is_none()
+        && q.graphql.matching_reviews.is_none();
     let page = q.pagination.validate()?;
     let Selection {
         rows,
@@ -1444,10 +1449,28 @@ async fn list_across(
             );
         }
     }
-    let result = rows
+    let mut result = rows
         .into_iter()
         .filter_map(|row| items.remove(&row.id))
         .collect::<Vec<_>>();
+    if simple {
+        const FIELDS: [&str; 9] = [
+            "id",
+            "iid",
+            "project_id",
+            "title",
+            "description",
+            "state",
+            "created_at",
+            "updated_at",
+            "web_url",
+        ];
+        for row in &mut result {
+            if let Some(fields) = row.as_object_mut() {
+                fields.retain(|name, _| FIELDS.contains(&name.as_str()));
+            }
+        }
+    }
     page.response(&app.origin, uri, result, total as u64)
 }
 
