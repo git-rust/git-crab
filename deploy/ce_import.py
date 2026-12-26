@@ -1,5 +1,4 @@
 """Capture only a disposable CE fixture and replay it on a fresh native cluster."""
-from datetime import datetime
 from hashlib import file_digest
 import json
 import os
@@ -10,6 +9,7 @@ import tempfile
 from urllib.parse import quote
 
 from ce_lab import VERSION, disposable, require, run
+from ce_review_history import capture as capture_review, check_denied, milliseconds
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/debug/forge-server"
@@ -86,14 +86,6 @@ def issue_pair(rows, actor, admin, closing_commit):
     require(rows[0]["notes"][0]["discussion_id"] != rows[1]["notes"][0]["discussion_id"])
     for relation in ("notes", "resource_state_events"):
         require(rows[0][relation][0]["id"] != rows[1][relation][0]["id"])
-
-
-def milliseconds(value):
-    require(isinstance(value, str))
-    date = datetime.fromisoformat(value)
-    require(date.tzinfo is not None)
-    # Match CE REST precision while retaining the SQL timestamps for import.
-    return date.replace(microsecond=date.microsecond // 1000 * 1000)
 
 
 def check_planning(row, issue, label):
@@ -255,12 +247,20 @@ def capture(directory, private, cid):
     require(peer(package, raw=True) == PAYLOAD)
     capture_package(owner, directory, projects[0], admin)
     stage("ce.active", 2)
+    review_paths = capture_review(directory, private, owner, peer, sql, projects[0], actor, admin)
+    check_denied(review_paths, lambda path: smoke.api(base, "/api/v4" + path)[0])
     require(smoke.api(base, f"/api/v4/users/{actor}/block", "Bearer " + private["QA_TOKEN"], "POST")[0]
             in (200, 201))
     blocked = account()
     identities(active, blocked, actor)
     for path in ("/user", package, *private_paths):
         require(smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0] in (401, 403, 404))
+    check_denied(review_paths, lambda path: smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0])
+    # Neither rewritten head survives in a source project branch or tag.
+    # Keep these checks out of the GitCrab checkpoints and target input files.
+    print(json.dumps({"stage": "ce.review_source_only", "versions": 2, "force_pushes": 1,
+                      "manual_closures": 1, "deleted_branches": 1, "denied_reads": len(review_paths) * 2,
+                      "not_imported": {"closed_mr_inline_history": 1}}), flush=True)
     source = run(*sql, "-v", f"first={projects[0]}", "-v", f"second={projects[1]}", data=HISTORY)
     rows = [json.loads(line) for line in source.splitlines()]
     issue_pair(rows, actor, admin, closing_commit)
