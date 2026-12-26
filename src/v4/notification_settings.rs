@@ -24,6 +24,17 @@ const LEVELS: [&str; 6] = [
     "disabled",
     "custom",
 ];
+
+// CE's NotificationsDropdown appends Custom itself. Only a group or project
+// can inherit the account level through the Global option.
+pub(crate) fn dropdown_items(scoped: bool) -> String {
+    let choices: Vec<_> = LEVELS
+        .into_iter()
+        .filter(|level| *level != "custom" && (scoped || *level != "global"))
+        .collect();
+    crate::web::escape(&json!(choices).to_string())
+}
+
 const EVENTS: [&str; 19] = [
     "new_release",
     "new_note",
