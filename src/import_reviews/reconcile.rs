@@ -292,6 +292,8 @@ async fn reviews(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BT
             AND c.source_project=i.source_project AND c.source_review=i.source_review
          LEFT JOIN resource_events e ON e.id=c.event_id AND e.review_id=r.api_id
             AND e.kind='state' AND e.action='closed'
+            AND NOT EXISTS (SELECT FROM resource_events other
+                            WHERE other.review_id=r.api_id AND other.kind='state' AND other.id<>e.id)
          WHERE i.target_project=$1 AND i.source_project=$2",
     )
     .bind(target)

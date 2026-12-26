@@ -213,11 +213,20 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
         reject(&invalid, "manual closure");
     }
     let mut ambiguous = row.clone();
+    let mut earlier = row["resource_state_events"][0].clone();
+    earlier["id"] = json!(92);
+    earlier["created_at"] = json!("2026-03-01T08:59:00Z");
     ambiguous["resource_state_events"]
         .as_array_mut()
         .unwrap()
-        .push(row["resource_state_events"][0].clone());
+        .insert(0, earlier);
     reject(&ambiguous, "single manual closure event");
+    let report = reconcile(&db, dir, &ambiguous);
+    assert_eq!(report["passed"], false);
+    assert_eq!(
+        report["relations"]["merge_request_state_events"]["source"],
+        "unreadable"
+    );
     let mut unmapped = row.clone();
     unmapped["metrics"]["latest_closed_by_id"] = json!(77);
     unmapped["resource_state_events"][0]["user_id"] = json!(77);
@@ -450,6 +459,24 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     );
     Api::new(&base, &reviewer).expect("GET", &format!("{versions}/84"), None, 404);
     Api::new(&base, &reviewer).expect("GET", &detail, None, 404);
+    checked(Command::new("psql").args([
+        "-XAtq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        restored.dsn.as_str(),
+        "-c",
+        "INSERT INTO resource_events(review_id,kind,action,author,created_at)
+         SELECT review_id,kind,action,author,created_at FROM resource_events WHERE kind='state'",
+    ]));
+    let conflict = import(&restored, &copy, &row).output().unwrap();
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("manual closure changed locally"));
+    let report = reconcile(&restored, dir, &row);
+    assert_eq!(report["passed"], false);
+    assert_eq!(
+        report["relations"]["merge_request_state_events"]["outcomes"]["changed"]["live_content_differs"],
+        1
+    );
     checked(Command::new("psql").args([
         "-XAtq",
         "-v",

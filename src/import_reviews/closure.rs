@@ -133,8 +133,11 @@ pub(super) async fn apply(
         );
         let local = local.context("imported manual closure removed locally")?;
         sqlx::query(
-            "SELECT FROM resource_events WHERE id=$1 AND review_id=$2 AND kind='state'
-                     AND action='closed' AND author=$3 AND created_at=$4 FOR SHARE",
+            "SELECT FROM resource_events e WHERE e.id=$1 AND e.review_id=$2 AND e.kind='state'
+             AND e.action='closed' AND e.author=$3 AND e.created_at=$4
+             AND NOT EXISTS (SELECT FROM resource_events other
+                             WHERE other.review_id=$2 AND other.kind='state' AND other.id<>$1)
+             FOR SHARE OF e",
         )
         .bind(local)
         .bind(parent)
