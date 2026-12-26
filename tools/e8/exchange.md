@@ -118,6 +118,11 @@ Keep credentials, requests, logs, dumps, screenshots, service configurations and
 6. **Converted interchange.** After the schema probes, restore the frozen databases again on private sockets. [Convert CE to Forge](forward.md) and [convert Forge to CE](reverse/README.md) in parallel. Both conversions start with clean targets and separate credentials. Record both original SQL digests. Keep the first subset diagnostic separate from the converted results. The paired driver rejects a partial proof, a different database size or live trace recovery from another checkpoint.
 7. **Round B.** [Start new client connections](resume.sh) and require two opposite markers, both conversion reports, the original role denials and the inherited object reads. Only then issue keys and enroll runners. Update a marker and delete a snippet created by the other stack. Work on fresh branches and package versions, keep the inherited histories, and check that the issue timeline grows from 44 to 88 transitions. After restarting both applications, verify the changes, old and new deletions and exactly one new webhook response.
 
+For a direct swap, the evaluator compares the four project IDs, work item IID,
+marker ID and IID, and the deleted issue IID with the opposite source in A.
+A change invalidates the round B measurements. A converter can remap global
+IDs using its own verified links.
+
 For a separate two-version merge request rehearsal with a target branch update and a post-restore push, follow [the history check](review-history.md). It uses fresh copies so the measured Git workloads keep their original refs.
 
 ## Check write revocation
