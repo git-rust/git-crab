@@ -1420,10 +1420,16 @@ async fn list_across(
     q: List,
     fixed: Option<i64>,
 ) -> WebResult<Response> {
-    // CE uses the simple serializer for MR collections, excluding commit and milestone relations.
-    let simple = q.view.as_deref() == Some("simple")
-        && fixed.is_none()
-        && q.graphql.matching_reviews.is_none();
+    // Only the project, group and global collections declare CE's view parameter.
+    // Commit and milestone relations ignore it, even for an unknown value.
+    let simple = match q.view.as_deref() {
+        _ if fixed.is_some() || q.graphql.matching_reviews.is_some() => false,
+        None => false,
+        Some("simple") => true,
+        Some(_) => {
+            return Ok(super::parameter_error("view does not have a valid value").into_response());
+        }
+    };
     let page = q.pagination.validate()?;
     let Selection {
         rows,

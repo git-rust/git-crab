@@ -382,6 +382,66 @@ fn work_item_updates_assign_and_clear_project_and_group_milestones() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_simple_view_is_scoped_to_the_three_collections() {
+    fixture(|api, outsider, group, project| {
+        let commit = api.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Cover",
+                "actions":[{"action":"create","file_path":"cover.txt","content":"Cover"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = api.post(
+            &list,
+            json!({"title":"Cover","source_branch":"topic","target_branch":"main"}),
+        );
+        let simple = api.get(&format!("{list}?view=simple"));
+        assert_eq!(simple[0]["id"], mr["id"]);
+        assert_eq!(simple[0].as_object().unwrap().len(), 9);
+        for scope in [project, group, "/api/v4"] {
+            let path = format!("{scope}/merge_requests");
+            assert_eq!(api.get(&format!("{path}?view=simple")), simple);
+            assert!(api.get(&path)[0].get("author").is_some());
+            for view in ["full", "Simple", ""] {
+                let url = format!("{path}?view={view}");
+                let error = api.expect("GET", &url, None, 400);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&error).unwrap(),
+                    json!({"error":"view does not have a valid value"})
+                );
+            }
+        }
+        let all = "/api/v4/merge_requests?scope=all&view=simple";
+        assert_eq!(api.get(all), simple);
+        assert_eq!(outsider.get(all), json!([]));
+        let grouped = format!("{group}/merge_requests?view=simple");
+        outsider.expect("GET", &grouped, None, 404);
+
+        let check_relation = |path: &str| {
+            let full = api.get(path);
+            assert_eq!(full[0]["id"], mr["id"]);
+            assert!(full[0].get("author").is_some());
+            for view in ["simple", "full"] {
+                assert_eq!(api.get(&format!("{path}?view={view}")), full);
+            }
+        };
+        let sha = commit["id"].as_str().unwrap();
+        check_relation(&format!("{project}/repository/commits/{sha}/merge_requests"));
+        for (scope, title) in [(group, "Group"), (project, "Project")] {
+            let milestones = format!("{scope}/milestones");
+            let id = api.post(&milestones, json!({"title":title}))["id"].clone();
+            api.put(&format!("{list}/{}", mr["iid"]), json!({"milestone_id":id}));
+            check_relation(&format!("{milestones}/{id}/merge_requests"));
+            let filtered = api.get(&format!("{list}?milestone={title}&view=simple"));
+            assert_eq!(filtered[0]["id"], mr["id"]);
+            assert_eq!(filtered[0].as_object().unwrap().len(), 9);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn group_milestones_list_visible_issues_and_merge_requests() {
     fixture(|api, outsider, group, project| {
         let milestone = api.post(&format!("{group}/milestones"), json!({"title":"Group"}));
