@@ -630,10 +630,11 @@ fn prepared_mr_reports_the_latest_diff_file_count_for_both_roles() {
                 });
                 let diffs = api(base, &format!("{path}/diffs"), owner, "GET", None, 200);
                 assert_eq!(diffs.as_array().unwrap().len(), count);
-                for actor in [owner, peer, owner] {
+                for (actor, can_merge) in [(owner, true), (peer, false), (owner, true)] {
                     let row = api(base, &path, actor, "GET", None, 200);
                     assert_eq!(row["diff_refs"]["head_sha"], head["id"]);
                     assert_eq!(row["changes_count"].as_str(), Some(expected.as_str()));
+                    assert_eq!(row["user"]["can_merge"], can_merge);
                 }
             };
             verify(&first, 1);
