@@ -837,12 +837,16 @@ pub(crate) async fn worker(app: App) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
+        let mut healthy = true;
         if let Err(error) = deactivate_revoked_schedules(&app.db).await {
+            healthy = false;
             eprintln!("CI schedule owner check: {error:#}");
         }
         if let Err(error) = run_due(&app).await {
+            healthy = false;
             eprintln!("CI schedule: {error:#}");
         }
+        app.probe.workers.schedule.record(healthy);
     }
 }
 

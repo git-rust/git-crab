@@ -1,0 +1,202 @@
+// The separate import workflow captures these relations from a fresh, isolated CE.
+// No CE URL or token is needed on the target.
+use crate::{Api, GitAccount, Postgres, checked, serve};
+use serde_json::{Value, json};
+use std::{env, fs, path::Path};
+
+const PEER: &str = "rollbackpeer";
+const PACKAGE: &str = "/packages/generic/migration-drain/1.0.0/proof.txt";
+
+fn date(value: &Value) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap())
+        .unwrap()
+        .timestamp_millis()
+}
+
+pub(super) fn verify(source: &Path) {
+    assert_eq!(
+        Path::new(env!("CARGO_BIN_EXE_forge-server")),
+        Path::new(&env::var_os("FORGE_BIN").unwrap())
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let db = Postgres::start(dir);
+    let account = |db: &Postgres, state: &str| {
+        checked(
+            db.forge()
+                .args(["import-accounts", "--source-instance", "ce-lab", "--source"])
+                .arg(source.join(format!("{state}.ndjson"))),
+        )
+    };
+    let mapping = account(&db, "active");
+    let users = dir.join("users.tsv");
+    let mut records = fs::read(source.join("owner.tsv")).unwrap();
+    records.extend_from_slice(&mapping);
+    fs::write(&users, records).unwrap();
+    let token = String::from_utf8(checked(db.forge().args(["rotate-token", PEER]))).unwrap();
+    let (app, base) = serve(db.forge(), dir);
+    let owner = GitAccount::create(&db, dir, &base, "owner");
+    let outsider = GitAccount::create(&db, dir, &base, "outsider");
+    let peer = GitAccount::with_token(dir, &base, PEER, token.trim());
+    let peer_id = Api::new(&base, &peer).get("/api/v4/user")["id"].clone();
+    let api = Api::new(&base, &owner);
+    let fixtures = ["first", "second"].map(|label| {
+        let path = source.join(format!("{label}.ndjson"));
+        let issue: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let name = format!("moved-{label}");
+        let project = api.post(
+            "/api/v4/projects",
+            json!({"name":name, "visibility":"private"}),
+        );
+        let scope = format!("/api/v4/projects/{}", project["id"]);
+        api.post(
+            &format!("{scope}/members"),
+            json!({"user_id":peer_id,"access_level":30}),
+        );
+        (name, scope, path, issue)
+    });
+    drop(app);
+    let import = |db: &Postgres, root: &Path, negative: bool| {
+        for (name, _, path, issue) in &fixtures {
+            checked(
+                db.forge()
+                    .args([
+                        "import-issues",
+                        "--owner",
+                        "owner",
+                        "--name",
+                        name,
+                        "--include-confidential",
+                        "--source-project",
+                        &issue["project_id"].to_string(),
+                        "--users",
+                    ])
+                    .arg(&users)
+                    .arg("--source")
+                    .arg(path),
+            );
+        }
+        let (name, _, _, issue) = &fixtures[0];
+        let package = |folder: &Path| {
+            let mut command = db.forge();
+            command
+                .args([
+                    "import-generic-packages",
+                    "--owner",
+                    "owner",
+                    "--name",
+                    name,
+                    "--source-project",
+                    &issue["project_id"].to_string(),
+                    "--source-instance",
+                    "ce-lab",
+                    "--users",
+                ])
+                .arg(&users)
+                .arg("--source")
+                .arg(source.join("sink-packages.ndjson"))
+                .arg("--repos")
+                .arg(root.join("repos"))
+                .arg("--files")
+                .arg(folder);
+            command
+        };
+        if negative {
+            let missing = tempfile::tempdir().unwrap();
+            let output = package(missing.path()).output().unwrap();
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("source package file"));
+            println!("\nCE_IMPORT package-negative");
+        }
+        checked(&mut package(&source.join("package-files")));
+    };
+    let observe = |db: &Postgres, root: &Path, blocked: bool| {
+        let (_app, base) = serve(db.forge(), root);
+        let owner = Api::new(&base, &owner);
+        let actor = Api::new(&base, &peer);
+        let outside = Api::new(&base, &outsider);
+        actor.expect("GET", "/api/v4/user", None, if blocked { 403 } else { 200 });
+        for (_, scope, _, expected) in &fixtures {
+            let issue = format!("{scope}/issues/{}", expected["iid"]);
+            let saved = owner.get(&issue);
+            for field in ["title", "confidential", "iid", "state"] {
+                assert_eq!(saved[field], expected[field]);
+            }
+            assert_eq!(saved["author"]["username"], PEER);
+            assert_eq!(date(&saved["created_at"]), date(&expected["created_at"]));
+            let notes = owner.get(&format!("{issue}/notes"));
+            let [note] = notes.as_array().unwrap().as_slice() else {
+                panic!("expected exactly one internal note")
+            };
+            assert_eq!(note["internal"], true);
+            assert_eq!(note["body"], expected["notes"][0]["note"]);
+            assert_eq!(note["author"]["username"], PEER);
+            assert_eq!(
+                date(&note["created_at"]),
+                date(&expected["notes"][0]["created_at"])
+            );
+            let events = owner.get(&format!("{issue}/resource_state_events"));
+            assert_eq!(events.as_array().unwrap().len(), 1);
+            assert_eq!(events[0]["state"], "closed");
+            assert_eq!(events[0]["user"]["username"], PEER);
+            assert_eq!(events[0]["resource_id"], saved["id"]);
+            assert_eq!(
+                date(&events[0]["created_at"]),
+                date(&expected["resource_state_events"][0]["created_at"])
+            );
+            for suffix in ["", "/notes", "/resource_state_events"] {
+                let url = format!("{issue}{suffix}");
+                outside.expect("GET", &url, None, 404);
+                actor.expect("GET", &url, None, if blocked { 403 } else { 200 });
+            }
+        }
+        for scope in [
+            fixtures[0].1.as_str(),
+            "/api/v4/projects/owner%2Fmoved-first",
+        ] {
+            let url = format!("{scope}{PACKAGE}");
+            let bytes = owner.expect("GET", &url, None, 200);
+            assert_eq!(bytes, "GitLab CI migration allowlist fixture\n");
+            let (denial, _) = outside.send("GET", &url, None);
+            assert!(matches!(denial, 403 | 404));
+            if blocked {
+                assert!(matches!(actor.send("GET", &url, None).0, 401 | 403 | 404));
+            } else {
+                assert_eq!(actor.expect("GET", &url, None, 200), bytes);
+            }
+        }
+    };
+    import(&db, dir, true);
+    observe(&db, dir, false);
+    println!("\nCE_IMPORT active");
+    assert_eq!(account(&db, "blocked"), mapping);
+    observe(&db, dir, true);
+    println!("\nCE_IMPORT blocked");
+    assert_eq!(account(&db, "active"), mapping);
+    import(&db, dir, false);
+    observe(&db, dir, true);
+    println!("\nCE_IMPORT stale-replay");
+    let backup = dir.join("backup");
+    checked(
+        db.forge()
+            .args(["backup", "--repos"])
+            .arg(dir.join("repos"))
+            .arg("--destination")
+            .arg(&backup),
+    );
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path();
+    let restored = Postgres::start(root);
+    checked(
+        restored
+            .forge()
+            .args(["restore", "--source"])
+            .arg(backup)
+            .arg("--repos")
+            .arg(root.join("repos")),
+    );
+    assert_eq!(account(&restored, "active"), mapping);
+    import(&restored, root, false);
+    observe(&restored, root, true);
+    println!("\nCE_IMPORT restored");
+}

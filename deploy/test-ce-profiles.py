@@ -48,6 +48,14 @@ class Paired(unittest.TestCase):
             self.assertFalse(profiles.evidence("rebase", "ce", bad, 0)["passed"])
         self.assertFalse(profiles.evidence("rebase", "ce", complete, 1)["passed"])
 
+    def test_matrix_checks_each_paired_readme_marker_once(self):
+        log = markers("dom").encode().splitlines()
+        for name in ("compat.project_summary.browser", "ce.project_summary.browser"):
+            self.assertEqual(matrix.inventory()[name]["expected"], len(log))
+        self.assertEqual(matrix.readme_checks(log), len(log))
+        for bad in (log[:-1], log + log[:1], log[:-1] + log[:1], log[::-1], [b"PASS fake"] * 7):
+            self.assertNotEqual(matrix.readme_checks(bad), len(log))
+
     def test_browser_and_api_have_separate_denominators(self):
         for side in ("ce", "forge"):
             self.assertTrue(profiles.evidence("dom", side, markers("dom"), 0)["passed"])
@@ -128,6 +136,23 @@ class Paired(unittest.TestCase):
                           {"target": artifact["target"] | {"src_path": str(outside)}}):
                 with patch.object(profiles, "run", return_value=json.dumps(artifact | extra)), self.assertRaises(ValueError):
                     profiles.candidate(True)
+            unit = "a5ef7882acb6a8d6"
+            folder = binary.parent / "build/forge-server" / unit / "out"
+            folder.mkdir(parents=True)
+            selected = folder / f"server-{unit}"
+            selected.write_bytes(b"fixture")
+            selected.chmod(0o700)
+            with patch.object(profiles, "run", return_value=json.dumps(artifact | {"executable": str(selected)})):
+                self.assertEqual(profiles.candidate(True), (binary, selected))
+            for wrong in (folder / "server-2222222222222222", folder / "unrelated", binary.parent / selected.name):
+                wrong.write_bytes(b"fixture")
+                wrong.chmod(0o700)
+                with patch.object(profiles, "run", return_value=json.dumps(artifact | {"executable": str(wrong)})), self.assertRaises(ValueError):
+                    profiles.candidate(True)
+            selected.unlink()
+            selected.symlink_to(outside)
+            with patch.object(profiles, "run", return_value=json.dumps(artifact | {"executable": str(selected)})), self.assertRaises(ValueError):
+                profiles.candidate(True)
             binary.unlink()
             binary.symlink_to(outside)
             with self.assertRaises(ValueError):
@@ -158,6 +183,11 @@ class Paired(unittest.TestCase):
                     name, side, env, suite = call.args
                     if side == "forge":
                         self.assertEqual(env["FORGE_BIN"], str(binary))
+                    elif name == "summary":
+                        self.assertEqual((env["QA_USERNAME"], env["QA_TOKEN"]), ("peer", "peer"))
+                        self.assertFalse(any(key.startswith("QA_PEER_") for key in env))
+                    elif name == "dom":
+                        self.assertEqual((env["QA_USERNAME"], env["QA_PEER_USERNAME"]), ("owner", "peer"))
                     if name in profiles.RUST:
                         self.assertEqual(suite, executable)
                         self.assertEqual(env["FORGE_TEST_PAIRED_BINARY"], str(binary))
@@ -171,7 +201,9 @@ class Paired(unittest.TestCase):
             case = {"method": method, "template": path}
             rows.append(case | {"behavior": "verified", "evidence": f"ce.route_observations.json#/cases/{i}"})
             result = {"unknown_slug": {"status": 404}} if i == 0 else {}
-            cases.append(case | {"ce": result, "forge": result})
+            probes = [{"name": name, "ce_failed": [], "forge_failed": [], "different": [], "passed": True}
+                      for name in profiles.ROUTE_PROBES[i]]
+            cases.append(case | {"ce": result, "forge": result, "probes": probes})
         rows.extend({"behavior": "untested"} for _ in range(1540))
         totals = {"ce_routes": 1544, "matching_signatures": 650,
                   "behavior": {"verified": 4, "divergent": 0, "unsupported": 0, "untested": 1540}}
@@ -199,6 +231,42 @@ class Paired(unittest.TestCase):
         comparison = verify(report, catalog)
         self.assertFalse(comparison["passed"])
         self.assertEqual(comparison["behavior"]["divergent"], 1)
+
+    def test_route_progress_counts_attempts_separately_and_does_not_forward_logs(self):
+        def progress(log, exit_code=0):
+            summary = {"name": profiles.ROUTES, "expected": 5}
+            code, count = matrix.route_progress(log.splitlines(), exit_code, summary)
+            summary.update(executed=count, status="failed" if code else "passed", exit=code)
+            return profiles.route_summary(summary, code)
+
+        log = (b"ROUTE_STEP ce claim\nPASS project\nPASS unknown_slug\nPASS group\n"
+               b"PASS artifact\nPASS file_head\nROUTE_STEP both report\n")
+        self.assertTrue(progress(log)["passed"])
+        self.assertFalse(progress(log, 1)["passed"])
+        self.assertFalse(progress(log.replace(b"PASS group", b"PASS artifact"))["passed"])
+        mismatch = progress(log.replace(b"PASS artifact", b"FAIL artifact"))
+        self.assertEqual((mismatch["observed"], mismatch["matched"], mismatch["passed"]), (5, 4, False))
+        failure = progress(b"ROUTE_STEP ce upload\nROUTE_STEP ce PRIVATE_TOKEN\nprivate body\n", 124)
+        self.assertEqual((failure["last_step"], failure["observed"], failure["passed"]), ("ce.upload", 0, False))
+        self.assertNotIn("private", json.dumps(failure).lower())
+        self.assertEqual(profiles.route_summary({"last_step": "ce.PRIVATE_TOKEN"}, 1)["last_step"], "unconfirmed")
+
+    def test_route_probes_allowlist_failure_fields_and_header_names(self):
+        cases = [{"probes": [{"name": name, "ce_failed": [], "forge_failed": [], "different": [], "passed": True}
+                             for name in names]} for names in profiles.ROUTE_PROBES]
+        artifact = cases[2]["probes"][0]
+        artifact.update(ce_failed=["headers"], different=["headers"], different_headers=["etag"],
+                        private="PRIVATE_TOKEN", passed=False)
+        rows = profiles.route_probes(cases)
+        self.assertEqual(len(rows), 5)
+        self.assertFalse(rows[3]["passed"])
+        self.assertEqual(rows[3]["different_headers"], ["etag"])
+        self.assertNotIn("PRIVATE_TOKEN", json.dumps(rows))
+        for field in ("ce_failed", "forge_failed", "different", "different_headers"):
+            with patch.dict(artifact, {field: ["PRIVATE_TOKEN"]}), self.assertRaises(ValueError):
+                profiles.route_probes(cases)
+        with patch.dict(artifact, passed=True), self.assertRaises(ValueError):
+            profiles.route_probes(cases)
 
     def test_route_fixture_rejects_dirty_checkout_and_missing_or_short_observations(self):
         with tempfile.TemporaryDirectory() as work:

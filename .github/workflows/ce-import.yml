@@ -1,0 +1,29 @@
+name: Isolated CE import and restore
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  import:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check fixture and evidence guards offline
+        run: python3 -B deploy/test-ce-import.py
+      - name: Prepare the locked candidate and integration tests
+        run: cargo test --locked --test server --no-run
+      - name: Import disposable CE history after isolated source cleanup
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          python3 -B deploy/ce_import.py

@@ -527,6 +527,10 @@ fn strict_audit_notices_every_edited_or_added_detail() {
                 "DELETE FROM release_links WHERE name='Extra'".to_owned(),
             ),
         ),
+        (
+            "issues",
+            edit("issues", "start_date", "'2027-01-10'", "NULL"),
+        ),
         ("issues", edit("issues", "closed_by", "'bob'", "'alice'")),
         ("issues", edit("issues", "closed_by", "NULL", "'alice'")),
         (

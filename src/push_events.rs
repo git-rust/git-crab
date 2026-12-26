@@ -10,7 +10,7 @@ use std::{collections::BTreeSet, io, path::Path, time::Duration};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use uuid::Uuid;
 
-const PENDING: &str = "forge-pending-pushes";
+pub(crate) const PENDING: &str = "forge-pending-pushes";
 
 pub(crate) fn retained_head(id: Uuid) -> String {
     format!("refs/forge/push-receipts/{id}")
@@ -454,6 +454,13 @@ pub async fn drain(app: &App, project: Uuid) -> Result<()> {
 }
 
 pub async fn recover(app: &App) -> Result<()> {
+    let result = recover_projects(app).await;
+    app.probe.workers.push.record(matches!(result, Ok(true)));
+    result.map(|_| ())
+}
+
+async fn recover_projects(app: &App) -> Result<bool> {
+    let mut healthy = true;
     let mut roots = tokio::fs::read_dir(&*app.repos).await?;
     while let Some(entry) = roots.next_entry().await? {
         let name = entry.file_name();
@@ -465,13 +472,15 @@ pub async fn recover(app: &App) -> Result<()> {
             continue;
         };
         if let Err(error) = crate::default_branch::recover_project(app, id).await {
+            healthy = false;
             eprintln!("project {id} default branch recovery: {error:#}");
         }
         if let Err(error) = drain(app, id).await {
+            healthy = false;
             eprintln!("project {id} pending pushes: {error:#}");
         }
     }
-    Ok(())
+    Ok(healthy)
 }
 
 pub async fn worker(app: App) {

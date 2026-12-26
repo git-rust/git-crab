@@ -508,3 +508,258 @@ fn profile_creation_time_respects_viewer_and_visibility() {
     assert!(blocked.get("created_at").is_none());
     assert_eq!(read(&admin)["created_at"], expected);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn worker_status_separates_lag_from_readiness_and_recovers_after_lease_loss() {
+    use super::{TestProcess, webhook_queue::Receipt};
+    use std::{
+        fs,
+        net::TcpListener,
+        time::{Duration, SystemTime},
+    };
+    const STATUS: &str = "/api/v4/admin/worker_status";
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "operator");
+    let owner = auth_for(&db, "ordinary");
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let mut command = db.forge();
+    command.env("FORGE_WEBHOOK_LOCAL_ORIGINS", &origin);
+    let (mut app, base) = serve(command, root.path());
+    api(&base, STATUS, &owner, "GET", None, 403);
+    assert_eq!(request(&base, STATUS, &[]).0, 401);
+    let status = || api(&base, STATUS, &admin, "GET", None, 200);
+    let create = |path: &str, data| api(&base, path, &owner, "POST", Some(data), 201);
+    let project = create(
+        "/api/v4/projects",
+        json!({
+            "name":"ops-private","visibility":"private","default_branch":"main","initialize_with_readme":true
+        }),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    create(
+        &format!("{scope}/repository/commits"),
+        json!({
+            "branch":"topic","start_branch":"main","commit_message":"Private message",
+            "actions":[{"action":"create","file_path":".gitlab-ci.yml","content":"check:\n  script: echo verified\n"}]
+        }),
+    );
+    wait_for(15, "the pending CI job", || {
+        (sql(&db, "SELECT count(*) FROM ci_jobs WHERE status='pending'") == "1").then_some(())
+    });
+    sql(
+        &db,
+        "UPDATE ci_jobs SET pending_at=now()-interval '10 minutes' WHERE status='pending'",
+    );
+    create(
+        &format!("{scope}/hooks"),
+        json!({
+            "url":format!("{origin}/hooks"),"issues_events":true,"push_events":false
+        }),
+    );
+
+    // Pause receipt handling while preserving normal read access.
+    let blocker = TestProcess::start(
+        Command::new("psql").args([
+            "-XAt",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            "BEGIN; LOCK TABLE push_events IN SHARE MODE; SELECT pg_sleep(60)",
+        ]),
+        &root.path().join("hold.log"),
+    );
+    wait_for(10, "the receipt lock", || {
+        (sql(&db,"SELECT count(*) FROM pg_locks WHERE relation='push_events'::regclass AND mode='ShareLock' AND granted")=="1").then_some(())
+    });
+    create(
+        &format!("{scope}/repository/branches"),
+        json!({"branch":"queued","ref":"main"}),
+    );
+    let repo = fs::read_dir(root.path().join("repos"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "git"))
+        .unwrap();
+    let receipt = wait_for(10, "the queued push", || {
+        fs::read_dir(repo.join("forge-pending-pushes"))
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| p.is_file())
+    });
+    fs::File::open(&receipt)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(600))
+        .unwrap();
+
+    create(
+        &format!("{scope}/issues"),
+        json!({"title":"Confidential fixture"}),
+    );
+    let mut delivery = Receipt::receive(&listener);
+    let sample = status();
+    let queues = &sample["queues"];
+    assert_eq!(sample["phase"], "serving");
+    assert_eq!(sample["workers_paused"], false);
+    assert!(sample["checkpoint"].is_null());
+    assert_eq!(queues["registry_cleanup"]["state"], "disabled");
+    assert_eq!(queues["push"]["state"], "stalled");
+    assert!(queues["push"]["depth"].as_i64().unwrap() >= 1);
+    assert_eq!(queues["ci"]["state"], "runner_wait");
+    assert_eq!(queues["webhook"]["depth"], 1);
+    assert_eq!(queues["webhook"]["uncertain"], 1);
+    assert!(sample["lease_last_success_unix_seconds"].is_i64());
+    for name in [
+        "ordinary",
+        "operator",
+        "ops-private",
+        "Private message",
+        "Confidential fixture",
+        "http",
+        "token",
+        "queued",
+    ] {
+        assert!(!sample.to_string().contains(name));
+    }
+    let (code, public) = request(&base, "/health/ready", &[]);
+    assert_eq!(code, 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&public).unwrap(),
+        json!({"database":true,"storage":true})
+    );
+    delivery.respond("503 Service Unavailable");
+    sql(
+        &db,
+        "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE relation='push_events'::regclass AND mode='ShareLock' AND granted",
+    );
+    drop(blocker);
+    wait_for(15, "the queue to recover", || {
+        let sample = status();
+        let queues = &sample["queues"];
+        (queues["push"]["state"] == "idle"
+            && queues["webhook"]["depth"] == 0
+            && queues["webhook"]["uncertain"] == 0
+            && queues["webhook"]["terminal_failures"] == 1)
+            .then_some(())
+    });
+    // Keep an authenticated, read-only Git transfer in progress with only
+    // half a flush packet. Cancel the client and observe the slot release.
+    let address = base.strip_prefix("http://").unwrap();
+    let mut transfer = std::net::TcpStream::connect(address).unwrap();
+    let header = fs::read_to_string(owner.path()).unwrap();
+    write!(
+        transfer,
+        "POST /ordinary/ops-private.git/git-upload-pack HTTP/1.1\r\n\
+         Host: {address}\r\n{}\r\nContent-Type: application/x-git-upload-pack-request\r\n\
+         Content-Length: 4\r\nConnection: close\r\n\r\n00",
+        header.trim()
+    )
+    .unwrap();
+    wait_for(12, "a live Git transfer", || {
+        let sample = status();
+        let active = sample["active_transfers"].as_u64().unwrap();
+        (active > 0 && active <= sample["transfer_limit"].as_u64().unwrap()).then_some(())
+    });
+    drop(transfer);
+    wait_for(12, "the canceled Git slot to return", || {
+        (status()["active_transfers"] == 0).then_some(())
+    });
+    let terminated = sql(
+        &db,
+        "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory'
+        AND classid=70 AND objid=1869768549 AND mode='ShareLock' AND granted",
+    );
+    assert_eq!(terminated, "t");
+    let stopped = wait_for(15, "lease loss to stop service", || {
+        app.0.try_wait().unwrap()
+    });
+    assert!(!stopped.success());
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    let recovered = api(&base, STATUS, &admin, "GET", None, 200);
+    assert_eq!(recovered["queues"]["push"]["depth"], 0);
+    assert_eq!(recovered["queues"]["webhook"]["terminal_failures"], 1);
+    assert_eq!(recovered["queues"]["webhook"]["uncertain"], 0);
+    assert_eq!(request(&base, "/health/ready", &[]).0, 200);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn worker_status_bounds_unconfirmed_mail_and_recovers_from_a_sampling_timeout() {
+    const STATUS: &str = "/api/v4/admin/worker_status";
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "operator");
+    let ordinary = auth_for(&db, "guest");
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    // No receiver or actual queue row. Simulate a lost acknowledgement,
+    // including orphaned claims and more history than a single sample.
+    sql(&db, "INSERT INTO delivery_effects(destination,queue_id,source_id,object_kind,payload_sha256,state,updated_at,receipt)
+        SELECT 'mail',i,'private-source','private-kind',sha256('private-body'::bytea),
+          CASE WHEN i<1100 THEN 'uncertain' ELSE 'failed' END, now()-interval '10 minutes','private-response'
+        FROM generate_series(1,2200) i");
+    let (app, base) = serve(db.forge(), root.path());
+    let status = || api(&base, STATUS, &admin, "GET", None, 200);
+    let sample = status();
+    let mail = &sample["queues"]["mail"];
+    assert_eq!(mail["state"], "reconcile");
+    assert_eq!(mail["depth"], 0);
+    assert_eq!(mail["uncertain"], 1001);
+    assert_eq!(mail["terminal_failures"], 1000);
+    assert_eq!(mail["truncated"], true);
+    assert!(mail["oldest_uncertain_age_seconds"].as_i64().unwrap() >= 600);
+    assert!(!sample.to_string().contains("private-"));
+    api(&base, STATUS, &ordinary, "GET", None, 403);
+    // Cached data must never bypass the current caller's authorization.
+    checked(db.forge().args(["revoke-instance-admin", "operator"]));
+    api(&base, STATUS, &admin, "GET", None, 403);
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    assert_eq!(status()["queues"]["mail"]["state"], "reconcile");
+
+    // Block the monitoring query itself. Readiness must remain independent.
+    let blocker = super::TestProcess::start(
+        Command::new("psql").args([
+            "-XAt",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            "BEGIN; LOCK TABLE delivery_effects IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(45)",
+        ]),
+        &root.path().join("hold-monitor.log"),
+    );
+    let pid = wait_for(10, "the monitoring lock", || {
+        sql(
+            &db,
+            "SELECT pid FROM pg_locks WHERE relation='delivery_effects'::regclass
+             AND mode='AccessExclusiveLock' AND granted",
+        )
+        .parse::<u32>()
+        .ok()
+    });
+    let auth = format!("@{}", admin.path().display());
+    wait_for(12, "a bounded unavailable sample", || {
+        let (code, body) = request(&base, STATUS, &["-H", &auth]);
+        assert!(!body.contains("private-"));
+        (code == 503).then_some(())
+    });
+    assert_eq!(request(&base, "/health/ready", &[]).0, 200);
+    assert_eq!(
+        sql(&db, &format!("SELECT pg_terminate_backend({pid},10000)")),
+        "t"
+    );
+    drop(blocker);
+    let recovered = status();
+    assert_eq!(recovered["queues"]["mail"]["state"], "reconcile");
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    let restarted = api(&base, STATUS, &admin, "GET", None, 200);
+    assert_eq!(restarted["queues"]["mail"]["uncertain"], 1001);
+    assert_eq!(restarted["queues"]["mail"]["state"], "reconcile");
+}

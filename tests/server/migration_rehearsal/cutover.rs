@@ -1,5 +1,6 @@
 use super::{
     Postgres, TestProcess, checked, expect_failure, fs, json, post, request, serve, sql, wait_for,
+    worker_phase,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
@@ -21,12 +22,71 @@ fn cutover(db: &Postgres, root: &Path) -> Command {
     command
 }
 
+fn validation_listener(db: &Postgres, root: &Path, id: &str) -> (TestProcess, String) {
+    let log = root.join("validate.log");
+    let mut listener = TestProcess::start(
+        cutover(db, root).args(["validate", "--checkpoint", id, "--listen", "127.0.0.1:0"]),
+        &log,
+    );
+    let base = wait_for(20, "the isolated validation listener", || {
+        assert!(
+            listener.0.try_wait().unwrap().is_none(),
+            "{}",
+            fs::read_to_string(&log).unwrap()
+        );
+        fs::read_to_string(&log).unwrap().lines().find_map(|line| {
+            line.strip_prefix("Listening on ")
+                .map(|address| format!("http://{address}"))
+        })
+    });
+    (listener, base)
+}
+
+fn restore_frozen(db: &Postgres, root: &Path) -> (tempfile::TempDir, Postgres) {
+    let backup = root.join("snapshot");
+    checked(
+        db.forge()
+            .args(["backup", "--repos"])
+            .arg(root.join("repos"))
+            .arg("--destination")
+            .arg(&backup),
+    );
+    let restored = tempfile::tempdir().unwrap();
+    let target = Postgres::start(restored.path());
+    checked(
+        target
+            .forge()
+            .args(["restore", "--source"])
+            .arg(backup)
+            .arg("--repos")
+            .arg(restored.path().join("repos")),
+    );
+    (restored, target)
+}
+
 #[test]
-#[ignore = "requires local PostgreSQL executables, Git and curl"]
+#[ignore = "requires local PostgreSQL executables, Git, curl, Python and OpenSSL"]
 fn cutover_survives_restart_and_opens_only_the_approved_copy() {
     let live = tempfile::tempdir().unwrap();
     let root = live.path();
     let db = Postgres::start(root);
+    assert_eq!(worker_phase(&db)["phase"], "stopped");
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT count(*) FROM pg_tables WHERE schemaname='public'"
+        ),
+        "0"
+    );
+    sql(&db, "CREATE ROLE observer LOGIN");
+    let mut unprivileged = db.dsn.clone();
+    unprivileged.set_username("observer").unwrap();
+    expect_failure(
+        db.forge()
+            .env("DATABASE_URL", unprivileged.as_str())
+            .arg("worker-status"),
+        "operator access",
+    );
     let owner = account(&db, root, "owner");
     let revoked = account(&db, root, "revoked");
     let outsider = account(&db, root, "outsider");
@@ -40,6 +100,20 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         json!({"name":"hold","initialize_with_readme":true}),
     );
     let project_path = format!("/api/v4/projects/{}", project["id"]);
+    let callback = "https://client.example.invalid/oauth/callback";
+    post(
+        &base,
+        "/api/v4/applications",
+        &owner,
+        json!({"name":"Rehearsal","redirect_uri":callback,"scopes":"read_user","confidential":true}),
+    );
+    let redirects = |db: &Postgres| {
+        sql(
+            db,
+            "SELECT unnest(redirect_uris) FROM oauth_applications WHERE name='Rehearsal'",
+        )
+    };
+    assert_eq!(redirects(&db), callback);
     let freeze = || {
         let mut command = cutover(&db, root);
         command.args([
@@ -50,6 +124,7 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         ]);
         command
     };
+    assert_eq!(worker_phase(&db)["phase"], "serving");
     expect_failure(&mut freeze(), "database is busy");
     drop(app);
     expect_failure(
@@ -71,6 +146,14 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
     assert_eq!(hold["queues"]["running_jobs"], 1);
     assert_eq!(hold["queues"]["system_hooks"], 1);
     assert_eq!(hold["queues"]["due_schedules"], 1);
+    let check_frozen = |db: &Postgres| {
+        let phase = worker_phase(db);
+        assert_eq!(phase["phase"], "frozen");
+        assert_eq!(phase["checkpoint"], id);
+        assert_eq!(phase["workers_paused"], true);
+        assert!(!phase.to_string().contains(ORIGIN));
+    };
+    check_frozen(&db);
     let verify = || {
         let mut command = cutover(&db, root);
         command.args(["verify", "--checkpoint", id]);
@@ -94,22 +177,34 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
     expect_failure(&mut verify(), "watermarks changed");
     fs::remove_file(file).unwrap();
     for _ in 0..2 {
-        let log = root.join("validate.log");
-        let mut listener = TestProcess::start(
-            cutover(&db, root).args(["validate", "--checkpoint", id, "--listen", "127.0.0.1:0"]),
-            &log,
+        let (listener, base) = validation_listener(&db, root, id);
+        assert_eq!(worker_phase(&db)["phase"], "validate");
+        let monitor = "/api/v4/admin/worker_status";
+        assert_eq!(request(&base, monitor, &[]).0, 401);
+        assert_eq!(request(&base, monitor, &["-H", &outsider]).0, 403);
+        assert_eq!(request(&base, monitor, &["-H", &revoked]).0, 401);
+        assert_eq!(
+            request(&base, monitor, &["-H", &owner, "--json", "{}"]).0,
+            405
         );
-        let base = wait_for(20, "the isolated validation listener", || {
-            assert!(
-                listener.0.try_wait().unwrap().is_none(),
-                "{}",
-                fs::read_to_string(&log).unwrap()
-            );
-            fs::read_to_string(&log).unwrap().lines().find_map(|line| {
-                line.strip_prefix("Listening on ")
-                    .map(|address| format!("http://{address}"))
-            })
-        });
+        let (code, body) = request(&base, monitor, &["-H", &owner]);
+        assert_eq!(code, 200);
+        let held: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(held["phase"], "validate");
+        assert_eq!(held["workers_paused"], true);
+        assert_eq!(held["checkpoint"], id);
+        assert_eq!(held["active_transfers"], 0);
+        assert_eq!(held["queues"]["system_webhook"]["depth"], 1);
+        assert_eq!(held["queues"]["schedule"]["depth"], 1);
+        assert_eq!(held["queues"]["ci"]["running"], 1);
+        assert!(
+            held["queues"]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|q| q["state"] == "paused" && q["last_success_unix_seconds"].is_null())
+        );
+        assert!(!body.contains("http") && !body.contains("owner"));
         let (status, body) = request(&base, &project_path, &["-H", &owner]);
         assert_eq!(status, 200);
         assert!(body.contains("https://rehearsal.example.invalid/owner/hold.git"));
@@ -153,25 +248,50 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         let check: Value = serde_json::from_slice(&checked(&mut verify())).unwrap();
         assert_eq!(check["watermarks"], hold["watermarks"]);
     }
-    let backup = root.join("snapshot");
-    checked(
-        db.forge()
-            .args(["backup", "--repos"])
-            .arg(root.join("repos"))
-            .arg("--destination")
-            .arg(&backup),
-    );
-    let restored = tempfile::tempdir().unwrap();
-    let target = Postgres::start(restored.path());
-    checked(
-        target
-            .forge()
-            .args(["restore", "--source"])
-            .arg(backup)
-            .arg("--repos")
-            .arg(restored.path().join("repos")),
-    );
-    let resume = |user: &str| {
+    let (restored, target) = restore_frozen(&db, root);
+    assert_eq!(redirects(&target), callback);
+    {
+        let (_listener, base) = validation_listener(&target, restored.path(), id);
+        let (_proxy, tls) = super::https(restored.path(), &base);
+        let cert = restored.path().join("cert.pem");
+        let port = tls.strip_prefix("https://127.0.0.1:").unwrap();
+        // Pin both the address and certificate without changing public DNS.
+        let route = format!("rehearsal.example.invalid:443:127.0.0.1:{port}");
+        let read = |header: &str| {
+            request(
+                ORIGIN,
+                &project_path,
+                &[
+                    "--connect-to",
+                    &route,
+                    "--cacert",
+                    cert.to_str().unwrap(),
+                    "-H",
+                    header,
+                ],
+            )
+        };
+        let (status, body) = read(&owner);
+        assert_eq!(status, 200);
+        let project: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(project["web_url"], format!("{ORIGIN}/owner/hold"));
+        assert_eq!(
+            project["http_url_to_repo"],
+            format!("{ORIGIN}/owner/hold.git")
+        );
+        assert_eq!(read(&outsider).0, 404);
+        assert_eq!(read(&revoked).0, 401);
+    }
+    let verified: Value =
+        serde_json::from_slice(&checked(cutover(&target, restored.path()).args([
+            "verify",
+            "--checkpoint",
+            id,
+        ])))
+        .unwrap();
+    assert_eq!(verified["watermarks"], hold["watermarks"]);
+    check_frozen(&target);
+    let resume = |user: &str, origin: &str| {
         let mut command = cutover(&target, restored.path());
         command.args([
             "resume",
@@ -180,32 +300,41 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
             "--owner",
             user,
             "--public-url",
-            ORIGIN,
+            origin,
             "--edge-verified",
         ]);
         command
     };
-    expect_failure(&mut resume("owner"), "source isolation");
+    expect_failure(&mut resume("owner", ORIGIN), "source isolation");
     expect_failure(
-        resume("outsider").arg("--source-isolated"),
+        resume("outsider", ORIGIN).arg("--source-isolated"),
         "active instance administrator",
     );
     expect_failure(
-        resume("owner").arg("--source-isolated"),
+        resume("owner", ORIGIN).arg("--source-isolated"),
         "require --receipts",
+    );
+    expect_failure(
+        resume("owner", "https://different.example.invalid").arg("--source-isolated"),
+        "public origin differs",
     );
     let report = effects(&target, restored.path(), id);
     let receipts = root.join("receipts.json");
     fs::write(&receipts, serde_json::to_vec(&report).unwrap()).unwrap();
     checked(
-        resume("owner")
+        resume("owner", ORIGIN)
             .args(["--source-isolated", "--receipts"])
             .arg(receipts),
     );
     expect_failure(
-        resume("owner").arg("--source-isolated"),
+        resume("owner", ORIGIN).arg("--source-isolated"),
         "no frozen checkpoint",
     );
+    let resumed = worker_phase(&target);
+    assert_eq!(resumed["phase"], "stopped");
+    assert_eq!(resumed["workers_paused"], false);
+    assert!(resumed["checkpoint"].is_null());
+    check_frozen(&db);
     checked(target.forge().args(["create-user", "target-only"]));
     stopped();
     assert_eq!(
@@ -250,7 +379,7 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let local = format!("http://{}", listener.local_addr().unwrap());
-    let start = || {
+    let start = |db: &Postgres, root: &Path| {
         let mut command = db.forge();
         command
             .env("FORGE_WEBHOOK_LOCAL_ORIGINS", &local)
@@ -258,7 +387,7 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
             .env("FORGE_SENDMAIL", "/bin/false");
         serve(command, root)
     };
-    let (app, base) = start();
+    let (app, base) = start(&db, root);
     let project = post(
         &base,
         "/api/v4/projects",
@@ -299,8 +428,8 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
        FROM pipeline_webhook_deliveries RETURNING event_id");
     sql(&db,"INSERT INTO notification_deliveries(project_id,issue_iid,author,username,event,mentioned,revision,next_attempt)
        SELECT id,1,'owner','owner','new_issue',false,now(),now()+interval '1 day' FROM projects WHERE name='hold'");
-    let freeze = || {
-        let result = checked(cutover(&db, root).args([
+    let freeze = |db: &Postgres, root: &Path| {
+        let result = checked(cutover(db, root).args([
             "freeze",
             "--public-url",
             ORIGIN,
@@ -311,6 +440,14 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
             .unwrap()
             .to_owned()
     };
+    // Take the receiver observation on the source, then recover into a
+    // different cluster. Only this copy may release confirmed pending work.
+    let id = freeze(&db, root);
+    let report = effects(&db, root, &id);
+    let source = db;
+    let (restored, db) = restore_frozen(&source, root);
+    let root = restored.path();
+    assert_eq!(effects(&db, root, &id), report);
     let file = root.join("receipts.json");
     let resume = |id: &str, report: &Value, denied: bool| {
         fs::write(&file, serde_json::to_vec(report).unwrap()).unwrap();
@@ -335,8 +472,7 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
             checked(&mut command);
         }
     };
-    let id = freeze();
-    let report = effects(&db, root, &id);
+
     let raw = report.to_string();
     for private in [&local[..], "private title", "owner", "/hooks"] {
         assert!(!raw.contains(private));
@@ -370,7 +506,7 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
     assert_eq!(queue_state(&db), "2|1");
     resume(&id, &report, false);
     assert_eq!(queue_state(&db), "1|1");
-    let (app, _) = start();
+    let (app, base) = start(&db, root);
     let mut sent = Receipt::receive(&listener);
     assert_eq!(sent.headers["webhook-id"], pending);
     assert!(String::from_utf8_lossy(&sent.body).contains("Pending private title"));
@@ -378,10 +514,20 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
     wait_for(15, "the remaining accepted effect", || {
         (queue_state(&db) == "0|2").then_some(())
     });
+    let (code, body) = request(&base, "/api/v4/admin/worker_status", &["-H", &owner]);
+    assert_eq!(code, 200);
+    let status: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(status["workers_paused"], false);
+    assert_eq!(status["queues"]["webhook"]["uncertain"], 0);
+    assert_eq!(status["queues"]["webhook"]["depth"], 0);
+    assert_eq!(status["queues"]["webhook"]["terminal_failures"], 1);
+    assert_eq!(status["queues"]["mail"]["depth"], 1);
+    assert_eq!(status["queues"]["mail"]["uncertain"], 0);
+    assert!(!body.contains("private title") && !body.contains(&key) && !body.contains(&pending));
     drop(app);
-    let id = freeze();
-    let report = effects(&db, root, &id);
-    let delivered = report["effects"]
+    let next_id = freeze(&db, root);
+    let second_report = effects(&db, root, &next_id);
+    let delivered = second_report["effects"]
         .as_array()
         .unwrap()
         .iter()
@@ -395,11 +541,14 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
             .iter()
             .any(|e| e["source_id"] == key && e["receipt"] == "accepted")
     );
-    resume(&id, &report, false);
-    let (_app, base) = start();
+    resume(&next_id, &second_report, false);
+    let (_app, base) = start(&db, root);
     let mut fresh = send(&base, "A new request");
     assert_ne!(fresh.headers["webhook-id"], key);
     assert_ne!(fresh.headers["webhook-id"], pending);
     assert!(String::from_utf8_lossy(&fresh.body).contains("A new request"));
     fresh.respond("200 OK");
+    assert_eq!(worker_phase(&source)["phase"], "frozen");
+    assert_eq!(queue_state(&source), "2|1");
+    assert_eq!(effects(&source, temp.path(), &id), report);
 }

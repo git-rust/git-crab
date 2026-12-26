@@ -54,6 +54,53 @@ Check readiness through the public route and on the host. When the deployment se
 
 If GitCrab loses its PostgreSQL maintenance connection, the process exits. Restore database access and check GitCrab after restart. For a planned database switch, stop writes and confirm the replica replayed the primary's last flushed WAL position before promotion. Fence the old primary, point `DATABASE_URL` at the new primary and keep the matching repository storage. Check recently acknowledged writes and Git refs before reopening access. An asynchronous replica may lack committed writes.
 
+### Monitor worker progress
+
+An instance administrator can read `GET /api/v4/admin/worker_status` with an API credential. Poll every 30 seconds. The public probes keep their existing responses. Use the same synthetic correlation ID in your monitoring system for related alerts. Do not copy tokens, URLs, job output or project names into alert labels.
+
+The snapshot includes the phase, sample time, most recent database lease check and occupied Git transfer slots. Each queue reports depth, oldest pending age, retries, terminal failures, successful cycle time, cycle errors, unresolved delivery claims and a state. Timestamps are Unix seconds. A null successful cycle time means no cycle has succeeded since startup. Cycles measure the worker loop. A successful poll can still leave an individual delivery unresolved.
+
+| Queue | Work counted | No successful cycle for |
+| --- | --- | --- |
+| `push` | Pending and prepared Git receipts | 180 seconds |
+| `ci` | Pending Runner jobs, plus running jobs in the separate `running` field | 90 seconds |
+| `ci_child`, `ci_merge_request` | Pending child triggers and unfinished merge request pipeline requests | 120 seconds |
+| `ci_delayed`, `schedule` | Due delayed jobs eligible for another attempt and active schedules past their next run | 90 seconds |
+| `webhook`, `system_webhook`, `mail`, `integration` | Pending project hooks, system hooks, thread notifications and integration deliveries, including retry backoff | 60 seconds |
+| `rebase` | Open merge request rebase requests | 120 seconds |
+| `export`, `housekeeping` | Unfinished exports and due repository maintenance tasks | 300 seconds |
+| `removal`, `package_cleanup`, `registry_cleanup` | Committed repository removals, due package and file deletions, and due container repository cleanups | 180 seconds |
+
+- `starting` covers the first cycle. `idle` means a recent cycle found no backlog. `pending` covers queued work and recent delivery claims. `running` identifies executing CI jobs when no Runner jobs are waiting. `disabled` identifies container registry cleanup without a configured signer and API endpoint. `partial` means an incomplete scan found no pending work.
+- `stalled` means the worker exceeded the cycle limit above or eligible work has waited longer than 300 seconds. `runner_wait` identifies pending Runner work older than 300 seconds while CI cleanup runs. Delivery age starts at its next attempt time, including retry backoff. Manual jobs and future schedules are excluded.
+- `uncertain` counts outbound claims without confirmed outcomes, including in-flight handoffs and records whose queue row is gone. It can overlap depth. `oldest_uncertain_age_seconds` measures the oldest claim. After 60 seconds, `reconcile` signals a potential lost acknowledgement. A failed worker heartbeat takes precedence. For integrations these outcome fields cover mail handoffs only.
+- Cycle errors and push retries count unsuccessful passes since startup. Git receipts remain retryable. Delivery retries and delayed job denials describe queued work. CI retries and final failures cover the latest 1,000 attempts. Hook failures count non-2xx outcomes in the latest 1,000 events. Export and mail failures cover the latest 1,000 completed exports or highest 1,000 delivery IDs per destination. Rebases sample 1,000 review records. Windows can change in either direction. Queues without recorded terminal outcomes report zero.
+- Operators share a two-second sample. Each SQL statement has a 750 ms budget. Pending, running and uncertain counts each sample up to 1,001 entries per queue. The disk scan stops after 2,048 directory entries. With `truncated=true`, counts and ages are lower bounds. HTTP 503 on this endpoint means the sample was unavailable. Check storage and database latency before increasing polling.
+
+| Signal | Operator response |
+| --- | --- |
+| Two consecutive stalled samples or rising cycle errors | Check the affected worker's logs, database connectivity and receiver availability. Retain pending push receipts. After fixing the cause, watch the next cycle, depth and oldest age. Restart under supervision if cycles do not resume. Check delivery history before resending a failed webhook. |
+| Reconciliation requested or aging claims after restart | Preserve the queue and independent receiver records. Compare [effect identities and receipts](migration.md) in a controlled maintenance window before releasing retries. Never assume a timeout means a delivery failed. Verify the uncertain count falls after resolution. |
+| Runner wait persists for five minutes | Compare job tags and protected-ref rules with online, unpaused Runners. Check resource group contention, executor capacity and polling connectivity. Restore capacity and verify that the oldest job starts. |
+| All Git transfer slots stay occupied or storage checks fail | Check free bytes, inodes, filesystem latency and mount permissions. Pause incoming imports and expand or repair storage. Preserve receipts and repositories. Verify a new write and fetch before reopening traffic. |
+| Lease probe stops or the process exits | Fence duplicate writers, restore PostgreSQL connectivity and restart with the matching repository volume. Confirm a fresh lease timestamp and draining queues before resuming traffic. |
+
+### Recognize a maintenance hold
+
+Run `gitcrab worker-status` against the target database using the database owner or an operator with `pg_read_all_stats` and SELECT access to `public.forge_cutover`. It only reads PostgreSQL metadata and the checkpoint UUID. It never acquires the maintenance lease, opens storage or migrates a database. This works even before a fresh restore has created any tables. Record the timestamp and checkpoint UUID in the private incident record. Avoid using UUIDs as metric labels.
+
+| Phase | Interpretation |
+| --- | --- |
+| `serving` | A serving process holds a shared lease. Confirm readiness and live progress separately. |
+| `backup`, `restore`, `import`, `key-rotation` | An exclusive operation is active. All serving workers are expected to pause. The checkpoint field is null during restore until the operation releases its lease. |
+| `freeze`, `verify`, `validate`, `effects`, `resume` | A [cutover operation](migration.md) holds the lease. Wait for successful completion and compare the durable checkpoint. |
+| `frozen` | A committed write fence survives process restarts and restores. Confirm the UUID on each copy. All serving workers stay paused. |
+| `stopped`, `unknown` | No serving lease or confirmed maintenance phase. Check for an interrupted operation or unexpected lock holder and investigate missing probes. |
+
+During `cutover validate`, the administrator endpoint runs on the isolated listener. It returns `phase=validate`, `workers_paused=true`, the checkpoint, zero transfer capacity and `state=paused` for every queue. Age and depth stay observable without starting workers or recording a successful cycle. A normal serving snapshot reports `workers_paused=false`.
+
+Suppress worker alerts only when `workers_paused=true` agrees with an approved maintenance window. Session names are observational and cannot establish authorization. An external write freeze before the offline command starts requires a separate maintenance record. A missing lease never proves a successful restore. Check the command result, verify storage and complete the recovery checks below before restarting. Confirm a fresh lease timestamp and successful cycles on the approved side. Keep the source fenced.
+
 ## Backup and restore
 
 Stop GitCrab and all writers. Keep PostgreSQL running. Use the source instance's `DATABASE_URL` and exact repository directory. Install matching PostgreSQL client tools, including `pg_dump` and `pg_restore`, and Git. Choose a new backup directory outside the repository tree.

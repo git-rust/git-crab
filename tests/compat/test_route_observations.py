@@ -73,8 +73,34 @@ class RouteObservations(unittest.TestCase):
                 inventory.apply_observations([], path, "a" * 40, False)
         invalid = cases()
         invalid[client.PROJECT]["unknown_slug"]["persisted"]["unchanged"] = False
-        with self.assertRaises(ValueError):
-            self.compare(invalid, invalid)
+        report, code = self.compare(invalid, invalid)
+        self.assertEqual(code, 1)
+        self.assertEqual(inventory.behavior(report["cases"][0]), "untested")
+        self.assertEqual([inventory.behavior(case) for case in report["cases"][1:]], ["verified"] * 3)
+
+    def test_reference_failure_preserves_five_probes_and_independent_head(self):
+        reference, candidate = cases(), cases()
+        reference[client.PROJECT]["unknown_slug"]["denied"] = 404
+        reference[client.ARTIFACT]["headers"]["etag"] = "different"
+        candidate[client.HEAD]["response"]["empty"] = 1  # JSON integer, not true
+        log = io.StringIO()
+        with redirect_stdout(log):
+            data, code = client.compare(candidate, reference, "a" * 40, "b" * 64)
+        self.assertEqual(code, 1)
+        self.assertEqual(log.getvalue().splitlines(), ["PASS project", "FAIL unknown_slug", "PASS group",
+                                                      "FAIL artifact", "FAIL file_head"])
+        probes = [probe for case in data["cases"] for probe in case["probes"]]
+        self.assertEqual(probes[1]["different"], ["denied"])
+        self.assertEqual(probes[3]["ce_failed"], ["headers"])
+        self.assertEqual(probes[3]["different_headers"], ["etag"])
+        self.assertEqual(probes[4]["forge_failed"], ["response"])
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "paired.json"
+            path.write_text(json.dumps(data))
+            rows = [{"method": method, "template": template} for method, template in cases()]
+            inventory.apply_observations(rows, path, "a" * 40, False)
+            self.assertEqual([row["behavior"] for row in rows], ["divergent", "verified", "untested", "divergent"])
+            self.assertEqual([row["evidence"] for row in rows], [f"paired.json#/cases/{i}" for i in range(4)])
 
     def test_never_copy_arbitrary_responses_headers_or_fixture_credentials(self):
         sentinel = "PRIVATE-CONTROL"
@@ -84,7 +110,7 @@ class RouteObservations(unittest.TestCase):
         headers = {"X-Private": sentinel, "Content-Type": sentinel}
         codes = [200, 401, 200, 404, 401, 400, 200]
         with patch.object(client, "registry_request", side_effect=[(code, headers, raw) for code in codes]), \
-                patch.object(client.secrets, "token_hex", return_value=sentinel):
+                patch.object(client.secrets, "token_hex", return_value=sentinel), redirect_stdout(io.StringIO()):
             report = client.integration("http://127.0.0.1:1", sentinel, "/" + sentinel)
         self.assertNotIn(sentinel, json.dumps(report))
         self.assertFalse(report["response"]["redacted"])

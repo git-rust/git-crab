@@ -323,7 +323,7 @@ async fn next(app: &App) -> Result<bool> {
 
 pub(crate) async fn worker(app: &App) {
     loop {
-        match next(app).await {
+        match app.probe.workers.integration.observe(next(app).await) {
             Ok(true) => continue,
             Ok(false) => {}
             Err(_) => eprintln!("integration queue could not be processed"),

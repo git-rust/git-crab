@@ -323,12 +323,16 @@ pub(crate) async fn worker(app: App) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
+        let mut healthy = true;
         if let Err(error) = run_pending(&app).await {
+            healthy = false;
             eprintln!("CI child pipeline: {error:#}");
         }
         if let Err(error) = sync_downstream_status(&app.db).await {
+            healthy = false;
             eprintln!("CI downstream trigger status: {error:#}");
         }
+        app.probe.workers.ci_child.record(healthy);
     }
 }
 

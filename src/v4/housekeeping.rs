@@ -237,7 +237,7 @@ async fn advance(app: &App) -> Result<()> {
 
 pub(crate) async fn worker(app: App) {
     loop {
-        if let Err(error) = advance(&app).await {
+        if let Err(error) = app.probe.workers.housekeeping.observe(advance(&app).await) {
             eprintln!("repository maintenance queue: {error:#}");
         }
         tokio::time::sleep(Duration::from_millis(500)).await;

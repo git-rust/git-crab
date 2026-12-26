@@ -20,6 +20,18 @@ pub(crate) struct Options {
     action: Action,
 }
 
+impl Options {
+    pub(crate) fn lease_name(&self) -> &'static str {
+        match &self.action {
+            Action::Freeze { .. } => "gitcrab:freeze",
+            Action::Verify { .. } => "gitcrab:verify",
+            Action::Validate { .. } => "gitcrab:validate",
+            Action::Effects { .. } => "gitcrab:effects",
+            Action::Resume { .. } => "gitcrab:resume",
+        }
+    }
+}
+
 #[derive(clap::Subcommand)]
 enum Action {
     /// Confirm all other services are fenced and install a durable hold.
@@ -141,7 +153,7 @@ pub(crate) async fn run(db: &PgPool, lease: &mut PgConnection, options: Options)
         Action::Validate { listen, .. } => {
             ensure!(listen.ip().is_loopback(), "validation requires loopback");
             tx.rollback().await?;
-            return validation::listen(db, lease, listen, origin).await;
+            return validation::listen(db, lease, listen, origin, repos, checkpoint).await;
         }
         Action::Verify { .. } => "frozen",
         Action::Effects { .. } => {
