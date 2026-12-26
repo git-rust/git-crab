@@ -243,6 +243,46 @@ test('diagnostic comparison retains every rejected role without passing or copyi
   assert.throws(measure, /Incomplete/);
 });
 
+test('rebuild the nested list signatures in the pinned CE introspection', {
+  skip: !process.env.GRAPHQL_MODULE,
+}, () => {
+  const gql = require(process.env.GRAPHQL_MODULE);
+  const source = readFileSync(join(__dirname, 'graphql_introspection.graphql'), 'utf8');
+  // buildClientSchema checks all fields, including types outside the selected browser queries.
+  const schema = gql.buildSchema(`
+    type Query { gitpodEnabled: Boolean }
+    type SearchBlobLine { highlights: [[Int!]!] }
+    type VulnerabilityDetailCodeFlows { items: [[VulnerabilityDetailCodeFlowNode!]!]! }
+    type VulnerabilityDetailCodeFlowNode { label: String }
+  `);
+  const result = gql.graphqlSync({ schema, source, operationName: 'IntrospectionQuery' });
+  assert.equal(result.errors, undefined);
+  const rebuilt = gql.buildClientSchema(result.data);
+  for (const [name, field] of [['SearchBlobLine', 'highlights'], ['VulnerabilityDetailCodeFlows', 'items']]) {
+    assert.equal(String(rebuilt.getType(name).getFields()[field].type),
+      String(schema.getType(name).getFields()[field].type));
+  }
+});
+
+test('retain deprecated arguments and input types whose last field was deprecated', {
+  skip: !process.env.GRAPHQL_MODULE,
+}, () => {
+  const gql = require(process.env.GRAPHQL_MODULE);
+  const source = readFileSync(join(__dirname, 'graphql_introspection.graphql'), 'utf8');
+  const schema = gql.buildSchema(`
+    directive @legacy(size: Int @deprecated(reason: "old directive")) on FIELD
+    type Query { projects(legacy: LegacyInput @deprecated(reason: "old argument")): Boolean }
+    input LegacyInput { limit: Int @deprecated(reason: "old input") }
+  `);
+  const result = gql.graphqlSync({ schema, source, operationName: 'IntrospectionQuery' });
+  assert.equal(result.errors, undefined);
+  const rebuilt = gql.buildClientSchema(result.data);
+  assert.deepEqual(gql.validateSchema(rebuilt), []);
+  assert.equal(rebuilt.getDirective('legacy').args[0].deprecationReason, 'old directive');
+  assert.equal(rebuilt.getType('LegacyInput').getFields().limit.deprecationReason, 'old input');
+  assert.equal(rebuilt.getQueryType().getFields().projects.args[0].deprecationReason, 'old argument');
+});
+
 test('live schema validation separates root signatures, 67 documents and zero browser requests', {
   skip: !process.env.GRAPHQL_MODULE,
 }, () => {
