@@ -32,6 +32,14 @@ counts and the last confirmed stage. Raw logs and responses stay private.
   and the two known CE missing-field responses separately. Missing files,
   fallback queries, wrong identities, skipped roles or extra responses fail
   the job. The schema inventory and streaming subscriptions are separate.
+- `ce.paired_lfs` checks the installed Git LFS client, then calls the
+  [matrix runner](../../scripts/compat.py) once with a fresh seed. CE and
+  GitCrab must each produce one pass and a matching report for the private
+  project's HTTP transfers, permissions, locks and digest rejection. The
+  lab supplies two temporary owner-only credential files outside the
+  checkout. The candidate receives neither file path. The files are
+  removed on success, failure and timeout. This profile covers HTTP LFS.
+  The SSH scenario has separate prerequisites.
 
 Run `python3 -B deploy/test-ce-profiles.py` and
 `python3 -B deploy/test-rollback-evidence.py` to check the guards offline.
@@ -60,7 +68,7 @@ python3 -B scripts/compat.py run --tier pr
 
 All tiers require Python. `local` means a [built server, Git and PostgreSQL tools](../../CONTRIBUTING.md#integration-and-browser-tests), including the server binaries on `PATH`. `ssh` adds OpenSSH, `browser` adds Playwright and the `CHROMIUM` executable, and `runner` requires the official `GITLAB_RUNNER` executable. `ce-source` and `ce-tools` use the pinned checkout and helpers below. `baseline` is an older server for upgrade checks. Package and command names in other rows identify additional requirements such as Pillow (`PIL`), PyYAML (`yaml`), Docker and git-lfs. Manual rows list inputs for a single invocation. Check their help for optional modes and credentials.
 
-Run a named isolated case only with a disposable environment. For `ce` set `CE_URL` to a loopback HTTP origin with an explicit port for the pinned CE server. Supply the owner's `QA_USERNAME` and `QA_TOKEN`. The `reader` and `peer` cases require `QA_READER_TOKEN` and the separate browser credentials below, respectively. The `ce-lfs` case uses `CE_URL` and two credential files outside the checkout, `CE_LFS_OWNER` and `CE_LFS_PEER`, each with `username` and `token`. It runs CE first and then GitCrab with the same random seed, comparing checks and HTTP statuses before reporting both passes. Run the official Runner case only in a dedicated shell-executor sandbox.
+Run a named isolated case only with a disposable environment. For `ce` set `CE_URL` to a loopback HTTP origin with an explicit port for the pinned CE server. Supply the owner's `QA_USERNAME` and `QA_TOKEN`. The `reader` and `peer` cases require `QA_READER_TOKEN` and the separate browser credentials below, respectively. The `ce-lfs` case uses `CE_URL` and two credential files outside the checkout, `CE_LFS_OWNER` and `CE_LFS_PEER`, each with `username` and `token`. It runs CE first and then GitCrab with the same random seed, requiring one pass from each side and comparing checks and HTTP statuses in both reports. Run the official Runner case only in a dedicated shell-executor sandbox.
 
 ```sh
 python3 -B scripts/compat.py run ce.paired_lfs --allow-external --timeout 300

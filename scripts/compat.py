@@ -176,15 +176,35 @@ def execute(row, timeout):
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="gc-") as directory:
         work = Path(directory)
+        paired = row["name"] == "ce.paired_lfs"
         runs = [row]
-        if row["name"] == "ce.paired_lfs":
-            # The second invocation compares both reports before it can pass.
+        if paired:
+            result["sides"] = {}
             runs.append(inventory()["compat.paired_lfs"])
         for side in runs:
             code, count = run_child(side, work, seed, max(0, timeout - (time.monotonic() - start)))
             result["executed"] += count
+            if paired:
+                label = "ce" if side is row else "forge"
+                result["sides"][label] = count
             if code:
                 return result | dict(status="timeout" if code == 124 else "failed", exit=code)
+            if paired:
+                # The standalone candidate invocation allows no reference report.
+                # A paired run must actually produce one report and one pass per side.
+                if count != 1:
+                    return result | dict(status="count-mismatch", exit=1)
+                try:
+                    report = json.loads((work / f"{label}-lfs.json").read_bytes())
+                except (OSError, ValueError):
+                    report = None
+                if not isinstance(report, dict) or not all(isinstance(report.get(k), dict) and report[k]
+                                                           for k in ("checks", "http_statuses")):
+                    return result | dict(status="missing-evidence", exit=1)
+                if label == "ce":
+                    reference = report
+                elif report != reference:
+                    return result | dict(status="different", exit=1)
     if result["executed"] != row["expected"]:
         return result | dict(status="count-mismatch", exit=1)
     return result | dict(status="passed", exit=0)

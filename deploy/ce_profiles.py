@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from uuid import uuid4
 
 from ce_lab import VERSION, disposable, require, run
@@ -14,6 +15,7 @@ from ce_lab import VERSION, disposable, require, run
 ROOT = Path(__file__).resolve().parents[1]
 REBASE = "merge_request_versions::rebase::paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs"
 UPSTREAM = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
+LFS = "ce.paired_lfs"
 DIFF = ("diff.ready", "diff.blobs")
 CASES = {
     "summary": ("summary.empty", "summary.stars-topics", "summary.plain", "summary.markdown", "summary.fallback"),
@@ -25,7 +27,8 @@ CASES = {
 }
 RUST = {"rebase": REBASE, "diff": "graphql_browser::ready_diff_matches_changed_blob_only",
         "graphql": "graphql_browser::browser_queries_on_private_project"}
-PROFILES = {"readme": ("summary", "dom"), "rebase": ("rebase",), "diff": ("diff",), "graphql": ("graphql",)}
+PROFILES = {"readme": ("summary", "dom"), "rebase": ("rebase",), "diff": ("diff",),
+            "graphql": ("graphql",), LFS: ()}
 
 
 def stage(name, side, expected):
@@ -106,6 +109,63 @@ def check(name, side, env, executable):
     return result["passed"]
 
 
+def lfs_version():
+    # The existing scenario invokes "git lfs". Check both the standalone client
+    # and the Git subcommand without relying on system or per-user aliases.
+    env = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    direct = run("git-lfs", "version", env=env)
+    client = run("git", "lfs", "version", env=env)
+    match = re.match(r"^(git-lfs/[0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)", client)
+    require(match and client == direct)
+    return match[1]
+
+
+def lfs_evidence(output, code):
+    try:
+        report = json.loads(output)
+    except ValueError:
+        report = None
+    row = {"stage": LFS, "expected": 2, "passed": False}
+    if not isinstance(report, dict):
+        return row
+    sides = report.get("sides")
+    if isinstance(sides, dict):
+        row["observed"] = {side: sides[side] for side in ("ce", "forge")
+                           if type(sides.get(side)) is int and 0 <= sides[side] < 1000}
+    statuses = {"passed", "failed", "timeout", "missing", "count-mismatch", "missing-evidence", "different"}
+    if isinstance(report.get("status"), str) and report["status"] in statuses:
+        row["status"] = report["status"]
+    row["passed"] = (code == 0 and report.get("name") == LFS and report.get("status") == "passed"
+                     and type(report.get("exit")) is int and report["exit"] == 0
+                     and report.get("executed") == report.get("expected") == 2
+                     and row.get("observed") == sides == {"ce": 1, "forge": 1})
+    return row
+
+
+def paired_lfs(private):
+    stage(LFS, "both", 2)
+    require(private["QA_TOKEN"] and private["QA_PEER_TOKEN"] and private["QA_TOKEN"] != private["QA_PEER_TOKEN"])
+    with tempfile.TemporaryDirectory(dir=private["TMPDIR"]) as identities:
+        require(not Path(identities).resolve().is_relative_to(ROOT))
+        env = environment(private, "forge") | {"CE_URL": private["FORGE_TEST_CE_URL"],
+                                                "FORGE_BIN": str(ROOT / "target/debug/forge-server")}
+        for role, prefix in (("OWNER", "QA_"), ("PEER", "QA_PEER_")):
+            path = Path(identities) / role
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
+                json.dump({"username": private[prefix + "USERNAME"], "token": private[prefix + "TOKEN"]}, file)
+            env["CE_LFS_" + role] = str(path)
+        # One matrix invocation supplies the same seed to CE and GitCrab and
+        # removes its private workspace after comparing their two reports.
+        command = [sys.executable, "-B", "scripts/compat.py", "run", LFS, "--allow-external", "--timeout", "300"]
+        try:
+            proc = subprocess.run(command, env=env, capture_output=True, timeout=360)
+            row = lfs_evidence(proc.stdout, proc.returncode)
+        except subprocess.TimeoutExpired:
+            row = lfs_evidence(b"", 124) | {"status": "timeout"}
+    print(json.dumps(row), flush=True)
+    return row["passed"]
+
+
 def documents(root):
     return ["node", "tests/compat/graphql_catalog.cjs", "--upstream", root / "source",
             "--graphql-module", root / "node_modules/graphql"]
@@ -167,15 +227,20 @@ def exercise(profile):
     require(re.fullmatch(r"[a-f0-9]{40}", revision))
     require(revision == os.environ.get("GITHUB_SHA") and os.environ.get("GITHUB_REF") == "refs/heads/main")
     require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch")
-    executable = server_test() if profile != "readme" else None
+    executable = server_test() if profile in RUST else None
     with open(ROOT / "target/debug/forge-server", "rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
     results = []
+    if profile == LFS:
+        stage("git-lfs", "both", 1)
+        print(json.dumps({"client": lfs_version()}), flush=True)
     if profile == "graphql":
         stage("graphql.bundle", "both", 67)
         root = Path(os.environ["RUNNER_TEMP"]) / "paired-graphql"
         control = graphql_control(root, revision)
     with disposable(peer=True) as private:
+        if profile == LFS:
+            results.append(paired_lfs(private))
         for name in PROFILES[profile]:
             for side in ("forge", "ce"):
                 env = environment(private, side)
@@ -184,7 +249,7 @@ def exercise(profile):
                 results.append(check(name, side, env, executable))
     if profile == "graphql" and all(results):
         results.append(compare(root, control, digest))
-    expected = len(PROFILES[profile]) * 2 + int(profile == "graphql")
+    expected = len(PROFILES[profile]) * 2 + int(profile in {"graphql", LFS})
     print(json.dumps({"profile": profile, "candidate": revision, "binary_sha256": digest,
                       "ce": VERSION[0], "revision": VERSION[1], "completed_stages": sum(results),
                       "expected_stages": expected, "skipped": expected - len(results)}))

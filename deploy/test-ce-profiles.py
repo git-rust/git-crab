@@ -1,15 +1,22 @@
 """Offline negative controls for isolated profiles. No container, database or credentials."""
 from contextlib import contextmanager
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import ce_lab as lab
 import ce_profiles as profiles
+
+
+spec = importlib.util.spec_from_file_location("compat", profiles.ROOT / "scripts/compat.py")
+matrix = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(matrix)
 
 
 SUMMARY = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 200 filtered out\n"
@@ -105,6 +112,92 @@ class Paired(unittest.TestCase):
         self.assertEqual(profiles.environment(private, "forge"), {"PATH": "/bin"})
         with self.assertRaises(ValueError):
             profiles.environment(private, "other")
+
+    def test_matrix_requires_one_success_per_side_and_matching_reports(self):
+        def simulate(counts=(1, 1), code=0, missing=None, mismatch=False):
+            calls = []
+
+            def child(row, work, seed, timeout):
+                name = ("ce", "forge")[len(calls)]
+                calls.append((row["name"], work, seed))
+                if name != missing:
+                    report = {"checks": {"selected": seed},
+                              "http_statuses": {"digest_mismatch": 400 if mismatch and name == "forge" else 422}}
+                    (work / f"{name}-lfs.json").write_text(json.dumps(report))
+                return (code if name == "forge" else 0), counts[len(calls) - 1]
+
+            with patch.object(matrix, "dependencies", return_value=[]), patch.object(matrix, "run_child", child):
+                result = matrix.execute(matrix.inventory()["ce.paired_lfs"], 300)
+            if len(calls) == 2:
+                self.assertEqual(calls[0][1:], calls[1][1:])
+                self.assertEqual([call[0] for call in calls], ["ce.paired_lfs", "compat.paired_lfs"])
+            self.assertFalse(calls[0][1].exists())
+            return result
+
+        good = simulate()
+        self.assertEqual(good["exit"], 0)
+        self.assertEqual(good["sides"], {"ce": 1, "forge": 1})
+        for result in (simulate((0, 2)), simulate((2, 0)), simulate((1, 0)), simulate(missing="ce"),
+                       simulate(missing="forge"), simulate(mismatch=True)):
+            self.assertEqual(result["exit"], 1)
+        self.assertEqual(simulate(code=9)["exit"], 9)
+
+    def test_lfs_report_cannot_credit_skips_or_print_untrusted_data(self):
+        good = {"name": "ce.paired_lfs", "expected": 2, "executed": 2, "sides": {"ce": 1, "forge": 1},
+                "exit": 0, "status": "passed"}
+
+        def parsed(row, status=0):
+            return profiles.lfs_evidence(json.dumps(row).encode(), status)
+
+        self.assertTrue(parsed(good)["passed"])
+        self.assertFalse(parsed(good, 3)["passed"])
+        for update in ({"expected": 0}, {"executed": 1}, {"status": "missing"}, {"name": "compat.paired_lfs"},
+                       {"sides": {"ce": 2, "forge": 0}}, {"exit": 124}, {"sides": {}}, {"executed": "secret"},
+                       {"status": "secret"}, {"sides": {"ce": True, "forge": 1, "secret": "secret"}}):
+            row = parsed(good | update)
+            self.assertFalse(row["passed"])
+            self.assertNotIn("secret", json.dumps(row))
+        for output in (b"", b"secret", json.dumps(good).encode() * 2):
+            self.assertFalse(profiles.lfs_evidence(output, 0)["passed"])
+
+    def test_matrix_receives_private_paths_and_no_plaintext_credentials(self):
+        with tempfile.TemporaryDirectory() as work:
+            private = {"TMPDIR": work, "PATH": "/bin", "FORGE_TEST_CE_URL": "http://127.0.0.1:8001",
+                       "QA_USERNAME": "owner", "QA_TOKEN": "private-owner", "QA_PEER_USERNAME": "peer",
+                       "QA_PEER_TOKEN": "private-peer", "QA_PEER_PASSWORD": "private-password"}
+            paths = []
+
+            def invoke(cmd, **kwargs):
+                self.assertEqual(cmd[2:], ["scripts/compat.py", "run", "ce.paired_lfs",
+                                           "--allow-external", "--timeout", "300"])
+                env = kwargs["env"]
+                self.assertEqual(env["CE_URL"], private["FORGE_TEST_CE_URL"])
+                self.assertEqual(env["FORGE_BIN"], str(profiles.ROOT / "target/debug/forge-server"))
+                for key in ("owner", "peer"):
+                    path = Path(env["CE_LFS_" + key.upper()])
+                    paths.append(path)
+                    self.assertFalse(path.resolve().is_relative_to(profiles.ROOT))
+                    self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(json.loads(path.read_bytes()), {"username": key, "token": "private-" + key})
+                self.assertNotIn("private-", repr(env) + repr(cmd))
+                raise subprocess.TimeoutExpired(cmd, 360, output=b"private-error")
+
+            with patch.object(profiles.subprocess, "run", invoke), patch("builtins.print") as emitted:
+                self.assertFalse(profiles.paired_lfs(private))
+            self.assertNotIn("private-", repr(emitted.call_args_list))
+            self.assertNotIn(str(work), repr(emitted.call_args_list))
+            self.assertEqual(len(paths), 2)
+            for path in paths:
+                self.assertFalse(path.exists())
+
+    def test_git_lfs_client_must_be_present_and_consistent(self):
+        client = "git-lfs/3.6.1 (GitHub; linux amd64; go 1.24.4)\n"
+        with patch.object(profiles, "run", return_value=client):
+            self.assertEqual(profiles.lfs_version(), "git-lfs/3.6.1")
+        for versions in ((client, "git-lfs/3.5.0"), ("secret", "secret"), ("", "")):
+            with patch.object(profiles, "run", side_effect=versions), self.assertRaises(ValueError):
+                profiles.lfs_version()
 
     def test_main_manual_only(self):
         with patch.object(profiles, "run", return_value="a" * 40), patch.dict(os.environ, {
