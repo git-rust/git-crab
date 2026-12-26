@@ -280,7 +280,8 @@ PROJECT = ("PUT", "/projects/:/integrations/asana")
 GROUP = ("PUT", "/groups/:/integrations/asana")
 ARTIFACT = ("GET", "/projects/:/jobs/artifacts/:/raw/*")
 HEAD = ("HEAD", "/projects/:/repository/files/:")
-FILE_HEADERS = {"file-path", "file-name", "size", "commit-id", "last-commit-id", "blob-id", "content-sha256", "ref"}
+FILE_HEADERS = {"file-path", "file-name", "size", "encoding", "execute-filemode", "commit-id",
+                "last-commit-id", "blob-id", "content-sha256", "ref"}
 MATRIX = {PROJECT: "project", GROUP: "group", ARTIFACT: "artifact", HEAD: "file_head"}
 
 
