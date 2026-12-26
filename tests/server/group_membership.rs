@@ -66,7 +66,7 @@ fn direct_group_members_show_the_original_grant_date() {
     assert_eq!(updated["expires_at"], "2099-01-01");
     assert_eq!(api.get(&path), updated);
     let effective = api.get(&format!("{members}/all/{id}"));
-    for field in ["id", "access_level", "expires_at"] {
+    for field in ["id", "access_level", "created_at", "expires_at"] {
         assert_eq!(effective[field], updated[field]);
     }
 }
@@ -366,6 +366,24 @@ fn effective_group_members_show_the_selected_grant_date() {
     let direct = "2023-02-03T04:05:06.456Z";
     grant(&nested, &child, direct);
     check(20, direct);
+    // A shorter, equally strong direct grant supplies both dates on the child.
+    // The permanent parent grant still wins on the leaf.
+    api.put(
+        &format!("{nested}/{id}"),
+        json!({"access_level":20,"expires_at":"2099-01-01"}),
+    );
+    check(20, direct);
+    assert_eq!(api.get(&detail)["expires_at"], "2099-01-01");
+    assert_eq!(
+        api.get(&format!("{effective}/{id}"))["created_at"],
+        inherited
+    );
+    assert!(api.get(&format!("{effective}/{id}"))["expires_at"].is_null());
+    api.put(
+        &format!("{nested}/{id}"),
+        json!({"access_level":20,"expires_at":null}),
+    );
+    assert!(api.get(&detail)["expires_at"].is_null());
     // Neither grant is direct on the leaf. The older grant wins on equal expiry.
     let inherited_date = || {
         let listing = api.get(&format!("{effective}?query=reader"));
