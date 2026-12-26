@@ -75,6 +75,8 @@ fn rejects_missing_or_increased_access_and_separates_status_drift() {
             row["status"] = json!(match (yes, git) {
                 (true, true) => 0,
                 (false, true) => 128,
+                (true, false) if row["action"] == "protected_tag" => 201,
+                (false, false) if row["action"] == "protected_tag" => 403,
                 (true, false) => 200,
                 (false, false) => 404,
             });
@@ -122,6 +124,30 @@ fn rejects_missing_or_increased_access_and_separates_status_drift() {
             .unwrap();
         row["actual"] = json!(actual);
         assert_eq!(change(&doc, false)["blockers"][0][4], reason);
+    }
+    // Only a creation response or a verified protection refusal proves this operation.
+    for (actor, status, form, pass) in [
+        ("developer", 400, "denied", true),
+        ("developer", 401, "denied", false),
+        ("developer", 404, "denied", false),
+        ("maintainer", 200, "object", false),
+        ("maintainer", 204, "empty", false),
+    ] {
+        let mut doc = pristine.clone();
+        let row = doc["observations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["actor"] == actor && r["action"] == "protected_tag")
+            .unwrap();
+        row["status"] = json!(status);
+        row["representation"] = json!(form);
+        let report = change(&doc, pass);
+        if pass {
+            assert_eq!(report["status_differences"].as_array().unwrap().len(), 1);
+        } else {
+            assert_eq!(report["blockers"][0][4], "inconclusive_response");
+        }
     }
     // A cookie request cannot be reused as a rendered navigation, and
     // empty replies cannot prove visibility of the private object.
