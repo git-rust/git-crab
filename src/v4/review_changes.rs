@@ -470,6 +470,19 @@ pub(super) fn diff_page<'a>(
     Ok((items, index))
 }
 
+pub(super) fn repository_diff_page<'a>(
+    bytes: &'a [u8],
+    page: &super::Page,
+    unidiff: bool,
+) -> WebResult<(Vec<Diff<'a>>, u64)> {
+    let (mut items, total) = diff_page(bytes, page, unidiff)?;
+    // CE leaves generated_file unclassified on commit and repository compare reads.
+    for item in &mut items {
+        item.generated_file = None;
+    }
+    Ok((items, total))
+}
+
 pub(super) async fn review_diff(
     app: &App,
     repo: &Repo,
@@ -560,11 +573,7 @@ pub(super) async fn commit_diff(
     let sha = super::tree::resolve(&repo, Some(&reference)).await?;
     let base = first_parent(&repo, &sha).await?;
     let bytes = file_patch(&repo, base.as_deref(), &sha, true).await?;
-    let (mut items, total) = diff_page(&bytes, &page, query.unidiff)?;
-    // The raw commit diff has no generated-file classification in stock CE.
-    for item in &mut items {
-        item.generated_file = None;
-    }
+    let (items, total) = repository_diff_page(&bytes, &page, query.unidiff)?;
     page.response(&app.origin, &uri, items, total)
 }
 
