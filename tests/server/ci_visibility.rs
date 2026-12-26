@@ -21,6 +21,7 @@ fn project_ci_visibility_is_persistent_and_the_legacy_default_is_unchanged() {
     let (_owner_headers, owner) = account("owner");
     let (_reader_headers, reader) = account("reader");
     let (_outsider_headers, outsider) = account("outsider");
+    let (_guest_headers, guest) = account("visitor");
     let (_app, base) = serve(postgres.forge(), root);
     let api = |actor: Option<&str>, method, path: &str, data: Option<Value>, expected| {
         let mut options = vec!["-X", method];
@@ -38,6 +39,7 @@ fn project_ci_visibility_is_persistent_and_the_legacy_default_is_unchanged() {
     let owner = Some(owner.as_str());
     let reader = Some(reader.as_str());
     let outsider = Some(outsider.as_str());
+    let guest = Some(guest.as_str());
     let legacy = "/api/v4/projects/owner%2Flegacy";
     api(
         owner,
@@ -65,6 +67,7 @@ fn project_ci_visibility_is_persistent_and_the_legacy_default_is_unchanged() {
     );
     assert_eq!(project["public_jobs"], true);
     assert_eq!(project["builds_access_level"], "enabled");
+    assert_eq!(project["jobs_enabled"], true);
     let scope = format!("/api/v4/projects/{}", project["id"]);
     let number = api(reader, "GET", "/api/v4/user", None, 200)["id"].clone();
     api(
@@ -75,6 +78,22 @@ fn project_ci_visibility_is_persistent_and_the_legacy_default_is_unchanged() {
         201,
     );
     assert_eq!(api(outsider, "GET", &scope, None, 200)["public_jobs"], true);
+    let jobs_enabled = |actor| {
+        api(actor, "GET", &scope, None, 200)
+            .get("jobs_enabled")
+            .cloned()
+    };
+    assert_eq!(jobs_enabled(outsider), Some(json!(true)));
+    assert_eq!(jobs_enabled(None), None);
+    let list = api(
+        owner,
+        "GET",
+        "/api/v4/projects?search=ci-access&simple=true",
+        None,
+        200,
+    );
+    assert_eq!(list[0]["id"], project["id"]);
+    assert!(list[0].get("jobs_enabled").is_none());
     assert!(
         api(None, "GET", &scope, None, 200)
             .get("public_jobs")
@@ -104,6 +123,10 @@ fn project_ci_visibility_is_persistent_and_the_legacy_default_is_unchanged() {
     let fetched = api(reader, "GET", &scope, None, 200);
     assert_eq!(fetched["public_jobs"], false);
     assert_eq!(fetched["builds_access_level"], "disabled");
+    assert_eq!(stored["jobs_enabled"], false);
+    assert_eq!(fetched["jobs_enabled"], false);
+    assert_eq!(jobs_enabled(owner), Some(json!(false)));
+    assert_eq!(jobs_enabled(outsider), Some(json!(false)));
     api(reader, "GET", &format!("{scope}/pipelines"), None, 403);
 
     let restored = api(
@@ -115,6 +138,18 @@ fn project_ci_visibility_is_persistent_and_the_legacy_default_is_unchanged() {
     );
     assert_eq!(restored["public_jobs"], false);
     assert_eq!(restored["builds_access_level"], "private");
+    assert_eq!(restored["jobs_enabled"], true);
+    assert_eq!(jobs_enabled(reader), Some(json!(true)));
+    assert_eq!(jobs_enabled(outsider), Some(json!(false)));
+    let visitor = api(guest, "GET", "/api/v4/user", None, 200);
+    api(
+        owner,
+        "POST",
+        &format!("{scope}/members"),
+        Some(json!({"user_id":visitor["id"],"access_level":10})),
+        201,
+    );
+    assert_eq!(jobs_enabled(guest), Some(json!(true)));
     api(reader, "GET", &format!("{scope}/pipelines"), None, 200);
 
     let project_id = project["id"].as_i64().unwrap();
@@ -260,6 +295,7 @@ fn project_ci_visibility_is_persistent_and_the_legacy_default_is_unchanged() {
     sql(&format!(
         "UPDATE projects SET builds_access_level=NULL,public_jobs=NULL WHERE api_id={project_id}"
     ));
+    assert_eq!(jobs_enabled(owner), None);
     for state in ["success", "failed"] {
         trace(&scope, state, owner, 200);
         trace(&scope, state, reader, 200);
