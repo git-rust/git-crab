@@ -317,16 +317,15 @@ async fn render(
     let Some(text) = input.text else {
         return Err(parameter_error("text is missing").into());
     };
-    let mut tracker = None;
-    let mut project_id = None;
-    if let Some(path) = input.project {
-        let project = v4::find_from(&app, &actor, &path, v4::VISIBLE_PROJECTS).await?;
-        if input.gfm {
-            project_id = Some(project.api_id);
-            tracker = load(&app, &project).await?;
-        }
-    }
-    let html = markdown::render_tracked(&text, project_id, tracker.as_ref());
+    let project = match input.project {
+        Some(path) => Some(v4::find_from(&app, &actor, &path, v4::VISIBLE_PROJECTS).await?),
+        None => None,
+    };
+    let html = if input.gfm {
+        markdown::render_gfm(&app, &actor, project.as_ref(), &text).await?
+    } else {
+        markdown::render(&text)
+    };
     let mut response = super::private(json!({"html":html}));
     *response.status_mut() = StatusCode::CREATED;
     Ok(response)
