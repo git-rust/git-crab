@@ -4,7 +4,7 @@ from hashlib import sha256
 from io import BytesIO
 import json
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 from zipfile import ZipFile
 
 import ce_runner as lab
@@ -35,6 +35,31 @@ def fixture(job="producer"):
 
 
 class Gate(unittest.TestCase):
+    def test_source_progress_stops_before_the_failed_check_without_printing_inputs(self):
+        private = {"FORGE_TEST_CE_URL": BASE, "QA_TOKEN": "owner-secret", "QA_PEER_TOKEN": "peer-secret"}
+        stages = ("image.pinned", "ce.history-captured", "ce.archive-verified", "ce.commit-prepared",
+                  "ce.receiver-listening", "ce.receiver-allowed", "ce.push-subscribed")
+        for index, last in enumerate(stages):
+            with self.subTest(last=last), patch.object(lab, "disposable") as disposable, \
+                    patch.object(lab.history, "capture", return_value=({"project_id": 8}, 3, b"archive")) as capture, \
+                    patch.object(lab, "archive_evidence") as archive, patch.object(lab, "seed", return_value=SHA) as seed, \
+                    patch.object(lab, "receiver") as receiver, patch.object(lab, "allow_receiver") as allow, \
+                    patch.object(lab, "subscribe") as subscribe, patch.object(lab, "push") as push, \
+                    patch("builtins.print") as emitted:
+                disposable.return_value.__enter__.return_value = private, "c" * 64
+                failed = (capture, archive, seed, receiver.return_value.__enter__, allow, subscribe, push)[index]
+                failed.side_effect = ValueError("private response")
+                with self.assertRaises(ValueError):
+                    lab.paired(MagicMock(), "image-id")
+                disposable.return_value.__exit__.assert_called_once()
+                if last in ("ce.receiver-listening", "ce.receiver-allowed", "ce.push-subscribed"):
+                    receiver.return_value.__exit__.assert_called_once()
+                if last != "ce.push-subscribed":
+                    push.assert_not_called()
+                self.assertEqual(emitted.call_args_list, [
+                    call(json.dumps({"stage": name, "confirmed": 1}), flush=True) for name in stages[:index + 1]
+                ])
+
     def test_ce_only_allows_the_assigned_loopback_receiver(self):
         cid = "a" * 64
         with patch.object(lab, "run") as call:

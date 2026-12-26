@@ -475,12 +475,18 @@ def paired(directory, identity):
         peer = private["QA_PEER_TOKEN"]
         source, archive_id, archive = history.capture(directory, private, cid, env)
         (directory / "files" / f"{archive_id}.bin").write_bytes(archive)
+        stage("ce.history-captured", 1)
         project = source["project_id"]
         archived = archive_evidence(base, owner, peer, source, archive, converted=False)
+        stage("ce.archive-verified", 1)
         sha = seed(directory, env, base, owner, source)
+        stage("ce.commit-prepared", 1)
         with receiver(project, sha, identity, cid) as hook:
+            stage("ce.receiver-listening", 1)
             allow_receiver(cid, hook.origin)
+            stage("ce.receiver-allowed", 1)
             subscribe(base, owner, project, hook, include_history=False)
+            stage("ce.push-subscribed", 1)
             state, ce, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "ce")
             old_ce_runner = state[5]
             require(archive_evidence(base, owner, peer, source, archive, converted=False, live=ce) == archived)
