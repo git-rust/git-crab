@@ -66,7 +66,7 @@ If the Registry uses external object storage, verify a separate bucket snapshot 
 
 ### Check the snapshot and write a manifest
 
-`plan-migration` checks the frozen snapshot before anything touches the target. It reads local files, needs no `DATABASE_URL` and writes nothing except the two files you name. Describe the snapshot in `capture.json` and place the captured files next to it or below that directory.
+`plan-migration` checks the frozen snapshot before anything touches the target. It reads local files, needs no `DATABASE_URL` and keeps only the output files you name. Repository checks use temporary Git directories. Describe the snapshot in `capture.json` and place the captured files next to it or below that directory.
 
 ```json
 {
@@ -156,6 +156,16 @@ The printed mapping contains restricted authors, so the same `users.tsv` works f
 Repeat the account import from the final snapshot. It blocks each local account whose source account became restricted, ends its browser sessions and stops if the account is an administrator. It never unblocks an account. An administrator does that on the target. The summary counts an account as `kept restricted` when the snapshot calls it active but an earlier import restricted it, whether or not an administrator has unblocked it since.
 
 Several source instances can share one local account through `--existing`. If one of them restricts the account, it receives no new memberships, SSH keys or deploy keys from any of them. Its imported records keep their author.
+
+A local block also prevents new group and project memberships, imported SSH or deploy keys, and ownership of a group or a personal repository. The account mapping remains available to attribute historical merge requests and notes. A source rename keeps the same target username. An email collision stops provisioning, including a match with another user's verified secondary address. Resolve the collision by reviewing the source instance, source user ID and target account before explicitly mapping them.
+
+For a local rehearsal with synthetic identities, select the built server in `FORGE_BIN` and run the following commands. The tests create temporary PostgreSQL instances and use disposable credentials. The account and SSH checks repeat after restoring to fresh storage.
+
+```sh
+python3 tests/import_accounts.py --synthetic
+python3 tests/import_ssh_keys.py --synthetic
+cargo test --locked --test server -- --ignored restricted_accounts::
+```
 
 ### Accounts and credentials
 
@@ -272,6 +282,33 @@ gitcrab import-project-policies --owner alice --name demo \
 Check `fields.lfs_enabled` for a boolean source value and `matched` status. The full REST snapshot pins the effective value as a project override. It cannot distinguish an inherited result from an explicit setting. Without a project override, check the group default. Stop on a missing setting, conflicting import record or changed target value.
 
 For `import-lfs` with the default client layout, store the object at `<first two hex digits>/<next two>/<full SHA-256>`. Shared GitLab storage uses the remaining digits as the filename. Select `--layout gitlab` and pass a project-scoped TSV from [export-lfs-manifest.sql](../scripts/export-lfs-manifest.sql) via `--manifest`. Run `check-lfs` against reachable pointers. Check [LFS transfers](../tests/server/lfs_policy.rs) as an owner, a Reporter and an outsider, including previously issued object URLs after disabling LFS or revoking access.
+
+### Prepare a checkpoint of project files
+
+[prepare_migration_files.py](../scripts/prepare_migration_files.py) converts local exports into the input layout for `run-migration`. Run it against a frozen, disposable CE snapshot. It needs no credentials or network access. Allow room for a second copy of the listed files. Use the SHA-256 of the capture approved at the freeze.
+
+List `inventory.ndjson` and each `project-files/ID/metadata.json` in the PostgreSQL store of the original `capture.json`. Include every project, even one with no files. The metadata is a JSON object with `source_instance`, `project_id`, project `visibility`, optional `package_registry_access_level` and the following fields. Collect every page from the same frozen source. Use empty arrays for absent types.
+
+| Field | Local export | Captured file under `project-files/ID/` |
+| --- | --- | --- |
+| `uploads` | Upload rows with the original URL secret, filename, ID, upload time and `uploaded_by` ID or user object | `uploads/UPLOAD_ID.bin` in the uploads store |
+| `secure_files` | Secure-file API rows with checksum and algorithm | Authenticated downloads in `secure_files/FILE_ID.bin` in the secure-files store |
+| `packages` | All package types and versions with their `files` arrays. Include Terraform modules separately if the default listing omits them. Preserve the registry `path` for nested Generic files. | `packages/FILE_ID.bin` in the packages store |
+| `npm` | Object keyed by exact npm name, including the scope, with the registry's `versions` and `dist-tags` | The same package file downloads |
+
+Keep all other project inputs in their ordinary coordinator locations. Use one opaque location per storage backend. Put counts of uploads, secure files and package versions in the project inventory and check the object totals and bytes per store. The [synthetic fixture](../scripts/test_prepare_migration_files.py) shows the shape of the input.
+
+```sh
+umask 077
+python3 scripts/prepare_migration_files.py --capture frozen/capture.json \
+  --approved-sha256 "$FROZEN_CAPTURE_SHA256" --output prepared --report file-report.json
+gitcrab plan-migration --capture prepared/capture.json --inventory prepared/inventory.ndjson \
+  --output migration-manifest.json --details plan-details.json
+```
+
+Preparation verifies the captured bytes and writes a new private directory only on success. Each `file-inventory.json` binds source project, record ID, type, visibility, owner when available, size, digest and storage location to that checkpoint. The report lists counts and bytes per package family. Installed Maven, NuGet, PyPI, Helm, Terraform and unrecognized families block preparation. The original snapshot stays unchanged. Resolve each blocker before retrying with a new report name.
+
+Use `prepared` as the coordinator snapshot. After import, run `--verify-only` with the approved manifest and each accepted finding. Recheck old numeric upload links, both project paths after a rename, secure downloads, Generic file IDs and npm versions and tags using the protocol clients. Remove a member in the disposable rehearsal and confirm those reads fail for that member. Keep credentials, raw snapshots, reports and file inventories out of version control.
 
 ### Uploads and secure files
 
@@ -479,6 +516,12 @@ List the inputs in `capture.json` before running `plan-migration`. Include the i
 | `ci-variables.json` | Private project variable snapshot in the format of `import-ci-variables`. Keep permissions at 0600. |
 | `schedules.ndjson` | Schedule exports with mapped owners. Use mode 0600 for this snapshot. Schedules remain disabled. |
 | `ci-history.ndjson`, `ci-history-files/`, optional `pipeline-variables.json` | Terminal pipelines, job files and private historical variables. The coordinator preserves schedule, pipeline and job IDs. |
+
+When the capture lists project bundles, `plan-migration` unpacks them one at a time into private temporary directories. Provide Git and enough temporary space for the largest unpacked bundle. The private manifest records the Gitaly location, project ID, repository type, default branch, branch and tag object IDs, reachable object count and LFS OIDs with sizes. It includes annotated tag objects and scans all reachable history, including deleted files. Supply each project's LFS objects in `lfs/aa/bb/FULL_OID`, even when projects share the same OID.
+
+Create full SHA-1 bundles from the frozen source, with any object pools available when creating the bundles. Each bundle must pass `git fsck --strict` after unpacking into an empty repository. Supply a unique default branch for project HEAD. The coordinator blocks incremental bundles, private refs (including review-only refs), unsupported object formats and empty project bundles. Reconcile private history separately, without making private refs public. Use the standalone bare repository importer for empty projects. A wiki needs a single `main` branch and a snippet needs a single branch. Neither supports LFS.
+
+A capture with only storage archives can still produce an inventory plan. Before running the coordinator, repeat `plan-migration` with the actual project bundles and approve the new digest. Every `run-migration` invocation, including `--plan`, verifies those files and recomputes the repository graph before opening the target database. Older manifests without this graph require a new plan.
 
 Use the formats described in the individual importer sections. If the manifest declares a supported type but lacks the required export, inspect `remaining` in the report. A missing companion file, an unexpected byte change or a conflicting target stops the run. Prepare a corrected snapshot and a new approved manifest on a clean target when the inputs must change.
 

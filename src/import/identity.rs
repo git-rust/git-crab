@@ -58,6 +58,7 @@ impl Identity {
         digest: &[u8],
     ) -> Result<()> {
         let mut tx = db.begin().await?;
+        super::check_owner(&mut tx, owner).await?;
         // All ordinary project inserts take a conflicting table lock before allocating an ID.
         sqlx::query("LOCK TABLE projects IN ACCESS EXCLUSIVE MODE")
             .execute(&mut *tx)

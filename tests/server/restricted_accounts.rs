@@ -419,3 +419,139 @@ fn an_attribution_only_account_cannot_own_a_group() {
     checked(lab.group(&source, "sam").arg("--users").arg(&users));
     assert_eq!(lab.sql(traces), "1|1|1");
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git, ssh-keygen and curl"]
+fn locally_blocked_accounts_keep_review_authorship_without_new_grants() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let lab = Lab::start(root);
+    let (_app, base) = serve(lab.db.forge(), root);
+    let owner = GitAccount::create(&lab.db, root, &base, "owner");
+    let owner = Api::new(&base, &owner);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"history","initialize_with_readme":true}),
+    );
+    let mut external = account(10, "external", "active", 0);
+    external["external"] = json!(true);
+    let mut accounts = [
+        account(7, "sam", "active", 0),
+        account(8, "former", "deactivated", 0),
+        account(9, "robot", "active", 6),
+        external,
+        account(11, "other", "active", 0),
+    ];
+    let mapping = checked(&mut lab.accounts(&accounts, ""));
+    let users = root.join("users.tsv");
+    fs::write(&users, &mapping).unwrap();
+    // Two active users share a display name. One is blocked on the target
+    // and renamed in the source snapshot before any grants are applied.
+    lab.sql("UPDATE accounts SET blocked=true WHERE username='sam'");
+    accounts[0]["username"] = json!("renamed");
+    let groups = root.join("groups");
+    fs::create_dir_all(groups.join("3")).unwrap();
+    fs::write(groups.join("_all.ndjson"), "2\n3\n").unwrap();
+    for row in [
+        json!({"id":2,"name":"Team","path":"team","parent_id":null}),
+        json!({"id":3,"name":"Nested","path":"nested","parent_id":2}),
+    ] {
+        fs::write(groups.join(format!("{}.json", row["id"])), row.to_string()).unwrap();
+    }
+    let members =
+        |kind: &str, id: i64| {
+            [7,8,9,10,11].map(|author|json!({
+        "id":author+100,"source_id":id,"source_type":kind,"user_id":author,"access_level":30
+    }))
+        };
+    lab.rows("groups/3/members.ndjson", &members("Namespace", 3));
+    let roles = lab.rows("project-members.ndjson", &members("Project", 8));
+    let key = PublicKey::generate(root, "local").ssh(20, 7);
+    let denied = refused(&mut lab.ssh_keys("ce-lab", &[key]));
+    assert!(denied.contains("cannot own credentials"), "{denied}");
+    assert!(refused(&mut lab.group(&groups, "sam")).contains("cannot own a group"));
+    let repo = root.join("empty.git");
+    checked(
+        Command::new("git")
+            .args(["init", "--bare", "--initial-branch=main"])
+            .arg(&repo),
+    );
+    for name in ["sam", "former", "robot"] {
+        let refusal = refused(
+            lab.db
+                .forge()
+                .args([
+                    "import-repository",
+                    "--owner",
+                    name,
+                    "--name",
+                    "personal",
+                    "--source",
+                ])
+                .arg(&repo)
+                .arg("--repos")
+                .arg(root.join("repos")),
+        );
+        assert!(
+            refusal.contains("cannot own an imported project"),
+            "{refusal}"
+        );
+    }
+    assert_eq!(
+        lab.sql("SELECT count(*) FROM projects WHERE name='personal'"),
+        "0"
+    );
+    let notes=[7,9,10,11].map(|author|json!({
+        "id":200+author,"noteable_id":87,"noteable_type":"MergeRequest","project_id":8,
+        "system":false,"note":format!("author {author}"),"author_id":author,"created_at":TIME,"updated_at":TIME
+    }));
+    let reviews = lab.rows(
+        "reviews.ndjson",
+        &[json!({
+            "id":87,"iid":15,"source_project_id":8,"target_project_id":8,
+            "source_branch":"old-topic","target_branch":"main","state":"closed",
+            "title":"Old review","author_id":8,"created_at":TIME,"updated_at":TIME,"notes":notes
+        })],
+    );
+    let review = format!("/api/v4/projects/{}/merge_requests/15", project["id"]);
+    for pass in 0..2 {
+        assert_eq!(checked(&mut lab.accounts(&accounts, "")), mapping);
+        checked(lab.group(&groups, "owner").arg("--users").arg(&users));
+        checked(
+            lab.relation("import-project-members", &roles)
+                .arg("--users")
+                .arg(&users),
+        );
+        checked(
+            lab.relation("import-merge-requests", &reviews)
+                .arg("--users")
+                .arg(&users)
+                .arg("--repos")
+                .arg(root.join("repos")),
+        );
+        let mr = owner.get(&review);
+        assert_eq!(mr["author"]["username"], "former");
+        assert_eq!(mr["state"], "closed");
+        let comments = owner.get(&format!("{review}/notes"));
+        let comments = comments.as_array().unwrap();
+        assert_eq!(comments.len(), 4);
+        for (number, username) in [(7, "sam"), (9, "robot"), (10, "external"), (11, "other")] {
+            let note = comments
+                .iter()
+                .find(|row| row["body"] == format!("author {number}"))
+                .unwrap();
+            assert_eq!(note["author"]["username"], username);
+        }
+        let expected = if pass == 0 { "external,other" } else { "other" };
+        assert_eq!(lab.sql("SELECT string_agg(username,',' ORDER BY username) FROM group_members m JOIN namespaces n ON n.id=m.namespace_id WHERE n.full_path='team/nested'"),expected);
+        assert_eq!(lab.sql("SELECT string_agg(username,',' ORDER BY username) FROM members WHERE username<>'owner'"),expected);
+        assert_eq!(
+            lab.sql("SELECT count(*) FROM accounts WHERE NOT blocked"),
+            "3"
+        );
+        if pass == 0 {
+            // A replay cannot reinstate a locally revoked membership.
+            lab.sql("DELETE FROM group_members WHERE username='external'; DELETE FROM members WHERE username='external'");
+        }
+    }
+}

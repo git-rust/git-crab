@@ -64,6 +64,25 @@ impl RepositoryOptions {
     }
 }
 
+/// A personal namespace grants its owner access automatically. Serialize
+/// the decision with account restrictions at reservation and publication.
+async fn check_owner(db: &mut sqlx::PgConnection, owner: &str) -> Result<()> {
+    crate::import_accounts::lock(db).await?;
+    let personal: Option<String> =
+        sqlx::query_scalar("SELECT personal_owner FROM namespaces WHERE full_path=$1 FOR SHARE")
+            .bind(owner)
+            .fetch_optional(&mut *db)
+            .await?
+            .context("unknown owner")?;
+    if let Some(personal) = personal {
+        ensure!(
+            !crate::import_accounts::grants_forbidden(db, &personal).await?,
+            "restricted account cannot own an imported project"
+        );
+    }
+    Ok(())
+}
+
 fn parse_snapshot(input: &str) -> std::result::Result<[u8; 32], &'static str> {
     HEXLOWER
         .decode(input.as_bytes())
@@ -470,12 +489,19 @@ async fn execute(db: &PgPool, options: RepositoryOptions) -> Result<Vec<u8>> {
         crate::namespaces::valid_path(owner) && valid_name(name),
         "invalid owner or project name"
     );
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM namespaces WHERE full_path=$1)")
+    if dry_run || verify {
+        // A snapshot preview needs no account data. Check owner eligibility
+        // under lock on every write, including reservation and publication.
+        sqlx::query("SELECT 1 FROM namespaces WHERE full_path=$1")
             .bind(owner)
-            .fetch_one(db)
-            .await?;
-    ensure!(exists, "unknown owner");
+            .fetch_optional(db)
+            .await?
+            .context("unknown owner")?;
+    } else {
+        let mut tx = db.begin().await?;
+        check_owner(&mut tx, owner).await?;
+        tx.commit().await?;
+    }
     let policy = Policy::from_export(protection).await?;
     let policy = policy.as_ref();
     let storage = storage_path(&repos)?;
@@ -591,6 +617,8 @@ async fn execute(db: &PgPool, options: RepositoryOptions) -> Result<Vec<u8>> {
             .reserve(db, owner, name, &staged.branch, &digest)
             .await?;
     } else {
+        let mut tx = db.begin().await?;
+        check_owner(&mut tx, owner).await?;
         sqlx::query(
             "INSERT INTO projects (id,owner,name,default_branch,import_digest)
                      VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner,name) DO NOTHING",
@@ -600,10 +628,12 @@ async fn execute(db: &PgPool, options: RepositoryOptions) -> Result<Vec<u8>> {
         .bind(name)
         .bind(&staged.branch)
         .bind(&digest)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
     }
     let mut tx = db.begin().await?;
+    check_owner(&mut tx, owner).await?;
     let project: Project = sqlx::query_as(&format!("{SELECT_PROJECT} FOR UPDATE"))
         .bind(owner)
         .bind(name)

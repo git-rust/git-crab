@@ -134,7 +134,7 @@ pub(crate) struct Capture {
 /// The part of the snapshot description that goes into the manifest.
 #[derive(Serialize)]
 pub(crate) struct SourceRecord<'a> {
-    source_instance: &'a str,
+    pub(super) source_instance: &'a str,
     edition: &'a str,
     version: &'a str,
     revision: &'a str,
