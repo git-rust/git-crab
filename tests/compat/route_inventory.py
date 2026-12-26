@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from public_tracking import REST_SECTIONS, followup
 from rest_contract_catalog import (
     CE_REVISION, browser_evidence, internal_client, normalize_ce_path, protocol_client, route_evidence,
     tracking, upstream_evidence,
@@ -269,7 +270,7 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
     for method, path in sorted(registered):
         signature = method, path
         sector = section(path)
-        subsystem, issue = tracking(path, sector)
+        subsystem = tracking(path, sector)
         probes = evidence.get(signature, [])
         references = source_evidence.get(signature, [])
         browser = observed.get(signature, [])
@@ -310,7 +311,8 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
             "method": method, "template": path,
             "ce_templates": sorted(registered[signature]),
             "section": sector, "subsystem": subsystem,
-            "tracking": {"issue": issue, "scope": "rest_compatibility" if issue == 26 else "resource_family"},
+            "tracking": {**followup(subsystem),
+                         "scope": "rest_compatibility" if subsystem in REST_SECTIONS else "resource_family"},
             "applicability": applicability,
             "clients": sorted(clients),
             "client_status": ("observed" if browser else "known" if probes else
@@ -329,7 +331,7 @@ def catalog(source, source_bytes, tree, registered, forge, common, aliases, chec
         ["git", "-C", tree, "status", "--porcelain", "--", "src/v4"], text=True,
     )
     return {
-        "format": 2,
+        "format": 3,
         "ce": {
             "version": source["version"], "edition": source["release"],
             "revision": CE_REVISION if checkout or ce_revision else "unknown",
