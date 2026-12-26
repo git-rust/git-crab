@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 
 import ce_native_qa as replay
@@ -220,6 +220,55 @@ class NativeReplay(unittest.TestCase):
                         {"QA_PEER_TOKEN": "fixture-root"}, {"FORGE_TEST_CE_URL": "http://127.0.0.1:80@other"}):
             with self.assertRaises(ValueError):
                 replay.ce_target(private | changes)
+
+    def test_native_factories_get_fresh_public_parents_on_both_disposable_targets(self):
+        base = "http://127.0.0.1:8080"
+        private = {"FORGE_TEST_CE_URL": base, "QA_TOKEN": "fixture-root", "QA_PEER_USERNAME": "rollbackpeer",
+                   "QA_PEER_PASSWORD": "peer-password", "QA_PEER_TOKEN": "fixture-peer"}
+        name = "native-fixture"
+        group = {"name": name, "path": name, "visibility": "public"}
+        with patch.object(replay.secrets, "token_hex", return_value="fixture"), \
+                patch.object(replay, "api", return_value=(201, group)) as post:
+            origin, env, sandbox = replay.ce_sandbox(private)
+            self.assertEqual((origin, sandbox), (base, name))
+            post.assert_called_once_with(base, "fixture-peer", "/groups", "POST", group)
+            self.assertNotIn("fixture-root", env.values())
+            for response in ((200, group), (201, group | {"visibility": "private"}), (201, group | {"path": "other"})):
+                post.return_value = response
+                with self.assertRaises(ValueError):
+                    replay.ce_sandbox(private)
+        report = {"qa_plan": {"suites": {}}}
+        for target, address in (("ce", base), ("forge", None)):
+            with patch.object(replay.paired, "target_checks", return_value=({}, {})) as checks:
+                replay.measure(target, Path("."), None, env if address else {}, report, name, address)
+                args = checks.call_args.args[0]
+                self.assertEqual((args.ce_qa_group, args.ce_qa_group_visibility), (name, "public"))
+                if address is None:
+                    local = nullcontext((None, {}, base, "tester", "local-token"))
+                    with patch.object(replay.paired, "disposable_server", return_value=local), \
+                            patch.object(subprocess, "run"), patch.object(replay.paired, "api", return_value=(201, group)) as create:
+                        with replay.paired.qa_target(args, False, {}) as (_, child, _):
+                            self.assertEqual(child["QA_NO_ADMIN_ENV"], "true")
+                        create.assert_called_once_with(base, "local-token", "/groups", "POST", group)
+                        create.return_value = (201, group | {"visibility": "private"})
+                        with self.assertRaises(RuntimeError), replay.paired.qa_target(args, False, {}):
+                            self.fail("unexpected private sandbox")
+
+    def test_native_sandbox_rejects_non_loopback_before_using_any_credential(self):
+        args = replay.SimpleNamespace(ce_qa_group="native-fixture", ce_qa_group_visibility="public")
+        with patch.object(replay, "api") as ce, patch.object(replay.paired, "api") as forge, \
+                patch.object(subprocess, "run") as command:
+            for base in ("http://other:80", "http://127.0.0.1:80@other", "http://127.0.0.1:80/x",
+                         "http://127.0.0.1:0", "http://127.0.0.1:65536", "https://127.0.0.1:443"):
+                with self.assertRaises(ValueError):
+                    replay.ce_sandbox({"FORGE_TEST_CE_URL": base})
+                local = nullcontext((None, {}, base, "tester", "local-token"))
+                with patch.object(replay.paired, "disposable_server", return_value=local), self.assertRaises(RuntimeError):
+                    with replay.paired.qa_target(args, False, {}):
+                        self.fail("unexpected external QA target")
+            ce.assert_not_called()
+            forge.assert_not_called()
+            command.assert_not_called()
 
     def test_local_target_receives_no_inherited_credentials_or_preload(self):
         with patch.dict(os.environ, {"QA_TOKEN": "never-export", "SPEC_OPTS": "skip",

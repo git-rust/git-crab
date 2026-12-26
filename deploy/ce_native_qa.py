@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
-from urllib.parse import urlsplit
 
 from ce_lab import disposable, require
 from ce_profiles import candidate
@@ -25,6 +24,8 @@ from run import PIN, REST_SCHEMAS, api, git, smoke
 
 SUITES = {"api": 2, "browser": 1, "issue-create": 1, "issue-edit-close": 2, "repository-clone": 2, "mr-create": 1}
 OUTCOMES = {"passed", "failed", "pending", "skipped", "setup_error"}
+# Pinned QA creates public subgroups for the API, clone and MR examples.
+SANDBOX_VISIBILITY = "public"
 
 
 def digest(path):
@@ -75,12 +76,20 @@ def isolated(env):
 
 def ce_target(private):
     base = private["FORGE_TEST_CE_URL"]
-    port = urlsplit(base).port
-    require(port and base == f"http://127.0.0.1:{port}")
+    require(paired.loopback_origin(base))
     user, password, token = (private["QA_PEER_" + name] for name in ("USERNAME", "PASSWORD", "TOKEN"))
     require(user == "rollbackpeer" and password and token and token != private["QA_TOKEN"])
     return base, {"QA_USERNAME": user, "QA_TOKEN": token, "GITLAB_USERNAME": user,
                   "GITLAB_PASSWORD": password, "GITLAB_QA_ACCESS_TOKEN": token}
+
+
+def ce_sandbox(private):
+    base, account = ce_target(private)
+    group = "native-" + secrets.token_hex(8)
+    code, created = api(base, account["QA_TOKEN"], "/groups", "POST",
+                        {"name": group, "path": group, "visibility": SANDBOX_VISIBILITY})
+    require(code == 201 and created["path"] == group and created["visibility"] == SANDBOX_VISIBILITY)
+    return base, account, group
 
 
 def source_tree(bundle, root, env):
@@ -136,8 +145,8 @@ def capture(upstream, work, env, base):
 
 
 def measure(target, root, source, env, report, group, base=None):
-    require((target == "ce") == bool(base))
-    args = SimpleNamespace(ce_base=base, ce_qa_group=group, ce_qa_group_visibility="private",
+    require((target == "ce" and base and paired.loopback_origin(base)) or (target == "forge" and base is None))
+    args = SimpleNamespace(ce_base=base, ce_qa_group=group, ce_qa_group_visibility=SANDBOX_VISIBILITY,
                            upstream=source, output=root, performance=False)
     credentials = (env["QA_TOKEN"], env["GITLAB_PASSWORD"]) if base else ()
     with isolated(env):
@@ -234,19 +243,15 @@ def exercise():
                             "run_id": run_id}, "round": "A", "results": []}
     print("Checking the native QA and schema inputs", flush=True)
     qa, schemas = {}, {}
-    group = "native-" + secrets.token_hex(8)
     with tempfile.TemporaryDirectory(prefix="native-contracts-") as directory:
         root = Path(directory)
         common = environment(root, bundle, binary)
         with isolated(common):
             sources = {side: source_tree(bundle, root / side, common) for side in qa_report.TARGETS}
         with disposable(peer=True) as private:
-            base, account = ce_target(private)
-            env = common | account
             with isolated(common):
-                code, created = api(base, env["QA_TOKEN"], "/groups", "POST",
-                                    {"name": group, "path": group, "visibility": "private"})
-            require(code == 201 and created["path"] == group and created["visibility"] == "private")
+                base, account, group = ce_sandbox(private)
+            env = common | account
             print("Checking pinned QA declarations and dry-run selection", flush=True)
             report["qa_plan"] = capture(sources["ce"], root, env, base)
             print("Checking CE schemas and native examples", flush=True)
