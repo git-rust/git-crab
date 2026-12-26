@@ -216,6 +216,16 @@ pub(super) async fn page(
             {
                 row["public_jobs"] = json!(public_jobs);
                 row["builds_access_level"] = json!(builds_access_level);
+                // Feature availability is distinct from permission to read individual jobs.
+                let jobs_enabled = match builds_access_level {
+                    super::ci_visibility::Level::Disabled => false,
+                    super::ci_visibility::Level::Private => p
+                        .direct_level
+                        .max(p.group_level)
+                        .is_some_and(|level| level >= 10),
+                    super::ci_visibility::Level::Enabled => true,
+                };
+                row["jobs_enabled"] = json!(jobs_enabled);
             }
             if !viewer.is_empty()
                 && let Some(level) = meta.merge_requests_access_level
