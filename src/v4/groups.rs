@@ -177,7 +177,9 @@ pub(super) fn web_url(app: &App, kind: &str, path: &str) -> String {
 }
 impl Namespace {
     pub(super) fn can_push_initial_commit(&self) -> bool {
-        !self.archived && !self.pending_deletion && self.access_level >= 30
+        !self.archived
+            && !self.pending_deletion
+            && self.access_level >= i32::from(crate::access::Permission::Maintain.level())
     }
 
     fn json(&self, app: &App) -> Value {
