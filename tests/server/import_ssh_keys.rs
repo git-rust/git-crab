@@ -333,10 +333,11 @@ async fn upgrades_fingerprint_only_keys_and_preserves_the_v4_shape() {
     let mut older = gitcrab_schema::migrator();
     older.migrations.to_mut().retain(|m| m.version < 48);
     older.run(&mut conn).await.unwrap();
-    let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
-        .fetch_one(&mut conn)
-        .await
-        .unwrap();
+    let version: i64 =
+        sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
     assert_eq!(version, 47);
 
     // Before 0048 only the UUID, account, title and OpenSSH fingerprint were stored.
