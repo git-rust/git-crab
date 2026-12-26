@@ -177,18 +177,14 @@ impl Row {
             }
             body["squash_commit_sha"] = json!(status.squash_sha);
         }
-        let detailed = reviews::mergeability_for(app, repo, self.id)
-            .await?
-            .0
-            .detailed_status();
-        body["detailed_merge_status"] = json!(detailed);
-        // A closed request or an unmet policy alone is not a Git conflict.
-        body["has_conflicts"] = json!(detailed == "conflict");
-        body["merge_status"] = json!(match detailed {
-            "mergeable" => "can_be_merged",
-            "unchecked" => "unchecked",
-            _ => "cannot_be_merged",
+        let Json(check) = reviews::mergeability_for(app, repo, self.id).await?;
+        let closed_refs = self.retarget_diff_refs.as_ref().filter(|_| {
+            status.state == "closed" && status.archive.is_none() && self.source_api_id.is_none()
         });
+        let merge_status = check.public_merge_status(repo, closed_refs).await?;
+        body["detailed_merge_status"] = json!(check.detailed_status());
+        body["merge_status"] = json!(merge_status);
+        body["has_conflicts"] = json!(merge_status == "cannot_be_merged");
         body["blocking_discussions_resolved"] =
             json!(!crate::discussion_policy::blocked(&app.db, self.id).await?);
         if let Some(h) = &status.archive {
