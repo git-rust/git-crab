@@ -139,6 +139,21 @@ def measure(target, root, source, env, report, group, base=None):
     return qa, schemas
 
 
+def verify_record(row, cases):
+    expected = [{"id": key, "status": cases[key]} for key in sorted(cases)]
+    passed = all(status == "passed" for status in cases.values())
+    require(type(row.get("expected")) is int and row["expected"] == len(cases)
+            and row.get("cases") == expected and row.get("status") == ("passed" if passed else "failed"))
+    # Timeouts and missing reports produce setup errors even if a wrapper exited zero.
+    require(type(row.get("command_exit")) is int
+            and ("setup_error" in cases.values() or row["command_exit"] == int(not passed)))
+
+
+def counts(observations):
+    totals = Counter(observations.values())
+    return {state: totals[state] for state in sorted(OUTCOMES)}
+
+
 def summarize(report, qa, schemas):
     # Emit only predeclared IDs, statuses, numeric totals and evidence digests.
     plan = report["qa_plan"]["suites"]
@@ -162,13 +177,20 @@ def summarize(report, qa, schemas):
     result = {"candidate": candidate, "round": report["round"], "dry_run": dry_run,
               "expected_per_side": {"qa": SUITES, "schemas": len(REST_SCHEMAS)},
               "qa": outcomes, "schemas": joined["schemas"], "remaining_qa": joined["remaining_qa"],
-              "counts": {target: dict(Counter(qa[target].values())) for target in qa_report.TARGETS},
+              "counts": {target: counts(qa[target]) for target in qa_report.TARGETS},
+              "schema_counts": {target: counts(schemas[target]) for target in qa_report.TARGETS},
               "evidence": {}, "rspec_sha256": {}}
-    expected = {"schemas", *("qa_native_" + name for name in SUITES)}
+    records = [row for row in report["results"] if row["mode"] != "performance"]
+    require(all(row["target"] in qa_report.TARGETS for row in records))
     for target in qa_report.TARGETS:
-        rows = [row for row in report["results"] if row["target"] == target and row["mode"] in expected]
-        require(len(rows) == len(expected) and {row["mode"] for row in rows} == expected)
-        require(all(re.fullmatch("[a-f0-9]{64}", row["evidence_sha256"]) for row in rows))
+        expected = {"schemas": schemas[target]}
+        for suite, ids in plan.items():
+            expected["qa_native_" + suite] = {key: qa[target][key] for key in ids}
+        rows = [row for row in records if row["target"] == target]
+        require(len(rows) == len(expected) and {row["mode"] for row in rows} == expected.keys())
+        for row in rows:
+            verify_record(row, expected[row["mode"]])
+            require(re.fullmatch("[a-f0-9]{64}", row["evidence_sha256"]))
         result["evidence"][target] = {row["mode"]: row["evidence_sha256"] for row in rows}
         result["rspec_sha256"][target] = {}
         for suite, ids in plan.items():
@@ -217,7 +239,8 @@ def exercise():
         summary, passed = summarize(report, qa, schemas)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
             print("## Native QA and REST contracts\n\n```json", json.dumps(summary, indent=2), "```", sep="\n", file=file)
-        print(json.dumps({"qa": summary["counts"], "remaining_qa": len(summary["remaining_qa"]),
+        print(json.dumps({"qa": summary["counts"], "schemas": summary["schema_counts"],
+                          "remaining_qa": len(summary["remaining_qa"]),
                           "paired_schemas": sum(row["covered"] for row in summary["schemas"].values())}), flush=True)
         require(passed)
 

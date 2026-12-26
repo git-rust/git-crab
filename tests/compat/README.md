@@ -291,9 +291,16 @@ explicitly skipped examples remain distinct. A case is covered only when
 both sides pass. `contracts.remaining_qa` lists all other IDs in sorted order,
 including unselected examples. Do not copy these results into another round.
 
-Run the parser and paired-driver controls without CE or credentials using
-`python3 -B tests/compat/test_qa_report.py`. Those controls use synthetic
-results and cannot establish compatibility.
+The [hosted native QA profile](../../.github/workflows/native-ce.yml) runs
+the round A selection. Its summary checks each suite's IDs, statuses,
+expected count and exit code against the paired driver's records. The
+separate QA and schema counts include zeroes for every outcome. A setup
+error can result from a timeout or a missing report even if the command
+exited successfully.
+
+Run `python3 -B tests/compat/test_qa_report.py` and
+`python3 -B deploy/test-ce-native-qa.py` without CE or credentials. These
+controls use synthetic results and cannot establish compatibility.
 
 ## GraphQL
 
