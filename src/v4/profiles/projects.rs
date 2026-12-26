@@ -21,6 +21,13 @@ pub(in crate::v4) struct Project {
     access: Option<i32>,
 }
 
+pub(in crate::v4) const VISIBLE: &str = "SELECT v.api_id AS id,v.owner||'/'||v.name AS path,v.display_name AS name,
+            n.name AS namespace,v.visibility::text AS visibility,coalesce(p.last_activity_at,p.created_at) AS updated_at,
+            greatest(v.direct_level,v.group_level)::int AS access,
+            (SELECT count(*) FROM project_stars WHERE project_id=v.id) AS stars
+         FROM forge_visible_projects($1) v JOIN namespaces n ON n.id=v.namespace_id JOIN projects p ON p.id=v.id
+         WHERE p.deletion_marked_at IS NULL";
+
 pub(super) async fn list(
     app: &App,
     actor: &str,
@@ -34,20 +41,36 @@ pub(super) async fn list(
             .ok_or_else(|| bad_request("Invalid page"))?,
     ) * 20;
     let limit = if cards { 3 } else { 20 };
-    let mut rows:Vec<Project>=sqlx::query_as(
-        "SELECT v.api_id AS id,v.owner||'/'||v.name AS path,v.display_name AS name,
-            n.name AS namespace,v.visibility::text AS visibility,coalesce(p.last_activity_at,p.created_at) AS updated_at,
-            greatest(v.direct_level,v.group_level)::int AS access,
-            (SELECT count(*) FROM project_stars WHERE project_id=v.id) AS stars
-         FROM forge_visible_projects($1) v JOIN namespaces n ON n.id=v.namespace_id JOIN projects p ON p.id=v.id
-         WHERE p.deletion_marked_at IS NULL AND CASE $3
+    let mut rows: Vec<Project> = sqlx::query_as(&format!(
+        "{VISIBLE} AND CASE $3
             WHEN 'projects' THEN v.owner=$2 AND n.kind='user'
             WHEN 'starred' THEN EXISTS(SELECT FROM project_stars WHERE username=$2 AND project_id=v.id)
-         END ORDER BY updated_at DESC,v.api_id DESC LIMIT $4 OFFSET $5")
-        .bind(actor).bind(username).bind(section).bind(limit as i64+1).bind(offset)
-        .fetch_all(&app.db).await.map_err(internal)?;
+         END ORDER BY updated_at DESC,v.api_id DESC LIMIT $4 OFFSET $5"
+    ))
+    .bind(actor)
+    .bind(username)
+    .bind(section)
+    .bind(limit as i64 + 1)
+    .bind(offset)
+    .fetch_all(&app.db)
+    .await
+    .map_err(internal)?;
     let next = rows.len() > limit;
     rows.truncate(limit);
+    let html = render(&rows, cards, section == "starred", page, next, |number| {
+        format!("/users/{username}/{section}?page={number}")
+    });
+    Ok(Json(json!({"html":html,"count":rows.len()})))
+}
+
+pub(in crate::v4) fn render(
+    rows: &[Project],
+    cards: bool,
+    show_namespace: bool,
+    page: u32,
+    next: bool,
+    page_url: impl Fn(u32) -> String,
+) -> String {
     let mut html =
         String::from(r#"<div class="js-projects-list-holder" data-testid="projects-list">"#);
     if rows.is_empty() {
@@ -56,8 +79,8 @@ pub(super) async fn list(
         html.push_str(if cards {
             r#"<div class="projects-list gl-text-subtle gl-w-full gl-flex gl-flex-col gl-gap-4 gl-overflow-x-auto @lg/panel:gl-flex-row">"#
         }else{r#"<ul class="projects-list gl-text-subtle gl-w-full gl-my-2">"#});
-        for row in &rows {
-            html.push_str(&row.partial(cards, section == "starred"));
+        for row in rows {
+            html.push_str(&row.partial(cards, show_namespace));
         }
         html.push_str(if cards { "</div>" } else { "</ul>" });
     }
@@ -68,13 +91,13 @@ pub(super) async fn list(
             (page.saturating_add(1), "Next", next),
         ] {
             if show {
-                html.push_str(&format!(r#"<li class="page-item"><a class="page-link" href="/users/{}/{section}?page={number}">{label}</a></li>"#,escape(username)));
+                html.push_str(&format!(r#"<li class="page-item"><a class="page-link" href="{}">{label}</a></li>"#,escape(&page_url(number))));
             }
         }
         html.push_str("</ul></nav>");
     }
     html.push_str("</div>");
-    Ok(Json(json!({"html":html,"count":rows.len()})))
+    html
 }
 impl Project {
     pub(in crate::v4) fn partial(&self, cards: bool, show_namespace: bool) -> String {
