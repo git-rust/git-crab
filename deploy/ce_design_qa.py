@@ -241,8 +241,11 @@ def exercise():
     documents, image, ce_revision = prepare(bundle)
     with BINARY.open("rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
-    print(json.dumps({"candidate": revision, "binary_sha256": digest, "ce": ce_revision, "example": EXAMPLE,
-                      "fixture_sha256": hashlib.sha256(image).hexdigest()}), flush=True)
+    require(re.fullmatch("[a-f0-9]{40}", revision) and re.fullmatch("[a-f0-9]{40}", ce_revision))
+    evidence = {"candidate": revision, "binary_sha256": digest, "ce": ce_revision, "example": EXAMPLE,
+                "fixture_sha256": hashlib.sha256(image).hexdigest()}
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
+        file.write("## Design QA inputs\n\n```json\n" + json.dumps(evidence, indent=2) + "\n```\n")
     with tempfile.TemporaryDirectory(prefix="design-forge-") as work, candidate(Path(work)) as target:
         forge = measure("forge", bundle, documents, image, target)
     with disposable(peer=True) as private:

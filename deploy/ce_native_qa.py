@@ -194,7 +194,7 @@ def exercise():
     require(ce_revision == PIN)
     report = {"candidate": {"revision": revision, "binary_sha256": digest(binary), "ce_revision": ce_revision,
                             "run_id": run_id}, "round": "A", "results": []}
-    print(json.dumps(report["candidate"]), flush=True)
+    print("Checking the native QA and schema inputs", flush=True)
     qa, schemas = {}, {}
     group = "native-" + secrets.token_hex(8)
     with tempfile.TemporaryDirectory(prefix="native-contracts-") as directory:
