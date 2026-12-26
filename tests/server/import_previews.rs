@@ -383,7 +383,7 @@ fn previews_leave_ids_files_and_refs_unchanged_after_success_and_failure() {
         sql(
             &fixture.db,
             "SELECT last_value,is_called FROM reviews_api_id_seq
-             UNION ALL SELECT last_value,is_called FROM review_comments_id_seq",
+             UNION ALL SELECT last_value,is_called FROM issue_notes_id_seq",
         )
     };
     let untouched = next_ids();
@@ -534,7 +534,7 @@ async fn preview_waits_for_an_import_of_the_same_project() {
         sql(
             &fixture.db,
             "SELECT last_value,is_called FROM reviews_api_id_seq
-             UNION ALL SELECT last_value,is_called FROM review_comments_id_seq",
+             UNION ALL SELECT last_value,is_called FROM issue_notes_id_seq",
         ),
         "1|t\n1|t"
     );
