@@ -66,7 +66,7 @@ impl Scope {
             user_permissions: DiscussionPermissions {
                 resolve_note: row.threaded && self.level >= 20 && self.writable,
             },
-            notes: NoteConnection { nodes: vec![] },
+            notes: NoteConnection::all(vec![]),
         }
     }
 
@@ -79,8 +79,9 @@ impl Scope {
             internal: row.internal,
             imported: false,
             system_note_icon_name: None,
-            created_at: Time::millis(row.created_at),
-            updated_at: Time::millis(row.updated_at),
+            created_at: Some(Time::millis(row.created_at)),
+            updated_at: Some(Time::millis(row.updated_at)),
+            position: None,
             last_edited_at: Some(Time::millis(row.updated_at)),
             url: format!(
                 "{}{}#note_{}",

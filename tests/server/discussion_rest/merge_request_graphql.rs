@@ -106,3 +106,78 @@ async fn upgrade_preserves_rest_ids_and_disambiguates_legacy_notes() {
     .unwrap();
     assert_eq!(id, 5);
 }
+
+const NOTES: &str = include_str!(
+    "../../../frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/get_merge_request_notes.query.graphql"
+);
+
+fn query_notes(api: Api<'_>, iid: &str, mut vars: Value) -> Value {
+    vars["fullPath"] = json!(PROJECT);
+    vars["iid"] = json!(iid);
+    data(api, NOTES, vars)["project"]["mergeRequest"].clone()
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn notes_query_pages_through_rest_comments_and_replies() {
+    with_project(|api, other, project| {
+        let mr = merge_request(api, project, "");
+        let iid = api.get(&mr)["iid"].to_string();
+        let comments = format!("{mr}/notes");
+        let page = |vars| query_notes(api, &iid, vars)["notes"].clone();
+        let empty = page(json!({"first":10}));
+        assert_eq!(empty["count"], 0);
+        assert_eq!(empty["nodes"], json!([]));
+        assert!(empty["pageInfo"]["endCursor"].is_null());
+        let note = api.post(&comments, json!({"body":"Rest note"}));
+        let saved = page(json!({"first":10}));
+        assert_eq!(saved["count"], 1);
+        let first = &saved["nodes"][0];
+        assert_eq!(first["id"], format!("gid://gitlab/Note/{}", note["id"]));
+        assert_eq!(first["author"]["username"], "owner");
+        assert_eq!(first["author"]["name"], note["author"]["name"]);
+        assert_eq!(first["body"], "Rest note");
+        assert_eq!(first["internal"], false);
+        assert_eq!(first["system"], false);
+        assert!(first["position"].is_null());
+        assert_eq!(first["discussion"]["resolvable"], false);
+        assert!(first["webUrl"].as_str().unwrap().ends_with(&format!(
+            "/{PROJECT}/-/merge_requests/{iid}#note_{}",
+            note["id"]
+        )));
+        let thread = discussion(api, &mr);
+        api.post(&format!("{thread}/notes"), json!({"body":"Reply"}));
+        let first_page = page(json!({"first":1}));
+        assert_eq!(first_page["count"], 3);
+        assert_eq!(first_page["nodes"], saved["nodes"]);
+        assert_eq!(first_page["pageInfo"]["hasNextPage"], true);
+        assert_eq!(first_page["pageInfo"]["hasPreviousPage"], false);
+        let next = page(json!({"first":2,"after":first_page["pageInfo"]["endCursor"]}));
+        assert_eq!(next["pageInfo"]["hasPreviousPage"], true);
+        assert_eq!(next["pageInfo"]["hasNextPage"], false);
+        assert_eq!(next["nodes"][0]["body"], "First");
+        assert_eq!(next["nodes"][1]["body"], "Reply");
+        let group = &next["nodes"][0]["discussion"];
+        assert_eq!(group, &next["nodes"][1]["discussion"]);
+        assert_eq!(
+            group["id"],
+            format!(
+                "gid://gitlab/Discussion/{}",
+                api.get(&thread)["id"].as_str().unwrap()
+            )
+        );
+        assert_eq!(group["resolvable"], true);
+        assert_eq!(group["resolved"], false);
+        assert_eq!(
+            page(json!({"last":1,"before":next["pageInfo"]["startCursor"]})),
+            first_page
+        );
+        assert!(query_notes(other, &iid, json!({"first":10})).is_null());
+        let invalid = graphql(
+            api,
+            NOTES,
+            json!({"fullPath":PROJECT,"iid":iid,"after":"bad"}),
+        );
+        assert!(invalid["errors"].is_array(), "{invalid}");
+    });
+}

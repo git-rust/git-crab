@@ -1,3 +1,4 @@
+pub(in crate::v4::graphql) mod merge_request;
 pub(in crate::v4::graphql) mod wiki;
 use crate::{
     access::internal,
@@ -188,7 +189,7 @@ fn discussion_object(
         user_permissions: DiscussionPermissions {
             resolve_note: false,
         },
-        notes: NoteConnection { nodes: notes },
+        notes: NoteConnection::all(notes),
     })
 }
 
@@ -238,8 +239,9 @@ fn note_object(
         internal: row.internal,
         imported: row.imported,
         system_note_icon_name,
-        created_at: Time::millis(row.created_at),
-        updated_at: Time::millis(row.updated_at),
+        created_at: Some(Time::millis(row.created_at)),
+        updated_at: Some(Time::millis(row.updated_at)),
+        position: None,
         last_edited_at: last_edited.map(Time::millis),
         url,
         // CE only considers external authors for the contributor badge.
@@ -374,9 +376,55 @@ struct DiscussionPermissions {
     resolve_note: bool,
 }
 
-#[derive(SimpleObject)]
-struct NoteConnection {
+pub(in crate::v4::graphql) struct NoteConnection {
     nodes: Vec<WorkItemNote>,
+    offset: i64,
+    total: Option<i64>,
+}
+
+impl NoteConnection {
+    fn all(nodes: Vec<WorkItemNote>) -> Self {
+        Self {
+            nodes,
+            offset: 0,
+            total: None,
+        }
+    }
+}
+
+#[Object]
+impl NoteConnection {
+    async fn nodes(&self) -> &[WorkItemNote] {
+        &self.nodes
+    }
+
+    async fn count(&self) -> i64 {
+        self.total.unwrap_or(self.nodes.len() as i64)
+    }
+
+    async fn page_info(&self) -> PageInfo {
+        let end = self.offset + self.nodes.len() as i64;
+        PageInfo {
+            has_previous_page: self.offset > 0,
+            has_next_page: self.total.is_some_and(|total| end < total),
+            start_cursor: self
+                .nodes
+                .first()
+                .map(|_| OpaqueCursor(self.offset).encode_cursor()),
+            end_cursor: self
+                .nodes
+                .last()
+                .map(|_| OpaqueCursor(end - 1).encode_cursor()),
+        }
+    }
+}
+
+#[derive(SimpleObject, Deserialize)]
+struct DiffPosition {
+    old_path: String,
+    new_path: String,
+    old_line: Option<i32>,
+    new_line: Option<i32>,
 }
 
 #[derive(SimpleObject)]
@@ -389,8 +437,9 @@ pub(in crate::v4::graphql) struct WorkItemNote {
     internal: bool,
     imported: bool,
     system_note_icon_name: Option<&'static str>,
-    created_at: Time,
-    updated_at: Time,
+    created_at: Option<Time>,
+    updated_at: Option<Time>,
+    position: Option<DiffPosition>,
     last_edited_at: Option<Time>,
     url: String,
     author_is_contributor: Option<bool>,
