@@ -315,12 +315,15 @@ fn setup(db: &Postgres, root: &Path) -> Fixture {
     zip.write_all(ASSET).unwrap();
     let archive = zip.finish().unwrap().into_inner();
     fs::write(root.join("5.bin"), &archive).unwrap();
+    fs::write(root.join("6.bin"), ASSET).unwrap();
+    let trace = json!({"id":6,"type":3,"store":1,"filename":"job.log","size":ASSET.len(),
+        "sha256":format!("{:x}",Sha256::digest(ASSET)),"accessibility":0,"created_at":date});
     let job = json!({
         "id":7,"ref":"main","tag":false,"name":"access","type":"Ci::Build","when":"on_success",
         "stage":"test","status":"success","retried":false,"user_id":1,"created_at":date,"finished_at":date,
         "stage_index":2,"allow_failure":false,"artifacts":[{"id":5,"type":1,"format":2,"store":1,
             "filename":"proof.zip","size":archive.len(),"sha256":format!("{:x}",Sha256::digest(&archive)),
-            "accessibility":0,"created_at":date}]});
+            "accessibility":0,"created_at":date},trace]});
     let run = json!({"project_id":93,"partition_id":100,"id":5,"iid":17,"source":5,"user_id":1,
         "status":"success","sha":sha,"ref":"main","tag":false,"protected":false,
         "created_at":date,"updated_at":date,"finished_at":date,"jobs":[job]});
