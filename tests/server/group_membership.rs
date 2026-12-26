@@ -4,6 +4,99 @@ use std::{fs, process::Command};
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
+fn group_members_expose_only_the_selected_public_email() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let api = Api::new(&base, &owner);
+    let peer = Api::new(&base, &reader);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Team","path":"team","visibility":"private"}),
+    );
+    let members = format!("/api/v4/groups/{}/members", group["id"]);
+    assert_eq!(api.get(&members)[0].get("public_email"), Some(&Value::Null));
+    peer.expect("GET", &members, None, 404);
+    let id = peer.get("/api/v4/user")["id"].clone();
+    let direct = format!("{members}/{id}");
+    let child = api.post(
+        "/api/v4/groups",
+        json!({"name":"Child","path":"child","parent_id":group["id"],"visibility":"private"}),
+    );
+    let inherited = format!("/api/v4/groups/{}/members/all", child["id"]);
+    let set = |stmt: &str| {
+        checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            stmt,
+        ]));
+    };
+    set("UPDATE accounts SET primary_email='reader@example.invalid' WHERE username='reader'");
+    let grant = api.post(&members, json!({"user_id":id,"access_level":20}));
+    assert_eq!(grant.get("public_email"), Some(&Value::Null));
+    assert!(grant.get("email").is_none());
+    assert!(grant["created_at"].is_string());
+    let verify = |expected: Value| {
+        let profile = api.get(&format!("/api/v4/users/{id}"));
+        assert_eq!(profile.get("public_email"), Some(&expected));
+        for path in [&members, &format!("{members}/all"), &inherited] {
+            let row = api.get(&format!("{path}/{id}"));
+            assert_eq!(row["id"], id);
+            assert_eq!(row["created_at"], grant["created_at"]);
+            assert_eq!(row.get("public_email"), Some(&expected));
+            for field in ["email", "primary_email", "commit_email"] {
+                assert!(row.get(field).is_none());
+            }
+            let list = api.get(&format!("{path}?query=rEaDeR&per_page=1"));
+            assert_eq!(list, json!([row]));
+        }
+    };
+    let search = |email: &str, found: bool| {
+        for path in [&members, &inherited] {
+            let list = api.get(&format!("{path}?query={email}"));
+            if found {
+                assert_eq!(list.as_array().unwrap().len(), 1);
+                assert_eq!(list[0]["id"], id);
+            } else {
+                assert_eq!(list, json!([]));
+            }
+        }
+    };
+    verify(Value::Null);
+    search("reader@example.invalid", false);
+    set("UPDATE accounts SET public_email=primary_email WHERE username='reader'");
+    let updated = api.put(&direct, json!({"access_level":30}));
+    assert_eq!(updated["public_email"], "reader@example.invalid");
+    verify(json!("reader@example.invalid"));
+    search("READER@example.invalid", true);
+    search("reader@example", false);
+    set("UPDATE accounts SET primary_email_verified_at=NULL WHERE username='reader'");
+    verify(Value::Null);
+    search("reader@example.invalid", false);
+    set("INSERT INTO account_secondary_emails(username,email)
+         VALUES ('reader','alias@example.invalid');
+         UPDATE accounts SET public_email='alias@example.invalid' WHERE username='reader'");
+    verify(Value::Null);
+    search("alias@example.invalid", false);
+    set("UPDATE account_secondary_emails SET confirmed_at=now() WHERE username='reader'");
+    verify(json!("alias@example.invalid"));
+    search("alias@example.invalid", true);
+    search("reader@example.invalid", false);
+    set("UPDATE accounts SET resource_bot=true WHERE username='reader'");
+    assert_eq!(api.get(&direct).get("public_email"), Some(&Value::Null));
+    search("alias@example.invalid", false);
+    set("UPDATE accounts SET resource_bot=false,public_email='' WHERE username='reader'");
+    verify(json!(""));
+    search("alias@example.invalid", false);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
 fn private_group_members_include_the_user_profile_url() {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());

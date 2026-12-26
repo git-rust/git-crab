@@ -1,6 +1,6 @@
 mod inline;
 
-use crate::{import_export, repository::LIST_LIMIT};
+use crate::{import_export, repository::LIST_LIMIT, v4::archived_reviews};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
@@ -241,16 +241,46 @@ impl Manifest {
         self.snapshots.keys()
     }
 
+    pub(super) fn has_inline(&self, source_review: i64) -> bool {
+        self.snapshots
+            .get(&source_review)
+            .and_then(|rows| rows.first())
+            .is_some_and(|row| row.inline_blob.is_some())
+    }
+
     pub(super) async fn store(
         &mut self,
         db: &mut PgConnection,
         source_review: i64,
         review: Uuid,
         repo: &crate::repository::Repo,
+        archived: bool,
     ) -> Result<usize> {
         let mut imported = 0;
+        let inline = self.has_inline(source_review);
         let rows = self.snapshots.remove(&source_review).unwrap_or_default();
-        let inline = rows.first().is_some_and(|row| row.inline_blob.is_some());
+        if inline && archived {
+            // Apply the archive visibility boundary to every version. A dangling
+            // object or a private review ref cannot authorize a historical patch.
+            let mut verified = BTreeSet::new();
+            for row in &rows {
+                for sha in [&row.start_commit_sha, &row.head_commit_sha] {
+                    if verified.insert(sha) {
+                        ensure!(
+                            archived_reviews::reachable(repo, sha)
+                                .await
+                                .map_err(|e| anyhow::anyhow!(e.1))?,
+                            "closed review diff version {} is not reachable through project branches or tags",
+                            row.version_id
+                        );
+                    }
+                }
+            }
+            ensure!(
+                !archived_reviews::incomplete(db, review).await?,
+                "closed review requires a complete archived patch and commit list"
+            );
+        }
         if inline {
             // Compare the entire imported set under the version table lock.
             // New pushes on GitCrab have no import receipt and remain independent.

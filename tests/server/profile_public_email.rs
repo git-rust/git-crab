@@ -314,9 +314,19 @@ fn published_email_requires_browser_opt_in_and_clears_on_address_change() {
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
 fn profile_linkedin_round_trips_without_changing_directory_entries() {
+    check_profile_handle("linkedin", "fixture-first", "fixture-next");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn discord_on_current_and_peer_profiles_preserves_saved_and_cleared_values() {
+    check_profile_handle("discord", "12345678901234567", "12345678901234567890");
+}
+
+fn check_profile_handle(handle: &str, first: &str, next: &str) {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
-    checked(db.forge().args(["create-user", "owner"]));
+    let owner = super::deploy_keys::auth_for(&db, "owner");
     let peer = super::deploy_keys::auth_for(&db, "peer");
     let (_app, base) = serve(db.forge(), root.path());
     let jar = root.path().join("profile.cookies");
@@ -334,23 +344,33 @@ fn profile_linkedin_round_trips_without_changing_directory_entries() {
         let current = read();
         assert_eq!(current["username"], "owner");
         assert_eq!(current["id"], id);
-        assert_eq!(current["linkedin"], expected);
-        assert_eq!(read()["linkedin"], expected);
+        assert_eq!(current[handle], expected);
+        assert_eq!(read()[handle], expected);
+        let own = super::deploy_keys::api(&base, "/api/v4/user", &owner, "GET", None, 200);
+        assert_eq!(own["id"], id);
+        assert_eq!(own[handle], expected);
         let visible = peer_read(&path);
         assert_eq!(visible["id"], id);
-        assert_eq!(visible["linkedin"], expected);
-        assert!(visible.get("email").is_none());
+        assert_eq!(visible[handle], expected);
+        for key in [
+            "email",
+            "created_at",
+            "preferred_language",
+            "private_profile",
+        ] {
+            assert!(visible.get(key).is_none());
+        }
         let list = peer_read("/api/v4/users?username=owner");
         assert_eq!(list[0]["id"], id);
-        assert!(list[0].get("linkedin").is_none());
+        assert!(list[0].get(handle).is_none());
     };
     verify("");
-    for (field, expected) in [
-        ("user[bio]=Synthetic", ""),
-        ("user[linkedin]=fixture-first", "fixture-first"),
-        ("user[bio]=Updated", "fixture-first"),
-        ("user[linkedin]=fixture-next", "fixture-next"),
-        ("user[linkedin]=", ""),
+    for (field, value, expected) in [
+        ("bio", "Synthetic", ""),
+        (handle, first, first),
+        ("bio", "Updated", first),
+        (handle, next, next),
+        (handle, "", ""),
     ] {
         let (status, body) = request(
             &base,
@@ -365,7 +385,7 @@ fn profile_linkedin_round_trips_without_changing_directory_entries() {
                 "--data",
                 "_method=put",
                 "--data-urlencode",
-                field,
+                &format!("user[{field}]={value}"),
             ],
         );
         assert_eq!(status, 200);
