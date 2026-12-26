@@ -168,6 +168,8 @@ mod repository_api;
 mod repository_operations;
 #[path = "server/restore_interruption.rs"]
 mod restore_interruption;
+#[path = "server/todo_filters.rs"]
+mod todo_filters;
 #[path = "server/transfer_recovery.rs"]
 mod transfer_recovery;
 #[path = "server/transport/mod.rs"]

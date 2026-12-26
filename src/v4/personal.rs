@@ -1,4 +1,6 @@
-use super::{Pagination, bad_request, issues, merge_requests, metadata::Kind};
+use super::{
+    Pagination, input::WriteError, issues, merge_requests, metadata::Kind, parameter_error,
+};
 use crate::{
     App,
     access::{Permission, WebResult, identify_v4, internal, missing},
@@ -388,6 +390,42 @@ async fn one(conn: &mut sqlx::PgConnection, actor: &str, id: i64) -> WebResult<T
     .ok_or_else(missing)
 }
 
+// `Todo.action_names` and `TodosFinder.todo_types` of CE 19.6.2. A value that GitCrab never
+// records is still a valid filter which matches nothing.
+const ACTIONS: &[&str] = &[
+    "assigned",
+    "review_requested",
+    "mentioned",
+    "build_failed",
+    "marked",
+    "approval_required",
+    "unmergeable",
+    "directly_addressed",
+    "member_access_requested",
+    "review_submitted",
+    "review_approved",
+    "review_changes_requested",
+    "ssh_key_expired",
+    "ssh_key_expiring_soon",
+    "transfer_failed",
+];
+const TARGET_TYPES: &[&str] = &[
+    "Commit",
+    "Issue",
+    "WorkItem",
+    "MergeRequest",
+    "DesignManagement::Design",
+    "AlertManagement::Alert",
+    "Namespace",
+    "Project",
+    "Key",
+    "WikiPage::Meta",
+];
+// As in CE, a group covers the projects of its subgroups and never a personal namespace.
+// `$n` stands for the number of the bound parameter.
+const IN_GROUP: &str =
+    "($n::bigint IS NULL OR (n.kind='group' AND n.traversal_ids @> ARRAY[$n::bigint]))";
+
 #[derive(Deserialize)]
 struct Filter {
     #[serde(flatten)]
@@ -395,26 +433,45 @@ struct Filter {
     state: Option<String>,
     project_id: Option<i64>,
     author_id: Option<i64>,
+    group_id: Option<i64>,
     #[serde(rename = "type")]
     kind: Option<String>,
     action: Option<String>,
 }
+
+impl Filter {
+    /// Whether finished reminders are wanted, once CE would accept every listed value.
+    fn finished(&self) -> Result<bool, (StatusCode, Json<Value>)> {
+        let allows = |value: &Option<String>, values: &[&str]| {
+            value.as_deref().is_none_or(|value| values.contains(&value))
+        };
+        if !allows(&self.state, &["pending", "done"]) {
+            return Err(parameter_error("state does not have a valid value"));
+        }
+        if !allows(&self.action, ACTIONS) {
+            return Err(parameter_error("action does not have a valid value"));
+        }
+        if !allows(&self.kind, TARGET_TYPES) {
+            return Err(parameter_error("type does not have a valid value"));
+        }
+        Ok(self.state.as_deref() == Some("done"))
+    }
+}
+
 async fn list(
     State(app): State<App>,
     headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
     Query(q): Query<Filter>,
-) -> WebResult<Response> {
+) -> Result<Response, WriteError> {
     let actor = identify_v4(&app.db, &headers).await?;
     let page = q.paging.validate()?;
-    let complete = match q.state.as_deref().unwrap_or("pending") {
-        "pending" => false,
-        "done" => true,
-        _ => return Err(bad_request("Expected pending or done")),
-    };
+    let complete = q.finished()?;
+    let in_group = IN_GROUP.replace("$n", "$7");
     let filter = format!(
         "{TODO_FROM} AND (t.done_at IS NOT NULL)=$2 AND {AWAKE} AND ($3::bigint IS NULL OR p.api_id=$3)
-        AND ($4::text IS NULL OR i.kind=$4) AND ($5::text IS NULL OR t.action=$5) AND ($6::bigint IS NULL OR u.api_id=$6)"
+        AND ($4::text IS NULL OR i.kind=$4) AND ($5::text IS NULL OR t.action=$5) AND ($6::bigint IS NULL OR u.api_id=$6)
+        AND {in_group}"
     );
     let mut tx = issues::snapshot(&app.db).await?;
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
@@ -424,12 +481,13 @@ async fn list(
         .bind(&q.kind)
         .bind(&q.action)
         .bind(q.author_id)
+        .bind(q.group_id)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
     let rows: Vec<Todo> = sqlx::query_as(&format!(
         "SELECT {TARGET_FIELDS},{TODO_FIELDS} {filter}
-        ORDER BY t.id DESC LIMIT $7 OFFSET $8"
+        ORDER BY t.id DESC LIMIT $8 OFFSET $9"
     ))
     .bind(&actor)
     .bind(complete)
@@ -437,18 +495,19 @@ async fn list(
     .bind(&q.kind)
     .bind(&q.action)
     .bind(q.author_id)
+    .bind(q.group_id)
     .bind(i64::from(page.size))
     .bind(page.offset() as i64)
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    page.response(
+    Ok(page.response(
         &app.origin,
         &uri,
         rows.iter().map(|t| t.json(&app)).collect(),
         total as u64,
-    )
+    )?)
 }
 
 async fn mark(
@@ -512,18 +571,18 @@ async fn done_all(
     State(app): State<App>,
     headers: HeaderMap,
     Query(q): Query<Filter>,
-) -> WebResult<StatusCode> {
+) -> Result<StatusCode, WriteError> {
     let actor = identify_v4(&app.db, &headers).await?;
-    if q.state.as_deref() == Some("done") {
+    if q.finished()? {
         return Ok(StatusCode::NO_CONTENT);
     }
-    if q.state.as_deref().is_some_and(|s| s != "pending") {
-        return Err(bad_request("Expected pending or done"));
-    }
+    let in_group = IN_GROUP.replace("$n", "$6");
     sqlx::query(&format!("UPDATE personal_todos SET done_at=now() WHERE id IN (SELECT t.id {TODO_FROM}
           AND t.done_at IS NULL AND {AWAKE} AND ($2::bigint IS NULL OR p.api_id=$2)
-          AND ($3::text IS NULL OR i.kind=$3) AND ($4::text IS NULL OR t.action=$4) AND ($5::bigint IS NULL OR u.api_id=$5))"))
-        .bind(actor).bind(q.project_id).bind(q.kind).bind(q.action).bind(q.author_id).execute(&app.db).await.map_err(internal)?;
+          AND ($3::text IS NULL OR i.kind=$3) AND ($4::text IS NULL OR t.action=$4) AND ($5::bigint IS NULL OR u.api_id=$5)
+          AND {in_group})"))
+        .bind(actor).bind(q.project_id).bind(q.kind).bind(q.action).bind(q.author_id).bind(q.group_id)
+        .execute(&app.db).await.map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
