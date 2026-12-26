@@ -300,7 +300,9 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
             .created_at
             .to_rfc3339_opts(SecondsFormat::Millis, true),
     );
-    user["is_admin"] = Value::Bool(account.instance_admin);
+    if account.instance_admin {
+        user["is_admin"] = Value::Bool(true);
+    }
     user["bot"] = Value::Bool(account.resource_bot);
     user["projects_limit"] = json!(account.projects_limit);
     user["can_create_group"] = json!(account.can_create_group);
