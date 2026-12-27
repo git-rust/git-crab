@@ -274,6 +274,13 @@ const SIDEBAR = {
   name: 'mergeRequestSetSubscription', kind: 'mutation',
 };
 
+// Only these pinned browser queries select pageInfo, including through fragments.
+// A selection of nodes alone cannot produce a page in the Rust capture.
+const PAGINATED_QUERIES = new Set([
+  'getProjectMergeRequests', 'getCommitList', 'projectWorkItemAwardEmojis', 'workItemNotesByIid',
+  'workItemTreeQuery', 'savedViews', 'getPaginatedTree',
+]);
+
 function pairedDocuments(gql, upstream) {
   return [...browserOperations(gql, upstream), operationLoader(gql, upstream)(SIDEBAR)];
 }
@@ -338,7 +345,8 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
             'missing_data', 'wrong_selection', 'wrong_visibility', 'pagination_contract'];
           return invalid(reasons.includes(row.result?.error) ? row.result.error : 'response_contract');
         }
-        if (row.result.pagination.length && (missing || preferences || roots.every((root) => data[root] !== 'present'))) {
+        if (row.result.pagination.length
+          && (!PAGINATED_QUERIES.has(op.name) || roots.every((root) => data[root] !== 'present'))) {
           return invalid('pagination_contract');
         }
         for (const page of row.result.pagination) {

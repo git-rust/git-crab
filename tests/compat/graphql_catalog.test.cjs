@@ -181,7 +181,8 @@ test('complete paired evidence separates upstream missing field and pagination d
   assert.deepEqual(report.requests_executed, { ce: 136, forge: 136 });
   assert.equal(report.rows.filter((row) => row.status === 'known_ce_missing_field').length, 2);
   assert.equal(report.differences, 0);
-  forge.rows[4].result.pagination = [{ hasNextPage: true, endCursor: true, nodes: 1 }];
+  const commits = forge.rows.find((row) => row.name === 'getCommitList' && row.role === 'owner');
+  commits.result.pagination = [{ hasNextPage: true, hasPreviousPage: false, startCursor: true, endCursor: true, nodes: 1 }];
   assert.equal(compareResponses(docs, ce, forge, run, candidate).differences, 1);
 });
 
@@ -237,13 +238,15 @@ test('application flag differences count for both roles without accepting arbitr
 test('pagination must be possible for the observed root even when both sides agree', () => {
   const { docs, ce, forge, run } = pairedFixture();
   const compare = (options) => compareResponses(docs, ce, forge, run, candidate, options);
-  const page = { hasNextPage: false, endCursor: false, nodes: 0 };
-  for (const side of [ce, forge]) side.rows[4].result.pagination = [page];
+  const page = { hasNextPage: false, hasPreviousPage: false, startCursor: false, endCursor: false, nodes: 0 };
+  const requests = (side) => side.rows.filter((row) => row.name === 'getProjectMergeRequests');
+  for (const side of [ce, forge]) requests(side)[0].result.pagination = [page];
   assert.equal(compare().differences, 0);
 
   for (const side of [ce, forge]) {
-    side.rows[4].result.pagination = [{}];
-    side.rows[5].result.pagination = [page]; // revoked, private root is null
+    const [owner, revoked] = requests(side);
+    owner.result.pagination = [{}];
+    revoked.result.pagination = [page]; // private root is null
     side.rows[6].result = { error: 'pagination_contract' };
   }
   const missing = ce.rows.find((row) => row.result.error === 'ce_missing_field');
@@ -251,11 +254,31 @@ test('pagination must be possible for the observed root even when both sides agr
   assert.throws(() => compare(), /pagination_contract/);
   const report = compare({ collectFailures: true });
   assert.equal(report.differences, 4);
-  for (const row of report.rows.slice(4, 7)) {
+  for (const row of [...requests(report), report.rows[6]]) {
     assert.equal(row.ce.failure, 'pagination_contract');
     assert.equal(row.forge.failure, 'pagination_contract');
   }
   assert.equal(report.rows[ce.rows.indexOf(missing)].ce.failure, 'pagination_contract');
+});
+
+test('matching pages cannot count for queries that never select pageInfo', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const page = { hasNextPage: false, hasPreviousPage: false, startCursor: false, endCursor: false, nodes: 0 };
+  const names = ['reviewDrawer', 'currentUser', 'workspaceAutocompleteUsersSearch'];
+  for (const side of [ce, forge]) {
+    for (const row of side.rows) {
+      if (names.includes(row.name) && row.role === 'owner') row.result.pagination = [page];
+    }
+  }
+  assert.throws(() => compareResponses(docs, ce, forge, run, candidate), /pagination_contract for owner reviewDrawer/);
+  const report = compareResponses(docs, ce, forge, run, candidate, { collectFailures: true });
+  assert.equal(report.differences, names.length);
+  for (const name of names) {
+    const [owner, revoked] = report.rows.filter((row) => row.name === name);
+    assert.deepEqual(owner.ce, { failure: 'pagination_contract' });
+    assert.deepEqual(owner.forge, owner.ce);
+    assert.equal(revoked.status, 'match');
+  }
 });
 
 test('work item discussions require the selected PageInfo and respect the requested page size', () => {
