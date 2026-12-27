@@ -314,8 +314,11 @@ Use `QA_BROWSER=firefox` for a separate Firefox comparison. A missing
 or different browser label invalidates the affected native suite. The
 test account needs Git, Ruby, Bundler and the selected browser with
 its matching driver. The 14 REST schema checks also require the
-pinned Ruby validator. The report binds this slice to the run ID, round,
-GitCrab revision and binary hash, CE revision and per-suite evidence hashes.
+pinned Ruby validator. Each paired REST report must match the run ID,
+round, target and CE revision. The local report must also match the clean
+GitCrab checkout and executable digest. Standalone schema reports lack
+the paired run ID and round. The candidate report retains evidence hashes
+for each suite on both targets.
 Each run creates new local projects. A round label alone cannot establish
 that an instance was restored or that a full E8 exchange passed.
 

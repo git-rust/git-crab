@@ -11,7 +11,7 @@ import replacement_report as paired
 import native
 import qa_catalog
 import qa_report as qa
-from run import PIN, REST_SCHEMAS
+from run import PIN, REST_SCHEMAS, run as run_schemas
 
 
 def declarations():
@@ -208,24 +208,42 @@ class Evidence(unittest.TestCase):
             native.rspec_json(b'{"examples":[{"id":"test","full_description":"test","status":"skipped"}]}', b"[]")
 
     def test_schema_id_and_candidate_are_required(self):
-        candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64}
+        candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64, "run_id": "123a1", "ce_revision": PIN}
         rows = [{"schema": name, "errors": [], "http": 200} for name in REST_SCHEMAS]
-        report = {"checks": rows, "gitlab_ce": PIN, "target": "forge", "forge": candidate["revision"],
-                  "binary_sha256": candidate["binary_sha256"], "source_dirty": False}
-        check = lambda: qa.schema_cases(report, "forge", candidate, 1)
+        ce = {"checks": rows, "gitlab_ce": PIN, "target": "ce", "run_id": candidate["run_id"], "round": "A"}
+        local = dict(ce, target="forge", forge=candidate["revision"], binary_sha256=candidate["binary_sha256"],
+                     source_dirty=False)
+
+        def outcomes(report, code=0):
+            return qa.schema_cases(report, report["target"], candidate, "A", code)
+
+        for report in (ce, local):
+            self.assertEqual(list(outcomes(report).values()), ["passed"] * 14)
+            for change in ({"run_id": "123a2"}, {"round": "B"}, {"gitlab_ce": "0" * 40}):
+                with self.subTest(target=report["target"], change=change):
+                    self.assertEqual(set(outcomes(report | change).values()), {"setup_error"})
+            for field in ("round", "run_id"):
+                self.assertEqual(set(outcomes({k: v for k, v in report.items() if k != field}).values()), {"setup_error"})
+            for code in (False, 0.0, 1, 124):
+                self.assertEqual(set(outcomes(report, code).values()), {"setup_error"})
+        for invalid in (local | {"target": "ce"}, local | {"binary_sha256": "x" * 64},
+                        local | {"source_dirty": True}, ce | {"target": "forge"}):
+            self.assertEqual(set(outcomes(invalid).values()), {"setup_error"})
+        for label, base, run_id, round_name in (("ce", None, None, None), ("forge", None, "123", None),
+                                                 ("forge", "synthetic", "123", "A"), ("ce", "synthetic", "?", "A")):
+            with self.assertRaises(SystemExit):
+                run_schemas(SimpleNamespace(label=label, base=base, run_id=run_id, round=round_name))
         rows[0]["errors"] = ["bad value"]
-        self.assertEqual(list(check().values()).count("passed"), 13)
-        self.assertEqual(check()[rows[0]["schema"]], "failed")
-        report["binary_sha256"] = "x" * 64
-        self.assertEqual(set(check().values()), {"setup_error"})
-        report["binary_sha256"] = candidate["binary_sha256"]
+        self.assertEqual(list(outcomes(local, 1).values()).count("passed"), 13)
+        self.assertEqual(outcomes(local, 1)[rows[0]["schema"]], "failed")
         rows[-1] = rows[0]
-        self.assertEqual(set(check().values()), {"setup_error"})
+        self.assertEqual(set(outcomes(local, 1).values()), {"setup_error"})
 
     def paired_browser(self, browser, observed):
-        candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64, "browser": browser}
+        candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64, "browser": browser,
+                     "run_id": "123a1", "ce_revision": PIN}
         report = {"qa_plan": {"suites": self.plan, "declarations": self.rows},
-                  "results": [], "candidate": candidate}
+                  "results": [], "candidate": candidate, "round": "B"}
         commands = {"ce": [], "forge": []}
 
         def synthetic(command, log, env, secrets):
@@ -245,8 +263,10 @@ class Evidence(unittest.TestCase):
                     data["browser"] = browser
             else:
                 checks = [{"schema": key, "http": 200, "errors": []} for key in REST_SCHEMAS]
-                data = {"target": label, "gitlab_ce": PIN, "checks": checks, "source_dirty": False,
-                        "forge": candidate["revision"], "binary_sha256": candidate["binary_sha256"]}
+                data = {"target": label, "gitlab_ce": PIN, "checks": checks,
+                        "run_id": command[command.index("--run-id") + 1], "round": command[command.index("--round") + 1]}
+                if label == "forge":
+                    data.update(forge=candidate["revision"], binary_sha256=candidate["binary_sha256"], source_dirty=False)
             (directory / "report.json").write_text(json.dumps(data))
             return 0
 

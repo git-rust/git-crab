@@ -12,7 +12,7 @@ import sys
 from urllib.parse import urlsplit
 
 import qa_report
-from run import HERE, PIN, api, ce_tools, disposable_server, git, smoke
+from run import HERE, PIN, api, ce_tools, disposable_server, git, smoke, valid_run_id
 
 
 ROOT = HERE.parents[1]
@@ -125,8 +125,9 @@ def target_checks(args, target, env, report, secrets):
     contract_file = contracts / "report.json"
     contract_log = contracts / "command.log"
     code = execute([sys.executable, HERE / "run.py", ROOT, upstream, "--label", target,
+                    "--run-id", report["candidate"]["run_id"], "--round", report["round"],
                     "--output", contracts, *remote], contract_log, env, secrets)
-    schemas = qa_report.schema_cases(read_json(contract_file), target, report["candidate"], code)
+    schemas = qa_report.schema_cases(read_json(contract_file), target, report["candidate"], report["round"], code)
     record(args, results, "schemas", target, schemas, contract_file, contract_log, code)
     examples = {}
     for suite, ids in report["qa_plan"]["suites"].items():
@@ -188,7 +189,7 @@ def main():
     args.ce_base = args.ce_base.rstrip("/")
     if git(args.upstream, "rev-parse", "HEAD") != PIN:
         parser.error("Expected the pinned FOSS checkout")
-    if not re.fullmatch("[a-z0-9]{1,48}", args.run_id):
+    if not valid_run_id(args.run_id):
         parser.error("Expected a candidate run ID of 1 to 48 lowercase letters or digits")
     if args.output.is_relative_to(ROOT) or args.output.is_relative_to(args.upstream):
         parser.error("Keep evidence outside both source checkouts")

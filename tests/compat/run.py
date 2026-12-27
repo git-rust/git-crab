@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -59,7 +60,17 @@ def api(base, token, path, method="GET", payload=None):
         return exc.code, None
 
 
+def valid_run_id(value):
+    return isinstance(value, str) and re.fullmatch("[a-z0-9]{1,48}", value) is not None
+
+
 def run(args):
+    if args.label == "ce" and not args.base:
+        raise SystemExit("--label ce requires --base")
+    if (args.run_id is None) != (args.round is None):
+        raise SystemExit("Supply --run-id and --round together")
+    if args.run_id is not None and (not valid_run_id(args.run_id) or args.label != ("ce" if args.base else "forge")):
+        raise SystemExit("Invalid paired run ID or target")
     env = os.environ.copy()
     forge = args.forge.resolve()
     upstream = args.upstream.resolve()
@@ -104,6 +115,8 @@ def run(args):
                 cases.append({"route":route, "schema":"public_api/v4/"+schema+".json", "http":status, "body":data})
             checks = ce_tools.validate_schemas(schemas, cases, env)
             report = {"target":args.label, "gitlab_ce":PIN, "checks":checks}
+            if args.run_id is not None:
+                report.update(run_id=args.run_id, round=args.round)
             if not args.base:
                 with open(smoke.BINARY, "rb") as binary:
                     report.update(forge=git(forge, "rev-parse", "HEAD"), source_dirty=bool(git(forge, "status","--porcelain")),
@@ -121,5 +134,7 @@ if __name__ == "__main__":
     parser.add_argument("upstream", type=ce_tools.schema_checkout)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--label", default="forge")
+    parser.add_argument("--run-id", help="Paired candidate run ID")
+    parser.add_argument("--round", choices=("A", "B"), help="Paired candidate round")
     parser.add_argument("--base", help="Existing disposable server; uses QA_USERNAME and QA_TOKEN")
     sys.exit(run(parser.parse_args()))
