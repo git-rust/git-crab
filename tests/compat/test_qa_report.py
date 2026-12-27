@@ -222,8 +222,8 @@ class Evidence(unittest.TestCase):
         rows[-1] = rows[0]
         self.assertEqual(set(check().values()), {"setup_error"})
 
-    def test_paired_commands_select_identical_ids_and_absent_report_blocks_only_its_suite(self):
-        candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64}
+    def paired_browser(self, browser, observed):
+        candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64, "browser": browser}
         report = {"qa_plan": {"suites": self.plan, "declarations": self.rows},
                   "results": [], "candidate": candidate}
         commands = {"ce": [], "forge": []}
@@ -235,10 +235,14 @@ class Evidence(unittest.TestCase):
             log.write_text("synthetic log")
             if "--suite" in command:
                 suite = command[command.index("--suite") + 1]
-                commands[label].append(suite)
-                if label == "forge" and suite == "browser":
-                    return 0
+                commands[label].append((suite, env.get("QA_BROWSER")))
                 data = sample(self.plan, suite, label)
+                if label == "forge" and suite == "browser":
+                    if observed is None:
+                        return 0
+                    data.update(observed)
+                else:
+                    data["browser"] = browser
             else:
                 checks = [{"schema": key, "http": 200, "errors": []} for key in REST_SCHEMAS]
                 data = {"target": label, "gitlab_ce": PIN, "checks": checks, "source_dirty": False,
@@ -256,10 +260,19 @@ class Evidence(unittest.TestCase):
                 qa_cases[label], schemas[label] = paired.target_checks(args, label, {}, report, [])
         joined = qa.join(self.rows, self.plan, qa_cases, schemas)
         self.assertEqual(commands["ce"], commands["forge"])
-        self.assertEqual(sum(r["covered"] for r in joined["qa"].values()), 8)
-        self.assertEqual(joined["qa"][self.plan["browser"][0]]["forge"], "setup_error")
         self.assertEqual(sum(r["covered"] for r in joined["schemas"].values()), 14)
-        self.assertEqual(sum(r["status"] == "failed" for r in report["results"]), 1)
+        return joined["qa"], report["results"], commands["ce"]
+
+    def test_paired_commands_require_the_same_browser_and_preserve_other_suites(self):
+        for browser in ("chrome", "firefox"):
+            for observed in (None, {}, {"browser": "chrome"}, {"browser": "firefox"}, {"browser": "other"}):
+                with self.subTest(browser=browser, observed=observed):
+                    cases, results, commands = self.paired_browser(browser, observed)
+                    accepted = observed == {"browser": browser}
+                    self.assertEqual(sum(r["covered"] for r in cases.values()), 9 if accepted else 8)
+                    self.assertEqual(cases[self.plan["browser"][0]]["forge"], "passed" if accepted else "setup_error")
+                    self.assertEqual(sum(r["status"] == "failed" for r in results), int(not accepted))
+                    self.assertEqual(commands, [(suite, browser) for suite in self.plan])
 
     def test_unknown_or_unselected_evidence_cannot_extend_the_plan(self):
         for key in ("unknown", next(k for k in self.rows if k not in sum(self.plan.values(), []))):
@@ -345,6 +358,12 @@ class Evidence(unittest.TestCase):
             with self.subTest(value=value), patch.dict("os.environ", QA_BROWSER=value):
                 with self.assertRaisesRegex(SystemExit, r"^QA_BROWSER must be chrome or firefox$"):
                     native.main(SimpleNamespace())
+                with patch.object(paired.argparse.ArgumentParser, "parse_args", return_value=SimpleNamespace()), \
+                        patch.object(paired, "git") as git, patch("sys.stderr"):
+                    with self.assertRaises(SystemExit) as error:
+                        paired.main()
+                    self.assertEqual(error.exception.code, 2)
+                    git.assert_not_called()
 
     def test_catalog_labels_ui_reports_independently_of_api_reports(self):
         for fields, client in (({}, "browser unspecified"), ({"browserName": "firefox"}, "browser unspecified"),

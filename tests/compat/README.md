@@ -308,8 +308,12 @@ The driver runs [native.py](native.py) with seed 20261 on CE and a disposable
 local server. Both sides select the same nine examples across six suites.
 The `api` suite has two examples, `browser` one sign-in example,
 `issue-create` one, `issue-edit-close` two, `repository-clone` two and
-`mr-create` one. Git, Ruby, Bundler, Chromium and ChromeDriver must be
-available to the test account. The 14 REST schema checks also require the
+`mr-create` one. The command records the requested `candidate.browser`
+and passes it to the native client on both sides. It defaults to `chrome`.
+Use `QA_BROWSER=firefox` for a separate Firefox comparison. A missing
+or different browser label invalidates the affected native suite. The
+test account needs Git, Ruby, Bundler and the selected browser with
+its matching driver. The 14 REST schema checks also require the
 pinned Ruby validator. The report binds this slice to the run ID, round,
 GitCrab revision and binary hash, CE revision and per-suite evidence hashes.
 Each run creates new local projects. A round label alone cannot establish
