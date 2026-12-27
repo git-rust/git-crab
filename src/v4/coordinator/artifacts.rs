@@ -673,18 +673,38 @@ pub(in crate::v4) async fn native_entry(
     entry_response(tx, &project, id, path, headers, true).await
 }
 
+// CE's by-ref route asks Workhorse to detect the content of an attachment.
+// SafeContentHeaders forces binary downloads except for SVG images. The
+// legacy job-ID route instead keeps the MIME type inferred from the name.
+fn ref_entry_type(bytes: &[u8]) -> &'static str {
+    use regex::bytes::Regex;
+    use std::sync::LazyLock;
+
+    static COMMENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)<!--.*?-->").unwrap());
+    static SVG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i-u)^\s*(?:<\?xml[^>]*>\s*)?(?:<!doctype svg[^>]*>\s*)?<svg").unwrap()
+    });
+    let prefix = &bytes[..bytes.len().min(4096)];
+    let binary = prefix.len() >= 24 && prefix[..24].iter().any(|&byte| byte <= 8);
+    if !binary && SVG.is_match(&COMMENTS.replace_all(prefix, &b""[..])) {
+        "image/svg+xml"
+    } else {
+        "application/octet-stream"
+    }
+}
+
 async fn entry_response(
     mut tx: Transaction<'static, Postgres>,
     project: &Project,
     id: i64,
     path: &str,
     headers: &HeaderMap,
-    require_available: bool,
+    by_job_id: bool,
 ) -> WebResult<Response> {
     if path.chars().any(char::is_control) {
         return Err(bad_request("Invalid artifact path"));
     }
-    let (digest, archive, permit) = load_archive(&mut tx, project, id, require_available).await?;
+    let (digest, archive, permit) = load_archive(&mut tx, project, id, by_job_id).await?;
     tx.commit().await.map_err(internal)?;
     let tag = format!("{:x}", Sha256::digest(format!("{digest}:{path}")));
     let (any, candidates) = validators(headers);
@@ -700,13 +720,15 @@ async fn entry_response(
     let Some(file) = file else {
         return with_etag(StatusCode::NOT_MODIFIED.into_response(), &tag);
     };
-    // CE serves by-ref public downloads with an octet-stream attachment.
-    let mime = if !require_available && archive_access(project)? == 0 {
-        mime_guess::mime::APPLICATION_OCTET_STREAM
+    // Workhorse skips content detection for an empty buffer. In that case
+    // even the by-ref route retains the type set by the ZIP entry writer.
+    let mut media = if by_job_id || file.is_empty() {
+        mime_guess::from_path(&filename)
+            .first_or_octet_stream()
+            .to_string()
     } else {
-        mime_guess::from_path(&filename).first_or_octet_stream()
+        ref_entry_type(&file).to_owned()
     };
-    let mut media = mime.to_string();
     if media.starts_with("text/") {
         media.push_str("; charset=utf-8");
     }
@@ -1040,6 +1062,19 @@ async fn dependency(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn by_ref_attachments_use_content_and_never_inline_markup() {
+        for bytes in [
+            b"route-probe\n".as_slice(),
+            b"<html><svg></svg></html>",
+            b"<svg>\0binary data in attachment",
+        ] {
+            assert_eq!(ref_entry_type(bytes), "application/octet-stream");
+        }
+        let svg = b"<?xml version=\"1.0\"?>\n<!-- title --><!DOCTYPE svg><svg></svg>";
+        assert_eq!(ref_entry_type(svg), "image/svg+xml");
+    }
 
     #[test]
     fn checks_the_declared_member_limit_before_reading() {

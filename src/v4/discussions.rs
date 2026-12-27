@@ -116,6 +116,9 @@ struct Entry {
 pub(super) struct Discussion {
     pub(super) id: String,
     pub(super) individual_note: bool,
+    pub(super) resolvable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) resolved: Option<bool>,
     pub(super) notes: Vec<Value>,
 }
 async fn groups(
@@ -144,6 +147,8 @@ async fn groups(
             groups.push(Discussion {
                 id: row.discussion_id,
                 individual_note: row.individual,
+                resolvable: !row.individual,
+                resolved: note["resolved"].as_bool(),
                 notes: Vec::new(),
             });
         }

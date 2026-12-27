@@ -26,7 +26,7 @@ if [[ ${1:-} != restore ]]; then cmp source.sha.new source.sha >&2; fi
 [[ $(source_sql -c 'SHOW data_directory') == "$FBASE/db" ]]
 schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
 [[ $(source_sql -c 'SELECT count(*) FROM _sqlx_migrations WHERE NOT success') == 0 ]]
-check_schema "$base/../../../migrations" "$schema"
+migration_count=$(check_schema "$base/../../../migrations" "$schema") || exit 1
 if (( schema >= 300 )); then
     # The synthetic exchange does not replay issue start dates.
     [[ $(source_sql -c 'SELECT count(*) FROM issues WHERE start_date IS NOT NULL') == 0 ]] || {
@@ -41,7 +41,7 @@ if (( schema >= 285 )); then
 fi
 # Non-empty tables outside the fixture (including custom emoji and active
 # project shares) must fail the inventory comparison below.
-sed "s/^_sqlx_migrations|258$/_sqlx_migrations|$((258 + schema - 284))/" "$base/shape.v1" >expected.counts
+sed "s/^_sqlx_migrations|258$/_sqlx_migrations|$migration_count/" "$base/shape.v1" >expected.counts
 # Only 297+ records the marker's one real title edit. A second event,
 # a different author or an unsupported description edit fails the inventory.
 echo null > issue-edit
@@ -124,11 +124,7 @@ HAVING bool_and(isfinite(visited_at) AND (previous IS NULL OR visited_at-previou
     AND count(*) FILTER (WHERE name=:'label'||'-git' AND username LIKE '%developer')=:'git';
 SQL
 LC_ALL=C sort -o expected.counts expected.counts
-source_sql >source.counts <<'SQL'
-SELECT format('select %L, count(*) from %I.%I having count(*)>0', relname,schemaname,relname)
-FROM pg_stat_user_tables WHERE schemaname='public' ORDER BY relname COLLATE "C"
-\gexec
-SQL
+source_inventory >source.counts
 cmp source.counts expected.counts >&2
 source_sql -c "SELECT title FROM issues WHERE title LIKE '%-forge' OR title LIKE '%-ce'" >origin
 [[ $(<origin) == "$E7_LABEL-forge" ]]

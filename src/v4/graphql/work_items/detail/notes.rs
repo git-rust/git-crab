@@ -216,24 +216,28 @@ fn note_object(
         request.app.origin, row.id
     );
     let last_edited =
-        (row.edit.is_some() || row.updated_at != row.created_at).then_some(row.updated_at);
-    let system_note_icon_name = match (row.edit.is_some(), row.system, row.body.as_str()) {
-        (true, _, _) => Some("pencil"),
+        (row.activity.is_some() || row.updated_at != row.created_at).then_some(row.updated_at);
+    if let Some(activity) = &row.activity {
+        author = author.with_uploaded_avatar(activity.has_avatar);
+    }
+    let system_note_icon_name = match (&row.activity, row.system, row.body.as_str()) {
+        (Some(activity), _, _) if activity.mention => Some("comment-dots"),
+        (Some(_), _, _) => Some("pencil"),
         (_, true, "closed") => Some("issue-close"),
         (_, true, "reopened") => Some("work-item-issue"),
         _ => None,
     };
-    let (body, body_html) = match &row.edit {
-        Some(edit) => {
-            author = author.with_uploaded_avatar(edit.has_avatar);
-            edit.body()
-        }
-        None => {
+    let (body, body_html) = match &row.activity {
+        Some(activity) if !activity.mention => activity.edit_body(),
+        _ => {
             let html = markdown::render_tracked(&row.body, Some(issue.project.api_id), tracker);
             (row.body, html)
         }
     };
-    let access = row.edit.as_ref().and_then(|edit| edit.access.clone());
+    let access = row
+        .activity
+        .as_ref()
+        .and_then(|activity| activity.access.clone());
     WorkItemNote {
         id: ID(format!("gid://gitlab/Note/{}", row.id)),
         body_html,
@@ -263,9 +267,12 @@ fn note_object(
             create_note: false,
             resolve_note: false,
             award_emoji: !request.actor.is_empty()
-                && row.edit.as_ref().is_some_and(|edit| edit.writable),
+                && row
+                    .activity
+                    .as_ref()
+                    .is_some_and(|activity| activity.writable),
         },
-        system_note_metadata: row.edit.map(|_| SystemNoteMetadata {
+        system_note_metadata: row.activity.is_some().then(|| SystemNoteMetadata {
             id: ID(format!("gid://gitlab/SystemNoteMetadata/{}", row.id)),
         }),
         discussion: None,
@@ -281,7 +288,7 @@ struct NoteRow {
     created_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
     system: bool,
-    edit: Option<IssueEdit>,
+    activity: Option<IssueActivity>,
     #[serde(default)]
     internal: bool,
     #[serde(default)]
@@ -298,7 +305,8 @@ impl NoteRow {
 }
 
 #[derive(Deserialize)]
-struct IssueEdit {
+struct IssueActivity {
+    mention: bool,
     old_title: Option<String>,
     new_title: Option<String>,
     has_avatar: bool,
@@ -306,8 +314,8 @@ struct IssueEdit {
     access: Option<String>,
 }
 
-impl IssueEdit {
-    fn body(&self) -> (String, String) {
+impl IssueActivity {
+    fn edit_body(&self) -> (String, String) {
         let (Some(old), Some(new)) = (&self.old_title, &self.new_title) else {
             return (
                 "changed the description".into(),

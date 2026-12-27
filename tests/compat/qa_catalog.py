@@ -13,6 +13,11 @@ from run import PIN
 
 SUITE = "bin/qa Test::Instance::All"
 DIRECTORIES = ("api", "browser_ui")
+BROWSER_CLIENTS = {
+    "chrome": "stock GitLab QA (requested browser Chrome)",
+    "firefox": "stock GitLab QA (requested browser Firefox)",
+    None: "stock GitLab QA (browser unspecified)",
+}
 SELECTION_FILTERS = {
     "orchestrated": "The instance runner excludes the orchestrated tag by default",
     "geo": "The instance runner excludes the geo tag outside Geo environments",
@@ -92,6 +97,12 @@ def by_id(examples):
     return rows
 
 
+def matches_selector(row, selector):
+    path, separator, line = selector.partition(":")
+    return (row["file"] == path.removeprefix("./")
+            and (not separator or (line.isdecimal() and str(row["line"]) == line)))
+
+
 def flag_names(metadata):
     flag = metadata.get("feature_flag")
     names = flag.get("name") if isinstance(flag, dict) else flag
@@ -107,6 +118,18 @@ def examples(directory, flag_states, services, upstream=None):
         all_rows = by_id(extended)
         if active.keys() - all_rows.keys() or result.keys() & all_rows.keys():
             raise ValueError(f"Inconsistent RSpec metadata for {directory_name}")
+        # Only the extended metadata is byte-pinned. Reconcile the lab-specific
+        # RSpec dry run before using it to classify selected and pending examples.
+        if any(row.get("full_description") != all_rows[key]["full_description"]
+               or row.get("status") not in ("passed", "pending") for key, row in active.items()):
+            raise ValueError(f"Inconsistent RSpec dry-run example for {directory_name}")
+        expected = {"example_count": len(active), "failure_count": 0,
+                    "pending_count": sum(row["status"] == "pending" for row in active.values()),
+                    "errors_outside_of_examples_count": 0}
+        summary = selected.get("summary")
+        if not isinstance(summary, dict) or any(type(summary.get(key)) is not int or summary[key] != value
+                                                for key, value in expected.items()):
+            raise ValueError(f"Inconsistent RSpec dry-run summary for {directory_name}")
         sources[directory_name] = {"default_dry_run_sha256": selected_hash, "extended_metadata_sha256": extended_hash}
         source_services = {}
         for example_id, row in all_rows.items():
@@ -165,6 +188,18 @@ def examples(directory, flag_states, services, upstream=None):
     return result, sources
 
 
+def valid_rspec_evidence(report, examples, *, failed=0, pending=0):
+    """Check the JSON formatter's counts and exit alongside the individual outcomes."""
+    digest = report.get("rspec_json_sha256")
+    summary = report.get("summary")
+    expected = {"example_count": examples, "failure_count": failed,
+                "pending_count": pending, "errors_outside_of_examples_count": 0}
+    return (isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest) is not None
+            and type(report.get("exit")) is int and report["exit"] == int(bool(failed))
+            and isinstance(summary, dict)
+            and all(type(summary.get(key)) is int and summary[key] == count for key, count in expected.items()))
+
+
 def record_execution(rows, reports):
     by_description = defaultdict(list)
     for row in rows.values():
@@ -178,6 +213,8 @@ def record_execution(rows, reports):
             raise ValueError(f"Expected a pinned native CE or Forge run in {path}")
         if report.get("target", target) != target:
             raise ValueError(f"QA target does not match {target} in {path}")
+        if "browser" in report and report["browser"] not in ("chrome", "firefox"):
+            raise ValueError("Invalid QA browser")
         mode = "upstream_qa_with_preload" if report.get("setup") else report.get("mode", "upstream_qa")
         summaries = report["rspec"]
         summary = EXAMPLES.fullmatch(summaries[-1]) if summaries else None
@@ -190,11 +227,11 @@ def record_execution(rows, reports):
             log_hash = sha256(log).hexdigest()
             descriptions = STARTED.findall(log.decode("utf-8", errors="replace"))
         descriptions = descriptions or []
-        asserted_pass = (bool(descriptions) and summary is not None and report["exit"] == 0
+        asserted_pass = (bool(descriptions) and summary is not None
+                         and valid_rspec_evidence(report, len(descriptions))
                          and report.get("target") == target and report.get("mode") == "upstream_qa"
                          and int(summary[1]) == len(descriptions)
                          and int(summary[2]) == 0 and int(summary[3] or 0) == 0)
-        specs = [spec.partition(":")[0].removeprefix("./") for spec in report["specs"]]
         observed, unresolved = [], []
         # Legacy names and counts can locate observations but never establish a pass.
         results = report.get("results")
@@ -207,7 +244,8 @@ def record_execution(rows, reports):
                     or any(row["status"] != "passed" for row in results)):
                 asserted_pass = False
         for index, description in enumerate(descriptions):
-            candidates = [row for row in by_description[description] if row["file"] in specs]
+            candidates = [row for row in by_description[description]
+                          if any(matches_selector(row, spec) for spec in report["specs"])]
             if results is not None:
                 example_id = results[index]["id"] if index < len(results) else None
                 candidates = [row for row in candidates if row["id"] == example_id]
@@ -223,15 +261,20 @@ def record_execution(rows, reports):
                 if credit in credited:
                     raise ValueError(f"Duplicate QA credit for {target} {example_id}")
                 credited.add(credit)
-                rows[example_id]["execution"][target] = "passed"
         evidence.append({
             "target": target, "report_target_label": report.get("target"), "report_sha256": digest,
             "mode": mode, "setup": report.get("setup"),
             "names_log_sha256": log_hash,
             "group_visibility": report.get("group_visibility"),
-            "exit": report["exit"], "rspec_summary": summaries, "observed_ids": sorted(observed),
+            "exit": report.get("exit"), "rspec_summary": summaries, "observed_ids": sorted(observed),
             "ambiguous_or_unmatched": sorted(unresolved), "all_observed_passed": asserted_pass,
         })
+        if any(spec.removeprefix("./").startswith("qa/specs/features/browser_ui/") for spec in report.get("specs", ())):
+            evidence[-1]["requested_browser"] = report.get("browser")
+    if len({run["requested_browser"] for run in evidence if "requested_browser" in run}) > 1:
+        raise ValueError("Mixed QA browser reports")
+    for target, example_id in credited:
+        rows[example_id]["execution"][target] = "passed"
     return evidence
 
 
@@ -249,9 +292,10 @@ def main(args):
     services = LAB_SERVICES | settings.get("lab_services", {})
     rows, sources = examples(args.declarations, settings.get("feature_flags", {}), services, args.upstream)
     evidence = record_execution(rows, args.native_report or ())
+    browser = next((run["requested_browser"] for run in evidence if "requested_browser" in run), None)
     result = {
         "upstream": PIN, "stock_settings_sha256": settings_hash,
-        "target_clients": {"api": "stock GitLab QA API and Git clients", "browser_ui": "stock GitLab QA Chromium and ChromeDriver"},
+        "target_clients": {"api": "stock GitLab QA API and Git clients", "browser_ui": BROWSER_CLIENTS[browser]},
         "lab_services": services, "service_verification": SERVICE_VERIFICATION,
         "declared_flag_observation": settings.get("flag_observation"),
         "service_source": settings.get("service_source"),

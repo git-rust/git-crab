@@ -432,7 +432,7 @@ pub(crate) async fn copy_refs(
 ) -> Result<()> {
     checked(
         git()
-            .args(["init", "--bare", "--template="])
+            .args(["init", "--bare", "--template=", "--object-format=sha1"])
             .arg(format!("--initial-branch={branch}"))
             .arg(destination),
         "initialize import staging directory",

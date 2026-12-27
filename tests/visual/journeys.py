@@ -2,11 +2,25 @@
 import argparse
 import json
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from playwright.sync_api import Error, TimeoutError, sync_playwright
 
 from capture import SIZES, authenticate, context, launch, relative, restrict_network
 from fixture import ISSUE, MERGE_REQUEST
+
+
+def project_issue_id(ctx, base, fixture):
+    # The CE drawer identifies the issue by its instance ID as well as its IID.
+    # Read the ID independently of the browser URL, using this actor's session.
+    project = quote(fixture['path'], safe='')
+    response = ctx.request.get(f"{base}/api/v4/projects/{project}/issues/{fixture['issue']}", max_redirects=0)
+    if response.status != 200:
+        return None
+    issue = response.json()
+    if issue.get('title') != ISSUE or type(issue.get('iid')) is not int or issue['iid'] != fixture['issue']:
+        return None
+    issue_id = issue.get('id')
+    return issue_id if type(issue_id) is int and issue_id > 0 else None
 
 
 def flow(ctx, base, project, name, path, labels, expected, *, timeout=30000):
@@ -114,6 +128,8 @@ def run(cfg, fixture, side, local_only=False, stock_shell=False):
             authenticate(ctx, cfg)
             for name, path, labels, expected in checks:
                 item = flow(ctx, cfg['base'], project, name, path, labels, expected)
+                if local_only and stock_shell and name == 'open-issue':
+                    item['issue_api_id'] = project_issue_id(ctx, cfg['base'], fixture)
                 result.append({'viewport': size, **item})
                 print(size, name, item['result'], flush=True)
             if stock_shell:

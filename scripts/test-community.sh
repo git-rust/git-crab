@@ -25,6 +25,10 @@ mv .agents/skills/duplicate saved
 ln -s ../../.agents/skills/gitcrab-contribute .claude/skills/duplicate
 reject '.claude/skills/duplicate' python3 scripts/check-community.py
 mv .claude/skills/duplicate saved-alias
+cp tools/e8/reverse/README.md saved-guide
+printf '\n[Broken](missing-reverse-guide.md)\n' >> tools/e8/reverse/README.md
+reject 'missing-reverse-guide.md' python3 scripts/check-community.py
+mv saved-guide tools/e8/reverse/README.md
 printf '\n[Broken](missing-contributor-page.md)\n' >> README.md
 reject 'missing-contributor-page.md' python3 scripts/check-community.py
 

@@ -1,11 +1,26 @@
 """Reconcile two full benchmark outputs without accessing either server."""
 import argparse
 import json
+import math
 from pathlib import Path
+import sys
 
 from compare import PAIRS
 
 MEASURES = ("p50_ms", "p95_ms", "p99_ms", "rps", "mean_mib", "peak_mib")
+
+
+def valid_metrics(row):
+    if not isinstance(row, dict):
+        return False
+    samples = row.get("samples")
+    # Each complete cycle samples four paths. Validate both reports before division.
+    return (type(samples) is int and samples > 0 and samples % 4 == 0
+            and type(row.get("failures")) is int and row["failures"] == 0
+            and isinstance(row.get("scope"), str) and bool(row["scope"].strip())
+            and all(type(row.get(key)) in (int, float) and 0 < row[key] <= sys.float_info.max for key in MEASURES)
+            and row["p50_ms"] <= row["p95_ms"] <= row["p99_ms"]
+            and row["mean_mib"] <= row["peak_mib"])
 
 
 def compare_runs(before, after):
@@ -31,17 +46,19 @@ def compare_runs(before, after):
                                added=sorted(paths[1]-paths[0]) if complete else [])
     metrics = {}
     for target in (side for pair in PAIRS.values() for side in pair):
-        a, b = [d["runs"][target]["metrics"] for d in (before, after)]
-        if (not a.get("samples") or a.get("samples") != b.get("samples") or
-                a.get("scope") != b.get("scope") or not a.get("scope")
-                or a.get("failures") != 0 or b.get("failures") != 0
-                or any(not a.get(m) or not b.get(m) for m in MEASURES)):
+        a, b = [d["runs"][target].get("metrics") for d in (before, after)]
+        if (not valid_metrics(a) or not valid_metrics(b)
+                or a["samples"] != b["samples"] or a["scope"] != b["scope"]):
             metrics[target] = None
-        else:
-            metrics[target] = {m: {"before": a[m], "after": b[m],
-                                  "change_pct": round((b[m]/a[m]-1)*100, 2),
-                                  "worse": b[m] < a[m] if m == "rps" else b[m] > a[m]}
-                               for m in MEASURES}
+            continue
+        changes = {m: (b[m] / a[m] - 1) * 100 for m in MEASURES}
+        if not all(map(math.isfinite, changes.values())):
+            metrics[target] = None
+            continue
+        metrics[target] = {m: {"before": a[m], "after": b[m],
+                              "change_pct": round(changes[m], 2),
+                              "worse": b[m] < a[m] if m == "rps" else b[m] > a[m]}
+                           for m in MEASURES}
     return dict(before=before["gitcrab"], after=after["gitcrab"], phases=evidence, metrics=metrics,
                 verified=bool(after["passed"] and all(e["comparable"] for e in evidence.values())
                               and all(group and not any(m["worse"] for m in group.values())

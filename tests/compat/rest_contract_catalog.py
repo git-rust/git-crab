@@ -21,7 +21,7 @@ PROBES = (
         "PUT /projects/:/merge_requests/:/rebase", "GET /projects/:/merge_requests/:",
         "GET /projects/:/merge_requests/:/versions", "GET /projects/:/repository/commits/:",
         "GET /projects/:/repository/branches/:", "GET /projects/:/repository/tree",
-        "GET /projects/:/repository/files/:", "GET /projects/:/pipelines",
+        "GET /projects/:/repository/files/:", "GET /projects/:/pipelines", "GET /projects/:/events",
     )),
     ("tests/compat/route_observations.py", "Synthetic integration client", "integrations", (
         "PUT /projects/:/integrations/asana", "PUT /groups/:/integrations/asana",

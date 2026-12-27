@@ -2,11 +2,10 @@
 from collections import Counter
 import hashlib
 import json
-import re
 
 import native
 import qa_catalog
-from run import HERE, PIN, REST_SCHEMAS
+from run import HERE, PIN, REST_SCHEMAS, valid_run_id
 
 
 FIXTURES = HERE.parent / "fixtures/ce-19.6.2"
@@ -42,9 +41,7 @@ def selection(rows, suites=SELECTION):
         selectors, expected = native.SUITES[suite]
         ids = []
         for selector in selectors:
-            path, _, line = selector.partition(":")
-            selected = [key for key, row in rows.items()
-                        if row["file"] == path and (not line or str(row["line"]) == line)]
+            selected = [key for key, row in rows.items() if qa_catalog.matches_selector(row, selector)]
             if not selected:
                 raise ValueError(f"No declaration for {selector}")
             ids.extend(selected)
@@ -61,8 +58,7 @@ def native_cases(report, target, suite, declarations, ids, command_exit):
     invalid = dict.fromkeys(ids, "setup_error")
     if (target not in TARGETS or report.get("target") != target or report.get("upstream") != PIN
             or report.get("mode") != "upstream_qa" or report.get("setup")
-            or report.get("runner") != qa_catalog.SUITE or report.get("specs") != native.SUITES[suite][0]
-            or not re.fullmatch("[0-9a-f]{64}", str(report.get("rspec_json_sha256", "")))):
+            or report.get("runner") != qa_catalog.SUITE or report.get("specs") != native.SUITES[suite][0]):
         return invalid
     try:
         cases = qa_catalog.by_id(report["results"])
@@ -79,23 +75,29 @@ def native_cases(report, target, suite, declarations, ids, command_exit):
         required = Counter(row["full_description"] for row in cases.values() if row["status"] in ("passed", "failed"))
         if not required <= started <= Counter(row["full_description"] for row in cases.values()):
             return invalid
-        expected = {"example_count": len(ids), "failure_count": counts["failed"],
-                    "pending_count": counts["pending"] + counts["skipped"], "errors_outside_of_examples_count": 0}
-        summary = report["summary"]
-        if any(type(summary[key]) is not int or summary[key] != value for key, value in expected.items()):
+        if not qa_catalog.valid_rspec_evidence(report, len(ids), failed=counts["failed"],
+                                               pending=counts["pending"] + counts["skipped"]):
             return invalid
         # The Python wrapper also fails a pending-only run, even though RSpec exits zero.
-        if (type(report["exit"]) is not int or report["exit"] != int(bool(counts["failed"]))
-                or command_exit != int(counts["passed"] != len(ids))):
+        if type(command_exit) is not int or command_exit != int(counts["passed"] != len(ids)):
             return invalid
         return statuses
     except (KeyError, TypeError, ValueError):
         return invalid
 
 
-def schema_cases(report, target, candidate, command_exit):
+def matches_run(report, candidate, round_name):
+    return (candidate.get("ce_revision") == PIN and valid_run_id(candidate.get("run_id"))
+            and report.get("run_id") == candidate["run_id"]
+            and round_name in ("A", "B") and report.get("round") == round_name)
+
+
+def schema_cases(report, target, candidate, round_name, command_exit):
     invalid = dict.fromkeys(REST_SCHEMAS, "setup_error")
-    if target not in TARGETS or report.get("target") != target or report.get("gitlab_ce") != PIN:
+    if (target not in TARGETS or report.get("target") != target or type(command_exit) is not int
+            or report.get("gitlab_ce") != PIN or not matches_run(report, candidate, round_name)):
+        return invalid
+    if target == "ce" and any(key in report for key in ("forge", "binary_sha256", "source_dirty")):
         return invalid
     if target == "forge" and (report.get("forge") != candidate["revision"]
                               or report.get("binary_sha256") != candidate["binary_sha256"]

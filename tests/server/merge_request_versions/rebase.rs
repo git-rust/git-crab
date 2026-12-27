@@ -12,7 +12,7 @@ use tempfile::NamedTempFile;
 struct Client<'a> {
     base: &'a str,
     owner: &'a NamedTempFile,
-    scope: String,
+    project_id: i64,
 }
 
 // Ignore asynchronous diff statistics. A refused or conflicting rebase
@@ -59,11 +59,59 @@ fn clean_replay(source: &Value, target: &Value, result: &Value, ci: bool) -> boo
             .all(|(path, id)| result.get(*path) == Some(id))
 }
 
+fn setup_pushes_seen(events: &Value, project_id: i64, source: &str, target: &str) -> bool {
+    let rows = events.as_array().unwrap();
+    [("topic", source), ("development", target)]
+        .into_iter()
+        .all(|(branch, sha)| {
+            rows.iter().any(|row| {
+                let push = &row["push_data"];
+                row["project_id"] == project_id
+                    && row["action_name"] == "pushed new"
+                    && push["action"] == "created"
+                    && push["ref_type"] == "branch"
+                    && push["ref"] == branch
+                    && push["commit_to"] == sha
+            })
+        })
+}
+
+#[test]
+fn rebase_setup_requires_both_branch_pushes_at_the_expected_tips() {
+    fn push(name: &str, sha: &str) -> Value {
+        json!({
+            "project_id":42,"action_name":"pushed new",
+            "push_data":{"action":"created","ref_type":"branch","ref":name,"commit_to":sha}
+        })
+    }
+    let topic = push("topic", "source");
+    let target = push("development", "target");
+    let ready = |events| setup_pushes_seen(&events, 42, "source", "target");
+    assert!(ready(json!([target, topic])));
+    assert!(!ready(json!([target])));
+    assert!(!ready(json!([topic, topic])));
+    for (field, wrong) in [
+        ("/project_id", json!(43)),
+        ("/action_name", json!("deleted")),
+        ("/push_data/action", json!("removed")),
+        ("/push_data/ref_type", json!("tag")),
+        ("/push_data/ref", json!("main")),
+        ("/push_data/commit_to", json!("old")),
+    ] {
+        let mut other = topic.clone();
+        *other.pointer_mut(field).unwrap() = wrong;
+        assert!(!ready(json!([other, target])), "{field}");
+    }
+}
+
 impl Client<'_> {
+    fn endpoint(&self, path: &str) -> String {
+        format!("/api/v4/projects/{}{path}", self.project_id)
+    }
     fn call(&self, path: &str, method: &str, body: Option<Value>, status: u16) -> Value {
         api(
             self.base,
-            &format!("{}{path}", self.scope),
+            &self.endpoint(path),
             self.owner,
             method,
             body,
@@ -108,6 +156,17 @@ impl Client<'_> {
             "branch":"development","start_branch":"main","commit_message":"Advance development",
             "actions":[{"action":"create","file_path":if conflict {"guide.txt"} else {"extra.txt"},"content":"Target text\n"}],
         }));
+        // CE checks for affected MRs before recording each push event. Opening
+        // the MR earlier can queue a diff refresh for the initial topic push.
+        wait_for(15, "both setup branch pushes", || {
+            setup_pushes_seen(
+                &self.get("/events?action=pushed"),
+                self.project_id,
+                source["id"].as_str().unwrap(),
+                target["id"].as_str().unwrap(),
+            )
+            .then_some(())
+        });
         let mr = self.create(
             "/merge_requests",
             json!({"source_branch":"topic","target_branch":"development","title":"Update guide"}),
@@ -124,14 +183,17 @@ impl Client<'_> {
     fn status(&self, path: &str) -> Value {
         self.get(&format!("{path}?include_rebase_in_progress=true"))
     }
-    fn enqueue(&self, path: &str, skip_ci: bool) {
+    fn request_rebase(&self, path: &str, skip_ci: bool) -> bool {
         let body = self.call(
             &format!("{path}/rebase"),
             "PUT",
             Some(json!({"skip_ci":skip_ci})),
             202,
         );
-        assert_eq!(body["rebase_in_progress"], true);
+        body["rebase_in_progress"].as_bool().unwrap()
+    }
+    fn enqueue(&self, path: &str, skip_ci: bool) {
+        assert!(self.request_rebase(path, skip_ci));
     }
     fn finish(&self, path: &str) -> Value {
         wait_for(45, "the REST rebase status to become idle", || {
@@ -193,7 +255,7 @@ fn failed_rebase_error_survives_edits_but_not_close_and_reopen() {
     let client = Client {
         base: &base,
         owner: &owner,
-        scope: format!("/api/v4/projects/{}", project["id"]),
+        project_id: project["id"].as_i64().unwrap(),
     };
     let (path, source, target) = client.diverge(true, false);
     client.enqueue(&path, true);
@@ -219,6 +281,38 @@ fn failed_rebase_error_survives_edits_but_not_close_and_reopen() {
     assert_eq!(client.tip("development"), target["id"]);
 }
 
+// CE reads the Sidekiq status separately from the MR. An idle response can
+// still contain the pre-worker fields. Require fresh evidence after checking refs.
+fn confirmed_conflict(ce: bool, queued: bool, first: &Value, current: &Value) -> bool {
+    let Some(error) = current["merge_error"].as_str() else {
+        return false;
+    };
+    (queued || ce)
+        && error.starts_with("Rebase failed")
+        && (first["merge_error"] == error || ce && first.get("merge_error") == Some(&Value::Null))
+}
+
+#[test]
+fn idle_conflict_requires_an_explicit_rebase_error_on_readback() {
+    let idle = json!({"merge_error":null});
+    let error = json!({"merge_error":"Rebase failed"});
+    let other = json!({"merge_error":"Merge failed"});
+    assert!(confirmed_conflict(false, true, &error, &error));
+    assert!(confirmed_conflict(true, false, &error, &error));
+    assert!(confirmed_conflict(true, true, &idle, &error));
+    assert!(!confirmed_conflict(false, false, &error, &error));
+    assert!(!confirmed_conflict(false, true, &idle, &error));
+    for (first, current) in [
+        (&idle, &idle),
+        (&error, &idle),
+        (&other, &error),
+        (&idle, &other),
+        (&json!({}), &error),
+    ] {
+        assert!(!confirmed_conflict(true, false, first, current));
+    }
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL, Git and curl or a disposable CE with two users"]
 fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
@@ -233,7 +327,7 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                 let client = Client {
                     base,
                     owner,
-                    scope: format!("/api/v4/projects/{}", project["id"]),
+                    project_id: project["id"].as_i64().unwrap(),
                 };
                 let (path, source, target) = client.diverge(conflict, ci);
                 let pipelines = ci.then(|| {
@@ -262,15 +356,17 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                     if let Some(rows) = &pipelines {
                         assert_eq!(&client.topic_pipelines(), rows);
                     }
+                    current
                 };
                 let tree = |branch: &str| client.get(&format!("/repository/tree?ref={branch}"));
                 let before = (!conflict).then(|| (tree("topic"), tree("development")));
-                let endpoint = format!("{}{path}/rebase", client.scope);
+                let endpoint = client.endpoint(&format!("{path}/rebase"));
                 api(base, &endpoint, peer, "PUT", None, 404);
-                unchanged();
+                let denied = unchanged();
+                assert_eq!(denied.get("merge_error"), Some(&Value::Null));
                 println!("\nCE_CASE rebase.{case}-denied");
-                client.enqueue(&path, !ci);
                 if let Some((topic, development)) = before {
+                    client.enqueue(&path, !ci);
                     let head = client.verify_change(&path, &source, &target);
                     assert!(clean_replay(&topic, &development, &tree("topic"), ci));
                     if let Some(original) = &pipelines {
@@ -285,13 +381,21 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                         assert_eq!(rows.values().next().unwrap(), head.as_str().unwrap());
                     }
                 } else {
-                    let failed = client.finish(&path);
-                    assert!(
-                        failed["merge_error"]
-                            .as_str()
-                            .is_some_and(|error| error.to_lowercase().contains("rebase"))
+                    let ce = std::env::var("FORGE_TEST_CE_URL")
+                        .is_ok_and(|url| url.trim_end_matches('/') == base);
+                    println!("\nCE_CONFLICT submit");
+                    let queued = client.request_rebase(&path, true);
+                    // A fast CE worker may finish before PUT serializes its 202.
+                    println!(
+                        "\nCE_CONFLICT {}",
+                        if queued { "queued" } else { "already-idle" }
                     );
-                    unchanged();
+                    let first = client.finish(&path);
+                    assert_eq!(first["sha"], source["id"]);
+                    println!("\nCE_CONFLICT idle");
+                    let current = unchanged();
+                    println!("\nCE_CONFLICT refs");
+                    assert!(confirmed_conflict(ce, queued, &first, &current));
                 }
                 println!("\nCE_CASE rebase.{case}");
             },
@@ -340,18 +444,18 @@ fn rebase_survives_restart_respects_policy_and_updates_ci_and_approvals_once() {
         Some(json!({"name":"rebase","default_branch":"main","initialize_with_readme":true})),
         201,
     );
-    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let project_id = project["id"].as_i64().unwrap();
     let client = Client {
         base: &base,
         owner: &owner,
-        scope: scope.clone(),
+        project_id,
     };
     let (path, source, target) = client.diverge(false, true);
     let peer = api(&base, "/api/v4/user", &other, "GET", None, 200);
     client.create("/members", json!({"user_id":peer["id"],"access_level":20}));
     api(
         &base,
-        &format!("{scope}{path}/rebase"),
+        &client.endpoint(&format!("{path}/rebase")),
         &other,
         "PUT",
         None,
@@ -385,7 +489,7 @@ fn rebase_survives_restart_respects_policy_and_updates_ci_and_approvals_once() {
     let client = Client {
         base: &base,
         owner: &owner,
-        scope,
+        project_id,
     };
     let rebased = client.verify_change(&path, &source, &target);
     assert_eq!(

@@ -369,6 +369,9 @@ async fn submit(
             let account = user(&mut tx, name).await?;
             if action.is_empty() {
                 let input: UserUpdate = fields(&data, "user[")?;
+                if input.color_scheme_id.is_some() {
+                    return Err(bad_request("Invalid admin form").into());
+                }
                 edit(&app, &me, &mut tx, account.api_id, input).await?;
             } else {
                 instance::set_blocked(&mut tx, &me, account.api_id, action == "block").await?;

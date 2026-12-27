@@ -24,15 +24,16 @@ pub(super) fn source_id(review: i64, user: i64) -> String {
     format!("{review}:user:{user}")
 }
 
-pub(super) fn mapped(
+pub(super) fn read(
     votes: Vec<Exported>,
     review: i64,
     users: &BTreeMap<i64, String>,
     skips: &mut Skips,
-) -> Result<Vec<Vote>> {
+) -> Result<(Vec<Vote>, Vec<i64>)> {
     let mut ids = BTreeSet::new();
     let mut names = BTreeSet::new();
     let mut mapped = Vec::new();
+    let mut unmapped = Vec::new();
     for vote in votes {
         ensure!(
             vote.user_id > 0
@@ -41,6 +42,7 @@ pub(super) fn mapped(
             "invalid or duplicate GitLab approval identity"
         );
         let Some(username) = users.get(&vote.user_id) else {
+            unmapped.push(vote.user_id);
             let source_id = source_id(review, vote.user_id);
             skips.unsupported(
                 Object::MergeRequestApprovals,
@@ -59,7 +61,31 @@ pub(super) fn mapped(
             date: vote.created_at,
         });
     }
-    Ok(mapped)
+    Ok((mapped, unmapped))
+}
+
+// Only supplied votes that already have a receipt require their previous mapping.
+pub(super) async fn check_replay(
+    db: &mut PgConnection,
+    review: Uuid,
+    unmapped: &[i64],
+) -> Result<()> {
+    if unmapped.is_empty() {
+        return Ok(());
+    }
+    let missing: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM gitlab_review_approvals
+         WHERE review_id=$1 AND source_user=ANY($2))",
+    )
+    .bind(review)
+    .bind(unmapped)
+    .fetch_one(db)
+    .await?;
+    ensure!(
+        !missing,
+        "missing user mapping for a previously imported approval"
+    );
+    Ok(())
 }
 
 pub(super) async fn store(db: &mut PgConnection, review: Uuid, votes: &[Vote]) -> Result<u64> {

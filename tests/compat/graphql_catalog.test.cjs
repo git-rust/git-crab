@@ -102,6 +102,29 @@ test('a shared GraphQL type name does not hide a different return or argument ki
   assert.equal(row.forge.arguments.state.kind, 'SCALAR');
 });
 
+test('compare argument deprecation and preserve earlier captures without that metadata', () => {
+  function schema(metadata) {
+    const arg = { name: 'organizationId', type: scalar('ID'), defaultValue: null, ...metadata };
+    return snapshot([field('topics', scalar('String'), [arg])]);
+  }
+  const ce = schema({ isDeprecated: true, deprecationReason: 'Experiment' });
+  const compare = (metadata) => rootDiff(ce, schema(metadata)).rows['Query.topics'];
+  for (const metadata of [
+    { isDeprecated: true, deprecationReason: 'Retired' },
+    { isDeprecated: false, deprecationReason: null },
+  ]) {
+    const row = compare(metadata);
+    assert.deepEqual(row.differences, ['organizationId.deprecation']);
+    assert.equal(row.ce.arguments.organizationId.reason, 'Experiment');
+    assert.equal(row.forge.arguments.organizationId.deprecated, metadata.isDeprecated);
+  }
+  assert.equal(compare({}).status, 'match');
+  assert.equal(compare({}).forge.arguments.organizationId.deprecated, undefined);
+  assert.throws(() => compare({ isDeprecated: false }), /deprecation/);
+  assert.throws(() => compare({ deprecationReason: null }), /deprecation/);
+  assert.throws(() => compare({ isDeprecated: true, deprecationReason: 42 }), /deprecation/);
+});
+
 test('missing introspection, incomplete wrappers and partial responses fail closed', () => {
   const good = snapshot([field('group', scalar('String'))]);
   for (const bad of [{}, { ...good, errors: [{ message: 'denied' }] },
@@ -136,10 +159,12 @@ function pairedFixture() {
       for (const role of ['owner', 'revoked']) {
         const [root] = roots[name];
         const missing = side === 'ce' && name === 'projectGenerateDescriptionPermissions';
+        const preferencesDenied = role === 'revoked' && name === 'getUserWorkItemsPreferences';
         const hidden = role === 'revoked' && ['workItem', 'mergeRequest', 'project', 'namespace'].includes(root);
         rows.push({ name, role, variables: { path: 'String', fullPath: 'ID!' }, result: {
           data: missing ? null : { [root]: root === 'gitpodEnabled' ? 'disabled' : hidden ? 'null' : 'present' },
-          error: missing ? 'ce_missing_field' : hidden && root === 'workItem' ? 'denied' : null,
+          error: missing ? 'ce_missing_field' : preferencesDenied ? 'preferences_denied'
+            : hidden && root === 'workItem' ? 'denied' : null,
           pagination: [],
         } });
       }
@@ -156,8 +181,33 @@ test('complete paired evidence separates upstream missing field and pagination d
   assert.deepEqual(report.requests_executed, { ce: 136, forge: 136 });
   assert.equal(report.rows.filter((row) => row.status === 'known_ce_missing_field').length, 2);
   assert.equal(report.differences, 0);
-  forge.rows[4].result.pagination = [{ hasNextPage: true, endCursor: true, nodes: 1 }];
+  const commits = forge.rows.find((row) => row.name === 'getCommitList' && row.role === 'owner');
+  commits.result.pagination = [{ hasNextPage: true, hasPreviousPage: false, startCursor: true, endCursor: true, nodes: 1 }];
   assert.equal(compareResponses(docs, ce, forge, run, candidate).differences, 1);
+});
+
+test('the revoked actor keeps currentUser and both namespace preferences are denied', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const compare = () => compareResponses(docs, ce, forge, run, candidate);
+  const preferences = (side) => side.rows.filter((row) => row.name === 'getUserWorkItemsPreferences');
+  assert.deepEqual(preferences(compare()).map((row) => row.status), ['match', 'match']);
+  for (const side of [ce, forge]) {
+    const [owner, revoked] = preferences(side);
+    for (const error of [null, 'denied', 'unexpected_graphql_errors']) {
+      revoked.result.error = error;
+      assert.throws(compare, /revoked getUserWorkItemsPreferences/);
+    }
+    revoked.result.error = 'preferences_denied';
+    owner.result.error = 'preferences_denied';
+    assert.throws(compare, /owner getUserWorkItemsPreferences/);
+    owner.result.error = null;
+    revoked.result.data.currentUser = 'null';
+    assert.throws(compare, /response_contract/);
+    revoked.result.data.currentUser = 'present';
+    revoked.result.pagination = [{ hasNextPage: false }];
+    assert.throws(compare, /pagination_contract/);
+    revoked.result.pagination = [];
+  }
 });
 
 test('application flag differences count for both roles without accepting arbitrary response values', () => {
@@ -188,13 +238,15 @@ test('application flag differences count for both roles without accepting arbitr
 test('pagination must be possible for the observed root even when both sides agree', () => {
   const { docs, ce, forge, run } = pairedFixture();
   const compare = (options) => compareResponses(docs, ce, forge, run, candidate, options);
-  const page = { hasNextPage: false, endCursor: false, nodes: 0 };
-  for (const side of [ce, forge]) side.rows[4].result.pagination = [page];
+  const page = { hasNextPage: false, hasPreviousPage: false, startCursor: false, endCursor: false, nodes: 0 };
+  const requests = (side) => side.rows.filter((row) => row.name === 'getProjectMergeRequests');
+  for (const side of [ce, forge]) requests(side)[0].result.pagination = [page];
   assert.equal(compare().differences, 0);
 
   for (const side of [ce, forge]) {
-    side.rows[4].result.pagination = [{}];
-    side.rows[5].result.pagination = [page]; // revoked, private root is null
+    const [owner, revoked] = requests(side);
+    owner.result.pagination = [{}];
+    revoked.result.pagination = [page]; // private root is null
     side.rows[6].result = { error: 'pagination_contract' };
   }
   const missing = ce.rows.find((row) => row.result.error === 'ce_missing_field');
@@ -202,11 +254,75 @@ test('pagination must be possible for the observed root even when both sides agr
   assert.throws(() => compare(), /pagination_contract/);
   const report = compare({ collectFailures: true });
   assert.equal(report.differences, 4);
-  for (const row of report.rows.slice(4, 7)) {
+  for (const row of [...requests(report), report.rows[6]]) {
     assert.equal(row.ce.failure, 'pagination_contract');
     assert.equal(row.forge.failure, 'pagination_contract');
   }
   assert.equal(report.rows[ce.rows.indexOf(missing)].ce.failure, 'pagination_contract');
+});
+
+test('browser pagination follows the final server selections, including fragments and aliases', {
+  skip: !process.env.GRAPHQL_MODULE,
+}, () => {
+  const gql = require(process.env.GRAPHQL_MODULE);
+  const { verifyBrowserPagination } = require('./graphql_catalog.cjs');
+  const queries = ['getProjectMergeRequests', 'getCommitList', 'projectWorkItemAwardEmojis',
+    'workItemNotesByIid', 'workItemTreeQuery', 'savedViews', 'getPaginatedTree'].map((name) => ({
+    name, query: 'query { results { ...Page } } fragment Page on Connection { pageInfo { endCursor } }',
+  }));
+  queries.push({ name: 'currentUser', query: 'query { currentUser { id } }' });
+  verifyBrowserPagination(gql, queries);
+  assert.throws(() => verifyBrowserPagination(gql, queries.slice(1)), /pageInfo/);
+  const extra = { name: 'reviewDrawer', query: 'query { pageInfo: metadata { id } }' };
+  assert.throws(() => verifyBrowserPagination(gql, [...queries, extra]), /pageInfo/);
+  queries[0].query = 'query { results { info: pageInfo { endCursor } } }';
+  assert.throws(() => verifyBrowserPagination(gql, queries), /pageInfo/);
+});
+
+test('matching pages cannot count for queries that never select pageInfo', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const page = { hasNextPage: false, hasPreviousPage: false, startCursor: false, endCursor: false, nodes: 0 };
+  const names = ['reviewDrawer', 'currentUser', 'workspaceAutocompleteUsersSearch'];
+  for (const side of [ce, forge]) {
+    for (const row of side.rows) {
+      if (names.includes(row.name) && row.role === 'owner') row.result.pagination = [page];
+    }
+  }
+  assert.throws(() => compareResponses(docs, ce, forge, run, candidate), /pagination_contract for owner reviewDrawer/);
+  const report = compareResponses(docs, ce, forge, run, candidate, { collectFailures: true });
+  assert.equal(report.differences, names.length);
+  for (const name of names) {
+    const [owner, revoked] = report.rows.filter((row) => row.name === name);
+    assert.deepEqual(owner.ce, { failure: 'pagination_contract' });
+    assert.deepEqual(owner.forge, owner.ce);
+    assert.equal(revoked.status, 'match');
+  }
+});
+
+test('work item discussions require the selected PageInfo and respect the requested page size', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const compare = (options) => compareResponses(docs, ce, forge, run, candidate, options);
+  const notes = (side) => side.rows.filter((row) => row.name === 'workItemNotesByIid');
+  const page = { hasNextPage: true, hasPreviousPage: false, startCursor: true, endCursor: true, nodes: 15 };
+  for (const nodes of [null, 15]) {
+    for (const side of [ce, forge]) notes(side)[0].result.pagination = [{ ...page, nodes }];
+    assert.equal(compare().differences, 0);
+  }
+  const invalidPages = [[null], [page, page], [{ ...page, nodes: 16 }], [{ ...page, edges: 15 }]];
+  for (const key of Object.keys(page)) {
+    const partial = { ...page };
+    delete partial[key];
+    invalidPages.push([partial]);
+  }
+  for (const invalid of invalidPages) {
+    for (const side of [ce, forge]) notes(side)[0].result.pagination = invalid;
+    assert.throws(() => compare(), /pagination_contract for owner workItemNotesByIid/);
+    const [owner, revoked] = notes(compare({ collectFailures: true }));
+    assert.deepEqual(owner.ce, { failure: 'pagination_contract' });
+    assert.deepEqual(owner.forge, owner.ce);
+    assert.equal(owner.status, 'different');
+    assert.equal(revoked.status, 'match');
+  }
 });
 
 test('reject fallback, dropped roles, repeats, wrong run, unexpected errors and lost writes', () => {
@@ -259,6 +375,46 @@ test('diagnostic comparison retains every rejected role without passing or copyi
   assert.throws(measure, /Incomplete/);
 });
 
+test('rebuild the nested list signatures in the pinned CE introspection', {
+  skip: !process.env.GRAPHQL_MODULE,
+}, () => {
+  const gql = require(process.env.GRAPHQL_MODULE);
+  const source = readFileSync(join(__dirname, 'graphql_introspection.graphql'), 'utf8');
+  // buildClientSchema checks all fields, including types outside the selected browser queries.
+  const schema = gql.buildSchema(`
+    type Query { gitpodEnabled: Boolean }
+    type SearchBlobLine { highlights: [[Int!]!] }
+    type VulnerabilityDetailCodeFlows { items: [[VulnerabilityDetailCodeFlowNode!]!]! }
+    type VulnerabilityDetailCodeFlowNode { label: String }
+  `);
+  const result = gql.graphqlSync({ schema, source, operationName: 'IntrospectionQuery' });
+  assert.equal(result.errors, undefined);
+  const rebuilt = gql.buildClientSchema(result.data);
+  for (const [name, field] of [['SearchBlobLine', 'highlights'], ['VulnerabilityDetailCodeFlows', 'items']]) {
+    assert.equal(String(rebuilt.getType(name).getFields()[field].type),
+      String(schema.getType(name).getFields()[field].type));
+  }
+});
+
+test('retain deprecated arguments and input types whose last field was deprecated', {
+  skip: !process.env.GRAPHQL_MODULE,
+}, () => {
+  const gql = require(process.env.GRAPHQL_MODULE);
+  const source = readFileSync(join(__dirname, 'graphql_introspection.graphql'), 'utf8');
+  const schema = gql.buildSchema(`
+    directive @legacy(size: Int @deprecated(reason: "old directive")) on FIELD
+    type Query { projects(legacy: LegacyInput @deprecated(reason: "old argument")): Boolean }
+    input LegacyInput { limit: Int @deprecated(reason: "old input") }
+  `);
+  const result = gql.graphqlSync({ schema, source, operationName: 'IntrospectionQuery' });
+  assert.equal(result.errors, undefined);
+  const rebuilt = gql.buildClientSchema(result.data);
+  assert.deepEqual(gql.validateSchema(rebuilt), []);
+  assert.equal(rebuilt.getDirective('legacy').args[0].deprecationReason, 'old directive');
+  assert.equal(rebuilt.getType('LegacyInput').getFields().limit.deprecationReason, 'old input');
+  assert.equal(rebuilt.getQueryType().getFields().projects.args[0].deprecationReason, 'old argument');
+});
+
 test('live schema validation separates root signatures, 67 documents and zero browser requests', {
   skip: !process.env.GRAPHQL_MODULE,
 }, () => {
@@ -276,7 +432,10 @@ test('live schema validation separates root signatures, 67 documents and zero br
       });
       return 'type ' + kind + ' { ' + fields.join(' ') + ' }';
     });
-    types.push('type ProjectPermissions { read: Boolean ' + (ce ? '' : 'generateDescription: Boolean') + ' }');
+    types.push('type ProjectPermissions { users: AutocompletedUser read: Boolean '
+      + (ce ? '' : 'generateDescription: Boolean') + ' }');
+    types.push('interface User { compositeIdentityEnforced: Boolean }');
+    types.push('type AutocompletedUser implements User { compositeIdentityEnforced: Boolean' + (ce ? '!' : '') + ' }');
     const schema = gql.buildSchema(types.join('\n'));
     const result = gql.graphqlSync({ schema, source, operationName: 'IntrospectionQuery' });
     assert.equal(result.errors, undefined);
@@ -298,6 +457,17 @@ test('live schema validation separates root signatures, 67 documents and zero br
   assert.ok(result.operations.every((op) => op.forge === 'valid' && op.ce !== 'invalid'));
   assert.throws(() => pairedSchemas(gql, docs.slice(1), ce, forge), /Incomplete/);
   assert.throws(() => pairedSchemas(gql, docs, forge, ce), /root inventory/);
+  const auto = docs.find((op) => op.name === 'workspaceAutocompleteUsersSearch');
+  const users = 'users { compositeIdentityEnforced ...UserIdentity }';
+  auto.query = `query { first: project { ${users} } second: project { ${users} } }
+    fragment UserIdentity on User { compositeIdentityEnforced }`;
+  const inspect = () => pairedSchemas(gql, docs, ce, forge).operations.find((op) => op.name === auto.name);
+  assert.deepEqual(inspect(), { name: auto.name, ce: 'invalid', forge: 'valid',
+    ce_reason: 'autocomplete_identity_nullability' });
+  auto.query = auto.query.replace('second: project', 'PRIVATE_UNKNOWN_FIELD second: project');
+  assert.deepEqual(inspect(), { name: auto.name, ce: 'invalid', forge: 'invalid' });
+  auto.query = `query { project { ${users} } } fragment UserIdentity on User { compositeIdentityEnforced }`;
+  assert.deepEqual(inspect(), { name: auto.name, ce: 'invalid', forge: 'valid' });
   docs[0].query = 'query { PRIVATE_UNKNOWN_FIELD }';
   const invalid = pairedSchemas(gql, docs, ce, forge).operations;
   assert.equal(invalid[0].ce, 'invalid');

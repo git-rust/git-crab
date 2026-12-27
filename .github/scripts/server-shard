@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Run a disjoint slice of the same ignored tests as the local integration command.
+set -euo pipefail
+
+binary=target/debug/server-tests
+# Both crash replays require a separate CE instance and its operator token.
+paired=migration_rehearsal::rollback::replay_confirmed_writes_after_a_crash
+list="$RUNNER_TEMP/server-tests.list"
+"$binary" --ignored --skip "$paired" --list --format terse > "$list"
+
+tests=()
+index=0
+while IFS= read -r line; do
+    [[ $line == *': test' ]] || { echo 'Unexpected libtest output'; exit 1; }
+    if (( index % SHARDS == SHARD )); then
+        tests+=("${line%: test}")
+    fi
+    index=$((index + 1))
+done < "$list"
+
+count=${#tests[@]}
+(( count > 0 ))
+echo "Running $count of $index local server tests"
+report="$RUNNER_TEMP/server-tests.log"
+if ! "$binary" --ignored --exact "${tests[@]}" > "$report" 2>&1; then
+    # Keep names and source locations in the PR annotation without copying fixture data.
+    awk '
+      /^test [[:alnum:]_:]+ \.\.\. FAILED$/ { failures = failures $2 "%0A" }
+      /^thread / && /panicked at (tests|src)\/[[:alnum:]_\/.]+\.rs:[0-9]+:[0-9]+:/ {
+        if (match($0, /(tests|src)\/[[:alnum:]_\/.]+\.rs:[0-9]+:[0-9]+/))
+          locations = locations substr($0, RSTART, RLENGTH) "%0A"
+      }
+      END { print "::error::Server tests failed%0A" failures locations }
+    ' "$report"
+    exit 1
+fi
+grep -F "test result: ok. $count passed; 0 failed; 0 ignored;" "$report"
+if [[ -n ${LLVM_PROFILE_FILE:-} ]]; then
+    printf '%s\n' "${tests[@]}" > "$(dirname "$LLVM_PROFILE_FILE")/passed"
+fi

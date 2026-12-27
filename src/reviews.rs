@@ -68,11 +68,35 @@ pub struct NewReview {
     metadata: crate::v4::metadata::ReviewMetadata,
     milestone_id: Option<i64>,
     title: String,
-    #[serde(default)]
-    description: String,
+    #[serde(default, deserialize_with = "provided_description")]
+    description: Option<String>,
     source_branch: String,
     target_branch: String,
 }
+// Preserve the existing string validation when the key is supplied.
+fn provided_description<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+// Only v4 JSON accepts an explicit null during creation. Keep the existing
+// NewReview decoder for the native JSON route and for URL-encoded forms.
+#[derive(Deserialize)]
+pub(crate) struct V4ReviewJson {
+    description: Option<String>,
+    #[serde(flatten)]
+    input: NewReview,
+}
+impl V4ReviewJson {
+    pub(crate) fn into_review(self) -> NewReview {
+        NewReview {
+            description: self.description,
+            ..self.input
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct NewComment {
     body: String,
@@ -455,7 +479,10 @@ async fn create_for(
     source: Option<Source>,
     digest: &[u8; 32],
 ) -> WebResult<Json<Review>> {
-    if q.description.len() > 65536 || q.description.contains('\0') {
+    if q.description
+        .as_deref()
+        .is_some_and(|s| s.len() > 65536 || s.contains('\0'))
+    {
         return Err(WebError(StatusCode::BAD_REQUEST, "Invalid description"));
     }
     check_text(&q.title, 256)?;
@@ -615,9 +642,9 @@ async fn insert_record(
     let iid:i64=sqlx::query_scalar("INSERT INTO review_counters(project_id,last_iid) VALUES($1,1)
        ON CONFLICT(project_id) DO UPDATE SET last_iid=review_counters.last_iid+1 RETURNING last_iid")
        .bind(repo.id).fetch_one(&mut *conn).await.map_err(internal)?;
-    let review: Review=sqlx::query_as("INSERT INTO reviews(id,project_id,title,author,source_branch,target_branch,iid,description,milestone_id,remove_source_branch,squash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,imported_state,iid,description,title,author,source_branch,target_branch,remove_source_branch,squash,forge_ready_title(title)<>title AS draft")
+    let review: Review=sqlx::query_as("INSERT INTO reviews(id,project_id,title,author,source_branch,target_branch,iid,description,milestone_id,remove_source_branch,squash,description_is_null) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id,imported_state,iid,description,title,author,source_branch,target_branch,remove_source_branch,squash,forge_ready_title(title)<>title AS draft")
         .bind(id).bind(repo.id).bind(title).bind(&repo.actor).bind(q.source_branch).bind(q.target_branch)
-        .bind(iid).bind(q.description).bind(milestone).bind(q.remove_source_branch).bind(squash).fetch_one(&mut *conn).await.map_err(internal)?;
+        .bind(iid).bind(q.description.as_deref().unwrap_or_default()).bind(milestone).bind(q.remove_source_branch).bind(squash).bind(q.description.is_none()).fetch_one(&mut *conn).await.map_err(internal)?;
     sqlx::query("INSERT INTO review_activity(review_id,action,actor) VALUES($1,'opened',$2)")
         .bind(id)
         .bind(&repo.actor)
@@ -646,6 +673,14 @@ async fn insert_record(
             )
             .await?;
     }
+    crate::issue_closures::record_mentions(
+        conn,
+        &repo.actor,
+        review.id,
+        ("", ""),
+        (&review.title, &review.description),
+    )
+    .await?;
     crate::v4::notifications::created(
         conn,
         repo.id,
@@ -1906,6 +1941,8 @@ pub(crate) async fn guard_edit(conn: &mut PgConnection, id: Uuid) -> WebResult<(
 
 #[derive(Deserialize)]
 pub(crate) struct ReviewEdit {
+    #[serde(skip)]
+    description_is_null: bool,
     #[serde(default, deserialize_with = "crate::v4::nullable_boolean")]
     squash: Option<bool>,
     #[serde(default, deserialize_with = "crate::v4::nullable_boolean")]
@@ -1913,6 +1950,7 @@ pub(crate) struct ReviewEdit {
     #[serde(default, deserialize_with = "crate::v4::nullable_boolean")]
     draft: Option<bool>,
     title: Option<String>,
+    #[serde(skip)]
     description: Option<String>,
 }
 impl ReviewEdit {
@@ -1947,6 +1985,13 @@ impl ReviewEdit {
             || self.draft.is_some()
             || self.remove_source_branch.is_some()
             || self.squash.is_some()
+    }
+
+    // Called only for a supplied key. All text consumers must see an empty
+    // string when the API clears a description to null.
+    pub(crate) fn set_description(&mut self, value: Option<String>) {
+        self.description_is_null = value.is_none();
+        self.description = Some(value.unwrap_or_default());
     }
 
     pub(crate) fn has_blank_title(&self) -> bool {
@@ -2042,28 +2087,34 @@ impl ReviewEdit {
         sqlx::query(
             "WITH content AS (
                 SELECT forge_ready_title(coalesce($2,title))<>forge_ready_title(title)
-                    OR coalesce($3,description)<>description AS edited
+                    OR coalesce($3,description)<>description
+                    OR ($3 IS NOT NULL AND description_is_null<>$7) AS edited
                 FROM reviews WHERE id=$1
              )
              UPDATE reviews SET title=coalesce($2,title),description=coalesce($3,description),
+                description_is_null=CASE WHEN $3 IS NULL THEN description_is_null ELSE $7 END,
                 remove_source_branch=coalesce($4,remove_source_branch),squash=coalesce($5,squash),
                 last_edited_by_id=CASE WHEN content.edited THEN (SELECT api_id FROM accounts WHERE username=$6) ELSE last_edited_by_id END,
                 last_edited_at=CASE WHEN content.edited THEN clock_timestamp() ELSE last_edited_at END
              FROM content WHERE id=$1",
         )
             .bind(review.id).bind(&title).bind(&self.description).bind(self.remove_source_branch).bind(self.squash).bind(&repo.actor)
+            .bind(self.description_is_null)
             .execute(&mut *conn).await.map_err(internal)?;
+        let before = (review.title.as_str(), review.description.as_str());
+        let after = (
+            title.as_deref().unwrap_or(before.0),
+            self.description.as_deref().unwrap_or(before.1),
+        );
+        crate::issue_closures::record_mentions(conn, &repo.actor, review.id, before, after).await?;
         crate::v4::notifications::edited(
             conn,
             repo.id,
             crate::v4::metadata::Kind::Review,
             review.iid,
             &repo.actor,
-            (&review.title, &review.description),
-            (
-                title.as_deref().unwrap_or(&review.title),
-                self.description.as_deref().unwrap_or(&review.description),
-            ),
+            before,
+            after,
         )
         .await?;
         if !rotate_generation(repo, review.id, require_open).await? {
@@ -2248,4 +2299,41 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
     }
     tx.commit().await.map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod review_json_tests {
+    use super::{NewReview, V4ReviewJson};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn only_v4_json_accepts_null_when_creating_a_review() {
+        let mut input = json!({
+            "title":"Review","source_branch":"topic","target_branch":"main",
+            "squash":true,"target_project_id":7,"labels":"sample"
+        });
+        let decode = |row: &Value| {
+            serde_json::from_value::<V4ReviewJson>(row.clone()).map(V4ReviewJson::into_review)
+        };
+        let native = |row: &Value| serde_json::from_value::<NewReview>(row.clone());
+        assert_eq!(native(&input).unwrap().description, None);
+        assert_eq!(decode(&input).unwrap().description, None);
+        input["description"] = Value::Null;
+        assert!(native(&input).is_err());
+        let review = decode(&input).unwrap();
+        assert_eq!(review.description, None);
+        assert_eq!(review.squash, Some(true));
+        assert_eq!(review.target_project_id, Some(7));
+        assert!(review.metadata.requested());
+        for text in ["", "Review text"] {
+            input["description"] = json!(text);
+            assert_eq!(native(&input).unwrap().description.as_deref(), Some(text));
+            assert_eq!(decode(&input).unwrap().description.as_deref(), Some(text));
+        }
+        for invalid in [json!(false), json!(17), json!([]), json!({})] {
+            input["description"] = invalid;
+            assert!(native(&input).is_err());
+            assert!(decode(&input).is_err());
+        }
+    }
 }
