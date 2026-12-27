@@ -736,6 +736,10 @@ class ReviewSource(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 exercise(**change)
 
+    def test_version_inventory_consumes_source_identities_once(self):
+        ids = ["41:81", "41:80"]
+        self.assertEqual(control.inventory(iter(ids)), control.inventory(ids[::-1]))
+
     def test_tagged_target_checks_mapped_patch_and_thread_after_restore(self):
         stamp = "2026-03-01T08:30:01.123456Z"
         times = dict(created_at=stamp, updated_at=stamp)
@@ -828,6 +832,16 @@ class ReviewSource(unittest.TestCase):
             actor = changed[0] if index is None else changed[4]["notes"][index]
             actor[key]["id"] = 17
             with self.subTest(index=index, role=key), self.assertRaises(ValueError):
+                check(changed)
+        for path in [(0, "author"), (0, "closed_by"), (4, "notes", 0, "author"), (4, "notes", 1, "author"),
+                     (4, "notes", 0, "resolved_by"), (4, "notes", 1, "resolved_by"), (6, 0, "user"),
+                     (8, 0, "user"), (1, 1), (2,)]:
+            changed = deepcopy(replies)
+            actor = changed
+            for key in path:
+                actor = actor[key]
+            actor["id"] = True if actor["id"] == 1 else float(actor["id"])
+            with self.subTest(non_integer_id=path), self.assertRaises(ValueError):
                 check(changed)
         for key, value in [("position", {}), ("id", 10), ("resolved_by", {"id": 15, "username": "rollbackpeer"}),
                            ("resolved_at", "2026-03-01T08:30:00Z")]:

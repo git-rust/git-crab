@@ -50,8 +50,9 @@ def prepare(row, event, thread):
 
 
 def inventory(ids):
-    lines = "".join(f"{key}\n" for key in sorted(map(str, ids)))
-    return {"records": len(ids), "identities_sha256": sha256(lines.encode()).hexdigest()}
+    keys = sorted(map(str, ids))
+    lines = "".join(f"{key}\n" for key in keys)
+    return {"records": len(keys), "identities_sha256": sha256(lines.encode()).hexdigest()}
 
 
 def save_versions(directory, listing):
@@ -106,6 +107,15 @@ def version_commit(version):
     return {key: commit[key] for key in ("id", "title", "author_name", "authored_date", "committed_date")}
 
 
+def matches_id(value, expected):
+    return type(value) is int and value == expected
+
+
+def same_payload(left, right):
+    # JSON booleans and floats can compare equal to integer IDs in Python.
+    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
 def observe(base, token, scope, row, readers, commits, *, reviewer):
     from ce_package_import import api
 
@@ -113,8 +123,8 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
     path = scope + f"/merge_requests/{row['iid']}"
     review = api(base, token, path)
     require(review["state"] == "closed" and review["author"]["username"] == "rollbackpeer"
-            and review["author"]["id"] == author_id
-            and review["title"] == row["title"] and review["iid"] == row["iid"]
+            and matches_id(review["author"]["id"], author_id)
+            and review["title"] == row["title"] and matches_id(review["iid"], row["iid"])
             and review["sha"] == row["merge_request_diff"]["head_commit_sha"]
             and datetime.fromisoformat(review["closed_at"])
             == datetime.fromisoformat(row["metrics"]["latest_closed_at"]))
@@ -122,13 +132,13 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
         require(datetime.fromisoformat(review[key]) == datetime.fromisoformat(row[key]))
     versions = path + "/versions"
     listing = api(base, token, versions)
-    require([v["id"] for v in listing] == row["inline_diff_ids"][::-1])
+    require(same_payload([v["id"] for v in listing], row["inline_diff_ids"][::-1]))
     paths = [path, versions]
     for version, summary, expected in zip(row["inline_diffs"], reversed(listing), commits, strict=True):
         paths.append(versions + f"/{version['id']}")
         actual = api(base, token, paths[-1])
-        require({k: v for k, v in actual.items() if k not in ("diffs", "commits")} == summary
-                and actual["merge_request_id"] == review["id"] and actual["diffs"] == version["files"]
+        require(same_payload({k: v for k, v in actual.items() if k not in ("diffs", "commits")}, summary)
+                and matches_id(actual["merge_request_id"], review["id"]) and actual["diffs"] == version["files"]
                 and [item["id"] for item in actual["commits"]] == version["commits"]
                 and datetime.fromisoformat(actual["created_at"]) == datetime.fromisoformat(version["created_at"]))
         for key in ("id", "state", "real_size", "base_commit_sha", "start_commit_sha",
@@ -145,12 +155,12 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
     require(thread["id"] == address and thread["individual_note"] is False
             and thread["resolvable"] is True and thread["resolved"] is True)
     paths.append(path + "/discussions")
-    require(api(base, token, paths[-1]) == [thread])
+    require(same_payload(api(base, token, paths[-1]), [thread]))
     authors = (("owner", reviewer_id), ("rollbackpeer", author_id))
     for note, saved, (name, identity) in zip(thread["notes"], row["notes"], authors, strict=True):
-        require(note["author"]["username"] == name and note["author"]["id"] == identity
+        require(note["author"]["username"] == name and matches_id(note["author"]["id"], identity)
                 and note["body"] == saved["note"] and note["resolved"] is True
-                and note["resolved_by"]["username"] == "owner" and note["resolved_by"]["id"] == reviewer_id)
+                and note["resolved_by"]["username"] == "owner" and matches_id(note["resolved_by"]["id"], reviewer_id))
         require(note["position"] == saved["position"])
         for key in ("created_at", "updated_at", "resolved_at"):
             require(datetime.fromisoformat(note[key]) == datetime.fromisoformat(saved[key]))
@@ -162,19 +172,20 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
     vote, = history
     require(review["has_imported_approvals"] is True and status["approved"] is True
             and status["user_can_approve"] is False and status["user_has_approved"] is reviewer
-            and status["approved_by"] == history and vote["user"]["id"] == reviewer_id
+            and same_payload(status["approved_by"], history) and matches_id(vote["user"]["id"], reviewer_id)
             and vote["user"]["username"] == "owner"
             and datetime.fromisoformat(vote["approved_at"]) == datetime.fromisoformat(row["approvals"][0]["created_at"]))
     events = path + "/resource_state_events"
     closure, = api(base, token, events)
     source, = row["resource_state_events"]
     require(closure["state"] == "closed" and closure["resource_type"] == "MergeRequest"
-            and closure["resource_id"] == review["id"]
-            and closure["user"]["id"] == review["closed_by"]["id"] == reviewer_id
+            and matches_id(closure["resource_id"], review["id"])
+            and matches_id(closure["user"]["id"], reviewer_id)
+            and matches_id(review["closed_by"]["id"], reviewer_id)
             and closure["source_commit"] is None and closure["source_merge_request_id"] is None
             and datetime.fromisoformat(closure["created_at"]) == datetime.fromisoformat(source["created_at"]))
     paths.extend([events, events + f"/{closure['id']}"])
-    require(api(base, token, paths[-1]) == closure)
+    require(same_payload(api(base, token, paths[-1]), closure))
     return (review["id"], ids, closure["id"]), paths
 
 
