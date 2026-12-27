@@ -474,13 +474,29 @@ async fn list_for(
     let (assigned, assignee) = q.metadata.assignee()?;
     let (requested_milestone, milestone_name) = q.milestone.values()?;
     let milestone = fixed.or(requested_milestone);
+    let mut iids = Vec::new();
+    if fixed.is_none() {
+        // Query<IssueQuery> cannot preserve repeated iids[] as a list.
+        for (key, values) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        {
+            if matches!(key.as_ref(), "iids" | "iids[]") {
+                iids.extend(
+                    values
+                        .trim_end_matches(',')
+                        .split_terminator(',')
+                        .map(|s| s.trim().parse::<i64>().unwrap_or_default()),
+                );
+            }
+        }
+    }
     let filter = "WHERE project_id=$1 AND ($2::boolean IS NULL OR is_closed=$2)
         AND ($3='' OR strpos(lower(title),lower($3))>0 OR strpos(lower(description),lower($3))>0)
         AND ($4::boolean IS NULL OR (cardinality(labels)>0)=$4) AND labels @> $5::text[]
         AND ($6::boolean IS NULL OR (assignee_id IS NOT NULL)=$6)
         AND ($7::bigint IS NULL OR assignee_id=$7) AND ($8::text IS NULL OR assignee_name=$8)
         AND ($9::bigint IS NULL OR ($9=-1 AND milestone_id IS NOT NULL) OR coalesce(milestone_id,0)=$9)
-        AND ($10::text IS NULL OR milestone_title=$10) AND ($12::boolean IS NULL OR confidential=$12)";
+        AND ($10::text IS NULL OR milestone_title=$10) AND ($12::boolean IS NULL OR confidential=$12)
+        AND (cardinality($13::bigint[])=0 OR iid=ANY($13))";
     let mut tx = snapshot(&app.db).await?;
     if let Some(num) = fixed {
         super::milestones::data(&mut tx, ctx.project.id, num).await?;
@@ -500,11 +516,12 @@ async fn list_for(
     .bind(milestone_name)
     .bind(&ctx.actor)
     .bind(q.confidential)
+    .bind(&iids)
     .fetch_one(&mut *tx)
     .await
     .map_err(internal)?;
     let rows: Vec<Issue> = sqlx::query_as(&format!(
-        "SELECT * FROM forge_readable_issues($11,$1) {filter} ORDER BY {order} {dir}, iid {dir} LIMIT $13 OFFSET $14"
+        "SELECT * FROM forge_readable_issues($11,$1) {filter} ORDER BY {order} {dir}, iid {dir} LIMIT $14 OFFSET $15"
     ))
     .bind(ctx.project.id)
     .bind(closed)
@@ -514,6 +531,7 @@ async fn list_for(
     .bind(assigned)
     .bind(assignee)
     .bind(q.metadata.assignee_username.as_deref()).bind(milestone).bind(milestone_name).bind(&ctx.actor).bind(q.confidential)
+    .bind(&iids)
     .bind(i64::from(page.size))
     .bind(page.offset() as i64)
     .fetch_all(&mut *tx)
