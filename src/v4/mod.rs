@@ -422,6 +422,10 @@ pub fn routes(app: App) -> Router<App> {
             "/projects/{id}/issues/{iid}",
             get(issues::detail).put(issues::edit).delete(issues::delete),
         )
+        .route(
+            "/projects/{id}/issues/{iid}/user_agent_detail",
+            get(admin_accounts::issue_user_agent_detail),
+        )
         .nest(
             "/projects/{id}/issues/{iid}/notes",
             notes::routes(notes::ISSUE),

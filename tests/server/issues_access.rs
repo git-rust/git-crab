@@ -180,6 +180,57 @@ fn project_issue_relative_references_follow_the_issue_iid() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_issue_user_agent_detail_checks_admin_before_empty_record() {
+    use super::{Api, GitAccount, checked};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let guest = GitAccount::create(&db, root.path(), &base, "guest");
+    let owner = Api::new(&base, &owner);
+    let guest = Api::new(&base, &guest);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"tracker","visibility":"private"}),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    owner.post(
+        &format!("{path}/members"),
+        json!({"username":"guest","access_level":10}),
+    );
+    let issue = owner.post(&format!("{path}/issues"), json!({"title":"Probe"}));
+    let iid = issue["iid"].as_i64().unwrap();
+    let detail = format!("{path}/issues/{iid}/user_agent_detail");
+    let absent = format!("{path}/issues/{}/user_agent_detail", iid + 1);
+    let error = |body: String, message: &str| {
+        assert!(serde_json::from_str::<Value>(&body).unwrap() == json!({"message":message}));
+    };
+
+    let (status, body) = request(&base, &detail, &[]);
+    assert_eq!(status, 401);
+    error(body, "401 Unauthorized");
+    for member in [guest, owner] {
+        assert_eq!(member.get(&format!("{path}/issues/{iid}"))["iid"], iid);
+        for target in [&detail, &absent] {
+            error(member.expect("GET", target, None, 403), "403 Forbidden");
+        }
+    }
+
+    checked(db.forge().args(["grant-instance-admin", "owner"]));
+    error(
+        owner.expect("GET", &detail, None, 404),
+        "404 UserAgentDetail Not Found",
+    );
+    let missing = owner.expect("GET", &absent, None, 404);
+    assert_ne!(
+        serde_json::from_str::<Value>(&missing).unwrap()["message"],
+        "404 UserAgentDetail Not Found"
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_levels_restrict_existing_items_and_new_reports_after_revocation_and_restart() {
     let dir = tempfile::tempdir().unwrap();
     let db = Postgres::start(dir.path());
