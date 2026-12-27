@@ -42,10 +42,12 @@ class Gate(unittest.TestCase):
     def test_subscription_must_survive_readback_before_a_push(self):
         hook = lab.Hook(BASE, "synthetic")
         path = "/api/v4/projects/8/hooks"
-        row = {"id": 7, "url": BASE + "/hooks", "push_events": True, "job_events": False, "pipeline_events": False}
+        row = {"id": 7, "project_id": 8, "token_present": True, "url": BASE + "/hooks",
+               "push_events": True, "job_events": False, "pipeline_events": False}
         for existing in (None, 7):
             for change in ({}, {"id": 8}, {"id": True}, {"url": BASE + "/other"}, {"push_events": 1},
-                           {"job_events": True}, {"pipeline_events": True}):
+                           {"job_events": True}, {"pipeline_events": True}, {"project_id": 9},
+                           {"project_id": "8"}, {"project_id": 8.0}, {"token_present": False}, {"token_present": 1}):
                 with self.subTest(existing=existing, change=change), \
                         patch.object(lab, "request", return_value=(201, json.dumps(row).encode())) as post, \
                         patch.object(lab, "api", side_effect=[row, row | change] if existing else [row | change]) as api, \
@@ -60,6 +62,30 @@ class Gate(unittest.TestCase):
                         self.assertEqual(subscribe(), 7)
                     self.assertEqual(post.call_count, int(existing is None))
                     self.assertEqual(api.call_args, call(BASE, "owner", path + "/7"))
+
+    def test_subscription_requires_numeric_project_before_writing(self):
+        hook = lab.Hook(BASE, "synthetic")
+        for project in (True, 0, -1, "8", 8.0):
+            with self.subTest(project=project), patch.object(lab, "request") as post:
+                with self.assertRaises(ValueError):
+                    lab.subscribe(BASE, "owner", project, hook, include_history=False)
+                post.assert_not_called()
+
+    def test_incomplete_subscription_write_cannot_be_confirmed_by_a_later_read(self):
+        hook = lab.Hook(BASE, "synthetic")
+        row = {"id": 7, "project_id": 8, "token_present": True, "url": BASE + "/hooks",
+               "push_events": True, "job_events": False, "pipeline_events": False}
+        for key in ("project_id", "token_present"):
+            partial = {k: v for k, v in row.items() if k != key}
+            for existing in (None, 7):
+                with self.subTest(key=key, existing=existing), \
+                        patch.object(lab, "request", return_value=(201, json.dumps(partial).encode())) as post, \
+                        patch.object(lab, "api", side_effect=[partial, row] if existing else [row]) as api, \
+                        patch("builtins.print"):
+                    with self.assertRaises(ValueError):
+                        lab.subscribe(BASE, "owner", 8, hook, include_history=False, existing=existing)
+                    self.assertEqual(post.call_count, int(existing is None))
+                    self.assertEqual(api.call_count, int(existing is not None))
 
     def test_failed_subscription_reports_only_http_status_without_retry(self):
         hook = lab.Hook(BASE, "synthetic")
@@ -621,15 +647,15 @@ class Gate(unittest.TestCase):
 
     def test_import_hook_subscription_must_cover_both_job_and_pipeline_events(self):
         hook = lab.Hook(BASE, "synthetic")
-        row = {"id": 3, "url": BASE + "/hooks", "push_events": True, "job_events": True, "pipeline_events": True}
+        settings = {"url": BASE + "/hooks", "push_events": True, "job_events": True, "pipeline_events": True}
+        row = settings | {"id": 3, "project_id": 8, "token_present": True}
         with patch.object(lab, "api", return_value=row) as api, \
                 patch.object(lab, "request", return_value=(201, json.dumps(row).encode())) as post, \
                 patch("builtins.print") as write:
             self.assertEqual(lab.subscribe(BASE, "owner", 8, hook, include_history=True), 3)
             write.assert_called_once_with(json.dumps({"stage": "hook.create", "status": 201}), flush=True)
             self.assertEqual(post.call_args.args[3], "POST")
-            self.assertEqual(json.loads(post.call_args.args[4]), {k: v for k, v in row.items() if k != "id"}
-                             | {"token": hook.token})
+            self.assertEqual(json.loads(post.call_args.args[4]), settings | {"token": hook.token})
             for change in ({"pipeline_events": False}, {"job_events": False}, {"push_events": False}, {"id": 4}):
                 api.return_value = row | change
                 with self.assertRaises(ValueError):
