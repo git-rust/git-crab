@@ -50,6 +50,23 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+def valid_cpuset(value):
+    # Linux prints cpuset.cpus.effective as maximal, ascending runs of set bits.
+    if not isinstance(value, str):
+        return False
+    minimum = 0
+    for part in value.split(","):
+        span = re.fullmatch(r"(0|[1-9][0-9]*)(?:-([1-9][0-9]*))?", part)
+        if not span:
+            return False
+        first = int(span[1])
+        last = int(span[2]) if span[2] else first
+        if first < minimum or (span[2] and last <= first):
+            return False
+        minimum = last + 2
+    return True
+
+
 def number(value, *, minimum=0, integer=False):
     require(type(value) in ((int,) if integer else (int, float))
             and math.isfinite(value) and value >= minimum, "missing or invalid counter")
@@ -108,7 +125,7 @@ def check_identity(report, record, source_sha, *, direct=False):
     require(set(limits) == {"cpu_max", "memory_max", "cpus", "shared"}
             and limits["shared"] is True and re.fullmatch(r"(?:[1-9]\d*|max) [1-9]\d*", limits["cpu_max"])
             and re.fullmatch(r"[1-9]\d*|max", limits["memory_max"])
-            and re.fullmatch(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*", limits["cpus"]), "invalid cgroup budget")
+            and valid_cpuset(limits["cpus"]), "invalid cgroup budget")
     return limits
 
 
@@ -341,7 +358,8 @@ def check_checkpoint(report):
                 "recovery interval differs from observed timestamps")
 
 
-def recovery(report, record, misses):
+def recovery_trial(report, record, misses):
+    """Validate measurements separately from the outcome of both readbacks."""
     proof = report["recovery"]
     interval = proof["interval"]
     reads = number(interval["fence_to_reads_ms"], minimum=1, integer=True)
@@ -352,7 +370,7 @@ def recovery(report, record, misses):
     downtime = "open" if target is None else "met" if writes <= number(target, minimum=1, integer=True) else "missed"
     if downtime == "missed":
         misses.add("recovery.target_ms")
-    counts = {}
+    counts, lost, unexpected = {}, {}, {}
     for direction in DIRECTIONS:
         digest(proof["verified_manifest_sql_sha256"][direction])
         acknowledgments = record["acknowledgments"][direction]
@@ -362,12 +380,26 @@ def recovery(report, record, misses):
             require(isinstance(values, list) and values, "missing acknowledgment evidence")
             ids[phase] = {digest(item) for item in values}
             require(len(ids[phase]) == len(values), "duplicate acknowledgment")
-        require(ids["accepted"] == ids["recovered"] == ids["rolled_back"], "lost or unexpected acknowledgment")
-        counts[direction] = len(ids["accepted"])
+        verified = ids["accepted"] & ids["recovered"] & ids["rolled_back"]
+        counts[direction] = len(verified)
+        lost[direction] = len(ids["accepted"] - verified)
+        unexpected[direction] = len((ids["recovered"] | ids["rolled_back"]) - ids["accepted"])
     return {"target_ms": target, "downtime": downtime, "verified_acknowledgments": counts,
+            "lost_acknowledgments": lost, "unexpected_acknowledgments": unexpected,
             "initial_copy_ms": number(record["initial_copy_ms"], minimum=1, integer=True),
             "freeze_and_storage_ms": freeze, "fence_to_reads_ms": reads, "fence_to_writes_ms": writes,
             "rollback_ms": number(record["rollback_ms"], minimum=1, integer=True)}
+
+
+def acknowledgments_match(trial):
+    return not any(trial["lost_acknowledgments"].values()) and not any(trial["unexpected_acknowledgments"].values())
+
+
+def recovery(report, record, misses):
+    timing = recovery_trial(report, record, misses)
+    require(acknowledgments_match(timing), "lost or unexpected acknowledgment")
+    del timing["lost_acknowledgments"], timing["unexpected_acknowledgments"]
+    return timing
 
 
 def assess(report, record, source_sha, *, direct=False):

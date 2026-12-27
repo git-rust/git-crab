@@ -101,7 +101,8 @@ def main():
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError, subprocess.SubprocessError) as error:
         if args.candidate:
             # Paths, client output and malformed evidence may contain private data.
-            print(json.dumps({"verdict": "NO-GO", "reason": "invalid or incomplete candidate evidence"}))
+            print(json.dumps({**candidate.SUMMARY, "verdict": "NO-GO",
+                              "reason": "invalid or incomplete candidate evidence"}))
             return 2
         sys.exit(f"Invalid exchange inventory: {error}")
     output = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")

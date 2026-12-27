@@ -143,6 +143,10 @@ def evidence(name, side, output, code):
         row["failed_at"] = expected[confirmed] if confirmed < len(expected) else "completion"
         if delete_failed:
             row["failed_at"] = "project_delete"
+        elif row["failed_at"] == "rebase.conflict":
+            steps = re.findall(r"^CE_CONFLICT (submit|queued|already-idle|idle|refs)$", output, re.M)
+            if steps:
+                row["conflict_step"] = steps[-1]
         elif graphql_failure and confirmed >= len(DIFF):
             row["failed_at"] = graphql_failure
     return row
