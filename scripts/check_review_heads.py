@@ -26,14 +26,36 @@ def unique(pairs):
     return result
 
 
+def diff_counts(row, project, review, seen):
+    # The SQL export uses null when there are no notes. An omitted inventory is unknown.
+    if "notes" not in row:
+        return None, None
+    notes = row["notes"]
+    if notes is None:
+        return 0, 0
+    require(isinstance(notes, list))
+    count, threads = 0, set()
+    for note in notes:
+        key = number(note["id"])
+        require(key not in seen and number(note["project_id"]) == project
+                and note["noteable_type"] == "MergeRequest" and number(note["noteable_id"]) == review
+                and note["system"] is False)
+        seen.add(key)
+        if note["type"] == "DiffNote":
+            thread = note["discussion_id"]
+            require(isinstance(thread, str) and thread.strip())
+            threads.add(thread)
+            count += 1
+    return count, len(threads)
+
+
 def read_versions(project, source, inventory):
-    reviews, iids, versions = set(), set(), set()
+    reviews, iids, versions, notes = {}, set(), set(), set()
     identities, checks, forks = [], [], []
     for line in source:
         row = json.loads(line, object_pairs_hook=unique)
         review, iid = number(row["id"]), number(row["iid"])
         require(number(row["target_project_id"]) == project and review not in reviews and iid not in iids)
-        reviews.add(review)
         iids.add(iid)
         parent = dict(merge_request_id=review, iid=iid)
         origin = number(row["source_project_id"])
@@ -42,6 +64,8 @@ def read_versions(project, source, inventory):
         ids = row["inline_diff_ids"]
         require(isinstance(ids, list) and ids and isinstance(row["inline_diffs"], list))
         require(ids == sorted(set(map(number, ids))) and number(row["latest_merge_request_diff_id"]) == ids[-1])
+        count, threads = diff_counts(row, project, review, notes)
+        reviews[review] = dict(parent, version_ids=ids, diff_notes=count, diff_threads=threads)
         for key, version in zip(ids, row["inline_diffs"], strict=True):
             require(number(version["project_id"]) == project and number(version["merge_request_id"]) == review
                     and number(version["id"]) == key and key not in versions
@@ -56,7 +80,7 @@ def read_versions(project, source, inventory):
     digest = sha256("".join(f"{key}\n" for key in sorted(identities)).encode()).hexdigest()
     require(type(inventory["records"]) is int and inventory == {
         "records": len(versions), "identities_sha256": digest})
-    return checks, forks, len(reviews)
+    return checks, forks, reviews
 
 
 def unreachable(repo, checks):
@@ -94,9 +118,10 @@ def main():
         with args.source.open("rb") as source:
             checks, forks, reviews = read_versions(number(args.project), source, inventory)
         missing = unreachable(repo, checks)
-        counts = dict(reviews=reviews, versions=inventory["records"], unreachable=len(missing), forks=len(forks))
+        blocked = {item["merge_request_id"] for group in (missing, forks) for item in group}
+        counts = dict(reviews=len(reviews), versions=inventory["records"], unreachable=len(missing), forks=len(forks))
         report = dict(target_project_id=args.project, inventory=inventory, counts=counts, unreachable=missing,
-                      unsupported_fork_inline_history=forks)
+                      unsupported_fork_inline_history=forks, blocked_history=[reviews[key] for key in sorted(blocked)])
         with open(args.report, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
             json.dump(report, out, indent=2)
             out.write("\n")
