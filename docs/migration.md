@@ -837,18 +837,54 @@ rehearsal, with separate read-only SQL snapshots
 for the account transitions and the issue histories. It does not attest
 to a production write freeze.
 
-The [source-only MR check](../deploy/ce_review_history.py) uses the existing
-Developer in the first project. It waits for the first version, pushes a
-replacement commit with the same parent using an explicit Git lease, then
-waits for the second version. The administrator closes the MR and removes
-the source branch. Both users must still see both versions. The check matches
-the [regular diff inventory](../tools/e8/forward-reviews.sql), SHA triples,
-commit identities and patch bytes with CE REST. It checks the closing user
-and timestamp against the MR metrics separately from the manual closure event.
-Anonymous and blocked reads must fail. The separate `ce.review_source_only`
-report lists `closed_mr_inline_history` under `not_imported`. Neither head
-of this rewritten proposal survives in a project branch or tag. The GitCrab
-import and restore checkpoints below exclude this MR.
+The [source-only MR check](../deploy/ce_review_history.py) compares two
+proposals with the same project-local IID and distinct global IDs. The
+Developer pushes the first proposal in the first project. For the second,
+the Developer forks the second private project and pushes to the fork.
+The check verifies its parent, default branch and tip before cloning.
+The MR belongs to the upstream project, where both readers inspect it.
+
+For each MR the Developer rewrites the proposal with a Git lease. The
+administrator comments on the added line of the new version, the Developer
+replies and the administrator resolves the thread and closes the MR.
+After branch deletion, the default branch and tags must remain unchanged
+in both the upstream project and any fork.
+Compare the two versions with the [regular diff inventory](../tools/e8/forward-reviews.sql)
+and CE REST, including SHA triples, commit identities and patch bytes.
+Verify closure metrics independently of state events. Both readers open
+the original discussion address. Compare the order, authors, timestamps,
+text and resolver of both notes with SQL. Both readers must see ordinary
+notes in the private project. Reject internal notes and any resolution
+attributed to a push. For each note, require matching, nonempty original
+and current SQL position strings. These are opaque Ruby YAML values.
+The check uses CE REST to compare the line and SHA triple with the
+rewritten version. Anonymous and blocked readers must lose access to
+all six endpoints per MR.
+
+The `ce.review_source_only` record lists both histories, both resolved
+threads and all four notes under `not_imported`. No branch or tag
+retains the rewritten commits. The GitCrab import and restore counts
+exclude these histories.
+
+A separate third private project tests a supported case. CE creates
+`review-first` and `review-last` tags for the two commits while the
+source branch exists. The Git bundle includes only those tags and
+`main`. Before closing the MR, the reviewer approves the exact rewritten
+head. The check matches the SQL approval to the project, MR and final
+patch and compares the reviewer and timestamp with both CE readers.
+After source cleanup a fresh GitCrab cluster imports the repository,
+closed MR, both versions, resolved discussion and historical approval.
+The check uses the REST positions only when the original and current
+SQL position columns match. It rejects a missing version in the strict
+audit while the MR is still present. The author and reviewer read the
+versions, notes and approval again after replay, backup and restore,
+before any repairing write and after another replay. Both GitCrab
+approval endpoints must show the same reviewer and timestamp. Only the
+reviewer sees `user_has_approved: true`, and neither reader can approve
+the closed MR. The outsider must still get 404 and the deleted branch
+must stay absent. The `tagged_control`
+result covers only this same-project case. It does not establish that
+fork or unreferenced revisions can be migrated.
 
 The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`

@@ -80,6 +80,8 @@ fn commit_discussions_include_flat_comments_and_keep_replies_together() {
         let id = thread["id"].as_str().unwrap();
         let path = format!("{url}/{id}");
         assert_eq!(thread["individual_note"], false);
+        assert_eq!(thread["resolvable"], false);
+        assert!(thread.get("resolved").is_none());
         assert_eq!(thread["notes"][0]["body"], "Fixture discussion");
         assert_eq!(thread["notes"][0]["noteable_type"], "Commit");
         assert_eq!(thread["notes"][0]["commit_id"], sha);
@@ -87,6 +89,8 @@ fn commit_discussions_include_flat_comments_and_keep_replies_together() {
         let list = get(&url);
         assert_eq!(list.as_array().unwrap().len(), 2);
         assert_eq!(list[0]["individual_note"], true);
+        assert_eq!(list[0]["resolvable"], false);
+        assert!(list[0].get("resolved").is_none());
         assert_eq!(list[0]["notes"][0]["body"], "Fixture note");
         assert_eq!(list[1], thread);
         api(base, &path, other, "GET", None, 404);

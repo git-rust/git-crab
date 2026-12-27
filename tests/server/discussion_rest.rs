@@ -1016,6 +1016,37 @@ fn local_issue_and_merge_request_notes_report_their_origin() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_discussion_resolution_follows_replies() {
+    with_project(|api, _, project| {
+        let mr = merge_request(api, project, "");
+        let path = format!("{mr}/discussions");
+        api.post(&format!("{mr}/notes"), json!({"body":"Separate"}));
+        let plain = &api.get(&path)[0];
+        assert_eq!(plain["individual_note"], true);
+        assert_eq!(plain["resolvable"], false);
+        assert!(plain.get("resolved").is_none());
+        let thread = api.post(&path, json!({"body":"Review"}));
+        assert_eq!(thread["resolvable"], true);
+        assert_eq!(thread["resolved"], false);
+        let url = format!("{path}/{}", thread["id"].as_str().unwrap());
+        for resolved in [true, false] {
+            let changed = api.put(&url, json!({"resolved":resolved}));
+            assert_eq!(changed["resolved"], resolved);
+            let reply = api.post(&format!("{url}/notes"), json!({"body":"Reply"}));
+            assert_eq!(reply["resolved"], resolved);
+            let current = api.get(&url);
+            assert_eq!(current["resolvable"], true);
+            assert_eq!(current["resolved"], resolved);
+            assert!(api.get(&path).as_array().unwrap().contains(&current));
+            for note in current["notes"].as_array().unwrap() {
+                assert_eq!(note["resolved"], resolved);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_discussion_returns_all_notes_even_at_page_boundary() {
     with_project(|api, _, project| {
         let mr = merge_request(api, project, "");

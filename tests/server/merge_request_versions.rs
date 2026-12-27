@@ -303,6 +303,8 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         Some(("merge_request_notes", "live_content_differs")),
     );
     let discussion = get(&format!("{project}/merge_requests/3/discussions/{thread}"));
+    assert_eq!(discussion["resolvable"], true);
+    assert_eq!(discussion["resolved"], true);
     assert_eq!(discussion["notes"][0]["position"], position);
     assert_eq!(discussion["notes"][0]["resolved"], true);
     let approval = get(&format!("{project}/merge_requests/3/imported_approvals"));
@@ -426,21 +428,28 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     fs::write(dir.join("diff.bin"), diff).unwrap();
     checked(import(&external).arg("--external-diffs").arg(&path));
     checked(import(&external).arg("--external-diffs").arg(&path));
-    fs::write(dir.join("diff.bin"), diff.replace("file.bin", "fake.bin")).unwrap();
-    audit(
-        &row,
-        Some((&external, &path)),
-        Some(("merge_requests", "missing_or_invalid_external_diff_blob")),
-    );
-    let rejected = import(&external)
-        .arg("--external-diffs")
-        .arg(&path)
-        .output()
-        .unwrap();
-    assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("checksum mismatch"));
-    let other = get(&format!("{project}/merge_requests/4/versions/99"));
+    let external_detail = format!("{project}/merge_requests/4/versions/99");
+    let other = get(&external_detail);
     assert_eq!(other["diffs"], initial["diffs"]);
+    let reject_blob = |reason: &str| {
+        audit(
+            &row,
+            Some((&external, &path)),
+            Some(("merge_requests", "missing_or_invalid_external_diff_blob")),
+        );
+        let rejected = import(&external)
+            .arg("--external-diffs")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains(reason));
+        assert_eq!(get(&external_detail), other);
+    };
+    fs::remove_file(dir.join("diff.bin")).unwrap();
+    reject_blob("open external diff blob");
+    fs::write(dir.join("diff.bin"), diff.replace("file.bin", "fake.bin")).unwrap();
+    reject_blob("checksum mismatch");
 
     // Replace the source history over the disposable server's Git transport.
     // The superseded post-import commit is no longer reachable from any branch.
@@ -515,6 +524,8 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
                 assert_eq!(ids(&restored), ids(expected));
             }
             let notes = api.get(&comments);
+            assert_eq!(notes["resolvable"], true);
+            assert_eq!(notes["resolved"], true);
             let note = &notes["notes"][0];
             assert_eq!(note["id"], discussion["notes"][0]["id"]);
             assert_eq!(note["author"]["username"], "reviewer");

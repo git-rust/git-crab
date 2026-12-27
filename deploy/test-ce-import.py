@@ -1,5 +1,6 @@
 """Offline negative controls for the private CE import workflow."""
 from contextlib import contextmanager
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -265,9 +266,125 @@ class ImportEvidence(unittest.TestCase):
 
 
 class ReviewSource(unittest.TestCase):
-    def test_denial_covers_both_versions_and_their_parent(self):
-        paths = ["mr", "events", "versions", "versions/80", "versions/81"]
+    def test_fork_is_created_once_and_must_match_the_private_parent_and_tip(self):
+        target = {"id": 11, "default_branch": "main", "path_with_namespace": "root/source-second"}
+        fork = {"id": 12, "default_branch": "main", "visibility": "private",
+                "forked_from_project": {"id": 11}, "path_with_namespace": "rollbackpeer/source-second",
+                "import_status": "finished", "empty_repo": False}
+        base = "a" * 40
+
+        def run(info=fork, head=base):
+            calls = []
+            replies = iter([{"id": 12}, fork | {"import_status": "started"}, info, {"commit": {"id": head}}])
+
+            def peer(path, method="GET", body=None, expected=200):
+                calls.append((path, method, body, expected))
+                return next(replies)
+
+            def wait_for(probe, _description):
+                self.assertIsNone(probe())
+                return probe()
+
+            result = reviews.fork_source(peer, target, base, wait_for)
+            self.assertEqual(calls, [
+                ("/projects/11/fork", "POST", {"visibility": "private"}, 201),
+                ("/projects/12", "GET", None, 200),
+                ("/projects/12", "GET", None, 200),
+                ("/projects/12/repository/branches/main", "GET", None, 200),
+            ])
+            return result
+
+        self.assertEqual(run(), fork)
+        for changed in ({"forked_from_project": {"id": 42}}, {"id": 11}, {"id": 15},
+                        {"visibility": "public"}, {"path_with_namespace": "other/source-second"},
+                        {"default_branch": "other"}, {"import_status": "failed"}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                run(fork | changed)
+        with self.assertRaises(ValueError):
+            run(head="b" * 40)
+
+    def test_resolution_belongs_to_the_rewritten_line_and_ordered_authors(self):
+        path = "/projects/11/merge_requests/1/discussions"
+        address = "d" * 40
+        endpoint = path + "/" + address
+        base, head = "a" * 40, "b" * 40
+        position = dict(base_sha=base, head_sha=head, start_sha=base, position_type="text",
+                        old_path="review.txt", new_path="review.txt", new_line=1)
+        opened = "2026-03-01T08:30:01.123Z"
+        resolved = "2026-03-01T08:31:01.123Z"
+        version = dict(base_commit_sha=base, start_commit_sha=base, head_commit_sha=head, created_at=opened)
+        review = dict(id=41, iid=1, target_project_id=11, inline_diffs=[version], notes=[])
+        thread = dict(id=address, resolvable=True, individual_note=False, resolved=True, notes=[])
+        for note_id, author, body in [(81, 7, "Check the rewritten line"), (82, 6, "Checked the rewritten line")]:
+            common = dict(id=note_id, project_id=11, noteable_id=41, noteable_type="MergeRequest",
+                          type="DiffNote", system=False, internal=False, created_at=opened, updated_at=resolved)
+            nullable = None if note_id == 81 else False
+            review["notes"].append(common | dict(note=body, author_id=author, discussion_id=address,
+                                                  position="opaque text", original_position="opaque text",
+                                                  resolved_by_push=nullable, confidential=nullable,
+                                                  resolved_by_id=7, resolved_at="2026-03-01T08:31:01.123789"))
+            thread["notes"].append(common | dict(body=body, author=dict(id=author), noteable_iid=1,
+                                                  confidential=False,
+                                                  position=position | {"old_line": None}, resolvable=True,
+                                                  resolved=True, resolved_by=dict(id=7), resolved_at=resolved))
+        calls = []
+
+        def owner(route, method, data, expected=200):
+            calls.append(("owner", route, method, data, expected))
+            if method == "POST":
+                return dict(id=address, resolved=False, notes=[{"id": 81}])
+            return thread
+
+        def peer(route, method, data, expected):
+            calls.append(("peer", route, method, data, expected))
+            return {"id": 82}
+
+        saved = reviews.resolve_line(owner, peer, "/projects/11/merge_requests/1", base, head)
+        self.assertEqual(saved, (endpoint, [81, 82]))
+        self.assertEqual(calls, [
+            ("owner", path, "POST", {"body": "Check the rewritten line", "position": position}, 201),
+            ("peer", endpoint + "/notes", "POST", {"body": "Checked the rewritten line"}, 201),
+            ("owner", endpoint, "PUT", {"resolved": True}, 200),
+        ])
+
+        def check(row=review, data=thread):
+            reviews.check_thread(row, data, saved, 6, 7)
+
+        check()
+        for key, value in (("id", "e" * 40), ("resolved", False), ("notes", thread["notes"][:1]),
+                           ("notes", thread["notes"][::-1])):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(data=thread | {key: value})
+        for index in (0, 1):
+            for key, value in (("noteable_iid", 2), ("position", position | {"head_sha": "f" * 40}),
+                               ("position", position | {"new_line": 2}), ("resolved_by", {"id": 6}),
+                               ("internal", True), ("confidential", True),
+                               ("resolved", False), ("resolved_at", opened), ("author", {"id": 8})):
+                changed = deepcopy(thread)
+                changed["notes"][index][key] = value
+                with self.subTest(key=key, index=index), self.assertRaises(ValueError):
+                    check(data=changed)
+            for key, value in (("discussion_id", "e" * 40), ("project_id", 12), ("noteable_id", 42),
+                               ("author_id", 8), ("note", "edited"), ("resolved_by_id", 6),
+                               ("position", None), ("original_position", "moved"), ("resolved_by_push", True),
+                               ("internal", True), ("confidential", True),
+                               ("resolved_at", opened), ("created_at", resolved), ("id", 83)):
+                changed = deepcopy(review)
+                changed["notes"][index][key] = value
+                with self.subTest(key=key, index=index), self.assertRaises(ValueError):
+                    check(row=changed)
+            for value in (None, " ", {"new_line": 1}):
+                changed = deepcopy(review)
+                changed["notes"][index].update(position=value, original_position=value)
+                with self.subTest(position=value, index=index), self.assertRaises(ValueError):
+                    check(row=changed)
+
+    def test_denial_covers_both_versions_and_resolved_discussion(self):
+        paths = ["mr", "events", "versions", "versions/80", "versions/81", "discussions/id"]
         reviews.check_denied(paths, lambda _: 404)
+        reviews.check_denied(paths + ["mr/approvals"], lambda _: 404)
+        with self.assertRaises(ValueError):
+            reviews.check_denied(paths + ["mr/approvals"], lambda path: 200 if path == "mr/approvals" else 404)
         for invalid in (paths[:-1], paths[:-1] + [paths[3]]):
             with self.assertRaises(ValueError):
                 reviews.check_denied(invalid, lambda _: 404)
@@ -275,6 +392,172 @@ class ReviewSource(unittest.TestCase):
             for status in (200, 302, 500):
                 with self.assertRaises(ValueError):
                     reviews.check_denied(paths, lambda path: status if path == affected else 403)
+
+    def test_tagged_ce_approval_belongs_to_the_rewritten_patch_and_reviewer(self):
+        stamp = "2026-03-01T08:30:01.123456Z"
+        vote = dict(project_id=5, merge_request_id=11, user_id=7, created_at=stamp, patch_id_sha="a" * 64)
+        row = dict(id=11, target_project_id=5, inline_diffs=[{"patch_id_sha": "b" * 64},
+                   {"patch_id_sha": vote["patch_id_sha"], "created_at": stamp}])
+        entry = dict(user={"id": 7}, approved_at="2026-03-01T08:30:01.123Z")
+        status = dict(approved=True, user_has_approved=True, approved_by=[entry])
+        reviews.check_approval(row, vote, status, 7, True)
+        reviews.check_approval(row, vote, status | {"user_has_approved": False}, 7, False)
+        for change in ({"project_id": 6}, {"merge_request_id": 12}, {"user_id": 8}, {"patch_id_sha": "b" * 64}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                reviews.check_approval(row, vote | change, status, 7, True)
+        for change in ({"approved": False}, {"user_has_approved": False}, {"approved_by": []},
+                       {"approved_by": [entry, entry]}, {"approved_by": [entry | {"user": {"id": 8}}]},
+                       {"approved_by": [entry | {"approved_at": "2026-03-01T08:30:01.124Z"}]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                reviews.check_approval(row, vote, status | change, 7, True)
+        earlier = "2026-03-01T08:30:00Z"
+        with self.assertRaises(ValueError):
+            reviews.check_approval(row, vote | {"created_at": earlier},
+                                   status | {"approved_by": [entry | {"approved_at": earlier}]}, 7, True)
+
+    def test_tagged_control_cannot_cover_fork_or_unretained_heads(self):
+        from ce_review_control import TAGS, prepare, check_tags
+
+        heads = ["a" * 40, "b" * 40]
+        tags = [dict(name=tag, commit=dict(id=head)) for tag, head in zip(TAGS, heads, strict=True)]
+        check_tags(tags[::-1], heads)
+        for changes in (tags[:1], tags + tags[:1], tags * 2, tags[:1] * 2,
+                        [tags[0], tags[1] | {"commit": {"id": heads[0]}}]):
+            with self.assertRaises(ValueError):
+                check_tags(changes, heads)
+
+        line = reviews.line_position("c" * 40, heads[1])
+        discussion = dict(notes=[dict(id=i, position=line) for i in [31, 32]])
+        notes = [dict(id=i, position="same", original_position="same", resolved_at="2026-03-01T08:30:01.123456")
+                 for i in [31, 32]]
+        latest = dict(id=45, base_commit_sha="c" * 40, start_commit_sha="c" * 40, head_commit_sha=heads[1])
+        row = dict(id=11, target_project_id=5, source_project_id=5, state_id=2, notes=notes,
+                   inline_diffs=[{"id": 44}, latest], inline_diff_ids=[44, 45])
+        event = dict(merge_request_id=11, state="closed", latest_closed_at="2026-03-01T08:31:01.123456Z", merged_at=None)
+        result = prepare(row, event, discussion)
+        self.assertEqual(result["state"], "closed")
+        self.assertEqual(result["metrics"]["latest_closed_at"], event["latest_closed_at"])
+        self.assertEqual(result["merge_request_diff"]["head_commit_sha"], heads[1])
+        self.assertEqual(result["notes"][0]["resolved_at"], "2026-03-01T08:30:01.123456+00:00")
+        self.assertEqual(result["notes"][0]["original_position"]["head_sha"], heads[1])
+        self.assertEqual(row["notes"][0]["position"], "same")
+        for change in ({"source_project_id": 6}, {"state_id": 1}, {"inline_diffs": [latest]},
+                       {"inline_diff_ids": [45]}, {"notes": notes[::-1]},
+                       {"notes": [notes[0] | {"original_position": "moved"}, notes[1]]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                prepare(row | change, event, discussion)
+        with self.assertRaises(ValueError):
+            prepare(row, event | {"merge_request_id": 12}, discussion)
+
+    def test_tagged_control_requires_three_authenticated_readers_after_restore(self):
+        from ce_review_control import reader_ids
+
+        users = ["owner", "rollbackpeer", "outside"]
+        profiles = [{"id": i, "username": name} for i, name in enumerate(users, 11)]
+
+        def check(rows, status=200):
+            replies = [(status if i == 2 else 200, json.dumps(row).encode()) for i, row in enumerate(rows)]
+            with patch("ce_package_import.request", side_effect=replies) as get:
+                result = reader_ids("unused", "first", "second", "third")
+                self.assertEqual([call.args[:3] for call in get.call_args_list],
+                                 [("unused", token, "/api/v4/user") for token in ("first", "second", "third")])
+                return result
+
+        self.assertEqual(check(profiles), (11, 12, 13))
+        with self.assertRaises(ValueError):
+            check(profiles, 401)
+        for index in range(3):
+            for change in ({"username": "other"}, {"id": 0}, {"id": profiles[(index + 1) % 3]["id"]}):
+                altered = deepcopy(profiles)
+                altered[index].update(change)
+                with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                    check(altered)
+
+    def test_tagged_review_and_ordered_notes_must_match_private_receipts(self):
+        from ce_review_control import check_receipts
+
+        row = dict(id=41, iid=7, notes=[{"id": 31}, {"id": 32}], approvals=[{"user_id": 8}])
+        target = dict(id="14", iid=7)
+        receipts = [dict(object=kind, source_id=source, action="verified", target=actual)
+                    for kind, source, actual in (
+                        ("merge_requests", "41", target),
+                        ("merge_request_notes", "32", {"id": "10"}),
+                        ("merge_request_notes", "31", {"id": "11"}),
+                        ("merge_request_approvals", "41:user:8", target))]
+        observed = (14, [11, 10])
+        check_receipts(row, observed, receipts)
+        for change in ((15, [11, 10]), (14, [10, 11]), (14, ["11", 10])):
+            with self.assertRaises(ValueError):
+                check_receipts(row, change, receipts)
+        with self.assertRaises(ValueError):
+            check_receipts(row, observed, receipts[:-1])
+        for index, patch_row in [(0, {"target": target | {"iid": 8}}), (1, receipts[2]),
+                                 (2, {"action": "changed"}), (3, {"source_id": "41:user:9"}),
+                                 (3, {"target": target | {"id": "15"}})]:
+            changed = deepcopy(receipts)
+            changed[index].update(patch_row)
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                check_receipts(row, observed, changed)
+
+    def test_tagged_target_checks_mapped_patch_and_thread_after_restore(self):
+        from ce_review_control import observe
+
+        stamp = "2026-03-01T08:30:01.123456Z"
+        times = dict(created_at=stamp, updated_at=stamp)
+        base, head = "a" * 40, "b" * 40
+        address = "d" * 40
+        versions = [dict(id=i, base_commit_sha=base, head_commit_sha=sha, start_commit_sha=base,
+                         patch_id_sha=str(i) * 64, files=[{"diff": "+" + str(i)}], commits=[sha], created_at=stamp)
+                    for i, sha in [(1, "c" * 40), (2, head)]]
+        notes = [times | dict(discussion_id=address, note=text, position=reviews.line_position(base, head))
+                 for text in reviews.COMMENTS]
+        source = times | dict(title="Review", iid=7, merge_request_diff={"head_commit_sha": head},
+                              metrics={"latest_closed_at": stamp}, inline_diff_ids=[1, 2], inline_diffs=versions,
+                              notes=notes, approvals=[{"created_at": stamp}])
+        mr = times | dict(id=14, title="Review", iid=7, author={"username": "rollbackpeer"}, sha=head,
+                          state="closed", closed_at=stamp, has_imported_approvals=True)
+        thread = dict(id=address, individual_note=False, resolvable=True, resolved=True, notes=[
+            times | dict(id=i + 10, author={"username": username}, body=notes[i]["note"],
+                         position=notes[i]["position"], resolved=True, resolved_by={"username": "owner"})
+            for i, username in enumerate(("owner", "rollbackpeer"))])
+        details = [item | dict(merge_request_id=14, diffs=item["files"], commits=[{"id": item["head_commit_sha"]}])
+                   for item in versions]
+        votes = [dict(user={"id": 15, "username": "owner"}, approved_at=stamp)]
+        status = dict(approved=True, user_has_approved=True, user_can_approve=False, approved_by=votes)
+        replies = [mr, [{"id": 2}, {"id": 1}], *details, thread, [thread], votes, status]
+
+        def check(data):
+            with patch("ce_package_import.api", side_effect=data):
+                return observe("unused", "fixture", "/projects/42", source, 15, reviewer=True)
+
+        found, paths = check(replies)
+        self.assertEqual(found, (14, [10, 11]))
+        path = "/projects/42/merge_requests/7"
+        self.assertEqual(paths[-4:], [path + "/discussions/" + address, path + "/discussions",
+                                     path + "/imported_approvals", path + "/approvals"])
+        for listing in ([], [thread, thread], [thread | {"resolved": False}]):
+            changed = deepcopy(replies)
+            changed[5] = listing
+            with self.subTest(count=len(listing)), self.assertRaises(ValueError):
+                check(changed)
+        for index, key, value in [(0, "sha", base), (2, "diffs", []), (3, "merge_request_id", 15),
+                                  (4, "resolvable", False), (4, "resolved", False),
+                                  (4, "notes", thread["notes"][::-1]), (0, "has_imported_approvals", False),
+                                  (7, "user_can_approve", True), (7, "user_has_approved", False), (7, "approved_by", [])]:
+            changed = deepcopy(replies)
+            changed[index][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(changed)
+        for change in ({"user": {"id": 16, "username": "owner"}}, {"approved_at": "2026-03-01T08:30:01.123Z"}):
+            changed = deepcopy(replies)
+            changed[6][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(changed)
+        for key, value in [("position", {}), ("id", 10), ("resolved_by", {"username": "rollbackpeer"})]:
+            changed = deepcopy(replies)
+            changed[4]["notes"][1][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(changed)
 
     def test_rewritten_heads_have_no_surviving_project_ref(self):
         branch = {"name": "main", "commit": {"id": "a" * 40}}
@@ -387,6 +670,12 @@ class ReviewSource(unittest.TestCase):
             reviews.check_closure(row, info, review, events, [sql], 11, 6, 7)
 
         check()
+        fork = {"source_project_id": 12}
+        reviews.check_closure(row | fork, detail | fork, review | fork, [event], [saved], 11, 6, 7, source=12)
+        for source in (11, 42):
+            with self.assertRaises(ValueError):
+                reviews.check_closure(row | fork, detail | fork, review | fork, [event], [saved],
+                                      11, 6, 7, source=source)
         with self.assertRaises(ValueError):
             check(info=detail | {"closed_at": "2026-03-01T08:31:01.124Z"})
         with self.assertRaises(ValueError):
