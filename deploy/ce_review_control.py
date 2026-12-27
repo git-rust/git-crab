@@ -122,6 +122,11 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
     reviewer_id, author_id, _ = readers
     path = scope + f"/merge_requests/{row['iid']}"
     review = api(base, token, path)
+    project_id = int(scope.rsplit("/", 1)[-1])
+    for key in ("project_id", "source_project_id", "target_project_id"):
+        require(matches_id(review[key], project_id))
+    for ref in ("base", "start", "head"):
+        require(review["diff_refs"][ref + "_sha"] == row["merge_request_diff"][ref + "_commit_sha"])
     require(review["state"] == "closed" and review["author"]["username"] == "rollbackpeer"
             and matches_id(review["author"]["id"], author_id)
             and review["title"] == row["title"] and matches_id(review["iid"], row["iid"])
@@ -138,7 +143,8 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
         paths.append(versions + f"/{version['id']}")
         actual = api(base, token, paths[-1])
         require(same_payload({k: v for k, v in actual.items() if k not in ("diffs", "commits")}, summary)
-                and matches_id(actual["merge_request_id"], review["id"]) and actual["diffs"] == version["files"]
+                and matches_id(actual["merge_request_id"], review["id"])
+                and same_payload(actual["diffs"], version["files"])
                 and [item["id"] for item in actual["commits"]] == version["commits"]
                 and datetime.fromisoformat(actual["created_at"]) == datetime.fromisoformat(version["created_at"]))
         for key in ("id", "state", "real_size", "base_commit_sha", "start_commit_sha",
@@ -161,7 +167,11 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
         require(note["author"]["username"] == name and matches_id(note["author"]["id"], identity)
                 and note["body"] == saved["note"] and note["resolved"] is True
                 and note["resolved_by"]["username"] == "owner" and matches_id(note["resolved_by"]["id"], reviewer_id))
-        require(note["position"] == saved["position"])
+        require(matches_id(note["project_id"], project_id) and matches_id(note["noteable_id"], review["id"])
+                and matches_id(note["noteable_iid"], row["iid"]) and note["noteable_type"] == "MergeRequest"
+                and note["type"] == "DiffNote" and note["resolvable"] is True and note["system"] is False
+                and note["internal"] is False and note["confidential"] is False
+                and same_payload(note["position"], saved["position"]))
         for key in ("created_at", "updated_at", "resolved_at"):
             require(datetime.fromisoformat(note[key]) == datetime.fromisoformat(saved[key]))
     ids = [note["id"] for note in thread["notes"]]

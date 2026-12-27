@@ -127,7 +127,7 @@ def check_versions(row, versions, details, base, heads, author):
         require(previous <= milliseconds(saved["created_at"]) == milliseconds(summary["created_at"]))
         previous = milliseconds(saved["created_at"])
         require({k: v for k, v in detail.items() if k not in ("diffs", "commits")} == summary
-                and detail["diffs"] == saved["files"])
+                and control.same_payload(detail["diffs"], saved["files"]))
         file, = saved["files"]
         commit, = detail["commits"]
         require(file["new_file"] is True and file["new_path"] == FILE
@@ -216,7 +216,7 @@ def check_thread(row, thread, created, actor, admin):
         # supplies the structured coordinates checked against the rewritten diff.
         position = saved.get("position")
         require(isinstance(position, str) and position.strip() and position == saved.get("original_position"))
-        require(all(note["position"].get(key) == value for key, value in expected.items())
+        require(control.same_payload({key: note["position"].get(key) for key in expected}, expected)
                 and note["position"].get("old_line") is None)
         require(previous <= milliseconds(saved["created_at"]) == milliseconds(note["created_at"]))
         previous = milliseconds(saved["created_at"])
