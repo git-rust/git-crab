@@ -16,6 +16,11 @@ both directions. Supplemental checks do not add latency samples. The profile
 records the new LFS bytes per round, including the inherited registry project
 in B.
 
+[Round A](../e7/run.sh) and [round B](resume.sh) each warm the services,
+wait five seconds, measure idle and then run the timed load. The latency
+columns cover only that load. [Playwright](../e7/ui.cjs) disables the
+browser HTTP cache. Neither round measures cold startup.
+
 ## Offline controls
 
 ```sh
@@ -210,11 +215,17 @@ partial second may contain one poll if it started before the stop signal.
 Only the final boundary snapshot is outside the array. A new capture is
 required for records made before E7 recorded these offsets.
 
+Each E7 process interval (`elapsed_ms`) must reach 60 seconds at idle and
+under load, including the final barrier wait. The [driver](../e7/phases.sh)
+stops load sampling after both clients finish. A shorter interval fails
+validation even when all planned operations completed.
+
 The periodic phase must cover at least 60 seconds at idle. Under load the
 driver waits for both clients after each family. The evaluator sums the
 slower side's elapsed work for each family as a lower bound on that phase.
 It counts API group wall time once per concurrency level.
-The [API client](../../examples/e7/api.rs) writes each worker's requests together.
+With four workers the [API client](../../examples/e7/api.rs) divides
+80 timed requests into 20 per worker. It writes each worker's requests together.
 Preserve row order. Within each group of one or four workers, the time
 spent on serial requests by any one worker must fit the shared wall time.
 An impossible interval invalidates that operation's throughput.
@@ -253,6 +264,25 @@ Exit 2 means invalid evidence. Exit 1 means a failed measurement or open
 downtime decision. Exit 0 applies only to this measured profile and selected
 target. The separate `e8_passed` field preserves the full exchange verdict.
 A capacity comparison can succeed while other compatibility requirements fail.
+
+### Prepare a redacted comparison
+
+Use the [Markdown exporter](capacity_table.py) to recompute the comparison
+from the same private inputs. It produces 60 operation rows, eight process
+and eight database rows, four shared cgroup windows, recovery times and
+verified acknowledgment counts. It keeps the first saturation signal and
+all missed thresholds. The exit codes above also apply to this command.
+Keep the table on exit 1. Exit 2 produces no report.
+
+```sh
+python3 -B tools/e8/capacity_table.py --input "$E8_LAB/b/results/final.json" \
+  --record "$PRIVATE/capacity.json" --evaluator "$E8_EXE" > "$PRIVATE/capacity.md"
+```
+
+Review the candidate and profile digests before sharing the table. Add
+reviewed descriptions of the CPU, RAM, storage, network and client versions
+separately. The exporter omits free text, run IDs and private ledgers.
+Keep both JSON inputs and all original samples private.
 
 Export the measured rows without raw logs, actor names or project URLs.
 

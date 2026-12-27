@@ -428,14 +428,15 @@ def evaluate(source, observations, evaluator):
     return assess(report, record, source_sha)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--template", action="store_true", help="Print blank supplemental observations")
+def main(*, table=None):
+    parser = argparse.ArgumentParser(description=table.__doc__ if table else __doc__)
+    if not table:
+        parser.add_argument("--template", action="store_true", help="Print blank supplemental observations")
     parser.add_argument("--input", type=Path, help="Paired E8 final.json from round B")
     parser.add_argument("--record", type=Path, help="Supplemental observations bound to the exact input bytes")
     parser.add_argument("--evaluator", type=Path, help="Locally built, trusted E8 example executable")
     args = parser.parse_args()
-    if args.template:
+    if not table and args.template:
         print(json.dumps(template(), indent=2))
         return 0
     if not (args.input and args.record and args.evaluator):
@@ -445,7 +446,7 @@ def main():
     except (ValueError, KeyError, TypeError, OSError, OverflowError, subprocess.SubprocessError):
         print("Capacity evidence missing, inconsistent or invalid.", file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2, allow_nan=False))
+    print(table(report) if table else json.dumps(report, indent=2, allow_nan=False))
     return int(report["status"] != "within_profile")
 
 
