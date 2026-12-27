@@ -198,19 +198,22 @@ def check_registry_traffic(services, prefix, image_bytes):
 
 def check_registry(source):
     size = PROFILE["fixture"]["generic_package_bytes"]
+    generic = ("registry.generic.publish", "registry.generic.download")
+    ops = ("registry.oci.push", "registry.oci.pull")
+    sequence = [*generic, *ops]
+    registry_ms = {}
     for label in "AB":
         for stage in ("warm", "load"):
             expected = counts(stage)
-            images = {}
+            images, timings = {}, []
             for side in SIDES:
                 rows = source["rounds"][label]["raw"][side][stage]
-                for op in ("registry.generic.publish", "registry.generic.download"):
+                for op in generic:
                     sizes = [row.get("bytes") for row in rows if row.get("op") == op]
                     require(len(sizes) == expected[op] and all(type(n) is int and n == size for n in sizes),
                             f"{label}.{stage}.{side}.{op} wrong generic package payload")
                 # registry.sh pushes and pulls the same config, compressed layer and manifest.
                 # Their combined size can change from one tag to the next.
-                ops = ("registry.oci.push", "registry.oci.pull")
                 oci = [row for row in rows if row.get("op") in ops]
                 require([row["op"] for row in oci] == list(ops) * expected[ops[0]],
                         f"{label}.{stage}.{side} incomplete OCI push/pull pairs")
@@ -218,11 +221,19 @@ def check_registry(source):
                 require(all(type(n) is int and n > 0 for n in sizes) and sizes[::2] == sizes[1::2],
                         f"{label}.{stage}.{side} inconsistent OCI push/pull bytes")
                 images[side] = sizes[::2]
+                steps = [row for row in rows if row.get("op") in sequence]
+                require([row["op"] for row in steps] == sequence * expected[ops[0]],
+                        f"{label}.{stage}.{side} registry operations out of order")
+                timings.append([number(row.get("ms")) for row in steps])
             require(images["ce"] == images["forge"], f"{label}.{stage} different OCI image sizes")
             if stage == "load":
+                # registry.sh waits for both clients before each operation.
+                # The slower client can change even within a single release.
                 for side in SIDES:
                     services = source["rounds"][label]["resources"]["load"][side]["services"]
                     check_registry_traffic(services, f"{label}.load.{side}", sum(images[side]))
+                registry_ms[label] = math.fsum(max(pair) for pair in zip(*timings, strict=True))
+    return registry_ms
 
 
 def operations(data, label, misses):
@@ -427,7 +438,7 @@ def recovery(report, record, misses):
     return timing
 
 
-def assess(report, record, source_sha, *, direct=False):
+def assess(report, record, source_sha, *, direct=False, registry_ms=None):
     misses, measured, windows = set(), [], []
     try:
         limits = check_identity(report, record, source_sha, direct=direct)
@@ -443,11 +454,14 @@ def assess(report, record, source_sha, *, direct=False):
             measured.extend(operations(data, label, misses))
             # E7 waits for both sides after each family. API active_ms is
             # the wall time of the entire group at one concurrency level.
-            active = math.fsum(
-                max(math.fsum(number(data["load"][side][op]["active_ms"]) for op in family)
-                    for side in SIDES)
-                for family in PROFILE["operations"].values()
-            )
+            durations = {
+                name: max(math.fsum(number(data["load"][side][op]["active_ms"]) for op in family)
+                          for side in SIDES)
+                for name, family in PROFILE["operations"].items()
+            }
+            if registry_ms is not None:
+                durations["registry"] = max(durations["registry"], registry_ms[label])
+            active = math.fsum(durations.values())
             for window in WINDOWS:
                 observation = record["rounds"][label][window]
                 if "round" in observation or "window" in observation:
@@ -508,8 +522,8 @@ def assess_input(source_data, report, record, source_sha, *, direct=False):
     require(browser_clients(source_data["environment"]) == report["environment"]["profile"]["ui_clients"],
             "different browser scheduling")
     check_queues(source_data, report)
-    check_registry(source_data)
-    return assess(report, record, source_sha, direct=direct)
+    registry_ms = check_registry(source_data)
+    return assess(report, record, source_sha, direct=direct, registry_ms=registry_ms)
 
 
 def main(*, table=None):

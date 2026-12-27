@@ -106,7 +106,7 @@ def client_input(report):
     for label, side, stage in product("AB", c.SIDES, ("warm", "load")):
         rows = source["rounds"][label]["raw"][side][stage]
         count = 2 if stage == "warm" else 100
-        rows[:0] = [{"op": op, "bytes": size} for i in range(count)
+        rows[:0] = [{"op": op, "bytes": size, "ms": 10} for i in range(count)
                     for op, size in (("registry.generic.publish", 65536), ("registry.generic.download", 65536),
                                      ("registry.oci.push", 66600 + i), ("registry.oci.pull", 66600 + i))]
     return source
@@ -694,6 +694,42 @@ class Capacity(unittest.TestCase):
         load["forge"]["api.history.c4"]["active_ms"] = 30000
         with self.assertRaises(ValueError):
             self.evaluate()
+
+    def test_load_window_covers_each_paired_registry_step(self):
+        # Per-side totals and percentiles do not change when slow releases
+        # alternate. The two clients wait for each other before every step.
+        for label, slow, alternate in product("AB", (135, 145, 200), (False, True)):
+            report, record = fixture()
+            source = client_input(report)
+            for side in c.SIDES:
+                rows = source["rounds"][label]["raw"][side]["load"]
+                for i, row in enumerate(r for r in rows if r["op"].startswith("registry.")):
+                    late = bool((i // 4) % 2) != (alternate and side == "forge")
+                    row["ms"] = slow if late else 50
+                for op in c.PROFILE["operations"]["registry"]:
+                    metric = report["rounds"][label]["load"][side][op]
+                    active = 50 * (slow + 50)
+                    metric.update(active_ms=active, ops_per_second=100000 / active,
+                                  p50_ms=50, p95_ms=slow, p99_ms=slow)
+            with self.subTest(label=label, slow=slow, alternate=alternate):
+                if alternate and slow >= 145:
+                    # 58 or 80 seconds of registry work plus the other families.
+                    with self.assertRaisesRegex(ValueError, "incomplete process window"):
+                        c.assess_input(source, report, record, "e" * 64)
+                else:
+                    result = c.assess_input(source, report, record, "e" * 64)
+                    self.assertEqual(result["status"], "within_profile")
+
+    def test_paired_registry_requires_ordered_samples_and_durations(self):
+        for stage, invalid in product(("warm", "load"), (None, True, -1, "reordered")):
+            data = client_input(self.report)
+            rows = data["rounds"]["B"]["raw"]["forge"][stage]
+            if invalid == "reordered":
+                rows[0], rows[1] = rows[1], rows[0]
+            else:
+                rows[0]["ms"] = invalid
+            with self.subTest(stage=stage, invalid=invalid), self.assertRaises(ValueError):
+                c.assess_input(data, self.report, self.record, "e" * 64)
 
     def test_signals_are_ordered_by_measurement_and_require_offsets(self):
         obs = self.record["rounds"]["A"]["load"]
