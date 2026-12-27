@@ -58,6 +58,9 @@ all project deletions were accepted.
   process start. Only the first CE capture enters the paired comparison.
   The job checks all pinned CE root names, reports field signature totals
   by root type and validates the 67 documents against both live schemas.
+  The private schema report lists the other 924 pinned operation names in
+  `unselected_operations`. This comparison does not execute those operations
+  or classify their compatibility.
   Unexpected validation errors fail the job. Other missing schema fields
   remain visible in the counts. Streaming subscriptions require separate tests.
 - `ce.paired_lfs` checks the installed Git LFS client, then calls the
