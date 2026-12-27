@@ -212,7 +212,9 @@ class Access(unittest.TestCase):
                     return SimpleNamespace(returncode=128, stderr=b"Permission denied (publickey)", stdout=b"")
                 if command == "push":
                     self.assertTrue(spec.endswith("deploy-should-fail"))
-                    return SimpleNamespace(returncode=128, stderr=b"exec request failed", stdout=b"")
+                    message = (b"ERROR: This deploy key does not have write access to this project."
+                               if phase == "source" else b"exec request failed")
+                    return SimpleNamespace(returncode=128, stderr=message, stdout=b"")
                 return SimpleNamespace(returncode=0, stdout=b"b" * 40 + b"\trefs/heads/main\n")
 
             def session(base, cookie, identity):
@@ -333,12 +335,16 @@ class Access(unittest.TestCase):
         for phase in lab.PHASES:
             rows = docs[phase]["observations"]
             for row in rows:
-                if row["action"] in ("protected_branch", "protected_tag"):
+                if row["action"] in lab.CONTRACT["WRITES"]:
                     original = row["effect"]
                     row["effect"] = "unchanged" if original == "persisted" else "persisted"
                     with self.assertRaises(ValueError):
                         lab.review(docs)
                     row["effect"] = original
+                    row["observer"] = None
+                    with self.assertRaises(ValueError):
+                        lab.review(docs)
+                    row["observer"] = "owner"
                 if row["transport"] in ("artifact", "lfs", "ssh", "web", "browser") or row["action"] in (
                         "transferred_project", "expired_grant"):
                     original = row["actual"]
@@ -372,6 +378,19 @@ class Access(unittest.TestCase):
         for message in (b"host key verification failed", b"connection refused", b"permission denied: timed out"):
             with self.assertRaises(ValueError):
                 lab.probes.ssh_form(SimpleNamespace(returncode=128, stderr=message, stdout=b""), "b" * 40)
+
+    def test_ce_read_only_key_denial_requires_a_failed_push_and_working_transport(self):
+        denial = b"ERROR: This deploy key does not have write access to this project."
+        sha = "b" * 40
+        reply = SimpleNamespace(returncode=0, stderr=denial, stdout=b"")
+        self.assertEqual(lab.probes.ssh_form(reply, sha, writing=True), "refs")
+        for code, writing, error, output in (
+            (128, False, denial, b""), (255, True, denial, b""), (128, True, denial, b"refs"),
+            (128, True, denial + b"\nConnection refused", b""), (128, True, b"No write access", b""),
+        ):
+            with self.subTest(code=code, writing=writing, error=error), self.assertRaises(ValueError):
+                reply = SimpleNamespace(returncode=code, stderr=error, stdout=output)
+                lab.probes.ssh_form(reply, sha, writing=writing)
 
     def test_cookie_login_and_project_identity_are_checked_without_following_redirects(self):
         base = "http://127.0.0.1:42"

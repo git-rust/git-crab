@@ -189,6 +189,8 @@ def ssh_form(reply, sha, writing=False):
     require(reply.returncode in (1, 128) and not reply.stdout)
     require(not any(marker in message for marker in (b"host key verification failed", b"connection refused",
             b"no matching", b"timed out", b"could not resolve", b"reset by peer", b"connection closed")))
-    require(any(marker in message for marker in (
+    # GitLab::GitAccess reports deploy_key_upload only for receive-pack.
+    denied_push = writing and b"this deploy key does not have write access to this project." in message
+    require(denied_push or any(marker in message for marker in (
         b"permission denied", b"not allowed", b"read-only", b"exec request failed", b"not found")))
     return "denied"
