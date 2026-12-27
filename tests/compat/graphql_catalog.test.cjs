@@ -261,6 +261,24 @@ test('pagination must be possible for the observed root even when both sides agr
   assert.equal(report.rows[ce.rows.indexOf(missing)].ce.failure, 'pagination_contract');
 });
 
+test('browser pagination follows the final server selections, including fragments and aliases', {
+  skip: !process.env.GRAPHQL_MODULE,
+}, () => {
+  const gql = require(process.env.GRAPHQL_MODULE);
+  const { verifyBrowserPagination } = require('./graphql_catalog.cjs');
+  const queries = ['getProjectMergeRequests', 'getCommitList', 'projectWorkItemAwardEmojis',
+    'workItemNotesByIid', 'workItemTreeQuery', 'savedViews', 'getPaginatedTree'].map((name) => ({
+    name, query: 'query { results { ...Page } } fragment Page on Connection { pageInfo { endCursor } }',
+  }));
+  queries.push({ name: 'currentUser', query: 'query { currentUser { id } }' });
+  verifyBrowserPagination(gql, queries);
+  assert.throws(() => verifyBrowserPagination(gql, queries.slice(1)), /pageInfo/);
+  const extra = { name: 'reviewDrawer', query: 'query { pageInfo: metadata { id } }' };
+  assert.throws(() => verifyBrowserPagination(gql, [...queries, extra]), /pageInfo/);
+  queries[0].query = 'query { results { info: pageInfo { endCursor } } }';
+  assert.throws(() => verifyBrowserPagination(gql, queries), /pageInfo/);
+});
+
 test('matching pages cannot count for queries that never select pageInfo', () => {
   const { docs, ce, forge, run } = pairedFixture();
   const page = { hasNextPage: false, hasPreviousPage: false, startCursor: false, endCursor: false, nodes: 0 };

@@ -263,10 +263,12 @@ function operationLoader(gql, upstream) {
 function browserOperations(gql, upstream) {
   const { browser } = require('../fixtures/ce-19.6.2/ce-graphql-19.6.2.json');
   const read = operationLoader(gql, upstream);
-  return browser.observed_operations.map((row) => {
+  const queries = browser.observed_operations.map((row) => {
     if (row.kind !== 'query') throw new Error('Expected a read-only operation: ' + row.name);
     return read(row);
   });
+  verifyBrowserPagination(gql, queries);
+  return queries;
 }
 
 const SIDEBAR = {
@@ -280,6 +282,20 @@ const PAGINATED_QUERIES = new Set([
   'getProjectMergeRequests', 'getCommitList', 'projectWorkItemAwardEmojis', 'workItemNotesByIid',
   'workItemTreeQuery', 'savedViews', 'getPaginatedTree',
 ]);
+
+function verifyBrowserPagination(gql, queries) {
+  const selected = new Set();
+  // Inspect only the server document and its reachable fragments. The Rust
+  // observer reads the response key, which can differ from the field name.
+  for (const { name, query } of queries) {
+    gql.visit(gql.parse(query), {
+      Field(node) {
+        if ((node.alias ?? node.name).value === 'pageInfo') selected.add(name);
+      },
+    });
+  }
+  if (!isDeepStrictEqual(selected, PAGINATED_QUERIES)) throw new Error('Unexpected browser pageInfo selections');
+}
 
 function pairedDocuments(gql, upstream) {
   return [...browserOperations(gql, upstream), operationLoader(gql, upstream)(SIDEBAR)];
@@ -820,7 +836,7 @@ function inventory(gql, ts, compiler, upstream, target, ceIntrospection, browser
   };
 }
 
-module.exports = { operationLoader, rootDiff, compareResponses, pairedSchemas };
+module.exports = { operationLoader, rootDiff, compareResponses, pairedSchemas, verifyBrowserPagination };
 if (require.main !== module) return;
 
 const args = parseArgs({ options: {
