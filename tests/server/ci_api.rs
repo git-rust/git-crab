@@ -374,6 +374,9 @@ fn merge_request_pipeline_responses_include_status_and_nullable_timing() {
             let pipeline: Value =
                 serde_json::from_str(&owner.expect("POST", &list, Some(json!({})), 200)).unwrap();
             let url = format!("{p}/pipelines/{}", pipeline["id"]);
+            let detail = owner.get(&format!("{p}/merge_requests/{}", mr["iid"]));
+            assert_eq!(detail["head_pipeline"]["id"], pipeline["id"]);
+            assert_eq!(detail["head_pipeline"]["sha"], commit["id"]);
             for row in [&pipeline, &owner.get(&url), &owner.get(&url)] {
                 assert_eq!(row["id"], pipeline["id"]);
                 assert_eq!(row["sha"], commit["id"]);

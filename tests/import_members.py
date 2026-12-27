@@ -7,11 +7,49 @@ from pathlib import Path
 import shutil
 import tempfile
 
-import gitlab
-import smoke
+
+def has_guest(path, kind, source, today):
+    """The account mapped to guest is CE user 6. Ignore records from other scopes."""
+    if not path.exists():
+        return False
+    for row in map(json.loads, path.read_text().splitlines()):
+        if (row.get("source_type"), row.get("source_id"), row.get("user_id"), row.get("access_level")) != (
+                kind, source, 6, 10):
+            continue
+        user = row.get("user") or {}
+        if (user.get("id") in (None, 6) and user.get("state") in (None, "active") and not user.get("bot")
+                and row.get("state") in (None, 0, "active")
+                and not any(row.get(key) for key in ("ldap", "override", "forge_import_restricted"))
+                and all(row.get(key) is None for key in ("requested_at", "invite_token", "member_role_id"))
+                and (row.get("invite_email") is None or row.get("invite_accepted_at") is not None)
+                and (row.get("expires_at") is None or row["expires_at"] > today)):
+            return True
+    return False
+
+
+def guest_groups(tree, today):
+    ids = list(map(int, (tree / "_all.ndjson").read_text().splitlines()))
+    groups = {i: json.loads((tree / f"{i}.json").read_text()) for i in ids}
+    direct = {i for i in ids if has_guest(tree / str(i) / "members.ndjson", "Namespace", i, today)}
+    visible = {}
+    for group in ids:
+        path = []
+        chain = set()
+        while group != 4351:
+            if group in chain:
+                raise ValueError("cyclic fixture ancestry")
+            chain.add(group)
+            path.append(groups[group]["path"])
+            group = groups[group]["parent_id"]
+        if 4351 in direct or chain & direct:
+            visible["/".join(["migrated", *reversed(path)])] = 10
+    return visible
 
 
 def exercise(root, fixtures, previous):
+    import gitlab
+    import smoke
+
     live, restored = root/"live", root/"restored"
     live.mkdir(); restored.mkdir()
     group_tree = root/"export"
@@ -38,6 +76,12 @@ def exercise(root, fixtures, previous):
         return smoke.run(smoke.BINARY, *args, env=env, check=check)
     def git_auth(user):
         return smoke.auth(user,tokens[user])
+    def deny_guest(project):
+        reply = smoke.git(env | {"LC_ALL": "C"}, "ls-remote", project.http_url_to_repo,
+                          credentials=git_auth("guest"), check=False)
+        assert reply.returncode == 128 and not reply.stdout
+        assert any(reason in reply.stderr.lower() for reason in (
+            b"not found", b"403", b"authentication failed", b"could not read username", b"not allowed"))
     def clients(base):
         return {name:gitlab.Gitlab(base,private_token=t) for name,t in tokens.items()}
     with smoke.cluster(live,env) as db:
@@ -52,6 +96,9 @@ def exercise(root, fixtures, previous):
             if item["user_id"]==42:
                 item["expires_at"]=future
         group_rows.write_text("".join(json.dumps(item)+"\n" for item in source_rows))
+        expected_groups = guest_groups(group_tree, present)
+        direct_guest = has_guest(members_file, "Project", 5, present)
+        replayed = f"{2 + direct_guest} previously imported".encode()
         smoke.BINARY = str(previous or new)
         tokens = {u:cli(["create-user",u]).stdout.decode().strip() for u in
                   ["owner","writer","maint","reader","admin","reporter","guest","foreign","existing"]}
@@ -67,12 +114,19 @@ def exercise(root, fixtures, previous):
             assert any(b"6 foreign" in o for o in outputs)
             org=gl["owner"].groups.get("migrated")
             names={m.username:m.access_level for m in org.members.list()}
-            assert names=={"owner":50,"writer":30,"maint":40},names
+            expected = {"owner": 50, "writer": 30, "maint": 40}
+            if "migrated" in expected_groups:
+                expected["guest"] = 10
+            assert names == expected, names
             slug=json.loads((group_tree/"4352.json").read_text())["path"]
             child=gl["reader"].groups.get("migrated/"+slug)
             assert child.access_level==20
-            assert not gl["foreign"].groups.list() and not gl["guest"].groups.list()
+            assert not gl["foreign"].groups.list()
+            assert {g.full_path: g.access_level for g in gl["guest"].groups.list()} == expected_groups
             repo=gl["maint"].projects.create({"namespace_id":child.id,"name":"work","initialize_with_readme":True})
+            if child.full_path in expected_groups:
+                assert gl["guest"].projects.get(repo.id).id == repo.id
+            deny_guest(repo)
             local=root/"clone"
             smoke.git(env,"clone",repo.http_url_to_repo,local,credentials=git_auth("reader"))
             smoke.git(env,"commit","--allow-empty","-m","Inherited membership",cwd=local)
@@ -91,11 +145,17 @@ def exercise(root, fixtures, previous):
             gl["reporter"].auth()
             code.members.create({"user_id":gl["reporter"].user.id,"access_level":30})
             output=cli([*project_args,"--source",members_file]).stdout
-            assert b"1 imported" in output and b"1 existing direct roles preserved" in output,output
-            assert {m.username:m.access_level for m in code.members.list()}=={"owner":50,"reporter":30,"admin":40}
+            assert f"Memberships: {1 + direct_guest} imported,".encode() in output, output
+            assert b"1 existing direct roles preserved" in output, output
+            expected = {"owner": 50, "reporter": 30, "admin": 40}
+            if direct_guest:
+                expected["guest"] = 10
+                assert gl["guest"].projects.get(code.id).id == code.id
+            assert {m.username: m.access_level for m in code.members.list()} == expected
+            deny_guest(code)
             admin=next(m for m in code.members.list() if m.username=="admin")
             admin.delete()
-            assert b"2 previously imported" in cli([*project_args,"--source",members_file]).stdout
+            assert replayed in cli([*project_args,"--source",members_file]).stdout
             assert smoke.git(env,"ls-remote",code.http_url_to_repo,credentials=git_auth("admin"),check=False).returncode
             changed=root/"changed.ndjson"
             row=next(r for r in map(json.loads,members_file.read_text().splitlines()) if r["id"]==36)
@@ -146,11 +206,17 @@ def exercise(root, fixtures, previous):
         env["DATABASE_URL"]=db
         cli(["restore","--source",root/"backup","--repos",restored/"repos"])
         assert b"previously imported" in cli(group_args).stdout
-        assert b"2 previously imported" in cli([*project_args,"--source",members_file]).stdout
+        assert replayed in cli([*project_args,"--source",members_file]).stdout
         assert b"1 previously imported" in run_export().stdout
         with smoke.application(restored,env) as base:
             gl=clients(base)
+            assert {g.full_path: g.access_level for g in gl["guest"].groups.list()} == expected_groups
+            restored_code = gl["owner"].projects.get(code.id)
+            if direct_guest:
+                assert gl["guest"].projects.get(restored_code.id).id == restored_code.id
+            deny_guest(restored_code)
             recovered=gl["reader"].projects.get(repo.id)
+            deny_guest(recovered)
             assert smoke.git(env,"ls-remote",recovered.http_url_to_repo,"feature",credentials=git_auth("reader")).stdout.split()[0]==ref
             assert smoke.git(env,"ls-remote",recovered.http_url_to_repo,credentials=git_auth("writer"),check=False).returncode
     print("PASS: real CE group and project memberships, legacy hierarchy receipt upgrade, verified ancestry, direct roles, concurrent retries, changed eligibility, rollback, revocation and restored Git access")

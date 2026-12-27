@@ -29,6 +29,7 @@ pub(crate) struct Source<'a> {
     pub users: &'a Path,
     pub projects: Option<&'a ProjectMap>,
     pub external_diffs: Option<&'a Path>,
+    pub version_inventory: bool,
 }
 
 impl Source<'_> {
@@ -55,8 +56,12 @@ impl Source<'_> {
             import_issues::reconcile::reconcile(db, target, self.project, &path, self.users, log)
                 .await?;
         }
-        if let Some(path) = self.file("merge_requests", import_reviews::reconcile::OBJECTS, log)? {
-            import_reviews::reconcile::reconcile(db, target, &path, self, log).await?;
+        let mut objects = import_reviews::reconcile::OBJECTS.to_vec();
+        if self.version_inventory {
+            objects.push(Object::MergeRequestDiffVersions);
+        }
+        if let Some(path) = self.file("merge_requests", &objects, log)? {
+            import_reviews::reconcile::reconcile(db, target, &path, self, &objects, log).await?;
         } else if self.external_diffs.is_some() {
             anyhow::bail!("external diff manifest requires merge_requests.ndjson");
         }

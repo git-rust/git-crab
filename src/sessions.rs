@@ -620,9 +620,18 @@ async fn issue_session(
     insert_session(&mut tx, headers, username, &digest, SESSION_TTL).await?;
     // Only completed interactive sign-ins pass here. A remembered session
     // renewal uses insert_session directly. CE persists at most once an hour.
+    // Both assignments see the same old row. Only a known first sign-in
+    // uses this event's timestamp for both fields, as in Devise Trackable.
     let language: Option<String> = sqlx::query_scalar(
         "WITH sign_in AS (
-            UPDATE accounts SET current_sign_in_at=statement_timestamp()
+            UPDATE accounts SET
+                last_sign_in_at=CASE
+                    WHEN current_sign_in_at IS NOT NULL THEN current_sign_in_at
+                    WHEN sign_ins_tracked_from_creation AND NOT EXISTS (
+                        SELECT FROM gitlab_account_imports WHERE username=$1
+                    ) THEN statement_timestamp()
+                END,
+                current_sign_in_at=statement_timestamp()
             WHERE username=$1 AND (current_sign_in_at IS NULL
                 OR current_sign_in_at <= statement_timestamp() - interval '1 hour')
          )

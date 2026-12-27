@@ -180,7 +180,7 @@ impl Source {
         let member = |project: i64, id: i64, user: i64, level: i64| {
             json!({
                 "id": id, "source_id": project, "source_type": "Project", "user_id": user,
-                "access_level": level,
+                "access_level": level, "created_at": TIME,
             })
         };
         write(
@@ -257,8 +257,10 @@ impl Source {
                             "secure_files"
                         } else if path.contains("/generic-files/") || path.contains("/npm-files/") {
                             "packages"
-                        } else if path.contains("/ci-history-files/") {
+                        } else if path.ends_with("/ci-history-files/6.bin") {
                             "ci_traces"
+                        } else if path.contains("/ci-history-files/") {
+                            "ci_artifacts"
                         } else if path.contains("/lfs/") {
                             "lfs"
                         } else {
@@ -612,6 +614,22 @@ fn refuses_to_resume_on_changed_inputs_or_targets() {
         &target.db,
         "UPDATE members SET role='writer' WHERE username='bob'",
     );
+    for (table, field) in [
+        ("members", "created_at"),
+        ("gitlab_member_imports", "source_created_at"),
+    ] {
+        let update = |value: &str| {
+            sql(
+                &target.db,
+                &format!(
+                    "UPDATE {table} SET {field}={value} WHERE username='bob' AND project_id IS NOT NULL"
+                ),
+            );
+        };
+        update(&format!("{field}+INTERVAL '1 microsecond'"));
+        refuses("ProjectMembers records of project 42 are Changed");
+        update(&format!("'{TIME}'"));
+    }
     sql(&target.db, "UPDATE issues SET title='edited'");
     refuses("Issues records of project 42 are Changed");
     sql(
@@ -673,6 +691,52 @@ fn refuses_to_resume_on_changed_inputs_or_targets() {
         "started with a different repository storage",
     );
     target.refuses(&mut wrong_digest, "differs from the approved digest");
+    target.completes("restored.json");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and Git"]
+fn verified_group_grant_dates_must_match_the_snapshot_and_the_live_role() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Source::create_with(
+        root.path(),
+        |snapshot| {
+            Source::rows(
+                snapshot.join("groups/2/3/members.ndjson"),
+                &[json!({
+                    "id":9,"source_id":3,"source_type":"Namespace","user_id":20,"access_level":30,
+                    "created_at":"2024-01-02T02:00:00.123456+02:00"
+                })],
+            );
+        },
+        |_| {},
+    );
+    let target = Target::with_bob(&source, root.path(), "a");
+    target.completes("initial.json");
+    for (table, field, reason) in [
+        (
+            "group_members",
+            "created_at",
+            "direct grants differ from the import, first bob in group 3",
+        ),
+        (
+            "gitlab_member_imports",
+            "group_source_created_at",
+            "imported memberships differ from the approved snapshot, first bob in group 3",
+        ),
+    ] {
+        let update = |value: &str| {
+            sql(
+                &target.db,
+                &format!(
+                    "UPDATE {table} SET {field}={value} WHERE username='bob' AND namespace_id IS NOT NULL"
+                ),
+            );
+        };
+        update(&format!("{field}+INTERVAL '1 microsecond'"));
+        target.refuses(&mut target.command(&format!("{table}.json")), reason);
+        update("'2024-01-02T00:00:00.123456Z'");
+    }
     target.completes("restored.json");
 }
 
@@ -894,6 +958,219 @@ fn refuses_to_resume_on_unexpected_access_or_a_lost_source_project() {
     target.completes("complete.json");
 }
 
+fn namespace_plan(source: &Source) -> Command {
+    let mut plan = Command::new(env!("CARGO_BIN_EXE_forge-server"));
+    plan.env_remove("DATABASE_URL")
+        .args([
+            "run-migration",
+            "--plan",
+            "--check-namespace-ids",
+            "--manifest",
+        ])
+        .arg(&source.manifest)
+        .args(["--approved-sha256", &source.approved, "--snapshot"])
+        .arg(&source.snapshot);
+    plan
+}
+
+#[test]
+#[ignore = "requires Git"]
+fn checks_review_version_inventory_before_opening_the_target() {
+    // Each snapshot is approved with its own file digests. Only the separate
+    // inventory can detect an earlier omission from both arrays.
+    let check = |review: Option<Value>, versions: Option<Value>, reason: Option<&str>| {
+        let root = tempfile::tempdir().unwrap();
+        let source = Source::create_with(
+            root.path(),
+            |snapshot| {
+                if let Some(row) = &review {
+                    let path = snapshot.join("projects/43/tree/merge_requests.ndjson");
+                    Source::rows(path, std::slice::from_ref(row));
+                }
+            },
+            |inventory| {
+                let relations = &mut inventory[5]["relations"];
+                if review.is_some() {
+                    relations["merge_requests"] = relation(&["61"]);
+                }
+                if let Some(expected) = versions {
+                    relations["merge_request_diff_versions"] = expected;
+                }
+            },
+        );
+        let command = || {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_forge-server"));
+            cmd.env_remove("DATABASE_URL")
+                .args(["run-migration", "--manifest"])
+                .arg(&source.manifest)
+                .args(["--approved-sha256", &source.approved, "--snapshot"])
+                .arg(&source.snapshot);
+            cmd
+        };
+        let mut plan = command();
+        plan.arg("--plan");
+        if let Some(reason) = reason {
+            let report = root.path().join("report.json");
+            let mut run = command();
+            run.arg("--report").arg(&report);
+            for mut cmd in [plan, run] {
+                let output = cmd.output().unwrap();
+                let error = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    !output.status.success() && error.contains(reason),
+                    "{error}"
+                );
+            }
+            assert!(!report.exists());
+        } else {
+            checked(&mut plan);
+        }
+    };
+    let review = |ids: &[i64]| {
+        let diffs: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"id":id,"merge_request_id":61,"project_id":43}))
+            .collect();
+        json!({"id":61,"target_project_id":43,"source_project_id":43,"state":"closed",
+               "latest_merge_request_diff_id":ids.last(),"inline_diff_ids":ids,"inline_diffs":diffs})
+    };
+    let both = || Some(relation(&["61:84", "61:101"]));
+    check(Some(review(&[84, 101])), both(), None);
+    check(Some(review(&[101])), None, None);
+    check(None, Some(relation(&[])), None);
+    let empty = || Some(relation(&[]));
+    check(Some(json!({"id":61,"target_project_id":43})), empty(), None);
+    for target in [json!(0), json!(99), Value::Null] {
+        let mut outside = review(&[84, 101]);
+        outside["target_project_id"] = target;
+        check(Some(outside), empty(), None);
+    }
+    check(Some(json!({"id":61})), empty(), None);
+    let mut invalid = review(&[84, 101]);
+    invalid["inline_diff_ids"] = Value::Null;
+    check(Some(invalid), both(), Some("invalid merge request diff"));
+    let mut none = review(&[]);
+    none["latest_merge_request_diff_id"] = json!(101);
+    check(Some(none), empty(), Some("invalid merge request diff"));
+    let mut legacy = review(&[101]);
+    legacy.as_object_mut().unwrap().remove("inline_diff_ids");
+    let single = || Some(relation(&["61:101"]));
+    check(
+        Some(legacy.clone()),
+        single(),
+        Some("invalid merge request diff"),
+    );
+    legacy["state"] = json!("opened");
+    check(Some(legacy), single(), None);
+    let mut wrong_empty = relation(&["61:84"]);
+    wrong_empty["records"] = json!(0);
+    check(None, Some(wrong_empty), Some("version identities"));
+    check(None, both(), Some("merge_requests.ndjson"));
+    check(Some(review(&[101])), both(), Some("version count"));
+    check(Some(review(&[85, 101])), both(), Some("version identities"));
+    check(Some(review(&[84, 84])), both(), Some("inline diff IDs"));
+    check(
+        Some(review(&[101])),
+        Some(relation(&[])),
+        Some("version count"),
+    );
+    let mut wrong = review(&[84, 101]);
+    wrong["inline_diffs"][0]["merge_request_id"] = json!(62);
+    check(Some(wrong), both(), Some("invalid merge request diff"));
+    let mut missing = review(&[84, 101]);
+    missing["inline_diffs"].as_array_mut().unwrap().remove(0);
+    check(Some(missing), both(), Some("inline diff IDs"));
+}
+
+#[test]
+#[ignore = "requires Git"]
+fn reports_fresh_namespace_id_collisions_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Source::create_with(
+        root.path(),
+        |snapshot| {
+            fs::remove_file(snapshot.join("existing-accounts.tsv")).unwrap();
+            let file = snapshot.join("accounts.ndjson");
+            let blocked = json!({"id":30,"username":"former","state":"blocked"});
+            let active = fs::read_to_string(&file).unwrap();
+            fs::write(&file, format!("{blocked}\n{active}")).unwrap();
+        },
+        |_| {},
+    );
+    let output = namespace_plan(&source).output().unwrap();
+    assert!(!output.status.success());
+    // Personal namespace IDs 1, 2 and 3 would occupy both the root and its subgroup.
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({"group_collisions":2,"personal_id_changes":2,"unlisted_accounts":1})
+    );
+    fs::write(source.snapshot.join("accounts.ndjson"), "").unwrap();
+    let changed = namespace_plan(&source).output().unwrap();
+    assert!(!changed.status.success());
+    assert!(changed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("changed since the manifest"));
+}
+
+#[test]
+#[ignore = "requires Git"]
+fn refuses_a_restricted_personal_owner_before_reporting_namespace_ids() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Source::create_with(
+        root.path(),
+        |snapshot| {
+            fs::remove_file(snapshot.join("existing-accounts.tsv")).unwrap();
+            Source::rows(
+                snapshot.join("accounts.ndjson"),
+                &[
+                    json!({"id":1,"username":"alice","state":"blocked"}),
+                    json!({"id":20,"username":"bob","state":"active"}),
+                ],
+            );
+        },
+        |_| {},
+    );
+    let output = namespace_plan(&source).output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("inactive namespace owner"));
+}
+
+#[test]
+#[ignore = "requires Git"]
+fn user_and_group_can_share_a_number_in_different_id_spaces() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Source::create_with(
+        root.path(),
+        |snapshot| {
+            fs::remove_file(snapshot.join("existing-accounts.tsv")).unwrap();
+            let tree = snapshot.join("groups/20");
+            fs::rename(snapshot.join("groups/2"), &tree).unwrap();
+            fs::rename(tree.join("2.json"), tree.join("20.json")).unwrap();
+            fs::write(tree.join("_all.ndjson"), "20\n3\n").unwrap();
+            for (file, field) in [("20.json", "id"), ("3.json", "parent_id")] {
+                let path = tree.join(file);
+                let mut group: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                group[field] = json!(20);
+                fs::write(path, group.to_string()).unwrap();
+            }
+        },
+        |rows| {
+            // User 20 owns namespace 2. Group 20 is a different resource.
+            rows[0]["id"] = json!(1);
+            rows[1]["id"] = json!(2);
+            rows[2]["id"] = json!(20);
+            rows[3]["parent_id"] = json!(20);
+            rows[4]["namespace_id"] = json!(1);
+            rows[6]["namespace_id"] = json!(2);
+        },
+    );
+    let output = checked(&mut namespace_plan(&source));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output).unwrap(),
+        json!({"group_collisions":0,"personal_id_changes":0,"unlisted_accounts":0})
+    );
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables and Git"]
 fn stops_on_an_occupied_project_id_and_prints_a_plan_offline() {
@@ -923,6 +1200,11 @@ fn stops_on_an_occupied_project_id_and_prints_a_plan_offline() {
         sql(&target.db, "SELECT name FROM projects WHERE api_id=43"),
         "taken"
     );
+
+    let unknown = namespace_plan(&source).output().unwrap();
+    assert!(!unknown.status.success());
+    assert!(unknown.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("existing accounts require"));
 
     let plan = checked(
         Command::new(env!("CARGO_BIN_EXE_forge-server"))
@@ -1048,6 +1330,107 @@ fn verifies_a_lost_fork_link_only_after_an_explicit_decision() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and Git"]
+fn verifies_direct_and_inherited_guests_without_repository_access() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Source::create_with(
+        root.path(),
+        |snapshot| {
+            let append = |file: &str, row: Value| {
+                let path = snapshot.join(file);
+                let rows = fs::read_to_string(&path).unwrap() + &format!("{row}\n");
+                fs::write(path, rows).unwrap();
+            };
+            append(
+                "accounts.ndjson",
+                json!({
+                    "id": 30, "username": "carol", "name": "Carol", "state": "active",
+                    "user_type": 0, "external": false,
+                }),
+            );
+            let guest = |id, source, kind: &str, created: &str| {
+                json!({
+                    "id": id, "source_id": source, "source_type": kind, "user_id": 30,
+                    "access_level": 10, "created_at": created, "expires_at": "2099-12-31",
+                })
+            };
+            let inherited = guest(10, 3, "Namespace", "2024-01-02T03:00:00.000001+03:00");
+            append("groups/2/3/members.ndjson", inherited);
+            let direct = guest(5, 42, "Project", TIME);
+            append("projects/42/tree/project_members.ndjson", direct);
+        },
+        |inventory| {
+            for project in inventory {
+                if project["kind"] == "project" {
+                    project["records"] = json!({});
+                    if project["id"] == 42 {
+                        project["relations"]["project_members"] = relation(&["1", "2", "5"]);
+                    }
+                }
+            }
+        },
+    );
+    let target = Target::with_bob(&source, root.path(), "a");
+    checked(&mut target.command("first.json"));
+    checked(target.command("proof.json").arg("--verify-only"));
+    assert_eq!(target.report("proof.json")["ready_for_rehearsal"], true);
+    let grants = "SELECT api_id,role,direct_level,group_level FROM project_membership
+                  WHERE actor='carol' AND api_id IN (42,43) ORDER BY api_id";
+    assert_eq!(sql(&target.db, grants), "42|guest|10|\n43|guest||10");
+    let readable = "SELECT count(*) FROM project_access WHERE actor='carol' AND api_id IN (42,43)";
+    assert_eq!(sql(&target.db, readable), "0");
+    // Distinguish grants to the same user even after the live memberships are revoked.
+    let receipts = "SELECT count(*) FROM gitlab_member_imports WHERE username='carol'
+                    AND access_level=10 AND expires_at='2099-12-31'
+                    AND ((source_container=42 AND source_created_at='2024-01-02T00:00:00Z')
+                      OR (source_container=3 AND group_source_created_at='2024-01-02T00:00:00.000001Z'))";
+    assert_eq!(sql(&target.db, receipts), "2");
+    let change = |column: &str| {
+        let query = format!("UPDATE members SET {column} WHERE username='carol'");
+        sql(&target.db, &query);
+    };
+    for role in ["planner", "reader"] {
+        change(&format!("role='{role}'"));
+        target.refuses(
+            target.command(&format!("{role}.json")).arg("--verify-only"),
+            "ProjectMembers records of project 42 are Changed",
+        );
+    }
+    change("role='guest',expires_at=NULL");
+    target.refuses(
+        target.command("extended.json").arg("--verify-only"),
+        "ProjectMembers records of project 42 are Changed",
+    );
+    change("expires_at='2099-12-31'");
+    sql(
+        &target.db,
+        "DELETE FROM group_members WHERE username='carol'",
+    );
+    target.refuses(&mut target.command("retry.json"), "carol in group 3");
+    assert_eq!(sql(&target.db, grants), "42|guest|10|");
+    let members = "SELECT count(*) FROM members WHERE username='carol'";
+    sql(&target.db, "DELETE FROM members WHERE username='carol'");
+    let users = root.path().join("users.tsv");
+    fs::write(&users, "1\talice\n20\tbob\n30\tcarol\n").unwrap();
+    let file = source
+        .snapshot
+        .join("projects/42/tree/project_members.ndjson");
+    let mut import = target.db.forge();
+    import.args([
+        "import-project-members",
+        "--owner",
+        "alice",
+        "--name",
+        "demo",
+        "--source-project",
+        "42",
+    ]);
+    checked(import.arg("--users").arg(users).arg("--source").arg(file));
+    assert_eq!(sql(&target.db, members), "0");
+    assert_eq!(sql(&target.db, receipts), "2");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and Git"]
 fn skipped_group_members_need_individual_decisions_on_every_run() {
     let root = tempfile::tempdir().unwrap();
     let source = Source::create_with(
@@ -1059,9 +1442,11 @@ fn skipped_group_members_need_individual_decisions_on_every_run() {
                     "access_level": level,
                 })
             };
+            let mut restricted = member(10, 20, 10);
+            restricted["forge_import_restricted"] = json!(true);
             Source::rows(
                 snapshot.join("groups/2/3/members.ndjson"),
-                &[member(9, 99, 30), member(10, 20, 10)],
+                &[member(9, 99, 30), restricted],
             );
             // The first member is an author whom the source has blocked.
             let accounts = snapshot.join("accounts.ndjson");

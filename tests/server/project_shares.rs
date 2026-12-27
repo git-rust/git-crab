@@ -7,6 +7,85 @@ use serde_json::json;
 use std::process::Command;
 
 #[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn project_links_follow_feature_settings_and_survive_pagination() {
+    super::paired::with_project(
+        json!({"visibility":"private","issues_access_level":"enabled","merge_requests_access_level":"enabled"}),
+        |base, owner, reader, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            let slug = project["path"].as_str().unwrap();
+            let full = project["path_with_namespace"]
+                .as_str()
+                .unwrap()
+                .replace('/', "%2F");
+            let list = format!("/api/v4/projects?search={slug}&page=1&per_page=1");
+            let check = |row: &serde_json::Value, issues: bool, mrs: bool| {
+                assert_eq!(row["id"], project["id"]);
+                let links = row["_links"].as_object().expect("full project links");
+                for (key, suffix) in [
+                    ("self", ""),
+                    ("repo_branches", "/repository/branches"),
+                    ("labels", "/labels"),
+                    ("events", "/events"),
+                    ("members", "/members"),
+                ] {
+                    assert_eq!(links[key], format!("{base}{path}{suffix}"), "{key}");
+                }
+                for (key, enabled) in [("issues", issues), ("merge_requests", mrs)] {
+                    if enabled {
+                        assert_eq!(links[key], format!("{base}{path}/{key}"));
+                    } else {
+                        assert!(!links.contains_key(key), "{key}");
+                    }
+                }
+            };
+            check(project, true, true);
+            let user = api(base, "/api/v4/user", reader, "GET", None, 200);
+            api(
+                base,
+                &format!("{path}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":user["id"],"access_level":20})),
+                201,
+            );
+            for actor in [owner, reader] {
+                for url in [&path, &format!("/api/v4/projects/{full}")] {
+                    check(&api(base, url, actor, "GET", None, 200), true, true);
+                }
+                let page = api(base, &list, actor, "GET", None, 200);
+                check(&page[0], true, true);
+                let simple = api(
+                    base,
+                    &format!("{list}&simple=true"),
+                    actor,
+                    "GET",
+                    None,
+                    200,
+                );
+                assert_eq!(simple[0]["id"], project["id"]);
+                assert!(simple[0].get("_links").is_none());
+            }
+            for (issues, mrs) in [("disabled", "enabled"), ("enabled", "disabled")] {
+                api(
+                    base,
+                    &path,
+                    owner,
+                    "PUT",
+                    Some(json!({"issues_access_level":issues,"merge_requests_access_level":mrs})),
+                    200,
+                );
+                check(
+                    &api(base, &path, reader, "GET", None, 200),
+                    issues == "enabled",
+                    mrs == "enabled",
+                );
+            }
+        },
+    );
+}
+
+#[test]
 #[ignore = "requires PostgreSQL, Git and curl"]
 fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
     let root = tempfile::tempdir().unwrap();
@@ -31,7 +110,7 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
         json!({"name":"empty","visibility":"private"}),
     );
     assert_eq!(empty["empty_repo"], true);
-    assert!(empty["readme_url"].is_null());
+    assert_eq!(empty.get("readme_url"), Some(&json!(null)));
     let path = format!("/api/v4/projects/{}", project["id"]);
     let group = post(
         "/api/v4/groups",
@@ -145,4 +224,184 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
         get(&base, &owner, &path, 200)["shared_with_groups"],
         json!([])
     );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn empty_project_readme_is_explicit_null_for_code_readers() {
+    super::paired::with_project(
+        json!({"visibility":"private","initialize_with_readme":false,"default_branch":"main"}),
+        |base, owner, reader, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            let check = |row: &serde_json::Value| {
+                assert_eq!(row["empty_repo"], true);
+                assert_eq!(row.get("readme_url"), Some(&json!(null)));
+            };
+            check(project);
+            let full_path = project["path_with_namespace"].as_str().unwrap();
+            let by_name = format!("/api/v4/projects/{}", full_path.replace('/', "%2F"));
+            check(&api(base, &by_name, owner, "GET", None, 200));
+            api(base, &path, reader, "GET", None, 404);
+            let peer = api(base, "/api/v4/user", reader, "GET", None, 200);
+            api(
+                base,
+                &format!("{path}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":peer["id"],"access_level":20})),
+                201,
+            );
+            check(&api(base, &path, reader, "GET", None, 200));
+            check(&api(base, &path, owner, "GET", None, 200));
+
+            // A Guest sees repository state on a full response, without a README URL.
+            api(
+                base,
+                &format!("{path}/members/{}", peer["id"]),
+                owner,
+                "PUT",
+                Some(json!({"access_level":10})),
+                200,
+            );
+            let guest = api(base, &path, reader, "GET", None, 200);
+            assert!(guest.get("readme_url").is_none());
+            assert!(guest.get("default_branch").is_none());
+            assert_eq!(guest["empty_repo"], true);
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn populated_project_readme_agrees_by_id_path_and_list() {
+    super::paired::with_project(
+        json!({"visibility":"private","initialize_with_readme":true,"default_branch":"main",
+               "auto_devops_enabled":false,"builds_access_level":"disabled"}),
+        |base, owner, reader, project| {
+            let full = project["path_with_namespace"].as_str().unwrap();
+            let slug = project["path"].as_str().unwrap();
+            let id = format!("/api/v4/projects/{}", project["id"]);
+            let path = format!("/api/v4/projects/{}", full.replace('/', "%2F"));
+            api(base, &id, reader, "GET", None, 404);
+            let peer = api(base, "/api/v4/user", reader, "GET", None, 200);
+            api(
+                base,
+                &format!("{id}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":peer["id"],"access_level":20})),
+                201,
+            );
+            let expected = format!("/{full}/-/blob/main/README.md");
+            for actor in [owner, reader] {
+                let simple = api(
+                    base,
+                    &format!("/api/v4/projects?search={slug}&simple=true"),
+                    actor,
+                    "GET",
+                    None,
+                    200,
+                );
+                let found = |list: &serde_json::Value| {
+                    let rows = list.as_array().unwrap();
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0]["id"], project["id"]);
+                    rows[0].clone()
+                };
+                let expected_url = found(&simple)["readme_url"].clone();
+                assert_eq!(
+                    url::Url::parse(expected_url.as_str().unwrap())
+                        .unwrap()
+                        .path(),
+                    expected
+                );
+                let list = api(
+                    base,
+                    &format!("/api/v4/projects?search={slug}"),
+                    actor,
+                    "GET",
+                    None,
+                    200,
+                );
+                for detail in [
+                    api(base, &id, actor, "GET", None, 200),
+                    api(base, &path, actor, "GET", None, 200),
+                    found(&list),
+                ] {
+                    assert_eq!(detail["id"], project["id"]);
+                    assert_eq!(detail["readme_url"], expected_url);
+                }
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
+fn readme_cache_tracks_branch_changes_deletions_and_lost_code_access() {
+    use super::{Api, GitAccount};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let owner = Api::new(&base, &owner);
+    let reader = Api::new(&base, &reader);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"guide","visibility":"private","initialize_with_readme":true,"default_branch":"main"}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let peer = reader.get("/api/v4/user")["id"].clone();
+    owner.post(
+        &format!("{scope}/members"),
+        json!({"user_id":peer,"access_level":20}),
+    );
+    let rows = || {
+        let listed = |suffix: &str| {
+            let list = reader.get(&format!("/api/v4/projects?search=guide{suffix}"));
+            assert_eq!(list[0]["id"], project["id"]);
+            list[0].clone()
+        };
+        [reader.get(&scope), listed(""), listed("&simple=true")]
+    };
+    let check = |branch: &str| {
+        let expected = format!("{base}/owner/guide/-/blob/{branch}/README.md");
+        for row in rows() {
+            assert_eq!(row["readme_url"], expected);
+        }
+    };
+    check("main");
+    // Same commit, different branch. Only the file name can be reused.
+    owner.post(
+        &format!("{scope}/repository/branches"),
+        json!({"branch":"docs","ref":"main"}),
+    );
+    owner.put(&scope, json!({"default_branch":"docs"}));
+    check("docs");
+    owner.expect(
+        "DELETE",
+        &format!("{scope}/repository/files/README.md"),
+        Some(json!({"branch":"docs","commit_message":"Remove guide"})),
+        204,
+    );
+    for row in rows() {
+        assert_eq!(row.get("readme_url"), Some(&json!(null)));
+    }
+    owner.put(&scope, json!({"default_branch":"main"}));
+    check("main");
+    owner.put(
+        &format!("{scope}/members/{peer}"),
+        json!({"access_level":10}),
+    );
+    let [detail, listed, simple] = rows();
+    for row in [&detail, &listed, &simple] {
+        assert!(row.get("readme_url").is_none());
+        assert!(row.get("default_branch").is_none());
+    }
+    assert_eq!(detail["empty_repo"], false);
+    assert_eq!(listed["empty_repo"], false);
+    assert!(simple.get("empty_repo").is_none());
+    assert!(owner.get(&scope)["readme_url"].is_string());
 }

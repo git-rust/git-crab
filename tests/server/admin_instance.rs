@@ -24,6 +24,91 @@ fn sql(db: &Postgres, statement: &str) -> String {
     String::from_utf8(output).unwrap().trim().to_owned()
 }
 
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+async fn self_color_scheme_captures_the_instance_default_on_creation() {
+    use sqlx::{Connection, PgConnection};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut older = gitcrab_schema::migrator();
+    older.migrations.to_mut().retain(|m| m.version < 373);
+    older.run(&mut conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO accounts(username,token_digest) VALUES ('existing',sha256(gen_random_uuid()::text::bytea))",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    gitcrab_schema::migrator().run(&mut conn).await.unwrap();
+    drop(conn);
+
+    let token = checked(db.forge().args(["rotate-token", "existing"]));
+    let mut existing = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        existing,
+        "Private-Token: {}",
+        std::str::from_utf8(&token).unwrap().trim()
+    )
+    .unwrap();
+    let owner = auth_for(&db, "owner");
+    let me = "/api/v4/user";
+    {
+        let (_app, base) = serve(db.forge(), root.path());
+        let initial = api(&base, me, &owner, "GET", None, 200);
+        assert_eq!(initial["color_scheme_id"], 1);
+    }
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=5",
+    );
+    let reader = auth_for(&db, "reader");
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=2",
+    );
+    let snapshot = root.path().join("old-snapshot.ndjson");
+    std::fs::write(
+        &snapshot,
+        r#"{"id":42,"username":"legacy","name":"Legacy","state":"active","external":false}"#,
+    )
+    .unwrap();
+    checked(
+        db.forge()
+            .args(["import-accounts", "--source-instance", "ce-lab", "--source"])
+            .arg(&snapshot),
+    );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT count(*) FROM accounts WHERE username IN ('existing','legacy') AND color_scheme_id IS NULL"
+        ),
+        "2"
+    );
+    let (_app, base) = serve(db.forge(), root.path());
+    let read = |who: &tempfile::NamedTempFile| api(&base, me, who, "GET", None, 200);
+    assert_eq!(read(&owner)["color_scheme_id"], 1);
+    let account = read(&reader);
+    assert_eq!(account["color_scheme_id"], 5);
+    assert_eq!(read(&reader)["color_scheme_id"], 5);
+    let path = format!("{USERS}/{}", account["id"]);
+    let detail = api(&base, &path, &owner, "GET", None, 200);
+    let entries = api(
+        &base,
+        "/api/v4/users?username=reader",
+        &owner,
+        "GET",
+        None,
+        200,
+    );
+    assert_eq!(detail["id"], account["id"]);
+    assert_eq!(entries[0]["id"], account["id"]);
+    assert!(detail.get("color_scheme_id").is_none());
+    assert!(entries[0].get("color_scheme_id").is_none());
+    assert!(read(&existing).get("color_scheme_id").is_none());
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn admin_limits_blocking_and_recovery_follow_live_credentials() {
@@ -250,6 +335,51 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
 }
 
 #[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn user_syntax_highlighting_survives_an_unrelated_account_edit() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "operator");
+    let owner = auth_for(&db, "owner");
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    let me = "/api/v4/user";
+    {
+        let (_app, base) = serve(db.forge(), root.path());
+        let current = || api(&base, me, &owner, "GET", None, 200);
+        let initial = current();
+        let path = format!("{USERS}/{}", initial["id"]);
+        let change = |data, status| api(&base, &path, &admin, "PUT", Some(data), status);
+        assert_eq!(initial["color_scheme_id"], 1);
+        for scheme in [7, 1, 5] {
+            let saved = change(json!({"color_scheme_id":scheme}), 200);
+            assert_eq!(saved["id"], initial["id"]);
+            assert_eq!(saved["color_scheme_id"], scheme);
+            assert_eq!(current()["color_scheme_id"], scheme);
+        }
+        let renamed = change(json!({"name":"Example User"}), 200);
+        assert_eq!(renamed["color_scheme_id"], 5);
+        assert_eq!(current()["color_scheme_id"], 5);
+        change(json!({"name":"Discard", "color_scheme_id":50}), 400);
+        let after = current();
+        assert_eq!(after["color_scheme_id"], 5);
+        assert_eq!(after["theme_id"], initial["theme_id"]);
+        assert_eq!(after["name"], "Example User");
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT count(*) FROM instance_admin_events WHERE action='updated' AND fields=ARRAY['color_scheme_id']"
+            ),
+            "3"
+        );
+    }
+    let (_app, base) = serve(db.forge(), root.path());
+    assert_eq!(
+        api(&base, me, &owner, "GET", None, 200)["color_scheme_id"],
+        5
+    );
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn browser_admin_forms_require_same_origin_session_and_a_current_instance_grant() {
     let scratch = tempfile::tempdir().unwrap();
@@ -305,6 +435,14 @@ fn browser_admin_forms_require_same_origin_session_and_a_current_instance_grant(
             &[("authenticity_token", csrf), ("user[projects_limit]", "4")]
         ),
         302
+    );
+    assert_eq!(
+        submit(
+            path,
+            &base,
+            &[("authenticity_token", csrf), ("user[color_scheme_id]", "3")]
+        ),
+        400
     );
     let action = |verb: &str| {
         submit(
@@ -790,4 +928,105 @@ fn worker_status_bounds_unconfirmed_mail_and_recovers_from_a_sampling_timeout() 
     let restarted = api(&base, STATUS, &admin, "GET", None, 200);
     assert_eq!(restarted["queues"]["mail"]["uncertain"], 1001);
     assert_eq!(restarted["queues"]["mail"]["state"], "reconcile");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn current_user_exposes_the_account_confirmation_instant_after_provisioning() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "operator");
+    let other = auth_for(&db, "observer");
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=6",
+    );
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    let (_app, base) = serve(db.forge(), root.path());
+    let created = api(
+        &base,
+        USERS,
+        &admin,
+        "POST",
+        Some(json!({
+            "username":"fixture","name":"Fixture User","email":"fixture@example.invalid",
+            "force_random_password":true,"skip_confirmation":true
+        })),
+        201,
+    );
+    let path = format!("{USERS}/{}", created["id"]);
+    let issued = api(
+        &base,
+        &format!("{path}/personal_access_tokens"),
+        &admin,
+        "POST",
+        Some(json!({"name":"profile","scopes":["api"]})),
+        201,
+    );
+    let mut credential = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        credential,
+        "Private-Token: {}",
+        issued["token"].as_str().unwrap()
+    )
+    .unwrap();
+    let current = || api(&base, "/api/v4/user", &credential, "GET", None, 200);
+    let saved = sql(
+        &db,
+        "SELECT to_char(account_confirmed_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') FROM accounts WHERE username='fixture'",
+    );
+    assert!(!saved.trim().is_empty());
+    let initial = current();
+    assert_eq!(initial["confirmed_at"], saved.trim());
+    assert_eq!(initial["color_scheme_id"], 6);
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=1",
+    );
+    api(
+        &base,
+        &path,
+        &admin,
+        "PUT",
+        Some(json!({"name":"Renamed Fixture"})),
+        200,
+    );
+    let edited = current();
+    assert_eq!(edited["name"], "Renamed Fixture");
+    assert_eq!(edited["color_scheme_id"], 6);
+    assert_eq!(initial.get("current_sign_in_at"), Some(&json!(null)));
+    assert_eq!(initial.get("last_sign_in_at"), Some(&json!(null)));
+    assert!(
+        api(&base, &path, &other, "GET", None, 200)
+            .get("confirmed_at")
+            .is_none()
+    );
+    assert!(
+        api(
+            &base,
+            "/api/v4/users?username=fixture",
+            &other,
+            "GET",
+            None,
+            200
+        )[0]
+        .get("confirmed_at")
+        .is_none()
+    );
+    // Changing the verification time of a particular email is not a new account confirmation.
+    sql(
+        &db,
+        "UPDATE accounts SET primary_email_verified_at=TIMESTAMPTZ '2022-01-02 03:04:05+02' WHERE username='fixture'",
+    );
+    assert_eq!(current()["confirmed_at"], saved.trim());
+    sql(
+        &db,
+        "UPDATE accounts SET account_confirmed_at=TIMESTAMPTZ '2024-01-02 03:04:05.123987+02' WHERE username='fixture'",
+    );
+    assert_eq!(current()["confirmed_at"], "2024-01-02T01:04:05.123Z");
+    sql(
+        &db,
+        "UPDATE accounts SET account_confirmed_at=NULL WHERE username='fixture'",
+    );
+    assert!(current().get("confirmed_at").is_none());
 }

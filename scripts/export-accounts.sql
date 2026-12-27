@@ -36,11 +36,22 @@ SELECT json_build_object(
         'bluesky', nullif(d.bluesky, ''),
         'mastodon', nullif(d.mastodon, ''),
         'github', nullif(d.github, ''),
-        'orcid', nullif(d.orcid, '')
+        'orcid', nullif(d.orcid, ''),
+        'appearance', CASE u.layout
+            WHEN 0 THEN jsonb_build_object('layout', 'fixed')
+            WHEN 1 THEN jsonb_build_object('layout', 'fluid')
+        END,
+        'achievements_enabled', p.achievements_enabled,
+        'text_editor', CASE p.text_editor_type
+            WHEN 0 THEN 'not_set'
+            WHEN 1 THEN 'plain_text_editor'
+            WHEN 2 THEN 'rich_text_editor'
+        END
     ))
 )
 FROM users u
 LEFT JOIN user_details d ON d.user_id = u.id
+LEFT JOIN user_preferences p ON p.user_id = u.id
 WHERE (:'username' = '' OR u.username = :'username')
 ORDER BY u.id;
 

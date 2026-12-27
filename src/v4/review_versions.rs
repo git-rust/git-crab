@@ -163,15 +163,14 @@ pub(super) async fn list(
             .fetch_one(&mut *tx)
             .await
             .map_err(internal)?;
-    let rows: Vec<Version> = sqlx::query_as(&format!(
-        "{VERSION} ORDER BY v.created_at DESC,v.id DESC LIMIT $2 OFFSET $3"
-    ))
-    .bind(review)
-    .bind(i64::from(page.size))
-    .bind(page.offset() as i64)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(internal)?;
+    const ORDER: &str = include_str!("../reviews/version_order.sql");
+    let rows: Vec<Version> = sqlx::query_as(&format!("{VERSION} {ORDER} LIMIT $2 OFFSET $3"))
+        .bind(review)
+        .bind(i64::from(page.size))
+        .bind(page.offset() as i64)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     let mut versions = Vec::with_capacity(rows.len());
     for row in rows {

@@ -79,26 +79,30 @@ def main():
     mode.add_argument("--inventory", action="store_true", help="Export the static catalog without results")
     mode.add_argument("--candidate", type=Path, metavar="RECORD", help="Require a separate lab receipt")
     parser.add_argument("--evaluator", type=Path, help="Trusted local E8 executable for --candidate")
+    parser.add_argument("--access-log", type=Path, help="Private ce-access.yml comparison step output for --candidate")
     args = parser.parse_args()
     if bool(args.candidate) != bool(args.evaluator):
         parser.error("--candidate and --evaluator must be used together")
+    if args.access_log and not args.candidate:
+        parser.error("--access-log requires --candidate")
     import candidate
 
     fixtures = Path(__file__).resolve().parents[2] / "tests/fixtures/ce-19.6.2"
     try:
         ids = catalogs(fixtures)
         if args.candidate:
-            result = candidate.evaluate(args.report, args.candidate, args.evaluator, rows, ids)
+            result = candidate.evaluate(args.report, args.candidate, args.evaluator, rows, ids, access_log=args.access_log)
             print(json.dumps(result, sort_keys=True))
             return 0 if result["verdict"] == "GO" else 1
         report = json.loads(args.report.read_bytes(), object_pairs_hook=candidate.unique)
         if args.inventory != (report.get("kind") == "inventory"):
             raise ValueError("use --inventory only with an inventory export")
         results = list(rows(report["coverage"], ids))
-    except (OSError, KeyError, TypeError, ValueError, AttributeError, subprocess.SubprocessError) as error:
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError, subprocess.SubprocessError) as error:
         if args.candidate:
             # Paths, client output and malformed evidence may contain private data.
-            print(json.dumps({"verdict": "NO-GO", "reason": "invalid or incomplete candidate evidence"}))
+            print(json.dumps({**candidate.SUMMARY, "verdict": "NO-GO",
+                              "reason": "invalid or incomplete candidate evidence"}))
             return 2
         sys.exit(f"Invalid exchange inventory: {error}")
     output = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")

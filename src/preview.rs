@@ -27,10 +27,14 @@ pub(crate) async fn isolate_sequences(
     tx: &mut PgConnection,
     tables: &[&'static str],
 ) -> Result<()> {
+    // Issue imports write ordinary notes before design notes. Keep the same lock
+    // order and exclude both writers before sampling their shared sequence.
     for table in tables {
         sqlx::query(&format!("LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE"))
             .execute(&mut *tx)
             .await?;
+    }
+    for table in tables {
         let sequences: Vec<String> = sqlx::query_scalar(
             "SELECT s.oid::regclass::text FROM pg_depend d
              JOIN pg_class s ON s.oid=d.objid AND s.relkind='S'

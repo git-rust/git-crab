@@ -177,7 +177,9 @@ pub(super) fn web_url(app: &App, kind: &str, path: &str) -> String {
 }
 impl Namespace {
     pub(super) fn can_push_initial_commit(&self) -> bool {
-        !self.archived && !self.pending_deletion && self.access_level >= 30
+        !self.archived
+            && !self.pending_deletion
+            && self.access_level >= i32::from(crate::access::Permission::Maintain.level())
     }
 
     fn json(&self, app: &App) -> Value {
@@ -718,8 +720,9 @@ async fn create(
         .map_err(internal)?;
     }
     let group = lookup(&mut tx, &actor, &id.to_string(), true).await?;
+    let response = shares::detail(&app, &mut tx, &actor, &group).await?;
     tx.commit().await.map_err(internal)?;
-    Ok((StatusCode::CREATED, Json(group.json(&app))))
+    Ok((StatusCode::CREATED, response))
 }
 async fn edit(
     State(app): State<App>,
@@ -837,6 +840,7 @@ pub(super) struct Member {
     public_email: Option<String>,
     access_level: i32,
     state: String,
+    locked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     created_at: Option<String>,
     expires_at: Option<chrono::NaiveDate>,
@@ -853,7 +857,8 @@ fn member_email() -> &'static str {
 fn member_select(all: bool) -> String {
     format!(
         "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u.username) AS name,
-         {} AS public_email,g.access_level,'active'::text AS state,{}",
+         {} AS public_email,g.access_level,'active'::text AS state,
+         coalesce(u.login_locked_until>statement_timestamp(),false) AS locked,{}",
         member_email(),
         member_dates(all)
     )

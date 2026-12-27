@@ -92,7 +92,17 @@ function signatures(response, kind) {
       if (!arg.name || args.has(arg.name) || !Object.hasOwn(arg, 'defaultValue')) {
         throw new Error('Invalid root argument');
       }
-      args.set(arg.name, { ...typeRef(arg.type), default: arg.defaultValue });
+      const signature = { ...typeRef(arg.type), default: arg.defaultValue };
+      // Archived captures predate these two fields. Unknown does not mean false.
+      if (Object.hasOwn(arg, 'isDeprecated') || Object.hasOwn(arg, 'deprecationReason')) {
+        if (typeof arg.isDeprecated !== 'boolean'
+          || (arg.deprecationReason !== null && typeof arg.deprecationReason !== 'string')) {
+          throw new Error('Invalid argument deprecation');
+        }
+        signature.deprecated = arg.isDeprecated;
+        signature.reason = arg.deprecationReason;
+      }
+      args.set(arg.name, signature);
     }
     fields.set(field.name, {
       ...typeRef(field.type), deprecated: field.isDeprecated, reason: field.deprecationReason,
@@ -136,6 +146,10 @@ function rootDiff(ce, forge) {
         else {
           compareType(a, b, arg + '.');
           if (a.default !== b.default) differences.push(arg + '.default');
+          if (a.deprecated !== undefined && b.deprecated !== undefined
+              && (a.deprecated !== b.deprecated || a.reason !== b.reason)) {
+            differences.push(arg + '.deprecation');
+          }
         }
       }
       if (!differences.length) sizes.matched++;
@@ -249,16 +263,39 @@ function operationLoader(gql, upstream) {
 function browserOperations(gql, upstream) {
   const { browser } = require('../fixtures/ce-19.6.2/ce-graphql-19.6.2.json');
   const read = operationLoader(gql, upstream);
-  return browser.observed_operations.map((row) => {
+  const queries = browser.observed_operations.map((row) => {
     if (row.kind !== 'query') throw new Error('Expected a read-only operation: ' + row.name);
     return read(row);
   });
+  verifyBrowserPagination(gql, queries);
+  return queries;
 }
 
 const SIDEBAR = {
   source: FRONTEND + '/sidebar/queries/update_merge_request_subscription.mutation.graphql',
   name: 'mergeRequestSetSubscription', kind: 'mutation',
 };
+
+// Only these pinned browser queries select pageInfo, including through fragments.
+// A selection of nodes alone cannot produce a page in the Rust capture.
+const PAGINATED_QUERIES = new Set([
+  'getProjectMergeRequests', 'getCommitList', 'projectWorkItemAwardEmojis', 'workItemNotesByIid',
+  'workItemTreeQuery', 'savedViews', 'getPaginatedTree',
+]);
+
+function verifyBrowserPagination(gql, queries) {
+  const selected = new Set();
+  // Inspect only the server document and its reachable fragments. The Rust
+  // observer reads the response key, which can differ from the field name.
+  for (const { name, query } of queries) {
+    gql.visit(gql.parse(query), {
+      Field(node) {
+        if ((node.alias ?? node.name).value === 'pageInfo') selected.add(name);
+      },
+    });
+  }
+  if (!isDeepStrictEqual(selected, PAGINATED_QUERIES)) throw new Error('Unexpected browser pageInfo selections');
+}
 
 function pairedDocuments(gql, upstream) {
   return [...browserOperations(gql, upstream), operationLoader(gql, upstream)(SIDEBAR)];
@@ -307,12 +344,14 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
         const roots = expected[op.name];
         const revoked = role === 'revoked';
         const missing = side === 'ce' && op.name === 'projectGenerateDescriptionPermissions';
+        const preferences = op.name === 'getUserWorkItemsPreferences';
         const flag = row.result?.data?.gitpodEnabled;
         const data = missing ? null : Object.fromEntries(roots.map((root) => {
           if (root === 'gitpodEnabled') return [root, flag];
           return [root, revoked && root !== 'currentUser' ? 'null' : 'present'];
         }));
         const error = missing ? 'ce_missing_field'
+          : revoked && preferences ? 'preferences_denied'
           : revoked && roots.includes('workItem') ? 'denied' : null;
         if (row.result?.error !== error || !isDeepStrictEqual(row.result.data, data)
           || (roots.includes('gitpodEnabled') && !['enabled', 'disabled'].includes(flag))
@@ -322,7 +361,8 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
             'missing_data', 'wrong_selection', 'wrong_visibility', 'pagination_contract'];
           return invalid(reasons.includes(row.result?.error) ? row.result.error : 'response_contract');
         }
-        if (row.result.pagination.length && (missing || roots.every((root) => data[root] !== 'present'))) {
+        if (row.result.pagination.length
+          && (!PAGINATED_QUERIES.has(op.name) || roots.every((root) => data[root] !== 'present'))) {
           return invalid('pagination_contract');
         }
         for (const page of row.result.pagination) {
@@ -333,6 +373,16 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
               ? value !== null && !(Number.isSafeInteger(value) && value >= 0)
               : !['hasNextPage', 'hasPreviousPage', 'startCursor', 'endCursor'].includes(field)
                 || typeof value !== 'boolean')) {
+            return invalid('pagination_contract');
+          }
+        }
+        // The discussions connection is nullable. When present it selects one
+        // non-null PageInfo, all four flags and nodes with first: $pageSize (15).
+        if (op.name === 'workItemNotesByIid' && row.result.pagination.length) {
+          const [page] = row.result.pagination;
+          if (row.result.pagination.length !== 1 || !page || page.nodes > 15
+            || !isDeepStrictEqual(Object.keys(page).sort(),
+              ['endCursor', 'hasNextPage', 'hasPreviousPage', 'nodes', 'startCursor'])) {
             return invalid('pagination_contract');
           }
         }
@@ -383,8 +433,18 @@ function pairedSchemas(gql, docs, ce, forge) {
     const candidate = gql.validate(target, doc);
     const known = name === 'projectGenerateDescriptionPermissions' && errors.length === 1
       && errors[0].message.startsWith('Cannot query field "generateDescription" on type "ProjectPermissions".');
-    return { name, ce: known ? 'known_ce_missing_field' : errors.length ? 'invalid' : 'valid',
+    const result = { name, ce: known ? 'known_ce_missing_field' : errors.length ? 'invalid' : 'valid',
       forge: candidate.length ? 'invalid' : 'valid' };
+    // Two direct selections reuse the same User fragment. Keep the document
+    // invalid and identify only this exact GraphQL.js 16.11 conflict.
+    if (name === 'workspaceAutocompleteUsersSearch' && !candidate.length && errors.length === 2
+      && errors.every(({ message, nodes }) => message.startsWith('Fields "compositeIdentityEnforced" conflict '
+        + 'because they return conflicting types "Boolean!" and "Boolean".')
+        && nodes?.length === 2 && nodes.every((node) => node.name?.value === 'compositeIdentityEnforced'))
+      && errors[0].nodes[0] !== errors[1].nodes[0] && errors[0].nodes[1] === errors[1].nodes[1]) {
+      result.ce_reason = 'autocomplete_identity_nullability';
+    }
+    return result;
   });
   return { upstream: PIN, bundle_sha256: digest(JSON.stringify(docs) + '\n'),
     roots: diff, operations, documents_validated: { ce: operations.length, forge: operations.length },
@@ -776,7 +836,7 @@ function inventory(gql, ts, compiler, upstream, target, ceIntrospection, browser
   };
 }
 
-module.exports = { operationLoader, rootDiff, compareResponses, pairedSchemas };
+module.exports = { operationLoader, rootDiff, compareResponses, pairedSchemas, verifyBrowserPagination };
 if (require.main !== module) return;
 
 const args = parseArgs({ options: {

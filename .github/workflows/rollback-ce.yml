@@ -24,6 +24,9 @@ jobs:
           persist-credentials: false
       - name: Reject incomplete or unpinned test results
         run: python3 deploy/test-rollback-evidence.py
+      - uses: ./.github/actions/server-cache
+        with:
+          graph: integration
       - name: Prepare the locked test binary
         run: cargo test --locked --test server --no-run
       - name: Rehearse on a fresh isolated CE instance
