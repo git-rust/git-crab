@@ -253,7 +253,8 @@ The [registry client](../e7/registry.sh) also waits for its peer before
 each publish, download, push and pull. Each client records `start_us` and
 a duration to the nearest microsecond on the same host clock. During both
 warm-up and load, neither client may start the next operation before
-both previous operations finish. For the load window, the evaluator counts
+both previous operations finish. Each load must follow its warm-up, and
+round B must start after round A finishes. For the load window, the evaluator counts
 the time from the first start to the last finish, including waits between
 pairs. Operation latency and throughput still exclude the waits. Repeat
 the measurement if a wall clock adjustment invalidates the sequence.

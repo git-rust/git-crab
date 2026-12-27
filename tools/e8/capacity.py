@@ -197,16 +197,15 @@ def check_registry_traffic(services, prefix, image_bytes):
                 f"{prefix} proxy {key} below combined package and OCI traffic")
 
 
-def registry_span_ms(timings):
+def registry_interval_us(timings, end):
     # Both clients read the same host clock. Each barrier releases only
     # after both clients have recorded the preceding operation.
     start = min(rows[0][0] for rows in timings)
-    end = start
     for pair in zip(*timings, strict=True):
         require(all(begin >= end and elapsed > 0 for begin, elapsed in pair),
                 "invalid or overlapping registry samples")
         end = max(begin + elapsed for begin, elapsed in pair)
-    return (end - start) / 1000
+    return start, end
 
 
 def check_registry(source):
@@ -215,6 +214,8 @@ def check_registry(source):
     ops = ("registry.oci.push", "registry.oci.pull")
     sequence = [*generic, *ops]
     registry_ms = {}
+    # The four series run sequentially on the same host.
+    end = 0
     for label in "AB":
         for stage in ("warm", "load"):
             expected = counts(stage)
@@ -240,12 +241,12 @@ def check_registry(source):
                 timings.append([(number(row.get("start_us"), minimum=1, integer=True), micros(row.get("ms")))
                                 for row in steps])
             require(images["ce"] == images["forge"], f"{label}.{stage} different OCI image sizes")
-            elapsed = registry_span_ms(timings)
+            start, end = registry_interval_us(timings, end)
             if stage == "load":
                 for side in SIDES:
                     services = source["rounds"][label]["resources"]["load"][side]["services"]
                     check_registry_traffic(services, f"{label}.load.{side}", sum(images[side]))
-                registry_ms[label] = elapsed
+                registry_ms[label] = (end - start) / 1000
     return registry_ms
 
 

@@ -386,6 +386,21 @@ class Evidence(unittest.TestCase):
             values[0] = "0" * 64
         self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
 
+    def test_restored_round_cannot_reuse_the_first_registry_timeline(self):
+        self.attach_capacity()
+        rounds = self.raw["rounds"]
+        for side in candidate.SIDES:
+            for stage in ("warm", "load"):
+                before = rounds["A"]["raw"][side][stage]
+                after = rounds["B"]["raw"][side][stage]
+                for original, restored in zip(before, after, strict=True):
+                    if original["op"].startswith("registry."):
+                        restored["start_us"] = original["start_us"]
+        self.bind_input()
+        result = self.evaluate_receipt()
+        self.assertEqual(result["capacity"], "unverified")
+        self.assertEqual(result["verdict"], "NO-GO")
+
     def test_changed_raw_queue_needs_independent_verification(self):
         self.attach_capacity()
         rows = self.raw["rounds"]["B"]["raw"]["forge"]["load"]
