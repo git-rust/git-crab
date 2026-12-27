@@ -18,12 +18,14 @@ if [[ $mode == import && ! -e review-map && $(api "$role" GET "$path" |jq length
     jq '{title,description,source_branch,target_branch,remove_source_branch,squash}' <<<"$review" |api "$role" POST "$path" --json @- |
         jq -ce '{kind:"merge_requests",target:.id,project_id,iid}' >> estimate-created
 fi
+# These checkpoints store MR descriptions as text and POST sends even an empty string.
 mapping=$(api "$role" GET "$path/$iid" | jq -cse --argjson r "$review" --argjson pid "$pid" \
     'select(length==1) | .[0] |
      select(.project_id==$pid and .iid==$r.iid and (.id|type)=="number" and .id>0 and
       .author.username==$r.author and .state=="opened" and .title==$r.title and
       .force_remove_source_branch==$r.remove_source_branch and .squash==$r.squash and
-      .source_branch==$r.source_branch and .target_branch==$r.target_branch and (.description//"")==($r.description//""))
+      .source_branch==$r.source_branch and .target_branch==$r.target_branch and
+      ($r.description|type)=="string" and .description==$r.description)
       | {iid,target:.id,source:$r.id,project_id}')
 # Check against the original ID before estimates or notes can change. A
 # failed comparison must leave the original receipt available for diagnosis.
