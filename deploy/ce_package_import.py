@@ -29,8 +29,8 @@ USER = "/api/v4/user"
 def baseline():
     for case in ("run_migration::stores::restored_files_follow_renames_and_revocation_and_upload_replay_checks_chunks",
                  "import_npm_packages::imports_npm_versions_with_verified_tarballs_and_tags"):
-        output = run("cargo", "test", "--offline", "--locked", "--test", "server", "--", "--ignored",
-                     "--exact", case, timeout=600)
+        output = run("cargo", "test", "--offline", "--locked", "--package", "forge-server", "--test", "server",
+                     "--", "--ignored", "--exact", case, timeout=600)
         summaries = re.findall(r"^test result: .*", output, re.M)
         require(len(summaries) == 1 and summaries[0].startswith(
             "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))

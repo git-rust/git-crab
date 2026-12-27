@@ -281,6 +281,15 @@ class ImportEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             trial.check_planning(row | {"milestone_id": 32}, issue, label)
 
+    def test_native_test_selects_only_the_candidate_package(self):
+        with tempfile.TemporaryDirectory() as work, patch("builtins.print"), \
+                patch.object(trial, "run", side_effect=[next(iter(trial.ACCOUNT_PASS)), ""]) as run:
+            with self.assertRaises(ValueError):
+                trial.target(Path(work), {})
+            self.assertEqual(run.call_args.args, (
+                "cargo", "test", "--offline", "--locked", "--package", "forge-server", "--test", "server",
+                "--", "--ignored", "--exact", trial.CASE, "--nocapture"))
+
     def test_blocker_or_untrusted_output_never_yields_credit(self):
         with tempfile.TemporaryDirectory() as work:
             snapshot = Path(work)

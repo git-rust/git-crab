@@ -381,8 +381,8 @@ def target(directory, private):
     require(result.strip() in ACCOUNT_PASS)
     stage("gitcrab.accounts", 1)
     env["FORGE_TEST_CE_IMPORT"] = str(directory)
-    result = run("cargo", "test", "--offline", "--locked", "--test", "server", "--", "--ignored",
-                 "--exact", CASE, "--nocapture", env=env, timeout=600)
+    result = run("cargo", "test", "--offline", "--locked", "--package", "forge-server", "--test", "server",
+                 "--", "--ignored", "--exact", CASE, "--nocapture", env=env, timeout=600)
     report = evidence(result)
     report["tagged_control"] = control.target(directory, env, BINARY)
     return report
