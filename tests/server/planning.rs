@@ -382,6 +382,71 @@ fn work_item_updates_assign_and_clear_project_and_group_milestones() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_request_iids_filter_before_pagination() {
+    fixture(|api, outsider, group, project| {
+        let list = format!("{project}/merge_requests");
+        let create = |branch: &str| {
+            api.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":branch, "start_branch":"main", "commit_message":branch,
+                    "actions":[{"action":"create","file_path":"topic.txt","content":branch}]
+                }),
+            );
+            api.post(
+                &list,
+                json!({"title":branch,"source_branch":branch,"target_branch":"main"}),
+            )
+        };
+        let first = create("first");
+        create("middle");
+        let last = create("last");
+        let (a, b) = (&first["iid"], &last["iid"]);
+        api.put(&format!("{list}/{b}"), json!({"state_event":"close"}));
+
+        let path = format!("{list}?iids%5B%5D={a}&iids%5B%5D={b}&per_page=1&view=simple");
+        outsider.expect("GET", &path, None, 404);
+        let (headers, body) = read(api, &path, 200);
+        assert_eq!(header_value(&headers, "x-total"), Some("2"));
+        assert_eq!(header_value(&headers, "x-total-pages"), Some("2"));
+        assert_eq!(header_value(&headers, "x-next-page"), Some("2"));
+        let page: Vec<Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0]["id"], last["id"]);
+        assert_eq!(page[0]["state"], "closed");
+        assert!(page[0].get("author").is_none());
+
+        let next = header_value(&headers, "link")
+            .unwrap()
+            .split(", ")
+            .find_map(|s| s.strip_suffix(">; rel=\"next\""))
+            .unwrap()
+            .strip_prefix('<')
+            .unwrap()
+            .strip_prefix(api.base)
+            .unwrap();
+        let (headers, body) = read(api, next, 200);
+        assert_eq!(header_value(&headers, "x-total"), Some("2"));
+        assert_eq!(header_value(&headers, "x-prev-page"), Some("1"));
+        let page: Vec<Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0]["id"], first["id"]);
+        assert_eq!(page[0]["state"], "opened");
+
+        let opened = api.get(&format!("{list}?iids={a},{b},{a}&state=opened"));
+        assert_eq!(opened.as_array().unwrap().len(), 1);
+        assert_eq!(opened[0]["id"], first["id"]);
+        assert_eq!(api.get(&format!("{list}?iids%5B%5D=99999")), json!([]));
+        assert_eq!(api.get(&list).as_array().unwrap().len(), 3);
+        for scope in [group, "/api/v4"] {
+            let other = format!("{scope}/merge_requests?scope=all&iids%5B%5D={a}");
+            assert_eq!(api.get(&other).as_array().unwrap().len(), 3);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_simple_view_is_scoped_to_the_three_collections() {
     fixture(|api, outsider, group, project| {
         let commit = api.post(
