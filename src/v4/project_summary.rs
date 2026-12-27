@@ -12,6 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use chrono::{DateTime, Utc};
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -47,6 +48,8 @@ pub(super) fn topics(input: Vec<String>) -> WebResult<Vec<String>> {
 #[derive(sqlx::FromRow)]
 struct Meta {
     description: Option<String>,
+    group_notification_source_level: Option<i32>,
+    group_notification_level: Option<String>,
     issues_access_level: super::ci_visibility::Level,
     open_issues_count: Option<i64>,
     wiki_level: super::wiki::Level,
@@ -58,7 +61,7 @@ struct Meta {
     packages_enabled: bool,
     package_registry_level: crate::package_policy::Level,
     container_expiration_policy: Option<Value>,
-    project_notification_level: Option<i32>,
+    project_notification_level: String,
     container_registry_access_level: super::ci_visibility::Level,
     pipeline_variable_role: crate::ci::OverrideRole,
     ci_allow_fork_pipelines_to_run_in_parent_project: bool,
@@ -79,6 +82,19 @@ struct Meta {
     last_activity_at: DateTime<Utc>,
     star_count: i64,
     forks_count: i64,
+}
+
+// Match CE's NotificationSetting.levels for the membership source.
+fn notification_level(level: &str) -> Value {
+    match level {
+        "disabled" => json!(0),
+        "participating" => json!(1),
+        "watch" => json!(2),
+        "global" => json!(3),
+        "mention" => json!(4),
+        "custom" => json!(5),
+        _ => Value::Null,
+    }
 }
 
 impl Meta {
@@ -160,9 +176,9 @@ pub(super) async fn page(
         p.issues_access_level,coalesce(p.lfs_enabled,n.lfs_enabled) AS lfs_enabled,
         CASE WHEN $2<>'' THEN forge_project_open_issues_count(p.id,$2) END AS open_issues_count,
         CASE WHEN NOT p.description_is_null THEN p.description END AS description,
-        CASE coalesce(notifications.level,'global')
-            WHEN 'disabled' THEN 0 WHEN 'participating' THEN 1 WHEN 'watch' THEN 2
-            WHEN 'global' THEN 3 WHEN 'mention' THEN 4 WHEN 'custom' THEN 5 END AS project_notification_level,
+        group_preference.access_level AS group_notification_source_level,
+        group_preference.level AS group_notification_level,
+        coalesce(notifications.level,'global') AS project_notification_level,
         (SELECT count(*) FROM project_stars s WHERE s.project_id=p.id) AS star_count,
         (SELECT count(*) FROM project_forks f JOIN forge_readable_projects($2) child ON child.id=f.project_id
          WHERE f.parent_id=p.id) AS forks_count,
@@ -171,12 +187,23 @@ pub(super) async fn page(
         p.keep_latest_artifact AND (SELECT keep_latest_artifact FROM ci_artifact_settings WHERE singleton) AS keep_latest_artifact,
         coalesce(reg.settings || jsonb_build_object('next_run_at',reg.next_run_at), receipt.container_expiration_policy) AS container_expiration_policy
         FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+        LEFT JOIN LATERAL (
+            SELECT gm.access_level,coalesce(pref.level,'global') AS level
+            FROM group_members gm LEFT JOIN account_scoped_notification_settings pref
+              ON pref.username=gm.username AND pref.namespace_id=gm.namespace_id AND pref.project_id IS NULL
+            WHERE NOT $3 AND $2<>'' AND n.kind='group' AND gm.username=$2
+              AND gm.namespace_id=ANY(n.traversal_ids) AND forge_membership_active(gm.expires_at)
+            -- CE selects one strongest grant. Break ties like the members API.
+            ORDER BY gm.access_level DESC,(gm.namespace_id=n.id) DESC,
+                     gm.expires_at DESC NULLS FIRST,gm.created_at,gm.namespace_id
+            LIMIT 1
+        ) group_preference ON true
         LEFT JOIN account_scoped_notification_settings notifications ON notifications.username=$2
             AND notifications.project_id=p.id AND notifications.namespace_id IS NULL
         LEFT JOIN gitlab_project_policy_imports receipt ON receipt.target_project=p.id
         LEFT JOIN container_registry_expiration_policies reg ON reg.project_id=p.id
         WHERE p.id=ANY($1)")
-        .bind(&ids).bind(viewer).fetch_all(&app.db).await.map_err(internal)?;
+        .bind(&ids).bind(viewer).bind(simple).fetch_all(&app.db).await.map_err(internal)?;
     let mut by_id: HashMap<_, _> = metadata.into_iter().map(|m| (m.id, m)).collect();
     let mut shares = if simple || ids.is_empty() {
         HashMap::new()
@@ -184,13 +211,18 @@ pub(super) async fn page(
         super::project_shares::visible(app, viewer, &ids).await?
     };
     let mut rows = Vec::with_capacity(projects.len());
+    let mut guests = Vec::new();
     for p in projects {
         let mut row = p.json(app);
         let meta = by_id.remove(&p.id).ok_or_else(missing)?;
         if !simple {
             if p.code_visible() {
                 let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
-                row["empty_repo"] = json!(!repo.has_visible_refs().await?);
+                let empty = !repo.has_visible_refs().await?;
+                row["empty_repo"] = json!(empty);
+                if empty {
+                    row["readme_url"] = Value::Null;
+                }
             }
             row["shared_with_groups"] = shares.remove(&p.id).unwrap_or_else(|| json!([]));
             row["lfs_enabled"] = json!(meta.lfs_enabled);
@@ -201,6 +233,8 @@ pub(super) async fn page(
             row["wiki_access_level"] = json!(meta.wiki_level);
             row["pages_access_level"] = json!(meta.pages_access_level);
             if !viewer.is_empty() {
+                // Project and fork initialization pin SHA-1, and repository imports require it.
+                row["repository_object_format"] = json!("sha1");
                 row["updated_at"] = Value::String(
                     meta.updated_at
                         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -215,15 +249,30 @@ pub(super) async fn page(
             row["snippets_access_level"] = json!(meta.snippets_level);
             if !viewer.is_empty() {
                 row["releases_access_level"] = json!(meta.releases_access_level);
+                // A shared grant may not have a matching namespace membership.
+                if let Some(level) = meta.group_notification_level.as_deref()
+                    && p.group_level.is_some()
+                    && p.group_level == meta.group_notification_source_level
+                {
+                    row["permissions"]["group_access"]["notification_level"] =
+                        notification_level(level);
+                }
                 if p.direct_level.is_some() {
                     row["permissions"]["project_access"]["notification_level"] =
-                        json!(meta.project_notification_level);
+                        notification_level(&meta.project_notification_level);
                 }
             }
             if !viewer.is_empty()
                 && let Some(level) = meta.repository_access_level
             {
                 row["repository_access_level"] = json!(level);
+                if level == super::ci_visibility::Level::Enabled
+                    && !p.code_visible()
+                    && p.visibility == "private"
+                    && p.direct_level.max(p.group_level) == Some(10)
+                {
+                    guests.push((rows.len(), p.id));
+                }
             }
             if !viewer.is_empty()
                 && let Some((public_jobs, builds_access_level)) =
@@ -231,15 +280,42 @@ pub(super) async fn page(
             {
                 row["public_jobs"] = json!(public_jobs);
                 row["builds_access_level"] = json!(builds_access_level);
+                // Feature availability is distinct from permission to read individual jobs.
+                let jobs_enabled = match builds_access_level {
+                    super::ci_visibility::Level::Disabled => false,
+                    super::ci_visibility::Level::Private => p
+                        .direct_level
+                        .max(p.group_level)
+                        .is_some_and(|level| level >= 10),
+                    super::ci_visibility::Level::Enabled => true,
+                };
+                row["jobs_enabled"] = json!(jobs_enabled);
             }
-            if !viewer.is_empty()
-                && let Some(level) = meta.merge_requests_access_level
-            {
-                row["merge_requests_access_level"] = json!(level);
-                row["merge_requests_enabled"] = json!(super::merge_request_access::permits(
-                    level,
-                    p.direct_level.max(p.group_level)
-                ));
+            if !viewer.is_empty() {
+                let api = format!("{}api/v4/projects/{}", app.origin, p.api_id);
+                // Only advertise project routes served by this REST API.
+                let mut links = json!({
+                    "self": api,
+                    "repo_branches": format!("{api}/repository/branches"),
+                    "labels": format!("{api}/labels"),
+                    "events": format!("{api}/events"),
+                    "members": format!("{api}/members"),
+                });
+                if meta.open_issues_count.is_some() {
+                    links["issues"] = json!(format!("{api}/issues"));
+                }
+                if let Some(level) = meta.merge_requests_access_level {
+                    let enabled = super::merge_request_access::permits(
+                        level,
+                        p.direct_level.max(p.group_level),
+                    );
+                    row["merge_requests_access_level"] = json!(level);
+                    row["merge_requests_enabled"] = json!(enabled);
+                    if enabled {
+                        links["merge_requests"] = json!(format!("{api}/merge_requests"));
+                    }
+                }
+                row["_links"] = links;
             }
         }
         if !simple && matches!(p.role.as_str(), "owner" | "maintainer") {
@@ -248,8 +324,6 @@ pub(super) async fn page(
             row["ci_forward_deployment_enabled"] = json!(meta.ci_forward_deployment_enabled);
             row["ci_forward_deployment_rollback_allowed"] =
                 json!(meta.ci_forward_deployment_rollback_allowed);
-            row["packages_enabled"] = json!(meta.packages_enabled);
-            row["package_registry_access_level"] = json!(meta.package_registry_level);
             row["ci_pipeline_variables_minimum_override_role"] = json!(meta.pipeline_variable_role);
             row["build_timeout"] =
                 json!(meta.build_timeout.unwrap_or(crate::ci::DEFAULT_JOB_TIMEOUT));
@@ -257,6 +331,8 @@ pub(super) async fn page(
             row["keep_latest_artifact"] = json!(meta.keep_latest_artifact);
         }
         if !simple && !viewer.is_empty() {
+            row["packages_enabled"] = json!(meta.packages_enabled);
+            row["package_registry_access_level"] = json!(meta.package_registry_level);
             if let Some(policy) = &meta.container_expiration_policy {
                 row["container_expiration_policy"] = policy.clone();
             } else if app.registry_signer.is_some() {
@@ -284,6 +360,20 @@ pub(super) async fn page(
             }
         }
         rows.push(row);
+    }
+    if guests.is_empty() {
+        return Ok(rows);
+    }
+    // Limit a page to four concurrent probes. Each still takes its own transfer
+    // permit, and a failed probe omits only the marker on its row.
+    let width = app.transfers.available_permits().clamp(1, 4);
+    let mut probes = stream::iter(guests)
+        .map(|(index, id)| async move { (index, Repo::guest_empty_repo(app, id).await) })
+        .buffered(width);
+    while let Some((index, empty)) = probes.next().await {
+        if let Some(empty) = empty {
+            rows[index]["empty_repo"] = json!(empty);
+        }
     }
     Ok(rows)
 }

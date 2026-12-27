@@ -78,6 +78,8 @@ struct ExportedNote {
 pub(crate) struct Note {
     #[serde(skip)]
     pub thread: Option<SourceThread>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub individual_discussion_id: Option<String>,
     #[serde(skip)]
     pub internal: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,7 +223,7 @@ pub(crate) struct SourceThread {
     pub resolved_at: Option<DateTime<Utc>>,
     pub resolved_by: Option<Actor>,
 }
-fn source_thread(raw: &Value, users: &BTreeMap<i64, String>) -> Result<SourceThread> {
+fn discussion_id(raw: &Value) -> Result<String> {
     let id = raw["discussion_id"]
         .as_str()
         .context("missing source discussion ID")?;
@@ -229,6 +231,11 @@ fn source_thread(raw: &Value, users: &BTreeMap<i64, String>) -> Result<SourceThr
         id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid source discussion ID"
     );
+    Ok(id.to_ascii_lowercase())
+}
+
+fn source_thread(raw: &Value, users: &BTreeMap<i64, String>) -> Result<SourceThread> {
+    let id = discussion_id(raw)?;
     let resolved_at: Option<DateTime<Utc>> = serde_json::from_value(raw["resolved_at"].clone())?;
     let resolver: Option<i64> = serde_json::from_value(raw["resolved_by_id"].clone())?;
     ensure!(
@@ -236,7 +243,7 @@ fn source_thread(raw: &Value, users: &BTreeMap<i64, String>) -> Result<SourceThr
         "invalid source discussion resolution"
     );
     Ok(SourceThread {
-        id: id.to_ascii_lowercase(),
+        id,
         resolved_at,
         resolved_by: resolver.map(|id| actor(users, id)).transpose()?,
     })
@@ -319,6 +326,12 @@ pub(crate) fn notes(
             } else {
                 None
             };
+        let individual_discussion_id =
+            if diff.is_none() && thread.is_none() && !raw["discussion_id"].is_null() {
+                Some(discussion_id(&raw)?)
+            } else {
+                None
+            };
         let note: ExportedNote = serde_json::from_value(raw)?;
         ensure!(
             note.id > 0 && note_ids.insert(note.id),
@@ -330,6 +343,7 @@ pub(crate) fn notes(
             Note {
                 diff,
                 thread,
+                individual_discussion_id,
                 internal,
                 body: note.note,
                 author: actor(users, note.author_id)?,

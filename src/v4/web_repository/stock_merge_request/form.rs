@@ -642,8 +642,13 @@ pub(crate) async fn create(
     let path = format!("{owner}/{project}");
     let payload = attributes(&app, &headers, &path, &fields, None).await?;
     let input = serde_json::from_value(payload).map_err(internal)?;
-    let (_, Json(mr)) =
-        merge_requests::create(State(app), headers, Path(path), NestedInput(input)).await?;
+    let (_, Json(mr)) = merge_requests::create(
+        State(app),
+        headers,
+        Path(path),
+        merge_requests::CreateInput(input),
+    )
+    .await?;
     Ok(Redirect::to(mr["web_url"].as_str().ok_or_else(missing)?))
 }
 

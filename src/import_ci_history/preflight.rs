@@ -19,6 +19,15 @@ pub(super) struct Batch {
     pub skipped_metadata: usize,
 }
 
+// A nullable CE field can prevent decoding an entire artifact. Keep only the
+// independently readable numbers in the report, never the original JSON.
+struct ArtifactDimensions {
+    kind: Option<i64>,
+    store: Option<i64>,
+    access: Option<i64>,
+    size: Option<u64>,
+}
+
 #[derive(Default, Serialize)]
 struct Check {
     counts: BTreeMap<&'static str, usize>,
@@ -38,54 +47,83 @@ impl Check {
         }
     }
 
-    fn artifact(&mut self, file: &Artifact, directory: Option<&File>) {
-        self.count("artifacts");
-        let id = Some(file.id);
+    fn artifact_dimensions(
+        &mut self,
+        id: Option<i64>,
+        first: usize,
+        fields: ArtifactDimensions,
+    ) -> bool {
         let mut supported = true;
-        let first = self.examples.len();
-        for (ok, reason) in [
-            (file.store == 1, "unsupported_artifact_storage"),
-            (file.accessibility == 0, "unsupported_artifact_access"),
+        let limit = match fields.kind {
+            Some(1 | 4) => Some(ZIP_LIMIT as u64),
+            Some(3) => Some(TRACE_LIMIT as u64),
+            _ => None,
+        };
+        for (blocked, reason) in [
             (
-                label(&file.filename)
-                    && !file.filename.contains(['/', '\\'])
-                    && !matches!(file.filename.as_str(), "." | "..")
-                    && lower_hex(&file.sha256, 64),
-                "invalid_artifact_metadata",
-            ),
-            ((1..=4).contains(&file.kind), "unsupported_artifact_type"),
-            (
-                match file.kind {
-                    1 => file.format == Some(2),
-                    2 | 4 => file.format == Some(3),
-                    3 => matches!(file.format, None | Some(1)) && file.expires_at.is_none(),
-                    _ => true,
-                },
-                "unsupported_artifact_format_or_expiry",
+                fields.store.is_some_and(|store| store != 1),
+                "unsupported_artifact_storage",
             ),
             (
-                match file.kind {
-                    1 | 4 => file.size <= ZIP_LIMIT,
-                    3 => file.size <= TRACE_LIMIT,
-                    _ => true,
-                },
+                fields.access.is_some_and(|access| access != 0),
+                "unsupported_artifact_access",
+            ),
+            (
+                fields.kind.is_some_and(|kind| !(1..=4).contains(&kind)),
+                "unsupported_artifact_type",
+            ),
+            (
+                fields.size.zip(limit).is_some_and(|(size, max)| size > max),
                 "artifact_too_large",
             ),
         ] {
-            if !ok {
+            if blocked {
                 supported = false;
                 self.block(reason, id);
             }
         }
         for entry in &mut self.examples[first..] {
-            entry["artifact_type"] = json!(file.kind);
-            entry["store"] = json!(file.store);
-            entry["access"] = json!(file.accessibility);
-            entry["size"] = json!(file.size);
+            entry["artifact_type"] = json!(fields.kind);
+            entry["store"] = json!(fields.store);
+            entry["access"] = json!(fields.access);
+            entry["size"] = json!(fields.size);
         }
+        supported
+    }
+
+    fn artifact(&mut self, file: &Artifact, directory: Option<&File>) {
+        self.count("artifacts");
+        let id = Some(file.id);
+        let first = self.examples.len();
+        let valid = label(&file.filename)
+            && !file.filename.contains(['/', '\\'])
+            && !matches!(file.filename.as_str(), "." | "..")
+            && lower_hex(&file.sha256, 64);
+        if !valid {
+            self.block("invalid_artifact_metadata", id);
+        }
+        let format = match file.kind {
+            1 => file.format == Some(2),
+            2 | 4 => file.format == Some(3),
+            3 => matches!(file.format, None | Some(1)) && file.expires_at.is_none(),
+            _ => true,
+        };
+        if !format {
+            self.block("unsupported_artifact_format_or_expiry", id);
+        }
+        let supported = self.artifact_dimensions(
+            id,
+            first,
+            ArtifactDimensions {
+                kind: Some(file.kind),
+                store: Some(file.store),
+                access: Some(file.accessibility),
+                size: Some(file.size as u64),
+            },
+        );
         if file.kind == 2 {
             self.count("skipped_metadata");
-        } else if supported {
+        } else if supported && valid && format {
             let Some(directory) = directory else {
                 self.block("missing_artifact", id);
                 return;
@@ -149,6 +187,18 @@ impl Check {
         }
     }
 
+    fn job_kind(&mut self, id: Option<i64>, kind: &str, trigger: bool) {
+        if !matches!(kind, "Ci::Build" | "Ci::Bridge") {
+            self.block("unsupported_job_type", id);
+        }
+        if kind == "Ci::Bridge" {
+            self.count("bridges");
+        }
+        if (kind == "Ci::Bridge") != trigger {
+            self.block("missing_or_unexpected_bridge_definition", id);
+        }
+    }
+
     fn jobs(&mut self, pipeline: &Pipeline, batch: &mut Batch, preserve: bool) {
         let mut names = BTreeSet::new();
         let mut job_ids = BTreeSet::new();
@@ -165,15 +215,7 @@ impl Check {
             {
                 self.block("invalid_or_duplicate_job", id);
             }
-            if !matches!(job.kind.as_str(), "Ci::Build" | "Ci::Bridge") {
-                self.block("unsupported_job_type", id);
-            }
-            if job.kind == "Ci::Bridge" {
-                self.count("bridges");
-            }
-            if (job.kind == "Ci::Bridge") != job.trigger.is_some() {
-                self.block("missing_or_unexpected_bridge_definition", id);
-            }
+            self.job_kind(id, &job.kind, job.trigger.is_some());
             if let Some(trigger) = &job.trigger
                 && (pipeline.parent.is_some()
                     || job.runner_id.is_some()
@@ -215,18 +257,52 @@ impl Check {
         }
     }
 
+    fn origin(
+        &mut self,
+        id: Option<i64>,
+        source: Option<i64>,
+        has_mr_or_trigger: bool,
+        has_parent: bool,
+        schedule: Option<i64>,
+    ) {
+        if has_mr_or_trigger || source.is_some_and(|s| Pipeline::source_name(s).is_err()) {
+            self.block("unsupported_pipeline_source", id);
+        }
+        let Some(source) = source else { return };
+        if has_parent != (source == 12) {
+            self.block("missing_or_unexpected_parent", id);
+        }
+        if schedule.is_some() != (source == 4) || schedule.is_some_and(|id| id <= 0) {
+            self.block("missing_or_unexpected_schedule", id);
+        }
+    }
+
     // CE can supply null completion times or unfamiliar job shapes. The row
-    // remains blocked, but still inspect every independently readable artifact.
+    // remains blocked, but its source, jobs and artifacts can still be classified.
     fn malformed(&mut self, line: &[u8], directory: Option<&File>) {
         let Ok(raw) = serde_json::from_slice::<Value>(line) else {
             self.block("invalid_pipeline_json", None);
             return;
         };
-        self.block("invalid_pipeline_record", raw["id"].as_i64());
+        let id = raw["id"].as_i64();
+        self.block("invalid_pipeline_record", id);
+        self.origin(
+            id,
+            raw["source"].as_i64(),
+            !raw["merge_request_id"].is_null() || !raw["trigger_id"].is_null(),
+            !raw["parent"].is_null(),
+            raw["pipeline_schedule_id"].as_i64(),
+        );
+        if raw["status"].as_str().is_some_and(|s| !terminal(s)) {
+            self.block("nonterminal_pipeline", id);
+        }
+        if raw["jobs"].as_array().is_some_and(Vec::is_empty) {
+            self.block("missing_jobs", id);
+        }
         for job in raw["jobs"].as_array().into_iter().flatten() {
             self.count("jobs");
-            if job["type"] == "Ci::Bridge" {
-                self.count("bridges");
+            if let Some(kind) = job["type"].as_str() {
+                self.job_kind(job["id"].as_i64(), kind, !job["trigger"].is_null());
             }
             if !job["status"].as_str().is_some_and(terminal) || job["finished_at"].is_null() {
                 self.block("unsupported_job_state", job["id"].as_i64());
@@ -236,7 +312,19 @@ impl Check {
                     self.artifact(&artifact, directory);
                 } else {
                     self.count("artifacts");
-                    self.block("invalid_artifact_record", file["id"].as_i64());
+                    let id = file["id"].as_i64();
+                    let first = self.examples.len();
+                    self.block("invalid_artifact_record", id);
+                    self.artifact_dimensions(
+                        id,
+                        first,
+                        ArtifactDimensions {
+                            kind: file["type"].as_i64(),
+                            store: file["store"].as_i64(),
+                            access: file["accessibility"].as_i64(),
+                            size: file["size"].as_u64(),
+                        },
+                    );
                 }
             }
         }
@@ -254,20 +342,15 @@ impl Check {
         {
             self.block("invalid_pipeline_identity", id);
         }
-        if row.source_name().is_err() || row.merge_request_id.is_some() || row.trigger_id.is_some()
-        {
-            self.block("unsupported_pipeline_source", id);
-        }
+        self.origin(
+            id,
+            Some(row.source),
+            row.merge_request_id.is_some() || row.trigger_id.is_some(),
+            row.parent.is_some(),
+            row.pipeline_schedule_id,
+        );
         if !terminal(&row.status) {
             self.block("nonterminal_pipeline", id);
-        }
-        if row.parent.is_some() != (row.source == 12) {
-            self.block("missing_or_unexpected_parent", id);
-        }
-        if row.pipeline_schedule_id.is_some() != (row.source == 4)
-            || row.pipeline_schedule_id.is_some_and(|id| id <= 0)
-        {
-            self.block("missing_or_unexpected_schedule", id);
         }
         if !label(&row.reference)
             || !matches!(row.sha.len(), 40 | 64)
@@ -669,6 +752,40 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
 }
 
 #[test]
+fn malformed_artifacts_keep_independent_numeric_blockers_without_exposing_source_fields() {
+    let raw = json!({"id":8,"jobs":[{"id":9,"status":"success","finished_at":"2026-01-02T03:04:05Z",
+    "artifacts":[
+        {"id":11,"type":3,"store":2,"accessibility":2,"size":TRACE_LIMIT+1,
+         "filename":"private filename","sha256":null},
+        {"id":12,"type":99,"store":"private store","size":null,"accessibility":0}
+    ]}]});
+    let mut check = Check::default();
+    check.malformed(&serde_json::to_vec(&raw).unwrap(), None);
+    assert_eq!(check.counts["artifacts"], 2);
+    assert_eq!(check.blockers["invalid_artifact_record"], 2);
+    for code in [
+        "unsupported_artifact_storage",
+        "unsupported_artifact_access",
+        "artifact_too_large",
+        "unsupported_artifact_type",
+    ] {
+        assert_eq!(check.blockers.get(code), Some(&1), "{code}");
+    }
+    assert!(!check.blockers.contains_key("missing_artifact"));
+    assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+    let sample = check
+        .examples
+        .iter()
+        .find(|entry| entry["reason"] == "artifact_too_large")
+        .unwrap();
+    assert_eq!(sample["source_id"], 11);
+    assert_eq!(sample["artifact_type"], 3);
+    assert_eq!(sample["store"], 2);
+    assert_eq!(sample["access"], 2);
+    assert_eq!(sample["size"], TRACE_LIMIT + 1);
+}
+
+#[test]
 fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
     use std::{fs, io::Write};
 
@@ -745,4 +862,41 @@ fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
             );
         }
     }
+}
+
+#[test]
+fn incomplete_pipelines_keep_job_kind_and_relationship_blockers() {
+    let mut check = Check::default();
+    let records = [
+        json!({"id":1,"source":10,"merge_request_id":14,"status":"running","finished_at":null,
+               "jobs":[{"id":2,"type":"Ci::Bridge","status":"running","finished_at":null},
+                       {"id":3,"type":"private job type","status":"scheduled","finished_at":null}]}),
+        json!({"id":4,"source":12,"status":"success","finished_at":null,"jobs":[]}),
+        json!({"id":5,"source":4,"status":"success","finished_at":null,"jobs":[]}),
+    ];
+    for record in records {
+        check.malformed(&serde_json::to_vec(&record).unwrap(), None);
+    }
+    assert_eq!(check.counts["jobs"], 2);
+    assert_eq!(check.counts["bridges"], 1);
+    assert_eq!(check.blockers["invalid_pipeline_record"], 3);
+    assert_eq!(check.blockers["unsupported_job_state"], 2);
+    assert_eq!(check.blockers["missing_jobs"], 2);
+    for (code, id) in [
+        ("nonterminal_pipeline", 1),
+        ("unsupported_pipeline_source", 1),
+        ("missing_or_unexpected_bridge_definition", 2),
+        ("unsupported_job_type", 3),
+        ("missing_or_unexpected_parent", 4),
+        ("missing_or_unexpected_schedule", 5),
+    ] {
+        assert_eq!(check.blockers.get(code), Some(&1), "{code}");
+        assert!(
+            check
+                .examples
+                .iter()
+                .any(|item| item["reason"] == code && item["source_id"] == id)
+        );
+    }
+    assert!(!serde_json::to_string(&check).unwrap().contains("private"));
 }

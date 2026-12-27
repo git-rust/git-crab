@@ -75,7 +75,30 @@ branch leaves the competing update intact. Retry after inspecting both tips.
 `skip_ci=true` suppresses pipelines for this publication. An already-current
 source needs no new commit. Protected sources require both push and force-push access.
 
-- [ ] Run the [paired test](../tests/server/merge_request_versions/rebase.rs) on the pinned CE and GitCrab revisions. The route inventory records the probe only. Cold and warm CE results, fork rebases and option parity remain unverified. GitCrab rejects fork and imported-history rebases. Use a local rebase for non-linear histories or more than 256 commits.
+- [x] The [expanded paired run](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253316)
+  passed all six checkpoints on both GitLab FOSS CE 19.6.2 and
+  [GitCrab `999b3542`](https://github.com/git-rust/git-crab/commit/999b35422ac88e0462e58d0756767eac670c1443).
+  In three private projects the outsider received 404 and the owner received
+  202 with `rebase_in_progress=true`. Polling confirmed that the clean and
+  CI-enabled rebases preserved the author and file contents, produced the
+  expected tree and recorded the target as the new head's only parent and
+  the new version's base. The conflict reported a rebase error. Both the
+  conflict and all three denials preserved both branch tips and every
+  version's ID and commit references.
+- [x] With `skip_ci=false` in JSON, the original topic pipeline remained
+  and exactly one new push pipeline appeared for the rebased SHA. The
+  clean and conflicting cases used `skip_ci=true` without CI configuration,
+  as in the [earlier run](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657209051).
+  Repeat the [test](../tests/server/merge_request_versions/rebase.rs) with
+  `python3 -B deploy/ce_profiles.py rebase` in the
+  [isolated lab](../tests/compat/README.md#manual-isolated-profiles).
+- [ ] Compare CI suppression on a configured project, the default value of
+  [`skip_ci`](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/merge_requests.rb#L1034-1064),
+  query parameters and rate limits against CE. Protected sources, restarts,
+  concurrent pushes, retries, approvals and cold and warm runs still need
+  paired checks. The route inventory lists test clients only. GitCrab rejects
+  fork and imported-history rebases. Rebase non-linear histories or more
+  than 256 commits locally.
 
 ## 5. CI/CD, publishing and integrations
 

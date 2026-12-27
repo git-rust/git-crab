@@ -8,7 +8,7 @@ use crate::{
         records,
     },
     import_inventory::strict::Source,
-    import_outcomes::{Ledger, Object, Receipt, Target},
+    import_outcomes::{Action, Ledger, Object, Receipt, Target},
     v4::metadata::Kind,
 };
 use anyhow::{Result, ensure};
@@ -162,8 +162,13 @@ pub(crate) async fn reconcile(
                 .target()
                 .map(|target| (target, row.matches(&review, &title, fork))),
         });
+        const FORK_HISTORY: &str = "unsupported_fork_inline_history";
         let problem = if batch.invalid_versions.contains(&id) {
-            Some("invalid_inline_diff_history")
+            Some(if review.source_project.is_some() {
+                FORK_HISTORY
+            } else {
+                "invalid_inline_diff_history"
+            })
         } else if let Some(live) = &row
             && let Some(review_id) = live.review_id
         {
@@ -174,7 +179,18 @@ pub(crate) async fn reconcile(
         } else {
             None
         };
-        ledger.record_checked(Object::MergeRequests, id, Some(&digest), receipt, problem);
+        // A missing receipt alone would suggest retrying an unsupported import.
+        // Existing receipts still distinguish changed and locally deleted reviews.
+        if receipt.is_none() && problem == Some(FORK_HISTORY) {
+            ledger.classify(
+                Object::MergeRequests,
+                Some(id.to_string()),
+                Action::Unsupported,
+                FORK_HISTORY,
+            );
+        } else {
+            ledger.record_checked(Object::MergeRequests, id, Some(&digest), receipt, problem);
+        }
         let live = row.as_ref().map(|row| (row.target(), &row.links));
         reconcile::links(
             ledger,
@@ -279,7 +295,7 @@ async fn notes(
 ) -> Result<BTreeMap<i64, NoteRow>> {
     let rows: Vec<NoteRow> = sqlx::query_as(
         "SELECT i.source_note,i.source_review AS source_parent,c.id,c.author,c.body,c.created_at,c.updated_at,false AS internal,
-                c.thread_id,c.position,c.original_position,t.resolved_at,t.resolved_by,
+                c.thread_id,c.imported_discussion_id,c.position,c.original_position,t.resolved_at,t.resolved_by,
                 c.review_id IS NOT DISTINCT FROM r.review_id AND (c.thread_id IS NULL OR t.imported IS TRUE) AS parent_matches
          FROM gitlab_review_note_imports i
          JOIN gitlab_review_imports r USING (target_project,source_project,source_review)
