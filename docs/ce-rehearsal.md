@@ -147,6 +147,30 @@ The separate count of 656 matching signatures measures route shape.
 The paired observations had SHA-256 `be1c4d3f270fabb764eba605c50ce5be3e659390f88f6205cd367cbd70feefe5`.
 These jobs did not exercise database exchange, post-restore writes or rollback.
 
+### Isolated comparisons on 27 December
+
+Five of ten jobs passed on [GitCrab `f1b0e154`](https://github.com/git-rust/git-crab/commit/f1b0e1542192c352c360bd9986fd8534464bcaa1)
+with GitLab FOSS CE 19.6.2. Full replacement remains **NO-GO**.
+These jobs lack a two-way exchange and paired rollback on a single build.
+
+The first six jobs in the table reported GitCrab binary SHA-256
+`1cb69d4b086c9cdaacbf393a935f71e6430d3aeb377ff31a7cc60d127167117e`.
+Import and restore reported `ab449986127b1a005c6af6cde116d8ee3fe50c09f968d92824e5a8043737f92d`.
+Binary digests for Runner, native QA and design QA remain unverified here.
+
+| Job | Result | Observations |
+| --- | --- | --- |
+| [REST dispatch](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921777891) | Passed | Five probes matched across four routes. The other 1,540 routes were untested. |
+| [Git LFS](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921778198) | Passed | The paired scenario ran once per side. |
+| [README](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921778244) | Passed | Both sides passed seven browser checks. GitCrab passed six summary checks and CE passed five. |
+| [Diff](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921778180) | Passed | GitCrab and CE each passed the readiness and blob checks. |
+| [Rebase](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921778184) | Failed | GitCrab passed six of six checkpoints. CE confirmed three and stopped at `rebase.conflict`. |
+| [GraphQL](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921778138) | Failed | Of 136 response pairs, 134 matched and two showed a known missing field on CE. Schema validation passed for 67 of 67 documents on GitCrab and 66 on CE. |
+| [Import and restore](https://github.com/git-rust/git-crab/actions/runs/52044810696/job/160921777373) | Passed | All ten checks passed with no skips. |
+| [Runner](https://github.com/git-rust/git-crab/actions/runs/52044810774/job/160921777594) | Failed | The last confirmed step was `ce.receiver-allowed`. Push delivery remains unverified. |
+| [Native QA and REST schemas](https://github.com/git-rust/git-crab/actions/runs/52044810905/job/160921777876) | Failed | Each side passed four of nine QA examples and all 14 REST schema checks. |
+| [Design QA](https://github.com/git-rust/git-crab/actions/runs/52044810905/job/160921778084) | Failed | Each side verified two uploads and failed the annotation example. |
+
 ## Evidence still required
 
 A single candidate still needs both workload rounds, verified conversion in both directions, rollback with the full workload and matched resource measurements.
