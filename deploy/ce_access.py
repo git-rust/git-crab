@@ -153,10 +153,10 @@ def check_reporter(base, owner, outsider, identity, username, created_at):
         require(status in (403, 404) and profile.encode() not in data)
 
 
-def check_removed_guest(base, token, identity, scope, project):
-    require(api(base, token, API + "/user")["id"] == identity)
+def check_removed_member(base, owner, token, identity, scope, project):
     status, data = request(base, token, scope)
     require(status in (403, 404) and read_form(status, data, project) == "denied")
+    require(request(base, owner, scope + f"/members/{identity}")[0] == 404)
 
 
 def request(base, token, path, method="GET", body=None):
@@ -443,10 +443,12 @@ def observe(phase, base, env, snapshot, admin, users, replay, passwords, blocked
     require(request(base, owner, scope + f"/members/{actor}")[0] == 404)
     require(api(base, users["guest"], scope).items() >= expected_project.items())
     expire(guest)
-    check_removed_guest(base, users["guest"], guest, scope, expected_project)
-    require(request(base, owner, member)[0] == 404)
+    require(api(base, users["guest"], API + "/user")["id"] == guest)
+    check_removed_member(base, owner, users["guest"], guest, scope, expected_project)
     replay()
     check_revoked_pat(base, developer, actor, pat["token"])
+    # The expiry retry includes the Developer grant too. Check it before transfer changes visibility.
+    check_removed_member(base, owner, developer, actor, scope, expected_project)
     require(api(base, users["guest"], API + "/user")["id"] == guest)
     status, data = request(base, users["guest"], scope)
     require(status in (200, 403, 404))

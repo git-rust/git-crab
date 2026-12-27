@@ -45,6 +45,15 @@ class Access(unittest.TestCase):
                 lab.baseline(lambda *args, **kwargs: bad)
 
     def test_all_client_observations_and_unchanged_token_after_removal(self):
+        self.observe_clients()
+
+    def test_second_membership_replay_cannot_restore_developer_access(self):
+        for phase in ("converted", "restored"):
+            for grant in ("direct", "effective"):
+                with self.subTest(phase=phase, grant=grant), self.assertRaises(ValueError):
+                    self.observe_clients((phase, grant))
+
+    def observe_clients(self, returned_grant=None):
         actors = {name: name for name in lab.ACTORS[1:]} | {"anonymous": None}
         ids = {actor: n for n, actor in enumerate(actors, 1)}
         project = "/api/v4/projects/13"
@@ -128,6 +137,12 @@ class Access(unittest.TestCase):
                 return moved if "transfer" in saved else details
 
             def mock_request(base, token, path, method="GET", body=None):
+                if len(replays) == 2:
+                    if returned_grant == (phase, "direct") and path == project + f"/members/{ids['developer']}":
+                        self.assertEqual(token, "owner")
+                        return 200, json.dumps({"id": ids["developer"], "access_level": 30}).encode()
+                    if returned_grant == (phase, "effective") and token == "developer" and path == project:
+                        return 200, json.dumps(details).encode()
                 if path == "/api/v4/user" and token == "readonly":
                     self.assertIn("/api/v4/personal_access_tokens/18", removed)
                     pat_reads.append(len(replays))
@@ -669,9 +684,8 @@ class Access(unittest.TestCase):
     def test_restored_or_inconclusive_access_after_guest_removal_fails_closed(self):
         valid = {"id": 13, "path_with_namespace": lab.ROUTE, "visibility": "private"}
         for status, body in [(200, json.dumps(valid).encode()), (500, b""), (404, lab.SECRET.encode())]:
-            with patch.object(lab, "request", return_value=(status, body)), \
-                    patch.object(lab, "api", return_value={"id": 3}), self.assertRaises(ValueError):
-                lab.check_removed_guest("test", "guest", 3, "scope", valid)
+            with patch.object(lab, "request", return_value=(status, body)), self.assertRaises(ValueError):
+                lab.check_removed_member("test", "owner", "guest", 3, "scope", valid)
 
     def test_private_actor_identity_mismatch_or_wrong_target_is_rejected(self):
         with patch.object(lab, "HTTPConnection") as connector:
