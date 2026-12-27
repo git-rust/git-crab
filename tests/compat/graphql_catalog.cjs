@@ -352,6 +352,16 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
             return invalid('pagination_contract');
           }
         }
+        // The discussions connection is nullable. When present it selects one
+        // non-null PageInfo, all four flags and nodes with first: $pageSize (15).
+        if (op.name === 'workItemNotesByIid' && row.result.pagination.length) {
+          const [page] = row.result.pagination;
+          if (row.result.pagination.length !== 1 || !page || page.nodes > 15
+            || !isDeepStrictEqual(Object.keys(page).sort(),
+              ['endCursor', 'hasNextPage', 'hasPreviousPage', 'nodes', 'startCursor'])) {
+            return invalid('pagination_contract');
+          }
+        }
       }
       rows.push({ name: op.name, role, variables, result: row.result });
     }
