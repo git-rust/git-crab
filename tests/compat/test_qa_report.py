@@ -170,6 +170,31 @@ class Evidence(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 native.rspec_json(data, json.dumps(invalid).encode())
 
+    def test_browser_failures_are_independent_and_redacted_even_after_cleanup_errors(self):
+        keys = self.plan["issue-edit-close"]
+        spec = keys[0].split("[")[0]
+        examples = [{"id": key, "full_description": key, "status": "failed",
+                     "exception": {"class": "RSpec::Core::MultipleExceptionError", "backtrace": []}} for key in keys]
+        rows = [{"id": key, "class": kind, "has_frames": True, "multiple": True,
+                 "backtrace": [f"{spec}:{line}:in secret", "secret"], "message": "secret"}
+                for key, kind, line in zip(keys, ("QA::Runtime::User::InvalidCredentialsError", "secret"), (19, 67))]
+        raw = json.dumps({"examples": examples, "summary": {}}).encode()
+
+        def observed(events):
+            lines = b"\n".join(json.dumps(event).encode() for event in events)
+            data = native.rspec_json(raw, b"[]", "issue-edit-close", lines)
+            self.assertNotIn("secret", json.dumps(data))
+            self.assertEqual([x["status"] for x in data["results"]], ["failed", "failed"])
+            return data["browser_failures"]
+
+        record = observed(reversed(rows))
+        self.assertEqual((record[keys[0]]["failure_step"], record[keys[0]]["failure_kind"]),
+                         ("sign-in", "authentication"))
+        self.assertEqual((record[keys[1]]["failure_step"], record[keys[1]]["failure_kind"]),
+                         ("edit", "unknown"))
+        for invalid in (rows * 2, rows[:1], [rows[0], rows[1] | {"id": "secret"}], ["secret"]):
+            self.assertEqual(observed(invalid)[keys[0]]["failure_source"], "stock")
+
     def test_pending_observer_cannot_reclassify_a_pass_or_failure(self):
         for status in ("passed", "failed"):
             data = json.dumps({"examples": [{"id": "test", "full_description": "test", "status": status}],

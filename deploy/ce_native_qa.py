@@ -18,6 +18,7 @@ from ce_profiles import candidate
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests/compat"))
 import qa_catalog
+import qa_failures
 import qa_report
 import replacement_report as paired
 from run import PIN, REST_SCHEMAS, api, git, smoke
@@ -144,6 +145,24 @@ def capture(upstream, work, env, base):
     return {"declarations": declarations, "declaration_sources": sources, "suites": suites}
 
 
+def browser_diagnostics(target, suite, ids, qa, failures):
+    # Revalidate the private file at the public log boundary. Never relay an ID or free text.
+    if target not in qa_report.TARGETS or suite not in qa_failures.BROWSER_STEPS or not isinstance(failures, dict):
+        return
+    allowed = {
+        "failure_kind": {"unknown", *qa_failures.FAILURE_KINDS.values()},
+        "failure_step": {"unknown", *qa_failures.BROWSER_STEPS[suite].values(), *qa_failures.HOOK_STEPS.values()},
+        "failure_frame": {"spec", "hook", "other", "empty"},
+        "failure_source": {"single", "primary", "stock"},
+    }
+    for index, key in enumerate(ids, 1):
+        row = failures.get(key)
+        if (qa.get(key) == "failed" and isinstance(row, dict) and row.keys() == allowed.keys()
+                and all(isinstance(row[k], str) and row[k] in options for k, options in allowed.items())):
+            print(json.dumps({"stage": "qa.failure", "target": target, "suite": suite,
+                              "example": index, **row}), flush=True)
+
+
 def measure(target, root, source, env, report, group, base=None):
     require((target == "ce" and base and paired.loopback_origin(base)) or (target == "forge" and base is None))
     args = SimpleNamespace(ce_base=base, ce_qa_group=group, ce_qa_group_visibility=SANDBOX_VISIBILITY,
@@ -160,6 +179,7 @@ def measure(target, root, source, env, report, group, base=None):
             require(all(qa[key] == "setup_error" for key in ids))
             checksum = None
         fingerprints[suite] = checksum
+        browser_diagnostics(target, suite, ids, qa, observed.get("browser_failures"))
     report.setdefault("rspec_sha256", {})[target] = fingerprints
     return qa, schemas
 
@@ -226,6 +246,18 @@ def summarize(report, qa, schemas):
     return result, all(row["covered"] for row in [*outcomes.values(), *joined["schemas"].values()])
 
 
+def write_results(report, qa, schemas, file):
+    summary, passed = summarize(report, qa, schemas)
+    print("## Native QA and REST contracts\n\n```json", json.dumps(summary, indent=2), "```", sep="\n", file=file)
+    # Keep the existing totals line stable for readers of the step log.
+    print(json.dumps({"stage": "qa.candidate", "round": summary["round"], "candidate": summary["candidate"],
+                      "paired_qa": sum(row["covered"] for row in summary["qa"].values())}), flush=True)
+    print(json.dumps({"qa": summary["counts"], "schemas": summary["schema_counts"],
+                      "remaining_qa": len(summary["remaining_qa"]),
+                      "paired_schemas": sum(row["covered"] for row in summary["schemas"].values())}), flush=True)
+    require(passed)
+
+
 def exercise():
     os.chdir(ROOT)
     os.umask(0o077)
@@ -259,13 +291,8 @@ def exercise():
         print("Checking GitCrab schemas and native examples", flush=True)
         qa["forge"], schemas["forge"] = measure("forge", root, sources["forge"], common, report, group)
         require(trusted_revision() == revision and digest(binary) == report["candidate"]["binary_sha256"])
-        summary, passed = summarize(report, qa, schemas)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
-            print("## Native QA and REST contracts\n\n```json", json.dumps(summary, indent=2), "```", sep="\n", file=file)
-        print(json.dumps({"qa": summary["counts"], "schemas": summary["schema_counts"],
-                          "remaining_qa": len(summary["remaining_qa"]),
-                          "paired_schemas": sum(row["covered"] for row in summary["schemas"].values())}), flush=True)
-        require(passed)
+            write_results(report, qa, schemas, file)
 
 
 if __name__ == "__main__":

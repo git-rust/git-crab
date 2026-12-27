@@ -119,6 +119,30 @@ class NativeReplay(unittest.TestCase):
                         self.assertIn("Expected Bundler 4.0.19", result.stderr)
                         self.assertNotIn("never-export", result.stdout + result.stderr)
 
+    def test_browser_diagnostics_emit_only_fixed_categories_for_confirmed_failures(self):
+        key = "never-export"
+        row = dict(failure_kind="authentication", failure_step="sign-in", failure_source="single", failure_frame="spec")
+
+        def output(categories, target="ce", suite="browser", status="failed"):
+            with redirect_stdout(StringIO()) as stream:
+                replay.browser_diagnostics(target, suite, [key], {key: status}, {key: categories})
+            self.assertNotIn(key, stream.getvalue())
+            return stream.getvalue()
+
+        self.assertEqual(json.loads(output(row)), dict(stage="qa.failure", target="ce", suite="browser",
+                                                     example=1, **row))
+        for bad in (row | {"private": key}, {}, key, None):
+            self.assertFalse(output(bad))
+        for field in row:
+            for bad in (key, {}, [key], 1, None):
+                self.assertFalse(output(row | {field: bad}))
+        for status in ("passed", "pending", "skipped", "setup_error"):
+            self.assertFalse(output(row, status=status))
+        self.assertFalse(output(row, target=key))
+        self.assertFalse(output(row, suite="api"))
+        self.assertFalse(output(row, suite="repository-clone"))
+        self.assertFalse(output(row | {"failure_step": "edit"}, suite="mr-create"))
+
     def test_exact_paired_slice_and_redacted_expansion(self):
         outcome, passed = replay.summarize(*results())
         self.assertTrue(passed)
@@ -142,6 +166,34 @@ class NativeReplay(unittest.TestCase):
             self.assertEqual(output["schema_counts"]["forge"]["failed"], 1)
             self.assertEqual(output["counts"]["ce"][state], 1)
             self.assertEqual(output["counts"]["forge"][state], 0)
+
+    def test_partial_run_logs_only_verified_candidate_fields_and_paired_counts(self):
+        data = results("failed")
+        data[0]["candidate"]["run_id"] = "123a2"
+        summary = StringIO()
+        with redirect_stdout(StringIO()) as log, self.assertRaises(ValueError):
+            replay.write_results(*data, summary)
+        self.assertNotIn("never-export", log.getvalue())
+        identity, totals = map(json.loads, log.getvalue().splitlines())
+        self.assertEqual(identity, {
+            "stage": "qa.candidate", "round": "A", "paired_qa": 8,
+            "candidate": {"revision": "b" * 40, "binary_sha256": "c" * 64,
+                          "ce_revision": replay.PIN, "run_id": "123a2"},
+        })
+        saved = json.loads(summary.getvalue().split("```json\n")[1].split("```")[0])
+        self.assertEqual(identity["candidate"], saved["candidate"])
+        self.assertEqual(totals, {"qa": saved["counts"], "schemas": saved["schema_counts"],
+                                  "remaining_qa": 360, "paired_schemas": 13})
+
+    def test_invalid_candidate_never_reaches_the_job_log_or_summary(self):
+        for field in ("binary_sha256", "revision", "ce_revision", "run_id"):
+            data = results()
+            data[0]["candidate"][field] = "never-export"
+            summary = StringIO()
+            with self.subTest(field=field), redirect_stdout(StringIO()) as log, self.assertRaises(ValueError):
+                replay.write_results(*data, summary)
+            self.assertEqual(log.getvalue(), "")
+            self.assertEqual(summary.getvalue(), "")
 
     def test_each_record_must_match_the_exact_cases_under_its_suite_and_target(self):
         for mode in ("qa_native_api", "schemas"):
