@@ -253,7 +253,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         command.env("FORGE_WEBHOOK_LOCAL_ORIGINS", hook_origin);
         serve(command, root)
     };
-    {
+    let hook_id = {
         let (_app, base) = serve_with_hooks();
         let body = json!({
             "url": format!("{hook_origin}/ci-history"), "pipeline_events": true, "job_events": true
@@ -275,7 +275,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         let hook: Value = serde_json::from_str(&reply).unwrap();
         assert_eq!(hook["pipeline_events"], true);
         assert_eq!(hook["job_events"], true);
-    }
+        hook["id"].as_i64().unwrap()
+    };
 
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file("proof.txt", zip::write::SimpleFileOptions::default())
@@ -495,6 +496,30 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             report["blockers"]["invalid_pipeline_record"].as_u64(),
             partial.then_some(1)
         );
+        assert_eq!(before_import(), untouched);
+    }
+    // The export LEFT JOIN produces a null stage when the job has no
+    // matching stage in its own pipeline. Other source checks still apply.
+    let mut unlinked = push.clone();
+    unlinked["jobs"][0]["stage"] = Value::Null;
+    for (project, foreign) in [(93, false), (94, true)] {
+        unlinked["project_id"] = json!(project);
+        fs::write(&blocked, format!("{unlinked}\n")).unwrap();
+        let report = preview(&mut import(&blocked), false);
+        assert_eq!(report["blockers"]["invalid_pipeline_record"], 1);
+        assert_eq!(report["blockers"]["missing_job_stage"], 1);
+        assert_eq!(
+            report["blockers"]["wrong_source_project"].as_u64(),
+            foreign.then_some(1)
+        );
+        assert!(
+            report["examples"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| { entry["reason"] == "missing_job_stage" && entry["source_id"] == 9 })
+        );
+        refused(&mut import(&blocked));
         assert_eq!(before_import(), untouched);
     }
     // A null digest from CE must not hide the other reasons an archive cannot migrate.
@@ -879,6 +904,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         json!([{"key":"HISTORY_TEST","value":value,"variable_type":"env_var","raw":false}]);
     let mut snapshot = json!([{
         "project_id":93,"partition_id":100,"pipeline_id":11,"sha":sha,"variables":variables
+    }, {
+        "project_id":93,"partition_id":100,"pipeline_id":10,"sha":sha,"variables":variables
     }]);
     let write_variables = |row: &Value| fs::write(variable_file.path(), row.to_string()).unwrap();
     let import_variables = || {
@@ -903,7 +930,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     );
     assert_eq!(
         preview(&mut import_variables(), true)["counts"]["variable_snapshots"],
-        1
+        2
     );
     snapshot[0]["variables"][0]["value"] = json!("changed value");
     write_variables(&snapshot);
@@ -1410,6 +1437,17 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let (app, base) = serve(restored.forge(), &fresh);
     observe(&base, &restored);
 
+    // Keep a readable historical snapshot on the same ref and commit as a
+    // deliberately new pipeline. Only inspect the coordinator response.
+    let history = format!("{project}/pipelines/{root_id}/variables");
+    assert!(json_get(&base, &history, &owner) == variables);
+    assert_eq!(request(&base, &history, &["-H", &reporter_auth]).0, 403);
+    assert_eq!(request(&base, &history, &["-H", &outsider]).0, 404);
+    let hook = format!("{project}/hooks/{hook_id}");
+    assert_eq!(
+        request(&base, &hook, &["-H", &owner, "-X", "DELETE"]).0,
+        204
+    );
     let runner = post(
         &base,
         "/api/v4/user/runners",
@@ -1429,46 +1467,53 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(claim().0, 204);
     idle(&restored);
 
-    // Only now request new work in the same project, at the same commit as the tag.
-    let pipeline = post(
-        &base,
-        &format!("{project}/pipeline"),
-        json!({"ref":"fresh-job"}),
-    );
-    assert_eq!(pipeline["sha"], before);
-    assert_ne!(pipeline["id"], 81);
-    let jobs = json_get(
-        &base,
-        &format!("{project}/pipelines/{}/jobs", pipeline["id"]),
-        &owner,
-    );
-    assert_eq!(jobs.as_array().unwrap().len(), 1);
-    assert_eq!(jobs[0]["name"], "fresh");
-    let job: Value = wait_for(10, "a new CI job", || {
-        let (status, body) = claim();
-        if status == 204 {
-            return None;
-        }
-        assert_eq!(status, 201);
-        Some(serde_json::from_str(&body).unwrap())
-    });
-    assert_eq!(job["id"], jobs[0]["id"]);
-    assert_eq!(job["job_info"]["pipeline_id"], pipeline["id"]);
-    assert_eq!(job["git_info"]["sha"], before);
-    let vars = job["variables"].as_array().unwrap();
-    assert!(
-        vars.iter()
-            .any(|v| v["key"] == "CURRENT_TEST" && v["value"] == "fresh")
-    );
-    assert!(
-        !vars
-            .iter()
-            .any(|v| v["key"] == "HISTORY_TEST" || v["value"] == value)
-    );
     let check_history_absent = |text: &str| {
         assert!(!text.contains("HISTORY_TEST") && !text.contains(value));
     };
-    check_history_absent(&job.to_string());
+    // Exercise both the tag commit and the exact branch and commit of the restored parent.
+    let fresh_job = |reference: &str, expected_sha: &str, historical_id: i64| {
+        let pipeline = post(
+            &base,
+            &format!("{project}/pipeline"),
+            json!({"ref":reference}),
+        );
+        assert_eq!(pipeline["sha"], expected_sha);
+        assert_ne!(pipeline["id"], historical_id);
+        let current = format!("{project}/pipelines/{}/variables", pipeline["id"]);
+        assert!(json_get(&base, &current, &owner) == json!([]));
+        let jobs = json_get(
+            &base,
+            &format!("{project}/pipelines/{}/jobs", pipeline["id"]),
+            &owner,
+        );
+        assert_eq!(jobs.as_array().unwrap().len(), 1);
+        assert_eq!(jobs[0]["name"], "fresh");
+        let job: Value = wait_for(10, "a new CI job", || {
+            let (status, body) = claim();
+            if status == 204 {
+                return None;
+            }
+            assert_eq!(status, 201);
+            Some(serde_json::from_str(&body).unwrap())
+        });
+        assert_eq!(job["id"], jobs[0]["id"]);
+        assert_eq!(job["job_info"]["pipeline_id"], pipeline["id"]);
+        assert_eq!(job["git_info"]["sha"], expected_sha);
+        let vars = job["variables"].as_array().unwrap();
+        assert!(
+            vars.iter()
+                .any(|v| v["key"] == "CURRENT_TEST" && v["value"] == "fresh")
+        );
+        assert!(
+            !vars
+                .iter()
+                .any(|v| v["key"] == "HISTORY_TEST" || v["value"] == value)
+        );
+        check_history_absent(&job.to_string());
+        job
+    };
+    fresh_job("refs/heads/artifact-proof", sha, root_id);
+    let job = fresh_job("fresh-job", before, 81);
 
     // Write one synthetic line via the runner protocol. No script runs.
     let id = job["id"].as_i64().unwrap();

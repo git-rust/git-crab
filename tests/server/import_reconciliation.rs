@@ -260,6 +260,60 @@ const IMPORTS: [&str; 6] = [
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn strict_audit_distinguishes_null_from_empty_review_descriptions() {
+    let dir = tempfile::tempdir().unwrap();
+    let export = Export::create(dir.path());
+    let path = export.tree.join("merge_requests.ndjson");
+    let mut request: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    request["description"] = Value::Null;
+    export.write("merge_requests", std::slice::from_ref(&request));
+    for relation in IMPORTS {
+        export.import(relation);
+    }
+    export.import("merge_requests");
+    assert_eq!(
+        sql(&export.db, "SELECT description_is_null FROM reviews"),
+        "t"
+    );
+    export.passes();
+
+    // The text column and the row count stay unchanged in both cases.
+    sql(&export.db, "UPDATE reviews SET description_is_null=false");
+    assert_eq!(
+        export.problems(),
+        ["merge_requests/unexplained_outcome/changed/live_content_differs"]
+    );
+    export.import("merge_requests");
+    assert_eq!(
+        sql(&export.db, "SELECT description_is_null FROM reviews"),
+        "f"
+    );
+    sql(&export.db, "UPDATE reviews SET description_is_null=true");
+    export.passes();
+
+    request["description"] = json!("");
+    export.write("merge_requests", &[request]);
+    assert_eq!(
+        export.problems(),
+        ["merge_requests/unexplained_outcome/changed/source_changed_since_import"]
+    );
+    for preview in [true, false] {
+        let mut command = export.import_command("merge_requests");
+        if preview {
+            command.arg("--dry-run");
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("changed since import"));
+    }
+    assert_eq!(
+        sql(&export.db, "SELECT description_is_null FROM reviews"),
+        "t"
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn strict_audit_requires_an_explained_copy_of_the_source() {
     let root = tempfile::tempdir().unwrap();
     let export = Export::create(root.path());

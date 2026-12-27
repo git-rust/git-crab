@@ -184,6 +184,8 @@ struct Review {
     iid: i64,
     title: String,
     description: String,
+    #[serde(skip)]
+    description_is_null: bool,
     author: Actor,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -210,6 +212,24 @@ struct Review {
     #[serde(skip_serializing_if = "Option::is_none")]
     archive: Option<Source>,
 }
+impl Review {
+    fn receipt_fingerprint(&self) -> Result<Vec<u8>> {
+        // Old receipts used the same empty text for null and "". Give both new
+        // cases distinct receipts without changing any nonempty description.
+        if self.description.is_empty() {
+            fingerprint(&(self, self.description_is_null))
+        } else {
+            fingerprint(self)
+        }
+    }
+
+    fn matches_receipt(&self, saved: &[u8], current: &[u8]) -> Result<bool> {
+        // A legacy replay must not rewrite the live review. Strict audit
+        // independently checks the live null flag against the source.
+        Ok(saved == current || (self.description.is_empty() && saved == fingerprint(self)?))
+    }
+}
+
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     serde::de::IgnoredAny::deserialize(d)?;
     Ok(true)
@@ -314,6 +334,7 @@ fn read(
             &mut event_ids,
             &mut batch.skips,
         )?;
+        let description_is_null = row.description.is_none();
         let description = row.description.unwrap_or_default();
         records::valid_text(&row.title, 256, true)?;
         records::valid_text(&description, 65536, false)?;
@@ -417,6 +438,7 @@ fn read(
             iid: status.iid,
             title: row.title,
             description,
+            description_is_null,
             author: records::actor(users, row.author_id)?,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -762,7 +784,7 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
             (Some(import), Some(n)) => Some(import.source(&mut tx, n).await?),
             _ => None,
         };
-        let hash = fingerprint(&r)?;
+        let hash = r.receipt_fingerprint()?;
         let previous: Option<(Vec<u8>, Option<Uuid>)> = sqlx::query_as(
             "SELECT fingerprint,review_id FROM gitlab_review_imports
             WHERE target_project=$1 AND source_project=$2 AND source_review=$3",
@@ -774,7 +796,7 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         .await?;
         if let Some((old, id)) = previous {
             ensure!(
-                old == hash,
+                r.matches_receipt(&old, &hash)?,
                 "source merge request {source_id} or its user mapping changed since import"
             );
             if let Some(id) = id {
@@ -873,9 +895,11 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
             .map_err(|e| anyhow::anyhow!(e.1))?;
         let id = Uuid::new_v4();
         let inserted=sqlx::query("INSERT INTO reviews(id,project_id,author,title,description,iid,source_branch,target_branch,
-            created_at,updated_at,remove_source_branch,milestone_id,imported_state,squash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT(project_id,iid) DO NOTHING")
+            created_at,updated_at,remove_source_branch,milestone_id,imported_state,squash,description_is_null)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT(project_id,iid) DO NOTHING")
             .bind(id).bind(project).bind(r.author.username).bind(title).bind(r.description).bind(r.iid).bind(r.source_branch)
-            .bind(r.target_branch).bind(r.created_at).bind(r.updated_at).bind(r.remove_source && (foreign_repo.is_none() || r.archive.is_some())).bind(milestone).bind(r.archive.as_ref().map(|h|&h.state)).bind(r.squash.unwrap_or(r.archived_squash)).execute(&mut *tx).await?;
+            .bind(r.target_branch).bind(r.created_at).bind(r.updated_at).bind(r.remove_source && (foreign_repo.is_none() || r.archive.is_some())).bind(milestone).bind(r.archive.as_ref().map(|h|&h.state)).bind(r.squash.unwrap_or(r.archived_squash))
+            .bind(r.description_is_null).execute(&mut *tx).await?;
         ensure!(
             inserted.rows_affected() == 1,
             "target merge request !{} already exists",

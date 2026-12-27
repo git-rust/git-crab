@@ -167,11 +167,23 @@ fn preferences_result(reply: &Value, actor_id: i64, revoked: bool) -> Result<Val
     )
 }
 
+// Both the sidebar mutation and its aliased read select the global MR id.
+fn subscription_state(item: &Value, review: &Value) -> Result<bool, &'static str> {
+    let id = review["id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or("wrong_selection")?;
+    if item["id"] != format!("gid://gitlab/MergeRequest/{id}") {
+        return Err("wrong_selection");
+    }
+    item["subscribed"].as_bool().ok_or("wrong_selection")
+}
+
 fn query_result(
     name: &str,
     reply: &Value,
     baseline: &Value,
-    issue: &Value,
+    rest: &Value,
     revoked: bool,
     ce: bool,
 ) -> Result<Value, &'static str> {
@@ -224,10 +236,46 @@ fn query_result(
             _ => return Err("wrong_selection"),
         };
     }
+    let rest_id = |key: &str| {
+        rest[key]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .ok_or("wrong_selection")
+    };
+    if !revoked && name == "getProjectRootRef" {
+        let project = &data["project"];
+        let branch = rest["default_branch"].as_str().ok_or("wrong_selection")?;
+        if project["id"] != format!("gid://gitlab/Project/{}", rest_id("id")?)
+            || project["repository"]["rootRef"] != branch
+        {
+            return Err("wrong_selection");
+        }
+    }
+    if !revoked && name == "mergeRequestSubscribed" {
+        let project = &data["namespace"];
+        let subscribed = subscription_state(&project["issuable"], rest)?;
+        if project["id"] != format!("gid://gitlab/Project/{}", rest_id("project_id")?)
+            || rest["subscribed"].as_bool() != Some(subscribed)
+        {
+            return Err("wrong_selection");
+        }
+    }
+    if !revoked && name == "mergeRequestId" {
+        let project = &data["project"];
+        let review = &project["mergeRequest"];
+        // The topic branch adds one file in a single commit before the replay.
+        if project["id"] != format!("gid://gitlab/Project/{}", rest_id("project_id")?)
+            || review["id"] != format!("gid://gitlab/MergeRequest/{}", rest_id("id")?)
+            || review["commitCount"] != 1
+            || review["diffStatsSummary"]["fileCount"] != 1
+        {
+            return Err("wrong_selection");
+        }
+    }
     if !revoked && matches!(name, "namespaceWorkItem" | "workItemNotesByIid") {
         let item = &reply["data"]["namespace"]["workItem"];
-        let expected_id = format!("gid://gitlab/WorkItem/{}", issue["id"]);
-        let expected_iid = issue["iid"].to_string();
+        let expected_id = format!("gid://gitlab/WorkItem/{}", rest["id"]);
+        let expected_iid = rest["iid"].to_string();
         if item["id"] != expected_id || item["iid"] != expected_iid {
             return Err("wrong_selection");
         }
@@ -357,6 +405,97 @@ fn browser_work_item_reads_verify_identity_and_the_cleared_description() {
                 Err("wrong_selection")
             );
         }
+    }
+}
+
+#[test]
+fn browser_project_queries_match_the_rest_review_and_default_branch() {
+    let baseline = json!({"browser_roots":{
+        "mergeRequestId":["project"],"getProjectRootRef":["project"]
+    }});
+    let (_, review) = diff_fixture();
+    let project = json!({"id":9,"default_branch":"main"});
+    let detail = json!({"data":{"project":{"id":"gid://gitlab/Project/9","mergeRequest":{
+        "id":"gid://gitlab/MergeRequest/6","commitCount":1,"diffStatsSummary":{"fileCount":1}
+    }}}});
+    let branch = json!({"data":{"project":{
+        "id":"gid://gitlab/Project/9","repository":{"rootRef":"main"}
+    }}});
+    let hidden = json!({"data":{"project":null}});
+    for (name, rest, valid) in [
+        ("mergeRequestId", &review, &detail),
+        ("getProjectRootRef", &project, &branch),
+    ] {
+        let observe =
+            |reply: &Value, revoked| query_result(name, reply, &baseline, rest, revoked, false);
+        assert!(observe(valid, false).is_ok());
+        assert!(observe(&hidden, true).is_ok());
+        assert_eq!(observe(valid, true), Err("wrong_visibility"));
+        let mut other = valid.clone();
+        other["data"]["project"]["id"] = json!("gid://gitlab/Project/8");
+        assert_eq!(observe(&other, false), Err("wrong_selection"));
+    }
+    let mut invalid = review.clone();
+    invalid["project_id"] = Value::Null;
+    let mut other = detail.clone();
+    other["data"]["project"]["id"] = json!("gid://gitlab/Project/null");
+    assert_eq!(
+        query_result("mergeRequestId", &other, &baseline, &invalid, false, false),
+        Err("wrong_selection")
+    );
+    for (path, wrong) in [
+        ("/mergeRequest", Value::Null),
+        ("/mergeRequest/id", json!("gid://gitlab/MergeRequest/1")),
+        ("/mergeRequest/commitCount", json!(2)),
+        ("/mergeRequest/diffStatsSummary/fileCount", json!(0)),
+        ("/repository/rootRef", json!("topic")),
+        ("/repository", Value::Null),
+    ] {
+        let (name, rest, mut reply) = if path.starts_with("/repository") {
+            ("getProjectRootRef", &project, branch.clone())
+        } else {
+            ("mergeRequestId", &review, detail.clone())
+        };
+        *reply["data"]["project"].pointer_mut(path).unwrap() = wrong;
+        assert_eq!(
+            query_result(name, &reply, &baseline, rest, false, true),
+            Err("wrong_selection")
+        );
+    }
+}
+
+#[test]
+fn browser_subscription_checks_the_selected_merge_request() {
+    let name = "mergeRequestSubscribed";
+    let baseline = json!({"browser_roots":{"mergeRequestSubscribed":["namespace"]}});
+    for subscribed in [false, true] {
+        let (_, mut review) = diff_fixture();
+        review["subscribed"] = json!(subscribed);
+        let observe = |project: &Value, revoked| {
+            let reply = json!({"data":{"namespace":project}});
+            query_result(name, &reply, &baseline, &review, revoked, true)
+        };
+        let project = json!({"id":"gid://gitlab/Project/9","issuable":{
+            "id":"gid://gitlab/MergeRequest/6","subscribed":subscribed
+        }});
+        assert!(observe(&project, false).is_ok());
+        assert!(observe(&Value::Null, true).is_ok());
+        assert_eq!(observe(&project, true), Err("wrong_visibility"));
+        for item in [
+            json!({"id":"gid://gitlab/MergeRequest/6","subscribed":!subscribed}),
+            json!({"id":"gid://gitlab/MergeRequest/1","subscribed":subscribed}),
+            json!({"subscribed":subscribed}),
+            json!({"id":"gid://gitlab/MergeRequest/6"}),
+            json!({"id":"gid://gitlab/MergeRequest/6","subscribed":"false"}),
+            Value::Null,
+        ] {
+            let mut other = project.clone();
+            other["issuable"] = item;
+            assert_eq!(observe(&other, false), Err("wrong_selection"));
+        }
+        let mut other = project;
+        other["id"] = json!("gid://gitlab/Project/8");
+        assert_eq!(observe(&other, false), Err("wrong_selection"));
     }
 }
 
@@ -618,6 +757,8 @@ fn exercise(
         "description":format!("Closes #{}",issue["iid"])}),
     );
     assert_eq!(issue["iid"], review["iid"]);
+    assert_eq!(project["default_branch"], "main");
+    assert_eq!(review["project_id"], project["id"]);
     let expected = ExpectedDiff {
         review: review["id"].as_i64().unwrap(),
         iid: review["iid"].as_i64().unwrap(),
@@ -740,6 +881,11 @@ fn exercise(
         for key in variables.as_object().unwrap().keys() {
             shape[key] = op["variables"][key].clone();
         }
+        let rest = match name {
+            "getProjectRootRef" => project,
+            "mergeRequestId" | "mergeRequestSubscribed" => &review,
+            _ => &issue,
+        };
         for &(role, actor) in &actors {
             println!("\nGQL_PROBE {}", rows.len() + 1);
             let reply = api(
@@ -757,7 +903,7 @@ fn exercise(
                     .expect("missing actor id");
                 preferences_result(&reply, actor_id, revoked)
             } else {
-                query_result(name, &reply, &baseline, &issue, revoked, ce)
+                query_result(name, &reply, &baseline, rest, revoked, ce)
             }
             .unwrap_or_else(|error| {
                 // Report the index and a fixed query_result category even if
@@ -898,8 +1044,8 @@ fn check_subscription(
         let reply = toggle(want);
         assert!(reply.get("errors").is_none());
         let data = &reply["data"]["updateIssuableSubscription"];
-        assert_eq!(data["errors"], json!([]));
-        assert_eq!(data["issuable"]["subscribed"], want);
+        assert!(data["errors"] == json!([]));
+        assert_eq!(subscription_state(&data["issuable"], mr), Ok(want));
         assert_eq!(read(peer), want);
         assert_eq!(read(owner), initial);
         rows.push(json!({"name":SIDEBAR,"role":"reporter",
@@ -918,8 +1064,8 @@ fn check_subscription(
     let denied = toggle(false);
     let errors = denied["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0]["path"], json!(["updateIssuableSubscription"]));
-    assert_eq!(errors[0]["message"], DENIED);
+    assert!(errors[0]["path"] == json!(["updateIssuableSubscription"]));
+    assert!(errors[0]["message"] == DENIED);
     assert!(denied["data"]["updateIssuableSubscription"].is_null());
     api(base, &detail, peer, "GET", None, 404);
     add();
