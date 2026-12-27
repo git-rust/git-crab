@@ -715,11 +715,16 @@ class ReviewSource(unittest.TestCase):
                     patch("ce_package_import.request", return_value=(404, b"")), \
                     patch.object(control, "check_tags"), \
                     patch.object(control, "reader_ids", return_value=(14, 15, 16)), \
-                    patch.object(control, "observe", return_value=((14, [11, 10], 51), ["/fixture"])):
+                    patch.object(control, "observe", return_value=((14, [11, 10], 51), ["/fixture"])) as observe:
                 directory = Path(work)
                 control.save_versions(directory, listing)
                 (directory / "review.ndjson").write_text(json.dumps(row))
+                commits = [{"id": item["head_commit_sha"]} for item in row["inline_diffs"]]
+                (directory / "review-commits.json").write_text(json.dumps(commits))
                 result = control.target(directory, {}, "unused")
+                self.assertEqual(observe.call_count, 8)
+                for observed in observe.call_args_list:
+                    self.assertEqual(observed.args[4:], ((14, 15, 16), commits))
             self.assertEqual(phases, ["review-converted"] * 2 + ["review-restored"] * 2)
             self.assertEqual(omissions, [[80, 81], [81]])
             self.assertTrue(result["missing_version_rejected"])
@@ -731,6 +736,10 @@ class ReviewSource(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 exercise(**change)
 
+    def test_version_inventory_consumes_source_identities_once(self):
+        ids = ["41:81", "41:80"]
+        self.assertEqual(control.inventory(iter(ids)), control.inventory(ids[::-1]))
+
     def test_tagged_target_checks_mapped_patch_and_thread_after_restore(self):
         stamp = "2026-03-01T08:30:01.123456Z"
         times = dict(created_at=stamp, updated_at=stamp)
@@ -741,21 +750,26 @@ class ReviewSource(unittest.TestCase):
                   for i, sha in [(1, "c" * 40), (2, head)]]
         versions = [item | dict(files=[{"diff": "+" + str(item["id"])}], commits=[item["head_commit_sha"]])
                     for item in fields]
-        notes = [times | dict(discussion_id=address, note=text, position=reviews.line_position(base, head))
+        notes = [times | dict(discussion_id=address, note=text, position=reviews.line_position(base, head),
+                              resolved_at=stamp)
                  for text in reviews.COMMENTS]
         source = times | dict(title="Review", iid=7, merge_request_diff={"head_commit_sha": head},
                               metrics={"latest_closed_at": stamp}, inline_diff_ids=[1, 2], inline_diffs=versions,
                               notes=notes, approvals=[{"created_at": stamp}],
                               resource_state_events=[{"id": 19, "created_at": stamp}])
-        mr = times | dict(id=14, title="Review", iid=7, author={"username": "rollbackpeer"}, sha=head,
+        mr = times | dict(id=14, title="Review", iid=7, author={"id": 16, "username": "rollbackpeer"}, sha=head,
                           state="closed", closed_at=stamp, closed_by={"id": 15}, has_imported_approvals=True)
         thread = dict(id=address, individual_note=False, resolvable=True, resolved=True, notes=[
-            times | dict(id=i + 10, author={"username": username}, body=notes[i]["note"],
-                         position=notes[i]["position"], resolved=True, resolved_by={"username": "owner"})
+            times | dict(id=i + 10, author={"id": i + 15, "username": username}, body=notes[i]["note"],
+                         position=notes[i]["position"], resolved=True, resolved_at=stamp,
+                         resolved_by={"id": 15, "username": "owner"})
             for i, username in enumerate(("owner", "rollbackpeer"))])
         summaries = [item | dict(merge_request_id=14) for item in fields]
-        details = [summary | dict(diffs=item["files"], commits=[{"id": item["head_commit_sha"]}])
-                   for summary, item in zip(summaries, versions, strict=True)]
+        commits = [dict(id=item["head_commit_sha"], title=title, author_name="Developer",
+                        authored_date=stamp, committed_date=stamp)
+                   for item, title in zip(versions, reviews.MESSAGES, strict=True)]
+        details = [summary | dict(diffs=item["files"], commits=[commit.copy()])
+                   for summary, item, commit in zip(summaries, versions, commits, strict=True)]
         votes = [dict(user={"id": 15, "username": "owner"}, approved_at=stamp)]
         status = dict(approved=True, user_has_approved=True, user_can_approve=False, approved_by=votes)
         event = dict(id=51, user={"id": 15}, created_at=stamp, state="closed", resource_id=14,
@@ -764,7 +778,7 @@ class ReviewSource(unittest.TestCase):
 
         def check(data):
             with patch("ce_package_import.api", side_effect=data):
-                return control.observe("unused", "fixture", "/projects/42", source, 15, reviewer=True)
+                return control.observe("unused", "fixture", "/projects/42", source, (15, 16, 17), commits, reviewer=True)
 
         found, paths = check(replies)
         self.assertEqual(found, (14, [10, 11], 51))
@@ -807,7 +821,30 @@ class ReviewSource(unittest.TestCase):
             changed[6][0].update(change)
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check(changed)
-        for key, value in [("position", {}), ("id", 10), ("resolved_by", {"username": "rollbackpeer"})]:
+        for key, value in (("id", head), ("title", "other"), ("author_name", "Other"),
+                           ("authored_date", "2026-03-01T08:30:00Z"), ("committed_date", "2026-03-01T08:30:00Z")):
+            changed = deepcopy(replies)
+            changed[2]["commits"][0][key] = value
+            with self.subTest(commit=key), self.assertRaises(ValueError):
+                check(changed)
+        for index, key in [(None, "author"), (0, "author"), (1, "author"), (0, "resolved_by"), (1, "resolved_by")]:
+            changed = deepcopy(replies)
+            actor = changed[0] if index is None else changed[4]["notes"][index]
+            actor[key]["id"] = 17
+            with self.subTest(index=index, role=key), self.assertRaises(ValueError):
+                check(changed)
+        for path in [(0, "author"), (0, "closed_by"), (4, "notes", 0, "author"), (4, "notes", 1, "author"),
+                     (4, "notes", 0, "resolved_by"), (4, "notes", 1, "resolved_by"), (6, 0, "user"),
+                     (8, 0, "user"), (1, 1), (2,)]:
+            changed = deepcopy(replies)
+            actor = changed
+            for key in path:
+                actor = actor[key]
+            actor["id"] = True if actor["id"] == 1 else float(actor["id"])
+            with self.subTest(non_integer_id=path), self.assertRaises(ValueError):
+                check(changed)
+        for key, value in [("position", {}), ("id", 10), ("resolved_by", {"id": 15, "username": "rollbackpeer"}),
+                           ("resolved_at", "2026-03-01T08:30:00Z")]:
             changed = deepcopy(replies)
             changed[4]["notes"][1][key] = value
             with self.subTest(key=key), self.assertRaises(ValueError):

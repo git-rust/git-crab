@@ -1027,7 +1027,11 @@ versions, notes and approval again after replay, backup and restore,
 before any repairing write and after another replay. Both GitCrab
 approval endpoints must show the same reviewer and timestamp. Only the
 reviewer sees `user_has_approved: true`, and neither reader can approve
-the closed MR. The outsider must still get 404 and the deleted branch
+the closed MR. Both readers compare each version's commit ID, title,
+author name and author and committer timestamps with the CE REST response
+kept separately from the import. They check the mapped account IDs of the
+MR author, note authors and resolver, and the original resolution time.
+The outsider must still get 404 and the deleted branch
 must stay absent. The `tagged_control`
 result covers only this same-project case. It does not establish that
 fork or unreferenced revisions can be migrated.

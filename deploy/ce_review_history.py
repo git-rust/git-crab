@@ -352,5 +352,8 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
         control.save_versions(directory, listing)
         record = control.prepare(row, event, discussion)
         record["approvals"] = approvals
+        # Keep independent CE REST expectations outside the input to the importer.
+        commits = [control.version_commit(version) for version in reversed(details)]
+        (directory / "review-commits.json").write_text(json.dumps(commits))
         (directory / "review.ndjson").write_text(json.dumps(record) + "\n")
     return row["id"], row["iid"], paths
