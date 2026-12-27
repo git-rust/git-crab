@@ -156,6 +156,10 @@ fields and input identity below and save the complete record as
   from `pg_stat_activity` and `pg_blocking_pids`. Record deltas of
   `temp_bytes` and `deadlocks` from `pg_stat_database` for the tested
   database. Use the same cadence and count successful and lost samples.
+  Check each instance’s `max_connections` across idle and load in the
+  same round. PostgreSQL sets this limit at startup. Neither driver
+  restarts the database between these windows. The two sides and the
+  instances started after transfer can have different limits.
   Set `database_includes_observer` to true for each window that counts
   the SQL observer as an active session on both sides. The automated
   collector sets this flag and requires a positive active count at every

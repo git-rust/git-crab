@@ -25,7 +25,7 @@ class Sampling(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
-        self.report, self.record = fixture()
+        self.report, self.record = fixture(max_connections=session()['max_connections'])
         self.budget = self.report['environment']['limits']
         for field, value in zip(sample.LIMITS, ('400000 100000', '8589934592', '0-3')):
             (self.root / field).write_text(value + '\n')
@@ -296,6 +296,15 @@ echo '{"fixture":true}'
         (self.root / 'b/results/final.json').write_text(json.dumps(self.report))
         with self.assertRaisesRegex(ValueError, 'incorrect capacity window'):
             sample.collect(self.root, manual)
+
+    def test_collection_checks_connection_limits_between_windows(self):
+        windows = self.record['rounds']['B']
+        windows['idle']['database']['forge']['max_connections'] = 50
+        with self.assertRaisesRegex(ValueError, 'max_connections'):
+            sample.collect(self.root, self.write_windows())
+        # The post-transfer instance and its peer can have different settings.
+        windows['load']['database']['forge']['max_connections'] = 50
+        sample.collect(self.root, self.write_windows())
 
     def test_single_host_clock_must_match_across_windows_and_rounds(self):
         def change_clock(label, name):

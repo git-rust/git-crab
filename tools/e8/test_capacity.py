@@ -31,7 +31,7 @@ def sampled_services(side):
             "total": {key: sum(row[key] for row in services.values()) for key in c.COUNTERS}}
 
 
-def fixture():
+def fixture(*, max_connections=40):
     limits = {"cpu_max": "400000 100000", "memory_max": "8589934592", "cpus": "0-3", "shared": True}
     clients = dict.fromkeys(("git", "lfs", "node", "chromium", "playwright"), "fixture-1")
     clients.update(runner="19.6.0", registry="v4.43.0-gitlab", qa={"revision": c.CE, "mode": "upstream_qa",
@@ -68,7 +68,7 @@ def fixture():
             data["resources"][window] = {}
             for side in c.SIDES:
                 observation["database"][side] = dict.fromkeys(c.DATABASE, 0)
-                observation["database"][side].update(max_connections=40, peak_active=3, samples=62)
+                observation["database"][side].update(max_connections=max_connections, peak_active=3, samples=62)
                 data["resources"][window][side] = sampled_services(side)
         for side in c.SIDES:
             for stage in ("warm", "load"):
@@ -598,6 +598,16 @@ class Capacity(unittest.TestCase):
                         with self.subTest(side=side, field=key, value=value), self.assertRaises(ValueError):
                             self.evaluate()
                         db[key] = old
+
+    def test_database_connection_limit_is_stable_within_each_round(self):
+        for label, side in product("AB", c.SIDES):
+            windows = self.record["rounds"][label]
+            # Raising the load limit alone would hide a full database at 40 clients.
+            windows["load"]["database"][side].update(peak_active=40, max_connections=41)
+            with self.subTest(label=label, side=side), self.assertRaisesRegex(ValueError, "max_connections"):
+                self.evaluate()
+            windows["idle"]["database"][side]["max_connections"] = 41
+            self.assertEqual(self.evaluate()["status"], "within_profile")
 
     def test_database_activity_accounts_for_the_observer_and_blocked_clients(self):
         obs = self.record["rounds"]["B"]["load"]

@@ -369,6 +369,15 @@ def resources(pair, obs, label, window, limits, misses):
     return result
 
 
+def check_database_limits(windows):
+    # PostgreSQL sets max_connections at startup. Neither driver restarts
+    # the databases between idle and load within a round.
+    for side in SIDES:
+        require(windows["idle"]["database"][side]["max_connections"]
+                == windows["load"]["database"][side]["max_connections"],
+                f"{side} max_connections changed between idle and load")
+
+
 def check_host_clock(rounds):
     # resources() already matched the two sides of each window. E7 reads
     # getconf CLK_TCK on the same Linux host throughout this profile.
@@ -474,6 +483,7 @@ def assess(report, record, source_sha, *, direct=False, registry_ms=None):
                 for side in SIDES:
                     require(0 < duration <= result[side]["periodic_ms"], "incomplete process window")
                 windows.append(result)
+            check_database_limits(record["rounds"][label])
         check_host_clock(report["rounds"])
         # Older and manual records have no labels. Never mix them with a labeled set.
         if labeled or "windows_sha256" in record:
