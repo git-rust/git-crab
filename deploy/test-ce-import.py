@@ -18,7 +18,8 @@ class ImportEvidence(unittest.TestCase):
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
         marks = "".join(f"CE_IMPORT {marker}\n" for marker in trial.MARKERS)
         self.assertEqual(trial.evidence(marks + summary)["confirmed"], len(trial.MARKERS))
-        for marker in ("restored", "issue-planning", "issue-discussions", "commit-closure", "restored-replay"):
+        self.assertEqual(trial.MARKERS[1:4], ("active", "active-restored", "blocked"))
+        for marker in trial.MARKERS:
             with self.assertRaises(ValueError):
                 trial.evidence(marks.replace(f"CE_IMPORT {marker}\n", "") + summary)
         for bad in (summary, marks, marks + summary * 2, marks * 2 + summary,
@@ -38,6 +39,58 @@ class ImportEvidence(unittest.TestCase):
                          {"verified_primary_email": "private"}, {"user_type": 6}):
             with self.assertRaises(ValueError):
                 trial.identities(source, changed | override, 6)
+
+    def test_ce_outsider_is_a_distinct_active_nonmember_with_read_only_access(self):
+        base = "http://127.0.0.1:8123"
+        paths = [f"/projects/{i}/issues/1{suffix}" for i in (1, 2)
+                 for suffix in ("", "/notes/5", "/discussions/issue")]
+        paths.extend(f"/projects/{i}/merge_requests/1{suffix}" for i in (1, 2, 3)
+                     for suffix in ("", "/resource_state_events", "/versions", "/versions/1",
+                                    "/versions/2", "/discussions/mr"))
+        paths.append("/projects/3/merge_requests/1/approvals")
+        active = dict(id=11, username="reviewoutside", state="active", is_admin=False)
+        grant = dict(user_id=11, scopes=["read_api"], token="fixture-read", active=True)
+
+        def check(user=active, issued=grant, last=active, member=False, denial=404, links=paths):
+            reads = []
+            identities = iter([active, last])
+
+            def request(origin, token, path, method="GET", data=None, media=None):
+                self.assertEqual(origin, base)
+                if method == "POST":
+                    self.assertEqual(token, "fixture-owner")
+                    if path == "/api/v4/users":
+                        self.assertTrue(json.loads(data)["force_random_password"])
+                        return 201, json.dumps(user).encode()
+                    self.assertEqual(path, "/api/v4/users/11/personal_access_tokens")
+                    self.assertEqual(json.loads(data)["scopes"], ["read_api"])
+                    return 201, json.dumps(issued).encode()
+                self.assertEqual((method, token), ("GET", "fixture-read"))
+                if path == "/api/v4/user":
+                    return 200, json.dumps(next(identities)).encode()
+                if path == "/api/v4/projects?membership=true&per_page=1":
+                    return 200, b'[{"id":1}]' if member else b"[]"
+                reads.append(path)
+                return (denial if path.endswith(paths[-1]) else 403), b""
+
+            with patch("ce_package_import.request", request):
+                count = trial.check_outsider(base, "fixture-owner", 1, 6, links)
+            self.assertEqual(count, 25)
+            self.assertEqual(reads, ["/api/v4" + path for path in paths])
+
+        check()
+        for bad in (dict(user=active | {"id": 6}), dict(user=active | {"is_admin": True}),
+                    dict(issued=grant | {"user_id": 1}), dict(issued=grant | {"scopes": ["api"]}),
+                    dict(issued=grant | {"active": False}), dict(issued=grant | {"token": ""}),
+                    dict(member=True), dict(last=active | {"state": "blocked"}), dict(last=active | {"id": 1}),
+                    dict(links=paths[:-1]), dict(links=[*paths[:-1], paths[0]]),
+                    *(dict(denial=status) for status in (200, 302, 401, 500))):
+            with self.assertRaises(ValueError) as error:
+                check(**bad)
+            self.assertNotIn("fixture", str(error.exception))
+        with patch("ce_package_import.request") as request, self.assertRaises(ValueError):
+            trial.check_outsider("https://example.invalid", "fixture-owner", 1, 6, paths)
+        request.assert_not_called()
 
     def test_two_private_issues_must_have_distinct_ids_and_one_iid(self):
         def row(index):

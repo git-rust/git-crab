@@ -921,14 +921,26 @@ must stay absent. The `tagged_control`
 result covers only this same-project case. It does not establish that
 fork or unreferenced revisions can be migrated.
 
+After both account snapshots, CE creates a separate active user with
+a read-only API token. The check verifies the identity and empty project
+membership list before and after the private reads. The `ce.outsider`
+stage requires 403 or 404 for six issue endpoints and nineteen MR
+endpoints, including the tagged approval. A 401 fails the check. This
+user stays on the disposable CE instance and outside the exported
+account inventory.
+
 The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
 test. The [additional checks](../tests/server/import_accounts/ce.rs) run
 only with the private fixture directory supplied by this workflow. The
-workflow requires nine checkpoints covering a missing package file,
-active access, blocked access, stale inventory replay, independent restore,
-restored issue assignments, internal discussion addresses, commit closure
-and replay on the restored copy. At every checkpoint that reads issues,
+workflow requires ten checkpoints. Before the account is blocked, the
+test restores a fresh copy. The author and owner must read both original
+internal notes and their discussions before and after replay. The
+`active-restored` checkpoint records this result. The other checkpoints
+cover a missing package file, active access, blocked access, stale
+inventory replay, restore after blocking, issue assignments, internal
+discussion addresses, commit closure and replay on the blocked copy.
+At every checkpoint that reads issues,
 the owner checks the manual and commit closure event details and opens
 the original CE discussion ID under the mapped project and issue IID.
 The author must see the same note until blocked. The outsider must never
