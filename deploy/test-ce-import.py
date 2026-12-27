@@ -700,7 +700,10 @@ class ReviewSource(unittest.TestCase):
         relation = "merge_request_diff_versions"
         expected = dict(records=2, identities_sha256=sha256(b"41:80\n41:81\n").hexdigest())
 
-        def exercise(*, lost_receipt=None, bad_summary=False, missing_problem=False):
+        remaining = dict(records=1, identities_sha256=sha256(b"41:81\n").hexdigest(), source="present",
+                         outcomes={"changed": {"diff_version_set_differs": 1}})
+
+        def exercise(*, lost_receipt=None, bad_summary=False, missing_problem=False, partial=remaining):
             phases, omissions = [], []
 
             def run(binary, command, *args, env, check):
@@ -712,12 +715,14 @@ class ReviewSource(unittest.TestCase):
                 data = json.loads(source.read_text())
                 if data != row:
                     self.assertEqual(data["inline_diffs"], row["inline_diffs"][1:])
-                    omissions.append(data["inline_diff_ids"])
-                    both = omissions[-1] == [81]
+                    omissions.append((env["DATABASE_URL"], len(phases), data["inline_diff_ids"]))
+                    both = data["inline_diff_ids"] == [81]
                     reason = "diff_version_set_differs" if both else "invalid_inline_diff_history"
                     problem = dict(relation=relation, problem="record_count_differs", expected=2, actual=1)
                     report = dict(passed=False, problems=[] if missing_problem or not both else [problem],
                                   relations={"merge_requests": {"outcomes": {"changed": {reason: 1}}}})
+                    if both and partial is not None:
+                        report["relations"][relation] = partial
                 else:
                     phases.append(env["DATABASE_URL"])
                     saved = self.tagged_receipts()
@@ -751,15 +756,20 @@ class ReviewSource(unittest.TestCase):
                 for observed in observe.call_args_list:
                     self.assertEqual(observed.args[4:], ((14, 15, 16), commits))
             self.assertEqual(phases, ["review-converted"] * 2 + ["review-restored"] * 2)
-            self.assertEqual(omissions, [[80, 81], [81]])
             self.assertTrue(result["missing_version_rejected"])
             self.assertEqual(result["versions"], 2)
+            return omissions
 
-        exercise()
-        for change in (dict(missing_problem=True), dict(bad_summary=True),
+        omissions = exercise()
+        for change in (dict(missing_problem=True), dict(bad_summary=True), dict(partial=None),
+                       dict(partial=remaining | {"identities_sha256": sha256(b"41:80\n").hexdigest()}),
+                       dict(partial=remaining | {"outcomes": {"verified": {"matched": 1}}}),
+                       dict(partial=remaining | {"records": True}),
                        *(dict(lost_receipt=i) for i in range(1, 5))):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 exercise(**change)
+        self.assertEqual(omissions, [("review-converted", 0, [80, 81]), ("review-converted", 0, [81]),
+                                     ("review-restored", 2, [81])])
 
     def test_version_inventory_consumes_source_identities_once(self):
         ids = ["41:81", "41:80"]
