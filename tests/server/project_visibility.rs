@@ -5,6 +5,72 @@ use std::{io::Write, process::Command};
 
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn full_project_reports_the_variable_restriction_to_project_admins() {
+    use super::{deploy_keys::api, paired::with_project};
+
+    const ROLE: &str = "ci_pipeline_variables_minimum_override_role";
+    const FLAG: &str = "restrict_user_defined_variables";
+    with_project(
+        json!({
+            "visibility":"private","initialize_with_readme":false,
+            "auto_devops_enabled":false,"builds_access_level":"disabled",
+            "ci_pipeline_variables_minimum_override_role":"developer"
+        }),
+        |base, owner, peer, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            let check = |row: &Value, role: &str, restricted: bool| {
+                assert_eq!(row[ROLE], role);
+                assert_eq!(row.get(FLAG), Some(&Value::Bool(restricted)));
+            };
+            check(project, "developer", false);
+            let user = api(base, "/api/v4/user", peer, "GET", None, 200);
+            let grant = api(
+                base,
+                &format!("{path}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":user["id"],"access_level":20})),
+                201,
+            );
+            assert_eq!(grant["access_level"], 20);
+            for (role, restricted) in [
+                ("maintainer", true),
+                ("owner", true),
+                ("no_one_allowed", true),
+                ("developer", false),
+            ] {
+                let updated = api(
+                    base,
+                    &path,
+                    owner,
+                    "PUT",
+                    Some(json!({"ci_pipeline_variables_minimum_override_role":role})),
+                    200,
+                );
+                check(&updated, role, restricted);
+                let saved = api(base, &path, owner, "GET", None, 200);
+                check(&saved, role, restricted);
+                let reader = api(base, &path, peer, "GET", None, 200);
+                assert!(reader.get(ROLE).is_none());
+                assert!(reader.get(FLAG).is_none());
+            }
+            let search = project["path"].as_str().unwrap();
+            let list = format!("/api/v4/projects?search={search}&simple=true");
+            let page = api(base, &list, owner, "GET", None, 200);
+            let row = page
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == project["id"])
+                .unwrap();
+            assert!(row.get(ROLE).is_none());
+            assert!(row.get(FLAG).is_none());
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
 fn full_project_exposes_the_object_format_before_the_first_push() {
     use super::{deploy_keys::api, paired::with_project};
 
