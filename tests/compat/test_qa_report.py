@@ -125,15 +125,17 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(self.verdicts(report, 1), {self.api[0]: status, self.api[1]: "passed"})
 
     def test_summary_without_json_cannot_grant_credit(self):
-        report = sample(self.plan)
-        report.pop("results")
-        report["rspec"] = ["2 examples, 0 failures"]
-        self.assertEqual(set(self.verdicts(report).values()), {"setup_error"})
-        with tempfile.TemporaryDirectory() as output:
-            fixture = Path(output) / "report.json"
-            fixture.write_text(json.dumps(report))
-            qa_catalog.record_execution(self.rows, [("ce", fixture)])
-        self.assertTrue(all(row["execution"]["ce"] != "passed" for row in self.rows.values()))
+        for field in ("results", "summary", "rspec_json_sha256", "exit"):
+            with self.subTest(missing=field), tempfile.TemporaryDirectory() as output:
+                report = sample(self.plan)
+                report.pop(field)
+                report["rspec"] = ["2 examples, 0 failures"]
+                self.assertEqual(set(self.verdicts(report).values()), {"setup_error"})
+                fixture = Path(output) / "report.json"
+                fixture.write_text(json.dumps(report))
+                run, = qa_catalog.record_execution(self.rows, [("ce", fixture)])
+                self.assertFalse(run["all_observed_passed"])
+                self.assertTrue(all(row["execution"]["ce"] != "passed" for row in self.rows.values()))
 
     def test_duplicate_empty_or_substituted_result(self):
         for issue in ("duplicate", "absent", "revision", "side", "unknown", "no_start", "setup", "counts"):
@@ -314,6 +316,29 @@ class Evidence(unittest.TestCase):
                 args.native_report.append((side, path))
             qa_catalog.main(args)
             return json.loads(args.output.read_text())
+
+    def test_catalog_and_candidate_require_consistent_rspec_evidence(self):
+        sample_run = sample(self.plan)
+        self.assertEqual(set(self.verdicts(sample_run, False).values()), {"setup_error"})
+        counts = sample_run["summary"]
+        for fields in (
+            {"summary": None}, {"summary": []}, {"summary": {}},
+            {"summary": counts | {"example_count": 3}},
+            {"summary": counts | {"failure_count": 1}},
+            {"summary": counts | {"pending_count": False}},
+            {"summary": counts | {"errors_outside_of_examples_count": 1}},
+            {"exit": False}, {"exit": 0.0},
+            {"rspec_json_sha256": None}, {"rspec_json_sha256": "f" * 63},
+            {"rspec_json_sha256": int("1" * 64)},
+        ):
+            with self.subTest(fields=fields):
+                data = self.catalog(("ce", "api", fields), ("forge", "api", {}))
+                run, other = data["native_runs"]
+                self.assertEqual(run["observed_ids"], self.api)
+                self.assertFalse(run["all_observed_passed"])
+                self.assertTrue(other["all_observed_passed"])
+                self.assertEqual(data["counts"]["execution_passed"], {"ce": 0, "forge": 2})
+                self.assertEqual(set(self.verdicts(sample_run | fields).values()), {"setup_error"})
 
     def test_invalid_qa_browser_is_rejected_before_checkout_or_execution(self):
         for value in ("", "FIREFOX", "edge", "chrome ", "unknown-value"):

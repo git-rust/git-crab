@@ -276,6 +276,11 @@ python3 tests/compat/qa_catalog.py --upstream "$CE_CHECKOUT" --declarations "$QA
 
 Append `--native-report ce PATH` or `--native-report forge PATH` to the catalog command for each report from `tools/ce/qa/run-gitlab-qa` or `native.py`. Check the declaration count and digests against the [pinned QA data](../fixtures/ce-19.6.2/ce-qa-19.6.2.json).
 
+The catalog credits an observed ID only when the report includes the RSpec
+JSON digest, the per-example results and consistent RSpec counts and exit
+status. An incomplete report can still identify examples in `observed_ids`.
+Those observations earn no passes.
+
 Keep separate catalogs for Chrome and Firefox. The UI report's `browser`
 field records the requested configuration. It cannot verify the browser or
 driver that ran an example. Reports without this field can be imported
