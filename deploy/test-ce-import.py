@@ -773,12 +773,13 @@ class ReviewSource(unittest.TestCase):
         notes = [times | dict(discussion_id=address, note=text, position=position, resolved_at=stamp)
                  for text in reviews.COMMENTS]
         source = times | dict(id=41, source_project_id=11, target_project_id=11,
-                              title="Review", iid=7, merge_request_diff={"head_commit_sha": head},
+                              title="Review", iid=7, merge_request_diff=fields[-1],
                               metrics={"latest_closed_at": stamp}, inline_diff_ids=[1, 2], inline_diffs=versions,
                               notes=notes, approvals=[{"created_at": stamp}],
                               resource_state_events=[{"id": 19, "created_at": stamp}])
         mr = times | dict(id=14, project_id=42, source_project_id=42, target_project_id=42,
                           title="Review", iid=7, author={"id": 16, "username": "rollbackpeer"}, sha=head,
+                          diff_refs=dict(base_sha=base, start_sha=base, head_sha=head),
                           state="closed", closed_at=stamp, closed_by={"id": 15}, has_imported_approvals=True)
         thread = dict(id=address, individual_note=False, resolvable=True, resolved=True, notes=[
             times | dict(id=i + 10, author={"id": i + 15, "username": username}, body=notes[i]["note"],
@@ -874,6 +875,11 @@ class ReviewSource(unittest.TestCase):
             changed = deepcopy(replies)
             changed[0][key] = source["target_project_id"]
             with self.subTest(project=key), self.assertRaises(ValueError):
+                check(changed)
+        for key in ("base_sha", "start_sha", "head_sha"):
+            changed = deepcopy(replies)
+            changed[0]["diff_refs"][key] = fields[0]["head_commit_sha"]
+            with self.subTest(ref=key), self.assertRaises(ValueError):
                 check(changed)
         for index in (2, 3):
             changed = deepcopy(replies)

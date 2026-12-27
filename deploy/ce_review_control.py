@@ -123,7 +123,10 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
     path = scope + f"/merge_requests/{row['iid']}"
     review = api(base, token, path)
     project_id = int(scope.rsplit("/", 1)[-1])
-    require(all(matches_id(review[key], project_id) for key in ("project_id", "source_project_id", "target_project_id")))
+    for key in ("project_id", "source_project_id", "target_project_id"):
+        require(matches_id(review[key], project_id))
+    for ref in ("base", "start", "head"):
+        require(review["diff_refs"][ref + "_sha"] == row["merge_request_diff"][ref + "_commit_sha"])
     require(review["state"] == "closed" and review["author"]["username"] == "rollbackpeer"
             and matches_id(review["author"]["id"], author_id)
             and review["title"] == row["title"] and matches_id(review["iid"], row["iid"])
@@ -140,7 +143,8 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
         paths.append(versions + f"/{version['id']}")
         actual = api(base, token, paths[-1])
         require(same_payload({k: v for k, v in actual.items() if k not in ("diffs", "commits")}, summary)
-                and matches_id(actual["merge_request_id"], review["id"]) and same_payload(actual["diffs"], version["files"])
+                and matches_id(actual["merge_request_id"], review["id"])
+                and same_payload(actual["diffs"], version["files"])
                 and [item["id"] for item in actual["commits"]] == version["commits"]
                 and datetime.fromisoformat(actual["created_at"]) == datetime.fromisoformat(version["created_at"]))
         for key in ("id", "state", "real_size", "base_commit_sha", "start_commit_sha",
