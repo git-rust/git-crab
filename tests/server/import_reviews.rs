@@ -165,6 +165,7 @@ fn imports_live_reviews_for_exact_branch_history_with_lock_retries_and_restore()
                 "user_id": 20, "state": state, "created_at": time0, "source_commit": null,
                 "close_after_error_tracking_resolve": false, "close_auto_resolve_prometheus_alert": false
             }))),
+            "description": "",
             "squash": true,
             "draft": true,
             "assignee_id": 20,
@@ -500,6 +501,7 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
             || second.contains("0 merge requests imported, 1 previously imported")
     );
     let mr = api.get(&format!("{scope}/merge_requests/15"));
+    assert_eq!(mr["description"], "");
     assert_ne!(mr["imported"], false);
     assert_ne!(mr["imported_from"], "none");
     assert!(mr.get("merge_after").is_none());
@@ -580,6 +582,8 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
         Some(json!({"squash": false})),
         200,
     );
+    write(&[merge(&record, json!({"description": null}))]);
+    fails("changed since import");
     write(&[merge(&record, json!({"title": "changed upstream"}))]);
     fails("changed since import");
     write(&all_rows());
@@ -611,6 +615,7 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     let restored = GitAccount::with_token(&fresh, &base2, "alice", &alice_token);
     let restored_api = Api::new(&base2, &restored);
     let mr = restored_api.get(&format!("{scope}/merge_requests/15"));
+    assert_eq!(mr["description"], "");
     assert_eq!(mr["title"], json!("Ready"));
     assert!(mr.get("head_pipeline").is_none());
     assert_eq!(mr["labels"], json!(["fix"]));
@@ -756,7 +761,8 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
             assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
         }
     };
-    let discussions = format!("{scope}/merge_requests/15/discussions");
+    let review = format!("{scope}/merge_requests/15");
+    let discussions = format!("{review}/discussions");
     let url = format!("{discussions}/{address}");
     let initial = (&db, root);
     load(initial, &address, true, None);
@@ -775,6 +781,7 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     );
     api.expect("GET", &url, None, 404);
     load(initial, &address, false, None);
+    assert_eq!(api.get(&review).get("description"), Some(&Value::Null));
     let before = api.get(&discussions);
     assert_eq!(before.as_array().unwrap().len(), 4);
     let first = peer.get(&url);
@@ -810,12 +817,13 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     let outside = Api::new(&base, &outsider);
     // Read the backup before any replay can replace missing rows.
     for actor in [api, peer] {
+        assert_eq!(actor.get(&review).get("description"), Some(&Value::Null));
         assert_eq!(actor.get(&discussions), before);
         assert_eq!(actor.get(&url), first);
         assert_eq!(&actor.get(&generated), fallback);
     }
     assert_eq!(outside.get("/api/v4/user")["username"], "outsider");
-    for path in [&discussions, &url, &generated] {
+    for path in [&review, &discussions, &url, &generated] {
         outside.expect("GET", path, None, 404);
     }
     let changed = "d".repeat(40);
@@ -838,6 +846,10 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     drop(server);
     let (_server, restarted) = serve(fresh_db.forge(), &fresh);
     let restarted_api = Api::new(&restarted, &reader);
+    assert_eq!(
+        restarted_api.get(&review).get("description"),
+        Some(&Value::Null)
+    );
     let saved = restarted_api.get(&url);
     assert_eq!(saved["id"], address);
     assert_eq!(saved["individual_note"], false);
