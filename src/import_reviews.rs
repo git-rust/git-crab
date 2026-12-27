@@ -27,6 +27,8 @@ use std::{
 };
 use uuid::Uuid;
 
+const FORK_HISTORY: &str = "unsupported_fork_inline_history";
+
 /// Lock every consumer of the shared note sequence before isolating its owner.
 const NUMBERED_TABLES: &[&str] = &[
     "reviews",
@@ -302,6 +304,7 @@ fn read(
             &row,
             &status,
             source,
+            history == History::Audit && inline,
             users,
             &mut event_ids,
             &mut batch.skips,
