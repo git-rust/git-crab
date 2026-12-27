@@ -279,6 +279,45 @@ class Paired(unittest.TestCase):
             with self.assertRaises(ValueError):
                 profiles.candidate(False)
 
+    def test_summary_requires_the_same_candidate_after_cleanup(self):
+        revision = "a" * 40
+        for change in ("unchanged", "bytes", "missing", "redirected", "revision"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as work, sandbox(), \
+                    patch.object(profiles, "ROOT", Path(work)), \
+                    patch.object(profiles, "check", return_value=True), patch("builtins.print") as emitted:
+                binary = Path(work) / "target/debug/forge-server"
+                binary.parent.mkdir(parents=True)
+                binary.write_bytes(b"candidate")
+                binary.chmod(0o700)
+                os.environ.update(GITHUB_SHA=revision, GITHUB_REF="refs/heads/main",
+                                  GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_WORKSPACE=work)
+
+                @contextmanager
+                def disposable(**_):
+                    yield dict.fromkeys(("QA_USERNAME", "QA_TOKEN", "QA_PEER_USERNAME", "QA_PEER_TOKEN",
+                                        "QA_PEER_PASSWORD", "FORGE_TEST_CE_URL"), "fixture")
+                    if change == "bytes":
+                        binary.write_bytes(b"different")
+                    elif change == "missing":
+                        binary.unlink()
+                    elif change == "redirected":
+                        moved = binary.rename(binary.with_name("other"))
+                        binary.symlink_to(moved)
+
+                head = "b" * 40 if change == "revision" else revision
+                with patch.object(profiles, "run", side_effect=[revision, head]), \
+                        patch.object(profiles, "disposable", disposable):
+                    if change == "unchanged":
+                        profiles.exercise("readme")
+                        summary = json.loads(emitted.call_args.args[0])
+                        self.assertEqual(summary["candidate"], revision)
+                        self.assertEqual(summary["binary_sha256"], hashlib.sha256(b"candidate").hexdigest())
+                        self.assertEqual(summary["completed_stages"], 4)
+                    else:
+                        with self.assertRaises(ValueError):
+                            profiles.exercise("readme")
+                        emitted.assert_not_called()
+
     def test_all_profiles_use_local_build_from_another_working_directory(self):
         with sandbox(), tempfile.TemporaryDirectory() as work:
             os.chdir(work)
