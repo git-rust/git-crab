@@ -30,6 +30,7 @@ pub(crate) const OBJECTS: &[Object] = &[
 struct Row {
     source_review: i64,
     review_id: Option<Uuid>,
+    deleted: bool,
     version_ids: Vec<i64>,
     base_sha: Option<String>,
     start_sha: Option<String>,
@@ -245,10 +246,9 @@ pub(crate) async fn reconcile(
             let live = notes.remove(&note_id);
             reconcile::note(ledger, Object::MergeRequestNotes, id, note_id, &note, live)?;
         }
-        let parent = row.as_ref().and_then(Row::target);
         for vote in &review.approvals {
             let live = votes.remove(&(id, vote.source_user));
-            record_vote(ledger, id, vote, live, parent.clone());
+            record_vote(ledger, id, vote, live, row.as_ref());
         }
         if let Some(event) = &review.closure {
             let hash = fingerprint(event)?;
@@ -279,20 +279,24 @@ fn record_vote(
     review: i64,
     vote: &approvals::Vote,
     row: Option<ApprovalRow>,
-    parent: Option<Target>,
+    parent: Option<&Row>,
 ) {
-    let receipt = row.zip(parent).map(|(row, target)| {
+    // The parent receipt survives deletion but does not identify past voters.
+    let problem =
+        (row.is_none() && parent.is_some_and(|r| r.deleted)).then_some("parent_review_deleted");
+    let receipt = row.zip(parent.and_then(Row::target)).map(|(row, target)| {
         let matches = row.username == vote.username && row.approved_at == vote.date;
         Receipt {
             source_matches: true,
             live: Some((target, matches)),
         }
     });
-    ledger.record(
+    ledger.record_checked(
         Object::MergeRequestApprovals,
         approvals::source_id(review, vote.source_user),
         None,
         receipt,
+        problem,
     );
 }
 
@@ -310,7 +314,8 @@ async fn titles(db: &mut PgConnection, reviews: &BTreeMap<i64, Review>) -> Resul
 
 async fn reviews(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BTreeMap<i64, Row>> {
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT i.source_review,r.id AS review_id,i.fingerprint,r.api_id,r.iid,forge_ready_title(r.title) AS ready_title,
+        "SELECT i.source_review,r.id AS review_id,i.review_id IS NULL AS deleted,
+                i.fingerprint,r.api_id,r.iid,forge_ready_title(r.title) AS ready_title,
                 h.base_sha,h.start_sha,h.head_sha,h.merge_sha,h.squash_sha,h.closed_at,h.merged_at,
                 c.source_event,c.event_id,c.fingerprint AS event_fingerprint,
                 e.author AS event_author,e.created_at AS event_time,
