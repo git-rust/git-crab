@@ -76,6 +76,20 @@ class Capture(unittest.TestCase):
             runner.claim_job(*args)
         api.assert_called_once()
 
+    def test_coordinator_advertises_multiple_uploads_only_for_reports(self):
+        with patch.dict(sys.modules), patch.object(sys, "path", [str(history.ROOT / "tests/compat"), *sys.path]):
+            import runner_execution as runner
+
+        args = ("http://127.0.0.1:1", "fixture", "s_123456789abc")
+        for options in ({}, {"upload_multiple_artifacts": False}, {"upload_multiple_artifacts": True}):
+            with self.subTest(options=options), patch.object(runner.smoke, "api", return_value=(201, b'{"id":10}')) as api:
+                self.assertEqual(runner.claim_job(*args, **options), {"id": 10})
+                info = api.call_args.args[-1]["info"]
+                if options.get("upload_multiple_artifacts"):
+                    self.assertIs(info["features"]["upload_multiple_artifacts"], True)
+                else:
+                    self.assertNotIn("features", info)
+
     def test_tag_capture_reports_only_confirmed_steps_and_retires_the_runner(self):
         private = {"FORGE_TEST_CE_URL": "http://127.0.0.1:1", "QA_TOKEN": "fixture-owner"}
         sha = "a" * 40
@@ -113,7 +127,9 @@ class Capture(unittest.TestCase):
                     patch("builtins.print") as output:
                 with self.assertRaises(RuntimeError if last == "tag" else ValueError):
                     history.capture(Path(work), private, "a" * 64, {}, with_junit=junit)
-                self.assertEqual(modules["runner_execution"].claim_job.call_args.kwargs, {"retry_conflict": True})
+                self.assertEqual(modules["runner_execution"].claim_job.call_args.kwargs, {
+                    "retry_conflict": True, "upload_multiple_artifacts": junit,
+                })
                 self.assertEqual(retired, [("/runners/12", 204)])
                 self.assertEqual([json.loads(call.args[0]) for call in output.call_args_list], [
                     {"stage": "ce." + name, "confirmed": 1}

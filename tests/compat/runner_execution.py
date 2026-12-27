@@ -15,12 +15,16 @@ from ci_deployments import wait_for
 from run import PIN, ce_tools, git as upstream_git, disposable_server, smoke
 
 
-def claim_job(base, token, manager, *, retry_conflict=False):
+def claim_job(base, token, manager, *, retry_conflict=False, upload_multiple_artifacts=False):
+    info = {'name': 'gitlab-runner', 'version': '19.6.0',
+            'platform': 'linux', 'architecture': 'amd64', 'executor': 'shell'}
+    # CE rejects jobs with reports before assignment unless the client supports separate uploads.
+    if upload_multiple_artifacts:
+        info['features'] = {'upload_multiple_artifacts': True}
+
     def request():
         status, raw = smoke.api(base, '/api/v4/jobs/request', None, 'POST', {
-            'token': token, 'system_id': manager,
-            'info': {'name': 'gitlab-runner', 'version': '19.6.0',
-                     'platform': 'linux', 'architecture': 'amd64', 'executor': 'shell'},
+            'token': token, 'system_id': manager, 'info': info,
         })
         # CE can return 409 before assigning any job when its queue changes.
         if retry_conflict and status == 409:
