@@ -544,6 +544,42 @@ fn finishes(child: Child, report: &str) {
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+async fn closure_preview_respects_issue_assignment_and_edit_order() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Fixture::create(root.path());
+    let mut row = fixture.review(3, 91, &fixture.old);
+    row["state"] = json!("closed");
+    row["metrics"] = json!({"latest_closed_at":TIME,"latest_closed_by_id":1});
+    row["resource_state_events"] = json!([{
+        "id":93,"merge_request_id":3,"issue_id":null,"user_id":1,"created_at":TIME,"state":"closed",
+        "source_commit":null,"source_merge_request_id":null,
+        "close_after_error_tracking_resolve":false,"close_auto_resolve_prometheus_alert":false
+    }]);
+    rows(&fixture.path("reviews.ndjson"), &[row]);
+
+    let mut writer = PgConnection::connect(fixture.db.dsn.as_str())
+        .await
+        .unwrap();
+    let mut tx = writer.begin().await.unwrap();
+    sqlx::query("LOCK TABLE resource_events IN ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let mut preview = fixture.import_reviews();
+    preview.arg("--dry-run");
+    let preview = start(preview);
+    wait_for_blocked(&fixture.db, 1);
+    // The writer must still be able to finish the edit while the preview waits.
+    let edit = sqlx::query("LOCK TABLE issue_edit_events IN ROW EXCLUSIVE MODE NOWAIT")
+        .execute(&mut *tx)
+        .await;
+    tx.commit().await.unwrap();
+    finishes(preview, "dry run: 1 merge requests imported");
+    edit.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 async fn review_preview_locks_note_writers_before_copying_the_shared_sequence() {
     let root = tempfile::tempdir().unwrap();
     let fixture = Fixture::create(root.path());
