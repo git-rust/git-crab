@@ -98,6 +98,9 @@ fn native_merge_user_is_the_actor_who_accepted_the_request() {
         for (event, state) in [("close", "closed"), ("reopen", "opened")] {
             pending(&owner.put(&path, json!({"state_event":event})), state);
             pending(&developer.get(&path), state);
+            let rows = developer.get(&list);
+            assert_eq!(rows[0]["id"], mr["id"]);
+            pending(&rows[0], state);
         }
         let merged = owner.put(&format!("{path}/merge"), json!({"sha":commit["id"]}));
         for row in [
