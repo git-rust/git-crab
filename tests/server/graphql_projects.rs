@@ -5,6 +5,75 @@ use std::io::Write;
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn contributed_projects_exclude_personal_by_default_before_pagination() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let (_app, base) = serve(db.forge(), root.path());
+    let group = api(
+        &base,
+        "/api/v4/groups",
+        &owner,
+        "POST",
+        Some(json!({"name":"contrib","path":"contrib","visibility":"private"})),
+        201,
+    );
+    // The personal project would take the first page if filtered after slicing.
+    for name in ["mine", "first", "second"] {
+        let mut body = json!({"name":name,"path":name,"visibility":"private"});
+        if name != "mine" {
+            body["namespace_id"] = group["id"].clone();
+        }
+        let project = api(&base, "/api/v4/projects", &owner, "POST", Some(body), 201);
+        api(
+            &base,
+            &format!("/api/v4/projects/{}/issues", project["id"]),
+            &owner,
+            "POST",
+            Some(json!({"title":"Contribution"})),
+            201,
+        );
+    }
+
+    let groups = ["contrib/first", "contrib/second"];
+    let all = ["owner/mine", "contrib/first", "contrib/second"];
+    for (argument, expected) in [
+        ("", groups.as_slice()),
+        ("includePersonal: false", groups.as_slice()),
+        ("includePersonal: null", groups.as_slice()),
+        ("includePersonal: true", all.as_slice()),
+    ] {
+        let query = format!(
+            "query Contributions($after: String) {{ currentUser {{
+                contributedProjects(sort: ID_ASC, first: 1, after: $after {argument}) {{
+                    count nodes {{ fullPath }} pageInfo {{ endCursor hasNextPage }}
+                }}
+            }} }}"
+        );
+        let mut after = Value::Null;
+        for (index, path) in expected.iter().enumerate() {
+            let reply = api(
+                &base,
+                "/api/graphql",
+                &owner,
+                "POST",
+                Some(json!({"query":query,"variables":{"after":after}})),
+                200,
+            );
+            assert!(reply.get("errors").is_none(), "{reply}");
+            let page = &reply["data"]["currentUser"]["contributedProjects"];
+            assert_eq!(page["count"], expected.len(), "{argument}");
+            assert_eq!(page["nodes"], json!([{"fullPath":path}]), "{argument}");
+            assert_eq!(page["pageInfo"]["hasNextPage"], index + 1 < expected.len());
+            after = page["pageInfo"]["endCursor"].clone();
+            assert!(after.is_string());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn initial_commit_hint_tracks_default_branch_protection() {
     use super::deploy_keys::{api, auth_for};
     let root = tempfile::tempdir().unwrap();
