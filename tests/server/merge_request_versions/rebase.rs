@@ -124,14 +124,17 @@ impl Client<'_> {
     fn status(&self, path: &str) -> Value {
         self.get(&format!("{path}?include_rebase_in_progress=true"))
     }
-    fn enqueue(&self, path: &str, skip_ci: bool) {
+    fn request_rebase(&self, path: &str, skip_ci: bool) -> bool {
         let body = self.call(
             &format!("{path}/rebase"),
             "PUT",
             Some(json!({"skip_ci":skip_ci})),
             202,
         );
-        assert_eq!(body["rebase_in_progress"], true);
+        body["rebase_in_progress"].as_bool().unwrap()
+    }
+    fn enqueue(&self, path: &str, skip_ci: bool) {
+        assert!(self.request_rebase(path, skip_ci));
     }
     fn finish(&self, path: &str) -> Value {
         wait_for(45, "the REST rebase status to become idle", || {
@@ -219,6 +222,38 @@ fn failed_rebase_error_survives_edits_but_not_close_and_reopen() {
     assert_eq!(client.tip("development"), target["id"]);
 }
 
+// CE reads the Sidekiq status separately from the MR. An idle response can
+// still contain the pre-worker fields. Require fresh evidence after checking refs.
+fn confirmed_conflict(ce: bool, queued: bool, first: &Value, current: &Value) -> bool {
+    let Some(error) = current["merge_error"].as_str() else {
+        return false;
+    };
+    (queued || ce)
+        && error.starts_with("Rebase failed")
+        && (first["merge_error"] == error || ce && first.get("merge_error") == Some(&Value::Null))
+}
+
+#[test]
+fn idle_conflict_requires_an_explicit_rebase_error_on_readback() {
+    let idle = json!({"merge_error":null});
+    let error = json!({"merge_error":"Rebase failed"});
+    let other = json!({"merge_error":"Merge failed"});
+    assert!(confirmed_conflict(false, true, &error, &error));
+    assert!(confirmed_conflict(true, false, &error, &error));
+    assert!(confirmed_conflict(true, true, &idle, &error));
+    assert!(!confirmed_conflict(false, false, &error, &error));
+    assert!(!confirmed_conflict(false, true, &idle, &error));
+    for (first, current) in [
+        (&idle, &idle),
+        (&error, &idle),
+        (&other, &error),
+        (&idle, &other),
+        (&json!({}), &error),
+    ] {
+        assert!(!confirmed_conflict(true, false, first, current));
+    }
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL, Git and curl or a disposable CE with two users"]
 fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
@@ -262,15 +297,17 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                     if let Some(rows) = &pipelines {
                         assert_eq!(&client.topic_pipelines(), rows);
                     }
+                    current
                 };
                 let tree = |branch: &str| client.get(&format!("/repository/tree?ref={branch}"));
                 let before = (!conflict).then(|| (tree("topic"), tree("development")));
                 let endpoint = format!("{}{path}/rebase", client.scope);
                 api(base, &endpoint, peer, "PUT", None, 404);
-                unchanged();
+                let denied = unchanged();
+                assert_eq!(denied.get("merge_error"), Some(&Value::Null));
                 println!("\nCE_CASE rebase.{case}-denied");
-                client.enqueue(&path, !ci);
                 if let Some((topic, development)) = before {
+                    client.enqueue(&path, !ci);
                     let head = client.verify_change(&path, &source, &target);
                     assert!(clean_replay(&topic, &development, &tree("topic"), ci));
                     if let Some(original) = &pipelines {
@@ -285,13 +322,21 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                         assert_eq!(rows.values().next().unwrap(), head.as_str().unwrap());
                     }
                 } else {
-                    let failed = client.finish(&path);
-                    assert!(
-                        failed["merge_error"]
-                            .as_str()
-                            .is_some_and(|error| error.to_lowercase().contains("rebase"))
+                    let ce = std::env::var("FORGE_TEST_CE_URL")
+                        .is_ok_and(|url| url.trim_end_matches('/') == base);
+                    println!("\nCE_CONFLICT submit");
+                    let queued = client.request_rebase(&path, true);
+                    // A fast CE worker may finish before PUT serializes its 202.
+                    println!(
+                        "\nCE_CONFLICT {}",
+                        if queued { "queued" } else { "already-idle" }
                     );
-                    unchanged();
+                    let first = client.finish(&path);
+                    assert_eq!(first["sha"], source["id"]);
+                    println!("\nCE_CONFLICT idle");
+                    let current = unchanged();
+                    println!("\nCE_CONFLICT refs");
+                    assert!(confirmed_conflict(ce, queued, &first, &current));
                 }
                 println!("\nCE_CASE rebase.{case}");
             },
