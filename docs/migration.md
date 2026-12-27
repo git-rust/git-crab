@@ -751,7 +751,7 @@ GitCrab keeps the original file expiration and applies the lock at the root pipe
 
 - Select completed branch or tag pipelines from `api`, `push` or `schedule` and finished jobs. Require the commit to be reachable from the imported branch. A tag must resolve to that exact commit, including on replay. A branch of the same name cannot substitute for a tag.
 - For scheduled history, import the schedule first with `import-ci-schedules`, the same source instance and project, and the user map. Use full branch or tag refs and `raw=false` for schedule variables. GitCrab creates disabled schedules. A missing or deleted schedule mapping blocks the initial history import.
-- For parent and child pipelines, omit `pipeline_id` and export both records together. Keep `parent` and the bridge's local include path. The importer supports one child level, one bridge link and one local configuration file on the same project and ref.
+- For parent and child pipelines, omit `pipeline_id` and export both records together. Keep `parent` and the bridge's local include path. The importer supports one child level, one bridge link and one local configuration file on the same project and ref. Re-export with the current SQL script. It requires an explicit local include in a one-element array, no strategy and default forwarding (`yaml_variables=true`, `pipeline_variables=false`). Older exports can omit strategy and forwarding overrides. The current export keeps unsupported bridge jobs visible so preflight can block them.
 - To preserve original pipeline, job or schedule URLs, add `--preserve-source-ids` to the corresponding history or schedule command. Resolve any ID collisions before continuing.
 
 ```sh

@@ -34,6 +34,70 @@ fn download(base: &str, path: &str, auth: &str, status: u16) -> Vec<u8> {
     fs::read(target.path()).unwrap()
 }
 
+// Exercise the CE export itself. Keep the bridge job even if its trigger
+// cannot be represented by the historical importer.
+fn exported_bridges(db: &Postgres) -> Vec<Value> {
+    let setup = r#"
+        CREATE TEMP TABLE p_ci_pipelines(project_id int, partition_id int, id int, iid int, source int,
+            user_id int, status text, sha text, before_sha text, ref text, tag bool, protected bool,
+            pipeline_schedule_id int, trigger_id int, merge_request_id int, created_at timestamp,
+            updated_at timestamp, started_at timestamp, finished_at timestamp);
+        INSERT INTO p_ci_pipelines(project_id,partition_id,id,source) VALUES (93,100,10,1);
+        CREATE TEMP TABLE ci_sources_pipelines(project_id int, source_project_id int, partition_id int,
+            pipeline_id int, source_partition_id int, source_pipeline_id int, source_job_id int);
+        CREATE TEMP TABLE p_ci_job_artifacts(project_id int, partition_id int, job_id int, id int,
+            file_type int, file_format int, file_location int, file_final_path text, file_store int,
+            file text, size bigint, file_sha256 bytea, accessibility int, locked int,
+            created_at timestamptz, expire_at timestamptz);
+        CREATE TEMP VIEW p_ci_stages AS
+            SELECT 93 project_id, 100 partition_id, 10 pipeline_id, 1 id, 'test'::text name;
+        CREATE TEMP VIEW p_ci_job_definitions AS
+            SELECT 93 project_id, 100 partition_id, id,
+                jsonb_build_object('options',jsonb_build_object('trigger',
+                    CASE WHEN jsonb_typeof(extra::jsonb) = 'object' THEN
+                        '{"include":[{"local":"child.yml"}]}'::jsonb || extra::jsonb
+                    ELSE extra::jsonb END)) config
+            FROM (VALUES
+                (31,'{}'),
+                (32,'{"forward":{"yaml_variables":true,"pipeline_variables":false}}'),
+                (33,'{"strategy":null,"forward":{"yaml_variables":null}}'),
+                (34,'{"strategy":"depend"}'),
+                (35,'{"strategy":"mirror"}'),
+                (36,'{"forward":{"yaml_variables":false}}'),
+                (37,'{"forward":{"pipeline_variables":true}}'),
+                (38,'{"forward":{"pipeline_variables":"false"}}'),
+                (39,'"other/project"'),
+                (40,'{"include":[{"local":"child.yml","rules":[{"when":"never"}]}]}'),
+                (41,'{"include":[{"file":"child.yml","project":"other/project"}]}')
+            ) AS options(id,extra);
+        CREATE TEMP VIEW p_ci_job_definition_instances AS
+            SELECT project_id, partition_id, id job_id, id job_definition_id FROM p_ci_job_definitions;
+        CREATE TEMP VIEW p_ci_builds AS
+            SELECT project_id, partition_id, id, 10 commit_id, 1 user_id, NULL::int runner_id,
+                'Ci::Bridge'::text type, 'dispatch_child'::text name, 1 stage_id, 2 stage_idx,
+                'success'::text status, 'artifact-proof'::text ref, false tag, 'on_success'::text "when",
+                false retried, false allow_failure, NULL::int failure_reason,
+                timestamp '2026-01-02 03:04:05' created_at, timestamp '2026-01-02 03:04:15' finished_at,
+                NULL::timestamp queued_at, NULL::timestamp started_at, NULL::timestamp erased_at,
+                NULL::timestamp artifacts_expire_at FROM p_ci_job_definitions;
+        SET default_transaction_read_only=on;"#;
+    let output = checked(Command::new("psql").args([
+        "-XAtqw",
+        "-d",
+        db.dsn.as_str(),
+        "-v",
+        "project_id=93",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-c",
+        setup,
+        "-f",
+        "scripts/export-project-ci-history.sql",
+    ]));
+    let mut row: Value = serde_json::from_slice(&output).unwrap();
+    serde_json::from_value(row["jobs"].take()).unwrap()
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn preserves_imported_ci_history_and_artifact_permissions() {
@@ -659,6 +723,29 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     write_locks(revision, 77, 78);
     check_locks("unverified_artifact_lock");
     write_locks(revision, 77, 1);
+
+    let bridges = exported_bridges(&db);
+    assert_eq!(bridges.len(), 11);
+    for bridge in bridges {
+        let id = bridge["id"].as_i64().unwrap();
+        let supported = id <= 33;
+        assert_eq!(bridge["type"], "Ci::Bridge");
+        let mut root = parent.clone();
+        root["jobs"][0] = bridge;
+        let mut linked = child.clone();
+        linked["parent"]["bridge_id"] = json!(id);
+        fs::write(&topology, format!("{root}\n{linked}\n")).unwrap();
+        let report = preview(&mut import(&topology), supported);
+        assert_eq!(report["counts"]["bridges"], 1);
+        if !supported {
+            assert_eq!(
+                report["blockers"]["missing_or_unexpected_bridge_definition"],
+                1
+            );
+            refused(&mut import(&topology));
+        }
+        assert_eq!(before_import(), before_locks);
+    }
 
     // A repeated source cannot identify a parent or child. The same numeric
     // ID in a different partition remains a distinct source even if its IID collides.
