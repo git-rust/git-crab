@@ -241,6 +241,16 @@ fn upload(root: &Path, base: &str, path: &str, auth: &str) -> String {
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn one_push_after_import_survives_restart_without_delivery_or_job_replay() {
+    check_imported_push(false);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn unacknowledged_push_after_import_retries_without_recreating_jobs() {
+    check_imported_push(true);
+}
+
+fn check_imported_push(interrupt_delivery: bool) {
     let root = tempfile::tempdir().unwrap();
     let source = fixture(root.path());
     let target = Target::with_bob(&source, root.path(), "converted");
@@ -273,7 +283,7 @@ fn one_push_after_import_survives_restart_without_delivery_or_job_replay() {
         "/api/v4/projects",
         json!({"name":"unrelated","visibility":"private"}),
     );
-    api.post(
+    let hook = api.post(
         &format!("{PROJECT}/hooks"),
         json!({"url":format!("{origin}/hooks"),"push_events":true}),
     );
@@ -283,7 +293,28 @@ fn one_push_after_import_survives_restart_without_delivery_or_job_replay() {
     assert_eq!(api.put(&old_url, json!({"paused":true}))["paused"], true);
 
     let sha = push(&alice, work, &base);
-    let mut receipt = Receipt::receive(&listener);
+    let first = Receipt::receive(&listener);
+    let key = first.headers["webhook-id"].clone();
+    assert_eq!(first.headers["idempotency-key"], key);
+    let job_ids = || sql(db, "SELECT array_agg(id ORDER BY id) FROM ci_jobs");
+    let original_jobs = job_ids();
+    let (app, base, mut receipt) = if interrupt_delivery {
+        // The receiver saw the full push. Stop the sender before acknowledging it.
+        assert_eq!(queue_state(db), "1|0");
+        drop(app);
+        let (app, base) = start();
+        let retry = Receipt::receive(&listener);
+        assert_eq!(first.body, retry.body);
+        assert_eq!(retry.headers["webhook-id"], key);
+        assert_eq!(retry.headers["idempotency-key"], key);
+        assert_ne!(
+            first.headers["x-gitlab-webhook-uuid"],
+            retry.headers["x-gitlab-webhook-uuid"]
+        );
+        (app, base, retry)
+    } else {
+        (app, base, first)
+    };
     receipt.respond("200 OK");
     assert_eq!(receipt.headers["x-gitlab-event"], "Push Hook");
     let event: Value = serde_json::from_slice(&receipt.body).unwrap();
@@ -295,6 +326,7 @@ fn one_push_after_import_survives_restart_without_delivery_or_job_replay() {
     wait_for(15, "the push delivery", || {
         (queue_state(db) == "0|1").then_some(())
     });
+    let api = Api::new(&base, &alice);
     let list = format!("{PROJECT}/pipelines?sha={sha}");
     let pipeline = wait_for(15, "the push pipeline", || {
         let pipelines = api.get(&list);
@@ -363,6 +395,11 @@ fn one_push_after_import_survives_restart_without_delivery_or_job_replay() {
     let artifact = format!("{PROJECT}/jobs/{}/artifacts", producer["id"]);
     let verify = |base: &str| {
         let api = Api::new(base, &alice);
+        let events = api.get(&format!("{PROJECT}/hooks/{}/events", hook["id"]));
+        assert_eq!(events.as_array().unwrap().len(), 1);
+        assert_eq!(events[0]["response_status"], "200");
+        assert_eq!(events[0]["request_headers"]["Idempotency-Key"], key);
+        assert_eq!(job_ids(), original_jobs);
         assert_eq!(api.get(&list).as_array().unwrap().len(), 1);
         let all = api.get(&jobs);
         let all = all.as_array().unwrap();
