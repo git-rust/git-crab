@@ -74,15 +74,20 @@ PY
 fi
 DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
 # Test the real embedded SQLx history before simulating earlier prefixes.
-[[ $(source_sql -c 'SELECT max(version) FROM _sqlx_migrations') == 382 ]]
-[[ $(check_sqlx_history migrations 382) == 332 ]]
-if check_schema migrations 382 2>"$root/error"; then exit 1; fi
-grep -q 'Unsupported SQLx migration 382' "$root/error"
+[[ $(source_sql -c 'SELECT max(version) FROM _sqlx_migrations') == 384 ]]
+[[ $(check_sqlx_history migrations 384) == 333 ]]
+if check_schema migrations 384 2>"$root/error"; then exit 1; fi
+grep -q 'Unsupported SQLx migration 384' "$root/error"
+# Check the previous complete prefix in this disposable ledger.
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=384'
+[[ $(check_sqlx_history migrations 383) == 332 ]]
+if check_schema migrations 383 2>"$root/error"; then exit 1; fi
+grep -q 'Unsupported SQLx migration 383' "$root/error"
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'
-if check_sqlx_history migrations 382 2>"$root/error"; then exit 1; fi
+if check_sqlx_history migrations 383 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version > 301'
-echo 'Verified 332 SQLx rows through 0382 and rejected a missing 0363.'
+echo 'Verified 333 SQLx rows through 0384 and rejected a missing 0363.'
 [[ $(check_schema migrations 301) == 275 ]]
 [[ $(visit_table 301) == navigation_namespace_visits ]]
 [[ $(source_sql -c "SELECT to_regclass('$(visit_table 301)') IS NOT NULL") == t ]]

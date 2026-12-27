@@ -10,8 +10,9 @@ Before replay, the converter compares each SQLx checksum with the corresponding
 file in this checkout. Matching version numbers alone cannot identify a schema.
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
 against a build of this revision. It creates an isolated database, checks all
-332 SQLx rows through 382, rejects conversion and exercises a missing 363.
-It then simulates earlier histories in the temporary database.
+333 SQLx rows through 384 and rejects conversion. It then verifies the
+332-row prefix through 383, rejects conversion there too and exercises a
+missing 363 before simulating earlier histories in the temporary database.
 
 Migration 302 adds resumable migration state. With PostgreSQL 17 and Python 3 on PATH,
 run `bash tools/e8/test-schema.sh --fixture-302` from the repository root.
