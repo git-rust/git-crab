@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Keep the disposable clusters (including executable fixture scripts) on the runner.
+set -euo pipefail
+
+echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+db_tmp=$(mktemp -d)
+sudo mount -t tmpfs -o "size=4G,mode=700,uid=$(id -u),nodev,nosuid" tmpfs "$db_tmp"
+echo "TMPDIR=$db_tmp" >> "$GITHUB_ENV"
