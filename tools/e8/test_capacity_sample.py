@@ -297,6 +297,25 @@ echo '{"fixture":true}'
         with self.assertRaisesRegex(ValueError, 'incorrect capacity window'):
             sample.collect(self.root, manual)
 
+    def test_single_host_clock_must_match_across_windows_and_rounds(self):
+        def change_clock(label, name):
+            for row in self.report['rounds'][label]['resources'][name].values():
+                row['clock_ticks_per_second'] = 200
+
+        # Both sides agree within each window. Regenerate all file hashes too.
+        for name in ('load', 'idle'):
+            change_clock('B', name)
+            manual = self.write_windows()
+            with self.subTest(window=name, step='collect'), self.assertRaisesRegex(ValueError, 'clock frequency'):
+                sample.collect(self.root, manual)
+            with self.subTest(window=name, step='assess'), self.assertRaisesRegex(ValueError, 'clock frequency'):
+                c.assess(self.report, self.record, 'e' * 64)
+
+        for name in c.WINDOWS:
+            change_clock('A', name)
+        record = sample.collect(self.root, self.write_windows())
+        self.assertEqual(c.assess(self.report, record, record['input_sha256'])['status'], 'within_profile')
+
     def test_same_window_from_a_different_run_cannot_hide_an_oom(self):
         clean = sample.collect(self.root, self.write_windows())
         self.report['run_id'] = 'e7bb123456'

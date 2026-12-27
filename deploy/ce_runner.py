@@ -13,6 +13,7 @@ from select import select
 import subprocess
 import sys
 import tempfile
+import time
 from zipfile import ZipFile
 
 from ce_import import ROOT, BINARY, digest, stage
@@ -287,14 +288,34 @@ def evidence(base, owner, peer, state, *, converted):
     return result
 
 
+def hook_validation(data):
+    # Match only complete CE 19.6.2 errors. Keep duplicate keys visible.
+    try:
+        fields = json.loads(data, object_pairs_hook=tuple)
+    except (ValueError, RecursionError):
+        return None
+    for message, label in (
+        ("Invalid url given", "url"),
+        ("Invalid branch filter given", "branch_filter"),
+        ("Project can't be blank", "project"),
+        ("Custom headers validation failed: must be a valid json schema", "custom_headers"),
+    ):
+        if fields == (("error", message),):
+            return label
+    return None
+
+
 def subscribe(base, owner, project, hook, *, include_history, existing=None):
     """Observe job and pipeline events during imports. The one live push gets only a push subscription."""
+    require(type(project) is int and project > 0)
     path = f"/api/v4/projects/{project}/hooks"
     settings = {"push_events": True, "pipeline_events": include_history, "job_events": include_history}
     url = hook.origin + "/hooks"
 
     def check(row):
         require(isinstance(row, dict) and type(row.get("id")) is int and row["id"] > 0 and row.get("url") == url
+                and type(row.get("project_id")) is int and row["project_id"] == project
+                and row.get("token_present") is True
                 and all(row.get(key) is expected for key, expected in settings.items()))
         return row["id"]
 
@@ -302,7 +323,10 @@ def subscribe(base, owner, project, hook, *, include_history, existing=None):
         payload = json.dumps(settings | {"url": url, "token": hook.token}).encode()
         status, data = request(base, owner, path, "POST", payload)
         # Never retry creation or log an error body that can contain the receiver URL or token.
-        print(json.dumps({"stage": "hook.create", "status": status}), flush=True)
+        event = {"stage": "hook.create", "status": status}
+        if status == 422 and (label := hook_validation(data)):
+            event["validation"] = label
+        print(json.dumps(event), flush=True)
         require(status == 201)
         existing = check(json.loads(data))
     else:
@@ -563,8 +587,8 @@ def allow_receiver(cid, origin):
     require(re.fullmatch("[a-f0-9]{64}", cid))
     match = re.fullmatch(r"http://(127[.]0[.]0[.]1:([1-9][0-9]{0,4}))", origin)
     require(match and int(match[2]) <= 65535)
-    run("docker", "exec", "-i", "-e", "LAB_RECEIVER=" + match[1], cid,
-        "gitlab-rails", "runner", "-", timeout=240, data=b"""
+    result = run("docker", "exec", "-i", "-e", "LAB_RECEIVER=" + match[1], cid,
+                 "gitlab-rails", "runner", "-", timeout=240, data=b"""
 abort unless Gitlab::VERSION == '19.6.2' && !Gitlab.ee?
 settings = ApplicationSetting.current
 settings.with_lock do
@@ -572,7 +596,17 @@ settings.with_lock do
   settings.update!(outbound_local_requests_whitelist: [ENV.fetch('LAB_RECEIVER')])
 end
 Gitlab::CurrentSettings.expire_current_application_settings
+abort unless settings.reload.outbound_local_requests_whitelist == [ENV.fetch('LAB_RECEIVER')]
+abort if settings.allow_local_requests_from_web_hooks_and_services
+puts "LAB_CACHE_SECONDS=#{Gitlab.config.gitlab['application_settings_cache_seconds'] || 60}"
 """)
+    # CE 19.6.2 uses a process-local ApplicationSetting cache. Expiring it in
+    # rails runner cannot invalidate the copies in Puma and Sidekiq.
+    intervals = re.findall(r"^LAB_CACHE_SECONDS=(.*)$", result, re.M)
+    require(len(intervals) == 1 and re.fullmatch(r"[1-9][0-9]{0,2}", intervals[0]))
+    seconds = int(intervals[0])
+    require(seconds <= 120)
+    time.sleep(seconds + 1)
 
 
 def paired(directory, identity):

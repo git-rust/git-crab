@@ -198,15 +198,31 @@ def browser(bundle, root, base, user, password, token, selected):
                                  primary.read_bytes() if primary.exists() else b"")
 
 
-def annotated(base, token, query, group):
-    # Only the fresh browser group's own issue can satisfy this check.
-    project, = request(base, token, f"/api/v4/groups/{group['id']}/projects?include_subgroups=true")
+def browser_readback(base, token, query, group):
+    # Only query the freshly created QA group and its single project and issue.
+    require(type(group["id"]) is int and group["id"] > 0)
+    projects = request(base, token, f"/api/v4/groups/{group['id']}/projects?include_subgroups=true")
+    if projects == []:
+        return "no-project"
+    project, = projects
     sandbox, subgroup, name = project["path_with_namespace"].split("/")
     require(sandbox == group["path"] and re.fullmatch(r"design-management-[0-9a-f]{8}", subgroup)
-            and name and project["visibility"] == "public")
-    issue, = request(base, token, f"/api/v4/projects/{project['id']}/issues")
-    item = single(designs(base, token, query, issue), BROWSER_IMAGE)
-    require(type(item["notesCount"]) is int and item["notesCount"] > 0)
+            and name and project["visibility"] == "public" and type(project["id"]) is int and project["id"] > 0)
+    issues = request(base, token, f"/api/v4/projects/{project['id']}/issues")
+    if issues == []:
+        return "no-issue"
+    issue, = issues
+    require(type(issue["id"]) is int and issue["id"] > 0)
+    rows = designs(base, token, query, issue)
+    if rows == []:
+        return "no-design"
+    item = single(rows, BROWSER_IMAGE)
+    require(type(item["notesCount"]) is int and item["notesCount"] >= 0)
+    return "gif-with-notes" if item["notesCount"] else "gif-no-notes"
+
+
+def annotated(base, token, query, group):
+    require(browser_readback(base, token, query, group) == "gif-with-notes")
 
 
 @contextmanager
@@ -241,6 +257,12 @@ def measure(side, bundle, documents, image, target, selected):
             if row["qa"]["status"] == "passed":
                 annotated(base, token, documents["list"], group)
                 row["annotated"] = True
+            elif row["qa"]["status"] == "failed" and row["qa"].get("started") == 1:
+                # A read after a failed example cannot satisfy the passing postcondition.
+                try:
+                    row["failed_qa_readback"] = browser_readback(base, token, documents["list"], group)
+                except (HTTPException, OSError, AttributeError, KeyError, TypeError, ValueError):
+                    row["failed_qa_readback"] = "unavailable"
     except (HTTPException, OSError, AttributeError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
         # Never include private output, browser artifacts or credentials.
         row["failed_stage"] = "qa" if row["qa"]["status"] == "missing" else "annotation-readback"

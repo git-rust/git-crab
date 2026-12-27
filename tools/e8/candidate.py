@@ -1,5 +1,6 @@
 """Bind a recomputed E8 run to a separate, time-limited lab record."""
 from collections import Counter
+from functools import cache
 import hashlib
 import json
 import re
@@ -94,13 +95,18 @@ def recovery(report, record):
         return {"downtime": "unverified"}
 
 
+@cache
+def access_contract():
+    script = Path(__file__).resolve().parents[2] / "scripts/compare-effective-access.py"
+    return runpy.run_path(str(script))
+
+
 def effective_access(bound, evidence):
     """Recheck the three phase documents. Only aggregate counts can leave the lab."""
     if (not isinstance(evidence, dict) or set(evidence) != {"candidate", "source", "converted", "restored"}
             or evidence["candidate"] != bound):
         return {"candidate_passed": False, "reason": "missing_or_unbound"}
-    script = Path(__file__).resolve().parents[2] / "scripts/compare-effective-access.py"
-    result = runpy.run_path(str(script))["compare"](evidence)
+    result = access_contract()["compare"](evidence)
     failures = result["blockers"]
     return {
         "candidate_passed": result["candidate_passed"],
@@ -208,16 +214,29 @@ def summary(report, bound, planned, measured, rollback=None, access=None, *, cap
             "verdict": "GO" if passed else "NO-GO"}
 
 
+def access_lines(path, expected):
+    # Hash the original bytes, including runner markers and line endings.
+    checksum = hashlib.sha256()
+    encoding = "utf-8-sig"
+    with path.open("rb") as stream:
+        for raw in stream:
+            checksum.update(raw)
+            yield from raw.decode(encoding).splitlines()
+            encoding = "utf-8"  # Only strip a BOM at the very start of the file.
+    if checksum.hexdigest() != expected:
+        raise ValueError("unbound access job output")
+
+
 def access_from_log(path, bound, evidence):
     """Read the approved output of one ce-access.yml comparison step, never a saved verdict alone."""
-    data = path.read_bytes()
     if (not isinstance(evidence, dict) or set(evidence) != {"candidate", "log_sha256"}
-            or evidence["candidate"] != bound or evidence["log_sha256"] != hashlib.sha256(data).hexdigest()):
+            or evidence["candidate"] != bound):
         raise ValueError("unbound access job output")
     docs = {phase: {"provider": "gitlab-foss-19.6.2" if phase == "source" else "gitcrab", "observations": []}
             for phase in ("source", "converted", "restored")}
+    cases_per_phase = len(access_contract()["plan"]())
     capture = None
-    for line in data.decode("utf-8-sig").splitlines():
+    for line in access_lines(path, evidence["log_sha256"]):
         line = re.sub(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ", "", line)
         if not line.startswith("{"):
             continue
@@ -225,7 +244,10 @@ def access_from_log(path, bound, evidence):
         if capture is not None:
             raise ValueError("multiple access reports")
         if "phase" in item:
-            docs[item["phase"]]["observations"].append(item)
+            rows = docs[item["phase"]]["observations"]
+            if len(rows) >= cases_per_phase:
+                raise ValueError("too many access observations")
+            rows.append(item)
         elif set(item) != {"stage", "confirmed"}:
             capture = item
     # The pinned CE image reports exactly eleven characters via /version.

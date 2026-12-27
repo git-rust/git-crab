@@ -1216,3 +1216,69 @@ fn strict_audit_rejects_manifests_nobody_can_check() {
     manifest["format_version"] = json!(2);
     rejects(&manifest, "unsupported source manifest version 2");
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn ce_review_inventory_uses_target_projects_and_regular_versions() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let export = |project: &str, change: &str| {
+        let setup = "
+            CREATE TEMP TABLE projects(id bigint PRIMARY KEY);
+            CREATE TEMP TABLE merge_requests(id bigint PRIMARY KEY, source_project_id bigint, target_project_id bigint);
+            CREATE TEMP TABLE merge_request_diffs(id bigint PRIMARY KEY, merge_request_id bigint,
+                project_id bigint, diff_type smallint, stored_externally boolean);
+            INSERT INTO projects VALUES (8), (9), (10);
+            INSERT INTO merge_requests VALUES (2,8,8),(11,9,8),(12,9,9);
+            INSERT INTO merge_request_diffs VALUES
+                (9,2,8,1,false),(101,2,8,1,true),(87,11,8,1,false),
+                (102,11,8,2,false),(103,12,9,1,true);";
+        Command::new("psql")
+            .args(["-XAtqw", "-d", db.dsn.as_str(), "-v"])
+            .arg(format!("project_id={project}"))
+            .args([
+                "-c",
+                setup,
+                "-c",
+                change,
+                "-f",
+                "scripts/export-review-versions.sql",
+            ])
+            .output()
+            .unwrap()
+    };
+    for (project, ids) in [
+        ("8", &["2:9", "2:101", "11:87"][..]),
+        ("9", &["12:103"][..]),
+        ("10", &[][..]),
+    ] {
+        let result = export(project, "SET default_transaction_read_only=on");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let inventory: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(inventory, expected(ids));
+    }
+    for (project, change) in [
+        ("404", "SET default_transaction_read_only=on"),
+        (
+            "8",
+            "UPDATE merge_request_diffs SET diff_type=NULL WHERE id=9",
+        ),
+        ("8", "UPDATE merge_request_diffs SET diff_type=3 WHERE id=9"),
+        (
+            "8",
+            "UPDATE merge_request_diffs SET project_id=9 WHERE id=9",
+        ),
+        (
+            "8",
+            "UPDATE merge_request_diffs SET merge_request_id=999 WHERE id=9",
+        ),
+    ] {
+        let result = export(project, change);
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+    }
+}

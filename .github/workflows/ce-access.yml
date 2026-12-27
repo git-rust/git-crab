@@ -27,7 +27,7 @@ jobs:
           test -s deploy/ce_lab.py
           test -s deploy/ce_import.py
       - name: Build the locked candidate and native access regressions
-        run: cargo test --locked --test server --no-run
+        run: cargo test --locked --package forge-server --test server --no-run
       - name: Check synthetic project visibility in Chromium before creating any accounts
         run: |
           python3 -m venv "$RUNNER_TEMP/access"

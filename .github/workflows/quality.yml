@@ -23,6 +23,7 @@ jobs:
       dependencies: ${{ steps.diff.outputs.dependencies }}
       python: ${{ steps.diff.outputs.python }}
       frontend: ${{ steps.diff.outputs.frontend }}
+      graphql: ${{ steps.diff.outputs.graphql }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,7 +42,7 @@ jobs:
             exit 0
           fi
 
-          rust=false dependencies=false python=false frontend=false
+          rust=false dependencies=false python=false frontend=false graphql=false
           while IFS= read -r -d '' path; do
             case "$path" in
               docs/*.md|README.md|README.ru.md|CONTRIBUTING.md|CODE_OF_CONDUCT.md|SECURITY.md|SUPPORT.md|ACCESSIBILITY.md) ;;
@@ -61,9 +62,14 @@ jobs:
               src/*|interop/*|migrations/*|tests/*|web/*) rust=true ;;
               *) rust=true dependencies=true python=true frontend=true ;;
             esac
+            case "$path" in
+              tests/compat/graphql_*.cjs|tests/fixtures/ce-*/ce-graphql-*.json|deploy/ce_profiles.py|\
+              deploy/prepare-ce-graphql.sh|.github/workflows/paired-ce.yml|.github/workflows/quality.yml)
+                frontend=true graphql=true ;;
+            esac
           done < "$paths"
-          printf 'rust=%s\ndependencies=%s\npython=%s\nfrontend=%s\n' \
-            "$rust" "$dependencies" "$python" "$frontend" >> "$GITHUB_OUTPUT"
+          printf 'rust=%s\ndependencies=%s\npython=%s\nfrontend=%s\ngraphql=%s\n' \
+            "$rust" "$dependencies" "$python" "$frontend" "$graphql" >> "$GITHUB_OUTPUT"
 
   community:
     name: Contributor documentation
@@ -291,3 +297,16 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/package-ce.py
       - run: node --check frontend/verify_sources.mjs
+
+      - name: Compile the pinned CE browser operations and check their selections
+        if: github.event_name == 'pull_request' && needs.changes.outputs.graphql != 'false'
+        run: |
+          set -euo pipefail
+          bash deploy/prepare-ce-graphql.sh
+          PYTHONPATH=deploy python3 -B - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from ce_profiles import graphql_control
+
+          graphql_control(Path(os.environ["RUNNER_TEMP"]) / "paired-graphql", os.environ["GITHUB_SHA"])
+          PYTHON

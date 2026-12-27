@@ -524,6 +524,21 @@ branches or publish private refs to make a review pass these checks.
 
 A plain export with neither a diff inventory nor a latest diff ID cannot establish the complete version history. Obtain those details independently from the approved snapshot. The migration runner cannot stage a separate external diff manifest. Use the standalone commands for those projects.
 
+To inventory review versions independently, run the following on the same
+frozen CE 19.6.2 snapshot as the export. Use a read-only connection to the
+source and the numeric ID of the project that receives the merge requests.
+
+```sh
+psql -XqAt -v project_id=42 -f scripts/export-review-versions.sql
+```
+
+The result contains the count and SHA-256 of the sorted `MR_ID:VERSION_ID`
+lines, including externally stored versions and incoming fork reviews.
+Temporary merge-head diffs are excluded. A missing project, unknown diff
+type or inconsistent parent makes the command fail before printing a result.
+An empty project returns zero and the digest of empty input. The count
+does not establish that the commits or external files are recoverable.
+
 ### Check that nothing was lost
 
 Importers skip records outside the project and records that GitCrab cannot represent, then exit successfully. `audit-project-export` without further options reports counts and also succeeds. Add `--manifest` to require an exact match between the reviewed source, the import receipts and the live rows. The command then exits nonzero on any difference that the manifest does not explain.
@@ -1027,7 +1042,11 @@ versions, notes and approval again after replay, backup and restore,
 before any repairing write and after another replay. Both GitCrab
 approval endpoints must show the same reviewer and timestamp. Only the
 reviewer sees `user_has_approved: true`, and neither reader can approve
-the closed MR. The outsider must still get 404 and the deleted branch
+the closed MR. Both readers compare each version's commit ID, title,
+author name and author and committer timestamps with the CE REST response
+kept separately from the import. They check the mapped account IDs of the
+MR author, note authors and resolver, and the original resolution time.
+The outsider must still get 404 and the deleted branch
 must stay absent. The `tagged_control`
 result covers only this same-project case. It does not establish that
 fork or unreferenced revisions can be migrated.
@@ -1099,8 +1118,8 @@ both checks. The workflow verifies one imported job, the original
 project, pipeline and job URLs, tag SHA, trace, ZIP and JUnit bytes,
 outsider denial and rejection of retries and manual execution. On both
 servers, a signed-in non-member must be able to read their own profile and
-receive 404 for the private pipeline, job, ZIP, report and trace. Anonymous
-reads of those five resources must return 401, 403 or 404. The driver compares
+receive 404 for the private pipeline, job list, job, ZIP, report and trace.
+Anonymous reads of each must return 401, 403 or 404. The driver compares
 each file's expiry with the original SQL snapshot. The job must refer
 to the correct pipeline and retain its status, stage, timestamps and
 artifact expiry. The driver reads the imported state before replay, then
@@ -1196,10 +1215,16 @@ of each accepted trace against the raw job log, including after restart.
 Each isolated loopback receiver must see one authenticated push to
 protected `main`, from the archived SHA to the new SHA. The checkout SHA
 and the only commit in the payload must both match the new SHA.
+Before creating the CE hook, the lab verifies the saved restriction to
+the receiver's exact address and port. It waits one configured application
+settings cache interval plus one second for Puma and Sidekiq to expire
+their process-local copies. The lab accepts intervals of 1 to 120 seconds.
 After creating or updating a hook, the driver reads it back and checks
 the receiver URL, ID and event flags. The `hook.create` marker reports
-only the HTTP status. Creation runs once per side. An unconfirmed
-subscription stops the rehearsal before the push.
+the HTTP status. For a recognized [CE 19.6.2 validation error](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/services/web_hooks/create_service_spec.rb#L60-116)
+on HTTP 422, it also reports a fixed `validation` label (`url`, `branch_filter`,
+`project` or `custom_headers`). The response body stays private. Creation runs
+once per side. An unconfirmed subscription stops the rehearsal before the push.
 
 On GitCrab a hook subscribes to job and pipeline events for the initial
 history import and the replay after the live push. It subscribes only to

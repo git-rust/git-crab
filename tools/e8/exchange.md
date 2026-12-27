@@ -485,6 +485,10 @@ can add job names and extra columns. Use the original step file.
 Record the file digest from `sha256sum "$E8_LAB/access.log"` in
 `effective_access.log_sha256` and omit the three inline documents. Keep the
 independently approved `effective_access.candidate` in both input modes.
+The evaluator reads one line at a time and hashes every original byte,
+including the byte order mark, if present, and any text after the summary.
+It rejects extra observations when a phase exceeds the number of cases
+in the access comparison plan.
 
 ```bash
 python3 -B tools/e8/contract-report.py --candidate "$E8_LAB/receipt.json" \

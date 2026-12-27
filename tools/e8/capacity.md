@@ -249,7 +249,12 @@ validation even when all planned operations completed.
 The periodic phase must cover at least 60 seconds at idle. Under load the
 driver waits for both clients after each family. The evaluator sums the
 slower side's elapsed work for each family as a lower bound on that phase.
-It counts API group wall time once per concurrency level.
+The [registry client](../e7/registry.sh) also waits for its peer before
+each publish, download, push and pull. For that family the evaluator pairs
+the raw samples in release order and adds the longer duration of each pair.
+Two clients with equal totals can still alternate as the slower peer.
+
+The evaluator counts API group wall time once per concurrency level.
 With four workers the [API client](../../examples/e7/api.rs) divides
 80 timed requests into 20 per worker. It writes each worker's requests together.
 Preserve row order. Within each group of one or four workers, the time
@@ -257,7 +262,12 @@ spent on serial requests by any one worker must fit the shared wall time.
 An impossible interval invalidates that operation's throughput.
 
 Both collection and evaluation check the E7 process breakdown for every
-window. Each side must include the runner, edge proxy, registry and TCP
+window. The [E7 sampler](../e7/resources.rs) reads `getconf CLK_TCK` on
+the host to convert process CPU ticks to milliseconds. This single-node
+profile requires the same `clock_ticks_per_second` on both sides in all
+four windows. The value can differ between independent runs on different hosts.
+
+Each side must include the runner, edge proxy, registry and TCP
 relay. CE must also include the Omnibus root, SSH forwarder, NGINX, SSH
 daemon, PostgreSQL, Gitaly, Puma and Sidekiq. GitCrab includes the server
 and PostgreSQL. All reported services count toward the totals, including
