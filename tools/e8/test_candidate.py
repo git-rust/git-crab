@@ -507,6 +507,26 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.evaluate_receipt(access_log=stream(log + b" "))
 
+    def test_access_step_limits_each_phase_to_the_comparison_plan(self):
+        path = self.workflow()
+        with patch.dict(candidate.access_contract(), plan=lambda: {"one_case": True}):
+            with self.assertRaisesRegex(ValueError, "too many access observations"):
+                candidate.access_from_log(path, self.bound, self.receipt["effective_access"])
+
+    def test_access_comparator_loads_only_when_needed_and_is_shared(self):
+        self.attach_capacity()
+        path = self.workflow()
+        access = self.receipt.pop("effective_access")
+        candidate.access_contract.cache_clear()
+        with patch("candidate.runpy.run_path", wraps=runpy.run_path) as loader:
+            result = self.evaluate_receipt()
+            self.assertEqual(result["capacity"], "within_profile")
+            self.assertEqual(result["verdict"], "NO-GO")
+            loader.assert_not_called()
+            self.receipt["effective_access"] = access
+            self.assertEqual(self.evaluate_receipt(access_log=path)["verdict"], "GO")
+            loader.assert_called_once()
+
     def test_access_step_rejects_duplicate_fields_and_missing_records(self):
         self.attach_capacity()
         path = self.workflow()
