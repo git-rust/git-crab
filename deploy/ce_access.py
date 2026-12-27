@@ -268,7 +268,7 @@ def protected_writes(phase, base, env, snapshot, scope, users, credentials):
                           saved)
 
 
-def transfer(phase, base, users, scope, project):
+def transfer(phase, base, users, scope, project, identities):
     from ci_migration_drain import wait_for
 
     owner = users["owner"]
@@ -281,6 +281,8 @@ def transfer(phase, base, users, scope, project):
     wait_for(lambda: api(base, owner, scope).items() >= moved.items(), "private project transfer")
     for actor in ("reporter", "maintainer"):
         status, data = request(base, users[actor], scope)
+        # Losing an inherited grant must leave the account and its token active.
+        require(api(base, users[actor], API + "/user")["id"] == identities[actor])
         require(status == 200 or b"landing/archive" not in data)
         yield observation(phase, (actor, "rest", "transferred_project"), status, read_form(status, data, moved))
 
@@ -456,7 +458,7 @@ def observe(phase, base, env, snapshot, admin, users, replay, passwords, blocked
     require(request(base, owner, member)[0] == 404)
     require(api(base, owner, scope)["id"] == project)
     stage(phase + ".expiration", len(rows))
-    rows.extend(transfer(phase, base, users, scope, expected_project))
+    rows.extend(transfer(phase, base, users, scope, expected_project, identities))
     return document(phase, rows)
 
 

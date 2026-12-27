@@ -54,7 +54,30 @@ class Access(unittest.TestCase):
                 with self.subTest(phase=phase, grant=grant), self.assertRaises(ValueError):
                     self.observe_clients((phase, grant))
 
-    def observe_clients(self, returned_grant=None):
+    def test_transfer_requires_the_same_authenticated_accounts(self):
+        for phase in lab.PHASES:
+            for actor in ("reporter", "maintainer"):
+                with self.subTest(phase=phase, actor=actor), self.assertRaises(ValueError):
+                    self.observe_clients(changed_user=(phase, actor))
+
+    def test_transfer_needs_project_denial_instead_of_failed_authentication(self):
+        for phase in lab.PHASES:
+            docs = examples()
+            row, = [r for r in docs[phase]["observations"]
+                    if r["actor"] == "reporter" and r["action"] == "transferred_project"]
+            for status in (403, 404):
+                row["status"] = status
+                self.assertTrue(lab.review(docs)["candidate_passed"])
+            row["status"] = 401
+            with self.subTest(phase=phase):
+                self.assertEqual(lab.CONTRACT["compare"](docs)["blockers"],
+                                 [[phase, "reporter", "rest", "transferred_project", "inconclusive_response"]])
+            row.update(status=200, actual="allow", effect="visible", representation="object")
+            with self.assertRaises(lab.AccessMismatch) as error:
+                lab.review(docs)
+            self.assertEqual(error.exception.args[0]["extra_permissions"], 1)
+
+    def observe_clients(self, returned_grant=None, changed_user=None):
         actors = {name: name for name in lab.ACTORS[1:]} | {"anonymous": None}
         ids = {actor: n for n, actor in enumerate(actors, 1)}
         project = "/api/v4/projects/13"
@@ -91,6 +114,8 @@ class Access(unittest.TestCase):
 
             def mock_api(base, token, path, method="GET", body=None, expected=200):
                 if path == "/api/v4/user":
+                    if "transfer" in saved and changed_user == (phase, token):
+                        return {"id": ids["outsider"], "username": prefix + "outsider"}
                     if token == "readonly":
                         self.assertFalse(removed)
                         pat_reads.append("active")
