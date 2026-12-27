@@ -171,26 +171,34 @@ def failure_categories(exception, primary):
     # RSpec 3.13 formats backtraces relative to the QA working directory.
     # Keep only the innermost pinned spec or hook. Never inspect the message.
     details = exception if isinstance(exception, dict) else {}
-    if details.get("class") == MULTIPLE and primary:
+    source = "stock"
+    multiple = details.get("class") == MULTIPLE
+    if primary:
         try:
             first = json.loads(primary)
         except ValueError:
             first = None
         if (isinstance(first, dict) and first.get("id") == EXAMPLE
-                and isinstance(first.get("class"), str) and isinstance(first.get("backtrace"), list)):
+                and isinstance(first.get("class"), str) and isinstance(first.get("backtrace"), list)
+                and first.get("multiple") is multiple and type(first.get("has_frames")) is bool
+                and (multiple or first["class"] == details.get("class"))):
             details = first
+            source = "primary" if multiple else "single"
     kind = details.get("class")
     frames = details.get("backtrace")
     step = "unknown"
+    location = "other" if frames or details.get("has_frames") is True else "empty"
     if isinstance(frames, list):
         for frame in frames:
             if isinstance(frame, str) and frame.startswith(SPEC + ":"):
+                location = "spec"
                 step = FAILURE_STEPS.get(frame.split(":", 2)[1], "unknown")
                 break
             if isinstance(frame, str) and frame.startswith("./qa/specs/spec_helper.rb:"):
+                location = "hook"
                 step = HOOK_STEPS.get(frame.split(":", 2)[1], "unknown")
                 break
-    return {"failure_step": step,
+    return {"failure_step": step, "failure_frame": location, "failure_source": source,
             "failure_kind": FAILURE_KINDS.get(kind, "unknown") if isinstance(kind, str) else "unknown"}
 
 
