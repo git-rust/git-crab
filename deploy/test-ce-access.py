@@ -2,6 +2,7 @@
 from base64 import b64encode
 from copy import deepcopy
 from email.message import Message
+from itertools import product
 import json
 from pathlib import Path
 import runpy
@@ -60,18 +61,19 @@ class Access(unittest.TestCase):
                 with self.subTest(phase=phase, actor=actor), self.assertRaises(ValueError):
                     self.observe_clients(changed_user=(phase, actor))
 
-    def test_transfer_needs_project_denial_instead_of_failed_authentication(self):
-        for phase in lab.PHASES:
+    def test_lost_grant_needs_project_denial_instead_of_failed_authentication(self):
+        cases = (("reporter", "transferred_project"), ("guest", "expired_grant"))
+        for phase, (actor, action) in product(lab.PHASES, cases):
             docs = examples()
             row, = [r for r in docs[phase]["observations"]
-                    if r["actor"] == "reporter" and r["action"] == "transferred_project"]
+                    if r["actor"] == actor and r["action"] == action]
             for status in (403, 404):
                 row["status"] = status
                 self.assertTrue(lab.review(docs)["candidate_passed"])
             row["status"] = 401
-            with self.subTest(phase=phase):
+            with self.subTest(phase=phase, actor=actor):
                 self.assertEqual(lab.CONTRACT["compare"](docs)["blockers"],
-                                 [[phase, "reporter", "rest", "transferred_project", "inconclusive_response"]])
+                                 [[phase, actor, "rest", action, "inconclusive_response"]])
             row.update(status=200, actual="allow", effect="visible", representation="object")
             with self.assertRaises(lab.AccessMismatch) as error:
                 lab.review(docs)
