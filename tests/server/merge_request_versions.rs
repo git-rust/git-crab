@@ -272,7 +272,7 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         if extra.is_some() {
             // Compare both imports again with an independent inventory. The local
             // push on MR 61 is not a third imported version of that review.
-            let mut versions = expected(&["61:84", "61:87", "62:99"]);
+            let mut versions = expected(&["61:84", "61:87", "62:98", "62:99"]);
             document["projects"][0]["relations"][key] = versions.clone();
             fs::write(&manifest, document.to_string()).unwrap();
             let mixed = command.output().unwrap();
@@ -282,9 +282,10 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             assert_eq!(audit["passed"], expected_reason.is_none(), "{audit}");
             versions["source"] = json!("present");
             versions["outcomes"] = if expected_reason.is_some() {
-                json!({"verified":{"matched":2},"changed":{"missing_or_invalid_external_diff_blob":1}})
+                // An invalid blob prevents verification of both versions of MR 62.
+                json!({"verified":{"matched":2},"changed":{"missing_or_invalid_external_diff_blob":2}})
             } else {
-                json!({"verified":{"matched":3}})
+                json!({"verified":{"matched":4}})
             };
             assert_eq!(audit["relations"][key], versions);
         }
@@ -515,16 +516,44 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     slice["size"] = json!(diff.len());
     slice["offset"] = json!(0);
     slice["binary"] = json!(false);
+    // CE orders by version ID even when the source clock moved backwards.
     let manifest = json!({"source_project":8,"source_review":62,"version_id":99,
-        "created_at":date,"base_commit_sha":ancestor,"start_commit_sha":start,"head_commit_sha":head,
+        "created_at":opened,"base_commit_sha":ancestor,"start_commit_sha":start,"head_commit_sha":head,
         "blob":"diff.bin","sha256":format!("{:x}", Sha256::digest(diff)),"size":diff.len(),
         "metadata":{"state":"collected","real_size":"1","commits":[{"id":head}],"files":[slice]}});
+    let text = first["files"][0]["diff"].as_str().unwrap();
+    slice["size"] = json!(text.len());
+    let prior = json!({"source_project":8,"source_review":62,"version_id":98,
+        "created_at":date,"base_commit_sha":ancestor,"start_commit_sha":ancestor,"head_commit_sha":first_head,
+        "blob":"prior.bin","sha256":format!("{:x}", Sha256::digest(text)),"size":text.len(),
+        "metadata":{"state":"collected","real_size":"1","commits":[{"id":first_head}],"files":[slice]}});
     let path = dir.join("external.ndjson");
-    fs::write(&path, format!("{manifest}\n")).unwrap();
+    fs::write(&path, format!("{prior}\n{manifest}\n")).unwrap();
+    fs::write(dir.join("prior.bin"), text).unwrap();
     fs::write(dir.join("diff.bin"), diff).unwrap();
+    // A local push can precede the first import of the external history.
+    checked(&mut import(&external));
+    let external_review = format!("{project}/merge_requests/4");
+    let external_versions = format!("{external_review}/versions");
+    let local_head = Api::new(&base, &owner).post(
+        &format!("{project}/repository/commits"),
+        json!({
+            "branch":"external","commit_message":"Local change",
+            "actions":[{"action":"create","file_path":"local.txt","content":"local"}]
+        }),
+    );
+    let local = wait_for(8, "the local version before external import", || {
+        let list = get(&external_versions);
+        (list[0]["head_commit_sha"] == local_head["id"]).then_some(list)
+    });
+    assert_eq!(local.as_array().unwrap().len(), 1);
+    assert!(local[0]["id"].as_i64().unwrap() < 98);
     checked(import(&external).arg("--external-diffs").arg(&path));
     checked(import(&external).arg("--external-diffs").arg(&path));
-    let external_detail = format!("{project}/merge_requests/4/versions/99");
+    let prior_detail = format!("{external_versions}/98");
+    let external_detail = format!("{external_versions}/99");
+    let prior_version = get(&prior_detail);
+    assert_eq!(prior_version["diffs"], earlier["diffs"]);
     let other = get(&external_detail);
     assert_eq!(other["diffs"], initial["diffs"]);
     audit(&row, Some((&external, &path)), None);
@@ -594,10 +623,21 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             assert_eq!(mr["sha"], rewritten);
             assert_eq!(mr["created_at"], opened);
             assert_eq!(api.get(&versions), after_force);
+            let latest = api.get(&external_review);
+            assert_eq!(latest["sha"], local_head["id"]);
+            assert_eq!(latest["changes_count"], "2");
+            assert_eq!(api.get(&format!("{external_versions}?per_page=1")), local);
+            for (page, id, created) in [(2, 99, opened), (3, 98, date)] {
+                let items = api.get(&format!("{external_versions}?per_page=1&page={page}"));
+                assert_eq!(items.as_array().unwrap().len(), 1);
+                assert_eq!(items[0]["id"], id);
+                assert_eq!(items[0]["created_at"], created);
+            }
             for (path, expected) in [
                 (&first_detail, &earlier),
                 (&detail, &initial),
                 (&superseded, &previous),
+                (&prior_detail, &prior_version),
                 (&external_detail, &other),
             ] {
                 let restored = api.get(path);
@@ -650,6 +690,8 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             &first_detail,
             &detail,
             &superseded,
+            &external_versions,
+            &prior_detail,
             &external_detail,
         ] {
             assert_eq!(Api::new(base, &outsider).send("GET", path, None).0, 404);

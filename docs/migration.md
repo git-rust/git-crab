@@ -493,7 +493,9 @@ FORGE_SOURCE_PROJECT_ID=42 FORGE_EXTERNAL_DIFF_DIR=/path/to/external-diffs \
   gitlab-rails runner /path/to/git-crab/tools/ce/migration/export-project-external-diffs.rb
 ```
 
-Copy `external-diffs.ndjson` and all `external-diff-*.bin` files together. The exporter accepts up to 8 MiB per external diff. Prepare the repositories and user map. For forked reviews, map source project IDs to GitCrab namespace/project paths in `projects.tsv`. The actor needs Owner access to the target and read access to the mapped sources.
+Copy `external-diffs.ndjson` and all `external-diff-*.bin` files together. The exporter selects regular versions and excludes temporary merge heads. It accepts files up to 8 MiB, including existing empty objects. Missing or truncated files stop the export. Discard any partial output and retry in a new directory.
+
+Prepare the repositories and user map. For forked reviews, map source project IDs to GitCrab namespace/project paths in `projects.tsv`. The actor needs Owner access to the target and read access to the mapped sources.
 
 ```sh
 gitcrab import-merge-requests \
@@ -503,9 +505,11 @@ gitcrab import-merge-requests \
   --external-diffs ./external-diffs/external-diffs.ndjson
 ```
 
-Changed content or a conflicting version ID stops the import. Repeat with the same manifest and verify zero new versions. Compare commits, diffs and permissions at `/api/v4/projects/:id/merge_requests/:iid/versions/:version_id` using the mapped project ID.
+Changed content or a conflicting version ID stops the import. Repeat with the same manifest and verify zero new versions. The versions API lists local pushes first, then imported versions by descending GitLab version ID. Compare commits, diffs and permissions at `/api/v4/projects/:id/merge_requests/:iid/versions/:version_id` using the mapped project ID.
 
-For an open or closed same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import external versions in a separate batch. For strict reconciliation, pass the same `--external-diffs` manifest to `audit-project-export` outside the project NDJSON directory. The audit checks the imported version set, timestamps, SHA triples, commit order, metadata and patch bytes. Later local pushes cannot replace a missing source version. A missing manifest for a declared version and an incomplete archive both stop reconciliation.
+For an open or closed same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import reviews with external versions in a separate batch. If a single review has both inline and external versions, keep it out of the migration until all versions can be reconciled together. Splitting one review across batches cannot establish complete history.
+
+For strict reconciliation, pass the same `--external-diffs` manifest to `audit-project-export` outside the project NDJSON directory. The audit checks the imported version set, timestamps, SHA triples, commit order, metadata and patch bytes. Later local pushes cannot replace a missing source version. A missing manifest for a declared version and an incomplete archive both stop reconciliation.
 
 For a mapped fork with inline versions, strict audit reports
 `unsupported_fork_inline_history`. A valid manual closure on that review
@@ -651,6 +655,8 @@ For an absent merge request, `no_import_receipt` means the audit found no record
 | `missing_or_invalid_external_diff_blob` | Check that the file is readable next to the manifest and matches its byte count and SHA-256 digest. |
 
 If you pass an unreadable manifest file to `--external-diffs`, the audit stops before it can report per-review outcomes. After import, a mismatch with the stored versions counts as `changed`. A deleted review stays `locally_deleted`.
+
+Keep the original `users.tsv` mapping for every approval you replay. The importer skips a voter without a mapping on first import. If a stored approval appears in the export without its mapping, both the preview and the import stop. Restore the mapping before retrying. Omitting approval history leaves earlier votes in place.
 
 If the import receipt records deletion of the review, the strict audit reports mapped approvals in the export as `absent` with reason `parent_review_deleted`. The review receipt cannot identify which votes existed before deletion. Check the original approval records before deciding how to reconcile the missing votes.
 
