@@ -9,9 +9,10 @@ import re
 from secrets import token_urlsafe
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 import qa_report
-from run import HERE, PIN, api, ce_tools, disposable_server, git, smoke
+from run import HERE, PIN, api, ce_tools, disposable_server, git, smoke, valid_run_id
 
 
 ROOT = HERE.parents[1]
@@ -45,6 +46,14 @@ def execute(command, path, env, secrets):
     return code
 
 
+def loopback_origin(base):
+    try:
+        port = urlsplit(base).port
+    except ValueError:
+        return False
+    return bool(port and base == f"http://127.0.0.1:{port}")
+
+
 @contextmanager
 def qa_target(args, ce, env):
     group, visibility = args.ce_qa_group, args.ce_qa_group_visibility
@@ -53,11 +62,14 @@ def qa_target(args, ce, env):
         yield args.ce_base, env | settings, ()
         return
     with disposable_server(None, prefix="forge-native-qa-") as (_, local_env, base, user, token):
+        if not loopback_origin(base):
+            raise RuntimeError("Expected a local QA server")
         password = token_urlsafe(24)
         subprocess.run([smoke.BINARY, "set-password", user], env=local_env, check=True,
                        input=(password + "\n").encode(), timeout=60)
-        status, _ = api(base, token, "/groups", "POST", {"name": group, "path": group, "visibility": visibility})
-        if status != 201:
+        status, created = api(base, token, "/groups", "POST", {"name": group, "path": group, "visibility": visibility})
+        if (status != 201 or not isinstance(created, dict)
+                or created.get("path") != group or created.get("visibility") != visibility):
             raise RuntimeError(f"Create local QA group: HTTP {status}")
         local_env.pop("GITLAB_QA_ADMIN_ACCESS_TOKEN", None)
         settings.update(GITLAB_USERNAME=user, GITLAB_PASSWORD=password, GITLAB_QA_ACCESS_TOKEN=token,
@@ -103,15 +115,19 @@ def record(args, results, name, target, cases, file, log, code):
 
 def target_checks(args, target, env, report, secrets):
     results = report["results"]
+    browser = report["candidate"]["browser"]
+    if browser not in ("chrome", "firefox"):
+        raise ValueError("QA_BROWSER must be chrome or firefox")
     upstream, root = args.upstream, args.output / target
     ce = target == "ce"
     remote = ["--base", args.ce_base] if ce else []
     contracts = root / "contracts"
     contract_file = contracts / "report.json"
     contract_log = contracts / "command.log"
+    identity = ["--run-id", report["candidate"]["run_id"], "--round", report["round"]]
     code = execute([sys.executable, HERE / "run.py", ROOT, upstream, "--label", target,
-                    "--output", contracts, *remote], contract_log, env, secrets)
-    schemas = qa_report.schema_cases(read_json(contract_file), target, report["candidate"], code)
+                    *identity, "--output", contracts, *remote], contract_log, env, secrets)
+    schemas = qa_report.schema_cases(read_json(contract_file), target, report["candidate"], report["round"], code)
     record(args, results, "schemas", target, schemas, contract_file, contract_log, code)
     examples = {}
     for suite, ids in report["qa_plan"]["suites"].items():
@@ -121,11 +137,16 @@ def target_checks(args, target, env, report, secrets):
             with qa_target(args, ce, env) as (base, qa_env, qa_secrets):
                 code = execute([sys.executable, HERE / "native.py", upstream, "--base", base, "--label", target,
                                 "--group", args.ce_qa_group, "--group-visibility", args.ce_qa_group_visibility,
-                                "--suite", suite, "--output", directory], native_log, qa_env, [*secrets, *qa_secrets])
+                                *identity, "--suite", suite, "--output", directory],
+                               native_log, qa_env | {"QA_BROWSER": browser}, [*secrets, *qa_secrets])
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             code = 1
             write_log(native_log, f"QA setup failed ({type(error).__name__})\n", secrets)
-        cases = qa_report.native_cases(read_json(native_file), target, suite,
+        observed = read_json(native_file)
+        if (observed.get("browser") != browser
+                or not qa_report.matches_run(observed, report["candidate"], report["round"])):
+            observed = {}
+        cases = qa_report.native_cases(observed, target, suite,
                                        report["qa_plan"]["declarations"], ids, code)
         record(args, results, f"qa_native_{suite}", target, cases, native_file, native_log, code)
         examples.update(cases)
@@ -162,11 +183,14 @@ def main():
     parser.add_argument("--run-id", required=True, help="Candidate lab run ID")
     parser.add_argument("--performance", action="store_true")
     args = parser.parse_args()
+    browser = os.environ.get("QA_BROWSER", "chrome")
+    if browser not in ("chrome", "firefox"):
+        parser.error("QA_BROWSER must be chrome or firefox")
     args.output, args.upstream, args.ce_actors = (path.resolve() for path in (args.output, args.upstream, args.ce_actors))
     args.ce_base = args.ce_base.rstrip("/")
     if git(args.upstream, "rev-parse", "HEAD") != PIN:
         parser.error("Expected the pinned FOSS checkout")
-    if not re.fullmatch("[a-z0-9]{1,48}", args.run_id):
+    if not valid_run_id(args.run_id):
         parser.error("Expected a candidate run ID of 1 to 48 lowercase letters or digits")
     if args.output.is_relative_to(ROOT) or args.output.is_relative_to(args.upstream):
         parser.error("Keep evidence outside both source checkouts")
@@ -197,7 +221,7 @@ def main():
     if report["forge"]["source_dirty"]:
         parser.error("Record paired evidence from a clean GitCrab checkout")
     report.update(candidate={"run_id": args.run_id, "revision": report["forge"]["revision"],
-                             "binary_sha256": digest, "ce_revision": PIN},
+                             "binary_sha256": digest, "ce_revision": PIN, "browser": browser},
                   round=args.round, qa_plan={"declaration_sources": sources, "suites": plan,
                                              "declarations": declarations})
     env = os.environ.copy()

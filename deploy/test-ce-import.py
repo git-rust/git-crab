@@ -1,23 +1,49 @@
 """Offline negative controls for the private CE import workflow."""
 from contextlib import contextmanager
+from copy import deepcopy
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import ce_import as trial
+import ce_review_control as control
+import ce_review_history as reviews
 
 
 class ImportEvidence(unittest.TestCase):
+    def test_failure_sites_only_name_the_import_drivers_and_lines(self):
+        def fail():
+            reviews.check_remaining_refs([{}], [], "private-target", "private-base", retained=["a", "b"])
+
+        for action, expected in (
+            (fail, r"ce_review_history\.py:[1-9][0-9]* -> ce_review_control\.py:[1-9][0-9]*"),
+            (lambda: trial.evidence("private value"), r"ce_import\.py:[1-9][0-9]*"),
+            (lambda: int("private value"), ""),
+        ):
+            with self.subTest(expected=expected):
+                try:
+                    action()
+                except ValueError as error:
+                    self.assertRegex(trial.failure_sites(error), r"\A" + expected + r"\Z")
+                else:
+                    self.fail("negative control did not fail")
+
     def test_exact_test_and_all_restore_markers_required(self):
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
         marks = "".join(f"CE_IMPORT {marker}\n" for marker in trial.MARKERS)
-        self.assertEqual(trial.evidence(marks + summary)["confirmed"], len(trial.MARKERS))
-        for marker in ("restored", "issue-planning", "restored-replay"):
+        self.assertEqual(trial.evidence(marks + summary),
+                         {"confirmed": 10, "expected": 10, "skipped": 0, "active_restored": True})
+        self.assertEqual(trial.MARKERS[1:4], ("active", "active-restored", "blocked"))
+        for marker in trial.MARKERS:
             with self.assertRaises(ValueError):
                 trial.evidence(marks.replace(f"CE_IMPORT {marker}\n", "") + summary)
         for bad in (summary, marks, marks + summary * 2, marks * 2 + summary,
+                    summary + marks, marks + "CE_IMPORT\n" + summary,
                     marks + summary.replace("1 passed", "0 passed"),
                     marks + summary.replace("0 ignored", "1 ignored"),
                     marks.replace(trial.MARKERS[0], "PRIVATE-MESSAGE") + summary):
@@ -35,11 +61,64 @@ class ImportEvidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 trial.identities(source, changed | override, 6)
 
+    def test_ce_outsider_is_a_distinct_active_nonmember_with_read_only_access(self):
+        base = "http://127.0.0.1:8123"
+        paths = [f"/projects/{i}/issues/1{suffix}" for i in (1, 2)
+                 for suffix in ("", "/notes/5", "/discussions/issue")]
+        paths.extend(f"/projects/{i}/merge_requests/1{suffix}" for i in (1, 2, 3)
+                     for suffix in ("", "/resource_state_events", "/versions", "/versions/1",
+                                    "/versions/2", "/discussions/mr"))
+        paths.append("/projects/3/merge_requests/1/approvals")
+        active = dict(id=11, username="reviewoutside", state="active", is_admin=False)
+        grant = dict(user_id=11, scopes=["read_api"], token="fixture-read", active=True)
+
+        def check(user=active, issued=grant, last=active, member=False, denial=404, links=paths):
+            reads = []
+            identities = iter([active, last])
+
+            def request(origin, token, path, method="GET", data=None, media=None):
+                self.assertEqual(origin, base)
+                if method == "POST":
+                    self.assertEqual(token, "fixture-owner")
+                    if path == "/api/v4/users":
+                        self.assertTrue(json.loads(data)["force_random_password"])
+                        return 201, json.dumps(user).encode()
+                    self.assertEqual(path, "/api/v4/users/11/personal_access_tokens")
+                    self.assertEqual(json.loads(data)["scopes"], ["read_api"])
+                    return 201, json.dumps(issued).encode()
+                self.assertEqual((method, token), ("GET", "fixture-read"))
+                if path == "/api/v4/user":
+                    return 200, json.dumps(next(identities)).encode()
+                if path == "/api/v4/projects?membership=true&per_page=1":
+                    return 200, b'[{"id":1}]' if member else b"[]"
+                reads.append(path)
+                return (denial if path.endswith(paths[-1]) else 403), b""
+
+            with patch("ce_package_import.request", request):
+                count = trial.check_outsider(base, "fixture-owner", 1, 6, links)
+            self.assertEqual(count, 25)
+            self.assertEqual(reads, ["/api/v4" + path for path in paths])
+
+        check()
+        for bad in (dict(user=active | {"id": 6}), dict(user=active | {"is_admin": True}),
+                    dict(issued=grant | {"user_id": 1}), dict(issued=grant | {"scopes": ["api"]}),
+                    dict(issued=grant | {"active": False}), dict(issued=grant | {"token": ""}),
+                    dict(member=True), dict(last=active | {"state": "blocked"}), dict(last=active | {"id": 1}),
+                    dict(links=paths[:-1]), dict(links=[*paths[:-1], paths[0]]),
+                    *(dict(denial=status) for status in (200, 302, 401, 500))):
+            with self.assertRaises(ValueError) as error:
+                check(**bad)
+            self.assertNotIn("fixture", str(error.exception))
+        with patch("ce_package_import.request") as request, self.assertRaises(ValueError):
+            trial.check_outsider("https://example.invalid", "fixture-owner", 1, 6, paths)
+        request.assert_not_called()
+
     def test_two_private_issues_must_have_distinct_ids_and_one_iid(self):
         def row(index):
             return {"id": index, "project_id": index + 10, "iid": 1, "author_id": 6, "confidential": True,
                     "state": "closed", "title": f"Report {index}", "closed_by_id": 6,
-                    "notes": [{"id": index + 100, "author_id": 6, "internal": True, "system": False,
+                    "notes": [{"id": index + 100, "discussion_id": str(index) * 40,
+                               "author_id": 6, "internal": True, "system": False,
                                "noteable_id": index, "project_id": index + 10}],
                     "resource_state_events": [{"id": index + 90, "state": "closed", "user_id": 6,
                                                "issue_id": index, "source_commit": None,
@@ -47,18 +126,112 @@ class ImportEvidence(unittest.TestCase):
                                                "close_after_error_tracking_resolve": False,
                                                "close_auto_resolve_prometheus_alert": False}]}
         first, second = row(1), row(2)
-        trial.issue_pair([first, second], 6)
         note, event = second["notes"][0], second["resource_state_events"][0]
+        second["closed_by_id"] = event["user_id"] = 1
+        event["source_commit"] = "b" * 40
+        trial.issue_pair([first, second], 6, 1, "b" * 40)
+        for bad in (None, "", "bad", "0" * 40, "a" * 40):
+            with self.assertRaises(ValueError):
+                trial.issue_pair([first, second], 6, 1, bad)
         for change in ({"project_id": 11}, {"id": 1}, {"iid": 2}, {"author_id": 7}, {"closed_by_id": 7}, {"notes": []},
                        {"confidential": False}, {"resource_state_events": []},
                        {"notes": [note | {"internal": False}]}, {"notes": [note | {"id": 101}]},
+                       {"notes": [note | {"discussion_id": "1" * 40}]},
                        {"resource_state_events": [event | {"id": 91}]},
+                       {"resource_state_events": [event | {"source_commit": None}]},
+                       {"resource_state_events": [event | {"user_id": 6}]},
                        {"resource_state_events": [event | {"source_commit": "a" * 40}]},
                        {"resource_state_events": [event | {"source_merge_request_id": 123}]},
                        {"resource_state_events": [event | {"close_after_error_tracking_resolve": True}]},
                        {"resource_state_events": [event | {"close_auto_resolve_prometheus_alert": True}]}):
             with self.assertRaises(ValueError):
-                trial.issue_pair([first, second | change], 6)
+                trial.issue_pair([first, second | change], 6, 1, "b" * 40)
+
+    def test_commit_closure_waits_for_the_exact_event_and_default_branch_tip(self):
+        project = {"id": 12, "path_with_namespace": "root/source-second", "visibility": "private",
+                   "default_branch": "stable"}
+        issue = {"id": 52, "iid": 1, "project_id": 12, "state": "opened"}
+        path = "/projects/12/issues/1"
+        branch = "/projects/12/repository/branches/stable"
+        base, head = "a" * 40, "b" * 40
+        event = {"id": 90, "state": "closed", "resource_type": "Issue", "resource_id": 52, "user": {"id": 1},
+                 "source_commit": head, "source_merge_request_id": None}
+        closed = issue | {"state": "closed", "closed_by": {"id": 1}}
+
+        def check(events, tip=head, saved=closed):
+            tips = iter((base, tip))
+            histories = iter(([], events))
+            reads = iter((saved, saved))
+
+            def owner(endpoint, method="GET", data=None, expected=200):
+                if endpoint == "/projects/12":
+                    return project
+                if endpoint == branch:
+                    return {"commit": {"id": next(tips)}}
+                if endpoint == "/projects/12/repository/commits":
+                    self.assertEqual((method, expected), ("POST", 201))
+                    self.assertEqual((data["branch"], data["commit_message"]), ("stable", "Closes #1"))
+                    return {"id": head, "parent_ids": [base], "title": data["commit_message"]}
+                if endpoint == path:
+                    return next(reads)
+                self.assertEqual(endpoint, path + "/resource_state_events")
+                return next(histories)
+
+            def wait_for(probe, description):
+                self.assertIsNone(probe())
+                return probe()
+
+            return trial.close_by_commit(owner, issue, 1, wait_for)
+
+        self.assertEqual(check([event]), (closed, [event], head))
+        for change in ({"source_commit": None}, {"source_commit": base}, {"source_merge_request_id": 80},
+                       {"resource_id": 51}, {"state": "reopened"}, {"user": {"id": 6}}):
+            with self.assertRaises(ValueError):
+                check([event | change])
+        with self.assertRaises(ValueError):
+            check([event, event])
+        with self.assertRaises(ValueError):
+            check([event], tip=base)
+        with self.assertRaises(ValueError):
+            check([event], saved=closed | {"closed_by": {"id": 6}})
+
+    def test_private_note_requires_one_stable_discussion_for_both_readers(self):
+        note = {"id": 91, "project_id": 11, "noteable_id": 31, "noteable_iid": 1, "noteable_type": "Issue",
+                "author": {"id": 6}, "internal": True, "system": False, "body": "private fixture",
+                "created_at": "2026-03-01T08:30:01.123Z", "updated_at": "2026-03-01T08:31:00.010Z"}
+        entry = {"id": "a" * 40, "individual_note": True, "notes": [note]}
+        other = {"id": "b" * 40, "individual_note": True, "notes": [note | {"id": 92, "system": True}]}
+        path = "/projects/11/issues/1/discussions"
+        endpoint = path + "/" + entry["id"]
+        detail = "/projects/11/issues/1/notes/91"
+
+        def direct(owner=note, peer=note):
+            return trial.read_note(detail, note, {detail: owner}.__getitem__, {detail: peer}.__getitem__)
+
+        self.assertEqual(direct(), note)
+        for change in ({"id": 92}, {"project_id": 12}, {"noteable_id": 32}, {"noteable_iid": 2},
+                       {"author": {"id": 7}}, {"internal": False}, {"body": "changed"}, {"system": True}):
+            for role in ("owner", "peer"):
+                with self.assertRaises(ValueError) as error:
+                    direct(**{role: note | change})
+                self.assertNotIn(note["body"], str(error.exception))
+
+        def check(items, owner=entry, peer=entry):
+            return trial.read_discussion(path, note, {path: items, endpoint: owner}.__getitem__,
+                                         {endpoint: peer}.__getitem__)
+
+        self.assertEqual(check([other, entry]), entry["id"])
+        for items in ([other], [entry, entry], [entry | {"id": "../other"}]):
+            with self.assertRaises(ValueError):
+                check(items)
+        for bad in (entry | {"id": other["id"]}, entry | {"individual_note": False},
+                    entry | {"notes": [note, note]}, entry | {"notes": [note | {"internal": False}]},
+                    entry | {"notes": [note | {"project_id": 12}]}, entry | {"notes": [note | {"author": {"id": 7}}]},
+                    entry | {"notes": [note | {"body": "changed"}]}):
+            for role in ("owner", "peer"):
+                with self.assertRaises(ValueError) as error:
+                    check([entry], **{role: bad})
+                self.assertNotIn(note["body"], str(error.exception))
 
     def test_equal_counts_cannot_hide_a_change_between_ce_rest_and_sql(self):
         created = "2026-03-01T08:30:01.123456+00:00"
@@ -127,6 +300,15 @@ class ImportEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             trial.check_planning(row | {"milestone_id": 32}, issue, label)
 
+    def test_native_test_selects_only_the_candidate_package(self):
+        with tempfile.TemporaryDirectory() as work, patch("builtins.print"), \
+                patch.object(trial, "run", side_effect=[next(iter(trial.ACCOUNT_PASS)), ""]) as run:
+            with self.assertRaises(ValueError):
+                trial.target(Path(work), {})
+            self.assertEqual(run.call_args.args, (
+                "cargo", "test", "--offline", "--locked", "--package", "forge-server", "--test", "server",
+                "--", "--ignored", "--exact", trial.CASE, "--nocapture"))
+
     def test_blocker_or_untrusted_output_never_yields_credit(self):
         with tempfile.TemporaryDirectory() as work:
             snapshot = Path(work)
@@ -141,7 +323,18 @@ class ImportEvidence(unittest.TestCase):
                 self.assertNotIn("FORGE_TEST_CE_URL", env)
                 self.assertEqual(env["FORGE_BIN"], str(trial.BINARY))
 
-    def test_candidate_runs_after_source_cleanup_without_any_endpoint(self):
+    @staticmethod
+    def complete_report():
+        return {
+            "confirmed": 10, "expected": 10, "skipped": 0, "active_restored": True,
+            "tagged_control": {
+                "projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
+                "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
+                "manual_closure_events": 1, "missing_version_rejected": True,
+            },
+        }
+
+    def exercise_report(self, result, denied=25):
         order = []
 
         @contextmanager
@@ -151,22 +344,65 @@ class ImportEvidence(unittest.TestCase):
             yield {"QA_TOKEN": "fixture"}, "c" * 64
             order.append("cleanup")
 
+        def capture(*args):
+            order.append("capture")
+            return denied
+
         def verify(path, private):
             self.assertEqual(order, ["source", "capture", "cleanup"])
             self.assertFalse(path.resolve().is_relative_to(trial.ROOT))
             self.assertEqual(path.stat().st_mode & 0o777, 0o700)
             order.append("verify")
-            return {"confirmed": len(trial.MARKERS)}
+            return result
 
         with patch.dict(trial.os.environ, GITHUB_REF="refs/heads/main", GITHUB_SHA="a" * 40,
                         GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_WORKSPACE=str(trial.ROOT)), \
                 patch.object(trial, "run", side_effect=["a" * 40, "", "a" * 40, ""]), \
                 patch.object(trial, "digest", return_value="b" * 64), patch.object(trial, "disposable", lab), \
-                patch.object(trial, "capture", side_effect=lambda *args: order.append("capture")), \
+                patch.object(trial, "capture", capture), \
                 patch.object(trial, "target", verify), patch("builtins.print") as emitted:
-            trial.exercise()
+            try:
+                trial.exercise()
+            except ValueError:
+                emitted.assert_not_called()
+                raise
         self.assertEqual(order[-1], "verify")
         self.assertNotIn("fixture", repr(emitted.call_args_list))
+        emitted.assert_called_once()
+        return json.loads(emitted.call_args.args[0])
+
+    def test_candidate_runs_after_source_cleanup_without_any_endpoint(self):
+        result = self.complete_report()
+        report = self.exercise_report(result)
+        self.assertEqual(report.get("ce_outsider_denied_reads"), 25)
+        self.assertIs(report["active_restored"], True)
+        self.assertEqual(report["tagged_control"], result["tagged_control"])
+
+    def test_incomplete_source_or_target_cannot_emit_a_success_report(self):
+        result = self.complete_report()
+        for denied in (None, 24, 26, 25.0):
+            with self.subTest(denied=denied), self.assertRaises(ValueError):
+                self.exercise_report(result, denied)
+
+        def corrupt(fields):
+            yield "extra", fields | {"unexpected": "extra"}
+            for field, value in fields.items():
+                yield field + " missing", {k: v for k, v in fields.items() if k != field}
+                if type(value) is int:
+                    wrong, other_type = value + 1, float(value)
+                elif type(value) is bool:
+                    wrong, other_type = not value, int(value)
+                else:
+                    wrong, other_type = {}, []
+                yield field + " wrong", fields | {field: wrong}
+                yield field + " type", fields | {field: other_type}
+
+        for case, broken in corrupt(result):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                self.exercise_report(broken)
+        for case, broken in corrupt(result["tagged_control"]):
+            with self.subTest(tagged_case=case), self.assertRaises(ValueError):
+                self.exercise_report(result | {"tagged_control": broken})
 
     def test_disallow_dirty_checkout_or_unapproved_ref(self):
         for ref, dirty in (("topic", ""), ("main", "secret")):
@@ -176,6 +412,809 @@ class ImportEvidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     trial.exercise()
                 setup.assert_not_called()
+
+
+class ReviewSource(unittest.TestCase):
+    def test_fork_is_created_once_and_must_match_the_private_parent_and_tip(self):
+        target = {"id": 11, "default_branch": "main", "path_with_namespace": "root/source-second"}
+        fork = {"id": 12, "default_branch": "main", "visibility": "private",
+                "forked_from_project": {"id": 11}, "path_with_namespace": "rollbackpeer/source-second",
+                "import_status": "finished", "empty_repo": False}
+        base = "a" * 40
+
+        def run(info=fork, head=base):
+            calls = []
+            replies = iter([{"id": 12}, fork | {"import_status": "started"}, info, {"commit": {"id": head}}])
+
+            def peer(path, method="GET", body=None, expected=200):
+                calls.append((path, method, body, expected))
+                return next(replies)
+
+            def wait_for(probe, _description):
+                self.assertIsNone(probe())
+                return probe()
+
+            result = reviews.fork_source(peer, target, base, wait_for)
+            self.assertEqual(calls, [
+                ("/projects/11/fork", "POST", {"visibility": "private"}, 201),
+                ("/projects/12", "GET", None, 200),
+                ("/projects/12", "GET", None, 200),
+                ("/projects/12/repository/branches/main", "GET", None, 200),
+            ])
+            return result
+
+        self.assertEqual(run(), fork)
+        for changed in ({"forked_from_project": {"id": 42}}, {"id": 11}, {"id": 15},
+                        {"visibility": "public"}, {"path_with_namespace": "other/source-second"},
+                        {"default_branch": "other"}, {"import_status": "failed"}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                run(fork | changed)
+        with self.assertRaises(ValueError):
+            run(head="b" * 40)
+
+    def test_resolution_belongs_to_the_rewritten_line_and_ordered_authors(self):
+        path = "/projects/11/merge_requests/1/discussions"
+        address = "d" * 40
+        endpoint = path + "/" + address
+        base, head = "a" * 40, "b" * 40
+        position = dict(base_sha=base, head_sha=head, start_sha=base, position_type="text",
+                        old_path="review.txt", new_path="review.txt", new_line=1)
+        opened = "2026-03-01T08:30:01.123Z"
+        resolved = "2026-03-01T08:31:01.123Z"
+        version = dict(base_commit_sha=base, start_commit_sha=base, head_commit_sha=head, created_at=opened)
+        review = dict(id=41, iid=1, target_project_id=11, inline_diffs=[version], notes=[])
+        thread = dict(id=address, resolvable=True, individual_note=False, resolved=True, notes=[])
+        for note_id, author, body in [(81, 7, "Check the rewritten line"), (82, 6, "Checked the rewritten line")]:
+            common = dict(id=note_id, project_id=11, noteable_id=41, noteable_type="MergeRequest",
+                          type="DiffNote", system=False, internal=False, created_at=opened, updated_at=resolved)
+            nullable = None if note_id == 81 else False
+            review["notes"].append(common | dict(note=body, author_id=author, discussion_id=address,
+                                                  position="opaque text", original_position="opaque text",
+                                                  resolved_by_push=nullable, confidential=nullable,
+                                                  resolved_by_id=7, resolved_at="2026-03-01T08:31:01.123789"))
+            thread["notes"].append(common | dict(body=body, author=dict(id=author), noteable_iid=1,
+                                                  confidential=False,
+                                                  position=position | {"old_line": None}, resolvable=True,
+                                                  resolved=True, resolved_by=dict(id=7), resolved_at=resolved))
+        calls = []
+
+        def owner(route, method, data, expected=200):
+            calls.append(("owner", route, method, data, expected))
+            if method == "POST":
+                return dict(id=address, resolved=False, notes=[{"id": 81}])
+            return thread
+
+        def peer(route, method, data, expected):
+            calls.append(("peer", route, method, data, expected))
+            return {"id": 82}
+
+        saved = reviews.resolve_line(owner, peer, "/projects/11/merge_requests/1", base, head)
+        self.assertEqual(saved, (endpoint, [81, 82]))
+        self.assertEqual(calls, [
+            ("owner", path, "POST", {"body": "Check the rewritten line", "position": position}, 201),
+            ("peer", endpoint + "/notes", "POST", {"body": "Checked the rewritten line"}, 201),
+            ("owner", endpoint, "PUT", {"resolved": True}, 200),
+        ])
+
+        def check(row=review, data=thread):
+            reviews.check_thread(row, data, saved, 6, 7)
+
+        check()
+        for key, value in (("id", "e" * 40), ("resolved", False), ("notes", thread["notes"][:1]),
+                           ("notes", thread["notes"][::-1])):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(data=thread | {key: value})
+        for index in (0, 1):
+            for key, value in (("noteable_iid", 2), ("position", position | {"head_sha": "f" * 40}),
+                               ("position", position | {"new_line": True}), ("position", position | {"new_line": 1.0}),
+                               ("position", position | {"new_line": 2}), ("resolved_by", {"id": 6}),
+                               ("position", position | {"line_range": {"start": {}, "end": {}}}),
+                               ("position", position | {"line_range": {}}),
+                               ("internal", True), ("confidential", True),
+                               ("resolved", False), ("resolved_at", opened), ("author", {"id": 8})):
+                changed = deepcopy(thread)
+                changed["notes"][index][key] = value
+                with self.subTest(key=key, index=index), self.assertRaises(ValueError):
+                    check(data=changed)
+            for key, value in (("discussion_id", "e" * 40), ("project_id", 12), ("noteable_id", 42),
+                               ("author_id", 8), ("note", "edited"), ("resolved_by_id", 6),
+                               ("position", None), ("original_position", "moved"), ("resolved_by_push", True),
+                               ("internal", True), ("confidential", True),
+                               ("resolved_at", opened), ("created_at", resolved), ("id", 83)):
+                changed = deepcopy(review)
+                changed["notes"][index][key] = value
+                with self.subTest(key=key, index=index), self.assertRaises(ValueError):
+                    check(row=changed)
+            for value in (None, " ", {"new_line": 1}):
+                changed = deepcopy(review)
+                changed["notes"][index].update(position=value, original_position=value)
+                with self.subTest(position=value, index=index), self.assertRaises(ValueError):
+                    check(row=changed)
+
+    def test_denial_covers_both_versions_and_resolved_discussion(self):
+        paths = ["mr", "events", "versions", "versions/80", "versions/81", "discussions/id"]
+        reviews.check_denied(paths, lambda _: 404)
+        reviews.check_denied(paths + ["mr/approvals"], lambda _: 404)
+        with self.assertRaises(ValueError):
+            reviews.check_denied(paths + ["mr/approvals"], lambda path: 200 if path == "mr/approvals" else 404)
+        for invalid in (paths[:-1], paths[:-1] + [paths[3]]):
+            with self.assertRaises(ValueError):
+                reviews.check_denied(invalid, lambda _: 404)
+        for affected in paths:
+            for status in (200, 302, 500):
+                with self.assertRaises(ValueError):
+                    reviews.check_denied(paths, lambda path: status if path == affected else 403)
+
+    def test_tagged_ce_approval_belongs_to_the_rewritten_patch_and_reviewer(self):
+        stamp = "2026-03-01T08:30:01.123456Z"
+        vote = dict(project_id=5, merge_request_id=11, user_id=7, created_at=stamp, patch_id_sha="a" * 64)
+        row = dict(id=11, target_project_id=5, inline_diffs=[{"patch_id_sha": "b" * 64},
+                   {"patch_id_sha": vote["patch_id_sha"], "created_at": stamp}])
+        entry = dict(user={"id": 7}, approved_at="2026-03-01T08:30:01.123Z")
+        status = dict(approved=True, user_has_approved=True, approved_by=[entry])
+        reviews.check_approval(row, vote, status, 7, True)
+        reviews.check_approval(row, vote, status | {"user_has_approved": False}, 7, False)
+        for change in ({"project_id": 6}, {"merge_request_id": 12}, {"user_id": 8}, {"patch_id_sha": "b" * 64}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                reviews.check_approval(row, vote | change, status, 7, True)
+        for change in ({"approved": False}, {"user_has_approved": False}, {"approved_by": []},
+                       {"approved_by": [entry, entry]}, {"approved_by": [entry | {"user": {"id": 8}}]},
+                       {"approved_by": [entry | {"approved_at": "2026-03-01T08:30:01.124Z"}]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                reviews.check_approval(row, vote, status | change, 7, True)
+        earlier = "2026-03-01T08:30:00Z"
+        with self.assertRaises(ValueError):
+            reviews.check_approval(row, vote | {"created_at": earlier},
+                                   status | {"approved_by": [entry | {"approved_at": earlier}]}, 7, True)
+
+    def test_tagged_control_cannot_cover_fork_or_unretained_heads(self):
+        heads = ["a" * 40, "b" * 40]
+        tags = [dict(name=tag, commit=dict(id=head)) for tag, head in zip(control.TAGS, heads, strict=True)]
+        control.check_tags(tags[::-1], heads)
+        for changes in (tags[:1], tags + tags[:1], tags * 2, tags[:1] * 2,
+                        [tags[0], tags[1] | {"commit": {"id": heads[0]}}]):
+            with self.assertRaises(ValueError):
+                control.check_tags(changes, heads)
+
+        line = reviews.line_position("c" * 40, heads[1])
+        discussion = dict(notes=[dict(id=i, position=line) for i in [31, 32]])
+        notes = [dict(id=i, position="same", original_position="same", resolved_at="2026-03-01T08:30:01.123456")
+                 for i in [31, 32]]
+        latest = dict(id=45, base_commit_sha="c" * 40, start_commit_sha="c" * 40, head_commit_sha=heads[1])
+        row = dict(id=11, target_project_id=5, source_project_id=5, state_id=2, notes=notes,
+                   inline_diffs=[{"id": 44}, latest], inline_diff_ids=[44, 45])
+        event = dict(id=19, merge_request_id=11, issue_id=None, state="closed", user_id=8,
+                     created_at="2026-03-01T08:31:01.012345Z", latest_closed_by_id=8,
+                     latest_closed_at="2026-03-01T08:31:01.123456Z", merged_at=None,
+                     source_commit=None, source_merge_request_id=None, close_after_error_tracking_resolve=False,
+                     close_auto_resolve_prometheus_alert=False)
+        result = control.prepare(row, event, discussion)
+        self.assertEqual(result["state"], "closed")
+        self.assertEqual(result["metrics"]["latest_closed_at"], event["latest_closed_at"])
+        self.assertEqual(result["metrics"]["latest_closed_by_id"], 8)
+        self.assertEqual(result["resource_state_events"][0]["id"], 19)
+        self.assertEqual(result["resource_state_events"][0]["created_at"], event["created_at"])
+        self.assertEqual(result["merge_request_diff"]["head_commit_sha"], heads[1])
+        self.assertEqual(result["notes"][0]["resolved_at"], "2026-03-01T08:30:01.123456+00:00")
+        self.assertEqual(result["notes"][0]["original_position"]["head_sha"], heads[1])
+        self.assertEqual(row["notes"][0]["position"], "same")
+        ranged = deepcopy(discussion)
+        ranged["notes"][0]["position"]["line_range"] = {}
+        with self.assertRaises(ValueError):
+            control.prepare(row, event, ranged)
+        for change in ({"source_project_id": 6}, {"state_id": 1}, {"inline_diffs": [latest]},
+                       {"inline_diff_ids": [45]}, {"notes": notes[::-1]},
+                       {"notes": [notes[0] | {"original_position": "moved"}, notes[1]]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                control.prepare(row | change, event, discussion)
+        for change in ({"merge_request_id": 12}, {"id": 0}, {"latest_closed_by_id": 9}):
+            with self.assertRaises(ValueError):
+                control.prepare(row, event | change, discussion)
+
+    def test_tagged_control_requires_three_authenticated_readers_after_restore(self):
+        users = ["owner", "rollbackpeer", "outside"]
+        profiles = [{"id": i, "username": name} for i, name in enumerate(users, 11)]
+
+        def check(rows, status=200):
+            replies = [(status if i == 2 else 200, json.dumps(row).encode()) for i, row in enumerate(rows)]
+            with patch("ce_package_import.request", side_effect=replies) as get:
+                result = control.reader_ids("unused", "first", "second", "third")
+                self.assertEqual([call.args[:3] for call in get.call_args_list],
+                                 [("unused", token, "/api/v4/user") for token in ("first", "second", "third")])
+                return result
+
+        self.assertEqual(check(profiles), (11, 12, 13))
+        with self.assertRaises(ValueError):
+            check(profiles, 401)
+        for index in range(3):
+            for change in ({"username": "other"}, {"id": 0}, {"id": profiles[(index + 1) % 3]["id"]}):
+                altered = deepcopy(profiles)
+                altered[index].update(change)
+                with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                    check(altered)
+
+    @staticmethod
+    def tagged_receipts():
+        target = dict(id="14", iid=7)
+        return [dict(object=kind, source_id=source, action="verified", target=actual)
+                for kind, source, actual in (
+                    ("merge_requests", "41", target),
+                    ("merge_request_notes", "32", {"id": "10"}),
+                    ("merge_request_notes", "31", {"id": "11"}),
+                    ("merge_request_approvals", "41:user:8", target),
+                    ("merge_request_state_events", "19", {"id": "51"}),
+                    ("merge_request_diff_versions", "41:81", {"id": "81"}),
+                    ("merge_request_diff_versions", "41:80", {"id": "80"}))]
+
+    def test_tagged_review_and_ordered_notes_must_match_private_receipts(self):
+        row = dict(id=41, iid=7, notes=[{"id": 31}, {"id": 32}], approvals=[{"user_id": 8}],
+                   resource_state_events=[{"id": 19}])
+        versions = {"41:80": {"id": "80"}, "41:81": {"id": "81"}}
+        receipts = self.tagged_receipts()
+        target = receipts[0]["target"]
+        observed = (14, [11, 10], 51)
+        control.check_receipts(row, observed, receipts, versions)
+        for change in ((15, [11, 10], 51), (14, [10, 11], 51), (14, ["11", 10], 51), (14, [11, 10], 52)):
+            with self.assertRaises(ValueError):
+                control.check_receipts(row, change, receipts, versions)
+        for incomplete in (receipts[:-1], receipts[:-2], receipts + receipts[-1:]):
+            with self.assertRaises(ValueError):
+                control.check_receipts(row, observed, incomplete, versions)
+        for index, patch_row in [(0, {"target": target | {"iid": 8}}), (1, receipts[2]),
+                                 (2, {"action": "changed"}), (3, {"source_id": "41:user:9"}),
+                                 (3, {"target": target | {"id": "15"}}), (4, {"source_id": "20"}),
+                                 (5, {"source_id": "14:81"}), (5, {"action": "changed"}),
+                                 (5, {"target": {"id": "81", "iid": 7}}), (6, {"target": {"id": "81"}}),
+                                 (6, {"target": {"id": 80}}), (6, receipts[5])]:
+            changed = deepcopy(receipts)
+            changed[index].update(patch_row)
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                control.check_receipts(row, observed, changed, versions)
+
+    def test_tagged_source_versions_are_independent_of_the_prepared_review(self):
+        listing = [dict(merge_request_id=41, id=i) for i in (81, 80)]
+        row = dict(id=41, inline_diff_ids=[80, 81])
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            control.save_versions(directory, listing)
+            self.assertEqual(control.version_targets(directory, row), {"41:80": {"id": "80"}, "41:81": {"id": "81"}})
+            for changed in ({"id": 42}, {"inline_diff_ids": [81]}, {"inline_diff_ids": [79, 81]}):
+                with self.subTest(change=changed), self.assertRaises(ValueError):
+                    control.version_targets(directory, row | changed)
+            for items in (listing[:1], listing[::-1], listing[:1] * 2, listing + listing[:1],
+                          [listing[0], listing[1] | {"merge_request_id": 14}],
+                          [listing[0], listing[1] | {"id": 80.0}]):
+                with self.subTest(items=items), self.assertRaises(ValueError):
+                    control.save_versions(directory, items)
+                    control.version_targets(directory, row)
+
+    def test_tagged_manifest_survives_omission_replay_and_restore(self):
+        from contextlib import nullcontext
+        from hashlib import sha256
+        from types import SimpleNamespace
+
+        listing = [dict(merge_request_id=41, id=i) for i in (81, 80)]
+        row = dict(id=41, iid=7, target_project_id=5, author_id=6, notes=[{"id": 31, "author_id": 8}, {"id": 32}],
+                   approvals=[{"user_id": 8}], resource_state_events=[{"id": 19}], inline_diff_ids=[80, 81],
+                   inline_diffs=[item | {"head_commit_sha": str(item["id"]) * 20} for item in reversed(listing)])
+        relation = "merge_request_diff_versions"
+        expected = dict(records=2, identities_sha256=sha256(b"41:80\n41:81\n").hexdigest())
+
+        def exercise(*, lost_receipt=None, bad_summary=False, missing_problem=False):
+            phases, omissions = [], []
+
+            def run(binary, command, *args, env, check):
+                if command != "audit-project-export":
+                    return SimpleNamespace(stdout=args[0].encode() if command == "create-user" else b"")
+                manifest = json.loads(args[args.index("--manifest") + 1].read_text())
+                self.assertEqual(manifest["projects"][0]["relations"][relation], expected)
+                source = args[args.index("--source") + 1] / "merge_requests.ndjson"
+                data = json.loads(source.read_text())
+                if data != row:
+                    self.assertEqual(data["inline_diffs"], row["inline_diffs"][1:])
+                    omissions.append(data["inline_diff_ids"])
+                    both = omissions[-1] == [81]
+                    reason = "diff_version_set_differs" if both else "invalid_inline_diff_history"
+                    problem = dict(relation=relation, problem="record_count_differs", expected=2, actual=1)
+                    report = dict(passed=False, problems=[] if missing_problem or not both else [problem],
+                                  relations={"merge_requests": {"outcomes": {"changed": {reason: 1}}}})
+                else:
+                    phases.append(env["DATABASE_URL"])
+                    saved = self.tagged_receipts()
+                    if lost_receipt == len(phases):
+                        saved.pop()
+                    details = args[args.index("--details") + 1]
+                    details.write_text("".join(json.dumps(entry) + "\n" for entry in saved))
+                    summary = expected | dict(source="present", outcomes={"verified": {"matched": 2}})
+                    if bad_summary:
+                        summary["identities_sha256"] = "0" * 64
+                    report = dict(passed=True, relations={relation: summary})
+                return SimpleNamespace(returncode=int(not report["passed"]),
+                                       stdout=json.dumps({"reconciliation": report}))
+
+            smoke = SimpleNamespace(run=run, cluster=lambda root, env: nullcontext(root.name),
+                                    application=lambda *args, **kw: nullcontext("unused"))
+            with tempfile.TemporaryDirectory() as work, \
+                    patch.dict("sys.modules", ci_migration_drain=SimpleNamespace(smoke=smoke)), \
+                    patch("ce_package_import.api", return_value={"id": 13, "visibility": "private"}), \
+                    patch("ce_package_import.request", return_value=(404, b"")), \
+                    patch.object(control, "check_tags"), \
+                    patch.object(control, "reader_ids", return_value=(14, 15, 16)), \
+                    patch.object(control, "observe", return_value=((14, [11, 10], 51), ["/fixture"])) as observe:
+                directory = Path(work)
+                control.save_versions(directory, listing)
+                (directory / "review.ndjson").write_text(json.dumps(row))
+                commits = [{"id": item["head_commit_sha"]} for item in row["inline_diffs"]]
+                (directory / "review-commits.json").write_text(json.dumps(commits))
+                result = control.target(directory, {}, "unused")
+                self.assertEqual(observe.call_count, 8)
+                for observed in observe.call_args_list:
+                    self.assertEqual(observed.args[4:], ((14, 15, 16), commits))
+            self.assertEqual(phases, ["review-converted"] * 2 + ["review-restored"] * 2)
+            self.assertEqual(omissions, [[80, 81], [81]])
+            self.assertTrue(result["missing_version_rejected"])
+            self.assertEqual(result["versions"], 2)
+
+        exercise()
+        for change in (dict(missing_problem=True), dict(bad_summary=True),
+                       *(dict(lost_receipt=i) for i in range(1, 5))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                exercise(**change)
+
+    def test_version_inventory_consumes_source_identities_once(self):
+        ids = ["41:81", "41:80"]
+        self.assertEqual(control.inventory(iter(ids)), control.inventory(ids[::-1]))
+
+    def test_tagged_target_checks_mapped_patch_and_thread_after_restore(self):
+        stamp = "2026-03-01T08:30:01.123456Z"
+        times = dict(created_at=stamp, updated_at=stamp)
+        base, head = "a" * 40, "b" * 40
+        address = "d" * 40
+        fields = [dict(id=i, state="collected", real_size="1", created_at=stamp, patch_id_sha=str(i) * 64,
+                       base_commit_sha=base, head_commit_sha=sha, start_commit_sha=base)
+                  for i, sha in [(1, "c" * 40), (2, head)]]
+        versions = [item | dict(files=[{"diff": "+" + str(item["id"]), "new_file": True}],
+                                commits=[item["head_commit_sha"]])
+                    for item in fields]
+        position = reviews.line_position(base, head) | {"old_line": None}
+        notes = [times | dict(discussion_id=address, note=text, position=position, resolved_at=stamp)
+                 for text in reviews.COMMENTS]
+        source = times | dict(id=41, source_project_id=11, target_project_id=11,
+                              title="Review", iid=7, merge_request_diff=fields[-1],
+                              metrics={"latest_closed_at": stamp}, inline_diff_ids=[1, 2], inline_diffs=versions,
+                              notes=notes, approvals=[{"created_at": stamp}],
+                              resource_state_events=[{"id": 19, "created_at": stamp}])
+        mr = times | dict(id=14, project_id=42, source_project_id=42, target_project_id=42,
+                          title="Review", iid=7, author={"id": 16, "username": "rollbackpeer"}, sha=head,
+                          diff_refs=dict(base_sha=base, start_sha=base, head_sha=head),
+                          state="closed", closed_at=stamp, closed_by={"id": 15}, has_imported_approvals=True)
+        thread = dict(id=address, individual_note=False, resolvable=True, resolved=True, notes=[
+            times | dict(id=i + 10, author={"id": i + 15, "username": username}, body=notes[i]["note"],
+                         project_id=42, noteable_id=14, noteable_iid=7, noteable_type="MergeRequest",
+                         type="DiffNote", system=False, internal=False, confidential=False, resolvable=True,
+                         position=notes[i]["position"], resolved=True, resolved_at=stamp,
+                         resolved_by={"id": 15, "username": "owner"})
+            for i, username in enumerate(("owner", "rollbackpeer"))])
+        summaries = [item | dict(merge_request_id=14) for item in fields]
+        commits = [dict(id=item["head_commit_sha"], title=title, author_name="Developer",
+                        authored_date=stamp, committed_date=stamp)
+                   for item, title in zip(versions, reviews.MESSAGES, strict=True)]
+        details = [summary | dict(diffs=item["files"], commits=[commit.copy()])
+                   for summary, item, commit in zip(summaries, versions, commits, strict=True)]
+        votes = [dict(user={"id": 15, "username": "owner"}, approved_at=stamp)]
+        status = dict(approved=True, user_has_approved=True, user_can_approve=False, approved_by=votes)
+        event = dict(id=51, user={"id": 15}, created_at=stamp, state="closed", resource_id=14,
+                     resource_type="MergeRequest", source_commit=None, source_merge_request_id=None)
+        replies = [mr, summaries[::-1], *details, thread, [thread], votes, status, [event], event]
+
+        def check(data, *, reviewer=True):
+            with patch("ce_package_import.api", side_effect=data):
+                return control.observe("unused", "fixture", "/projects/42", source, (15, 16, 17), commits,
+                                       reviewer=reviewer)
+
+        found, paths = check(replies)
+        self.assertEqual(found, (14, [10, 11], 51))
+        peer = deepcopy(replies)
+        peer[7]["user_has_approved"] = False
+        self.assertEqual(check(peer, reviewer=False), (found, paths))
+        path = "/projects/42/merge_requests/7"
+        self.assertEqual(paths[-6:], [path + "/discussions/" + address, path + "/discussions",
+                                     path + "/imported_approvals", path + "/approvals",
+                                     path + "/resource_state_events", path + "/resource_state_events/51"])
+        for change in ({"resource_id": 13}, {"state": "reopened"}, {"user": {"id": 16}},
+                       {"source_commit": head}, {"created_at": "2026-03-01T08:30:01.123Z"}):
+            with self.assertRaises(ValueError):
+                check(replies[:-2] + [[event | change], event | change])
+        with self.assertRaises(ValueError):
+            check(replies[:-1] + [event | {"id": 52}])
+        for key, value in (("head_commit_sha", base), ("merge_request_id", 15), ("patch_id_sha", None)):
+            changed = deepcopy(replies)
+            changed[1][0][key] = value
+            with self.subTest(summary=key), self.assertRaises(ValueError):
+                check(changed)
+        for key, value in (("state", "empty"), ("real_size", "2")):
+            changed = deepcopy(replies)
+            changed[1][0][key] = changed[3][key] = value
+            with self.subTest(version=key), self.assertRaises(ValueError):
+                check(changed)
+        for listing in ([], [thread, thread], [thread | {"resolved": False}]):
+            changed = deepcopy(replies)
+            changed[5] = listing
+            with self.subTest(count=len(listing)), self.assertRaises(ValueError):
+                check(changed)
+        for index, key, value in [(0, "sha", base), (0, "closed_by", {"id": 16}),
+                                  (2, "diffs", []), (2, "id", 2), (3, "merge_request_id", 15),
+                                  (4, "resolvable", False), (4, "resolved", False),
+                                  (4, "notes", thread["notes"][::-1]), (0, "has_imported_approvals", False),
+                                  (7, "user_can_approve", True), (7, "user_has_approved", False), (7, "approved_by", [])]:
+            changed = deepcopy(replies)
+            changed[index][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(changed)
+        for change in ({"user": {"id": 16, "username": "owner"}}, {"approved_at": "2026-03-01T08:30:01.123Z"}):
+            changed = deepcopy(replies)
+            changed[6][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(changed)
+        for key, value in (("id", head), ("title", "other"), ("author_name", "Other"),
+                           ("authored_date", "2026-03-01T08:30:00Z"), ("committed_date", "2026-03-01T08:30:00Z")):
+            changed = deepcopy(replies)
+            changed[2]["commits"][0][key] = value
+            with self.subTest(commit=key), self.assertRaises(ValueError):
+                check(changed)
+        for index, key in [(None, "author"), (0, "author"), (1, "author"), (0, "resolved_by"), (1, "resolved_by")]:
+            changed = deepcopy(replies)
+            actor = changed[0] if index is None else changed[4]["notes"][index]
+            actor[key]["id"] = 17
+            with self.subTest(index=index, role=key), self.assertRaises(ValueError):
+                check(changed)
+        for path in [(0, "author"), (0, "closed_by"), (4, "notes", 0, "author"), (4, "notes", 1, "author"),
+                     (4, "notes", 0, "resolved_by"), (4, "notes", 1, "resolved_by"), (6, 0, "user"),
+                     (8, 0, "user"), (1, 1), (2,)]:
+            changed = deepcopy(replies)
+            actor = changed
+            for key in path:
+                actor = actor[key]
+            actor["id"] = True if actor["id"] == 1 else float(actor["id"])
+            with self.subTest(non_integer_id=path), self.assertRaises(ValueError):
+                check(changed)
+        for key in ("project_id", "source_project_id", "target_project_id"):
+            changed = deepcopy(replies)
+            changed[0][key] = source["target_project_id"]
+            with self.subTest(project=key), self.assertRaises(ValueError):
+                check(changed)
+        for key in ("base_sha", "start_sha", "head_sha"):
+            changed = deepcopy(replies)
+            changed[0]["diff_refs"][key] = fields[0]["head_commit_sha"]
+            with self.subTest(ref=key), self.assertRaises(ValueError):
+                check(changed)
+        for index in (2, 3):
+            changed = deepcopy(replies)
+            changed[index]["diffs"][0]["new_file"] = 1
+            with self.subTest(version=index), self.assertRaises(ValueError):
+                check(changed)
+        # Change both list and detail together. The mapped parent and the source
+        # position still have to match for the opening comment and the reply.
+        for index in (0, 1):
+            for key, value in (("project_id", source["target_project_id"]), ("noteable_id", source["id"]),
+                               ("noteable_iid", mr["id"]), ("noteable_type", "Issue"), ("type", "DiscussionNote"),
+                               ("internal", True), ("confidential", True), ("system", True), ("resolvable", False),
+                               ("position", position | {"new_line": True}), ("position", position | {"new_line": 1.0}),
+                               ("position", position | {"head_sha": fields[0]["head_commit_sha"]}),
+                               ("position", position | {"new_path": "other.txt"})):
+                changed = deepcopy(replies)
+                changed[4]["notes"][index][key] = value
+                self.assertEqual(changed[5], [changed[4]])
+                with self.subTest(index=index, field=key, value=value), self.assertRaises(ValueError):
+                    check(changed)
+        for key, value in [("position", {}), ("id", 10), ("resolved_by", {"id": 15, "username": "rollbackpeer"}),
+                           ("resolved_at", "2026-03-01T08:30:00Z")]:
+            changed = deepcopy(replies)
+            changed[4]["notes"][1][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(changed)
+
+    def test_rewritten_heads_have_no_surviving_project_ref(self):
+        branch = {"name": "main", "commit": {"id": "a" * 40}}
+        extra = {"name": "hidden-copy", "commit": {"id": "b" * 40}}
+        reviews.check_remaining_refs([branch], [], "main", "a" * 40)
+        for branches, tags in (
+            ([], []), ([branch, extra], []), ([branch], [extra]), ([extra], []),
+            ([branch | {"commit": extra["commit"]}], []),
+        ):
+            with self.assertRaises(ValueError):
+                reviews.check_remaining_refs(branches, tags, "main", "a" * 40)
+
+    def test_review_head_precheck_lists_every_blocker_without_publishing_revisions(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            repo = root / "project.git"
+            env = dict(PATH=os.environ["PATH"], GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                       GIT_ALLOW_PROTOCOL="file", GIT_AUTHOR_NAME="Fixture", GIT_COMMITTER_NAME="Fixture",
+                       GIT_AUTHOR_EMAIL="fixture@example.invalid", GIT_COMMITTER_EMAIL="fixture@example.invalid")
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=repo, env=env, input="", text=True,
+                                      capture_output=True, check=True).stdout.strip()
+
+            repo.mkdir()
+            git("init", "--bare", "--initial-branch=main")
+            tree = git("mktree")
+            base = git("commit-tree", tree, "-m", "base")
+            git("update-ref", "refs/heads/main", base)
+            first, last = [git("commit-tree", tree, "-p", base, "-m", message) for message in reviews.MESSAGES]
+            git("update-ref", "refs/merge-requests/1/head", last)
+            versions = [dict(id=i, project_id=11, merge_request_id=41, diff_type=1, stored_externally=False,
+                             start_commit_sha=base, head_commit_sha=head) for i, head in enumerate((first, last), 80)]
+            row = dict(id=41, iid=1, target_project_id=11, source_project_id=11, title="private title",
+                       latest_merge_request_diff_id=81, inline_diff_ids=[80, 81], inline_diffs=versions)
+            inventory, source = root / "inventory.json", root / "reviews.ndjson"
+            inventory.write_text(json.dumps(control.inventory(["41:80", "41:81"])))
+
+            def check(data, expected):
+                source.write_text(json.dumps(data) + "\n")
+                with tempfile.TemporaryDirectory(dir=root) as workdir:
+                    report = Path(workdir) / "private.json"
+                    before = git("show-ref")
+                    result = subprocess.run([sys.executable, "-B", trial.ROOT / "scripts/check_review_heads.py",
+                                             "--project", "11", "--repository", repo, "--source", source,
+                                             "--inventory", inventory, "--report", report],
+                                            env=env, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    self.assertEqual(git("show-ref"), before)
+                    for value in (base, first, last, "private title", work):
+                        self.assertNotIn(value, result.stdout + result.stderr)
+                    if expected == 2:
+                        self.assertFalse(report.exists())
+                        return None
+                    self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+                    output = json.loads(report.read_text())
+                    self.assertEqual(json.loads(result.stdout), output["counts"])
+                    return output
+
+            # Both objects exist, but only one has a private ref and neither has a branch or tag.
+            missing = check(row, 1)
+            self.assertEqual(missing["unreachable"],
+                             [dict(merge_request_id=41, iid=1, version_id=i, field="head_commit_sha", sha=sha)
+                              for i, sha in ((80, first), (81, last))])
+            self.assertEqual(missing["counts"], dict(reviews=1, versions=2, unreachable=2, forks=0))
+            fork = row | {"source_project_id": 12}
+            self.assertEqual(check(fork, 1)["unreachable"], missing["unreachable"])
+            # A descendant and an annotated tag both retain their histories.
+            child = git("commit-tree", tree, "-p", first, "-m", "descendant")
+            git("update-ref", "refs/heads/other", child)
+            self.assertEqual(check(row, 1)["unreachable"], missing["unreachable"][1:])
+            git("tag", "-a", "kept", last, "-m", "kept")
+            self.assertEqual(check(row, 0)["unreachable"], [])
+            self.assertEqual(check(fork, 1)["unsupported_fork_inline_history"],
+                             [dict(merge_request_id=41, iid=1, source_project_id=12)])
+            absent = "c" * 40
+            changed = row | {"inline_diffs": [versions[0] | {"start_commit_sha": absent}, versions[1]]}
+            self.assertEqual(check(changed, 1)["unreachable"],
+                             [dict(merge_request_id=41, iid=1, version_id=80, field="start_commit_sha", sha=absent)])
+            check(row | {"inline_diff_ids": [81], "inline_diffs": versions[1:]}, 2)
+            for fields in ({"merge_request_id": 42}, {"project_id": 12}, {"head_commit_sha": "bad"},
+                           {"diff_type": True}, {"stored_externally": True}):
+                with self.subTest(fields=fields):
+                    check(row | {"inline_diffs": [versions[0] | fields, versions[1]]}, 2)
+            # A stale commit-graph can still list a missing parent through its descendant.
+            git("commit-graph", "write", "--reachable")
+            obj = repo / "objects" / first[:2] / first[2:]
+            saved = obj.rename(root / "omitted-commit")
+            check(row, 2)
+            saved.rename(obj)
+            (repo / "shallow").write_text(base + "\n")
+            check(row, 2)
+
+    def test_force_push_is_a_rewrite_with_a_lease(self):
+        with tempfile.TemporaryDirectory() as work:
+            checkout = Path(work) / "work"
+            checkout.mkdir()
+            remote = Path(work) / "origin.git"
+            env = dict(PATH=os.environ["PATH"], HOME=work, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                       GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0")
+
+            def run_git(cwd, *args):
+                return subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                       *args], cwd=cwd, env=env,
+                                      capture_output=True, check=True, text=True).stdout.strip()
+
+            def git(*args):
+                return run_git(checkout, *args)
+
+            git("init", "--bare", str(remote))
+            git("init", "-b", "main")
+            git("remote", "add", "origin", str(remote))
+            git("commit", "--allow-empty", "-m", "Initial")
+            base = git("rev-parse", "HEAD")
+            first = reviews.push(git, checkout, base, 0)
+            with self.assertRaises(subprocess.CalledProcessError):
+                reviews.push(git, checkout, base, 1, base)
+            self.assertEqual(git("ls-remote", "origin", "refs/heads/" + reviews.SOURCE).split()[0], first)
+            last = reviews.push(git, checkout, base, 1, first)
+            self.assertNotEqual(first, last)
+            self.assertEqual(git("ls-remote", "origin", "refs/heads/" + reviews.SOURCE).split()[0], last)
+            for head, message in zip((first, last), reviews.MESSAGES, strict=True):
+                self.assertEqual(git("show", "-s", "--format=%P", head), base)
+                self.assertEqual(git("show", head + ":" + reviews.FILE), message)
+
+            # Export from surviving remote refs only, after deleting the proposal.
+            heads = [first, last]
+            tags = ["refs/tags/" + tag for tag in control.TAGS]
+            git("push", "origin", "main", *(f"{sha}:{ref}" for sha, ref in zip(heads, tags, strict=True)))
+            git("push", "origin", "--delete", reviews.SOURCE)
+            export = Path(work) / "export"
+            export.mkdir()
+            versions = [dict(id=i, project_id=11, merge_request_id=41, diff_type=1, stored_externally=False,
+                             start_commit_sha=base, head_commit_sha=head) for i, head in enumerate(heads, 80)]
+            row = dict(id=41, iid=1, target_project_id=11, source_project_id=11,
+                       latest_merge_request_diff_id=81, inline_diff_ids=[80, 81], inline_diffs=versions)
+            listing = control.inventory(["41:80", "41:81"])
+
+            def bundle(directory, review=row, inventory=listing):
+                project = dict(id=11, default_branch="main", path_with_namespace="origin")
+                reviews.verify_target(directory, run_git, Path(work).as_uri(), project, base, heads,
+                                      source=11, retained=True, review_line=json.dumps(review),
+                                      inventory=json.dumps(inventory))
+
+            bundle(export)
+            restored = export / "restored.git"
+            git("clone", "--bare", export / "review.bundle", restored)
+            run_git(restored, "fsck", "--strict", "--full")
+            self.assertCountEqual(run_git(restored, "show-ref").splitlines(),
+                                  [f"{base} refs/heads/main", f"{first} {tags[0]}", f"{last} {tags[1]}"])
+
+            # Keep the refs intact and change only the independent CE evidence.
+            cases = [(row, control.inventory(["41:79", "41:81"])), (row | {"source_project_id": 12}, listing)]
+            for index in (0, 1):
+                for field in ("start_commit_sha", "head_commit_sha"):
+                    changed = deepcopy(row)
+                    changed["inline_diffs"][index][field] = "f" * 40
+                    cases.append((changed, listing))
+            for index, (review, inventory) in enumerate(cases):
+                with self.subTest(case=index), tempfile.TemporaryDirectory(dir=work) as temp:
+                    with self.assertRaises(ValueError):
+                        bundle(Path(temp), review, inventory)
+                    self.assertEqual(list(Path(temp).iterdir()), [])
+
+            # The two source-only cases have a target with just the original default branch.
+            upstream = Path(work) / "upstream.git"
+            git("init", "--bare", str(upstream))
+            git("push", str(upstream), "main")
+            target = dict(id=11, default_branch="main", path_with_namespace="upstream")
+
+            def unretained(review=row, inventory=listing, source=11, project=target):
+                with tempfile.TemporaryDirectory(dir=work) as temp:
+                    reviews.verify_target(Path(temp), run_git, Path(work).as_uri(), project, base, heads,
+                                          source=source, retained=False, review_line=json.dumps(review),
+                                          inventory=json.dumps(inventory))
+                    self.assertEqual(list(Path(temp).iterdir()), [])
+
+            unretained()
+            unretained(row | {"source_project_id": 12}, source=12)
+            for index, (review, inventory) in enumerate(cases):
+                with self.subTest(source_only=index), self.assertRaises(ValueError):
+                    unretained(review, inventory)
+            with self.assertRaises(ValueError):
+                unretained(project=target | {"path_with_namespace": "origin"})
+            with self.assertRaises(ValueError):
+                unretained(row | {"source_project_id": 12}, source=12,
+                           project=target | {"path_with_namespace": "origin"})
+            with self.assertRaises(ValueError):
+                unretained(row | {"source_project_id": 12}, source=13)
+
+            # The author still has both objects. Neither a missing nor a moved tag may pass.
+            for index, tag in enumerate(tags):
+                for wrong in (None, base):
+                    git("push", "origin", "--delete", tag)
+                    if wrong:
+                        git("push", "origin", f"{wrong}:{tag}")
+                    with self.subTest(tag=tag, moved=bool(wrong)), tempfile.TemporaryDirectory(dir=work) as temp:
+                        with self.assertRaises(ValueError if wrong else subprocess.CalledProcessError):
+                            bundle(Path(temp))
+                        self.assertFalse((Path(temp) / "review.bundle").exists())
+                    git("push", "origin", f"+{heads[index]}:{tag}")
+
+    def test_missing_or_changed_version_fails_even_with_an_intact_review(self):
+        created = "2026-03-01T08:30:01.123456Z"
+        base, heads = "a" * 40, ["b" * 40, "c" * 40]
+        saved, listing, details = [], [], []
+        for i, (head, title) in enumerate(zip(heads, reviews.MESSAGES, strict=True)):
+            summary = {"id": 80 + i, "merge_request_id": 41, "created_at": "2026-03-01T08:30:01.123Z",
+                       "head_commit_sha": head, "base_commit_sha": base, "start_commit_sha": base,
+                       "patch_id_sha": str(i + 1) * 64, "real_size": "1", "state": "collected"}
+            files = [{"new_path": "review.txt", "new_file": True, "diff": f"@@ -0,0 +1 @@\n+{title}\n"}]
+            saved.append(summary | {"project_id": 11, "created_at": created, "diff_type": 1,
+                                    "stored_externally": False, "files": files, "files_count": 1,
+                                    "commits": [head], "commits_count": 1})
+            listing.insert(0, summary)
+            details.insert(0, summary | {"diffs": files, "commits": [{"id": head, "title": title,
+                                                                       "author_name": "Developer"}]})
+        row = {"id": 41, "target_project_id": 11, "created_at": created, "latest_merge_request_diff_id": 81,
+               "inline_diff_ids": [80, 81], "inline_diffs": saved,
+               "source_branch_sha": heads[1], "target_branch_sha": base}
+
+        def check(source=row, versions=listing, records=details):
+            reviews.check_versions(source, versions, records, base, heads, "Developer")
+
+        check()
+        for change in ({"inline_diff_ids": [81], "inline_diffs": saved[1:]}, {"inline_diff_ids": [81, 80]},
+                       {"inline_diffs": saved[1:]}, {"inline_diffs": saved[::-1]}, {"latest_merge_request_diff_id": 80},
+                       {"target_project_id": 12}, {"id": 42}, {"source_branch_sha": heads[0]}):
+            with self.assertRaises(ValueError):
+                check(row | change)
+        for change in ({"merge_request_id": 42}, {"project_id": 12}, {"head_commit_sha": heads[1]},
+                       {"base_commit_sha": heads[1]}, {"start_commit_sha": heads[0]}, {"commits": [heads[1]]},
+                       {"stored_externally": True}, {"patch_id_sha": "f" * 64}, {"diff_type": 2},
+                       {"created_at": "2026-03-01T08:30:01.124Z"}):
+            with self.assertRaises(ValueError):
+                check(row | {"inline_diffs": [saved[0] | change, saved[1]]})
+        for items in (listing[:1], listing[::-1], [listing[0], listing[0]]):
+            with self.assertRaises(ValueError):
+                check(versions=items)
+        for change in ({"commits": [details[1]["commits"][0] | {"author_name": "Other"}]},
+                       {"diffs": [saved[0]["files"][0] | {"new_file": 1}]},
+                       {"commits": details[0]["commits"]}, {"diffs": details[0]["diffs"]}):
+            with self.assertRaises(ValueError):
+                check(records=[details[0], details[1] | change])
+        # A mutually consistent SQL and REST substitution still differs from the pushed file.
+        wrong = [saved[0]["files"][0] | {"diff": "redacted"}]
+        with self.assertRaises(ValueError):
+            check(row | {"inline_diffs": [saved[0] | {"files": wrong}, saved[1]]},
+                  records=[details[0], details[1] | {"diffs": wrong}])
+
+    def test_manual_close_must_belong_to_the_same_review_and_actor(self):
+        created, closed = "2026-03-01T08:30:01.123Z", "2026-03-01T08:31:01.123Z"
+        original = {"id": 41, "iid": 1, "source_project_id": 11, "target_project_id": 11, "created_at": created,
+                    "title": "Review", "source_branch": "review-source", "target_branch": "main"}
+        review = original | {"project_id": 11, "author": {"id": 6}, "state": "opened"}
+        refs = {"base_sha": "a" * 40, "head_sha": "c" * 40, "start_sha": "a" * 40}
+        detail = review | {"state": "closed", "closed_by": {"id": 7}, "closed_at": closed, "updated_at": closed,
+                           "sha": "c" * 40, "diff_refs": refs}
+        row = original | {"author_id": 6, "state_id": 2, "updated_at": closed, "inline_diffs": [
+            {"base_commit_sha": "a" * 40, "start_commit_sha": "a" * 40, "head_commit_sha": "c" * 40,
+             "created_at": "2026-03-01T08:31:00.998765Z"}]}
+        # CE records the event and the MR metric separately, with independent timestamps.
+        common = {"id": 30, "state": "closed", "created_at": "2026-03-01T08:31:01.134Z",
+                  "source_commit": None, "source_merge_request_id": None}
+        saved = common | {"merge_request_id": 41, "issue_id": None, "user_id": 7,
+                          "metrics_project_id": 11, "latest_closed_by_id": 7,
+                          "latest_closed_at": "2026-03-01T08:31:01.123987Z", "merged_at": None,
+                          "close_after_error_tracking_resolve": False, "close_auto_resolve_prometheus_alert": False}
+        event = common | {"resource_id": 41, "resource_type": "MergeRequest", "user": {"id": 7}}
+
+        def check(info=detail, sql=saved, events=(event,)):
+            reviews.check_closure(row, info, review, events, [sql], 11, 6, 7)
+
+        check()
+        fork = {"source_project_id": 12}
+        reviews.check_closure(row | fork, detail | fork, review | fork, [event], [saved], 11, 6, 7, source=12)
+        for source in (11, 42):
+            with self.assertRaises(ValueError):
+                reviews.check_closure(row | fork, detail | fork, review | fork, [event], [saved],
+                                      11, 6, 7, source=source)
+        with self.assertRaises(ValueError):
+            check(info=detail | {"closed_at": "2026-03-01T08:31:01.124Z"})
+        with self.assertRaises(ValueError):
+            reviews.check_closure(row | {"state_id": 1}, detail, review, [event], [saved], 11, 6, 7)
+        for change in ({"author": {"id": 7}}, {"closed_by": {"id": 6}}, {"project_id": 12}, {"iid": 2},
+                       {"diff_refs": refs | {"head_sha": "b" * 40}},
+                       {"target_branch": "other"}, {"state": "opened"}, {"updated_at": created}, {"sha": "b" * 40},
+                       {"closed_at": created}):
+            with self.assertRaises(ValueError):
+                check(info=detail | change)
+        for change in ({"user_id": 6}, {"issue_id": 41}, {"merge_request_id": 42},
+                       {"metrics_project_id": 12}, {"latest_closed_by_id": 6},
+                       {"latest_closed_at": None}, {"merged_at": closed},
+                       {"close_after_error_tracking_resolve": True}, {"close_auto_resolve_prometheus_alert": True},
+                       {"created_at": created}, {"source_commit": "a" * 40}, {"source_merge_request_id": 1}):
+            with self.assertRaises(ValueError):
+                check(sql=saved | change)
+        with self.assertRaises(ValueError):
+            check(sql=saved | {"created_at": created}, events=[event | {"created_at": created}])
+        for changed in ([], [event, event], [event | {"resource_type": "Issue"}], [event | {"id": 31}]):
+            with self.assertRaises(ValueError):
+                check(events=changed)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 mod approvals;
+mod closure;
 pub(crate) mod external_diffs;
 mod forks;
 pub(crate) mod reconcile;
@@ -26,14 +27,19 @@ use std::{
 };
 use uuid::Uuid;
 
+const FORK_HISTORY: &str = "unsupported_fork_inline_history";
+
 /// Lock every consumer of the shared note sequence before isolating its owner.
-const NUMBERED_TABLES: &[&str] = &[
-    "reviews",
-    "review_comments",
-    "review_diff_versions",
+/// A closure preview takes the resource event lock between these two groups.
+const REVIEW_TABLES: &[&str] = &["reviews", "review_comments", "review_diff_versions"];
+
+/// Lock the remaining note writers before isolating the shared sequence.
+const NOTE_TABLES: &[&str] = &[
     "wiki_notes",
     "issue_edit_events",
+    "issue_review_mentions",
     "issue_notes",
+    "issue_design_notes",
 ];
 
 #[derive(clap::Args)]
@@ -52,7 +58,7 @@ pub struct ReviewOptions {
     /// NDJSON manifest and sibling blobs for external diff versions from the same GitLab snapshot.
     #[arg(long)]
     external_diffs: Option<PathBuf>,
-    /// Require the complete inline diff history of each open, same-project review.
+    /// Require complete inline history for each open or closed same-project review.
     #[arg(long, conflicts_with = "external_diffs")]
     inline_diffs: bool,
     /// Optional TSV mapping old GitLab project IDs to current local namespace/project paths.
@@ -72,9 +78,9 @@ impl ReviewOptions {
 }
 
 #[derive(Deserialize)]
-struct Scope {
+pub(crate) struct Scope {
     id: Option<i64>,
-    target_project_id: Option<i64>,
+    pub(crate) target_project_id: Option<i64>,
 }
 #[derive(Deserialize)]
 struct Status {
@@ -133,6 +139,8 @@ struct Exported {
     target_branch_sha: Option<String>,
     merge_request_diff: Option<DiffRefs>,
     metrics: Option<Metrics>,
+    #[serde(default)]
+    resource_state_events: Vec<Value>,
     merge_commit_sha: Option<String>,
     squash_commit_sha: Option<String>,
     created_at: DateTime<Utc>,
@@ -166,6 +174,11 @@ struct Review {
     latest_diff: Option<i64>,
     #[serde(skip)]
     approvals: Vec<approvals::Vote>,
+    #[serde(skip)]
+    unmapped_approvers: Vec<i64>,
+    // Like votes, a closure has its own receipt. Keep legacy parent hashes stable.
+    #[serde(skip)]
+    closure: Option<closure::Closure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_project: Option<i64>,
     iid: i64,
@@ -234,6 +247,7 @@ fn read(
         skips: Skips::default(),
     };
     let mut note_ids = BTreeSet::new();
+    let mut event_ids = BTreeSet::new();
     read_rows(path, |line, _| {
         let scope: Scope = serde_json::from_slice(line)?;
         let source_id = scope.id.map(|id| id.to_string());
@@ -250,6 +264,11 @@ fn read(
         );
         let foreign = status.source_project_id.filter(|id| *id != source);
         if let Some(reason) = status.restriction(source, projects) {
+            ensure!(
+                history != History::RequireInline,
+                "source merge request IID {} cannot import inline diffs: {reason}",
+                status.iid
+            );
             batch.skipped.push(status.iid);
             batch
                 .skips
@@ -257,11 +276,19 @@ fn read(
             return Ok(());
         }
         let mut row: Exported = serde_json::from_slice(line)?;
+        let inline = history == History::RequireInline || row.inline_diffs || row.inline_diff_ids;
+        // A fork cannot supply inline versions, even with both revisions retained.
+        // Audit still needs the review to compare any existing receipt and its notes.
+        ensure!(
+            history == History::Audit || !inline || foreign.is_none(),
+            "source merge request {}: unsupported inline diff history for a fork",
+            row.id
+        );
         if foreign.is_some() && status.state == "opened" {
             let refs = row.merge_request_diff.as_ref();
             row.source_branch_sha = row
                 .source_branch_sha
-                .or(row.diff_head_sha)
+                .or(row.diff_head_sha.take())
                 .or_else(|| refs.and_then(|v| v.head_commit_sha.clone()));
             row.target_branch_sha = row
                 .target_branch_sha
@@ -278,6 +305,15 @@ fn read(
             row.id > 0 && (foreign.is_some() || row.source_branch != row.target_branch),
             "invalid merge request ID or branches"
         );
+        let closure = closure::read(
+            &row,
+            &status,
+            source,
+            history == History::Audit && inline,
+            users,
+            &mut event_ids,
+            &mut batch.skips,
+        )?;
         let description = row.description.unwrap_or_default();
         records::valid_text(&row.title, 256, true)?;
         records::valid_text(&description, 65536, false)?;
@@ -339,18 +375,40 @@ fn read(
         )?
         .into_iter()
         .partition(|(_, n)| n.diff.is_some());
+        // A shared address denotes a thread. Do not silently group individual notes.
+        let mut individual = BTreeSet::new();
+        for id in notes
+            .values()
+            .filter_map(|n| n.individual_discussion_id.as_deref())
+        {
+            ensure!(individual.insert(id), "duplicate individual discussion ID");
+        }
+        ensure!(
+            notes
+                .values()
+                .filter_map(|n| n.thread.as_ref())
+                .all(|t| !individual.contains(t.id.as_str()))
+                && diff_notes
+                    .values()
+                    .filter_map(|n| n.diff.as_ref())
+                    .all(|d| !individual.contains(d.discussion_id.as_str())),
+            "individual note conflicts with a source discussion"
+        );
         let threads = notes
             .iter_mut()
             .filter_map(|(number, note)| note.thread.take().map(|thread| (*number, thread)))
             .collect();
+        let (approvals, unmapped_approvers) = approvals::read(
+            row.approvals.unwrap_or_default(),
+            row.id,
+            users,
+            &mut batch.skips,
+        )?;
         let review = Review {
             latest_diff: row.latest_merge_request_diff_id,
-            approvals: approvals::mapped(
-                row.approvals.unwrap_or_default(),
-                row.id,
-                users,
-                &mut batch.skips,
-            )?,
+            closure,
+            approvals,
+            unmapped_approvers,
             source_project: foreign,
             squash: (archive.is_none() && status.squash == Some(true)).then_some(true),
             archived_squash: status.squash == Some(true)
@@ -391,7 +449,7 @@ fn read(
             notes,
             diff_notes,
         };
-        if (history == History::RequireInline || row.inline_diffs || row.inline_diff_ids)
+        if inline
             && let Err(error) = batch
                 .diffs
                 .get_or_insert_default()
@@ -693,12 +751,16 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
     let archive_repo =
         crate::repository::Repo::for_import(project, repo.clone(), options.export.owner.clone())
             .staged_in(forks.as_ref().and_then(forks::ForkImports::scratch));
-    if let Some(manifest) = &diffs {
-        manifest.lock_versions(&mut tx).await?;
-    }
     if options.dry_run {
         // An import locks the project and its counter before it inserts, so keep that order.
-        crate::preview::isolate_sequences(&mut tx, NUMBERED_TABLES).await?;
+        crate::preview::isolate_sequences(&mut tx, REVIEW_TABLES).await?;
+        if batch.rows.values().any(|review| review.closure.is_some()) {
+            // A combined label and title edit records resource events before issue notes.
+            crate::preview::isolate_sequences(&mut tx, &["resource_events"]).await?;
+        }
+        crate::preview::isolate_sequences(&mut tx, NOTE_TABLES).await?;
+    } else if let Some(manifest) = &diffs {
+        manifest.lock_versions(&mut tx).await?;
     }
     for (source_id, r) in batch.rows {
         let foreign_repo = match (&forks, r.source_project) {
@@ -721,6 +783,7 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
                 "source merge request {source_id} or its user mapping changed since import"
             );
             if let Some(id) = id {
+                approvals::check_replay(&mut tx, id, &r.unmapped_approvers).await?;
                 approvals_imported += approvals::store(&mut tx, id, &r.approvals).await?;
                 if let Some(source_repo) = &foreign_repo {
                     let saved: Option<(Uuid, bool)> = sqlx::query_as(
@@ -737,26 +800,32 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
                         pending.push(id);
                     }
                 }
-                if options.refresh_history
-                    && let Some(history) = &r.archive
-                    && archived_reviews::incomplete(&mut tx, id).await?
-                {
-                    lock_repositories(
-                        &mut tx,
-                        &archive_repo,
-                        &mut guard,
-                        &mut forks,
-                        foreign_repo.as_ref(),
-                    )
-                    .await?;
-                    if archived_reviews::backfill(
-                        &mut tx,
-                        &archive_repo,
-                        id,
-                        history,
-                        foreign_repo.as_ref(),
-                    )
-                    .await?
+                if let Some(history) = &r.archive {
+                    if history.state == "closed" {
+                        closure::apply(&mut tx, project, source, source_id, r.closure.as_ref())
+                            .await?;
+                    }
+                    let refresh = options.refresh_history
+                        && archived_reviews::incomplete(&mut tx, id).await?;
+                    if refresh || diffs.as_ref().is_some_and(|m| m.has_inline(source_id)) {
+                        lock_repositories(
+                            &mut tx,
+                            &archive_repo,
+                            &mut guard,
+                            &mut forks,
+                            foreign_repo.as_ref(),
+                        )
+                        .await?;
+                    }
+                    if refresh
+                        && archived_reviews::backfill(
+                            &mut tx,
+                            &archive_repo,
+                            id,
+                            history,
+                            foreign_repo.as_ref(),
+                        )
+                        .await?
                     {
                         refreshed += 1;
                     }
@@ -766,7 +835,7 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
                 link_source_threads(&mut tx, project, source, source_id, id, &r.threads).await?;
                 if let Some(manifest) = &mut diffs {
                     versions_imported += manifest
-                        .store(&mut tx, source_id, id, &archive_repo)
+                        .store(&mut tx, source_id, id, &archive_repo, r.archive.is_some())
                         .await?;
                 }
             } else if let Some(manifest) = &diffs {
@@ -839,14 +908,15 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         .await?;
         for (number, note) in r.notes {
             let comment: i64 = sqlx::query_scalar(
-                "INSERT INTO review_comments(review_id,author,body,created_at,updated_at)
-                VALUES($1,$2,$3,$4,$5) RETURNING id",
+                "INSERT INTO review_comments(review_id,author,body,created_at,updated_at,imported_discussion_id)
+                VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
             )
             .bind(id)
             .bind(note.author.username)
             .bind(note.body)
             .bind(note.created_at)
             .bind(note.updated_at)
+            .bind(note.individual_discussion_id)
             .fetch_one(&mut *tx)
             .await?;
             sqlx::query("INSERT INTO gitlab_review_note_imports(target_project,source_project,source_review,source_note,comment_id)
@@ -861,9 +931,12 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         {
             partial_history += 1;
         }
+        if let Some(event) = &r.closure {
+            closure::apply(&mut tx, project, source, source_id, Some(event)).await?;
+        }
         if let Some(manifest) = &mut diffs {
             versions_imported += manifest
-                .store(&mut tx, source_id, id, &archive_repo)
+                .store(&mut tx, source_id, id, &archive_repo, r.archive.is_some())
                 .await?;
         }
         created += 1;
@@ -897,6 +970,10 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         batch.skips.count(Object::MergeRequestLinks),
         batch.skips.count(Object::MergeRequestApprovals)
     );
+    let incomplete = batch.skips.count(Object::MergeRequestStateEvents);
+    if incomplete != 0 {
+        println!("{incomplete} merge request state events skipped for incomplete provenance");
+    }
     if importing_inline {
         println!("{versions_imported} inline diff versions imported");
     } else if diffs.is_some() {

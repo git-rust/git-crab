@@ -72,11 +72,167 @@ Three isolated jobs ran GitCrab at `bbaddf3c880a3087f082bf3217b101a2fb2dcbe7` wi
 | [Tag history](https://github.com/git-rust/git-crab/actions/runs/51961227313/job/160654740809) | One completed tag pipeline and job with trace and archive. Two replays produced zero new jobs or deliveries | One artifact metadata entry was skipped. No real Runner executed a fresh push |
 | [Project files](https://github.com/git-rust/git-crab/actions/runs/51961230726/job/160654751406) | Six objects totaling 965 bytes, two npm versions and tags, rename, revoked access, missing tarball and key, two replays and two local deletions | One private project in a bounded capture window |
 
+### Follow-up runs on 26 December
+
+The three jobs below used separate builds and disposable stores. They leave the full-scope decision at **NO-GO**.
+
+| Job and build | Result | What remains open |
+| --- | --- | --- |
+| [Issue import and restore](https://github.com/git-rust/git-crab/actions/runs/52003688022/job/160789628569) · `a3e24f3a` | All seven target checks passed. The two projects retained two issues, two internal notes, two manual closures, both label and milestone links and one Generic file. | CE alone supplied the two versions of a closed MR after a force push and branch deletion. Its history was excluded from import and restore. [#31](https://github.com/git-rust/git-crab/issues/31) |
+| [CI history](https://github.com/git-rust/git-crab/actions/runs/51999307278/job/160775520060) · `15c89158` | One completed tag pipeline, one job, an archive and a trace survived conversion and restore. Two replays added zero jobs and zero deliveries. | One metadata entry was skipped. The job did not verify JUnit report bytes. [#32](https://github.com/git-rust/git-crab/issues/32) |
+| [Runner](https://github.com/git-rust/git-crab/actions/runs/52000831915/job/160780483062) · `f72a823f` | Failed after the CE tag checkpoint and before the first push job checkpoint. | No completed push, artifact transfer or delivery can be credited to this run. The job did not identify the failing step. [#40](https://github.com/git-rust/git-crab/issues/40) |
+
+The successful jobs recorded these GitCrab binary SHA-256 digests.
+
+- `a3e24f3a` — `3bd4be0210d6f6569db64fe79979c7db04b4e428a65d04d7a9b6fb18e7985530`
+- `15c89158` — `2465c721cb2b0dc3a689030949739fd311b5288ced06b73a6319f9e7c340ecf1`
+
+### Desktop and mobile comparison
+
+The [26 December browser run](https://github.com/git-rust/git-crab/actions/runs/52014322210/job/160823730618)
+compared CE 19.6.2 with GitCrab [ccfa51cc](https://github.com/git-rust/git-crab/commit/ccfa51cc959fc0e7152985af9d368c5df261e6c4).
+All eight navigation checks matched. Both viewports reached the same source file,
+issue drawer, merge request and repository tree, including the sign-out check.
+The visual check failed. None of the 26 screenshot pairs matched exactly.
+
+The CE issue page failed its own shell check at both sizes. Verify the reference
+page before attributing those two differences to GitCrab. The other 24 pairs
+rendered on both sides. These selected pages show the percentage of pixels
+where at least one RGB channel differed by more than 16.
+
+| Page | 1440 × 900 | 390 × 844 |
+| --- | ---: | ---: |
+| Profile | 5.837% | 15.221% |
+| Project overview | 1.451% | 8.821% |
+| README | 2.419% | 5.264% |
+| Merge request | 1.695% | 0.848% |
+
+The mobile profile had the largest difference. The percentages help prioritize
+investigation in [#20](https://github.com/git-rust/git-crab/issues/20).
+The [comparison](../deploy/ce_visual.py) requires an exact match.
+This run used fresh stores and does not cover migration or recovery.
+GitCrab binary SHA-256 was `ce56b98c3d8786d9fa1587a5b3746b9f1751a5ce3d328c11e58cb0bf19755ac6`.
+
 ### README preview
 
 The [isolated README comparison](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657208959) passed on `c783f17`. The [E8 notes](../tools/e8/exchange.md#readme-preview) record the role-specific assertions. The separate diff job failed during completion on CE and remains open under [#46](https://github.com/git-rust/git-crab/issues/46).
 
+### Paired profiles on 26 December
+
+Five of six jobs passed in [run 52019481597](https://github.com/git-rust/git-crab/actions/runs/52019481597).
+Each job compared GitLab FOSS CE 19.6.2 (`1d622aeef06`) with
+[GitCrab `999b3542`](https://github.com/git-rust/git-crab/commit/999b35422ac88e0462e58d0756767eac670c1443)
+on fresh data. All six reported the same GitCrab binary SHA-256,
+`720896384fa70f165451bab52a273ac15de360107844198a7a9337035f34fdee`.
+
+| Profile | Result on this build |
+| --- | --- |
+| [REST dispatch](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253516) | All five probes matched across four registered routes. The unknown integration slug was a negative control. |
+| [Git LFS](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253559) | With `git-lfs/3.8.1`, the HTTP transfer, role, lock and revocation scenario passed once per side. SSH was outside this profile. |
+| [Rebase](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253316) | Passed. See the [rebase checklist](compatibility.md#merge-request-rebase). |
+| [README](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253546) | Both sides passed five shared summary checks and seven browser checks. GitCrab also passed its activity check. |
+| [Diff](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253611) | Both sides passed diff readiness and the changed and unchanged blob checks once. |
+| [GraphQL](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253613) | Failed. Both sides completed 136 requests. In static validation, 66 of 67 documents passed against both live schemas. Only GitCrab accepted `workspaceAutocompleteUsersSearch`. Of 953 CE root signatures, 32 matched, 80 differed and 841 were missing. |
+
+The GraphQL response comparison found 133 matches and two known CE missing-field
+responses. The remaining pair differed for the owner's `workItemNotesByIid`
+request. The run did not establish the cause.
+
+The [REST client](https://github.com/git-rust/git-crab/blob/999b35422ac88e0462e58d0756767eac670c1443/tests/compat/route_observations.py)
+verified project and group Asana updates, a raw job artifact on a branch containing a slash
+and file HEAD with eight metadata headers. It checked denials and read back stored data.
+The [catalog](../tests/compat/README.md#rest-dispatch-and-paired-evidence) recorded
+4 verified, 0 divergent, 0 unsupported and 1,540 untested routes.
+The separate count of 656 matching signatures measures route shape.
+The paired observations had SHA-256 `be1c4d3f270fabb764eba605c50ce5be3e659390f88f6205cd367cbd70feefe5`.
+These jobs did not exercise database exchange, post-restore writes or rollback.
+
+### Isolated comparisons on 27 December
+
+Five of ten jobs passed on [GitCrab `f1b0e154`](https://github.com/git-rust/git-crab/commit/f1b0e1542192c352c360bd9986fd8534464bcaa1)
+with GitLab FOSS CE 19.6.2. Full replacement remains **NO-GO**.
+These jobs lack a two-way exchange and paired rollback on a single build.
+
+The first six jobs in the table reported GitCrab binary SHA-256
+`1cb69d4b086c9cdaacbf393a935f71e6430d3aeb377ff31a7cc60d127167117e`.
+Import and restore reported `ab449986127b1a005c6af6cde116d8ee3fe50c09f968d92824e5a8043737f92d`.
+Binary digests for Runner, native QA and design QA remain unverified here.
+
+| Job | Result | Observations |
+| --- | --- | --- |
+| [REST dispatch](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921777891) | Passed | Five probes matched across four routes. The other 1,540 routes were untested. |
+| [Git LFS](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921778198) | Passed | The paired scenario ran once per side. |
+| [README](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921778244) | Passed | Both sides passed seven browser checks. GitCrab passed six summary checks and CE passed five. |
+| [Diff](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921778180) | Passed | GitCrab and CE each passed the readiness and blob checks. |
+| [Rebase](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921778184) | Failed | GitCrab passed six of six checkpoints. CE confirmed three and stopped at `rebase.conflict`. |
+| [GraphQL](https://github.com/git-rust/git-crab/actions/runs/52044810689/job/160921778138) | Failed | Of 136 response pairs, 134 matched and two showed a known missing field on CE. Schema validation passed for 67 of 67 documents on GitCrab and 66 on CE. |
+| [Import and restore](https://github.com/git-rust/git-crab/actions/runs/52044810696/job/160921777373) | Passed | All ten checks passed with no skips. |
+| [Runner](https://github.com/git-rust/git-crab/actions/runs/52044810774/job/160921777594) | Failed | The last confirmed step was `ce.receiver-allowed`. Push delivery remains unverified. |
+| [Native QA and REST schemas](https://github.com/git-rust/git-crab/actions/runs/52044810905/job/160921777876) | Failed | Each side passed four of nine QA examples and all 14 REST schema checks. |
+| [Design QA](https://github.com/git-rust/git-crab/actions/runs/52044810905/job/160921778084) | Failed | Each side verified two uploads and failed the annotation example. |
+
+### Rebase and GraphQL follow-up on 27 December
+
+[Run 52052064570](https://github.com/git-rust/git-crab/actions/runs/52052064570)
+on [`c5859096`](https://github.com/git-rust/git-crab/commit/c5859096239d20bf7a40fb11a28bd0a6061bc7f1)
+failed one of six profiles against GitLab FOSS CE 19.6.2. All six reported GitCrab
+binary SHA-256 `ba00b3cbe33c7769f6b8817e487a909300c143c30e8f09a1a8dd5012cc8d7e5c`.
+Of 16 planned stages, 15 passed, one failed and none were skipped or missing.
+
+- [Rebase](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213963) passed all six checks on each side, including the conflict case. The [revised fixture](https://github.com/git-rust/git-crab/blob/c5859096/tests/server/merge_request_versions/rebase.rs#L159-L175) waited for both branch push events before opening the merge request.
+- [GraphQL](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213927) matched 134 of 136 response pairs. Two had the known missing field on CE. Separate schema validation passed for 67 of 67 documents on GitCrab and 66 on CE. For `workspaceAutocompleteUsersSearch`, the CE schema gave [two selections of `compositeIdentityEnforced`](https://github.com/git-rust/git-crab/blob/c5859096/tests/compat/graphql_catalog.cjs#L438-L446) conflicting return types, `Boolean!` and `Boolean`. Of 953 CE root signatures, 32 matched, 80 differed and 841 were missing.
+- [REST](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213626) matched five probes across four routes, leaving 1,540 routes untested. [Git LFS](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213858), [README](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213903) and [diff](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213967) passed.
+
+The [access comparison](https://github.com/git-rust/git-crab/issues/39#issuecomment-8111300327)
+used a separate GitCrab build, `b730e785`. All 92 decisions per phase agreed
+on CE, the converted copy and a fresh restore. Six HTTP status differences
+preserved the denials. Full replacement remains **NO-GO**. The two runs
+lack a common build, paired load measurements and a two-way rollback.
+
+### Import and Runner on 27 December
+
+Two isolated jobs passed against GitLab FOSS CE 19.6.2 at `1d622aeef06`.
+Both used [GitCrab `eaf13da2`](https://github.com/git-rust/git-crab/commit/eaf13da2d3267553b77b48ac7b6c1fa3c7290f2a)
+with binary SHA-256 `eb64ecedf2dbb0e877edda4502da7aefd81063f2a27f7dadaba4435279504f8c`.
+
+- [Import and restore](https://github.com/git-rust/git-crab/actions/runs/52063688931/job/160982313795) passed all ten checkpoints with no skips. A separate review with two versions retained by tags survived restore and two replays. For [two reviews with deleted source branches](https://github.com/git-rust/git-crab/issues/31), the job checked all four versions only on CE.
+- [Runner 19.6.0](https://github.com/git-rust/git-crab/actions/runs/52063684864/job/160982300234) verified a push on CE and another on the converted GitCrab copy. Each produced one accepted webhook and one pipeline. Two jobs succeeded per pipeline and the untagged job was canceled before it started. On each side Runner retried the producer trace after a lost acknowledgment. [Replay and restart](https://github.com/git-rust/git-crab/issues/40#issuecomment-8113258923) created no additional work on GitCrab.
+
+The jobs used separate fixtures. Neither ran both [exchange rounds](../tools/e8/exchange.md).
+The [21 capability gaps](../tools/e8/coverage.json) still include webhooks,
+merge requests, reviews and import/export. Full replacement remains **NO-GO**.
+
+### Firefox QA on 27 December
+
+Two jobs compared [GitCrab `a2e80d6c`](https://github.com/git-rust/git-crab/commit/a2e80d6ccf0ef3c76e03ef2e29a14b8a5ef050bd)
+with GitLab FOSS CE 19.6.2 (`1d622aeef06`) using Firefox 161.0 and geckodriver 0.37.1.
+
+- [Native QA](https://github.com/git-rust/git-crab/actions/runs/52067391677/job/160994085522) passed all nine selected RSpec examples and all 14 REST schema checks on each side in round A. There were no failures, pending examples, skips or setup errors. The selection left 359 of 368 QA IDs untested. [#43](https://github.com/git-rust/git-crab/issues/43) tracks the link between results, candidate and round.
+- [Design QA](https://github.com/git-rust/git-crab/actions/runs/52067391677/job/160994085853) verified two PNG uploads in separate private projects on each side. The GIF annotation example passed once per side in another project. A fresh query confirmed a positive note count. This closed [#213](https://github.com/git-rust/git-crab/issues/213). These checks are separate from the nine native examples.
+
+Neither job tested Chrome, round B or a restored system.
+
+### Import after branch deletion on 27 December
+
+The [import job](https://github.com/git-rust/git-crab/actions/runs/52069253802/job/161000030500)
+on [GitCrab `61f960f1`](https://github.com/git-rust/git-crab/commit/61f960f13a73b306396a6bbb8c92c54b834b4770)
+passed 30 offline checks. All ten import checkpoints against CE 19.6.2 passed with no skips.
+After deleting the source branch, the job [fetched only `main` and two tags](https://github.com/git-rust/git-crab/blob/61f960f13a73b306396a6bbb8c92c54b834b4770/deploy/ce_review_history.py#L81-L93)
+into an empty repository. Both versions of one closed merge request, a historical
+approval and two notes in a resolved thread survived restore and two replays.
+GitCrab binary SHA-256 was `eb64ecedf2dbb0e877edda4502da7aefd81063f2a27f7dadaba4435279504f8c`.
+
+Two other merge requests, including one from a fork, still have [CE-only evidence](https://github.com/git-rust/git-crab/issues/31)
+for four versions and two resolved threads. The [local history check](https://github.com/git-rust/git-crab/pull/662)
+ran only on synthetic offline data. The job did not include the [additional identity checks](https://github.com/git-rust/git-crab/pull/665).
+
 ## Evidence still required
+
+Full replacement remains **NO-GO**. GitCrab `386a6902` embeds migrations through
+[382](https://github.com/git-rust/git-crab/blob/386a6902523a8045584cf4100db781561697d14e/migrations/0382_issue_review_mentions.sql).
+The [reverse converter](https://github.com/git-rust/git-crab/blob/386a6902523a8045584cf4100db781561697d14e/tools/e8/reverse/schema.sh#L4-L9)
+accepts schema versions 284 through 301. This blocks conversion back to CE for
+that build in [#55](https://github.com/git-rust/git-crab/issues/55).
 
 A single candidate still needs both workload rounds, verified conversion in both directions, rollback with the full workload and matched resource measurements.
 

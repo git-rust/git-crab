@@ -50,6 +50,9 @@ pub(crate) struct Options {
     /// Print the steps without opening the target.
     #[arg(long)]
     plan: bool,
+    /// Check namespace IDs when importing all accounts before groups on an empty target.
+    #[arg(long, requires = "plan")]
+    check_namespace_ids: bool,
     /// Recheck a finished run without creating any checkpoints or importing missing data.
     #[arg(long, conflicts_with = "plan")]
     pub(crate) verify_only: bool,
@@ -64,6 +67,17 @@ pub(crate) struct Options {
 impl Options {
     pub(crate) fn plan_only(&self) -> bool {
         self.plan
+    }
+
+    pub(crate) fn print_plan(&self, source: &Source) -> Result<()> {
+        if self.check_namespace_ids {
+            let report = source.namespace_ids()?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            ensure!(report.compatible(), "namespace ID check did not pass");
+        } else {
+            println!("{}", serde_json::to_string_pretty(&steps::plan(source)?)?);
+        }
+        Ok(())
     }
 
     /// Check everything that needs no database, so that a mistake leaves the target untouched.
@@ -180,12 +194,6 @@ struct Report {
     steps: Vec<StepReport>,
     projects: Vec<ProjectReport>,
     findings: Vec<FindingReport>,
-}
-
-/// Print the order of work.
-pub(crate) fn plan(source: &Source) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(&steps::plan(source)?)?);
-    Ok(())
 }
 
 /// Run or resume the migration of a source that `Options::approve` returned.
@@ -475,6 +483,7 @@ impl Run<'_> {
             users: &users,
             projects: Some(&projects),
             external_diffs: None,
+            version_inventory: project.version_inventory().is_some(),
         };
         let mut conn = self.db.acquire().await?;
         let target: Uuid = sqlx::query_scalar("SELECT id FROM projects WHERE api_id=$1 AND ready")

@@ -244,8 +244,8 @@ async fn create(
     let hash = registration::password_hash(password).await?;
     registration::lock_identity(&mut tx, &username, email).await?;
     let (_, digest) = random_credential("fg_");
-    let (id,use_primary):(i64,bool)=sqlx::query_as("INSERT INTO accounts(username,display_name,primary_email,password_hash,token_digest,external,projects_limit,can_create_group)
-        SELECT $1,$2,$3,$4,$5,$6,coalesce($7,forge_default_projects_limit()),coalesce($8,forge_default_group_creation()) WHERE NOT EXISTS(SELECT FROM account_registrations WHERE username=$1 OR lower(email)=lower($3))
+    let (id,use_primary):(i64,bool)=sqlx::query_as("INSERT INTO accounts(username,display_name,primary_email,password_hash,token_digest,external,projects_limit,can_create_group,account_confirmed_at)
+        SELECT $1,$2,$3,$4,$5,$6,coalesce($7,forge_default_projects_limit()),coalesce($8,forge_default_group_creation()),statement_timestamp() WHERE NOT EXISTS(SELECT FROM account_registrations WHERE username=$1 OR lower(email)=lower($3))
         ON CONFLICT DO NOTHING RETURNING api_id,use_primary_commit_email")
         .bind(&username).bind(display).bind(email).bind(hash).bind(digest.as_slice()).bind(external).bind(input.projects_limit).bind(input.can_create_group).fetch_optional(&mut *tx).await
         .map_err(|err| if err.as_database_error().is_some_and(|e| e.is_unique_violation()) { WebError(StatusCode::CONFLICT,"Username or email has already been taken") } else { internal(err) })?
@@ -279,11 +279,18 @@ pub(super) struct UserUpdate {
     #[serde(default, deserialize_with = "super::present")]
     external: Option<Option<Value>>,
     name: Option<String>,
+    #[serde(default, deserialize_with = "supplied_scheme")]
+    color_scheme_id: Option<i64>,
     projects_limit: Option<i32>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     can_create_group: Option<bool>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     admin: Option<bool>,
+}
+
+// Only omission leaves the stored scheme untouched. Explicit null is invalid.
+fn supplied_scheme<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(d).map(Some)
 }
 
 pub(super) async fn update_user(
@@ -323,6 +330,14 @@ async fn edit(
     if has_external {
         fields.push("external");
     }
+    if let Some(scheme) = input.color_scheme_id {
+        if !(1..=7).contains(&scheme) {
+            return Err(UserWriteError::Validation(
+                json!({"color_scheme_id":[format!("{scheme} is not a valid color scheme")]}),
+            ));
+        }
+        fields.push("color_scheme_id");
+    }
     if name.is_some() {
         fields.push("name");
     }
@@ -335,13 +350,17 @@ async fn edit(
     if fields.is_empty() {
         return Err(bad_request("Supply account fields").into());
     }
-    sqlx::query("UPDATE accounts SET external=CASE WHEN $2 THEN $3 ELSE external END,
-        display_name=coalesce($4,display_name), projects_limit=coalesce($5,projects_limit),can_create_group=coalesce($6,can_create_group)
-        WHERE api_id=$1 AND NOT resource_bot RETURNING api_id")
-        .bind(id).bind(has_external).bind(external).bind(name).bind(input.projects_limit).bind(input.can_create_group)
+    let saved_scheme: Option<i64> = sqlx::query_scalar("UPDATE accounts SET external=CASE WHEN $2 THEN $3 ELSE external END,
+        display_name=coalesce($4,display_name), projects_limit=coalesce($5,projects_limit),can_create_group=coalesce($6,can_create_group),
+        color_scheme_id=coalesce($7,color_scheme_id) WHERE api_id=$1 AND NOT resource_bot RETURNING color_scheme_id")
+        .bind(id).bind(has_external).bind(external).bind(name).bind(input.projects_limit).bind(input.can_create_group).bind(input.color_scheme_id)
         .fetch_optional(&mut *conn).await.map_err(internal)?.ok_or_else(missing)?;
     instance::audit(conn, me, Some(id), "updated", &fields).await?;
-    Ok(profiles::admin_account(app, conn, id).await?)
+    let mut result = profiles::admin_account(app, conn, id).await?;
+    if let Some(scheme) = saved_scheme {
+        result["color_scheme_id"] = json!(scheme);
+    }
+    Ok(result)
 }
 
 #[derive(Deserialize)]

@@ -4,6 +4,99 @@ use serde_json::{Value, json};
 use std::{io::Write, process::Command};
 
 #[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn inherited_planner_reads_an_enabled_branch_without_push_access() {
+    use super::{Api, GitAccount};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let member = GitAccount::create(&db, root.path(), &base, "member");
+    let api = Api::new(&base, &owner);
+    let peer = Api::new(&base, &member);
+    let user = peer.get("/api/v4/user")["id"].clone();
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Planning","path":"planning","visibility":"private"}),
+    );
+    let project = api.post(
+        "/api/v4/projects",
+        json!({
+            "name":"work","namespace_id":group["id"],"visibility":"private",
+            "initialize_with_readme":true,"default_branch":"main",
+            "repository_access_level":"enabled","builds_access_level":"disabled"
+        }),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let branches = format!("{scope}/repository/branches");
+    let branch = format!("{branches}/main");
+    let expected = api.get(&branch);
+    let tip = expected["commit"]["id"].as_str().unwrap();
+    let members = format!("/api/v4/groups/{}/members", group["id"]);
+    let grant = format!("{members}/{user}");
+    api.post(&members, json!({"user_id":user,"access_level":10}));
+    for level in [10, 15, 20, 15] {
+        if level != 10 {
+            api.put(&grant, json!({"access_level":level}));
+        }
+        let effective = api.get(&format!("{scope}/members/all/{user}"));
+        assert_eq!(effective["access_level"], level);
+        for path in [scope.as_str(), "/api/v4/projects/planning%2Fwork"] {
+            let detail = peer.get(path);
+            assert_eq!(detail["permissions"]["group_access"]["access_level"], level);
+            assert!(detail["permissions"]["project_access"].is_null());
+            let url = format!("{path}/repository/branches/main");
+            if level == 10 {
+                peer.expect("GET", &url, None, 403);
+            } else {
+                let result = peer.get(&url);
+                assert_eq!(result["commit"]["id"], tip);
+                assert_eq!(result["can_push"], false);
+                assert_eq!(result["default"], true);
+            }
+        }
+    }
+    // Only the single-branch GET has this additional read policy.
+    peer.expect("GET", &branches, None, 403);
+    peer.expect("GET", &format!("{scope}/repository/tags"), None, 403);
+    let head = request(&base, &branch, &["--head", "--header", &member.private]);
+    assert_eq!(head.0, 403);
+    api.put(
+        &scope,
+        json!({"repository_access_level":"disabled","merge_requests_access_level":"disabled"}),
+    );
+    peer.expect("GET", &branch, None, 404);
+    api.put(&scope, json!({"repository_access_level":"private"}));
+    peer.expect("GET", &branch, None, 403);
+    api.put(&scope, json!({"repository_access_level":"enabled"}));
+    assert_eq!(peer.get(&branch)["commit"]["id"], tip);
+    api.expect("DELETE", &grant, None, 204);
+    peer.expect("GET", &branch, None, 404);
+    api.post(
+        &format!("{scope}/members"),
+        json!({"user_id":user,"access_level":15}),
+    );
+    peer.expect("GET", &branch, None, 403);
+    api.expect("DELETE", &format!("{scope}/members/{user}"), None, 204);
+    let other = api.post(
+        "/api/v4/groups",
+        json!({"name":"External","path":"outside","visibility":"private"}),
+    );
+    api.post(
+        &format!("/api/v4/groups/{}/members", other["id"]),
+        json!({"user_id":user,"access_level":20}),
+    );
+    api.post(
+        &format!("{scope}/share"),
+        json!({"group_id":other["id"],"group_access":15}),
+    );
+    let shared = peer.get(&scope);
+    assert_eq!(shared["permissions"]["group_access"]["access_level"], 15);
+    peer.expect("GET", &branch, None, 403);
+}
+
+#[test]
 #[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
 fn legacy_branch_protection_updates_the_exact_existing_branch() {
     use super::{deploy_keys::api, paired::with_project};

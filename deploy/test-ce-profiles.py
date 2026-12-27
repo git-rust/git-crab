@@ -62,6 +62,16 @@ class Paired(unittest.TestCase):
             self.assertFalse(profiles.evidence("rebase", "ce", bad, 0)["passed"])
         self.assertFalse(profiles.evidence("rebase", "ce", complete, 1)["passed"])
 
+    def test_conflict_progress_reports_only_fixed_stages_and_never_awards_a_pass(self):
+        prefix = markers("rebase").split("CE_CASE rebase.conflict\n")[0]
+        for marker in ("submit", "queued", "already-idle", "idle", "refs", "PRIVATE_TOKEN"):
+            output = prefix + f"CE_CONFLICT {marker}\nCE_PROJECT_DELETE 202\n" + SUMMARY
+            row = profiles.evidence("rebase", "ce", output, 0)
+            self.assertFalse(row["passed"])
+            self.assertEqual((row["confirmed"], row["failed_at"]), (3, "rebase.conflict"))
+            self.assertEqual(row.get("conflict_step"), None if marker == "PRIVATE_TOKEN" else marker)
+            self.assertNotIn("PRIVATE_TOKEN", json.dumps(row))
+
     def test_old_rebase_report_cannot_qualify_the_new_ci_case(self):
         old = ("CE_CASE rebase.clean-denied\nCE_CASE rebase.clean\nCE_PROJECT_DELETE 202\n"
                "CE_CASE rebase.conflict-denied\nCE_CASE rebase.conflict\nCE_PROJECT_DELETE 202\n")
@@ -195,6 +205,22 @@ class Paired(unittest.TestCase):
             self.assertEqual(valid["matched"], 134)
             self.assertEqual(valid["known_ce_missing_field"], 2)
             self.assertEqual(len(valid["outcomes"]), 136)
+            notes = next(r for r in rows if r["name"] == "workItemNotesByIid" and r["role"] == "owner")
+            page = {"nodes": 3, "startCursor": False, "endCursor": False,
+                    "hasPreviousPage": False, "hasNextPage": False}
+            with patch.dict(notes, status="different", ce={"pagination": [page | {"nodes": 4}]},
+                            forge={"pagination": [page], "error": None, "raw": "PRIVATE_TOKEN"}):
+                result = profiles.comparison(report | {"differences": 1}, env, "a" * 64)
+                self.assertEqual(result["differences"], 1)
+                self.assertEqual(result["outcomes"][rows.index(notes)]["pages"],
+                                 {"ce": page | {"nodes": 4}, "forge": page})
+                self.assertNotIn("PRIVATE_TOKEN", json.dumps(result))
+                for bad in ({"nodes": True}, {"nodes": -1}, {"nodes": 16}, {"raw": "PRIVATE_TOKEN"},
+                            {"endCursor": "PRIVATE_TOKEN"}, {"hasNextPage": 0}):
+                    with patch.dict(notes["forge"], pagination=[page | bad]):
+                        result = profiles.comparison(report | {"differences": 1}, env, "a" * 64)
+                        self.assertEqual(result["outcomes"][rows.index(notes)]["pages"]["forge"], "unconfirmed")
+                        self.assertNotIn("PRIVATE_TOKEN", json.dumps(result))
             with patch.dict(rows[4], status="different", variables={"private": "PRIVATE_TOKEN"},
                             forge={"failure": "unexpected_graphql_errors", "raw": "PRIVATE_TOKEN"}):
                 result = profiles.comparison(report | {"differences": 1}, env, "a" * 64)
@@ -253,12 +279,52 @@ class Paired(unittest.TestCase):
             with self.assertRaises(ValueError):
                 profiles.candidate(False)
 
+    def test_summary_requires_the_same_candidate_after_cleanup(self):
+        revision = "a" * 40
+        for change in ("unchanged", "bytes", "missing", "redirected", "revision"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as work, sandbox(), \
+                    patch.object(profiles, "ROOT", Path(work)), \
+                    patch.object(profiles, "check", return_value=True), patch("builtins.print") as emitted:
+                binary = Path(work) / "target/debug/forge-server"
+                binary.parent.mkdir(parents=True)
+                binary.write_bytes(b"candidate")
+                binary.chmod(0o700)
+                os.environ.update(GITHUB_SHA=revision, GITHUB_REF="refs/heads/main",
+                                  GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_WORKSPACE=work)
+
+                @contextmanager
+                def disposable(**_):
+                    yield dict.fromkeys(("QA_USERNAME", "QA_TOKEN", "QA_PEER_USERNAME", "QA_PEER_TOKEN",
+                                        "QA_PEER_PASSWORD", "FORGE_TEST_CE_URL"), "fixture")
+                    if change == "bytes":
+                        binary.write_bytes(b"different")
+                    elif change == "missing":
+                        binary.unlink()
+                    elif change == "redirected":
+                        moved = binary.rename(binary.with_name("other"))
+                        binary.symlink_to(moved)
+
+                head = "b" * 40 if change == "revision" else revision
+                with patch.object(profiles, "run", side_effect=[revision, head]), \
+                        patch.object(profiles, "disposable", disposable):
+                    if change == "unchanged":
+                        profiles.exercise("readme")
+                        summary = json.loads(emitted.call_args.args[0])
+                        self.assertEqual(summary["candidate"], revision)
+                        self.assertEqual(summary["binary_sha256"], hashlib.sha256(b"candidate").hexdigest())
+                        self.assertEqual(summary["completed_stages"], 4)
+                    else:
+                        with self.assertRaises(ValueError):
+                            profiles.exercise("readme")
+                        emitted.assert_not_called()
+
     def test_all_profiles_use_local_build_from_another_working_directory(self):
         with sandbox(), tempfile.TemporaryDirectory() as work:
             os.chdir(work)
             binary = Path(work) / "forge-server"
             binary.write_bytes(b"candidate")
             executable = Path(work) / "server-test"
+            (Path(work) / "paired-graphql").mkdir()
             fake = {"QA_USERNAME": "owner", "QA_TOKEN": "fixture", "QA_PEER_USERNAME": "peer",
                     "QA_PEER_TOKEN": "peer", "QA_PEER_PASSWORD": "fake", "FORGE_BIN": "/outside",
                     "FORGE_TEST_CE_URL": "http://127.0.0.1:8080"}
@@ -266,7 +332,7 @@ class Paired(unittest.TestCase):
                               GITHUB_WORKSPACE=str(profiles.ROOT), RUNNER_TEMP=work)
             with patch.object(profiles, "run", return_value="a" * 40), \
                     patch.object(profiles, "candidate", return_value=(binary, executable)), \
-                    patch.object(profiles, "graphql_control", return_value={}), \
+                    patch.object(profiles, "graphql_control", return_value={"FORGE_TEST_GRAPHQL_RUN": "first"}), \
                     patch.object(profiles, "compare", return_value=True) as compare, \
                     patch.object(profiles, "schemas", return_value=True) as schemas, \
                     patch.object(profiles, "disposable") as lab_context, \
@@ -274,13 +340,24 @@ class Paired(unittest.TestCase):
                 lab_context.return_value.__enter__.return_value = fake
                 for name in ("readme", "rebase", "diff", "graphql"):
                     profiles.exercise(name)
-                self.assertEqual(len(calls.call_args_list), 10)
-                calls.side_effect = [False, True]
-                with self.assertRaises(ValueError):
-                    profiles.exercise("graphql")
-                self.assertEqual(compare.call_count, 2)
-                self.assertEqual(schemas.call_count, 2)
-                for call in calls.call_args_list[-2:]:
+                self.assertEqual(len(calls.call_args_list), 11)
+                pair = calls.call_args_list[-3:]
+                self.assertEqual([call.args[1] for call in pair], ["forge", "ce", "ce"])
+                forge, cold, warm = (call.args[2] for call in pair)
+                self.assertEqual(cold["FORGE_TEST_CE_URL"], warm["FORGE_TEST_CE_URL"])
+                self.assertTrue(pair[-1].kwargs["repeat"])
+                self.assertFalse(Path(warm["FORGE_TEST_GRAPHQL_SCHEMA"]).parent.exists())
+                self.assertEqual(forge["FORGE_TEST_GRAPHQL_RUN"], cold["FORGE_TEST_GRAPHQL_RUN"])
+                self.assertNotEqual(cold["FORGE_TEST_GRAPHQL_RUN"], warm["FORGE_TEST_GRAPHQL_RUN"])
+                for key in ("FORGE_TEST_GRAPHQL_EVIDENCE", "FORGE_TEST_GRAPHQL_SCHEMA"):
+                    self.assertEqual(len({env[key] for env in (forge, cold, warm)}), 3)
+                for failed in range(3):
+                    calls.side_effect = [i != failed for i in range(3)]
+                    with self.assertRaises(ValueError):
+                        profiles.exercise("graphql")
+                self.assertEqual(compare.call_count, 4)
+                self.assertEqual(schemas.call_count, 4)
+                for call in pair:
                     _, side, env, _ = call.args
                     self.assertEqual(Path(env["FORGE_TEST_GRAPHQL_SCHEMA"]).name, side + "-schema.json")
                 for call in calls.call_args_list:
@@ -319,6 +396,15 @@ class Paired(unittest.TestCase):
             self.assertNotIn("PRIVATE_TOKEN", json.dumps(summary))
             self.assertEqual(summary["roots"]["subscription"]["missing"], 44)
             self.assertEqual(summary["documents_validated_per_side"], 67)
+            auto = next(i for i, op in enumerate(docs) if op["name"] == "workspaceAutocompleteUsersSearch")
+            reason = "autocomplete_identity_nullability"
+            with patch.dict(docs[auto], ce="invalid", forge="valid", ce_reason=reason):
+                diagnosed = profiles.schema_evidence(report, root)
+                self.assertEqual(diagnosed["outcomes"][auto]["ce_reason"], reason)
+                self.assertFalse(diagnosed["documents_valid"])
+                for bad in ({"ce_reason": "PRIVATE_TOKEN"}, {"ce": "valid"}, {"forge": "invalid"}):
+                    with patch.dict(docs[auto], bad), self.assertRaises(ValueError):
+                        profiles.schema_evidence(report, root)
             for change in ({"ce_sha256": "wrong"}, {"forge_sha256": "wrong"}, {"bundle_sha256": "wrong"},
                            {"operations": docs[:-1]}, {"operations": docs[1:] + docs[:1]}, {"requests_executed": 136}):
                 with self.assertRaises(ValueError):
@@ -337,6 +423,8 @@ class Paired(unittest.TestCase):
             case = {"method": method, "template": path}
             rows.append(case | {"behavior": "verified", "evidence": f"ce.route_observations.json#/cases/{i}"})
             result = {"unknown_slug": {"status": 404}} if i == 0 else {}
+            if i == 2:
+                result = {"headers": {"type": "application/octet-stream"}}
             probes = [{"name": name, "ce_failed": [], "forge_failed": [], "different": [], "passed": True}
                       for name in profiles.ROUTE_PROBES[i]]
             cases.append(case | {"ce": result, "forge": result, "probes": probes})
@@ -346,9 +434,12 @@ class Paired(unittest.TestCase):
         catalog = {"ce": ce, "forge": forge, "routes": rows, "totals": totals}
         report = {"ce_revision": profiles.UPSTREAM, "forge_revision": forge["revision"],
                   "forge_binary_sha256": "c" * 64, "cases": cases}
+        paired = {"scenario": profiles.ROUTES, "forge_binary_sha256": "c" * 64,
+                  "observations_sha256": hashlib.sha256(json.dumps(report).encode()).hexdigest()}
+        catalog["paired"] = paired
 
         def verify(data, inventory):
-            return profiles.route_evidence(data, inventory, forge["revision"], "c" * 64)
+            return profiles.route_evidence(json.dumps(data).encode(), inventory, forge["revision"], "c" * 64)
 
         self.assertTrue(verify(report, catalog)["passed"])
         for update in ({"ce_revision": "a" * 40}, {"forge_revision": "d" * 40}, {"forge_binary_sha256": "e" * 64},
@@ -357,6 +448,9 @@ class Paired(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(report | update, catalog)
         for update in ({"ce": ce | {"registry_sha256": "d" * 64}}, {"forge": forge | {"v4_source_dirty": True}},
+                       {"paired": None}, {"paired": paired | {"scenario": "compat.route_observations"}},
+                       {"paired": paired | {"forge_binary_sha256": "d" * 64}},
+                       {"paired": paired | {"observations_sha256": "e" * 64}},
                        {"routes": rows[:-1]}, {"routes": [rows[0] | {"evidence": "unknown"}] + rows[1:]}):
             with self.assertRaises(ValueError):
                 verify(report, catalog | update)
@@ -390,19 +484,43 @@ class Paired(unittest.TestCase):
     def test_route_probes_allowlist_failure_fields_and_header_names(self):
         cases = [{"probes": [{"name": name, "ce_failed": [], "forge_failed": [], "different": [], "passed": True}
                              for name in names]} for names in profiles.ROUTE_PROBES]
+        cases[2].update(ce={"headers": {"type": "application/octet-stream"}},
+                        forge={"headers": {"type": "application/octet-stream"}})
         artifact = cases[2]["probes"][0]
         artifact.update(ce_failed=["headers"], different=["headers"], different_headers=["etag"],
                         private="PRIVATE_TOKEN", passed=False)
+        cases[3]["probes"][0].update(forge_failed=["headers"], different=["headers"],
+                                    different_headers=["encoding", "execute-filemode"], passed=False)
         rows = profiles.route_probes(cases)
         self.assertEqual(len(rows), 5)
         self.assertFalse(rows[3]["passed"])
         self.assertEqual(rows[3]["different_headers"], ["etag"])
+        self.assertEqual(rows[4]["different_headers"], ["encoding", "execute-filemode"])
         self.assertNotIn("PRIVATE_TOKEN", json.dumps(rows))
         for field in ("ce_failed", "forge_failed", "different", "different_headers"):
             with patch.dict(artifact, {field: ["PRIVATE_TOKEN"]}), self.assertRaises(ValueError):
                 profiles.route_probes(cases)
         with patch.dict(artifact, passed=True), self.assertRaises(ValueError):
             profiles.route_probes(cases)
+
+    def test_artifact_content_type_diagnostics_only_publish_known_categories(self):
+        cases = [{"probes": [{"name": name, "ce_failed": [], "forge_failed": [], "different": [], "passed": True}
+                             for name in names]} for names in profiles.ROUTE_PROBES]
+        entry = cases[2]
+        entry["forge"] = {"headers": {"type": "application/octet-stream"}}
+        entry["ce"] = entry["forge"]
+        matched = profiles.route_probes(cases)[3]
+        self.assertEqual(matched["artifact_media"], {"ce": "binary", "forge": "binary"})
+        self.assertTrue(matched["passed"])
+        entry["probes"][0].update(ce_failed=["headers"], different=["headers"],
+                                   different_headers=["type"], passed=False)
+        for mime, category in (("text/plain", "plain_text"), ("absent", "absent"), ("PRIVATE_TOKEN", "other")):
+            entry["ce"] = {"headers": {"type": mime, "secret": "PRIVATE_TOKEN"}}
+            result = profiles.route_probes(cases)
+            self.assertEqual(result[3]["artifact_media"], {"ce": category, "forge": "binary"})
+            self.assertFalse(result[3]["passed"])
+            self.assertNotIn("PRIVATE_TOKEN", json.dumps(result))
+            self.assertNotIn("application/octet-stream", json.dumps(result))
 
     def test_route_fixture_rejects_dirty_checkout_and_missing_or_short_observations(self):
         with tempfile.TemporaryDirectory() as work:

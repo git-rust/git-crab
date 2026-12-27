@@ -2,6 +2,13 @@ name: Isolated native CE QA and REST schemas
 
 on:
   workflow_dispatch:
+    inputs:
+      browser:
+        description: Browser for both QA profiles
+        type: choice
+        required: false
+        default: chrome
+        options: [chrome, firefox]
 
 permissions:
   contents: read
@@ -17,6 +24,7 @@ jobs:
         profile: [native, design]
     env:
       PROFILE: ${{ matrix.profile }}
+      QA_BROWSER: ${{ inputs.browser }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -36,6 +44,7 @@ jobs:
       - name: Build this checkout's candidate
         run: cargo build --locked --package forge-server --bin forge-server
       - name: Prepare the locked QA and schema tools before starting CE
+        id: prepare_qa
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libyaml-dev libssl-dev libffi-dev libgmp-dev libpq-dev libcurl4-openssl-dev zlib1g-dev
@@ -44,6 +53,7 @@ jobs:
           echo "$RUNNER_TEMP/paired-$PROFILE/ruby/bin" >> "$GITHUB_PATH"
           echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - name: Record public design inputs before creating disposable accounts
+        id: design_inputs
         if: matrix.profile == 'design'
         run: |
           set -euo pipefail
@@ -60,9 +70,20 @@ jobs:
             git -C "$source_dir" show HEAD:qa/qa/fixtures/designs/testfile.png | sha256sum
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Check Capybara session reset before starting either server
+        id: browser_reset
+        if: >-
+          success() && steps.prepare_qa.outcome == 'success' &&
+          (matrix.profile == 'native' || steps.design_inputs.outcome == 'success')
+        run: bash deploy/check-ce-qa-browser.sh "$PROFILE"
+      # Keep a failed reset red while still collecting the independent QA and API results.
       - name: Run stock RSpec and REST validation against both private targets
-        if: matrix.profile == 'native'
+        if: >-
+          !cancelled() && matrix.profile == 'native' &&
+          (steps.browser_reset.outcome == 'success' || steps.browser_reset.outcome == 'failure')
         run: python3 -B deploy/ce_native_qa.py
       - name: Verify the original design annotation example and paired upload reads
-        if: matrix.profile == 'design'
+        if: >-
+          !cancelled() && matrix.profile == 'design' &&
+          (steps.browser_reset.outcome == 'success' || steps.browser_reset.outcome == 'failure')
         run: python3 -B deploy/ce_design_qa.py

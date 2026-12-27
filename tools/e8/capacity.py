@@ -50,6 +50,40 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+def valid_cpuset(value, required=()):
+    # Linux prints cpuset.cpus.effective as maximal, ascending runs of set bits.
+    if not isinstance(value, str):
+        return False
+    minimum = 0
+    missing = set(required)
+    for part in value.split(","):
+        span = re.fullmatch(r"(0|[1-9][0-9]*)(?:-([1-9][0-9]*))?", part)
+        if not span:
+            return False
+        first = int(span[1])
+        last = int(span[2]) if span[2] else first
+        if first < minimum or (span[2] and last <= first):
+            return False
+        minimum = last + 2
+        missing = {cpu for cpu in missing if not first <= cpu <= last}
+    return not missing
+
+
+def browser_clients(env):
+    """Accept only the scheduling choices recorded by the E8 driver."""
+    error = "invalid browser scheduling"
+    require(isinstance(env["profile"], dict), error)
+    ui = env["profile"].get("ui_clients")
+    require(isinstance(ui, dict) and type(ui.get("nice_adjustment")) is int, error)
+    if ui == {"affinity": "inherited", "nice_adjustment": 0}:
+        return ui
+    cpus = ui.get("cpus")
+    require(ui == {"affinity": "per_client", "cpus": cpus, "nice_adjustment": 10}
+            and isinstance(cpus, list) and len(cpus) == 2 and all(type(cpu) is int for cpu in cpus)
+            and cpus[0] != cpus[1] and valid_cpuset(env["limits"]["cpus"], cpus), error)
+    return ui
+
+
 def number(value, *, minimum=0, integer=False):
     require(type(value) in ((int,) if integer else (int, float))
             and math.isfinite(value) and value >= minimum, "missing or invalid counter")
@@ -66,11 +100,17 @@ def digest(value, length=64):
     return value
 
 
+def windows_digest(source_sha, rounds):
+    """Keep the collected windows together with the exact input they describe."""
+    data = json.dumps([source_sha, rounds], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 def text(value):
     require(isinstance(value, str) and value.strip() and len(value) < 1024, "missing lab metadata")
 
 
-def check_identity(report, record, source_sha):
+def check_identity(report, record, source_sha, *, direct=False):
     env = report["environment"]
     candidate = record["candidate"]
     require(record["profile_sha256"] == PROFILE_SHA and record["input_sha256"] == digest(source_sha),
@@ -81,7 +121,8 @@ def check_identity(report, record, source_sha):
                               "binary_sha256": digest(env["forge"]["sha256"])}
             and env["forge"]["require_ce_assets"] is True, "candidate or driver mismatch")
     require(env["ce"]["revision"] == CE and env["ce"]["image"] == IMAGE and env["ce"]["version"] == "19.6.2"
-            and report["transfer_modes"] == dict.fromkeys(DIRECTIONS, "converted"), "unverified transfer or CE")
+            and report["transfer_modes"] == dict.fromkeys(DIRECTIONS, "direct" if direct else "converted"),
+            "unverified transfer or CE")
     clients = env["clients"]
     require(clients["runner"] == "19.6.0" and clients["registry"] == "v4.43.0-gitlab"
             and clients["qa"]["revision"] == CE and clients["qa"]["mode"] == "upstream_qa"
@@ -90,8 +131,10 @@ def check_identity(report, record, source_sha):
         text(clients[field])
     for field in ("ruby", "bundler", "chromedriver"):
         text(clients["qa"][field])
-    for key, expected in PROFILE["environment"].items():
-        require(env["profile"][key] == expected, "different workload")
+    # Python equality treats true, 1 and 1.0 alike, including in the API concurrency list.
+    expected = PROFILE["environment"]
+    profile = {key: env["profile"][key] for key in expected}
+    require(json.dumps(profile, sort_keys=True) == json.dumps(expected, sort_keys=True), "different workload")
     for key in ("cpu_model", "storage", "network"):
         text(record["host"][key])
     number(record["host"]["ram_bytes"], minimum=1, integer=True)
@@ -99,17 +142,18 @@ def check_identity(report, record, source_sha):
     require(set(limits) == {"cpu_max", "memory_max", "cpus", "shared"}
             and limits["shared"] is True and re.fullmatch(r"(?:[1-9]\d*|max) [1-9]\d*", limits["cpu_max"])
             and re.fullmatch(r"[1-9]\d*|max", limits["memory_max"])
-            and re.fullmatch(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*", limits["cpus"]), "invalid cgroup budget")
+            and valid_cpuset(limits["cpus"]), "invalid cgroup budget")
     return limits
 
 
-def queue_series(raw, metrics, expected):
-    # ci.sh rounds each queued_duration and the sum to whole microseconds.
-    def micros(value):
-        us = round(number(value) * 1000)
-        require(us / 1000 == value, "invalid CI timing precision")
-        return us
+def micros(value):
+    # ci.sh and registry.sh both report milliseconds to whole microseconds.
+    us = round(number(value) * 1000)
+    require(us / 1000 == value, "invalid timing precision")
+    return us
 
+
+def queue_series(raw, metrics, expected):
     require(isinstance(raw, list) and all(isinstance(row, dict) for row in raw), "invalid client data")
     totals, active = [], 0
     for row in raw:
@@ -122,6 +166,7 @@ def queue_series(raw, metrics, expected):
                 and elapsed > 0 and micros(row.get("submit_ms")) <= elapsed, "invalid CI sample")
         total = micros(row.get("producer_queue_ms")) + micros(row.get("consumer_queue_ms"))
         require(total == micros(row.get("queue_ms")), "inconsistent CI queue")
+        require(total <= elapsed, "CI queue exceeds pipeline duration")
         totals.append(total)
         active += elapsed
     require(len(totals) == expected, "incomplete CI series")
@@ -139,6 +184,70 @@ def check_queues(source, report):
             for side in SIDES:
                 queue_series(source["rounds"][label]["raw"][side][stage],
                              report["rounds"][label][stage][side]["ci.pipeline"], expected)
+
+
+def check_registry_traffic(services, prefix, image_bytes):
+    # edge.cjs forwards each /v2/ upload and download to Registry. Generic packages
+    # also cross the outer proxy, but go to the application behind it.
+    for key, op in (("tcp_rx_bytes", "registry.generic.publish"), ("tcp_tx_bytes", "registry.generic.download")):
+        packages = counts("load")[op] * PROFILE["fixture"]["generic_package_bytes"]
+        require(number(services["registry"][key], integer=True) >= image_bytes,
+                f"{prefix} registry {key} below OCI traffic")
+        require(number(services["proxy"][key], integer=True) >= packages + image_bytes,
+                f"{prefix} proxy {key} below combined package and OCI traffic")
+
+
+def registry_interval_us(timings, end):
+    # Both clients read the same host clock. Each barrier releases only
+    # after both clients have recorded the preceding operation.
+    start = min(rows[0][0] for rows in timings)
+    for pair in zip(*timings, strict=True):
+        require(all(begin >= end and elapsed > 0 for begin, elapsed in pair),
+                "invalid or overlapping registry samples")
+        end = max(begin + elapsed for begin, elapsed in pair)
+    return start, end
+
+
+def check_registry(source):
+    size = PROFILE["fixture"]["generic_package_bytes"]
+    generic = ("registry.generic.publish", "registry.generic.download")
+    ops = ("registry.oci.push", "registry.oci.pull")
+    sequence = [*generic, *ops]
+    registry_ms = {}
+    # The four series run sequentially on the same host.
+    end = 0
+    for label in "AB":
+        for stage in ("warm", "load"):
+            expected = counts(stage)
+            images, timings = {}, []
+            for side in SIDES:
+                rows = source["rounds"][label]["raw"][side][stage]
+                for op in generic:
+                    sizes = [row.get("bytes") for row in rows if row.get("op") == op]
+                    require(len(sizes) == expected[op] and all(type(n) is int and n == size for n in sizes),
+                            f"{label}.{stage}.{side}.{op} wrong generic package payload")
+                # registry.sh pushes and pulls the same config, compressed layer and manifest.
+                # Their combined size can change from one tag to the next.
+                oci = [row for row in rows if row.get("op") in ops]
+                require([row["op"] for row in oci] == list(ops) * expected[ops[0]],
+                        f"{label}.{stage}.{side} incomplete OCI push/pull pairs")
+                sizes = [row.get("bytes") for row in oci]
+                require(all(type(n) is int and n > 0 for n in sizes) and sizes[::2] == sizes[1::2],
+                        f"{label}.{stage}.{side} inconsistent OCI push/pull bytes")
+                images[side] = sizes[::2]
+                steps = [row for row in rows if row.get("op") in sequence]
+                require([row["op"] for row in steps] == sequence * expected[ops[0]],
+                        f"{label}.{stage}.{side} registry operations out of order")
+                timings.append([(number(row.get("start_us"), minimum=1, integer=True), micros(row.get("ms")))
+                                for row in steps])
+            require(images["ce"] == images["forge"], f"{label}.{stage} different OCI image sizes")
+            start, end = registry_interval_us(timings, end)
+            if stage == "load":
+                for side in SIDES:
+                    services = source["rounds"][label]["resources"]["load"][side]["services"]
+                    check_registry_traffic(services, f"{label}.load.{side}", sum(images[side]))
+                registry_ms[label] = (end - start) / 1000
+    return registry_ms
 
 
 def operations(data, label, misses):
@@ -198,24 +307,33 @@ def service_totals(row, side):
     def reconcile(key, scale=1, divisor=1):
         # E7 floors each published value after summing raw ticks or KiB.
         # Recover the possible integer range before comparing the sums.
-        def interval(value):
+        def interval(service):
+            value = service[key]
             lower = (value * divisor + scale - 1) // scale
             upper = ((value + 1) * divisor - 1) // scale
+            if key == "mean_pss_bytes":
+                # The peak is one of the samples in this sum.
+                lower = max(lower, service["peak_pss_bytes"] // scale)
             require(lower <= upper, f"invalid {key} granularity")
             return lower, upper
 
-        bounds = [interval(service[key]) for service in services.values()]
-        low, high = interval(totals[key])
+        bounds = [interval(service) for service in services.values()]
+        low, high = interval(totals)
         require(sum(a for a, _ in bounds) <= high and low <= sum(b for _, b in bounds),
                 f"{key} does not match sampled services")
+        return bounds
 
     reconcile("cpu_ms", 1000, hz)
-    reconcile("mean_pss_bytes", 1024, samples)
+    pss = reconcile("mean_pss_bytes", 1024, samples)
     for key in ("disk_read_bytes", "disk_write_bytes", "tcp_rx_bytes", "tcp_tx_bytes"):
         reconcile(key)
-    # The simultaneous peak can be smaller than the sum of individual peaks.
+    # A service contributes at least its minimum sum minus (samples - 1) peaks
+    # at every poll, including the polls where other services peak.
     peaks = [service["peak_pss_bytes"] for service in services.values()]
-    require(max(peaks) <= totals["peak_pss_bytes"] <= sum(peaks), "inconsistent simultaneous PSS peak")
+    floors = [max(0, low * 1024 - (samples - 1) * peak)
+              for (low, _), peak in zip(pss, peaks, strict=True)]
+    minimum = sum(floors) + max(peak - floor for peak, floor in zip(peaks, floors, strict=True))
+    require(minimum <= totals["peak_pss_bytes"] <= sum(peaks), "inconsistent simultaneous PSS peak")
     return totals
 
 
@@ -242,6 +360,9 @@ def resources(pair, obs, label, window, limits, misses):
               "database_includes_observer": observer}
     for side in SIDES:
         numbers = service_totals(pair[side], side)
+        if window == "load":
+            # The sampler can check the fixed package floor before the evaluator sees the OCI rows.
+            check_registry_traffic(pair[side]["services"], f"{prefix}.{side}", image_bytes=0)
         db = {k: number(obs["database"][side][k], integer=True) for k in DATABASE}
         require(db["samples"] == samples and not db["lost_samples"] and db["blocked_samples"] <= samples
                 and 0 < db["max_connections"]
@@ -258,15 +379,51 @@ def resources(pair, obs, label, window, limits, misses):
             misses.add(f"{prefix}.{key}")
     times = obs["first_ms"]
     require(isinstance(times, dict) and set(times) == signals, "incomplete first saturation evidence")
+    # The observer uses the shared stop timestamp. E7 truncates its own elapsed times.
     for offset in times.values():
-        require(number(offset) <= min(max(elapsed), barrier_ms), "signal outside observation window")
+        require(number(offset) <= barrier_ms, "signal outside observation window")
     if times:
         offset, signal = min((v, k) for k, v in times.items())
         result["first_saturation"] = {"round": label, "window": window, "signal": signal, "offset_ms": offset}
     return result
 
 
-def recovery(report, record, misses):
+def check_database_limits(windows):
+    # PostgreSQL sets max_connections at startup. Neither driver restarts
+    # the databases between idle and load within a round.
+    for side in SIDES:
+        require(windows["idle"]["database"][side]["max_connections"]
+                == windows["load"]["database"][side]["max_connections"],
+                f"{side} max_connections changed between idle and load")
+
+
+def check_host_clock(rounds):
+    # resources() already matched the two sides of each window. E7 reads
+    # getconf CLK_TCK on the same Linux host throughout this profile.
+    rates = {rounds[label]["resources"][window]["ce"]["clock_ticks_per_second"]
+             for label in "AB" for window in WINDOWS}
+    require(len(rates) == 1, "inconsistent clock frequency across windows")
+
+
+def check_checkpoint(report):
+    """Bind the evaluator's recovery summary to the same frozen pair as the measurements."""
+    exchange = report["exchange"]
+    fence, resume = exchange["checkpoint"], exchange["resume"]
+    require(exchange["round_b"] == "completed" and digest(fence["attempt"], 32) == resume["attempt"],
+            "incomplete or mismatched recovery attempt")
+    proof = report["recovery"]
+    manifests = {key: exchange[key]["direct"]["source_sha256"] for key in DIRECTIONS}
+    require(proof["verified_manifest_sql_sha256"] == manifests, "different source checkpoints")
+    require(manifests["ce_to_forge"] != manifests["forge_to_ce"], "same SQL dump for both origins")
+    start = number(fence["fence_start_ms"], minimum=1, integer=True)
+    for operation in ("reads", "writes"):
+        verified = number(resume[f"{operation}_verified_ms"], minimum=1, integer=True)
+        require(proof["interval"][f"fence_to_{operation}_ms"] == verified - start,
+                "recovery interval differs from observed timestamps")
+
+
+def recovery_trial(report, record, misses):
+    """Validate measurements separately from the outcome of both readbacks."""
     proof = report["recovery"]
     interval = proof["interval"]
     reads = number(interval["fence_to_reads_ms"], minimum=1, integer=True)
@@ -277,7 +434,7 @@ def recovery(report, record, misses):
     downtime = "open" if target is None else "met" if writes <= number(target, minimum=1, integer=True) else "missed"
     if downtime == "missed":
         misses.add("recovery.target_ms")
-    counts = {}
+    counts, lost, unexpected = {}, {}, {}
     for direction in DIRECTIONS:
         digest(proof["verified_manifest_sql_sha256"][direction])
         acknowledgments = record["acknowledgments"][direction]
@@ -287,18 +444,35 @@ def recovery(report, record, misses):
             require(isinstance(values, list) and values, "missing acknowledgment evidence")
             ids[phase] = {digest(item) for item in values}
             require(len(ids[phase]) == len(values), "duplicate acknowledgment")
-        require(ids["accepted"] == ids["recovered"] == ids["rolled_back"], "lost or unexpected acknowledgment")
-        counts[direction] = len(ids["accepted"])
+        verified = ids["accepted"] & ids["recovered"] & ids["rolled_back"]
+        counts[direction] = len(verified)
+        lost[direction] = len(ids["accepted"] - verified)
+        unexpected[direction] = len((ids["recovered"] | ids["rolled_back"]) - ids["accepted"])
     return {"target_ms": target, "downtime": downtime, "verified_acknowledgments": counts,
+            "lost_acknowledgments": lost, "unexpected_acknowledgments": unexpected,
             "initial_copy_ms": number(record["initial_copy_ms"], minimum=1, integer=True),
             "freeze_and_storage_ms": freeze, "fence_to_reads_ms": reads, "fence_to_writes_ms": writes,
             "rollback_ms": number(record["rollback_ms"], minimum=1, integer=True)}
 
 
-def assess(report, record, source_sha):
+def acknowledgments_match(trial):
+    return not any(trial["lost_acknowledgments"].values()) and not any(trial["unexpected_acknowledgments"].values())
+
+
+def recovery(report, record, misses):
+    timing = recovery_trial(report, record, misses)
+    require(acknowledgments_match(timing), "lost or unexpected acknowledgment")
+    del timing["lost_acknowledgments"], timing["unexpected_acknowledgments"]
+    return timing
+
+
+def assess(report, record, source_sha, *, direct=False, registry_ms=None):
     misses, measured, windows = set(), [], []
     try:
-        limits = check_identity(report, record, source_sha)
+        limits = check_identity(report, record, source_sha, direct=direct)
+        ui = browser_clients(report["environment"])
+        check_checkpoint(report)
+        labeled = 0
         for label in "AB":
             data = report["rounds"][label]
             budget = report["budgets"][label]
@@ -308,24 +482,38 @@ def assess(report, record, source_sha):
             measured.extend(operations(data, label, misses))
             # E7 waits for both sides after each family. API active_ms is
             # the wall time of the entire group at one concurrency level.
-            active = math.fsum(
-                max(math.fsum(number(data["load"][side][op]["active_ms"]) for op in family)
-                    for side in SIDES)
-                for family in PROFILE["operations"].values()
-            )
+            durations = {
+                name: max(math.fsum(number(data["load"][side][op]["active_ms"]) for op in family)
+                          for side in SIDES)
+                for name, family in PROFILE["operations"].items()
+            }
+            if registry_ms is not None:
+                durations["registry"] = max(durations["registry"], registry_ms[label])
+            active = math.fsum(durations.values())
             for window in WINDOWS:
-                result = resources(data["resources"][window], record["rounds"][label][window],
-                                   label, window, limits, misses)
+                observation = record["rounds"][label][window]
+                if "round" in observation or "window" in observation:
+                    require(observation.get("round") == label and observation.get("window") == window,
+                            "incorrect capacity window")
+                    labeled += 1
+                result = resources(data["resources"][window], observation, label, window, limits, misses)
                 # E7 truncates the monotonic pre-barrier interval to whole milliseconds.
                 duration = 60000 if window == "idle" else math.floor(active)
                 for side in SIDES:
                     require(0 < duration <= result[side]["periodic_ms"], "incomplete process window")
                 windows.append(result)
+            check_database_limits(record["rounds"][label])
+        check_host_clock(report["rounds"])
+        # Older and manual records have no labels. Never mix them with a labeled set.
+        if labeled or "windows_sha256" in record:
+            require(labeled == len(windows), "missing capacity window label")
+            require(record.get("windows_sha256") == windows_digest(source_sha, record["rounds"]),
+                    "capacity windows do not match the collected input")
         timing = recovery(report, record, misses)
     except (KeyError, TypeError, AttributeError, OverflowError) as error:
         raise ValueError("incomplete or invalid evidence") from error
     return {"profile": PROFILE["name"], "profile_sha256": PROFILE_SHA, "input_sha256": source_sha,
-            "candidate": record["candidate"], "e8_passed": report["passed"], "limits": limits,
+            "candidate": record["candidate"], "e8_passed": report["passed"], "limits": limits, "ui_clients": ui,
             "status": "failed" if misses else "open" if timing["downtime"] == "open" else "within_profile",
             "misses": sorted(misses), "concurrency_per_side": PROFILE["environment"]["concurrency"],
             "first_saturation": next((w["first_saturation"] for w in windows if "first_saturation" in w), None),
@@ -350,22 +538,32 @@ def evaluate(source, observations, evaluator):
         snapshot.write_bytes(raw)
         result = subprocess.run([evaluator.resolve(strict=True), snapshot], capture_output=True, timeout=90)
     report = json.loads(result.stdout, object_pairs_hook=unique)
-    require(report["run_id"] == source_data["run_id"] and report["environment"] == source_data["environment"],
+    require(all(key in source_data and report.get(key) == source_data[key]
+                for key in ("run_id", "environment", "exchange", "error")),
             "unrelated evaluator output")
     require(result.returncode in (0, 1) and (result.returncode == 0) == (report["passed"] is True),
             "inconsistent E8 exit status")
+    return assess_input(source_data, report, record, source_sha)
+
+
+def assess_input(source_data, report, record, source_sha, *, direct=False):
+    # Dict equality alone can equate JSON booleans with integer CPU IDs.
+    require(browser_clients(source_data["environment"]) == report["environment"]["profile"]["ui_clients"],
+            "different browser scheduling")
     check_queues(source_data, report)
-    return assess(report, record, source_sha)
+    registry_ms = check_registry(source_data)
+    return assess(report, record, source_sha, direct=direct, registry_ms=registry_ms)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--template", action="store_true", help="Print blank supplemental observations")
+def main(*, table=None):
+    parser = argparse.ArgumentParser(description=table.__doc__ if table else __doc__)
+    if not table:
+        parser.add_argument("--template", action="store_true", help="Print blank supplemental observations")
     parser.add_argument("--input", type=Path, help="Paired E8 final.json from round B")
     parser.add_argument("--record", type=Path, help="Supplemental observations bound to the exact input bytes")
     parser.add_argument("--evaluator", type=Path, help="Locally built, trusted E8 example executable")
     args = parser.parse_args()
-    if args.template:
+    if not table and args.template:
         print(json.dumps(template(), indent=2))
         return 0
     if not (args.input and args.record and args.evaluator):
@@ -375,7 +573,7 @@ def main():
     except (ValueError, KeyError, TypeError, OSError, OverflowError, subprocess.SubprocessError):
         print("Capacity evidence missing, inconsistent or invalid.", file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2, allow_nan=False))
+    print(table(report) if table else json.dumps(report, indent=2, allow_nan=False))
     return int(report["status"] != "within_profile")
 
 

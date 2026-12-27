@@ -1,4 +1,4 @@
-use super::{Postgres, checked, request, serve};
+use super::{Postgres, checked, request, serve, wait_for};
 use flate2::{Compression, write::GzEncoder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -34,6 +34,109 @@ fn download(base: &str, path: &str, auth: &str, status: u16) -> Vec<u8> {
     fs::read(target.path()).unwrap()
 }
 
+// Exercise the CE export itself. Keep the bridge job even if its trigger
+// cannot be represented by the historical importer.
+fn exported_bridges(db: &Postgres) -> Vec<Value> {
+    let setup = r#"
+        CREATE TEMP TABLE p_ci_pipelines(project_id int, partition_id int, id int, iid int, source int,
+            user_id int, status text, sha text, before_sha text, ref text, tag bool, protected bool,
+            pipeline_schedule_id int, trigger_id int, merge_request_id int, created_at timestamp,
+            updated_at timestamp, started_at timestamp, finished_at timestamp);
+        INSERT INTO p_ci_pipelines(project_id,partition_id,id,source) VALUES (93,100,10,1);
+        CREATE TEMP TABLE ci_sources_pipelines(project_id int, source_project_id int, partition_id int,
+            pipeline_id int, source_partition_id int, source_pipeline_id int, source_job_id int);
+        CREATE TEMP TABLE p_ci_job_artifacts(project_id int, partition_id int, job_id int, id int,
+            file_type int, file_format int, file_location int, file_final_path text, file_store int,
+            file text, size bigint, file_sha256 bytea, accessibility int, locked int,
+            created_at timestamptz, expire_at timestamptz);
+        CREATE TEMP VIEW p_ci_stages AS
+            SELECT 93 project_id, 100 partition_id, 10 pipeline_id, 1 id, 'test'::text name;
+        CREATE TEMP VIEW p_ci_job_definitions AS
+            SELECT 93 project_id, 100 partition_id, id,
+                jsonb_build_object('options',jsonb_build_object('trigger',
+                    CASE WHEN jsonb_typeof(extra::jsonb) = 'object' THEN
+                        '{"include":[{"local":"child.yml"}]}'::jsonb || extra::jsonb
+                    ELSE extra::jsonb END)) config
+            FROM (VALUES
+                (31,'{}'),
+                (32,'{"forward":{"yaml_variables":true,"pipeline_variables":false}}'),
+                (33,'{"strategy":null,"forward":{"yaml_variables":null}}'),
+                (34,'{"strategy":"depend"}'),
+                (35,'{"strategy":"mirror"}'),
+                (36,'{"forward":{"yaml_variables":false}}'),
+                (37,'{"forward":{"pipeline_variables":true}}'),
+                (38,'{"forward":{"pipeline_variables":"false"}}'),
+                (39,'"other/project"'),
+                (40,'{"include":[{"local":"child.yml","rules":[{"when":"never"}]}]}'),
+                (41,'{"include":[{"file":"child.yml","project":"other/project"}]}')
+            ) AS options(id,extra);
+        CREATE TEMP VIEW p_ci_job_definition_instances AS
+            SELECT project_id, partition_id, id job_id, id job_definition_id FROM p_ci_job_definitions;
+        CREATE TEMP TABLE p_ci_builds AS
+            SELECT project_id, partition_id, id, 10 commit_id, 1 user_id, NULL::int runner_id,
+                'Ci::Bridge'::text type, 'dispatch_child'::text name, 1 stage_id, 2 stage_idx,
+                'success'::text status, 'artifact-proof'::text ref, false tag, 'on_success'::text "when",
+                false retried, false allow_failure, NULL::int failure_reason,
+                timestamp '2026-01-02 03:04:05' created_at, timestamp '2026-01-02 03:04:15' finished_at,
+                NULL::timestamp queued_at, NULL::timestamp started_at, NULL::timestamp erased_at,
+                NULL::timestamp artifacts_expire_at FROM p_ci_job_definitions;"#;
+    let export = |extra: &str| {
+        let mut command = Command::new("psql");
+        command.args([
+            "-XAtqw",
+            "-d",
+            db.dsn.as_str(),
+            "-v",
+            "project_id=93",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            &format!("{setup} {extra} SET default_transaction_read_only=on;"),
+            "-f",
+            "scripts/export-project-ci-history.sql",
+        ]);
+        command
+    };
+    let output = checked(&mut export(""));
+    let other = "
+        INSERT INTO p_ci_pipelines(project_id,partition_id,id) VALUES (93,101,11);
+        INSERT INTO p_ci_builds(project_id,partition_id,id,commit_id)
+            VALUES (93,101,51,11), (94,100,52,99);
+        INSERT INTO p_ci_job_artifacts(project_id,partition_id,job_id,id)
+            VALUES (93,101,51,53), (94,100,99,54);";
+    let full = checked(export(other).args(["-v", "pipeline_id="]));
+    let rows: Vec<_> = serde_json::Deserializer::from_slice(&full)
+        .into_iter::<Value>()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["jobs"][0]["artifacts"][0]["id"], 53);
+    assert!(checked(export(other).args(["-v", "pipeline_id=10"])) == output);
+    for (extra, reason) in [
+        (
+            "INSERT INTO p_ci_builds(project_id,partition_id,id,commit_id,type,name)
+             VALUES (93,100,51,99,'Ci::Build','private-fixture');",
+            "unlinked_ci_job",
+        ),
+        (
+            // Job 31 exists only in partition 100.
+            "INSERT INTO p_ci_job_artifacts(project_id,partition_id,job_id,id,file)
+             VALUES (93,101,31,52,'private-fixture');",
+            "unlinked_ci_artifact",
+        ),
+    ] {
+        let failed = export(extra).output().unwrap();
+        assert!(!failed.status.success(), "expected {reason}");
+        assert!(failed.stdout.is_empty(), "partial export on {reason}");
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert!(error.contains(reason) && !error.contains("private-fixture"));
+        let selected = checked(export(extra).args(["-v", "pipeline_id=10"]));
+        assert!(selected == output);
+    }
+    let mut row: Value = serde_json::from_slice(&output).unwrap();
+    serde_json::from_value(row["jobs"].take()).unwrap()
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn preserves_imported_ci_history_and_artifact_permissions() {
@@ -56,7 +159,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     fs::write(source_repo.join("child.yml"), "job: {script: echo child}\n").unwrap();
     fs::write(
         source_repo.join(".gitlab-ci.yml"),
-        "fresh_job: {script: exit 1}\n",
+        "fresh: {script: echo fresh, variables: {CURRENT_TEST: fresh}}\n",
     )
     .unwrap();
     checked(git().args(["add", "child.yml", ".gitlab-ci.yml"]));
@@ -76,6 +179,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let sha = sha.trim();
     let before = String::from_utf8(checked(git().args(["rev-parse", "HEAD^"]))).unwrap();
     let before = before.trim();
+    checked(git().args(["branch", "fresh-job", before]));
     // The branch and the annotated tag have the same name but different commits.
     checked(git().args([
         "-c",
@@ -296,6 +400,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let untouched = before_import();
     let blocked = root.join("blocked.ndjson");
     let mut broken = pipeline.clone();
+    broken["project_id"] = json!(94);
     broken["merge_request_id"] = json!(7);
     broken["jobs"][0]["stage"] = json!("secret stage");
     broken["jobs"][0]["artifacts"][0]["filename"] = json!("secret filename");
@@ -327,6 +432,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(report["counts"]["artifacts"], 6);
     assert_eq!(report["counts"]["variable_snapshots"], 2);
     for code in [
+        "wrong_source_project",
         "unsupported_pipeline_source",
         "nonterminal_pipeline",
         "missing_or_unexpected_parent",
@@ -345,6 +451,53 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     }
     refused(&mut import(&blocked));
     assert_eq!(before_import(), untouched);
+    // A duplicate IID must not hide independent job, file, schedule or relationship blockers.
+    let mut collision = scheduled.clone();
+    collision["iid"] = pipeline["iid"].clone();
+    let mut orphan = push.clone();
+    orphan["source"] = json!(12);
+    orphan["parent"] = json!({"partition_id":100,"id":404,"bridge_id":18});
+    orphan["jobs"][0]["artifacts"][0]["expires_at"] = json!("2099-01-02T03:04:15Z");
+    for (first, last) in [(&collision, &pipeline), (&pipeline, &collision)] {
+        fs::write(&blocked, format!("{first}\n{orphan}\n{last}\n")).unwrap();
+        let report = preview(&mut import(&blocked), false);
+        for code in [
+            "missing_schedule_receipt",
+            "duplicate_pipeline_or_iid",
+            "missing_parent_pipeline",
+            "missing_or_invalid_artifact_locks",
+        ] {
+            assert_eq!(report["blockers"][code], 1, "{code}");
+        }
+        assert_eq!(report["counts"]["new_pipelines"], 3);
+        refused(&mut import(&blocked));
+        assert_eq!(before_import(), untouched);
+    }
+    let mut other = push.clone();
+    other["jobs"][0]["id"] = pipeline["jobs"][0]["id"].clone();
+    other["jobs"][0]["artifacts"][0]["id"] = pipeline["jobs"][0]["artifacts"][0]["id"].clone();
+    for partial in [false, true] {
+        if partial {
+            other["jobs"][0]["stage"] = Value::Null;
+        }
+        fs::write(&blocked, format!("{pipeline}\n{other}\n{collision}\n")).unwrap();
+        let report = preview(&mut import(&blocked), false);
+        assert_eq!(report["counts"]["pipelines"], 3);
+        assert_eq!(report["counts"]["jobs"], 3);
+        assert_eq!(report["counts"]["artifacts"], 6);
+        for code in [
+            "duplicate_pipeline_or_iid",
+            "duplicate_partition_job",
+            "duplicate_staged_artifact",
+        ] {
+            assert_eq!(report["blockers"][code], 1, "{code}");
+        }
+        assert_eq!(
+            report["blockers"]["invalid_pipeline_record"].as_u64(),
+            partial.then_some(1)
+        );
+        assert_eq!(before_import(), untouched);
+    }
     // The export LEFT JOIN produces a null stage when the job has no
     // matching stage in its own pipeline. Other source checks still apply.
     let mut unlinked = push.clone();
@@ -375,6 +528,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let partial = preview(&mut import(&blocked), false);
     assert_eq!(partial["counts"]["artifacts"], 3);
     for code in [
+        "wrong_source_project",
         "invalid_artifact_record",
         "unsupported_artifact_storage",
         "unsupported_artifact_access",
@@ -384,9 +538,46 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     }
     refused(&mut import(&blocked));
     assert_eq!(before_import(), untouched);
+    // A repeated IID must not attach a snapshot to the other pipeline's commit.
+    let variables = tempfile::NamedTempFile::new_in(root).unwrap();
+    for (id, iid, revision, mismatch) in [
+        (8, 17, sha, false),
+        (8, 17, before, true),
+        (5, 18, sha, false),
+        (5, 17, sha, false),
+    ] {
+        let mut other = push.clone();
+        other["id"] = json!(id);
+        other["iid"] = json!(iid);
+        other["sha"] = json!(before);
+        let snapshots = json!([
+            {"project_id":93,"partition_id":100,"pipeline_id":5,"sha":revision,"variables":[]},
+            {"project_id":93,"partition_id":100,"pipeline_id":99,"sha":sha,"variables":[]}
+        ]);
+        fs::write(variables.path(), snapshots.to_string()).unwrap();
+        for (first, last) in [(&pipeline, &other), (&other, &pipeline)] {
+            fs::write(&blocked, format!("{first}\n{last}\n")).unwrap();
+            let report = preview(
+                import(&blocked)
+                    .arg("--variables-snapshot")
+                    .arg(variables.path()),
+                false,
+            );
+            assert_eq!(report["counts"]["variable_snapshots"], 2);
+            assert_eq!(report["blockers"]["duplicate_pipeline_or_iid"], 1);
+            assert_eq!(report["blockers"]["variable_pipeline_missing"], 1);
+            assert_eq!(
+                report["blockers"]["variable_pipeline_mismatch"].as_u64(),
+                mismatch.then_some(1)
+            );
+        }
+    }
+    assert_eq!(before_import(), untouched);
     let mut modified = archive.clone();
     modified[0] ^= 1;
     fs::write(&archive_file, &modified).unwrap();
+    let report = preview(&mut import(&source), false);
+    assert_eq!(report["blockers"]["invalid_artifact_bytes"], 1);
     refused(&mut import(&source));
     fs::write(&archive_file, &archive).unwrap();
 
@@ -599,6 +790,51 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     check_locks("unverified_artifact_lock");
     write_locks(revision, 77, 1);
 
+    let bridges = exported_bridges(&db);
+    assert_eq!(bridges.len(), 11);
+    for bridge in bridges {
+        let id = bridge["id"].as_i64().unwrap();
+        let supported = id <= 33;
+        assert_eq!(bridge["type"], "Ci::Bridge");
+        let mut root = parent.clone();
+        root["jobs"][0] = bridge;
+        let mut linked = child.clone();
+        linked["parent"]["bridge_id"] = json!(id);
+        fs::write(&topology, format!("{root}\n{linked}\n")).unwrap();
+        let report = preview(&mut import(&topology), supported);
+        assert_eq!(report["counts"]["bridges"], 1);
+        if !supported {
+            assert_eq!(
+                report["blockers"]["missing_or_unexpected_bridge_definition"],
+                1
+            );
+            refused(&mut import(&topology));
+        }
+        assert_eq!(before_import(), before_locks);
+    }
+
+    // A repeated source cannot identify a parent or child. The same numeric
+    // ID in a different partition remains a distinct source even if its IID collides.
+    for (original, other, partition, new) in [
+        (&parent, &child, 100, 1),
+        (&child, &parent, 100, 1),
+        (&parent, &child, 101, 3),
+    ] {
+        let mut repeated = scheduled.clone();
+        repeated["partition_id"] = json!(partition);
+        repeated["id"] = original["id"].clone();
+        repeated["iid"] = original["iid"].clone();
+        let log = &mut repeated["jobs"][0]["unarchived_trace"];
+        log["partition_id"] = json!(partition);
+        log["pipeline_id"] = original["id"].clone();
+        for (first, last) in [(original, &repeated), (&repeated, original)] {
+            fs::write(&topology, format!("{first}\n{other}\n{last}\n")).unwrap();
+            let report = preview(&mut import(&topology), false);
+            assert_eq!(report["blockers"], json!({"duplicate_pipeline_or_iid":1}));
+            assert_eq!(report["counts"]["new_pipelines"], new);
+            assert_eq!(before_import(), before_locks);
+        }
+    }
     for lone in [&parent, &child] {
         fs::write(&topology, format!("{lone}\n")).unwrap();
         refused(&mut import(&topology));
@@ -606,6 +842,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let mut wrong_child = child.clone();
     wrong_child["parent"]["bridge_id"] = json!(19);
     fs::write(&topology, format!("{parent}\n{wrong_child}\n")).unwrap();
+    let report = preview(&mut import(&topology), false);
+    assert_eq!(report["blockers"]["missing_bridge_job"], 1);
     refused(&mut import(&topology));
     wrong_child = child.clone();
     wrong_child["project_id"] = json!(94);
@@ -748,7 +986,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(filtered[0]["iid"], 21);
     assert_eq!(filtered[0]["sha"], sha);
     let variable_api = format!("{project}/pipelines/{child_id}/variables");
-    assert_eq!(json_get(base, &variable_api, &owner), variables);
+    assert!(json_get(base, &variable_api, &owner) == variables);
     assert_eq!(request(base, &variable_api, &["-H", &reporter_auth]).0, 403);
     assert_eq!(request(base, &variable_api, &["-H", &outsider]).0, 404);
     let bridge_api = format!("{project}/pipelines/{root_id}/bridges");
@@ -920,18 +1158,20 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     );
     // A live status in another project still occupies a globally shared job ID.
     // The target must remain free of live pipelines until its history is imported.
-    let post = |path: &str, data: Value| {
-        let (status, body) = request(&base, path, &["-H", &owner, "--json", &data.to_string()]);
-        assert_eq!(status, 201, "{body}");
+    let post = |base: &str, path: &str, data: Value| {
+        let (status, body) = request(base, path, &["-H", &owner, "--json", &data.to_string()]);
+        assert_eq!(status, 201);
         serde_json::from_str::<Value>(&body).unwrap()
     };
     let other = post(
+        &base,
         "/api/v4/projects",
         json!({"name":"external-checks","initialize_with_readme":true,"default_branch":"main"}),
     );
     let other = format!("/api/v4/projects/{}", other["id"]);
     let head = json_get(&base, &format!("{other}/repository/commits/main"), &owner);
     let external = post(
+        &base,
         &format!("{other}/statuses/{}", head["id"].as_str().unwrap()),
         json!({"state":"success","name":"external-check"}),
     );
@@ -1084,7 +1324,15 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     );
     refused(&mut preserve());
     point_tag(original.trim());
-    checked(&mut preserve());
+    // The child was deleted. Keep a historical snapshot on the tag through restore.
+    write_variables(&json!([{
+        "project_id":93,"partition_id":100,"pipeline_id":81,"sha":before,"variables":variables
+    }]));
+    checked(
+        preserve()
+            .arg("--variables-snapshot")
+            .arg(variable_file.path()),
+    );
     let observe = |base: &str, database: &Postgres| {
         let retention = "SELECT p.keep_latest_artifact,forge_ci_artifacts_released(p.id),
             a.expires_at='2099-01-02T03:04:15Z'::timestamptz
@@ -1105,6 +1353,11 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         assert!(downloaded == live_trace);
         download(base, &url, &outsider, 404);
         let path = format!("{project}/pipelines/81");
+        let historical = format!("{path}/variables");
+        assert!(json_get(base, &historical, &owner) == variables);
+        assert_eq!(request(base, &historical, &["-H", &reporter_auth]).0, 403);
+        assert_eq!(request(base, &historical, &["-H", &outsider]).0, 404);
+        assert!(json_get(base, &schedule_api, &owner)["active"] == false);
         let run = json_get(base, &path, &reporter_auth);
         assert_eq!(run["iid"], 41);
         assert_eq!(run["tag"], true);
@@ -1140,14 +1393,27 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             assert_eq!(request(base, &url, &["-H", &owner, "-X", "POST"]).0, 403);
         }
     };
-    let count = "SELECT (SELECT count(*) FROM ci_jobs WHERE pipeline_id=81),
-        (SELECT count(*) FROM pipeline_webhook_deliveries),
-        (SELECT count(*) FROM integration_deliveries)";
-    assert_eq!(sql(count), "1|0|0");
+    let idle = |db: &Postgres| {
+        // The API, push, schedule, parent and tag remain. The child was deleted.
+        // Scope the count to the imported project, excluding the external status fixture.
+        let statement = "SELECT count(DISTINCT p.id),count(j.id),
+            bool_and(p.imported_history AND p.status='success' AND j.id IS NOT NULL AND j.status='success'),
+            (SELECT count(*) FROM pipeline_webhook_deliveries),
+            (SELECT count(*) FROM integration_deliveries),
+            (SELECT count(*) FROM system_webhook_deliveries),
+            (SELECT count(*) FROM delivery_effects)
+            FROM ci_pipelines p JOIN projects r ON r.id=p.project_id
+            LEFT JOIN ci_jobs j ON j.pipeline_id=p.id WHERE r.api_id=93";
+        assert_eq!(
+            checked(Command::new("psql").args(["-XAt", "-d", db.dsn.as_str(), "-c", statement])),
+            b"5|5|t|0|0|0|0\n"
+        );
+    };
+    idle(&db);
     let (app, base) = serve_with_hooks();
     observe(&base, &db);
     drop(app);
-    assert_eq!(sql(count), "1|0|0");
+    idle(&db);
     let snapshot = root.join("backup");
     checked(
         db.forge()
@@ -1167,7 +1433,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             .arg("--repos")
             .arg(fresh.join("repos")),
     );
-    let (_app, base) = serve(restored.forge(), &fresh);
+    idle(&restored);
+    let (app, base) = serve(restored.forge(), &fresh);
     observe(&base, &restored);
 
     // Keep a readable historical snapshot on the same ref and commit as a
@@ -1181,46 +1448,95 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         request(&base, &hook, &["-H", &owner, "-X", "DELETE"]).0,
         204
     );
-    let post = |path: &str, data: Value, expected| {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        serde_json::to_writer(&mut file, &data).unwrap();
-        let (status, body) = request(&base, path, &["-H", &owner, "--json", &header(&file)]);
-        assert_eq!(status, expected, "POST {path}");
-        assert!(!body.contains("HISTORY_TEST") && !body.contains(value));
-        if body.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_str(&body).unwrap()
-        }
-    };
     let runner = post(
+        &base,
         "/api/v4/user/runners",
         json!({"runner_type":"project_type","project_id":93,"run_untagged":true}),
-        201,
     );
-    let claim = || json!({"token":runner["token"],"system_id":"s_restore_test"});
-    let jobs = "/api/v4/jobs/request";
-    post(jobs, claim(), 204);
-    let created = post(
-        &format!("{project}/pipeline"),
-        json!({"ref":"refs/heads/artifact-proof"}),
-        201,
+    // Inspect the coordinator response without executing the job or logging its credentials.
+    let mut input = tempfile::NamedTempFile::new().unwrap();
+    serde_json::to_writer(
+        &mut input,
+        &json!({"token":runner["token"],"system_id":"s_abcdef123456","info":{
+            "name":"gitlab-runner","version":"19.6.0","platform":"linux","architecture":"amd64"
+        }}),
+    )
+    .unwrap();
+    let body_file = format!("@{}", input.path().display());
+    let claim = || request(&base, "/api/v4/jobs/request", &["--json", &body_file]);
+    assert_eq!(claim().0, 204);
+    idle(&restored);
+
+    let check_history_absent = |text: &str| {
+        assert!(!text.contains("HISTORY_TEST") && !text.contains(value));
+    };
+    // Exercise both the tag commit and the exact branch and commit of the restored parent.
+    let fresh_job = |reference: &str, expected_sha: &str, historical_id: i64| {
+        let pipeline = post(
+            &base,
+            &format!("{project}/pipeline"),
+            json!({"ref":reference}),
+        );
+        assert_eq!(pipeline["sha"], expected_sha);
+        assert_ne!(pipeline["id"], historical_id);
+        let current = format!("{project}/pipelines/{}/variables", pipeline["id"]);
+        assert!(json_get(&base, &current, &owner) == json!([]));
+        let jobs = json_get(
+            &base,
+            &format!("{project}/pipelines/{}/jobs", pipeline["id"]),
+            &owner,
+        );
+        assert_eq!(jobs.as_array().unwrap().len(), 1);
+        assert_eq!(jobs[0]["name"], "fresh");
+        let job: Value = wait_for(10, "a new CI job", || {
+            let (status, body) = claim();
+            if status == 204 {
+                return None;
+            }
+            assert_eq!(status, 201);
+            Some(serde_json::from_str(&body).unwrap())
+        });
+        assert_eq!(job["id"], jobs[0]["id"]);
+        assert_eq!(job["job_info"]["pipeline_id"], pipeline["id"]);
+        assert_eq!(job["git_info"]["sha"], expected_sha);
+        let vars = job["variables"].as_array().unwrap();
+        assert!(
+            vars.iter()
+                .any(|v| v["key"] == "CURRENT_TEST" && v["value"] == "fresh")
+        );
+        assert!(
+            !vars
+                .iter()
+                .any(|v| v["key"] == "HISTORY_TEST" || v["value"] == value)
+        );
+        check_history_absent(&job.to_string());
+        job
+    };
+    fresh_job("refs/heads/artifact-proof", sha, root_id);
+    let job = fresh_job("fresh-job", before, 81);
+
+    // Write one synthetic line via the runner protocol. No script runs.
+    let id = job["id"].as_i64().unwrap();
+    let mut auth = tempfile::NamedTempFile::new().unwrap();
+    writeln!(auth, "JOB-TOKEN: {}", job["token"].as_str().unwrap()).unwrap();
+    let (code, _) = request(
+        &base,
+        &format!("/api/v4/jobs/{id}/trace"),
+        &[
+            "-X",
+            "PATCH",
+            "-H",
+            &header(&auth),
+            "-H",
+            "Content-Range: 0-4",
+            "--data-binary",
+            "fresh",
+        ],
     );
-    assert_eq!(created["sha"], sha);
-    let pipeline = created["id"].as_i64().unwrap();
-    assert_ne!(pipeline, root_id);
-    let current = format!("{project}/pipelines/{pipeline}/variables");
-    assert!(json_get(&base, &current, &owner) == json!([]));
-    let fresh_job = post(jobs, claim(), 201);
-    assert_eq!(fresh_job["job_info"]["name"], "fresh_job");
-    assert_eq!(fresh_job["job_info"]["pipeline_id"], pipeline);
-    assert!(
-        fresh_job["variables"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["key"] == "CI_JOB_ID")
-    );
-    let log = fs::read_to_string(fresh.join("app.log")).unwrap();
-    assert!(!log.contains("HISTORY_TEST") && !log.contains(value));
+    assert_eq!(code, 202);
+    let trace = format!("{project}/jobs/{id}/trace");
+    assert!(download(&base, &trace, &reporter_auth, 200) == b"fresh");
+    download(&base, &trace, &outsider, 404);
+    drop(app);
+    check_history_absent(&fs::read_to_string(fresh.join("app.log")).unwrap());
 }

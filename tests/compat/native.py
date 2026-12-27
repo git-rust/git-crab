@@ -14,7 +14,8 @@ import subprocess
 import sys
 import tempfile
 
-from run import PIN, ce_tools, api, git, server, smoke
+from run import PIN, ce_tools, api, git, server, smoke, valid_run_id
+import qa_failures
 
 
 SPECS = [
@@ -33,6 +34,8 @@ GENERIC_PACKAGE = "qa/specs/features/browser_ui/5_package/package_registry/gener
 MR_PUSH = "qa/specs/features/api/3_create/merge_request/push_options"
 WIKI_ROOT = "qa/specs/features/browser_ui/2_plan/project_wiki/"
 REPOSITORY_UI = "qa/specs/features/browser_ui/3_create/repository/"
+# Use RSpec's block source location (the opening 'do') for every line selector.
+# An interior line can run the example but cannot match its declaration metadata.
 SUITES = {
     "mr-create": (["qa/specs/features/browser_ui/3_create/merge_request/create_merge_request_spec.rb:22"], 1),
     "mr-create-metadata": (["qa/specs/features/browser_ui/3_create/merge_request/create_merge_request_spec.rb:45"], 1),
@@ -60,31 +63,57 @@ SUITES = {
     "file-variables": ([FILE_VARIABLE], 2),
     "directory-events": ([USERS, PUSH_EVENTS], 4),
     "issue-template": (["qa/specs/features/browser_ui/2_plan/issue/custom_issue_template_spec.rb"], 1),
-    "issue-create": ([f"{ISSUE_SPEC}:26"], 1),
+    "issue-create": ([f"{ISSUE_SPEC}:25"], 1),
     "issue-owner": (["qa/specs/features/browser_ui/9_tenant_scale/project/project_owner_permissions_spec.rb"], 4),
     "issue-all": ([ISSUE_SPEC], 4),
-    "issue-attachment": ([f"{ISSUE_SPEC}:80"], 1),
-    "issue-edit-close": ([f"{ISSUE_SPEC}:42", f"{ISSUE_SPEC}:65"], 2),
+    "issue-attachment": ([f"{ISSUE_SPEC}:79"], 1),
+    "issue-edit-close": ([f"{ISSUE_SPEC}:38", f"{ISSUE_SPEC}:61"], 2),
 }
 
 
-def rspec_json(raw):
+def rspec_json(raw, pending, suite=None, observed=b""):
     """Keep IDs, per-example outcomes and counts. Exceptions can contain private request data."""
     data = json.loads(raw)
+    flags = json.loads(pending)
+    if not isinstance(flags, list):
+        raise ValueError("Invalid pending example list")
+    skipped = {}
+    for event in flags:
+        if (not isinstance(event, dict) or set(event) != {"id", "skipped"}
+                or not isinstance(event["id"], str) or type(event["skipped"]) is not bool
+                or event["id"] in skipped):
+            raise ValueError("Invalid pending example")
+        skipped[event["id"]] = event["skipped"]
     results = []
     for row in data["examples"]:
         status = row["status"]
-        if status == "pending" and re.match(r"(?:Temporarily skipped|skip(?:ped)?\b)", row.get("pending_message") or "", re.I):
-            status = "skipped"
-        if not all(isinstance(row[k], str) for k in ("id", "full_description", "status")):
+        if not all(isinstance(row[k], str) for k in ("id", "full_description")) or status not in (
+                "passed", "failed", "pending"):
             raise ValueError("Invalid RSpec result")
+        if status == "pending":
+            if row["id"] not in skipped:
+                raise ValueError("Missing pending example")
+            if skipped.pop(row["id"]):
+                status = "skipped"
         results.append({"id": row["id"], "full_description": row["full_description"], "status": status})
+    if skipped:
+        raise ValueError("Unexpected pending example")
     counts = ("example_count", "failure_count", "pending_count", "errors_outside_of_examples_count")
-    return {"results": results, "summary": {k: data["summary"].get(k) for k in counts},
-            "rspec_json_sha256": hashlib.sha256(raw).hexdigest()}
+    result = {"results": results, "summary": {k: data["summary"].get(k) for k in counts},
+              "rspec_json_sha256": hashlib.sha256(raw).hexdigest()}
+    if suite in qa_failures.BROWSER_STEPS:
+        result["browser_failures"] = qa_failures.browser_failures(data["examples"], suite, observed)
+    return result
 
 
 def main(args):
+    env = os.environ.copy()
+    if "QA_BROWSER" in env and env["QA_BROWSER"] not in ("chrome", "firefox"):
+        raise SystemExit("QA_BROWSER must be chrome or firefox")
+    if (args.run_id is None) != (args.round is None):
+        raise SystemExit("Supply --run-id and --round together")
+    if args.run_id is not None and (not valid_run_id(args.run_id) or args.label not in ("ce", "forge") or not args.base):
+        raise SystemExit("Paired QA requires a valid run ID, a ce or forge target and --base")
     initialization = ["--require", str(ce_tools.require("qa/qa_preload_user.rb"))] if args.preload_user else []
     checkout = args.upstream.resolve()
     assert git(checkout, "rev-parse", "HEAD") == PIN, "expected GitLab FOSS CE 19.6.2"
@@ -96,7 +125,6 @@ def main(args):
     assert not git(checkout, "status", "--porcelain", "--untracked-files=no", "--", *tracked), "modified QA source"
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
     # A previous declaration capture must not silently turn this into another dry run.
     for name in ("QA_RSPEC_DRY_RUN", "SPEC_OPTS", "RSPEC_OPTS"):
         env.pop(name, None)
@@ -139,9 +167,16 @@ def main(args):
         with (tmp/".forge-qa.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             evidence = root / "rspec.json"
+            pending = root / "pending.json"
+            failures = root / "failures.jsonl"
+            observer = []
+            if args.suite in qa_failures.BROWSER_STEPS:
+                formatter = Path(__file__).resolve().parents[2] / "deploy/ce_design_failures.rb"
+                observer = ["--require", str(formatter), "--format", "GitCrabDesignFailures", "--out", str(failures)]
             command = [ruby, bundle, "exec", "ruby", "bin/qa", "Test::Instance::All", base, "--",
                        *initialization, "--seed", "20261", "--format", "progress", "--format", "json",
-                       "--out", str(evidence), *specs]
+                       "--out", str(evidence), "--require", str(Path(__file__).with_name("qa_pending.rb").resolve()),
+                       "--format", "GitCrabQAPending", "--out", str(pending), *observer, *specs]
             result = subprocess.run(command, cwd=qa, env=env, text=True, errors="replace",
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
         log = result.stdout
@@ -155,9 +190,17 @@ def main(args):
         executed = re.findall(r"Starting test: ([^\r\n]+)", log)
         report = {"examples": executed, "upstream": PIN, "target": args.label, "runner": "bin/qa Test::Instance::All",
                   "specs": specs, "group_visibility":args.group_visibility, "exit": result.returncode, "rspec": summary}
+        if "QA_BROWSER" in env:
+            report["browser"] = env["QA_BROWSER"]
+        if args.run_id is not None:
+            report.update(run_id=args.run_id, round=args.round)
         report["mode"] = "upstream_qa_with_preload" if args.preload_user else "upstream_qa"
         try:
-            report.update(rspec_json(evidence.read_bytes()))
+            observed = failures.read_bytes() if observer else b""
+        except OSError:
+            observed = b""
+        try:
+            report.update(rspec_json(evidence.read_bytes(), pending.read_bytes(), args.suite, observed))
         except (OSError, KeyError, TypeError, ValueError, AttributeError):
             report["evidence_error"] = "Missing or malformed RSpec JSON"
         if args.preload_user:
@@ -190,5 +233,7 @@ if __name__ == "__main__":
     parser.add_argument("--group-visibility", choices=("public", "private"), default="public")
     parser.add_argument("--suite", choices=tuple(SUITES), default="api")
     parser.add_argument("--label", default="forge")
+    parser.add_argument("--run-id", help="Paired candidate run ID")
+    parser.add_argument("--round", choices=("A", "B"), help="Paired candidate round")
     parser.add_argument("--output", type=Path, required=True)
     sys.exit(main(parser.parse_args()))

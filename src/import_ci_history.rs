@@ -605,20 +605,29 @@ async fn import_pipeline(
     })
 }
 
+// Preserve IID order while distinguishing source pipelines in a rejected batch.
+type PipelineKey = (i64, i64, i64);
+
+impl Pipeline {
+    fn key(&self) -> PipelineKey {
+        (self.iid, self.partition_id, self.id)
+    }
+}
+
 struct ChildEdge {
-    parent_iid: i64,
+    parent: PipelineKey,
     bridge_id: i64,
-    child_iid: i64,
+    child: PipelineKey,
 }
 
 async fn link_child(
     db: &mut PgConnection,
     project: Uuid,
     edge: ChildEdge,
-    results: &BTreeMap<i64, PipelineResult>,
+    results: &BTreeMap<PipelineKey, PipelineResult>,
 ) -> Result<()> {
-    let parent = &results[&edge.parent_iid];
-    let child = &results[&edge.child_iid];
+    let parent = &results[&edge.parent];
+    let child = &results[&edge.child];
     ensure!(
         (parent.action == "imported") == (child.action == "imported"),
         "historical child and parent must be imported together"
@@ -762,7 +771,7 @@ pub async fn run(db: &PgPool, options: CiHistoryOptions) -> Result<()> {
     let repo = options.repos.join(format!("{project}.git"));
     let _guard = backup::lock_storage(&repo)?;
     let mut results = BTreeMap::new();
-    for (iid, pipeline) in pipelines {
+    for (key, pipeline) in pipelines {
         let source = pipeline.id;
         let result = import_pipeline(
             &mut tx,
@@ -771,17 +780,17 @@ pub async fn run(db: &PgPool, options: CiHistoryOptions) -> Result<()> {
             &repo,
             pipeline,
             &directory,
-            locks.get(&iid).copied().unwrap_or(true),
+            locks.get(&key).copied().unwrap_or(true),
         )
         .await
         .with_context(|| format!("import source pipeline {source}"))?;
-        results.insert(iid, result);
+        results.insert(key, result);
     }
     for edge in edges {
         link_child(&mut tx, project, edge, &results).await?;
     }
-    for (iid, locked) in locks {
-        let result = &results[&iid];
+    for (key, locked) in locks {
+        let result = &results[&key];
         if let Some(id) = result.target_id {
             let (stored, released): (bool, bool) = sqlx::query_as(
                 "SELECT keep_latest_artifact,forge_ci_artifacts_released(id)

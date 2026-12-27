@@ -16,6 +16,18 @@ both directions. Supplemental checks do not add latency samples. The profile
 records the new LFS bytes per round, including the inherited registry project
 in B.
 
+[Round A](../e7/run.sh) and [round B](resume.sh) each warm the services,
+wait five seconds, measure idle and then run the timed load. The latency
+columns cover only that load. [Playwright](../e7/ui.cjs) disables the
+browser HTTP cache. Neither round measures cold startup.
+
+The JSON result and Markdown table include the browser client settings
+from `environment.profile.ui_clients`. Inherited affinity uses a nice
+adjustment of zero. With [per-client affinity](exchange.md), the two CPU
+IDs must be distinct integers in the effective CPU set, CE first and GitCrab
+second. Both clients request a nice adjustment of 10. These fields describe
+the requested settings. They cannot establish where a process actually ran.
+
 ## Offline controls
 
 ```sh
@@ -40,6 +52,19 @@ cargo test --locked --example e8
 
 Use an isolated host, synthetic repositories and two disposable databases.
 Keep the record outside the checkout beside the lab's private inputs.
+Before round A, confirm that the shared cgroup exposes the `full` line
+and its `total` counter in `/sys/fs/cgroup/io.pressure`. Both manual and
+automated measurements need it. In addition to the [E7 ports](../e7/README.md),
+reserve loopback port 18558 for the [converted server](forward.md) and
+18567 and 18568 for the [two restored registries](bridge.sh).
+
+The [driver](exchange.sh) records curl and OpenSSH versions in
+`environment.clients.curl` and `environment.clients.ssh` alongside Git and
+the other clients. Include them in the expected [client digest](exchange.md#check-a-candidate-against-the-pinned-inventory).
+The driver compares both versions before conversion and again before
+round B. Keep earlier reports as captured. A checkpoint without these
+versions needs a fresh round A with the current driver.
+
 Before starting, select the maximum acceptable time in milliseconds from
 the fence until the first verified write. Leave `target_ms` null if there
 is no approved objective. Create a fresh record with restricted permissions.
@@ -80,12 +105,31 @@ collection. Inspect `failed_at`, incomplete fields and `lost_samples` in
 private diagnostics. An interrupted workload retains partial observations
 even when the probes themselves succeeded.
 
+The collector refuses a window if any `capacity`, `ce` or `forge` file for
+that window still has the `.partial.json` suffix, even if a previous attempt
+left a complete file beside it. Preserve the interrupted attempt separately.
+Collect only from a complete run with its original files.
+
 After filling the host and recovery sections of `capacity-manual.json`,
 assemble the record from all four windows. Keep its candidate, input digest
 and round fields blank for the collector. It checks each window against the
 candidate and exact CE and Forge resource files and binds the result to the
 completed round B `final.json`. The intermediate `input.json` predates the
 B measurements. The collector does not evaluate the exchange.
+
+Each automated window also records `ui_clients_sha256` over the browser
+settings. The collector checks all four against the final input. Keep older
+window files without this digest for historical review. A new collection
+requires fresh measurements if those files lack the browser settings digest.
+
+The collector keeps the original `round` and `window` on all four
+observations and writes `windows_sha256` over the input digest and the
+four labeled observations. Both evaluators verify the labels and checksum
+to detect accidental changes or a mix of runs with identical durations.
+Keep the four original files for review. The checksum cannot authenticate
+the observer. If a labeled record lacks the checksum, collect it again
+from the original files. Older and manual records without labels remain
+readable without this check.
 
 ```sh
 python3 -B tools/e8/capacity_sample.py --collect "$E8_LAB" \
@@ -125,6 +169,10 @@ fields and input identity below and save the complete record as
   from `pg_stat_activity` and `pg_blocking_pids`. Record deltas of
   `temp_bytes` and `deadlocks` from `pg_stat_database` for the tested
   database. Use the same cadence and count successful and lost samples.
+  Check each instance’s `max_connections` across idle and load in the
+  same round. PostgreSQL sets this limit at startup. Neither driver
+  restarts the database between these windows. The two sides and the
+  instances started after transfer can have different limits.
   Set `database_includes_observer` to true for each window that counts
   the SQL observer as an active session on both sides. The automated
   collector sets this flag and requires a positive active count at every
@@ -171,9 +219,34 @@ The evaluator checks each raw `ci.pipeline` row against the
 warm-ups and 20 timed pipelines. Each row must report the integer
 `bytes` in the profile (`ci_payload_bytes`, currently 65,536). Each `queue_ms` must equal the sum of
 the producer and consumer queue times at microsecond precision, even
-when a wrong value would leave the p95 unchanged. It recomputes the three
-nearest-rank queue percentiles independently for each series. Only the
-timed queue p95 enters the comparison.
+when a wrong value would leave the p95 unchanged. The two jobs run in
+[successive stages](../e7/ci.yml), so their combined queue time must fit
+inside the observed pipeline duration. Submission can overlap the first
+queue. The evaluator recomputes the three nearest-rank queue percentiles
+independently for each series. Only the timed queue p95 enters the comparison.
+
+Every generic package publication and download must report the profile's
+65,536 bytes, including warm-ups. The [Registry client](../e7/registry.sh)
+uploads each file and verifies its download byte for byte through the
+[edge proxy](../e7/edge.cjs). In each load window the proxy must therefore
+record at least 6,553,600 bytes in each direction on each side. Other
+services can count the same traffic again. Their totals cannot establish
+that the proxy observed it. This lower bound does not apply at idle.
+
+Each OCI push must be followed by a pull of the same image. During warm-up
+and load, the client reports the combined bytes of the config, compressed
+layer and manifest. That positive integer must match for the push and pull
+on both sides at the same position in the run. The total can vary by tag.
+These counts check paired transfers. The client also verifies the actual
+downloaded bytes against the files it pushed.
+
+For each load window, sum the observed image sizes once per push. The
+`registry` service must account for at least that many bytes in each
+direction. The `proxy` must cover both this OCI total and the Generic package
+traffic above. The [E7 counter collector](../e7/resources.rs) records the
+outer TLS connection separately from the proxy's Registry connections.
+These checks use the measured sizes for the same side and round and exclude
+warm-ups. Extra traffic on another service cannot fill a gap on either hop.
 
 The cgroup observer and both databases must cover every scheduled slot.
 Their shared interval and the two E7 process intervals must differ by less
@@ -185,19 +258,45 @@ partial second may contain one poll if it started before the stop signal.
 Only the final boundary snapshot is outside the array. A new capture is
 required for records made before E7 recorded these offsets.
 
+Each E7 process interval (`elapsed_ms`) must reach 60 seconds at idle and
+under load, including the final barrier wait. The [driver](../e7/phases.sh)
+stops load sampling after both clients finish. A shorter interval fails
+validation even when all planned operations completed.
+
 The periodic phase must cover at least 60 seconds at idle. Under load the
 driver waits for both clients after each family. The evaluator sums the
 slower side's elapsed work for each family as a lower bound on that phase.
-It counts API group wall time once per concurrency level.
+The [registry client](../e7/registry.sh) also waits for its peer before
+each publish, download, push and pull. Each client records `start_us` and
+a duration to the nearest microsecond on the same host clock. During both
+warm-up and load, neither client may start the next operation before
+both previous operations finish. Each load must follow its warm-up, and
+round B must start after round A finishes. For the load window, the evaluator counts
+the time from the first start to the last finish, including waits between
+pairs. Operation latency and throughput still exclude the waits. Repeat
+the measurement if a wall clock adjustment invalidates the sequence.
+
+The evaluator counts API group wall time once per concurrency level.
+With four workers the [API client](../../examples/e7/api.rs) divides
+80 timed requests into 20 per worker. It writes each worker's requests together.
+Preserve row order. Within each group of one or four workers, the time
+spent on serial requests by any one worker must fit the shared wall time.
+An impossible interval invalidates that operation's throughput.
 
 Both collection and evaluation check the E7 process breakdown for every
-window. Each side must include the runner, edge proxy, registry and TCP
+window. The [E7 sampler](../e7/resources.rs) reads `getconf CLK_TCK` on
+the host to convert process CPU ticks to milliseconds. This single-node
+profile requires the same `clock_ticks_per_second` on both sides in all
+four windows. The value can differ between independent runs on different hosts.
+
+Each side must include the runner, edge proxy, registry and TCP
 relay. CE must also include the Omnibus root, SSH forwarder, NGINX, SSH
 daemon, PostgreSQL, Gitaly, Puma and Sidekiq. GitCrab includes the server
 and PostgreSQL. All reported services count toward the totals, including
 additional Omnibus workers. Disk and TCP bytes must sum exactly. CPU time
 and mean PSS must agree with the integer clock ticks and KiB samples after
-E7 rounds down. The simultaneous PSS peak must be at least the largest
+E7 rounds down. Each peak must fit within the sum of the samples used
+to calculate its mean. The simultaneous PSS peak must be at least the largest
 service peak and at most the sum of service peaks. The summary cannot
 reconstruct the timing of short peaks between snapshots.
 
@@ -209,10 +308,39 @@ python3 tools/e8/capacity.py --input "$E8_LAB/b/results/final.json" \
   --record "$PRIVATE/capacity.json" --evaluator "$E8_EXE" > "$PRIVATE/capacity-result.json"
 ```
 
+The evaluator must return the same exchange record as the sealed input.
+The capacity check requires a completed round B, matching fence and
+resume attempt IDs, and the verified source dump digest for each direction.
+It compares the reported recovery intervals to the original fence, read
+and write timestamps.
+
+The SQL digests must differ. `direct.sh` restores two full dumps and
+requires opposite origin markers in the issues table. Restoring one dump
+twice cannot satisfy both checks.
+
 Exit 2 means invalid evidence. Exit 1 means a failed measurement or open
 downtime decision. Exit 0 applies only to this measured profile and selected
 target. The separate `e8_passed` field preserves the full exchange verdict.
 A capacity comparison can succeed while other compatibility requirements fail.
+
+### Prepare a redacted comparison
+
+Use the [Markdown exporter](capacity_table.py) to recompute the comparison
+from the same private inputs. It produces 60 operation rows, eight process
+and eight database rows, four shared cgroup windows, recovery times and
+verified acknowledgment counts. It keeps the first saturation signal and
+all missed thresholds. The exit codes above also apply to this command.
+Keep the table on exit 1. Exit 2 produces no report.
+
+```sh
+python3 -B tools/e8/capacity_table.py --input "$E8_LAB/b/results/final.json" \
+  --record "$PRIVATE/capacity.json" --evaluator "$E8_EXE" > "$PRIVATE/capacity.md"
+```
+
+Review the candidate and profile digests before sharing the table. Add
+reviewed descriptions of the CPU, RAM, storage, network and client versions
+separately. The exporter omits free text, run IDs and private ledgers.
+Keep both JSON inputs and all original samples private.
 
 Export the measured rows without raw logs, actor names or project URLs.
 

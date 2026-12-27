@@ -1,6 +1,6 @@
 mod inline;
 
-use crate::{import_export, repository::LIST_LIMIT};
+use crate::{import_export, repository::LIST_LIMIT, v4::archived_reviews};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
@@ -241,16 +241,55 @@ impl Manifest {
         self.snapshots.keys()
     }
 
+    pub(super) fn version_ids(&self, review: i64) -> Vec<i64> {
+        self.snapshots
+            .get(&review)
+            .into_iter()
+            .flatten()
+            .map(|v| v.version_id)
+            .collect()
+    }
+
+    pub(super) fn has_inline(&self, source_review: i64) -> bool {
+        self.snapshots
+            .get(&source_review)
+            .and_then(|rows| rows.first())
+            .is_some_and(|row| row.inline_blob.is_some())
+    }
+
     pub(super) async fn store(
         &mut self,
         db: &mut PgConnection,
         source_review: i64,
         review: Uuid,
         repo: &crate::repository::Repo,
+        archived: bool,
     ) -> Result<usize> {
         let mut imported = 0;
+        let inline = self.has_inline(source_review);
         let rows = self.snapshots.remove(&source_review).unwrap_or_default();
-        let inline = rows.first().is_some_and(|row| row.inline_blob.is_some());
+        if inline && archived {
+            // Apply the archive visibility boundary to every version. A dangling
+            // object or a private review ref cannot authorize a historical patch.
+            let mut verified = BTreeSet::new();
+            for row in &rows {
+                for sha in [&row.start_commit_sha, &row.head_commit_sha] {
+                    if verified.insert(sha) {
+                        ensure!(
+                            archived_reviews::reachable(repo, sha)
+                                .await
+                                .map_err(|e| anyhow::anyhow!(e.1))?,
+                            "closed review diff version {} is not reachable through project branches or tags",
+                            row.version_id
+                        );
+                    }
+                }
+            }
+            ensure!(
+                !archived_reviews::incomplete(db, review).await?,
+                "closed review requires a complete archived patch and commit list"
+            );
+        }
         if inline {
             // Compare the entire imported set under the version table lock.
             // New pushes on GitCrab have no import receipt and remain independent.
@@ -319,6 +358,10 @@ impl Manifest {
 
     pub(super) async fn lock_versions(&self, db: &mut PgConnection) -> Result<()> {
         if self.highest > 0 {
+            // Take the normal insert locks in preview order before excluding version writers.
+            sqlx::query("LOCK TABLE reviews, review_comments IN ROW EXCLUSIVE MODE")
+                .execute(&mut *db)
+                .await?;
             // Version creation obtains its table lock before taking an identity value.
             sqlx::query("LOCK TABLE review_diff_versions IN SHARE ROW EXCLUSIVE MODE")
                 .execute(db)
@@ -374,26 +417,28 @@ impl Manifest {
         Ok(())
     }
 
-    /// Check only imported snapshots. A push after import creates a version
-    /// without a receipt and cannot stand in for a missing source version.
+    /// Check the source inventory and blobs even before the first receipt.
+    /// Only imported versions count when comparing with a live review.
     pub(super) async fn problem(
         &mut self,
         db: &mut PgConnection,
         source: i64,
-        review: Uuid,
         latest: Option<i64>,
-        ids: &[i64],
+        imported: Option<(Uuid, &[i64])>,
     ) -> Result<Option<&'static str>> {
         let mut versions = self.snapshots.remove(&source).unwrap_or_default();
         versions.sort_by_key(|v| v.version_id);
-        if versions.is_empty() && (!ids.is_empty() || latest.is_some()) {
+        if versions.is_empty()
+            && (latest.is_some() || imported.is_some_and(|(_, ids)| !ids.is_empty()))
+        {
             return Ok(Some("missing_diff_manifest"));
         }
-        if !versions
-            .iter()
-            .map(|v| v.version_id)
-            .eq(ids.iter().copied())
-            || latest.is_some_and(|id| ids.last() != Some(&id))
+        if imported.is_some_and(|(_, ids)| {
+            !versions
+                .iter()
+                .map(|v| v.version_id)
+                .eq(ids.iter().copied())
+        }) || latest.is_some_and(|id| versions.last().is_none_or(|v| v.version_id != id))
         {
             return Ok(Some("diff_version_set_differs"));
         }
@@ -401,6 +446,9 @@ impl Manifest {
             let inline = version.inline_blob.is_some();
             let Ok(bytes) = version.take_blob(&self.directory) else {
                 return Ok(Some("missing_or_invalid_external_diff_blob"));
+            };
+            let Some((review, _)) = imported else {
+                continue;
             };
             // Keep at most one external blob in memory, even for long-lived reviews.
             let stored: Option<StoredVersion> = sqlx::query_as(
@@ -435,4 +483,44 @@ impl Manifest {
         }
         Ok(None)
     }
+}
+
+#[test]
+fn empty_external_diff_preserves_rename_without_a_patch() -> Result<()> {
+    use std::fs;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("external-diffs.ndjson");
+    let row = json!({
+        "source_project": 8, "source_review": 62, "version_id": 99,
+        "created_at": "2026-01-02T03:04:05Z", "base_commit_sha": "a".repeat(40),
+        "start_commit_sha": "a".repeat(40), "head_commit_sha": "b".repeat(40),
+        "blob": "external-diff-99.bin", "size": 0, "sha256": format!("{:x}", Sha256::digest(b"")),
+        "metadata": {
+            "state": "collected", "real_size": "1", "commits": [{"id": "b".repeat(40)}],
+            "files": [{
+                "offset": 0, "size": 0, "binary": false,
+                "old_path": "old.txt", "new_path": "new.txt",
+                "a_mode": "100644", "b_mode": "100644", "new_file": false, "renamed_file": true,
+                "deleted_file": false, "collapsed": false, "too_large": false,
+                "generated_file": false
+            }]
+        }
+    });
+    fs::write(&path, format!("{row}\n"))?;
+    let mut manifest = Manifest::read(&path, 8)?;
+    let snapshot = &mut manifest.snapshots.get_mut(&62).unwrap()[0];
+    assert!(snapshot.take_blob(&manifest.directory).is_err());
+    fs::write(dir.path().join("external-diff-99.bin"), b"")?;
+    let blob = snapshot.take_blob(&manifest.directory)?;
+    assert!(blob.is_empty());
+    for unidiff in [false, true] {
+        let files = snapshot.metadata.diffs(&blob, unidiff)?;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["diff"], "");
+        assert_eq!(files[0]["renamed_file"], true);
+        assert_eq!(files[0]["old_path"], "old.txt");
+        assert_eq!(files[0]["new_path"], "new.txt");
+    }
+    Ok(())
 }
