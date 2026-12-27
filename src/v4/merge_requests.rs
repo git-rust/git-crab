@@ -687,15 +687,19 @@ pub(super) async fn pipelines(
     tx.commit().await.map_err(internal)?;
     response(rows, total as u64)
 }
-pub(super) const REVIEW_PIPELINES: &str = "FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
+pub(super) const REVIEW_PIPELINES: &str = concat!(
+    "FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
     WHERE c.project_id=ANY($1) AND (c.merge_request_id=$3 OR (
       c.project_id=coalesce((SELECT s.source_project_id FROM review_sources s WHERE s.review_id=$3),
                            (SELECT r.project_id FROM reviews r WHERE r.id=$3))
       AND c.branch=$2 AND NOT c.tag AND c.source NOT IN ('parent_pipeline','merge_request_event')
       AND (c.sha=$4 OR c.sha IN (
-        SELECT d.head_commit_sha FROM review_diff_versions d
-        WHERE d.review_id=$3 ORDER BY d.created_at DESC,d.id DESC LIMIT 100
-      ))))";
+        SELECT v.head_commit_sha FROM review_diff_versions v
+        LEFT JOIN gitlab_review_external_diffs d ON d.version_id=v.id
+        WHERE v.review_id=$3 ",
+    include_str!("../reviews/version_order.sql"),
+    " LIMIT 100))))"
+);
 
 pub(super) async fn find_head_pipeline(
     app: &App,
@@ -1537,23 +1541,30 @@ async fn commit_reviews(app: &App, repo: &Repo, sha: &str) -> WebResult<Vec<Uuid
         .lines()
         .filter_map(|line| line.split_once(' ').map(|(oid, name)| (name, oid)))
         .collect::<HashMap<_, _>>();
-    let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(concat!(
         "SELECT r.id,
-            CASE WHEN d.event_id IS NOT NULL THEN 'refs/forge/review-diffs/'||r.id||'/'||d.event_id||'/head'
+            CASE WHEN diff.event_id IS NOT NULL THEN 'refs/forge/review-diffs/'||r.id||'/'||diff.event_id||'/head'
                  WHEN s.review_id IS NOT NULL THEN 'refs/forge/proposals/'||r.id
                  ELSE 'refs/heads/'||r.source_branch END,
-            CASE WHEN d.event_id IS NOT NULL THEN 'refs/forge/review-diffs/'||r.id||'/'||d.event_id||'/start'
+            CASE WHEN diff.event_id IS NOT NULL THEN 'refs/forge/review-diffs/'||r.id||'/'||diff.event_id||'/start'
                  ELSE 'refs/heads/'||r.target_branch END,
             h.review_id IS NOT NULL
          FROM reviews r LEFT JOIN review_sources s ON s.review_id=r.id
          LEFT JOIN gitlab_review_history h ON h.review_id=r.id
          LEFT JOIN LATERAL (
-             SELECT event_id FROM review_diff_versions WHERE review_id=r.id
-             ORDER BY created_at DESC,id DESC LIMIT 1
-         ) d ON true
+             SELECT v.event_id FROM review_diff_versions v
+             LEFT JOIN gitlab_review_external_diffs d ON d.version_id=v.id
+             WHERE v.review_id=r.id ",
+        include_str!("../reviews/version_order.sql"),
+        " LIMIT 1) diff ON true
          WHERE r.project_id=$1 AND (h.review_id IS NULL OR $2::text IN (h.head_sha,h.merge_sha,h.squash_sha)
-              OR h.commits @> jsonb_build_array(jsonb_build_object('id',$2::text)))",
-    ).bind(repo.id).bind(sha).fetch_all(&app.db).await.map_err(internal)?;
+              OR h.commits @> jsonb_build_array(jsonb_build_object('id',$2::text)))"
+    ))
+    .bind(repo.id)
+    .bind(sha)
+    .fetch_all(&app.db)
+    .await
+    .map_err(internal)?;
     Ok(rows
         .into_iter()
         .filter_map(|(id, head, start, historical)| {

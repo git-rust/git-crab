@@ -174,6 +174,8 @@ struct Review {
     latest_diff: Option<i64>,
     #[serde(skip)]
     approvals: Vec<approvals::Vote>,
+    #[serde(skip)]
+    unmapped_approvers: Vec<i64>,
     // Like votes, a closure has its own receipt. Keep legacy parent hashes stable.
     #[serde(skip)]
     closure: Option<closure::Closure>,
@@ -396,15 +398,17 @@ fn read(
             .iter_mut()
             .filter_map(|(number, note)| note.thread.take().map(|thread| (*number, thread)))
             .collect();
+        let (approvals, unmapped_approvers) = approvals::read(
+            row.approvals.unwrap_or_default(),
+            row.id,
+            users,
+            &mut batch.skips,
+        )?;
         let review = Review {
             latest_diff: row.latest_merge_request_diff_id,
             closure,
-            approvals: approvals::mapped(
-                row.approvals.unwrap_or_default(),
-                row.id,
-                users,
-                &mut batch.skips,
-            )?,
+            approvals,
+            unmapped_approvers,
             source_project: foreign,
             squash: (archive.is_none() && status.squash == Some(true)).then_some(true),
             archived_squash: status.squash == Some(true)
@@ -672,18 +676,13 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         "cannot combine inline snapshots and an external diff manifest in the same import"
     );
     let importing_inline = batch.diffs.is_some();
-    let mut diffs = options
-        .external_diffs
-        .as_deref()
-        .map(|path| external_diffs::Manifest::read(path, source))
-        .transpose()?
-        .or(batch.diffs);
-    if let Some(manifest) = &diffs {
-        ensure!(
-            manifest.reviews().all(|id| batch.rows.contains_key(id)),
-            "external diff references a merge request missing from this import"
-        );
-    }
+    let mut diffs = if let Some(path) = &options.external_diffs {
+        let manifest = external_diffs::Manifest::read(path, source)?;
+        manifest.check_external_reviews(&batch.rows)?;
+        Some(manifest)
+    } else {
+        batch.diffs
+    };
     let mut tx = db.begin().await?;
     let mut forks = match (mapping.as_ref(), options.actor.as_deref()) {
         (Some(mapping), Some(actor)) => Some(
@@ -779,6 +778,7 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
                 "source merge request {source_id} or its user mapping changed since import"
             );
             if let Some(id) = id {
+                approvals::check_replay(&mut tx, id, &r.unmapped_approvers).await?;
                 approvals_imported += approvals::store(&mut tx, id, &r.approvals).await?;
                 if let Some(source_repo) = &foreign_repo {
                     let saved: Option<(Uuid, bool)> = sqlx::query_as(
