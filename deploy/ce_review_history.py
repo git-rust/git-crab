@@ -349,6 +349,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
         require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
     check_versions(row, listing, details, base, heads, author)
     if retained:
+        control.save_versions(directory, listing)
         record = control.prepare(row, event, discussion)
         record["approvals"] = approvals
         (directory / "review.ndjson").write_text(json.dumps(record) + "\n")

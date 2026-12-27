@@ -130,6 +130,7 @@ pub(crate) async fn reconcile(
     target: Uuid,
     source: &Path,
     input: &Source<'_>,
+    objects: &[Object],
     ledger: &mut Ledger,
 ) -> Result<()> {
     let project = input.project;
@@ -147,7 +148,7 @@ pub(crate) async fn reconcile(
             }
             Ok(batch)
         });
-    let Some(batch) = ledger.accept(OBJECTS, parsed) else {
+    let Some(batch) = ledger.accept(objects, parsed) else {
         return Ok(());
     };
     let mut versions = batch.diffs.unwrap_or_default();
@@ -168,6 +169,9 @@ pub(crate) async fn reconcile(
                 .target()
                 .map(|target| (target, row.matches(&review, &title, fork))),
         });
+        // The content check consumes each snapshot. Keep the source IDs for
+        // an independent inventory even if the first import has not run yet.
+        let version_ids = input.version_inventory.then(|| versions.version_ids(id));
         let problem = if batch.invalid_versions.contains(&id) {
             Some(if review.source_project.is_some() {
                 FORK_HISTORY
@@ -191,6 +195,27 @@ pub(crate) async fn reconcile(
         } else {
             None
         };
+        if let Some(ids) = version_ids {
+            for version in ids {
+                let saved = row
+                    .as_ref()
+                    .filter(|r| {
+                        r.review_id.is_none() || r.version_ids.binary_search(&version).is_ok()
+                    })
+                    .map(|r| Receipt {
+                        source_matches: true,
+                        live: r.review_id.map(|_| (Target::new(version, None), true)),
+                    });
+                // An incomplete set cannot certify any of its members.
+                ledger.record_checked(
+                    Object::MergeRequestDiffVersions,
+                    format!("{id}:{version}"),
+                    None,
+                    saved,
+                    problem,
+                );
+            }
+        }
         // A missing receipt alone would suggest retrying an unsupported import.
         // Existing receipts still distinguish changed and locally deleted reviews.
         if receipt.is_none() && problem == Some(FORK_HISTORY) {

@@ -455,6 +455,8 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
                 users,
                 projects: projects.as_ref(),
                 external_diffs: options.external_diffs.as_deref(),
+                version_inventory: manifest
+                    .includes(crate::import_outcomes::Object::MergeRequestDiffVersions),
             };
             let mut ledger = source.reconcile(&mut tx, project).await?;
             strict::policies(&policy_report, &mut ledger);

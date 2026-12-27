@@ -20,6 +20,7 @@ pub(crate) enum Object {
     IssueStateEvents,
     IssueLinks,
     MergeRequests,
+    MergeRequestDiffVersions,
     MergeRequestNotes,
     MergeRequestLinks,
     MergeRequestApprovals,

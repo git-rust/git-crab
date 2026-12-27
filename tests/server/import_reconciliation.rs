@@ -328,12 +328,20 @@ fn strict_audit_requires_an_explained_copy_of_the_source() {
     });
     fs::write(&manifest, format!("{item}\n")).unwrap();
     let check_external = |reason: &str| {
+        let mut inventory = export.manifest();
+        inventory["projects"][0]["relations"]["merge_request_diff_versions"] = expected(&["87:84"]);
         let result = export.audit(
-            Some(&export.manifest()),
+            Some(&inventory),
             &["--external-diffs", manifest.to_str().unwrap()],
         );
         assert!(!result.status.success());
         let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let versions = &report["reconciliation"]["relations"]["merge_request_diff_versions"];
+        assert_eq!(
+            versions["identities_sha256"],
+            expected(&["87:84"])["identities_sha256"]
+        );
+        assert_eq!(versions["outcomes"]["absent"][reason], 1);
         assert_eq!(
             report["reconciliation"]["relations"]["merge_requests"]["outcomes"]["absent"][reason],
             1

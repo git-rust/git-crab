@@ -557,10 +557,21 @@ jq -r .id tree/project/issues.ndjson | LC_ALL=C sort | sha256sum
 | `issue_notes`, `merge_request_notes`, `issue_state_events` | Source ID, or `null` if the export omits it |
 | `issue_links`, `merge_request_links` | `ISSUE:label:LABEL` or `ISSUE:milestone:MILESTONE` with source IDs |
 | `merge_request_approvals` | `MERGE_REQUEST:user:USER` with source IDs |
+| `merge_request_diff_versions` | `MERGE_REQUEST:VERSION` with source IDs, one line per inline or external version |
 | `merge_request_state_events` | Source event ID, or `null` for the standard CE export |
 | `releases` | Tag |
 | `release_links` | `TAG:asset:NAME` or `TAG:milestone:MILESTONE` |
 | `project_policies` | Field name in the project API |
+
+To check the complete version history, include `merge_request_diff_versions`
+in the reviewed manifest. Build the count and digest from a separate CE
+inventory of each merge request and its version IDs. For example, the two
+lines for versions 84 and 87 of merge request 61 are `61:84` and `61:87`.
+Sort the lines as strings and terminate each with a newline. The audit checks
+the version set as a whole before verifying any member. Existing manifests
+without this relation still compare exported versions against the imported
+ones. They cannot detect a version omitted from both the export and its own
+ID list before the first import.
 
 An unknown record type is an error. `accepted` can explain only `skipped` and `unsupported` records and needs the exact count. `untracked` acknowledges export files that no importer reads.
 
@@ -621,6 +632,8 @@ When the capture lists project bundles, `plan-migration` unpacks them one at a t
 Create full SHA-1 bundles from the frozen source, with any object pools available when creating the bundles. Each bundle must pass `git fsck --strict` after unpacking into an empty repository. Supply a unique default branch for project HEAD. The coordinator blocks incremental bundles, private refs (including review-only refs), unsupported object formats and empty project bundles. Reconcile private history separately, without making private refs public. Use the standalone bare repository importer for empty projects. A wiki needs a single `main` branch and a snippet needs a single branch. Neither supports LFS.
 
 A capture with only storage archives can still produce an inventory plan. Before running the coordinator, repeat `plan-migration` with the actual project bundles and approve the new digest. Every `run-migration` invocation, including `--plan`, verifies those files and recomputes the repository graph before opening the target database. Older manifests without this graph require a new plan.
+
+If a project declares `merge_request_diff_versions`, the coordinator also checks the count and digest of the inline version IDs in `tree/merge_requests.ndjson` before opening the database. An empty inventory still needs the SHA-256 of empty input. Use the separate import and audit commands with `--external-diffs` for external versions.
 
 Use the formats described in the individual importer sections. If the manifest declares a supported type but lacks the required export, inspect `remaining` in the report. A missing companion file, an unexpected byte change or a conflicting target stops the run. Prepare a corrected snapshot and a new approved manifest on a clean target when the inputs must change.
 

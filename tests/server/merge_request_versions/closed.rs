@@ -90,6 +90,10 @@ fn source(dir: &Path) -> Value {
 }
 
 fn reconcile(db: &Postgres, dir: &Path, row: &Value) -> Value {
+    reconcile_versions(db, dir, row, None)
+}
+
+fn reconcile_versions(db: &Postgres, dir: &Path, row: &Value, versions: Option<&[&str]>) -> Value {
     let tree = dir.join("export");
     fs::create_dir_all(&tree).unwrap();
     fs::write(tree.join("merge_requests.ndjson"), format!("{row}\n")).unwrap();
@@ -99,13 +103,14 @@ fn reconcile(db: &Postgres, dir: &Path, row: &Value) -> Value {
     } else {
         "null"
     };
-    fs::write(
-        &manifest,
-        json!({"format_version":1,"projects":[{"source_project":8,
-            "relations":{"merge_requests":expected(&["61"]),"merge_request_state_events":expected(&[event_id])}}]})
-        .to_string(),
-    )
-    .unwrap();
+    let mut relations = json!({"merge_requests":expected(&["61"]),
+                               "merge_request_state_events":expected(&[event_id])});
+    if let Some(ids) = versions {
+        relations["merge_request_diff_versions"] = expected(ids);
+    }
+    let document =
+        json!({"format_version":1,"projects":[{"source_project":8,"relations":relations}]});
+    fs::write(&manifest, document.to_string()).unwrap();
     let result = db
         .forge()
         .args([
@@ -261,6 +266,18 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
         &omitted,
         "missing, duplicate or unordered inline diff versions",
     );
+    // The same export can lose both a diff and its index entry. Check an
+    // independent inventory even before the first import creates receipts.
+    let inventory = ["61:84", "61:87"];
+    let mut truncated = omitted.clone();
+    truncated["inline_diff_ids"] = json!([87]);
+    let result = reconcile_versions(&db, dir, &truncated, Some(&inventory));
+    assert!(result["problems"].as_array().unwrap().iter().any(|p| {
+        p["relation"] == "merge_request_diff_versions"
+            && p["problem"] == "record_count_differs"
+            && p["expected"] == 2
+            && p["actual"] == 1
+    }));
     let private_only = |reference: &str, version: i64| {
         let sha = git(&repo, &["rev-parse", reference]);
         git(&repo, &["update-ref", "refs/forge/private", &sha]);
@@ -276,6 +293,41 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     private_only("refs/heads/first-target", 84);
     private_only("refs/tags/first", 84);
     private_only("refs/tags/last", 87);
+    // The first head still exists as a Git object, but no ref retains it.
+    // A valid latest tag alone cannot justify importing either version.
+    let first = row["inline_diffs"][0]["head_commit_sha"].as_str().unwrap();
+    git(&repo, &["update-ref", "-d", "refs/tags/first", first]);
+    assert_eq!(git(&repo, &["cat-file", "-t", first]), "commit");
+    assert!(git(&repo, &["for-each-ref", "--contains", first]).is_empty());
+    assert_eq!(
+        git(&repo, &["rev-parse", "refs/tags/last"]),
+        row["inline_diffs"][1]["head_commit_sha"].as_str().unwrap()
+    );
+    reject(
+        &row,
+        "closed review diff version 84 is not reachable through project branches or tags",
+    );
+    let report = reconcile(&db, dir, &row);
+    assert_eq!(report["passed"], false);
+    for relation in ["merge_requests", "merge_request_state_events"] {
+        assert_eq!(
+            report["relations"][relation]["outcomes"],
+            json!({"absent":{"no_import_receipt":1}})
+        );
+    }
+    let counts = checked(Command::new("psql").args([
+        "-XAtq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        "SELECT (SELECT count(*) FROM reviews),
+                (SELECT count(*) FROM review_diff_versions),
+                (SELECT count(*) FROM gitlab_review_external_diffs)",
+    ]));
+    assert_eq!(counts, b"0|0|0\n");
+    git(&repo, &["update-ref", "refs/tags/first", first]);
+    assert_eq!(git(&repo, &["show-ref"]), refs);
     let event_sequence = || {
         checked(Command::new("psql").args([
             "-XAtq",
@@ -377,6 +429,19 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     reject(&row, "repository is busy");
     drop(writer);
     audit(&db, dir, &row, None);
+    let complete = reconcile_versions(&db, dir, &row, Some(&inventory));
+    assert_eq!(complete["passed"], true);
+    assert_eq!(
+        complete["relations"]["merge_request_diff_versions"]["outcomes"]["verified"]["matched"],
+        2
+    );
+    let wrong = reconcile_versions(&db, dir, &row, Some(&["62:84", "61:87"]));
+    assert_eq!(wrong["passed"], false);
+    assert_eq!(
+        wrong["problems"],
+        json!([{"relation":"merge_request_diff_versions",
+        "problem":"identities_differ","expected":2,"actual":2}])
+    );
     audit(&db, dir, &omitted, Some("invalid_inline_diff_history"));
     omitted["inline_diff_ids"] = json!([87]);
     reject(&omitted, "imported inline diff version set changed");
@@ -493,6 +558,10 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     let replay = checked(&mut import(&restored, &copy, &row));
     assert!(String::from_utf8_lossy(&replay).contains("0 inline diff versions imported"));
     audit(&restored, dir, &row, None);
+    assert_eq!(
+        reconcile_versions(&restored, dir, &row, Some(&inventory))["passed"],
+        true
+    );
     verify(&base);
     Api::new(&base, &owner).expect(
         "DELETE",

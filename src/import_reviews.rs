@@ -78,9 +78,9 @@ impl ReviewOptions {
 }
 
 #[derive(Deserialize)]
-struct Scope {
+pub(crate) struct Scope {
     id: Option<i64>,
-    target_project_id: Option<i64>,
+    pub(crate) target_project_id: Option<i64>,
 }
 #[derive(Deserialize)]
 struct Status {
