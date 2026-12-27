@@ -295,6 +295,44 @@ class Evidence(unittest.TestCase):
                     self.assertEqual(evidence["observed_ids"], [observed] if accepted else [])
                     self.assertEqual(self.rows[observed]["execution"]["ce"], "passed" if accepted else "unknown")
 
+    def catalog(self, *runs):
+        with tempfile.TemporaryDirectory() as output:
+            root = Path(output)
+            for name, suite in (("api", "api"), ("browser_ui", "browser")):
+                report = sample(self.plan, suite)
+                dry = {"examples": report["results"], "summary": report["summary"]}
+                metadata = [row | {"declared_tags": []} for row in report["results"]]
+                (root / f"{name}.json").write_text(json.dumps(dry))
+                (root / f"{name}.metadata.json").write_text(json.dumps(metadata))
+            args = SimpleNamespace(declarations=root, upstream=None, stock_settings=None,
+                                   native_report=[], output=root / "catalog.json")
+            for index, (side, suite, fields) in enumerate(runs):
+                path = root / f"report-{index}.json"
+                report = sample(self.plan, suite, side) | fields
+                report["rspec"] = [f'{len(report["examples"])} examples, 0 failures']
+                path.write_text(json.dumps(report))
+                args.native_report.append((side, path))
+            qa_catalog.main(args)
+            return json.loads(args.output.read_text())
+
+    def test_catalog_labels_ui_reports_independently_of_api_reports(self):
+        for fields, client in (({}, "browser unspecified"), ({"browserName": "firefox"}, "browser unspecified"),
+                               ({"browser": "chrome"}, "requested browser Chrome"),
+                               ({"browser": "firefox"}, "requested browser Firefox")):
+            with self.subTest(fields=fields):
+                data = self.catalog(("ce", "api", {}), ("ce", "browser", fields), ("forge", "browser", fields))
+                self.assertEqual(data["target_clients"]["browser_ui"], f"stock GitLab QA ({client})")
+                self.assertEqual(data["counts"]["execution_passed"], {"ce": 3, "forge": 1})
+                self.assertNotIn("requested_browser", data["native_runs"][0])
+                for run in data["native_runs"][1:]:
+                    self.assertEqual(run["requested_browser"], fields.get("browser"))
+                    self.assertNotIn("browserName", run)
+
+    def test_catalog_rejects_mixed_or_invalid_browser_reports(self):
+        for fields in ({}, {"browser": "chrome"}, {"browser": None}, {"browser": "other"}, {"browser": ["firefox"]}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "browser"):
+                self.catalog(("ce", "browser", {"browser": "firefox"}), ("forge", "browser", fields))
+
     def test_unrecognized_fixture_or_wrong_candidate_does_not_pass(self):
         candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64}
         data = {"ce_upstream": PIN, "forge_binary_sha256": candidate["binary_sha256"],

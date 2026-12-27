@@ -13,6 +13,11 @@ from run import PIN
 
 SUITE = "bin/qa Test::Instance::All"
 DIRECTORIES = ("api", "browser_ui")
+BROWSER_CLIENTS = {
+    "chrome": "stock GitLab QA (requested browser Chrome)",
+    "firefox": "stock GitLab QA (requested browser Firefox)",
+    None: "stock GitLab QA (browser unspecified)",
+}
 SELECTION_FILTERS = {
     "orchestrated": "The instance runner excludes the orchestrated tag by default",
     "geo": "The instance runner excludes the geo tag outside Geo environments",
@@ -196,6 +201,8 @@ def record_execution(rows, reports):
             raise ValueError(f"Expected a pinned native CE or Forge run in {path}")
         if report.get("target", target) != target:
             raise ValueError(f"QA target does not match {target} in {path}")
+        if "browser" in report and report["browser"] not in ("chrome", "firefox"):
+            raise ValueError("Invalid QA browser")
         mode = "upstream_qa_with_preload" if report.get("setup") else report.get("mode", "upstream_qa")
         summaries = report["rspec"]
         summary = EXAMPLES.fullmatch(summaries[-1]) if summaries else None
@@ -241,7 +248,6 @@ def record_execution(rows, reports):
                 if credit in credited:
                     raise ValueError(f"Duplicate QA credit for {target} {example_id}")
                 credited.add(credit)
-                rows[example_id]["execution"][target] = "passed"
         evidence.append({
             "target": target, "report_target_label": report.get("target"), "report_sha256": digest,
             "mode": mode, "setup": report.get("setup"),
@@ -250,6 +256,12 @@ def record_execution(rows, reports):
             "exit": report["exit"], "rspec_summary": summaries, "observed_ids": sorted(observed),
             "ambiguous_or_unmatched": sorted(unresolved), "all_observed_passed": asserted_pass,
         })
+        if any(spec.removeprefix("./").startswith("qa/specs/features/browser_ui/") for spec in report.get("specs", ())):
+            evidence[-1]["requested_browser"] = report.get("browser")
+    if len({run["requested_browser"] for run in evidence if "requested_browser" in run}) > 1:
+        raise ValueError("Mixed QA browser reports")
+    for target, example_id in credited:
+        rows[example_id]["execution"][target] = "passed"
     return evidence
 
 
@@ -267,9 +279,10 @@ def main(args):
     services = LAB_SERVICES | settings.get("lab_services", {})
     rows, sources = examples(args.declarations, settings.get("feature_flags", {}), services, args.upstream)
     evidence = record_execution(rows, args.native_report or ())
+    browser = next((run["requested_browser"] for run in evidence if "requested_browser" in run), None)
     result = {
         "upstream": PIN, "stock_settings_sha256": settings_hash,
-        "target_clients": {"api": "stock GitLab QA API and Git clients", "browser_ui": "stock GitLab QA Chromium and ChromeDriver"},
+        "target_clients": {"api": "stock GitLab QA API and Git clients", "browser_ui": BROWSER_CLIENTS[browser]},
         "lab_services": services, "service_verification": SERVICE_VERIFICATION,
         "declared_flag_observation": settings.get("flag_observation"),
         "service_source": settings.get("service_source"),
