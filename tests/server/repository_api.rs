@@ -211,6 +211,27 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
         get(&base, next_page(&base, &headers), &reader)[0]["name"],
         first[0]["name"]
     );
+    for page in ["1", "2"] {
+        let path = format!("{repo}/commits?ref_name=topic&path=README.md&per_page=1&page={page}");
+        let (status, headers, body) =
+            request_with_headers(&base, &path, &reader_auth, &headers_file);
+        assert_eq!(status, 200);
+        let commits: Value = serde_json::from_str(&body).unwrap();
+        if page == "1" {
+            assert_eq!(commits[0]["id"], head);
+        } else {
+            assert_eq!(commits, json!([]));
+        }
+        assert_eq!(header_value(&headers, "X-Page"), Some(page));
+        assert_eq!(header_value(&headers, "X-Per-Page"), Some("1"));
+        assert_eq!(header_value(&headers, "X-Total"), None);
+        assert_eq!(header_value(&headers, "X-Total-Pages"), None);
+        assert!(
+            !header_value(&headers, "Link")
+                .unwrap_or_default()
+                .contains("rel=\"last\"")
+        );
+    }
     let main = get(&base, &format!("{repo}/branches/main"), &reader);
     assert_eq!(main["default"], true);
     assert_eq!(main["merged"], false);
