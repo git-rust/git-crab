@@ -257,8 +257,15 @@ impl Issue {
         }
         let stats: Vec<PageStats> = sqlx::query_as(
             "SELECT i.time_estimate, spent.total_time_spent, spent.count,
-               (SELECT count(*) FROM merge_closing_links l JOIN reviews r ON r.id=l.review_id
-                WHERE l.issue_id=i.id AND r.project_id=i.project_id
+               (SELECT count(*) FROM (
+                    SELECT l.review_id FROM merge_closing_links l WHERE l.issue_id=i.id
+                    UNION
+                    SELECT c.review_id FROM review_closing_candidates c
+                    WHERE c.issue_id=i.id AND forge_repository_code_readable(i.project_id,$2)
+                      AND NOT EXISTS (SELECT FROM review_activity a
+                                      WHERE a.review_id=c.review_id AND a.action='accepted')
+                ) links JOIN reviews r ON r.id=links.review_id
+                WHERE r.project_id=i.project_id
                   AND forge_merge_requests_available(r.project_id,$2)
                   AND ($2<>'' OR EXISTS (
                       SELECT FROM projects p WHERE p.id=r.project_id AND p.ready
