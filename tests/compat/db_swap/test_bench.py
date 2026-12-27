@@ -306,11 +306,21 @@ class Regression(unittest.TestCase):
         complete["runs"]["C"]["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
         self.assertTrue(regression.compare_runs(complete, complete)["verified"])
         # Older summaries could set passed despite an incomplete or failed Phase C diagnostic.
-        legacy = copy.deepcopy(complete)
-        legacy["runs"]["C"]["probes"]["write"] = ["probe error"]
-        self.assertFalse(regression.compare_runs(complete, legacy)["verified"])
-        del legacy["runs"]["C"]["probes"]
-        self.assertFalse(regression.compare_runs(complete, legacy)["verified"])
+        for probes in (None, {"read": ["transaction completed"], "write": ["probe error"]},
+                       {"read": ["SQLSTATE 42703"], "write": ["transaction completed"]}):
+            legacy = copy.deepcopy(complete)
+            if probes is None:
+                del legacy["runs"]["C"]["probes"]
+            else:
+                legacy["runs"]["C"]["probes"] = probes
+            for before, after in ((legacy, complete), (complete, legacy), (legacy, legacy)):
+                with self.subTest(probes=probes, baseline=before is legacy, candidate=after is legacy):
+                    report = regression.compare_runs(before, after)
+                    self.assertFalse(report["verified"])
+                    self.assertFalse(report["phases"]["replay"]["comparable"])
+                    self.assertIsNone(report["metrics"]["C"])
+                    self.assertTrue(report["phases"]["seed"]["comparable"])
+                    self.assertIsNotNone(report["metrics"]["rust"])
         for field, value in (("samples", -4), ("samples", 6), ("samples", True), ("samples", 4.0),
                              ("failures", False), ("scope", " "), ("rps", -1), ("rps", "5"), ("p95_ms", True),
                              ("p99_ms", float("nan")), ("rps", float("inf")), ("rps", 10**400), ("mean_mib", 6),
