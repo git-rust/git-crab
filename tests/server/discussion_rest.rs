@@ -39,6 +39,10 @@ fn merged_at_is_explicit_and_survives_repeated_reads() {
         for (event, state) in [("close", "closed"), ("reopen", "opened")] {
             unmerged(&owner.put(&path, json!({"state_event":event})), state);
             unmerged(&owner.get(&path), state);
+            let rows = reader.get(&list);
+            assert_eq!(rows[0]["id"], mr["id"]);
+            assert_eq!(rows[0]["state"], state);
+            assert_eq!(rows[0].get("merged_at"), Some(&Value::Null), "{state}");
         }
         let merged = owner.put(&format!("{path}/merge"), json!({"sha":commit["id"]}));
         assert_eq!(merged["state"], "merged");
@@ -98,6 +102,9 @@ fn native_merge_user_is_the_actor_who_accepted_the_request() {
         for (event, state) in [("close", "closed"), ("reopen", "opened")] {
             pending(&owner.put(&path, json!({"state_event":event})), state);
             pending(&developer.get(&path), state);
+            let rows = developer.get(&list);
+            assert_eq!(rows[0]["id"], mr["id"]);
+            pending(&rows[0], state);
         }
         let merged = owner.put(&format!("{path}/merge"), json!({"sha":commit["id"]}));
         for row in [
@@ -753,7 +760,10 @@ fn project_merge_request_simple_view_has_only_the_ce_fields() {
         let simple = format!("{list}?view=simple");
         outsider.expect("GET", &simple, None, 404);
         let full = api.get(&list);
-        assert_eq!(full[0]["id"], api.get(&mr)["id"]);
+        let detail = api.get(&mr);
+        assert_eq!(full[0]["id"], detail["id"]);
+        assert_eq!(detail.get("discussion_locked"), Some(&Value::Null));
+        assert_eq!(full[0].get("discussion_locked"), Some(&Value::Null));
         assert!(full[0].get("author").is_some());
         let keys = [
             "id",
@@ -1812,6 +1822,53 @@ fn issue_and_merge_request_progress_tracks_description_tasks() {
                 assert_eq!(rows[0]["id"], changed["id"]);
                 assert_eq!(rows[0]["task_completion_status"], expected);
             }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn unscheduled_native_mr_has_explicit_null_merge_after_except_in_simple_view() {
+    with_project(|owner, reader, project| {
+        let commit = owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Review guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let detail = reader.get(&path);
+        let closed = owner.put(&path, json!({"state_event":"close"}));
+        let reopened = owner.put(&path, json!({"state_event":"reopen"}));
+        let again = owner.get(&path);
+        assert!(again["prepared_at"].is_string());
+        assert_eq!(again["diff_refs"]["head_sha"], commit["id"]);
+
+        let rows = reader.get(&list);
+        let simple = reader.get(&format!("{list}?view=simple"));
+        assert_eq!(simple[0]["id"], mr["id"]);
+        assert!(simple[0].get("merge_after").is_none());
+        for (stage, row) in [
+            ("create", &mr),
+            ("reporter", &detail),
+            ("close", &closed),
+            ("reopen", &reopened),
+            ("reload", &again),
+            ("list", &rows[0]),
+        ] {
+            assert_eq!(row["id"], mr["id"], "{stage}");
+            assert_eq!(row.get("merge_after"), Some(&Value::Null), "{stage}");
         }
     });
 }
