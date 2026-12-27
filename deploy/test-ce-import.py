@@ -516,9 +516,11 @@ class ReviewSource(unittest.TestCase):
         times = dict(created_at=stamp, updated_at=stamp)
         base, head = "a" * 40, "b" * 40
         address = "d" * 40
-        versions = [dict(id=i, base_commit_sha=base, head_commit_sha=sha, start_commit_sha=base,
-                         patch_id_sha=str(i) * 64, files=[{"diff": "+" + str(i)}], commits=[sha], created_at=stamp)
-                    for i, sha in [(1, "c" * 40), (2, head)]]
+        fields = [dict(id=i, state="collected", real_size="1", created_at=stamp, patch_id_sha=str(i) * 64,
+                       base_commit_sha=base, head_commit_sha=sha, start_commit_sha=base)
+                  for i, sha in [(1, "c" * 40), (2, head)]]
+        versions = [item | dict(files=[{"diff": "+" + str(item["id"])}], commits=[item["head_commit_sha"]])
+                    for item in fields]
         notes = [times | dict(discussion_id=address, note=text, position=reviews.line_position(base, head))
                  for text in reviews.COMMENTS]
         source = times | dict(title="Review", iid=7, merge_request_diff={"head_commit_sha": head},
@@ -531,13 +533,14 @@ class ReviewSource(unittest.TestCase):
             times | dict(id=i + 10, author={"username": username}, body=notes[i]["note"],
                          position=notes[i]["position"], resolved=True, resolved_by={"username": "owner"})
             for i, username in enumerate(("owner", "rollbackpeer"))])
-        details = [item | dict(merge_request_id=14, diffs=item["files"], commits=[{"id": item["head_commit_sha"]}])
-                   for item in versions]
+        summaries = [item | dict(merge_request_id=14) for item in fields]
+        details = [summary | dict(diffs=item["files"], commits=[{"id": item["head_commit_sha"]}])
+                   for summary, item in zip(summaries, versions, strict=True)]
         votes = [dict(user={"id": 15, "username": "owner"}, approved_at=stamp)]
         status = dict(approved=True, user_has_approved=True, user_can_approve=False, approved_by=votes)
         event = dict(id=51, user={"id": 15}, created_at=stamp, state="closed", resource_id=14,
                      resource_type="MergeRequest", source_commit=None, source_merge_request_id=None)
-        replies = [mr, [{"id": 2}, {"id": 1}], *details, thread, [thread], votes, status, [event], event]
+        replies = [mr, summaries[::-1], *details, thread, [thread], votes, status, [event], event]
 
         def check(data):
             with patch("ce_package_import.api", side_effect=data):
@@ -555,13 +558,23 @@ class ReviewSource(unittest.TestCase):
                 check(replies[:-2] + [[event | change], event | change])
         with self.assertRaises(ValueError):
             check(replies[:-1] + [event | {"id": 52}])
+        for key, value in (("head_commit_sha", base), ("merge_request_id", 15), ("patch_id_sha", None)):
+            changed = deepcopy(replies)
+            changed[1][0][key] = value
+            with self.subTest(summary=key), self.assertRaises(ValueError):
+                check(changed)
+        for key, value in (("state", "empty"), ("real_size", "2")):
+            changed = deepcopy(replies)
+            changed[1][0][key] = changed[3][key] = value
+            with self.subTest(version=key), self.assertRaises(ValueError):
+                check(changed)
         for listing in ([], [thread, thread], [thread | {"resolved": False}]):
             changed = deepcopy(replies)
             changed[5] = listing
             with self.subTest(count=len(listing)), self.assertRaises(ValueError):
                 check(changed)
         for index, key, value in [(0, "sha", base), (0, "closed_by", {"id": 16}),
-                                  (2, "diffs", []), (3, "merge_request_id", 15),
+                                  (2, "diffs", []), (2, "id", 2), (3, "merge_request_id", 15),
                                   (4, "resolvable", False), (4, "resolved", False),
                                   (4, "notes", thread["notes"][::-1]), (0, "has_imported_approvals", False),
                                   (7, "user_can_approve", True), (7, "user_has_approved", False), (7, "approved_by", [])]:
