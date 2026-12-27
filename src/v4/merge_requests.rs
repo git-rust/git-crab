@@ -1387,6 +1387,14 @@ async fn list_items(
                 body["squash"] = json!(squashed);
                 body["squash_on_merge"] = json!(squashed);
             }
+            if row.native_opened
+                && !row.historical
+                && !row.auto_merge_enabled()
+                && matches!(state, "opened" | "closed")
+            {
+                body["merge_user"] = Value::Null;
+                body["merged_by"] = Value::Null;
+            }
             body
         })
         .collect())
