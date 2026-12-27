@@ -185,7 +185,9 @@ def summary(report, bound, planned, measured, rollback=None, access=None, *, cap
     if not isinstance(report["failures"], list):
         raise ValueError("invalid evaluator failure list")
     budgets = {key: budget_status(report["budgets"][key]) for key in ROUNDS}
-    timing = recovery(report, rollback)
+    # Timings and rollback ledgers require both transfers and both workload rounds.
+    completed = "blocked" not in modes.values() and "skipped" not in budgets.values()
+    timing = recovery(report, rollback if completed else None)
     decisions = effective_access(bound, access)
     checks = {
         "direct_boot": all(mode == "direct" for mode in modes.values()),

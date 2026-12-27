@@ -576,7 +576,10 @@ recovery unverified. Keep the write identifiers private.
 Read `e8.transfer_modes` for each direction (`direct`, `converted` or
 `blocked`). The `blocked_transfers` count refers to directions. The
 `budgets` entries distinguish a skipped round from a failed or passed
-budget. The evaluator's `failure_count` includes errors outside the
+budget. A blocked transfer or a skipped round leaves recovery unverified
+even if the receipt still includes rollback ledgers. A measured budget
+miss alone preserves the observed times.
+The evaluator's `failure_count` includes errors outside the
 contract inventory. Keep the error messages private. If the command
 rejects the evidence with exit 2, the summary retains the version, scope
 and rejection reason without claiming any measurements.

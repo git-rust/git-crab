@@ -267,6 +267,27 @@ class Evidence(unittest.TestCase):
             self.assertEqual(result["e8"]["failure_count"], 2)
             self.assertNotIn("private", json.dumps(result))
 
+    def test_blocked_transfer_or_skipped_round_cannot_credit_a_rollback(self):
+        self.attach_capacity()
+        # A measured budget miss leaves the recovery observations usable.
+        self.report.update(passed=False, failures=["resource budget"])
+        self.report["budgets"]["B"] = {"passed": False, "misses": ["B.load.cpu_ms"]}
+        for mode in ("direct", "converted"):
+            modes = self.report["transfer_modes"] = dict.fromkeys(candidate.capacity.DIRECTIONS, mode)
+            self.assertTrue(self.evaluate_receipt()["checks"]["recovery"])
+            # Keep the prior timings and both complete ledgers to isolate
+            # the transfer or round that makes them inapplicable.
+            for key in (*modes, "A", "B"):
+                if key in modes:
+                    section, change = modes, "blocked"
+                else:
+                    section, change = self.report["budgets"], {"passed": False, "skipped": True}
+                with self.subTest(mode=mode, key=key), patch.dict(section, {key: change}):
+                    result = self.evaluate_receipt()
+                    self.assertEqual(result["verdict"], "NO-GO")
+                    self.assertFalse(result["checks"]["recovery"])
+                    self.assertEqual(result["recovery"], {"downtime": "unverified"})
+
     def test_unrecognized_evaluator_data_cannot_enter_the_summary(self):
         for section, change in [(self.report["transfer_modes"], {"ce_to_forge": "private detail"}),
                                 (self.report, {"failures": "private detail"})]:
