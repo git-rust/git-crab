@@ -257,8 +257,10 @@ impl Source {
                             "secure_files"
                         } else if path.contains("/generic-files/") || path.contains("/npm-files/") {
                             "packages"
-                        } else if path.contains("/ci-history-files/") {
+                        } else if path.ends_with("/ci-history-files/6.bin") {
                             "ci_traces"
+                        } else if path.contains("/ci-history-files/") {
+                            "ci_artifacts"
                         } else if path.contains("/lfs/") {
                             "lfs"
                         } else {
