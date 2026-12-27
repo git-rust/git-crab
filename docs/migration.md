@@ -524,6 +524,21 @@ branches or publish private refs to make a review pass these checks.
 
 A plain export with neither a diff inventory nor a latest diff ID cannot establish the complete version history. Obtain those details independently from the approved snapshot. The migration runner cannot stage a separate external diff manifest. Use the standalone commands for those projects.
 
+To inventory review versions independently, run the following on the same
+frozen CE 19.6.2 snapshot as the export. Use a read-only connection to the
+source and the numeric ID of the project that receives the merge requests.
+
+```sh
+psql -XqAt -v project_id=42 -f scripts/export-review-versions.sql
+```
+
+The result contains the count and SHA-256 of the sorted `MR_ID:VERSION_ID`
+lines, including externally stored versions and incoming fork reviews.
+Temporary merge-head diffs are excluded. A missing project, unknown diff
+type or inconsistent parent makes the command fail before printing a result.
+An empty project returns zero and the digest of empty input. The count
+does not establish that the commits or external files are recoverable.
+
 ### Check that nothing was lost
 
 Importers skip records outside the project and records that GitCrab cannot represent, then exit successfully. `audit-project-export` without further options reports counts and also succeeds. Add `--manifest` to require an exact match between the reviewed source, the import receipts and the live rows. The command then exits nonzero on any difference that the manifest does not explain.
