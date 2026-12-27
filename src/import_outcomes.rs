@@ -23,6 +23,7 @@ pub(crate) enum Object {
     MergeRequestNotes,
     MergeRequestLinks,
     MergeRequestApprovals,
+    MergeRequestStateEvents,
     Releases,
     ReleaseLinks,
     ProjectMembers,

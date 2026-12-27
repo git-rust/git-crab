@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Record types that `audit-project-export --manifest` can compare one by one.
-const RECONCILED: [&str; 14] = [
+const RECONCILED: [&str; 15] = [
     "issue_links",
     "issue_notes",
     "issue_state_events",
@@ -28,6 +28,7 @@ const RECONCILED: [&str; 14] = [
     "merge_request_approvals",
     "merge_request_links",
     "merge_request_notes",
+    "merge_request_state_events",
     "merge_requests",
     "milestones",
     "project_members",

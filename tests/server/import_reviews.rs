@@ -161,6 +161,10 @@ fn imports_live_reviews_for_exact_branch_history_with_lock_retries_and_restore()
             "id": 87,
             "iid": 15,
             "title": "Fix regression",
+            "resource_state_events": (["closed", "reopened"].map(|state| json!({
+                "user_id": 20, "state": state, "created_at": time0, "source_commit": null,
+                "close_after_error_tracking_resolve": false, "close_auto_resolve_prometheus_alert": false
+            }))),
             "squash": true,
             "draft": true,
             "assignee_id": 20,
@@ -484,6 +488,13 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
         log.contains("1 merge requests imported") && log.contains("8 unsupported requests, 2 notes")
     };
     assert!(imported(&first) || imported(&second));
+    for report in [&first, &second] {
+        assert!(report.contains("2 merge request state events skipped"));
+    }
+    assert_eq!(
+        api.get(&format!("{scope}/merge_requests/15/resource_state_events")),
+        json!([])
+    );
     assert!(
         first.contains("0 merge requests imported, 1 previously imported")
             || second.contains("0 merge requests imported, 1 previously imported")

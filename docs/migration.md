@@ -552,6 +552,7 @@ jq -r .id tree/project/issues.ndjson | LC_ALL=C sort | sha256sum
 | `issue_notes`, `merge_request_notes`, `issue_state_events` | Source ID, or `null` if the export omits it |
 | `issue_links`, `merge_request_links` | `ISSUE:label:LABEL` or `ISSUE:milestone:MILESTONE` with source IDs |
 | `merge_request_approvals` | `MERGE_REQUEST:user:USER` with source IDs |
+| `merge_request_state_events` | Source event ID, or `null` for the standard CE export |
 | `releases` | Tag |
 | `release_links` | `TAG:asset:NAME` or `TAG:milestone:MILESTONE` |
 | `project_policies` | Field name in the project API |
@@ -873,7 +874,30 @@ source branch exists. The Git bundle includes only those tags and
 head. The check matches the SQL approval to the project, MR and final
 patch and compares the reviewer and timestamp with both CE readers.
 After source cleanup a fresh GitCrab cluster imports the repository,
-closed MR, both versions, resolved discussion and historical approval.
+closed MR, both versions, resolved discussion, historical approval and
+the manual closure event. Both readers compare the closing account,
+event list and event detail against the private audit identity map.
+The event time and the closure metric keep their original timestamps.
+
+The CE 19.6.2 project export omits the state event ID, parent IDs and
+source MR ID. GitCrab keeps the MR and reports each such event as
+`unsupported` with reason `incomplete_provenance`. The metric alone
+cannot identify a verified event. A strict audit requires an explicit
+exception for the exact number of omitted events.
+
+To preserve one manual close of a same-project MR, supply a
+`resource_state_events` entry
+from the same snapshot as `metrics.latest_closed_by_id` and
+`metrics.latest_closed_at`. Keep the original `id`, `merge_request_id`,
+`user_id`, `created_at` and `state` (`closed`). The actor must match the
+metric. Supply explicit nulls for `issue_id`, `source_commit` and
+`source_merge_request_id`. Both `close_after_error_tracking_resolve` and
+`close_auto_resolve_prometheus_alert` must be false. Include its source ID under
+`merge_request_state_events` in the strict manifest. An older archive
+without this evidence leaves attribution unknown. An unchanged archive
+can receive the missing proof once. Conflicting evidence, multiple events
+and replays after local event deletion stop the import.
+
 The check uses the REST positions only when the original and current
 SQL position columns match. It rejects a missing version in the strict
 audit while the MR is still present. The author and reviewer read the

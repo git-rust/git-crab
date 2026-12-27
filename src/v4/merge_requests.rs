@@ -247,7 +247,12 @@ impl Row {
         )
         .await
     }
-    async fn latest_closer(&self, app: &App, anonymous: bool) -> WebResult<Value> {
+    async fn latest_closer(
+        &self,
+        app: &App,
+        anonymous: bool,
+        imported_event: Option<i64>,
+    ) -> WebResult<Value> {
         // The last state event, not the last close, determines whether the actor still applies.
         type Actor = (i64, String, String, Option<String>, bool, bool);
         let actor: Option<Actor> = sqlx::query_as(&format!(
@@ -256,12 +261,14 @@ impl Row {
                     {} AS public_email,u.blocked,
                     coalesce(u.login_locked_until>statement_timestamp(),false)
              FROM (SELECT author,action FROM resource_events
-                   WHERE review_id=$1 AND kind='state' ORDER BY id DESC LIMIT 1) e
+                   WHERE review_id=$1 AND kind='state' AND ($3::bigint IS NULL OR id=$3)
+                   ORDER BY id DESC LIMIT 1) e
              JOIN accounts u ON u.username=e.author WHERE e.action='closed'",
             super::profiles::PUBLIC_EMAIL
         ))
         .bind(self.api_id)
         .bind(anonymous)
+        .bind(imported_event)
         .fetch_optional(&app.db)
         .await
         .map_err(internal)?;
@@ -301,9 +308,14 @@ impl Row {
         );
         self.add_references(&mut body, project, None);
         body["author"]["bot"] = json!(self.author_bot);
-        if self.native_opened && status.archive.is_none() {
+        let imported_event = status
+            .archive
+            .as_ref()
+            .and_then(|history| history.closure_event_id);
+        if (self.native_opened && status.archive.is_none()) || imported_event.is_some() {
             body["closed_by"] = if status.state == "closed" {
-                self.latest_closer(app, repo.actor.is_empty()).await?
+                self.latest_closer(app, repo.actor.is_empty(), imported_event)
+                    .await?
             } else {
                 Value::Null
             };

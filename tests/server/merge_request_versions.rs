@@ -307,7 +307,11 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     assert_eq!(discussion["resolved"], true);
     assert_eq!(discussion["notes"][0]["position"], position);
     assert_eq!(discussion["notes"][0]["resolved"], true);
-    let approval = get(&format!("{project}/merge_requests/3/imported_approvals"));
+    let review = format!("{project}/merge_requests/3");
+    let votes = format!("{review}/imported_approvals");
+    let current_votes = format!("{review}/approvals");
+    let approve = format!("{review}/approve");
+    let approval = get(&votes);
     assert_eq!(approval[0]["user"]["username"], "reviewer");
     assert_eq!(approval[0]["approved_at"], date);
     let list = get(&versions);
@@ -353,6 +357,18 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         collision["inline_diffs"][index]["merge_request_id"] = json!(62);
     }
     reject(&collision);
+    // The exported vote records who approved in CE. A fresh vote is
+    // required for the currently checked out GitCrab revision.
+    let client = Api::new(&base, &reviewer);
+    let before = client.get(&current_votes);
+    assert_eq!(before["approved"], false);
+    assert_eq!(before["user_has_approved"], false);
+    let active = client.post(&approve, json!({"sha":head}));
+    assert_eq!(active["approved"], true);
+    assert_eq!(active["user_has_approved"], true);
+    assert_eq!(active["approved_by"][0]["user"]["id"], reviewer_id);
+    assert_eq!(get(&current_votes)["user_has_approved"], false);
+    assert_eq!(client.get(&votes), approval);
     let (status, body) = request(
         &base,
         &format!("{project}/repository/files/next.txt"),
@@ -370,14 +386,10 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     });
     assert!(pushed[0]["id"].as_i64().unwrap() > 87);
     assert_ne!(pushed[0]["head_commit_sha"], head);
-    assert_eq!(
-        get(&format!("{project}/merge_requests/3/imported_approvals")),
-        approval
-    );
-    assert_eq!(
-        get(&format!("{project}/merge_requests/3/approvals"))["approved"],
-        false
-    );
+    client.expect("POST", &approve, Some(json!({"sha":head})), 409);
+    assert_eq!(client.get(&votes), approval);
+    assert_eq!(client.get(&current_votes)["approved_by"], json!([]));
+    assert_eq!(get(&current_votes)["approved"], false);
     assert_eq!(pushed[1], list[0]);
     assert_eq!(pushed[2], list[1]);
     checked(import(&row).arg("--inline-diffs"));
@@ -481,9 +493,7 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             .iter()
             .any(|d| d["new_path"] == "next.txt")
     );
-    let review = format!("{project}/merge_requests/3");
     let comments = format!("{review}/discussions/{thread}");
-    let votes = format!("{review}/imported_approvals");
     let external = format!("{project}/merge_requests/4/versions/99");
     let verify = |base: &str| {
         for actor in [&owner, &reviewer] {
@@ -535,7 +545,7 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             assert_eq!(note["resolved"], true);
             assert_eq!(note["resolved_by"]["username"], "owner");
             assert_eq!(api.get(&votes), approval);
-            let current = api.get(&format!("{review}/approvals"));
+            let current = api.get(&current_votes);
             assert_eq!(current["approved"], false);
             assert_eq!(current["approved_by"], json!([]));
             assert_eq!(current["user_has_approved"], false);
@@ -544,6 +554,7 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             &review,
             &comments,
             &votes,
+            &current_votes,
             &versions,
             &first_detail,
             &detail,

@@ -282,6 +282,30 @@ fn accepts_only_losses_that_the_strict_audit_can_explain() {
 }
 
 #[test]
+fn requires_identities_for_merge_request_state_events() {
+    let mut snapshot = Snapshot::with_projects(1);
+    let key = "merge_request_state_events";
+    snapshot.inventory.last_mut().unwrap()["records"][key] = json!(2);
+    assert_eq!(snapshot.blocked(), ["relation_without_identities"]);
+
+    // One enriched event and one omitted identity in the ordinary CE export.
+    let project = snapshot.inventory.last_mut().unwrap();
+    project["records"].as_object_mut().unwrap().remove(key);
+    project["relations"]["merge_requests"] =
+        json!({"records": 2, "identities_sha256": sha256(b"61\n62\n")});
+    let events = json!({
+        "records": 2,
+        "identities_sha256": sha256(b"93\nnull\n"),
+        "accepted": [{"action": "unsupported", "reason": "incomplete_provenance", "count": 1}]
+    });
+    project["relations"][key] = events.clone();
+    let (_, manifest) = snapshot.accepted("events.json");
+    let manifest: Value = serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(manifest["projects"][0]["relations"][key], events);
+    assert_eq!(manifest["projects"][0]["support"][key], "supported");
+}
+
+#[test]
 fn blocks_mixed_damaged_and_foreign_snapshots() {
     let snapshot = Snapshot::with_projects(1);
     fs::write(

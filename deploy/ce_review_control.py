@@ -20,6 +20,7 @@ def prepare(row, event, thread):
     """Use the verified CE metrics and positions only for this same-project fixture."""
     require(row["source_project_id"] == row["target_project_id"] and row["state_id"] == 2
             and event["merge_request_id"] == row["id"] and event["state"] == "closed"
+            and event["id"] > 0 and event["latest_closed_by_id"] == event["user_id"] > 0
             and event["latest_closed_at"] and event["merged_at"] is None
             and len(row["inline_diffs"]) == len(row["notes"]) == 2
             and row["inline_diff_ids"] == [v["id"] for v in row["inline_diffs"]])
@@ -39,8 +40,12 @@ def prepare(row, event, thread):
         if resolved.tzinfo is None:
             resolved = resolved.replace(tzinfo=timezone.utc)
         notes.append(raw | dict(position=position, original_position=position, resolved_at=resolved.isoformat()))
-    metrics = {key: event[key] for key in ("latest_closed_at", "merged_at")}
-    return row | dict(state="closed", merge_request_diff=refs, metrics=metrics, notes=notes)
+    metrics = {key: event[key] for key in ("latest_closed_at", "latest_closed_by_id", "merged_at")}
+    closure = {key: event[key] for key in ("id", "merge_request_id", "issue_id", "user_id", "created_at", "state",
+                                          "source_commit", "source_merge_request_id",
+                                          "close_after_error_tracking_resolve", "close_auto_resolve_prometheus_alert")}
+    return row | dict(state="closed", merge_request_diff=refs, metrics=metrics, notes=notes,
+                      resource_state_events=[closure])
 
 
 def inventory(ids):
@@ -50,14 +55,15 @@ def inventory(ids):
 
 def check_receipts(row, observed, receipts):
     """Bind the REST IDs to the original CE identities, including the vote's parent."""
-    review, notes = observed
-    require(all(type(identifier) is int and identifier > 0 for identifier in (review, *notes)))
+    review, notes, event = observed
+    require(all(type(identifier) is int and identifier > 0 for identifier in (review, *notes, event)))
     parent = {"id": str(review), "iid": row["iid"]}
     vote = f"{row['id']}:user:{row['approvals'][0]['user_id']}"
     expected = {("merge_requests", str(row["id"])): parent, ("merge_request_approvals", vote): parent}
     for saved, actual in zip(row["notes"], notes, strict=True):
         expected["merge_request_notes", str(saved["id"])] = {"id": str(actual)}
-    require(len(receipts) == len(expected) == 4)
+    expected["merge_request_state_events", str(row["resource_state_events"][0]["id"])] = {"id": str(event)}
+    require(len(receipts) == len(expected) == 5)
     for receipt in receipts:
         target = expected.pop((receipt.get("object"), receipt.get("source_id")), None)
         require(target is not None and receipt.get("action") == "verified" and receipt.get("target") == target)
@@ -124,7 +130,17 @@ def observe(base, token, scope, row, reviewer_id, *, reviewer):
             and status["approved_by"] == history and vote["user"]["id"] == reviewer_id
             and vote["user"]["username"] == "owner"
             and datetime.fromisoformat(vote["approved_at"]) == datetime.fromisoformat(row["approvals"][0]["created_at"]))
-    return (review["id"], ids), paths
+    events = path + "/resource_state_events"
+    closure, = api(base, token, events)
+    source, = row["resource_state_events"]
+    require(closure["state"] == "closed" and closure["resource_type"] == "MergeRequest"
+            and closure["resource_id"] == review["id"]
+            and closure["user"]["id"] == review["closed_by"]["id"] == reviewer_id
+            and closure["source_commit"] is None and closure["source_merge_request_id"] is None
+            and datetime.fromisoformat(closure["created_at"]) == datetime.fromisoformat(source["created_at"]))
+    paths.extend([events, events + f"/{closure['id']}"])
+    require(api(base, token, paths[-1]) == closure)
+    return (review["id"], ids, closure["id"]), paths
 
 
 def target(directory, env, binary):
@@ -144,6 +160,7 @@ def target(directory, env, binary):
     tree.mkdir()
     manifest = directory / "review-manifest.json"
     relations = {"merge_requests": inventory([row["id"]]),
+                 "merge_request_state_events": inventory([row["resource_state_events"][0]["id"]]),
                  "merge_request_notes": inventory([n["id"] for n in row["notes"]]),
                  "merge_request_approvals": inventory([f"{row['id']}:user:{row['approvals'][0]['user_id']}"])}
     manifest.write_text(json.dumps({"format_version": 1,
@@ -212,4 +229,4 @@ def target(directory, env, binary):
                 cli("backup", "--repos", repos, "--destination", backup)
     return {"projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
             "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
-            "missing_version_rejected": True}
+            "manual_closure_events": 1, "missing_version_rejected": True}

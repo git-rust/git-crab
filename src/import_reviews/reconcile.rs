@@ -23,6 +23,7 @@ pub(crate) const OBJECTS: &[Object] = &[
     Object::MergeRequestNotes,
     Object::MergeRequestLinks,
     Object::MergeRequestApprovals,
+    Object::MergeRequestStateEvents,
 ];
 
 #[derive(sqlx::FromRow)]
@@ -36,6 +37,11 @@ struct Row {
     squash_sha: Option<String>,
     merge_sha: Option<String>,
     closed_at: Option<DateTime<Utc>>,
+    source_event: Option<i64>,
+    event_id: Option<i64>,
+    event_fingerprint: Option<Vec<u8>>,
+    event_author: Option<String>,
+    event_time: Option<DateTime<Utc>>,
     merged_at: Option<DateTime<Utc>>,
     complete: bool,
     fingerprint: Vec<u8>,
@@ -213,6 +219,26 @@ pub(crate) async fn reconcile(
             let live = votes.remove(&(id, vote.source_user));
             record_vote(ledger, id, vote, live, parent.clone());
         }
+        if let Some(event) = &review.closure {
+            let hash = fingerprint(event)?;
+            let receipt = row
+                .as_ref()
+                .filter(|r| r.source_event == Some(event.id))
+                .map(|r| Receipt {
+                    source_matches: r.event_fingerprint.as_ref() == Some(&hash),
+                    live: r.event_id.map(|id| {
+                        let matches = r.event_author.as_ref() == Some(&event.author.username)
+                            && r.event_time == Some(event.created_at);
+                        (Target::new(id, None), matches)
+                    }),
+                });
+            ledger.record(
+                Object::MergeRequestStateEvents,
+                event.id,
+                Some(&hash),
+                receipt,
+            );
+        }
     }
     Ok(())
 }
@@ -255,6 +281,8 @@ async fn reviews(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BT
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT i.source_review,r.id AS review_id,i.fingerprint,r.api_id,r.iid,forge_ready_title(r.title) AS ready_title,
                 h.base_sha,h.start_sha,h.head_sha,h.merge_sha,h.squash_sha,h.closed_at,h.merged_at,
+                c.source_event,c.event_id,c.fingerprint AS event_fingerprint,
+                e.author AS event_author,e.created_at AS event_time,
                 h.patch IS NOT NULL AND h.commits IS NOT NULL AS complete,
                 ARRAY(SELECT v.id FROM review_diff_versions v
                       JOIN gitlab_review_external_diffs d ON d.version_id=v.id
@@ -276,6 +304,12 @@ async fn reviews(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BT
          FROM gitlab_review_imports i
          LEFT JOIN reviews r ON r.id=i.review_id AND r.project_id=i.target_project
          LEFT JOIN gitlab_review_history h ON h.review_id=r.id
+         LEFT JOIN gitlab_review_closures c ON c.target_project=i.target_project
+            AND c.source_project=i.source_project AND c.source_review=i.source_review
+         LEFT JOIN resource_events e ON e.id=c.event_id AND e.review_id=r.api_id
+            AND e.kind='state' AND e.action='closed'
+            AND NOT EXISTS (SELECT FROM resource_events other
+                            WHERE other.review_id=r.api_id AND other.kind='state' AND other.id<>e.id)
          WHERE i.target_project=$1 AND i.source_project=$2",
     )
     .bind(target)
