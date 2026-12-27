@@ -263,16 +263,39 @@ function operationLoader(gql, upstream) {
 function browserOperations(gql, upstream) {
   const { browser } = require('../fixtures/ce-19.6.2/ce-graphql-19.6.2.json');
   const read = operationLoader(gql, upstream);
-  return browser.observed_operations.map((row) => {
+  const queries = browser.observed_operations.map((row) => {
     if (row.kind !== 'query') throw new Error('Expected a read-only operation: ' + row.name);
     return read(row);
   });
+  verifyBrowserPagination(gql, queries);
+  return queries;
 }
 
 const SIDEBAR = {
   source: FRONTEND + '/sidebar/queries/update_merge_request_subscription.mutation.graphql',
   name: 'mergeRequestSetSubscription', kind: 'mutation',
 };
+
+// Only these pinned browser queries select pageInfo, including through fragments.
+// A selection of nodes alone cannot produce a page in the Rust capture.
+const PAGINATED_QUERIES = new Set([
+  'getProjectMergeRequests', 'getCommitList', 'projectWorkItemAwardEmojis', 'workItemNotesByIid',
+  'workItemTreeQuery', 'savedViews', 'getPaginatedTree',
+]);
+
+function verifyBrowserPagination(gql, queries) {
+  const selected = new Set();
+  // Inspect only the server document and its reachable fragments. The Rust
+  // observer reads the response key, which can differ from the field name.
+  for (const { name, query } of queries) {
+    gql.visit(gql.parse(query), {
+      Field(node) {
+        if ((node.alias ?? node.name).value === 'pageInfo') selected.add(name);
+      },
+    });
+  }
+  if (!isDeepStrictEqual(selected, PAGINATED_QUERIES)) throw new Error('Unexpected browser pageInfo selections');
+}
 
 function pairedDocuments(gql, upstream) {
   return [...browserOperations(gql, upstream), operationLoader(gql, upstream)(SIDEBAR)];
@@ -338,7 +361,8 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
             'missing_data', 'wrong_selection', 'wrong_visibility', 'pagination_contract'];
           return invalid(reasons.includes(row.result?.error) ? row.result.error : 'response_contract');
         }
-        if (row.result.pagination.length && (missing || preferences || roots.every((root) => data[root] !== 'present'))) {
+        if (row.result.pagination.length
+          && (!PAGINATED_QUERIES.has(op.name) || roots.every((root) => data[root] !== 'present'))) {
           return invalid('pagination_contract');
         }
         for (const page of row.result.pagination) {
@@ -812,7 +836,7 @@ function inventory(gql, ts, compiler, upstream, target, ceIntrospection, browser
   };
 }
 
-module.exports = { operationLoader, rootDiff, compareResponses, pairedSchemas };
+module.exports = { operationLoader, rootDiff, compareResponses, pairedSchemas, verifyBrowserPagination };
 if (require.main !== module) return;
 
 const args = parseArgs({ options: {
