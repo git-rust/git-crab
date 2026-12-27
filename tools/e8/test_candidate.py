@@ -208,12 +208,40 @@ class Evidence(unittest.TestCase):
                 with patch.dict(self.recovery, {phase: None if replacement is None else {**trial, **replacement}}):
                     self.assertEqual(self.verdict()["verdict"], "NO-GO")
 
+    def test_blocked_direction_and_skipped_budget_survive_redaction(self):
+        self.attach_capacity()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        self.report.update(passed=False, failures=["private transfer detail", "private round detail"])
+        self.report["rounds"]["B"] = None
+        self.report["budgets"]["B"] = {"passed": False, "skipped": True}
+        row = self.rows[0]
+        self.rows = [(*row[:3], "skipped", *row[4:])]
+        for first, second in (("blocked", "direct"), ("direct", "blocked"), ("blocked", "blocked")):
+            modes = {"ce_to_forge": first, "forge_to_ce": second}
+            self.report["transfer_modes"] = modes
+            result = self.evaluate_receipt()
+            self.assertEqual(result["verdict"], "NO-GO")
+            self.assertEqual(result["rounds"]["B"]["skipped"], 1)
+            self.assertEqual(result["e8"]["transfer_modes"], modes)
+            self.assertEqual(result["e8"]["blocked_transfers"], (first, second).count("blocked"))
+            self.assertEqual(result["e8"]["budgets"], {"A": "passed", "B": "skipped"})
+            self.assertEqual(result["e8"]["failure_count"], 2)
+            self.assertNotIn("private", json.dumps(result))
+
+    def test_unrecognized_evaluator_data_cannot_enter_the_summary(self):
+        for section, change in [(self.report["transfer_modes"], {"ce_to_forge": "private detail"}),
+                                (self.report, {"failures": "private detail"})]:
+            with patch.dict(section, change), self.assertRaises(ValueError):
+                self.verdict()
+
     def test_budget_miss_or_skipped_round_overrules_a_pass_bit(self):
         self.assertEqual(self.verdict()["verdict"], "GO")
         for label in "AB":
             for change in ({"misses": [f"{label}.ci"]}, {"skipped": True}):
                 with self.subTest(label=label, change=change), patch.dict(self.report["budgets"][label], change):
-                    self.assertEqual(self.verdict()["verdict"], "NO-GO")
+                    result = self.verdict()
+                    self.assertEqual(result["verdict"], "NO-GO")
+                    self.assertEqual(result["e8"]["budgets"][label], "skipped" if "skipped" in change else "failed")
 
     def bind_input(self):
         data = (json.dumps(self.raw, indent=2) + "\n").encode()
@@ -324,7 +352,7 @@ class Evidence(unittest.TestCase):
                 if command[-1] == "--inventory":
                     return subprocess.CompletedProcess(command, 0, json.dumps({"kind": "inventory", "coverage": {}}))
                 self.assertEqual(Path(command[-1]).read_bytes(), source.read_bytes())
-                return subprocess.CompletedProcess(command, 0, json.dumps(self.report))
+                return subprocess.CompletedProcess(command, int(not self.report["passed"]), json.dumps(self.report))
 
             with patch("candidate.time.time", side_effect=times), patch("candidate.subprocess.run", side_effect=run):
                 return candidate.evaluate(source, receipt, Path(__file__), lambda *_: self.rows, {"rest": ["GET /"]},
@@ -577,7 +605,12 @@ class Evidence(unittest.TestCase):
             run = subprocess.run([sys.executable, "-B", cli, "--candidate", path,
                                   "--evaluator", "absent", path], capture_output=True, check=False)
         self.assertEqual(run.returncode, 2)
-        self.assertEqual(json.loads(run.stdout)["verdict"], "NO-GO")
+        result = json.loads(run.stdout)
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertEqual(result["version"], 1)
+        self.assertEqual(result["scope"], "full CE replacement")
+        self.assertNotIn("rounds", result)
+        self.assertNotIn("candidate", result)
         self.assertNotIn(b"fixture-value", run.stdout + run.stderr)
 
 

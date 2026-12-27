@@ -534,6 +534,14 @@ trial, a missing acknowledgment or a legacy receipt without recovery data
 keeps the decision at NO-GO. Leave an unapproved `target_ms` null. The
 summary reports an open downtime objective until one is approved and met.
 
+Read `e8.transfer_modes` for each direction (`direct`, `converted` or
+`blocked`). The `blocked_transfers` count refers to directions. The
+`budgets` entries distinguish a skipped round from a failed or passed
+budget. The evaluator's `failure_count` includes errors outside the
+contract inventory. Keep the error messages private. If the command
+rejects the evidence with exit 2, the summary retains the version, scope
+and rejection reason without claiming any measurements.
+
 Read `families` for the covered, failed, skipped and missing counts in each
 round of each contract family. Check `qa` separately from REST and GraphQL.
 The receipt must remain valid through the end of evaluation. Any issue in

@@ -18,6 +18,7 @@ else:
 CE = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 SIDES = ("ce", "forge")
 ROUNDS = ("A", "B")
+SUMMARY = {"version": 1, "scope": "full CE replacement"}
 
 
 def unique(pairs):
@@ -135,6 +136,14 @@ def direct_capacity(raw, report, receipt, source_sha):
         return "unverified"
 
 
+def budget_status(budget):
+    if budget.get("skipped") is True:
+        return "skipped"
+    if budget["passed"] is True and budget.get("skipped", False) is False and budget["misses"] == []:
+        return "passed"
+    return "failed"
+
+
 def summary(report, bound, planned, measured, rollback=None, access=None, *, capacity_status="unverified"):
     # The catalog comes independently from the compiled evaluator. Require every
     # ID, including any result that is absent from both observed rounds.
@@ -161,25 +170,31 @@ def summary(report, bound, planned, measured, rollback=None, access=None, *, cap
         families.setdefault(row[0], []).append(row)
     gaps = len(report["coverage"]["missing"])
     parity = not gaps and all(c["covered"] == len(planned) for c in counts.values())
-    modes = [report["transfer_modes"][direction] for direction in capacity.DIRECTIONS]
+    modes = {direction: report["transfer_modes"][direction] for direction in capacity.DIRECTIONS}
+    if any(mode not in ("direct", "converted", "blocked") for mode in modes.values()):
+        raise ValueError("unknown transfer mode")
+    if not isinstance(report["failures"], list):
+        raise ValueError("invalid evaluator failure list")
+    budgets = {key: budget_status(report["budgets"][key]) for key in ROUNDS}
     timing = recovery(report, rollback)
     decisions = effective_access(bound, access)
     checks = {
-        "direct_boot": modes == ["direct", "direct"],
-        "conversion": modes == ["converted", "converted"],
+        "direct_boot": all(mode == "direct" for mode in modes.values()),
+        "conversion": all(mode == "converted" for mode in modes.values()),
         "recovery": timing["downtime"] == "met",
         "effective_access": decisions["candidate_passed"],
         "functional_parity": parity,
         "capacity": capacity_status == "within_profile",
-        "resource_budgets": all(report["budgets"][k]["passed"] is True
-                                and report["budgets"][k].get("skipped", False) is False
-                                and report["budgets"][k]["misses"] == [] for k in ROUNDS),
+        "resource_budgets": all(status == "passed" for status in budgets.values()),
     }
     # Even successful conversions do not certify a direct database swap.
     passed = (report["passed"] is True and not report["failures"] and checks["direct_boot"]
               and checks["recovery"] and checks["effective_access"] and parity
               and checks["resource_budgets"] and checks["capacity"])
-    return {"version": 1, "candidate": bound, "scope": "full CE replacement", "checks": checks,
+    return {**SUMMARY, "candidate": bound, "checks": checks,
+            "e8": {"passed": report["passed"] is True, "failure_count": len(report["failures"]),
+                   "transfer_modes": modes, "blocked_transfers": sum(mode == "blocked" for mode in modes.values()),
+                   "budgets": budgets},
             "recovery": timing, "effective_access": decisions, "capacity": capacity_status,
             "contracts": len(planned), "rounds": counts, "capability_gaps": gaps,
             "families": {name: round_counts(rows) for name, rows in families.items()},
