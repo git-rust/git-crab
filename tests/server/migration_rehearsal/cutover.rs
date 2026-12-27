@@ -34,10 +34,9 @@ fn validation_listener(db: &Postgres, root: &Path, id: &str) -> (TestProcess, St
             "{}",
             fs::read_to_string(&log).unwrap()
         );
-        fs::read_to_string(&log).unwrap().lines().find_map(|line| {
-            line.strip_prefix("Listening on ")
-                .map(|address| format!("http://{address}"))
-        })
+        let text = fs::read_to_string(&log).unwrap();
+        let address = crate::listener_address(&text, "Listening on ")?;
+        Some(format!("http://{address}"))
     });
     (listener, base)
 }
@@ -305,16 +304,42 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         ]);
         command
     };
-    expect_failure(&mut resume("owner", ORIGIN), "source isolation");
-    expect_failure(
+    // PostgreSQL may still hold this command's lease after the CLI exits.
+    // Observe its release before issuing the next exclusive command.
+    let wait_for_resume = |checkpoint: Option<&str>| {
+        wait_for(10, "resume to release its lease", || {
+            let status = worker_phase(&target);
+            assert_eq!(status.get("checkpoint"), Some(&json!(checkpoint)));
+            if status["phase"] == "resume" {
+                assert_eq!(status["workers_paused"], true);
+                return None;
+            }
+            assert_eq!(
+                status["phase"],
+                if checkpoint.is_some() {
+                    "frozen"
+                } else {
+                    "stopped"
+                }
+            );
+            assert_eq!(status["workers_paused"], checkpoint.is_some());
+            Some(())
+        });
+    };
+    let reject_resume = |command: &mut Command, reason: &str| {
+        expect_failure(command, reason);
+        wait_for_resume(Some(id));
+    };
+    reject_resume(&mut resume("owner", ORIGIN), "source isolation");
+    reject_resume(
         resume("outsider", ORIGIN).arg("--source-isolated"),
         "active instance administrator",
     );
-    expect_failure(
+    reject_resume(
         resume("owner", ORIGIN).arg("--source-isolated"),
         "require --receipts",
     );
-    expect_failure(
+    reject_resume(
         resume("owner", "https://different.example.invalid").arg("--source-isolated"),
         "public origin differs",
     );
@@ -326,14 +351,12 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
             .args(["--source-isolated", "--receipts"])
             .arg(receipts),
     );
+    wait_for_resume(None);
     expect_failure(
         resume("owner", ORIGIN).arg("--source-isolated"),
         "no frozen checkpoint",
     );
-    let resumed = worker_phase(&target);
-    assert_eq!(resumed["phase"], "stopped");
-    assert_eq!(resumed["workers_paused"], false);
-    assert!(resumed["checkpoint"].is_null());
+    wait_for_resume(None);
     check_frozen(&db);
     checked(target.forge().args(["create-user", "target-only"]));
     stopped();

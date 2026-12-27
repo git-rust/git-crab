@@ -1,5 +1,6 @@
 """Rehearse one synthetic tag pipeline without executing any runner script."""
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+import gzip
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -18,9 +19,12 @@ from ce_lab import VERSION, disposable, require, run
 TAG = "history-proof"
 TRACE = b"synthetic completed tag job\n"
 PROOF = b"archive proof for a private tag\n"
+JUNIT = gzip.compress(b'<testsuite name="tag"><testcase classname="Proof" name="retained" time="0.125"/></testsuite>',
+                      mtime=0)
+JUNIT_PATH = "/artifacts?file_type=junit"
 
 
-def stage_files(source, folder, project, commit, job_id, archive, trace):
+def stage_files(source, folder, project, commit, job_id, archive, trace, *, junit=None, upload_windows=None):
     require(source["project_id"] == project and source["id"] > 0 and source["iid"] > 0
             and source["tag"] is True and source["sha"] == commit and source["ref"] == TAG
             and source["status"] == "success" and trace == TRACE)
@@ -28,14 +32,27 @@ def stage_files(source, folder, project, commit, job_id, archive, trace):
     require(job["id"] == job_id and job["tag"] is True and job["ref"] == TAG
             and job["status"] == "success" and "unarchived_trace" not in job)
     artifacts = {file["type"]: file for file in job["artifacts"]}
-    require(len(artifacts) == len(job["artifacts"]) and 1 in artifacts and set(artifacts) <= {1, 2, 3})
+    require(len(artifacts) == len(job["artifacts"]) == len({f["id"] for f in job["artifacts"]})
+            and 1 in artifacts and set(artifacts) <= {1, 2, 3, 4} and (4 in artifacts) == (junit is not None))
+    if junit is not None:
+        require(junit == JUNIT and artifacts[4]["format"] == 3 and upload_windows is not None)
+        # CE computes each expiry from Time.current during that upload. The
+        # disposable Linux container shares the host clock. Allow one SQL tick.
+        tick = timedelta(microseconds=1)
+        for kind, days in ((1, 3), (4, 4)):
+            sent, received = upload_windows[kind]
+            expiry = instant(artifacts[kind]["expires_at"])
+            require(expiry is not None and sent - tick <= expiry - timedelta(days=days) <= received + tick)
+        # The last upload also updates the job's legacy expiry column.
+        require(instant(artifacts[1]["expires_at"]) < instant(artifacts[4]["expires_at"])
+                == instant(job["artifacts_expire_at"]))
     for kind, file in artifacts.items():
         require(type(file["id"]) is int and file["id"] > 0 and file["store"] == 1)
         if kind == 2:
             continue  # The importer reports skipped CE index metadata separately.
-        data = archive if kind == 1 else trace
+        data = {1: archive, 3: trace, 4: junit}[kind]
         require(file["size"] == len(data) and file["sha256"] == sha256(data).hexdigest())
-        if kind == 3:
+        if kind in (3, 4):
             (folder / f"{file['id']}.bin").write_bytes(data)
     if 3 not in artifacts:
         job["unarchived_trace"] = {"project_id": project, "partition_id": source["partition_id"],
@@ -46,35 +63,90 @@ def stage_files(source, folder, project, commit, job_id, archive, trace):
     return artifacts[1]["id"]
 
 
-def check_preflight(result, code, missing, files):
+def preflight_counts(job, codes):
+    # The two expiring uploads belong to one tag pipeline. Decode its lock
+    # against the pinned CE export, independently of the importer's report.
+    files = job["artifacts"]
+    locks = [f["locked"] for f in files if f["type"] in (1, 4)]
+    held, released = codes["locked"], codes["unlocked"]
+    require(all(type(value) is int for value in (held, released, *locks)) and held != released)
+    require(len(locks) == 2 and locks[0] == locks[1] and locks[0] in (held, released))
+    archived = any(f["type"] == 3 for f in files)
+    require(archived != ("unarchived_trace" in job))
+    counts = {"jobs": 1, "pipelines": 1, "new_pipelines": 1, "artifacts": len(files)}
+    counts["locked_artifacts" if locks[0] == held else "unlocked_artifacts"] = 2
+    counts["archived_traces" if archived else "unarchived_traces"] = 1
+    if any(f["type"] == 2 for f in files):
+        counts["skipped_metadata"] = 1
+    return counts
+
+
+def check_preflight(result, code, missing, expected):
     require(result["passed"] is (missing is None) and (code == 0) == result["passed"])
     counts = result["counts"]
-    require(counts.get("jobs") == counts.get("pipelines") == 1 and counts.get("artifacts") == files)
+    require(counts == expected and all(type(n) is int for n in counts.values()))
     if missing is None:
         require(result["blockers"] == {} and result["examples"] == [])
     else:
-        require(result["blockers"] == {"missing_artifact": 1})
+        require(result["blockers"] == {"missing_artifact": 1}
+                and type(result["blockers"]["missing_artifact"]) is int)
         example, = result["examples"]
-        require(example["reason"] == "missing_artifact" and example["source_id"] == missing)
+        numbers = {"source_id": missing["id"], "artifact_type": missing["type"],
+                   "store": missing["store"], "access": missing["accessibility"], "size": missing["size"]}
+        require(example == {"reason": "missing_artifact", **numbers}
+                and all(type(example[key]) is int and type(value) is int for key, value in numbers.items()))
 
 
 def receipt(source, result, action):
     row, = result["pipelines"]
     job, = source["jobs"]
+    require(all(type(result[key]) is int for key in ("skipped_junit", "skipped_metadata")))
     require(row["action"] == action and row["source_id"] == row["target_id"] == source["id"]
             and row["jobs"] == {str(job["id"]): job["id"]} and result["skipped_junit"] == 0
             and result["skipped_metadata"] == sum(f["type"] == 2 for f in job["artifacts"]))
 
 
+def instant(value):
+    if value is None:
+        return None
+    require(isinstance(value, str))
+    date = datetime.fromisoformat(value)
+    require(date.tzinfo is not None)
+    return date
+
+
+def check_expiry(job, rows, locked):
+    # The job-level timestamp alone cannot establish the retention of each upload.
+    types = {1: "archive", 4: "junit"}
+    expected = {types[f["type"]]: instant(f["expires_at"]) for f in job["artifacts"] if f["type"] in types}
+    require(len(expected) == 2 and all(expected.values()) and isinstance(rows, list) and len(rows) == 2)
+    actual = {}
+    for job_id, name, expiry, held, released in rows:
+        require(job_id == job["id"] and held is locked and released is (not locked))
+        actual[name] = instant(expiry)
+    require(actual == expected)
+
+
+def check_deleted(api, link):
+    for suffix in ("/artifacts", JUNIT_PATH):
+        api(link + suffix, expected=404, raw=True)
+    require(api(link + "/trace", raw=True) == TRACE)
+
+
+def check_private_reads(base, outsider, username, route, link):
+    from ci_migration_drain import smoke
+
+    # A missing or expired credential cannot establish a non-member's access.
+    auth = "Bearer " + outsider
+    status, profile = smoke.api(base, "/api/v4/user", auth)
+    require(status == 200 and json.loads(profile)["username"] == username)
+    for path in (route, route + "/jobs", link, link + "/artifacts", link + JUNIT_PATH, link + "/trace"):
+        require(smoke.api(base, "/api/v4" + path, auth)[0] == 404)
+        require(smoke.api(base, "/api/v4" + path)[0] in (401, 403, 404))
+
+
 def check_history(source, pipeline, saved_job):
     """Compare the restored REST records to the CE snapshot, including nullable timestamps."""
-    def instant(value):
-        if value is None:
-            return None
-        require(isinstance(value, str))
-        date = datetime.fromisoformat(value)
-        require(date.tzinfo is not None)
-        return date
 
     job, = source["jobs"]
     require(pipeline["tag"] is True and saved_job["tag"] is True)
@@ -90,19 +162,16 @@ def check_history(source, pipeline, saved_job):
 
 def baseline():
     case = "ci_history_import::preserves_imported_ci_history_and_artifact_permissions"
-    output = run("cargo", "test", "--offline", "--locked", "--test", "server", "--", "--ignored",
-                 "--exact", case, timeout=600)
+    output = run("cargo", "test", "--offline", "--locked", "--package", "forge-server", "--test", "server",
+                 "--", "--ignored", "--exact", case, timeout=600)
     summaries = re.findall(r"^test result: .*", output, re.M)
     require(len(summaries) == 1 and summaries[0].startswith(
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
     stage("gitcrab.local", 1)
 
 
-def capture(directory, private, cid, env):
-    from ci_deployments import wait_for
-    from ci_job_protocol import upload_archive
-    from ci_migration_drain import WIRE, smoke, snapshot, wire
-    from runner_execution import claim_job
+def capture(directory, private, cid, env, *, with_junit=False):
+    from ci_migration_drain import wire
 
     base, token = private["FORGE_TEST_CE_URL"], private["QA_TOKEN"]
     require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base) and re.fullmatch("[a-f0-9]{64}", cid))
@@ -110,16 +179,39 @@ def capture(directory, private, cid, env):
     def api(*args, **kwargs):
         return wire(base, token, *args, **kwargs)
 
+    stage("ce.lab-ready", 1)
     actor = api("/user")["id"]
     account = run("docker", "exec", "-i", cid, "gitlab-psql", "-XqAt", "-d", "gitlabhq_production",
                   "-v", "username=root", data=(ROOT / "scripts/export-accounts.sql").read_bytes())
     require(json.loads(account)["id"] == actor)
+    stage("ce.actor-ready", 1)
     (directory / "actor.ndjson").write_text(account)
     (directory / "existing.tsv").write_text(f"{actor}\towner\n")
     project = api("/projects", "POST", {"name": "tag-history", "visibility": "private",
                                         "initialize_with_readme": True, "auto_devops_enabled": False}, 201)
+    return capture_project(directory, private, cid, env, project, "root", token, actor, with_junit=with_junit)
+
+
+def capture_project(directory, private, cid, env, project, username, token, actor, files_to_commit=(), *,
+                    with_junit=False):
+    """Create one tagged build in a controlled private project using only the coordinator protocol."""
+    from ci_deployments import wait_for
+    from ci_job_protocol import upload_archive
+    from ci_migration_drain import WIRE, smoke, snapshot, wire
+    from runner_execution import claim_job
+
+    base = private["FORGE_TEST_CE_URL"]
+    require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base) and re.fullmatch("[a-f0-9]{64}", cid))
     require(project["visibility"] == "private")
+
+    def api(*args, **kwargs):
+        return wire(base, token, *args, **kwargs)
+
+    def provision(*args, **kwargs):
+        return wire(base, private["QA_TOKEN"], *args, **kwargs)
+
     scope = f"/projects/{project['id']}"
+    stage("ce.project-ready", 1)
     old = api(scope + "/repository/branches", "POST", {"branch": TAG, "ref": project["default_branch"]}, 201)
     label = "private-" + secrets.token_hex(8)
     config = f"""workflow:
@@ -131,37 +223,70 @@ proof:
   artifacts:
     paths: [proof.txt]
 """
+    if with_junit:
+        config += "    reports:\n      junit: junit.xml\n"
     commit = api(scope + "/repository/commits", "POST", {"branch": project["default_branch"],
                  "commit_message": "Synthetic tag configuration",
-                 "actions": [{"action": "create", "file_path": ".gitlab-ci.yml", "content": config}]}, 201)["id"]
+                 "actions": [{"action": "create", "file_path": ".gitlab-ci.yml", "content": config},
+                             *files_to_commit]}, 201)["id"]
     require(old["commit"]["id"] != commit)
     api(scope + "/repository/tags", "POST", {"tag_name": TAG, "ref": commit}, 201)
+    stage("ce.ref-created", 1)
     pipeline, = wait_for(lambda: api(scope + "/pipelines?ref=" + TAG + "&sha=" + commit), "tag pipeline")
+    stage("ce.pipeline-found", 1)
     path = scope + f"/pipelines/{pipeline['id']}"
     job, = wait_for(lambda: api(path + "/jobs"), "pending job")
-    runner = api("/user/runners", "POST", {"runner_type": "project_type", "project_id": project["id"],
-                                          "tag_list": [label], "run_untagged": False}, 201)
+    stage("ce.job-found", 1)
+    runner = provision("/user/runners", "POST", {"runner_type": "project_type", "project_id": project["id"],
+                                                "tag_list": [label], "run_untagged": False}, 201)
     try:
+        stage("ce.runner-created", 1)
         # Only the coordinator protocol runs. Never execute the returned script.
-        claimed = claim_job(base, runner["token"], "s_" + secrets.token_hex(6))
+        claimed = claim_job(base, runner["token"], "s_" + secrets.token_hex(6), retry_conflict=True)
         require(claimed["id"] == job["id"] and claimed["git_info"]["sha"] == commit)
+        stage("ce.job-claimed", 1)
         endpoint = f"/api/v4/jobs/{job['id']}"
         headers = {"JOB-TOKEN": claimed["token"], "Content-Range": f"0-{len(TRACE)-1}", "Content-Type": "text/plain"}
         with WIRE.open(Request(base + endpoint + "/trace", data=TRACE, headers=headers, method="PATCH"), timeout=30) as reply:
             require(reply.status == 202)
+        stage("ce.trace-uploaded", 1)
         stream = BytesIO()
         with ZipFile(stream, "w") as archive:
             archive.writestr("proof.txt", PROOF)
+        upload_windows = {}
+        expiry = "&expire_in=3%20days" if with_junit else ""
+        if with_junit:
+            sent = datetime.now(timezone.utc)
         require(upload_archive(base, job["id"], claimed["token"], stream.getvalue(),
-                               "?artifact_type=archive&artifact_format=zip") == 201)
+                               "?artifact_type=archive&artifact_format=zip" + expiry) == 201)
+        if with_junit:
+            upload_windows[1] = (sent, datetime.now(timezone.utc))
+        stage("ce.zip-uploaded", 1)
+        if with_junit:
+            sent = datetime.now(timezone.utc)
+            require(upload_archive(base, job["id"], claimed["token"], JUNIT,
+                                   "?artifact_type=junit&artifact_format=gzip&expire_in=4%20days", junit=True) == 201)
+            upload_windows[4] = (sent, datetime.now(timezone.utc))
+            stage("ce.junit-uploaded", 1)
         code, _ = smoke.api(base, endpoint, None, "PUT", {"token": claimed["token"], "state": "success"})
         require(code in (200, 202))
+        stage("ce.completion-accepted", 1)
         wait_for(lambda: api(path)["status"] == "success", "successful tag pipeline")
         stage("ce.tag", 1)
-        archive_path = scope + f"/jobs/{job['id']}/artifacts"
+        link = scope + f"/jobs/{job['id']}"
+        archive_path = link + "/artifacts"
         data = api(archive_path, raw=True)
-        require(data == stream.getvalue() and smoke.api(base, "/api/v4" + archive_path)[0] in (401, 403, 404))
-        trace = api(scope + f"/jobs/{job['id']}/trace", raw=True)
+        require(data == stream.getvalue())
+        trace = api(link + "/trace", raw=True)
+        junit = None
+        if with_junit:
+            junit = api(link + JUNIT_PATH, raw=True)
+            detail = api(link)
+            require(detail["id"] == job["id"] and detail["pipeline"]["id"] == pipeline["id"]
+                    and detail["status"] == "success")
+            check_private_reads(base, private["QA_PEER_TOKEN"], private["QA_PEER_USERNAME"], path, link)
+        else:
+            require(smoke.api(base, "/api/v4" + archive_path)[0] in (401, 403, 404))
         locks = run("docker", "exec", "-i", cid, "gitlab-rails", "runner", "-", timeout=240,
                     data=(ROOT / "scripts/export-ci-artifact-locks.rb").read_bytes())
         files = directory / "files"
@@ -169,19 +294,26 @@ proof:
         (files / "artifact-locks.json").write_text(json.dumps(json.loads(locks)))
         source = snapshot(cid, project["id"], "")
         require(source["id"] == pipeline["id"] and source["user_id"] == actor)
-        archive_id = stage_files(source, files, project["id"], commit, job["id"], data, trace)
+        archive_id = stage_files(source, files, project["id"], commit, job["id"], data, trace,
+                                 junit=junit, upload_windows=upload_windows)
         (directory / "ci.ndjson").write_text(json.dumps(source) + "\n")
         repository = directory / "mirror.git"
         remote = base + "/" + project["path_with_namespace"] + ".git"
         smoke.git(env, "-c", "http.followRedirects=false", "clone", "--bare", remote, repository,
-                  credentials=smoke.auth("root", token))
+                  credentials=smoke.auth(username, token))
         for kind, expected in (("heads", old["commit"]["id"]), ("tags", commit)):
             sha = smoke.git(env, "rev-parse", f"refs/{kind}/{TAG}^{{commit}}", cwd=repository).stdout
             require(sha.decode().strip() == expected)
         smoke.git(env, "bundle", "create", directory / "project.bundle", "--all", cwd=repository)
+        if with_junit:
+            # Delete only after the isolated checkpoint and its files have been captured.
+            api(archive_path, method="DELETE", expected=204)
+            check_deleted(api, link)
+            check_private_reads(base, private["QA_PEER_TOKEN"], private["QA_PEER_USERNAME"], path, link)
+            stage("ce.artifact-deletion", 1)
         return source, archive_id, data
     finally:
-        api(f"/runners/{runner['id']}", "DELETE", expected=204)
+        provision(f"/runners/{runner['id']}", "DELETE", expected=204)
 
 
 def target(directory, env, source, archive_id, archive):
@@ -190,16 +322,51 @@ def target(directory, env, source, archive_id, archive):
     def cli(*args, check=True):
         return smoke.run(BINARY, *args, env=env, check=check)
 
-    def totals():
-        sql = "SELECT " + ", ".join(f"(SELECT count(*) FROM {table})" for table in
-                                    ("ci_pipelines", "ci_jobs", "pipeline_webhook_deliveries", "integration_deliveries"))
-        return smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1",
-                         "-c", sql, env=env).stdout.strip()
+    def check_work(imported):
+        # This isolated tag has no schedule. Check both queues and durable effects
+        # while the server is stopped, since a worker could already have sent an event.
+        expected = {
+            "ci_pipelines": imported, "ci_jobs": imported, "ci_pipeline_schedules": 0, "push_events": 0,
+            "pipeline_webhook_deliveries": 0, "system_webhook_deliveries": 0, "integration_deliveries": 0,
+            "project_webhook_events": 0, "system_webhook_events": 0, "integration_hook_logs": 0, "delivery_effects": 0,
+        }
+        sql = "SELECT " + ", ".join(f"(SELECT count(*) FROM {table})" for table in expected)
+        actual = smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1",
+                           "-c", sql, env=env).stdout.strip()
+        require(actual == "|".join(map(str, expected.values())).encode())
 
     project = str(source["project_id"])
     job, = source["jobs"]
-    name = ["--owner", "owner", "--name", "history"]
+    scope = "/projects/" + project
+    route = scope + f"/pipelines/{source['id']}"
+    link = scope + f"/jobs/{job['id']}"
+
     files = directory / "files"
+    counts = preflight_counts(job, json.loads((files / "artifact-locks.json").read_text()))
+
+    def inspect(root, owner, outsider):
+        check_work(1)
+        with smoke.application(root, env) as base:
+            saved = wire(base, owner, route)
+            saved_job, = wire(base, owner, route + "/jobs")
+            check_history(source, saved, saved_job)
+            check_history(source, saved, wire(base, owner, link))
+            rows = smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1", "-c",
+                             "SELECT json_agg(json_build_array(a.job_id,a.file_type,a.expires_at,"
+                             "p.keep_latest_artifact,forge_ci_artifacts_released(p.id))) "
+                             "FROM ci_job_artifacts a JOIN ci_jobs j ON a.job_id=j.id "
+                             "JOIN ci_pipelines p ON j.pipeline_id=p.id",
+                             env=env).stdout
+            check_expiry(job, json.loads(rows), "locked_artifacts" in counts)
+            for suffix, payload in (("/artifacts", archive), (JUNIT_PATH, JUNIT), ("/trace", TRACE)):
+                require(wire(base, owner, link + suffix, raw=True) == payload)
+            check_private_reads(base, outsider, "outsider", route, link)
+            for path in (route + "/retry", link + "/retry", link + "/play"):
+                code, response = smoke.api(base, "/api/v4" + path, "Bearer " + owner, "POST")
+                require(code == 403 and b"Imported CI history cannot be executed" in response)
+        check_work(1)
+
+    name = ["--owner", "owner", "--name", "history"]
     backup = directory / "backup"
     for phase in ("converted", "restored"):
         root = directory / phase
@@ -218,35 +385,41 @@ def target(directory, env, source, archive_id, archive):
                         "--preserve-source-project-id", project, "--source", directory / "project.bundle", "--repos", repos]
                 plan = json.loads(cli(*repo, "--dry-run").stdout)
                 cli(*repo, "--expect-snapshot", plan["snapshot_sha256"])
+                check_work(0)
                 failed = cli(*history, "--preflight", check=False)
-                check_preflight(json.loads(failed.stdout), failed.returncode, archive_id, len(job["artifacts"]))
-                require(totals() == b"0|0|0|0")
+                missing, = (f for f in job["artifacts"] if f["type"] == 1)
+                require(missing["id"] == archive_id)
+                check_preflight(json.loads(failed.stdout), failed.returncode, missing, counts)
+                check_work(0)
                 (files / f"{archive_id}.bin").write_bytes(archive)
-                check_preflight(json.loads(cli(*history, "--preflight").stdout), 0, None, len(job["artifacts"]))
-                require(totals() == b"0|0|0|0")
+                check_preflight(json.loads(cli(*history, "--preflight").stdout), 0, None, counts)
+                check_work(0)
                 stage("gitcrab.preflight", 2)
                 receipt(source, json.loads(cli(*history).stdout), "imported")
             else:
                 cli("restore", "--source", backup, "--repos", repos)
+            # An idempotent replay must never mask missing data on a fresh restore.
+            inspect(root, owner, outsider)
+            stage("gitcrab." + phase + ".before-replay", 1)
             receipt(source, json.loads(cli(*history).stdout), "matched")
-            require(totals() == b"1|1|0|0")
-            with smoke.application(root, env) as base:
-                scope = "/projects/" + project
-                route = scope + f"/pipelines/{source['id']}"
-                saved = wire(base, owner, route)
-                saved_job, = wire(base, owner, route + "/jobs")
-                check_history(source, saved, saved_job)
-                link = scope + f"/jobs/{job['id']}"
-                for suffix, payload in (("/artifacts", archive), ("/trace", TRACE)):
-                    require(wire(base, owner, link + suffix, raw=True) == payload)
-                    require(smoke.api(base, "/api/v4" + link + suffix, "Bearer " + outsider)[0] == 404)
-                for url in (route, link):
-                    code, response = smoke.api(base, "/api/v4" + url + "/retry", "Bearer " + owner, "POST")
-                    require(code == 403 and b"Imported CI history cannot be executed" in response)
-            require(totals() == b"1|1|0|0")
+            inspect(root, owner, outsider)
             if phase == "converted":
                 cli("backup", "--repos", repos, "--destination", backup)
+            else:
+                with smoke.application(root, env) as base:
+                    wire(base, owner, link + "/artifacts", method="DELETE", expected=204)
+                    check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
+                    check_private_reads(base, outsider, "outsider", route, link)
+                check_work(1)
+                receipt(source, json.loads(cli(*history).stdout), "matched")
+                check_work(1)
+                with smoke.application(root, env) as base:
+                    check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
+                    check_private_reads(base, outsider, "outsider", route, link)
+                check_work(1)
+                stage("gitcrab.artifact-deletion", 1)
             stage("gitcrab." + phase, 1)
+    return counts
 
 
 def exercise():
@@ -264,14 +437,18 @@ def exercise():
         env = {"HOME": work, "TMPDIR": work, "PATH": os.environ["PATH"], "FORGE_BIN": str(BINARY),
                "NO_PROXY": "*", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                "GIT_TERMINAL_PROMPT": "0", "LANG": "C.UTF-8"}
-        with disposable(project_runner=True, with_container=True) as (private, cid):
-            source, archive_id, archive = capture(Path(work), private, cid, env)
-        target(Path(work), env, source, archive_id, archive)
+        with disposable(peer=True, project_runner=True, with_container=True) as (private, cid):
+            source, archive_id, archive = capture(Path(work), private, cid, env, with_junit=True)
+        counts = target(Path(work), env, source, archive_id, archive)
     require(digest() == binary and run("git", "rev-parse", "HEAD").strip() == revision
             and not run("git", "status", "--porcelain"))
     print(json.dumps({"ce": VERSION[0], "revision": VERSION[1], "candidate": revision, "binary_sha256": binary,
-                      "tag_pipelines": 1, "jobs": 1, "archives": 1, "traces": 1, "replays": 2,
-                      "metadata_skipped": sum(f["type"] == 2 for f in source["jobs"][0]["artifacts"]),
+                      "tag_pipelines": 1, "jobs": 1, "archives": 1, "junit": 1, "traces": 1, "replays": 3,
+                      "metadata_skipped": counts.get("skipped_metadata", 0),
+                      "archived_traces": counts.get("archived_traces", 0),
+                      "unarchived_traces": counts.get("unarchived_traces", 0),
+                      "locked_artifacts": counts.get("locked_artifacts", 0),
+                      "unlocked_artifacts": counts.get("unlocked_artifacts", 0),
                       "additional_jobs": 0, "deliveries": 0}))
 
 

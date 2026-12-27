@@ -4,7 +4,7 @@ pub(super) mod write;
 use super::{Pagination, Project, bad_request, readable_repository};
 use crate::{
     App,
-    access::{WebResult, internal, missing},
+    access::{Permission, WebResult, internal, missing},
     protection::branches::{self, Change, Policy},
     repository::{LIST_LIMIT, Repo},
 };
@@ -441,7 +441,30 @@ pub(super) async fn branch(
     headers: HeaderMap,
     Path((id, name)): Path<(String, String)>,
 ) -> WebResult<Response> {
-    let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let actor = super::viewer(&app, &headers).await?;
+    let (project, repo) = match super::readable_project(&app, &actor, &id, true).await {
+        Ok(project) => super::open_repository(&app, actor, project)?,
+        Err(denied) if denied.0 == StatusCode::FORBIDDEN && !actor.is_empty() => {
+            // CE grants read_code to Planner. Limit this additional read to a live
+            // grant in the project's own hierarchy. A share also sets group_level.
+            const INHERITED_PLANNER: &str = "FROM project_membership p
+                JOIN namespaces n ON n.id=p.namespace_id AND n.kind='group'
+                JOIN projects t ON t.id=p.id AND t.repository_access_level='enabled'
+                    AND p.visibility='private' AND p.group_level=15 AND p.direct_level IS NULL
+                    AND EXISTS (SELECT FROM group_members m WHERE m.username=p.actor
+                        AND m.namespace_id=ANY(n.traversal_ids) AND m.access_level=15
+                        AND forge_membership_active(m.expires_at))";
+            let project = match super::find_from(&app, &actor, &id, INHERITED_PLANNER).await {
+                Err(e) if e.0 == StatusCode::NOT_FOUND => return Err(denied),
+                result => result?,
+            };
+            let mut repo = Repo::authorized(&app, actor, project.id, Permission::Read)?;
+            let path = format!("{}/{}", project.owner, project.name);
+            repo.project_url = Some(app.origin.join(&path).map_err(internal)?);
+            (project, repo)
+        }
+        Err(error) => return Err(error),
+    };
     let item = one(&repo, "refs/heads/", &name).await?;
     super::json::response(&branch_values(&repo, &project, vec![item]).await?.remove(0))
 }

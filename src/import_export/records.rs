@@ -78,6 +78,8 @@ struct ExportedNote {
 pub(crate) struct Note {
     #[serde(skip)]
     pub thread: Option<SourceThread>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub individual_discussion_id: Option<String>,
     #[serde(skip)]
     pub internal: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,7 +223,7 @@ pub(crate) struct SourceThread {
     pub resolved_at: Option<DateTime<Utc>>,
     pub resolved_by: Option<Actor>,
 }
-fn source_thread(raw: &Value, users: &BTreeMap<i64, String>) -> Result<SourceThread> {
+fn discussion_id(raw: &Value) -> Result<String> {
     let id = raw["discussion_id"]
         .as_str()
         .context("missing source discussion ID")?;
@@ -229,6 +231,11 @@ fn source_thread(raw: &Value, users: &BTreeMap<i64, String>) -> Result<SourceThr
         id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid source discussion ID"
     );
+    Ok(id.to_ascii_lowercase())
+}
+
+fn source_thread(raw: &Value, users: &BTreeMap<i64, String>) -> Result<SourceThread> {
+    let id = discussion_id(raw)?;
     let resolved_at: Option<DateTime<Utc>> = serde_json::from_value(raw["resolved_at"].clone())?;
     let resolver: Option<i64> = serde_json::from_value(raw["resolved_by_id"].clone())?;
     ensure!(
@@ -236,7 +243,7 @@ fn source_thread(raw: &Value, users: &BTreeMap<i64, String>) -> Result<SourceThr
         "invalid source discussion resolution"
     );
     Ok(SourceThread {
-        id: id.to_ascii_lowercase(),
+        id,
         resolved_at,
         resolved_by: resolver.map(|id| actor(users, id)).transpose()?,
     })
@@ -287,6 +294,7 @@ pub(crate) fn notes(
             let Some(value) = raw.get("position").filter(|v| {
                 matches!(v["position_type"].as_str(), Some("text" | "file"))
                     && v["line_range"].is_null()
+                    && raw["original_position"]["line_range"].is_null()
             }) else {
                 skips.unsupported(object, source_id, "unsupported_diff_position");
                 continue;
@@ -319,6 +327,12 @@ pub(crate) fn notes(
             } else {
                 None
             };
+        let individual_discussion_id =
+            if diff.is_none() && thread.is_none() && !raw["discussion_id"].is_null() {
+                Some(discussion_id(&raw)?)
+            } else {
+                None
+            };
         let note: ExportedNote = serde_json::from_value(raw)?;
         ensure!(
             note.id > 0 && note_ids.insert(note.id),
@@ -330,6 +344,7 @@ pub(crate) fn notes(
             Note {
                 diff,
                 thread,
+                individual_discussion_id,
                 internal,
                 body: note.note,
                 author: actor(users, note.author_id)?,
@@ -390,4 +405,51 @@ pub(crate) async fn apply_metadata(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn diff_notes_never_reduce_a_line_range_to_one_line() {
+        let users = BTreeMap::from([(2, "reviewer".to_owned())]);
+        let position = json!({
+            "base_sha": "a".repeat(40), "start_sha": "a".repeat(40), "head_sha": "b".repeat(40),
+            "position_type": "text", "old_path": "review.txt", "new_path": "review.txt",
+            "new_line": 2, "line_range": null
+        });
+        let note = json!({
+            "id": 91, "noteable_type": "MergeRequest", "noteable_id": 61, "project_id": 8,
+            "type": "DiffNote", "discussion_id": "d".repeat(40), "author_id": 2, "system": false,
+            "note": "Check this", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z",
+            "position": position, "original_position": position
+        });
+        let mut skips = Skips::default();
+        let mut input = vec![note.clone()];
+        for (id, key) in [(92, "position"), (93, "original_position")] {
+            let mut ranged = note.clone();
+            ranged["id"] = json!(id);
+            ranged[key]["line_range"] = json!({
+                "start": {"type": "new", "new_line": 1}, "end": {"type": "new", "new_line": 2}
+            });
+            input.push(ranged);
+        }
+        let parsed = notes(
+            input,
+            &users,
+            8,
+            61,
+            Kind::Review,
+            &mut BTreeSet::new(),
+            &mut skips,
+        )
+        .unwrap();
+        assert_eq!(parsed.into_keys().collect::<Vec<_>>(), [91]);
+        assert_eq!(
+            skips.count_reason(Object::MergeRequestNotes, "unsupported_diff_position"),
+            2
+        );
+    }
 }

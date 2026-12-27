@@ -66,7 +66,7 @@ class RouteInventory(unittest.TestCase):
         result["forge"] = {}
         self.assertEqual(inventory.behavior(result), "untested")
 
-    def test_resource_event_feeds(self):
+    def test_catalog_distinguishes_integration_scopes_and_exact_resource_routes(self):
         with tempfile.TemporaryDirectory() as work:
             catalog = Path(work) / "catalog.json"
             subprocess.run(
@@ -78,6 +78,15 @@ class RouteInventory(unittest.TestCase):
             data = json.loads(catalog.read_text())
         self.assertEqual(data["totals"]["behavior"]["untested"], len(data["routes"]))
         self.assertEqual(sum(data["totals"]["behavior"].values()), len(data["routes"]))
+        integrations = {row["template"]: row["candidate"]["scope_allowed"] for row in data["routes"]
+                        if row["candidate"] and row["candidate"]["kind"] == "integration_slug"}
+        blocked = {"apple-app-store", "google-play", "jenkins"}
+        self.assertEqual({path for path, allowed in integrations.items() if not allowed},
+                         {f"/groups/:/integrations/{slug}" for slug in blocked})
+        for slug in blocked:
+            self.assertTrue(integrations[f"/projects/:/integrations/{slug}"])
+            self.assertTrue(integrations[f"/projects/:/services/{slug}"])
+        self.assertTrue(integrations["/groups/:/integrations/mattermost"])
         matches = {(r["method"], r["template"]) for r in data["routes"]
                    if r["forge_signature"] == "match"}
         for method in ("GET", "PUT", "DELETE"):

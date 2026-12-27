@@ -17,12 +17,20 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests/compat"))
 from run import PIN, git, server, smoke
+import qa_failures
 
 SPEC = "./qa/specs/features/browser_ui/2_plan/design_management/add_design_content_spec.rb"
 EXAMPLE = SPEC + "[1:1:1]"
 FILE = "qa/qa/fixtures/designs/testfile.png"
 BROWSER_IMAGE = "banana_sample.gif"
 BINARY = ROOT / "target/debug/forge-server"
+
+# Line numbers in SPEC at PIN. Both nested factories run on the same line.
+FAILURE_STEPS = {
+    "7": "image-fixture", "11": "issue-setup", "13": "group-or-project-setup", "18": "sign-in",
+    "22": "visit-issue", "24": "load-work-item", "25": "upload", "26": "open-design",
+    "27": "add-annotation", "29": "check-annotation",
+}
 
 
 def require(condition):
@@ -58,11 +66,15 @@ def prepare(bundle):
     return json.loads(documents), image, revision
 
 
+def loopback_port(base):
+    url = urlsplit(base)
+    require(url.port and base == f"http://127.0.0.1:{url.port}")
+    return url.port
+
+
 def request(base, token, path, body=None, content_type="application/json", created=False):
     # Never follow a redirect with the private token.
-    url = urlsplit(base)
-    require(url.scheme == "http" and base == f"http://127.0.0.1:{url.port}")
-    client = HTTPConnection("127.0.0.1", url.port, timeout=60)
+    client = HTTPConnection("127.0.0.1", loopback_port(base), timeout=60)
     try:
         if isinstance(body, dict):
             body = json.dumps(body).encode()
@@ -129,7 +141,7 @@ def replay(base, token, documents, image):
     return project["id"]
 
 
-def verify_example(raw, console, code):
+def verify_example(raw, console, code, primary=b""):
     report = json.loads(raw)
     example, = report["examples"]
     status = example["status"]
@@ -142,11 +154,13 @@ def verify_example(raw, console, code):
     log = re.sub(r"\x1b\[[0-9;]*m", "", console.decode(errors="replace"))
     started = re.findall(r"Starting test: ([^\r\n]+)", log)
     require(started == [example["full_description"]] or (not started and status == "pending"))
+    categories = qa_failures.categories(EXAMPLE, FAILURE_STEPS, example.get("exception"), primary) if status == "failed" else {}
     return {"status": status, "started": len(started), "rspec_sha256": hashlib.sha256(raw).hexdigest(),
-            **counts}
+            **counts, **categories}
 
 
-def browser(bundle, root, base, user, password, token):
+def browser(bundle, root, base, user, password, token, selected):
+    loopback_port(base)
     # QA writes per-run artifacts in its checkout. Keep each side in its own local clone.
     checkout = root / "source"
     env = environment(root)
@@ -154,19 +168,24 @@ def browser(bundle, root, base, user, password, token):
                    capture_output=True, check=True, env=env, timeout=120)
     subprocess.run(["git", "-C", checkout, "checkout", "--detach", PIN],
                    capture_output=True, check=True, env=env, timeout=300)
+    # The pinned example creates a public subgroup and project. Only the
+    # synthetic browser sandbox on this disposable instance needs that visibility.
     name = "design-qa-" + secrets.token_hex(8)
-    group = request(base, token, "/api/v4/groups", {"name": name, "path": name, "visibility": "private"},
+    group = request(base, token, "/api/v4/groups", {"name": name, "path": name, "visibility": "public"},
                     created=True)
-    require(group["visibility"] == "private" and group["path"] == name)
+    require(group["visibility"] == "public" and group["path"] == name)
     qa = checkout / "qa"
-    env.update(GIT_CONFIG_GLOBAL=str(root / ".gitconfig"), GIT_ALLOW_PROTOCOL="file:http",
+    env.update(selected, GIT_CONFIG_GLOBAL=str(root / ".gitconfig"), GIT_ALLOW_PROTOCOL="file:http",
                GITLAB_USERNAME=user, GITLAB_PASSWORD=password, GITLAB_QA_ACCESS_TOKEN=token,
-               GITLAB_SANDBOX_NAME=name, QA_GROUP_VISIBILITY="private", QA_NO_ADMIN_ENV="true",
+               GITLAB_SANDBOX_NAME=name, QA_NO_ADMIN_ENV="true",
                QA_CREATE_UNIQUE_TEST_USERS="false", WEBDRIVER_HEADLESS="true",
                BUNDLE_GEMFILE=str(qa / "Gemfile"), BUNDLE_FROZEN="true", BUNDLE_PATH=str(bundle / "gems"))
     evidence = root / "rspec.json"
+    primary = root / "primary.json"
     command = ["bundle", "exec", "ruby", "bin/qa", "Test::Instance::All", base, "--", "--seed", "20261",
-               "--format", "progress", "--format", "json", "--out", evidence, EXAMPLE]
+               "--format", "progress", "--format", "json", "--out", evidence,
+               "--require", ROOT / "deploy/ce_design_failures.rb",
+               "--format", "GitCrabDesignFailures", "--out", primary, EXAMPLE]
     with subprocess.Popen(command, cwd=qa, env=env, start_new_session=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         try:
@@ -175,16 +194,35 @@ def browser(bundle, root, base, user, password, token):
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
             raise
-    return group, verify_example(evidence.read_bytes(), console, proc.returncode)
+    return group, verify_example(evidence.read_bytes(), console, proc.returncode,
+                                 primary.read_bytes() if primary.exists() else b"")
+
+
+def browser_readback(base, token, query, group):
+    # Only query the freshly created QA group and its single project and issue.
+    require(type(group["id"]) is int and group["id"] > 0)
+    projects = request(base, token, f"/api/v4/groups/{group['id']}/projects?include_subgroups=true")
+    if projects == []:
+        return "no-project"
+    project, = projects
+    sandbox, subgroup, name = project["path_with_namespace"].split("/")
+    require(sandbox == group["path"] and re.fullmatch(r"design-management-[0-9a-f]{8}", subgroup)
+            and name and project["visibility"] == "public" and type(project["id"]) is int and project["id"] > 0)
+    issues = request(base, token, f"/api/v4/projects/{project['id']}/issues")
+    if issues == []:
+        return "no-issue"
+    issue, = issues
+    require(type(issue["id"]) is int and issue["id"] > 0)
+    rows = designs(base, token, query, issue)
+    if rows == []:
+        return "no-design"
+    item = single(rows, BROWSER_IMAGE)
+    require(type(item["notesCount"]) is int and item["notesCount"] >= 0)
+    return "gif-with-notes" if item["notesCount"] else "gif-no-notes"
 
 
 def annotated(base, token, query, group):
-    # Only the fresh browser group's own issue can satisfy this check.
-    project, = request(base, token, f"/api/v4/groups/{group['id']}/projects?include_subgroups=true")
-    require(project["path_with_namespace"].startswith(group["path"] + "/") and project["visibility"] == "private")
-    issue, = request(base, token, f"/api/v4/projects/{project['id']}/issues")
-    item = single(designs(base, token, query, issue), BROWSER_IMAGE)
-    require(type(item["notesCount"]) is int and item["notesCount"] > 0)
+    require(browser_readback(base, token, query, group) == "gif-with-notes")
 
 
 @contextmanager
@@ -199,9 +237,12 @@ def candidate(root):
         yield base, token, user, password, token
 
 
-def measure(side, bundle, documents, image, target):
+def measure(side, bundle, documents, image, target, selected):
     base, owner_token, user, password, token = target
-    row = {"side": side, "expected_uploads": 2, "qa": {"status": "missing"}, "annotated": False}
+    loopback_port(base)
+    require(selected["QA_BROWSER"] in ("chrome", "firefox"))
+    row = {"side": side, "browser": selected["QA_BROWSER"], "expected_uploads": 2,
+           "qa": {"status": "missing"}, "annotated": False}
     projects = set()
     for _ in range(row["expected_uploads"]):
         try:
@@ -212,10 +253,16 @@ def measure(side, bundle, documents, image, target):
     row["verified_uploads"] = len(projects)
     try:
         with tempfile.TemporaryDirectory(prefix="design-browser-") as work:
-            group, row["qa"] = browser(bundle, Path(work), base, user, password, token)
+            group, row["qa"] = browser(bundle, Path(work), base, user, password, token, selected)
             if row["qa"]["status"] == "passed":
                 annotated(base, token, documents["list"], group)
                 row["annotated"] = True
+            elif row["qa"]["status"] == "failed" and row["qa"].get("started") == 1:
+                # A read after a failed example cannot satisfy the passing postcondition.
+                try:
+                    row["failed_qa_readback"] = browser_readback(base, token, documents["list"], group)
+                except (HTTPException, OSError, AttributeError, KeyError, TypeError, ValueError):
+                    row["failed_qa_readback"] = "unavailable"
     except (HTTPException, OSError, AttributeError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
         # Never include private output, browser artifacts or credentials.
         row["failed_stage"] = "qa" if row["qa"]["status"] == "missing" else "annotation-readback"
@@ -233,21 +280,22 @@ def trusted_revision():
 
 
 def exercise():
-    from ce_lab import disposable
+    from ce_lab import disposable, qa_browser
     os.chdir(ROOT)
     os.umask(0o077)
     revision = trusted_revision()
     bundle = Path(os.environ["RUNNER_TEMP"]) / "paired-design"
+    selected = qa_browser(bundle)
     documents, image, ce_revision = prepare(bundle)
     with BINARY.open("rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
     require(re.fullmatch("[a-f0-9]{40}", revision) and re.fullmatch("[a-f0-9]{40}", ce_revision))
     with tempfile.TemporaryDirectory(prefix="design-forge-") as work, candidate(Path(work)) as target:
-        forge = measure("forge", bundle, documents, image, target)
+        forge = measure("forge", bundle, documents, image, target, selected)
     with disposable(peer=True) as private:
         target = (private["FORGE_TEST_CE_URL"], private["QA_TOKEN"], private["QA_PEER_USERNAME"],
                   private["QA_PEER_PASSWORD"], private["QA_PEER_TOKEN"])
-        ce = measure("ce", bundle, documents, image, target)
+        ce = measure("ce", bundle, documents, image, target, selected)
     with BINARY.open("rb") as binary:
         require(hashlib.file_digest(binary, "sha256").hexdigest() == digest)
     require(forge and ce and trusted_revision() == revision)

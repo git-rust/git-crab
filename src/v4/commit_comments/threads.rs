@@ -62,6 +62,8 @@ async fn groups(
             out.push(Discussion {
                 id: row.discussion_id,
                 individual_note: row.thread_id.is_none(),
+                resolvable: false,
+                resolved: None,
                 notes: Vec::new(),
             });
         }
@@ -156,6 +158,8 @@ pub(in crate::v4) async fn create(
         Json(Discussion {
             id: row.discussion_id,
             individual_note: false,
+            resolvable: false,
+            resolved: None,
             notes: vec![note],
         }),
     ))

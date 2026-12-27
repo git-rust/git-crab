@@ -191,7 +191,7 @@ impl Export {
         command
     }
 
-    fn import(&self, relation: &str) {
+    fn import_command(&self, relation: &str) -> Command {
         let name = format!("import-{}", relation.replace('_', "-"));
         let mut command = self.command(&name);
         command.arg(self.tree.join(format!("{relation}.ndjson")));
@@ -201,7 +201,11 @@ impl Export {
         if matches!(relation, "merge_requests" | "releases") {
             command.arg("--repos").arg(self.root.join("repos"));
         }
-        checked(&mut command);
+        command
+    }
+
+    fn import(&self, relation: &str) {
+        checked(&mut self.import_command(relation));
     }
 
     fn audit(&self, manifest: Option<&Value>, extra: &[&str]) -> Output {
@@ -296,7 +300,66 @@ fn strict_audit_requires_an_explained_copy_of_the_source() {
             format!("merge_request_approvals/{absent}"),
         ]
     );
+    // A declared version with no data cannot be recovered by retrying the import.
+    let path = export.tree.join("merge_requests.ndjson");
+    let original = fs::read_to_string(&path).unwrap();
+    let mut incomplete: Value = serde_json::from_str(&original).unwrap();
+    incomplete["latest_merge_request_diff_id"] = json!(84);
+    incomplete["inline_diff_ids"] = json!([84]);
+    incomplete["inline_diffs"] = json!([]);
+    let check_history = |action: &str| {
+        export.write("merge_requests", std::slice::from_ref(&incomplete));
+        assert!(export.problems().contains(&format!(
+            "merge_requests/unexplained_outcome/{action}/invalid_inline_diff_history"
+        )));
+        fs::write(&path, &original).unwrap();
+    };
+    let mut external: Value = serde_json::from_str(&original).unwrap();
+    external["latest_merge_request_diff_id"] = json!(84);
+    export.write("merge_requests", std::slice::from_ref(&external));
+    assert!(
+        export.problems().contains(
+            &"merge_requests/unexplained_outcome/absent/missing_diff_manifest".to_owned()
+        )
+    );
+    let manifest = export.root.join("diffs.ndjson");
+    let sha = &external["source_branch_sha"];
+    let item = json!({
+        "source_project":42, "source_review":87, "version_id":84, "created_at":TIME,
+        "base_commit_sha":sha, "start_commit_sha":sha, "head_commit_sha":sha,
+        "blob":"diff.bin", "size":0, "sha256":HEXLOWER.encode(&Sha256::digest(b"")),
+        "metadata":{"state":"collected","real_size":"0","files":[],"commits":[]}
+    });
+    fs::write(&manifest, format!("{item}\n")).unwrap();
+    let check_external = |reason: &str| {
+        let mut inventory = export.manifest();
+        inventory["projects"][0]["relations"]["merge_request_diff_versions"] = expected(&["87:84"]);
+        let result = export.audit(
+            Some(&inventory),
+            &["--external-diffs", manifest.to_str().unwrap()],
+        );
+        assert!(!result.status.success());
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let versions = &report["reconciliation"]["relations"]["merge_request_diff_versions"];
+        assert_eq!(
+            versions["identities_sha256"],
+            expected(&["87:84"])["identities_sha256"]
+        );
+        assert_eq!(versions["outcomes"]["absent"][reason], 1);
+        assert_eq!(
+            report["reconciliation"]["relations"]["merge_requests"]["outcomes"]["absent"][reason],
+            1
+        );
+    };
+    check_external("missing_or_invalid_external_diff_blob");
+    fs::write(export.root.join("diff.bin"), b"").unwrap();
+    check_external("no_import_receipt");
+    external["latest_merge_request_diff_id"] = json!(85);
+    export.write("merge_requests", &[external]);
+    check_external("diff_version_set_differs");
+    check_history("absent");
     export.import(IMPORTS[5]);
+    check_history("changed");
     let first = export.passes();
     for relation in IMPORTS {
         export.import(relation);
@@ -324,6 +387,33 @@ fn strict_audit_requires_an_explained_copy_of_the_source() {
     assert_eq!(issue["source_sha256"].as_str().unwrap().len(), 64);
     let audit = export.audit(Some(&export.manifest()), &private);
     assert!(!audit.status.success(), "private details were overwritten");
+
+    // Keep the MR and its IID intact. Only the author's mapping is missing.
+    let file = export.tree.join("merge_requests.ndjson");
+    let mut review: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let unknown = 9_876_543_210_123_i64;
+    review["author_id"] = json!(unknown);
+    export.write("merge_requests", &[review]);
+    let details = export.root.join("unmapped.ndjson");
+    let audit = export.audit(
+        Some(&export.manifest()),
+        &["--details", details.to_str().unwrap()],
+    );
+    assert!(!audit.status.success());
+    let shared = String::from_utf8(audit.stdout).unwrap();
+    assert!(!shared.contains("Proposal") && !shared.contains(&unknown.to_string()));
+    let report: Value = serde_json::from_str(&shared).unwrap();
+    let check = &report["reconciliation"];
+    assert_eq!(check["passed"], false);
+    assert_eq!(check["relations"]["merge_requests"]["source"], "unreadable");
+    assert_eq!(
+        fs::metadata(&details).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let private = fs::read_to_string(details).unwrap();
+    assert!(private.contains(&format!(
+        "no local username mapped for source user {unknown}"
+    )));
 }
 
 #[test]
@@ -335,6 +425,43 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
         export.import(relation);
     }
     export.passes();
+    let members = export.tree.join("project_members.ndjson");
+    let undated = fs::read_to_string(&members).unwrap();
+    let mut rows: Vec<Value> = undated
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    rows[1]["created_at"] = json!(TIME);
+    export.write("project_members", &rows);
+    let date_reason = |reason: &str| {
+        let output = export.audit(None, &[]);
+        assert!(output.status.success());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["relations"]["project_members"]["reasons"][reason], 1);
+    };
+    date_reason("source_creation_time_differs");
+    assert_eq!(
+        export.problems(),
+        ["project_members/unexplained_outcome/changed/source_changed_since_import"]
+    );
+    sql(
+        &export.db,
+        &format!(
+            "UPDATE gitlab_member_imports SET source_created_at='{TIME}' WHERE username='bob'"
+        ),
+    );
+    date_reason("target_creation_time_differs");
+    assert_eq!(
+        export.problems(),
+        ["project_members/unexplained_outcome/changed/live_content_differs"]
+    );
+    sql(
+        &export.db,
+        "UPDATE gitlab_member_imports SET source_created_at=NULL WHERE username='bob'",
+    );
+    fs::write(&members, undated).unwrap();
+    export.passes();
+
     let labels = export.tree.join("labels.ndjson");
     let original = fs::read_to_string(&labels).unwrap();
 
@@ -403,14 +530,23 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
         &export.db,
         "UPDATE issue_notes SET body='A comment' WHERE body='edited'",
     );
-    sql(
-        &export.db,
-        "UPDATE members SET role='maintainer' WHERE username='bob'",
-    );
-    assert_eq!(
-        export.problems(),
-        ["project_members/unexplained_outcome/changed/live_content_differs"]
-    );
+    for role in ["maintainer", "guest", "planner"] {
+        sql(
+            &export.db,
+            &format!("UPDATE members SET role='{role}' WHERE username='bob'"),
+        );
+        let output = export.audit(None, &[]);
+        assert!(output.status.success());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let reasons = &report["relations"]["project_members"]["reasons"];
+        assert_eq!(reasons["target_access_differs"], 1, "{role}");
+        assert!(reasons.get("imported_target_deleted").is_none());
+        assert_eq!(
+            export.problems(),
+            ["project_members/unexplained_outcome/changed/live_content_differs"],
+            "{role}"
+        );
+    }
     sql(
         &export.db,
         "UPDATE members SET role='writer' WHERE username='bob'",
@@ -443,6 +579,18 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
             format!("merge_request_links/{deleted}"),
         ]
     );
+    sql(&export.db, "DELETE FROM members WHERE username='bob'");
+    let output = export.audit(None, &[]);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let reasons = &report["relations"]["project_members"]["reasons"];
+    assert_eq!(reasons["imported_target_deleted"], 1);
+    assert!(reasons.get("target_access_differs").is_none());
+    assert!(
+        export
+            .problems()
+            .contains(&format!("project_members/{deleted}"))
+    );
 }
 
 #[test]
@@ -450,6 +598,10 @@ fn strict_audit_rejects_wrong_targets_and_damaged_sources() {
 fn strict_audit_notices_every_edited_or_added_detail() {
     let root = tempfile::tempdir().unwrap();
     let export = Export::create(root.path());
+    let requests = export.tree.join("merge_requests.ndjson");
+    let mut request: Value = serde_json::from_str(&fs::read_to_string(&requests).unwrap()).unwrap();
+    request["notes"][0]["discussion_id"] = json!("a".repeat(40));
+    export.write("merge_requests", &[request]);
     for relation in IMPORTS {
         export.import(relation);
     }
@@ -480,6 +632,15 @@ fn strict_audit_notices_every_edited_or_added_detail() {
          SELECT id,'local','#123456' FROM projects",
     );
     let cases = [
+        (
+            "merge_request_notes",
+            edit(
+                "review_comments",
+                "imported_discussion_id",
+                "repeat('b',40)",
+                "repeat('a',40)",
+            ),
+        ),
         (
             "issue_notes",
             edit("issue_notes", "internal", "true", "false"),
@@ -607,6 +768,8 @@ fn strict_audit_notices_records_imported_with_another_user_mapping() {
 
     let users = export.root.join("users.tsv");
     let original = fs::read_to_string(&users).unwrap();
+    // User 99 is still unmapped and has never been imported.
+    export.import("merge_requests");
     let replay = |relation: &str| {
         fs::write(&users, format!("{original}99\tcarol\n")).unwrap();
         export.import(relation);
@@ -644,6 +807,47 @@ fn strict_audit_notices_records_imported_with_another_user_mapping() {
                 .iter()
                 .all(|problem| problem["relation"] == json!(object))
         );
+        if relation == "merge_requests" {
+            let reject = || {
+                for preview in [true, false] {
+                    let mut command = export.import_command(relation);
+                    if preview {
+                        command.arg("--dry-run");
+                    }
+                    let result = command.output().unwrap();
+                    assert!(!result.status.success());
+                    let error = String::from_utf8_lossy(&result.stderr);
+                    assert!(
+                        error.contains("missing user mapping for a previously imported approval")
+                    );
+                    assert!(!error.contains("carol"));
+                }
+            };
+            reject();
+            let saved = fs::read(&requests).unwrap();
+            let mut changed: Value = serde_json::from_slice(&saved).unwrap();
+            // An export without approval history makes no claim about past votes.
+            let mut partial = changed.clone();
+            partial.as_object_mut().unwrap().remove("approvals");
+            export.write("merge_requests", &[partial]);
+            export.import(relation);
+
+            // A missing mapping must not hide a changed vote on replay.
+            changed["approvals"][1]["created_at"] = json!("2024-01-02T00:00:01Z");
+            export.write("merge_requests", &[changed]);
+            reject();
+            fs::write(&requests, saved).unwrap();
+            assert_eq!(
+                sql(
+                    &export.db,
+                    "SELECT count(*) FROM gitlab_review_approvals
+                     WHERE source_user=99 AND username='carol' AND approved_at='2024-01-02T00:00:00Z'"
+                ),
+                "1"
+            );
+            // Retrying the original export with its original mapping still works.
+            replay(relation);
+        }
         sql(
             &export.db,
             &format!("DELETE FROM {table} WHERE source_user=99"),
@@ -876,24 +1080,118 @@ fn strict_audit_checks_the_source_project_of_a_fork_merge_request() {
     let mut request: Value = serde_json::from_str(&text).unwrap();
     request["source_project_id"] = json!(72);
     request["author_id"] = json!(1);
-    export.write("merge_requests", &[request]);
     let projects = export.root.join("projects.tsv");
     fs::write(&projects, "42\talice/demo\n72\talice/fork\n").unwrap();
     let projects = projects.to_str().unwrap();
     for relation in &IMPORTS[..5] {
         export.import(relation);
     }
-    let mut import = export.command("import-merge-requests");
-    import
-        .arg(&requests)
-        .arg("--users")
-        .arg(export.root.join("users.tsv"))
-        .arg("--repos")
-        .arg(export.root.join("repos"))
-        .args(["--actor", "alice", "--projects", projects]);
-    checked(&mut import);
-
+    let import = || {
+        let mut command = export.command("import-merge-requests");
+        command
+            .arg(&requests)
+            .arg("--users")
+            .arg(export.root.join("users.tsv"))
+            .arg("--repos")
+            .arg(export.root.join("repos"))
+            .args(["--actor", "alice", "--projects", projects]);
+        command
+    };
     let audit = || export.audit(Some(&export.manifest()), &["--projects", projects]);
+    // Missing branch data must not hide a project or history restriction.
+    for (source, reason) in [
+        (Value::Null, "deleted_source_project"),
+        (json!(73), "unmapped_source_project"),
+        (json!(72), "unsupported inline diff history for a fork"),
+    ] {
+        let mut row = request.clone();
+        row["source_project_id"] = source;
+        row["source_branch_sha"] = Value::Null;
+        export.write("merge_requests", &[row]);
+        let result = import()
+            .args(["--inline-diffs", "--dry-run"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains(reason));
+        assert!(!error.contains("Proposal"));
+    }
+    let check_history = |action: &str| {
+        let mut row = request.clone();
+        row["inline_diff_ids"] = json!([84, 87]);
+        export.write("merge_requests", &[row]);
+        let result = import().output().unwrap();
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr)
+                .contains("unsupported inline diff history for a fork")
+        );
+        let result = audit();
+        assert!(!result.status.success());
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let reviews = &report["reconciliation"]["relations"]["merge_requests"];
+        assert_eq!(reviews["records"], 1);
+        assert_eq!(
+            reviews["outcomes"][action]["unsupported_fork_inline_history"],
+            1
+        );
+        export.write("merge_requests", std::slice::from_ref(&request));
+    };
+    check_history("unsupported");
+    // A verified manual close must not obscure the fork history blocker.
+    let mut closed = request.clone();
+    closed["state"] = json!("closed");
+    closed["metrics"] = json!({"latest_closed_by_id":1,"latest_closed_at":TIME});
+    closed["resource_state_events"] = json!([{
+        "id":93,"merge_request_id":87,"issue_id":null,"user_id":1,"created_at":TIME,"state":"closed",
+        "source_commit":null,"source_merge_request_id":null,
+        "close_after_error_tracking_resolve":false,"close_auto_resolve_prometheus_alert":false
+    }]);
+    closed["latest_merge_request_diff_id"] = json!(87);
+    closed["inline_diff_ids"] = json!([84, 87]);
+    let mut manifest = export.manifest();
+    manifest["projects"][0]["relations"]["merge_request_state_events"] = expected(&["93"]);
+    let inspect = |record: &Value| {
+        export.write("merge_requests", std::slice::from_ref(record));
+        let result = export.audit(Some(&manifest), &["--projects", projects]);
+        assert!(!result.status.success());
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        report["reconciliation"]["relations"].clone()
+    };
+    let mut invalid = closed.clone();
+    invalid["resource_state_events"][0]["merge_request_id"] = json!(88);
+    assert_eq!(
+        inspect(&invalid)["merge_request_state_events"]["source"],
+        "unreadable"
+    );
+    let mut unmapped = closed.clone();
+    unmapped["metrics"]["latest_closed_by_id"] = json!(77);
+    unmapped["resource_state_events"][0]["user_id"] = json!(77);
+    assert_eq!(
+        inspect(&unmapped)["merge_request_state_events"]["source"],
+        "unreadable"
+    );
+    let relations = inspect(&closed);
+    for kind in ["merge_requests", "merge_request_state_events"] {
+        let relation = &relations[kind];
+        assert_eq!(relation["source"], "present");
+        assert_eq!(relation["records"], 1);
+        assert_eq!(
+            relation["outcomes"]["unsupported"]["unsupported_fork_inline_history"],
+            1
+        );
+    }
+    let refused = import().output().unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("unsupported inline diff history for a fork")
+    );
+    export.write("merge_requests", std::slice::from_ref(&request));
+    checked(&mut import());
+    check_history("changed");
+
     let changed = || {
         let output = audit();
         assert!(!output.status.success());
@@ -964,4 +1262,70 @@ fn strict_audit_rejects_manifests_nobody_can_check() {
     let mut manifest = export.manifest();
     manifest["format_version"] = json!(2);
     rejects(&manifest, "unsupported source manifest version 2");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn ce_review_inventory_uses_target_projects_and_regular_versions() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let export = |project: &str, change: &str| {
+        let setup = "
+            CREATE TEMP TABLE projects(id bigint PRIMARY KEY);
+            CREATE TEMP TABLE merge_requests(id bigint PRIMARY KEY, source_project_id bigint, target_project_id bigint);
+            CREATE TEMP TABLE merge_request_diffs(id bigint PRIMARY KEY, merge_request_id bigint,
+                project_id bigint, diff_type smallint, stored_externally boolean);
+            INSERT INTO projects VALUES (8), (9), (10);
+            INSERT INTO merge_requests VALUES (2,8,8),(11,9,8),(12,9,9);
+            INSERT INTO merge_request_diffs VALUES
+                (9,2,8,1,false),(101,2,8,1,true),(87,11,8,1,false),
+                (102,11,8,2,false),(103,12,9,1,true);";
+        Command::new("psql")
+            .args(["-XAtqw", "-d", db.dsn.as_str(), "-v"])
+            .arg(format!("project_id={project}"))
+            .args([
+                "-c",
+                setup,
+                "-c",
+                change,
+                "-f",
+                "scripts/export-review-versions.sql",
+            ])
+            .output()
+            .unwrap()
+    };
+    for (project, ids) in [
+        ("8", &["2:9", "2:101", "11:87"][..]),
+        ("9", &["12:103"][..]),
+        ("10", &[][..]),
+    ] {
+        let result = export(project, "SET default_transaction_read_only=on");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let inventory: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(inventory, expected(ids));
+    }
+    for (project, change) in [
+        ("404", "SET default_transaction_read_only=on"),
+        (
+            "8",
+            "UPDATE merge_request_diffs SET diff_type=NULL WHERE id=9",
+        ),
+        ("8", "UPDATE merge_request_diffs SET diff_type=3 WHERE id=9"),
+        (
+            "8",
+            "UPDATE merge_request_diffs SET project_id=9 WHERE id=9",
+        ),
+        (
+            "8",
+            "UPDATE merge_request_diffs SET merge_request_id=999 WHERE id=9",
+        ),
+    ] {
+        let result = export(project, change);
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+    }
 }

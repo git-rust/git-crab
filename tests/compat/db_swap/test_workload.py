@@ -51,11 +51,15 @@ class Fixture:
             "issues.page.2": [{"id": 32, "iid": 2}],
             "issues.page.3": [],
         })
+        for case in ("projects.create", "projects.read", "projects.allowed", "projects.repeat"):
+            self.responses[case].update(builds_access_level="disabled", jobs_enabled=False)
         for key, title in (("issues", "Verify guide"), ("mr", "Review guide")):
             item = {"id": 31, "iid": 1, "title": title, "project_id": 6, "state": "opened",
                     "labels": [workload.LABEL], "source_branch": "topic", "target_branch": "main"}
             for op in ("create", "read", "repeat", "reopen"):
                 self.responses[key + "." + op] = item.copy()
+            if key == "mr":
+                self.responses["mr.read"]["author"] = self.responses["auth.owner"].copy()
             self.responses[key + ".close"] = {"state": "closed"}
             note = {"id": 72, "body": "Confirmed before exchange", "author": {"username": self.reader}}
             self.responses[key + ".note.add"] = note
@@ -170,6 +174,22 @@ class TestWorkload(unittest.TestCase):
         self.assertFalse(replay.checks["issues.sequence"])
         self.assertIn("mr.repeat", replay.calls)
 
+    def test_mr_reader_cannot_replace_the_owner_as_author(self):
+        reader_id = self.client.responses["auth.reader"]["id"]
+        self.client.responses["mr.read"]["author"]["id"] = reader_id
+        self.seed()
+        self.assertEqual(self.client.calls["mr.read"][3], "reader")
+        self.assertEqual([k for k, v in self.client.checks.items() if not v], ["mr.inherited"])
+        for author in ({"id": reader_id, "username": self.client.user},
+                       {"id": True, "username": self.client.user},
+                       {"id": 1, "username": self.client.reader}, None):
+            replay = Fixture()
+            replay.responses["mr.read"]["author"] = author
+            workload.run(replay, self.workdir, "replay")
+            self.assertFalse(replay.checks["mr.inherited"])
+            self.assertTrue(replay.checks["issues.inherited"])
+            self.assertTrue(replay.checks["mr.persisted"])
+
     def test_missing_manifest_is_not_a_new_seed(self):
         workload.run(self.client, self.workdir, "replay")
         self.assertFalse(self.client.checks["fixture.ids"])
@@ -189,6 +209,22 @@ class TestWorkload(unittest.TestCase):
         self.seed()
         self.git.assert_not_called()
         self.assertIn("git", self.client.skips)
+
+    def test_disabled_jobs_must_be_explicit_for_every_project_response(self):
+        for phase in ("seed", "replay"):
+            for case in ("projects.create", "projects.read", "projects.allowed", "projects.repeat"):
+                if case == "projects.create" and phase == "replay":
+                    continue
+                for value in ("absent", True, None, 0, "false"):
+                    with self.subTest(phase=phase, case=case, value=value):
+                        client = Fixture()
+                        if value == "absent":
+                            del client.responses[case]["jobs_enabled"]
+                        else:
+                            client.responses[case]["jobs_enabled"] = value
+                        ids = {"auth.owner": 1, "auth.reader": 2, "groups.id": 5, "projects.id": 6}
+                        self.assertIsNone(workload.project(client, ids, phase))
+                        self.assertFalse(client.checks["projects.ci.disabled"])
 
     def test_missing_topic_does_not_skip_issues(self):
         self.git.return_value = False

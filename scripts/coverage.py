@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Measure Linux Rust line coverage, including killed child servers."""
+import argparse
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -77,7 +79,7 @@ def output_of(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def objects(command, package):
+def objects(command, package, harness=None):
     artifacts = set()
     for line in output_of(*command, "--message-format=json-render-diagnostics").splitlines():
         item = json.loads(line)
@@ -87,6 +89,8 @@ def objects(command, package):
             continue
         if item["executable"]:
             artifacts.add(item["executable"])
+            if harness and item["target"]["kind"] == ["test"] and item["target"]["name"] == "server":
+                shutil.copy2(item["executable"], harness)
         artifacts.update(f for f in item["filenames"] if f.endswith(".so"))
     if not artifacts:
         raise ValueError(f"No objects for {package}")
@@ -149,10 +153,8 @@ def child_hits(files):
     return summary
 
 
-def measure(temp, output):
-    start = time.monotonic()
-    host = re.search(r"^host: (.+)$", output_of("rustc", "-vV"), re.M)[1]
-    llvm = Path(output_of("rustc", "--print", "sysroot")) / "lib/rustlib" / host / "bin"
+def measure(temp, output, prepare=False):
+    start = time.time()
     # Cargo only applies this wrapper to workspace members, excluding dependencies.
     wrapper = temp / "instrument"
     # dash drops Cargo's CARGO_BIN_EXE_forge-server variable because of the hyphen.
@@ -160,7 +162,9 @@ def measure(temp, output):
     wrapper.chmod(0o700)
     profiles = temp / "profiles"
     profiles.mkdir()
-    target = temp / "target"
+    # The integration harness embeds the absolute path of the server binary.
+    # On hosted runners the checkout path is the same in every job.
+    target = ROOT / "target" if prepare else temp / "target"
     os.environ.update(RUSTC_WORKSPACE_WRAPPER=str(wrapper), CARGO_TARGET_DIR=str(target),
                       CARGO_PROFILE_DEV_DEBUG="0", CARGO_INCREMENTAL="0",
                       LLVM_PROFILE_FILE=str(profiles / "%8m%c.profraw"))
@@ -170,14 +174,16 @@ def measure(temp, output):
     for package, manifest in PACKAGES.items():
         args = ["--locked", "--all-features", "-p", package, "--manifest-path", manifest]
         production.update(objects(["cargo", "build", *args], package))
-        tests.update(objects(["cargo", "test", "--no-run", *args], package))
+        harness = target / "debug/server-tests" if prepare and package == "forge-server" else None
+        tests.update(objects(["cargo", "test", "--no-run", *args], package, harness))
         if package == "forge-server":
             summary.append(run_tests("Server unit", ["cargo", "test", *args, "--lib", "--bins"]))
             summary.append(run_tests("CLI", ["cargo", "test", *args, "--test", "server"]))
         else:
             summary.append(run_tests(package, ["cargo", "test", *args]))
-    summary.append(run_tests("PostgreSQL", ["cargo", "test", "--locked", "-p", "forge-server", "--test", "server",
-                                            "--", "--ignored", "--skip", PAIRED]))
+    if not prepare:
+        summary.append(run_tests("PostgreSQL", ["cargo", "test", "--locked", "-p", "forge-server", "--test", "server",
+                                                "--", "--ignored", "--skip", PAIRED]))
     os.environ["FORGE_BIN"] = str(target / "debug/forge-server")
     summary.append(run_manual_bridge())
     if subprocess.run([sys.executable, "tests/smoke.py"], capture_output=True).returncode:
@@ -187,7 +193,45 @@ def measure(temp, output):
         raise RuntimeError("CE web gateway loopback test failed")
     summary.extend(["- Git and PostgreSQL smoke passed", "- CE web gateway and job artifacts passed",
                     "- Paired CE crash replay, external Runner and browser checks excluded", ""])
-    raw = sorted(profiles.glob("*.profraw"))
+    if prepare:
+        # Keep each object once, including executables emitted by both Cargo commands.
+        # The report job must use the exact instrumented objects, never a rebuild.
+        names = {}
+        for index, binary in enumerate(sorted(production | tests)):
+            names[binary] = str(index)
+            shutil.copyfile(binary, temp / str(index))
+        listing = output_of(target / "debug/server-tests", "--ignored", "--skip", PAIRED,
+                            "--list", "--format", "terse")
+        (temp / "objects.json").write_text(json.dumps({
+            "expected": [line.removesuffix(": test") for line in listing.splitlines()],
+            "production": [names[path] for path in production],
+            "tests": [names[path] for path in tests],
+            "summary": summary, "start": start,
+        }))
+        return
+    finish(temp, output, production, tests, summary, start)
+
+
+def merge_shards(temp, output, count):
+    data = json.loads((temp / "objects.json").read_text())
+    passed = []
+    for index in range(count):
+        folder = temp / "profiles" / f"postgres-{index}"
+        tests = (folder / "passed").read_text().splitlines()
+        if not tests or not any(p.stat().st_size for p in folder.glob("*.profraw")):
+            raise ValueError(f"Incomplete PostgreSQL coverage for shard {index}")
+        passed.extend(tests)
+    if sorted(passed) != sorted(data["expected"]):
+        raise ValueError("PostgreSQL shards did not run the expected tests exactly once")
+    summary = data["summary"] + [f"- PostgreSQL passed {len(passed)} across {count} shards"]
+    finish(temp, output, {str(temp / name) for name in data["production"]},
+           {str(temp / name) for name in data["tests"]}, summary, data["start"])
+
+
+def finish(temp, output, production, tests, summary, start):
+    host = re.search(r"^host: (.+)$", output_of("rustc", "-vV"), re.M)[1]
+    llvm = Path(output_of("rustc", "--print", "sysroot")) / "lib/rustlib" / host / "bin"
+    raw = sorted((temp / "profiles").rglob("*.profraw"))
     if not raw:
         raise ValueError("No LLVM profiles")
     inputs = temp / "inputs"
@@ -212,13 +256,27 @@ def measure(temp, output):
             counts[number] = max(counts[number], combined.get(path, {}).get(number, 0))
     output.mkdir(parents=True, exist_ok=True)
     summary += [report(output, files), "", f"Child readiness and gateway coverage verified. {len(raw)} profiles merged.",
-                f"Elapsed time {time.monotonic() - start:.0f} seconds."]
+                f"Elapsed time {time.time() - start:.0f} seconds."]
     (output / "summary.md").write_text("\n".join(summary) + "\n")
     print("\n".join(summary))
 
 
 if __name__ == "__main__":
-    destination = Path(sys.argv[1]).resolve()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare", action="store_true", help="Stage instrumented binaries for CI")
+    mode.add_argument("--merge", type=int, metavar="SHARDS", help="Include CI PostgreSQL profiles")
+    options = parser.parse_args()
+    destination = options.output.resolve()
     os.chdir(ROOT)
-    with tempfile.TemporaryDirectory(prefix="gitcrab-coverage-") as work:
-        measure(Path(work), destination)
+    if options.prepare:
+        destination.mkdir()
+        measure(destination, None, prepare=True)
+    elif options.merge is not None:
+        if options.merge < 1:
+            parser.error("Expected at least one shard")
+        merge_shards(destination, destination / "report", options.merge)
+    else:
+        with tempfile.TemporaryDirectory(prefix="gitcrab-coverage-") as work:
+            measure(Path(work), destination)

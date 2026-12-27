@@ -12,6 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use chrono::{DateTime, Utc};
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -47,6 +48,8 @@ pub(super) fn topics(input: Vec<String>) -> WebResult<Vec<String>> {
 #[derive(sqlx::FromRow)]
 struct Meta {
     description: Option<String>,
+    group_notification_source_level: Option<i32>,
+    group_notification_level: Option<String>,
     issues_access_level: super::ci_visibility::Level,
     open_issues_count: Option<i64>,
     wiki_level: super::wiki::Level,
@@ -58,7 +61,7 @@ struct Meta {
     packages_enabled: bool,
     package_registry_level: crate::package_policy::Level,
     container_expiration_policy: Option<Value>,
-    project_notification_level: Option<i32>,
+    project_notification_level: String,
     container_registry_access_level: super::ci_visibility::Level,
     pipeline_variable_role: crate::ci::OverrideRole,
     ci_allow_fork_pipelines_to_run_in_parent_project: bool,
@@ -79,6 +82,19 @@ struct Meta {
     last_activity_at: DateTime<Utc>,
     star_count: i64,
     forks_count: i64,
+}
+
+// Match CE's NotificationSetting.levels for the membership source.
+fn notification_level(level: &str) -> Value {
+    match level {
+        "disabled" => json!(0),
+        "participating" => json!(1),
+        "watch" => json!(2),
+        "global" => json!(3),
+        "mention" => json!(4),
+        "custom" => json!(5),
+        _ => Value::Null,
+    }
 }
 
 impl Meta {
@@ -112,30 +128,113 @@ pub(super) fn plain_readme(path: &str) -> bool {
     readme_rank(path.rsplit('/').next().unwrap_or_default()) == Some(1)
 }
 
-async fn readme(app: &App, p: &Project, viewer: &str) -> WebResult<Option<String>> {
-    let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
-    let Some(raw) = repo
-        .output(
+// Keep names only, scoped to an immutable project revision. All authorization,
+// current path and URL decisions stay with the caller on each request.
+type ReadmeCell = std::sync::Arc<tokio::sync::OnceCell<Option<String>>>;
+
+#[derive(Default)]
+struct ReadmeCache {
+    entries: HashMap<Uuid, (String, ReadmeCell)>,
+}
+
+impl ReadmeCache {
+    fn slot(&mut self, project: Uuid, sha: &str) -> ReadmeCell {
+        const MAX_PROJECTS: usize = 1024;
+        if let Some((revision, cell)) = self.entries.get(&project)
+            && revision == sha
+        {
+            return cell.clone();
+        }
+        if self.entries.len() >= MAX_PROJECTS
+            && !self.entries.contains_key(&project)
+            && let Some(victim) = self.entries.keys().next().copied()
+        {
+            self.entries.remove(&victim);
+        }
+        let cell = ReadmeCell::default();
+        self.entries.insert(project, (sha.to_owned(), cell.clone()));
+        cell
+    }
+}
+
+// Ask for the HEAD ref first in the existing visible-ref probe. An unrelated
+// visible ref is enough for empty_repo but cannot identify the default tree.
+async fn visible_ref(repo: &Repo, branch: &str) -> WebResult<(bool, Option<String>)> {
+    let raw = repo
+        .read(
             &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{}^{{commit}}", p.default_branch),
+                "for-each-ref",
+                "--count=1",
+                "--sort=-HEAD",
+                "--format=%(objectname)%00%(refname)",
+                "refs/heads/",
+                "refs/tags/",
             ],
-            128,
+            8192,
         )
-        .await?
-    else {
-        return Ok(None);
+        .await?;
+    if raw.is_empty() {
+        return Ok((false, None));
+    }
+    let mut fields = raw.trim_ascii_end().splitn(2, |b| *b == 0);
+    let sha = fields.next().unwrap_or_default();
+    if fields.next() != Some(branch.as_bytes()) {
+        return Ok((true, None));
+    }
+    Ok((
+        true,
+        Some(std::str::from_utf8(sha).map_err(internal)?.to_owned()),
+    ))
+}
+
+async fn readme(
+    app: &App,
+    p: &Project,
+    repo: &Repo,
+    branch: &str,
+    tip: Option<String>,
+) -> WebResult<Option<String>> {
+    let sha = if let Some(id) = tip {
+        id
+    } else {
+        let Some(raw) = repo
+            .output(
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{branch}^{{commit}}"),
+                ],
+                128,
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        std::str::from_utf8(&raw)
+            .map_err(internal)?
+            .trim()
+            .to_owned()
     };
-    let sha = std::str::from_utf8(&raw).map_err(internal)?.trim();
-    let files = crate::repository::tree_entries(&repo, sha, "", false).await?;
-    let name = files
-        .iter()
-        .filter(|e| e.kind == "blob" && e.mode.starts_with("100"))
-        .filter_map(|e| readme_rank(&e.name).map(|rank| (rank, &e.name)))
-        .min();
-    if let Some((_, name)) = name {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<ReadmeCache>> =
+        std::sync::LazyLock::new(Default::default);
+    let cell = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .slot(p.id, &sha);
+    let name = cell
+        .get_or_try_init(|| async {
+            let files = crate::repository::tree_entries(repo, &sha, "", false).await?;
+            let name = files
+                .into_iter()
+                .filter(|e| e.kind == "blob" && e.mode.starts_with("100"))
+                .filter_map(|e| readme_rank(&e.name).map(|rank| (rank, e.name)))
+                .min()
+                .map(|(_, name)| name);
+            WebResult::Ok(name)
+        })
+        .await?;
+    if let Some(name) = name {
         let mut url = app
             .origin
             .join(&format!("{}/{}", p.owner, p.name))
@@ -160,9 +259,9 @@ pub(super) async fn page(
         p.issues_access_level,coalesce(p.lfs_enabled,n.lfs_enabled) AS lfs_enabled,
         CASE WHEN $2<>'' THEN forge_project_open_issues_count(p.id,$2) END AS open_issues_count,
         CASE WHEN NOT p.description_is_null THEN p.description END AS description,
-        CASE coalesce(notifications.level,'global')
-            WHEN 'disabled' THEN 0 WHEN 'participating' THEN 1 WHEN 'watch' THEN 2
-            WHEN 'global' THEN 3 WHEN 'mention' THEN 4 WHEN 'custom' THEN 5 END AS project_notification_level,
+        group_preference.access_level AS group_notification_source_level,
+        group_preference.level AS group_notification_level,
+        coalesce(notifications.level,'global') AS project_notification_level,
         (SELECT count(*) FROM project_stars s WHERE s.project_id=p.id) AS star_count,
         (SELECT count(*) FROM project_forks f JOIN forge_readable_projects($2) child ON child.id=f.project_id
          WHERE f.parent_id=p.id) AS forks_count,
@@ -171,12 +270,23 @@ pub(super) async fn page(
         p.keep_latest_artifact AND (SELECT keep_latest_artifact FROM ci_artifact_settings WHERE singleton) AS keep_latest_artifact,
         coalesce(reg.settings || jsonb_build_object('next_run_at',reg.next_run_at), receipt.container_expiration_policy) AS container_expiration_policy
         FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+        LEFT JOIN LATERAL (
+            SELECT gm.access_level,coalesce(pref.level,'global') AS level
+            FROM group_members gm LEFT JOIN account_scoped_notification_settings pref
+              ON pref.username=gm.username AND pref.namespace_id=gm.namespace_id AND pref.project_id IS NULL
+            WHERE NOT $3 AND $2<>'' AND n.kind='group' AND gm.username=$2
+              AND gm.namespace_id=ANY(n.traversal_ids) AND forge_membership_active(gm.expires_at)
+            -- CE selects one strongest grant. Break ties like the members API.
+            ORDER BY gm.access_level DESC,(gm.namespace_id=n.id) DESC,
+                     gm.expires_at DESC NULLS FIRST,gm.created_at,gm.namespace_id
+            LIMIT 1
+        ) group_preference ON true
         LEFT JOIN account_scoped_notification_settings notifications ON notifications.username=$2
             AND notifications.project_id=p.id AND notifications.namespace_id IS NULL
         LEFT JOIN gitlab_project_policy_imports receipt ON receipt.target_project=p.id
         LEFT JOIN container_registry_expiration_policies reg ON reg.project_id=p.id
         WHERE p.id=ANY($1)")
-        .bind(&ids).bind(viewer).fetch_all(&app.db).await.map_err(internal)?;
+        .bind(&ids).bind(viewer).bind(simple).fetch_all(&app.db).await.map_err(internal)?;
     let mut by_id: HashMap<_, _> = metadata.into_iter().map(|m| (m.id, m)).collect();
     let mut shares = if simple || ids.is_empty() {
         HashMap::new()
@@ -184,14 +294,32 @@ pub(super) async fn page(
         super::project_shares::visible(app, viewer, &ids).await?
     };
     let mut rows = Vec::with_capacity(projects.len());
+    let mut guests = Vec::new();
     for p in projects {
         let mut row = p.json(app);
         let meta = by_id.remove(&p.id).ok_or_else(missing)?;
-        if !simple {
-            if p.code_visible() {
-                let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
-                row["empty_repo"] = json!(!repo.has_visible_refs().await?);
+        if p.code_visible() {
+            let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
+            let branch = format!("refs/heads/{}", p.default_branch);
+            let (probe, tip) = if simple {
+                (true, None)
+            } else {
+                let (visible, tip) = visible_ref(&repo, &branch).await?;
+                row["empty_repo"] = json!(!visible);
+                (visible, tip)
+            };
+            if !probe {
+                row["readme_url"] = Value::Null;
+            } else {
+                match readme(app, p, &repo, &branch, tip).await {
+                    Ok(url) => row["readme_url"] = json!(url),
+                    // A preview limit must not break full project details for large roots.
+                    Err(err) if !simple && err.0 == StatusCode::PAYLOAD_TOO_LARGE => {}
+                    Err(err) => return Err(err),
+                }
             }
+        }
+        if !simple {
             row["shared_with_groups"] = shares.remove(&p.id).unwrap_or_else(|| json!([]));
             row["lfs_enabled"] = json!(meta.lfs_enabled);
             row["archived"] = json!(meta.archived);
@@ -201,6 +329,8 @@ pub(super) async fn page(
             row["wiki_access_level"] = json!(meta.wiki_level);
             row["pages_access_level"] = json!(meta.pages_access_level);
             if !viewer.is_empty() {
+                // Project and fork initialization pin SHA-1, and repository imports require it.
+                row["repository_object_format"] = json!("sha1");
                 row["updated_at"] = Value::String(
                     meta.updated_at
                         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -215,15 +345,30 @@ pub(super) async fn page(
             row["snippets_access_level"] = json!(meta.snippets_level);
             if !viewer.is_empty() {
                 row["releases_access_level"] = json!(meta.releases_access_level);
+                // A shared grant may not have a matching namespace membership.
+                if let Some(level) = meta.group_notification_level.as_deref()
+                    && p.group_level.is_some()
+                    && p.group_level == meta.group_notification_source_level
+                {
+                    row["permissions"]["group_access"]["notification_level"] =
+                        notification_level(level);
+                }
                 if p.direct_level.is_some() {
                     row["permissions"]["project_access"]["notification_level"] =
-                        json!(meta.project_notification_level);
+                        notification_level(&meta.project_notification_level);
                 }
             }
             if !viewer.is_empty()
                 && let Some(level) = meta.repository_access_level
             {
                 row["repository_access_level"] = json!(level);
+                if level == super::ci_visibility::Level::Enabled
+                    && !p.code_visible()
+                    && p.visibility == "private"
+                    && p.direct_level.max(p.group_level) == Some(10)
+                {
+                    guests.push((rows.len(), p.id));
+                }
             }
             if !viewer.is_empty()
                 && let Some((public_jobs, builds_access_level)) =
@@ -231,15 +376,42 @@ pub(super) async fn page(
             {
                 row["public_jobs"] = json!(public_jobs);
                 row["builds_access_level"] = json!(builds_access_level);
+                // Feature availability is distinct from permission to read individual jobs.
+                let jobs_enabled = match builds_access_level {
+                    super::ci_visibility::Level::Disabled => false,
+                    super::ci_visibility::Level::Private => p
+                        .direct_level
+                        .max(p.group_level)
+                        .is_some_and(|level| level >= 10),
+                    super::ci_visibility::Level::Enabled => true,
+                };
+                row["jobs_enabled"] = json!(jobs_enabled);
             }
-            if !viewer.is_empty()
-                && let Some(level) = meta.merge_requests_access_level
-            {
-                row["merge_requests_access_level"] = json!(level);
-                row["merge_requests_enabled"] = json!(super::merge_request_access::permits(
-                    level,
-                    p.direct_level.max(p.group_level)
-                ));
+            if !viewer.is_empty() {
+                let api = format!("{}api/v4/projects/{}", app.origin, p.api_id);
+                // Only advertise project routes served by this REST API.
+                let mut links = json!({
+                    "self": api,
+                    "repo_branches": format!("{api}/repository/branches"),
+                    "labels": format!("{api}/labels"),
+                    "events": format!("{api}/events"),
+                    "members": format!("{api}/members"),
+                });
+                if meta.open_issues_count.is_some() {
+                    links["issues"] = json!(format!("{api}/issues"));
+                }
+                if let Some(level) = meta.merge_requests_access_level {
+                    let enabled = super::merge_request_access::permits(
+                        level,
+                        p.direct_level.max(p.group_level),
+                    );
+                    row["merge_requests_access_level"] = json!(level);
+                    row["merge_requests_enabled"] = json!(enabled);
+                    if enabled {
+                        links["merge_requests"] = json!(format!("{api}/merge_requests"));
+                    }
+                }
+                row["_links"] = links;
             }
         }
         if !simple && matches!(p.role.as_str(), "owner" | "maintainer") {
@@ -248,8 +420,6 @@ pub(super) async fn page(
             row["ci_forward_deployment_enabled"] = json!(meta.ci_forward_deployment_enabled);
             row["ci_forward_deployment_rollback_allowed"] =
                 json!(meta.ci_forward_deployment_rollback_allowed);
-            row["packages_enabled"] = json!(meta.packages_enabled);
-            row["package_registry_access_level"] = json!(meta.package_registry_level);
             row["ci_pipeline_variables_minimum_override_role"] = json!(meta.pipeline_variable_role);
             row["build_timeout"] =
                 json!(meta.build_timeout.unwrap_or(crate::ci::DEFAULT_JOB_TIMEOUT));
@@ -257,6 +427,8 @@ pub(super) async fn page(
             row["keep_latest_artifact"] = json!(meta.keep_latest_artifact);
         }
         if !simple && !viewer.is_empty() {
+            row["packages_enabled"] = json!(meta.packages_enabled);
+            row["package_registry_access_level"] = json!(meta.package_registry_level);
             if let Some(policy) = &meta.container_expiration_policy {
                 row["container_expiration_policy"] = policy.clone();
             } else if app.registry_signer.is_some() {
@@ -279,11 +451,22 @@ pub(super) async fn page(
             ] {
                 object.remove(extra);
             }
-            if p.code_visible() {
-                row["readme_url"] = json!(readme(app, p, viewer).await?);
-            }
         }
         rows.push(row);
+    }
+    if guests.is_empty() {
+        return Ok(rows);
+    }
+    // Limit a page to four concurrent probes. Each still takes its own transfer
+    // permit, and a failed probe omits only the marker on its row.
+    let width = app.transfers.available_permits().clamp(1, 4);
+    let mut probes = stream::iter(guests)
+        .map(|(index, id)| async move { (index, Repo::guest_empty_repo(app, id).await) })
+        .buffered(width);
+    while let Some((index, empty)) = probes.next().await {
+        if let Some(empty) = empty {
+            rows[index]["empty_repo"] = json!(empty);
+        }
     }
     Ok(rows)
 }
@@ -413,4 +596,50 @@ async fn fetch_statistics(
         .map(|(date, count)| json!({"date":date,"count":count}))
         .collect::<Vec<_>>();
     Ok(Json(json!({"fetches":{"total":total,"days":rows}})))
+}
+
+#[cfg(test)]
+mod readme_cache_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn unchanged_revisions_reuse_both_positive_and_negative_names() {
+        let mut cache = ReadmeCache::default();
+        let project = Uuid::new_v4();
+        let negative = cache.slot(project, "before");
+        negative.set(None).unwrap();
+        assert_eq!(cache.slot(project, "before").get(), Some(&None));
+        let current = cache.slot(project, "after");
+        assert!(current.get().is_none());
+        assert!(!Arc::ptr_eq(&current, &negative));
+        assert!(Arc::ptr_eq(&current, &cache.slot(project, "after")));
+        current.set(Some("README.md".into())).unwrap();
+        assert_eq!(
+            cache.slot(project, "after").get().unwrap().as_deref(),
+            Some("README.md")
+        );
+        assert!(cache.slot(Uuid::new_v4(), "after").get().is_none());
+        assert!(cache.slot(project, "before").get().is_none());
+        for _ in 0..1100 {
+            cache.slot(Uuid::new_v4(), "head");
+        }
+        assert_eq!(cache.entries.len(), 1024);
+    }
+
+    #[tokio::test]
+    async fn failed_readme_tree_lookups_can_retry() {
+        let mut cache = ReadmeCache::default();
+        let project = Uuid::new_v4();
+        let cell = cache.slot(project, "head");
+        assert!(
+            cell.get_or_try_init(|| async { Err::<Option<String>, _>("failed") })
+                .await
+                .is_err()
+        );
+        let again = cache.slot(project, "head");
+        assert!(again.get().is_none());
+        again.set(Some("README.md".into())).unwrap();
+        assert_eq!(cell.get().unwrap().as_deref(), Some("README.md"));
+    }
 }

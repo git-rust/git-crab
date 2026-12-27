@@ -125,7 +125,7 @@ def exercise(root, env, previous=None):
             issue=bp.issues.create({"title":"Inherited assignee","assignee_id":ids["bob"]})
             assert req.assignee["id"]==issue.assignee["id"]==ids["bob"]
             assert smoke.api(base,native+"/members/bob",creds["alice"],"PUT",{"role":"reader"})[0]==204
-            group.members.delete(ids["bob"])
+            group.members.delete(ids["bob"], query_parameters={"skip_subresources":"true"})
             assert bob.projects.get(project.id).permissions=={"group_access":None,"project_access":{"access_level":20,"notification_level":3}}
             assert bp.issues.get(issue.iid).assignee["id"]==ids["bob"]
             assert git("push",remote,"HEAD:refs/heads/no-write",on=ssh,check=False).returncode

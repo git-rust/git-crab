@@ -5,13 +5,53 @@ e8_clock_ms() {
     LC_ALL=C awk 'NR==1 && $1 ~ /^[0-9]+[.][0-9]+$/ {printf "%.0f\n",$1*1000; ok=1} END{exit !ok}' /proc/uptime
 }
 
+# Match tools/e7/ui.sh. CPU order selects the CE and Forge clients respectively.
+e8_ui_clients() {
+    local cpus=${E8_BROWSER_CPUS:-}
+    if [[ -z $cpus ]]; then
+        echo '{"affinity":"inherited","nice_adjustment":0}'
+    else
+        [[ $cpus =~ ^(0|[1-9][0-9]*),(0|[1-9][0-9]*)$ && ${cpus%,*} != "${cpus#*,}" ]] || return 2
+        printf '{"affinity":"per_client","cpus":[%s],"nice_adjustment":10}\n' "$cpus"
+    fi
+}
+
+e8_check_ui_clients() {
+    local clients
+    if ! clients=$(e8_ui_clients) || ! jq -es --argjson clients "$clients" \
+        'length==1 and .[0].environment.profile.ui_clients==$clients' "$1" >/dev/null; then
+        echo 'Round B requires the browser CPU settings recorded in round A.' >&2
+        return 1
+    fi
+}
+
+# Record the clients used for timed API, package and Git requests.
+e8_transport_clients() {
+    local http ssh
+    http=$(curl -q --version) || return 1
+    ssh=$(ssh -V 2>&1) || return 1
+    jq -ne --arg http "$http" --arg ssh "$ssh" \
+        '($http | capture("^curl (?<curl>[^[:space:]]+)")) + ($ssh | capture("^(?<ssh>OpenSSH_[^,[:space:]]+)"))'
+}
+
+e8_check_transport_clients() {
+    local observed
+    if ! observed=$(e8_transport_clients) || ! jq -es --argjson observed "$observed" \
+        'length==1 and (.[0].environment.clients | {curl,ssh})==$observed' "$1" >/dev/null; then
+        echo 'Round B requires the curl and OpenSSH versions recorded in round A.' >&2
+        return 1
+    fi
+}
+
 e8_prepare() {
     : "${E8_DISPOSABLE_CE_ID:?full ID of the disposable CE container}" "${E8_EXE:?}" "${E8_FORGE_SHA:?}"
     [[ $E8_DISPOSABLE_CE_ID =~ ^[0-9a-f]{64}$ && $E8_FORGE_SHA =~ ^[0-9a-f]{40}$ && -x $E8_EXE ]]
     [[ -f tools/e8/fence.sh && -x $CHROMIUM ]]
     [[ $(docker inspect -f '{{.Id}}' "$E7_CE_CONTAINER") == "$E8_DISPOSABLE_CE_ID" ]]
     [[ $(docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.CpuQuota}} {{.HostConfig.Memory}} {{.HostConfig.CpusetCpus}}' "$E8_DISPOSABLE_CE_ID") == '0 0 0 ' ]]
-    local qa_versions
+    local qa_versions ui_clients transport
+    transport=$(e8_transport_clients)
+    ui_clients=$(e8_ui_clients)
     qa_versions=$(bash tools/e8/qa.sh --versions)
     export E7_CE_CONTAINER=$E8_DISPOSABLE_CE_ID FORGE_REQUIRE_CE_ASSETS=true
     export FORGE_WEBHOOK_LOCAL_ORIGINS=http://127.0.0.1:39623
@@ -28,17 +68,18 @@ e8_prepare() {
     e8_results=$E7_RUN/results
     jq -n --arg image "$(docker inspect -f '{{.Image}}' "$E7_CE_CONTAINER")" --arg driver "$(git rev-parse HEAD)" \
         --arg sha "$E8_FORGE_SHA" --arg digest "$(sha256sum < "$FORGE_BIN" | cut -d' ' -f1)" \
+        --argjson transport "$transport" \
         --argjson qa "$qa_versions" --arg git "$(git --version)" --arg lfs "$(git lfs version)" --arg node "$(node --version)" --arg chromium "$("$CHROMIUM" --version)" \
         --arg playwright "$(node -p "require('playwright/package.json').version")" \
         --arg postgres "$(postgres --version)" --arg cpu "$(<"${limits[0]}")" \
-        --arg memory "$(<"${limits[1]}")" --arg cpus "$(<"${limits[2]}")" --arg ui_cpus "${E8_BROWSER_CPUS:-}" \
+        --arg memory "$(<"${limits[1]}")" --arg cpus "$(<"${limits[2]}")" --argjson ui_clients "$ui_clients" \
         '{driver_revision:$driver,ce:{revision:"1d622aeef067af01274e9569ac3760c8c15c7e1d",image:$image,version:"19.6.2"},
           forge:{revision:$sha,sha256:$digest,postgres:$postgres,require_ce_assets:true},
-          clients:{qa:$qa,git:$git,lfs:$lfs,node:$node,chromium:$chromium,playwright:$playwright,runner:"19.6.0",registry:"v4.43.0-gitlab"},
+          clients:($transport + {qa:$qa,git:$git,lfs:$lfs,node:$node,chromium:$chromium,playwright:$playwright,
+            runner:"19.6.0",registry:"v4.43.0-gitlab"}),
           limits:{cpu_max:$cpu,memory_max:$memory,cpus:$cpus,shared:true},
           profile:{warmups:{api:8,other:2}, repetitions:{api:80,registry:100,other:20},
-            ui_clients:(if $ui_cpus=="" then {affinity:"inherited",nice_adjustment:0}
-                        else {affinity:"per_client",cpus:($ui_cpus|split(",")|map(tonumber)),nice_adjustment:10} end),
+            ui_clients:$ui_clients,
             concurrency:{api:[1,4],other:1},cache:"warm services, browser HTTP cache disabled",
             projects:4,git:{commits:64,branches:32,file_bytes:8192},payload_bytes:65536}}' > "$e8_results/environment.json"
     e8_stopped=0
@@ -207,16 +248,57 @@ e8_paired_reads() {
     return "$failed"
 }
 
+# replay.sh records these IDs from the target GETs. Only these three marker
+# fields came from the response. The remaining fields describe round A.
+e8_restored_ids() {
+    jq -ce --slurpfile ui "$E7_ROOT/ui.json" --argjson git "$(<"$E7_ROOT/git/id")" \
+      --argjson registry "$(<"$E7_ROOT/registry/project")" --argjson ci "$(<"$E7_ROOT/ci/project")" \
+      '{projects:{git:$git,registry:$registry,ci:$ci,ui:$ui[0].id},marker:(.marker|{id,iid,project_id})}' \
+      "$E7_ROOT/marker.json"
+}
+
+# Read the retained group from A, even when B has also created a new team-b.
+# All four private projects belong to the same personal namespace.
+e8_namespace_ids() {
+    local owner name project current personal= witness=
+    owner=$(jq -er '.owner.username | select(test("^[a-zA-Z0-9_-]+$"))' "$E7_CREDS") || return 1
+    for name in git registry ci ui; do
+        # Replay stores local IDs, which may have changed during conversion.
+        case $name in
+            git) project=$(<"$E7_ROOT/git/id") || return 1 ;;
+            registry|ci) project=$(<"$E7_ROOT/$name/project") || return 1 ;;
+            ui) project=$(jq -er .id "$E7_ROOT/ui.json") || return 1 ;;
+        esac
+        [[ $project =~ ^[1-9][0-9]*$ ]] || return 1
+        e8_api 200 owner GET "$owner%2F$E7_LABEL-$name" || return 1
+        current=$(jq -ser --arg path "$owner/$E7_LABEL-$name" --arg owner "$owner" --argjson project "$project" '
+            select(length==1) | .[0] |
+            select(.id==$project and .path_with_namespace==$path and .visibility=="private" and
+                   .namespace.kind=="user" and .namespace.full_path==$owner)
+            | .namespace.id | select(type=="number" and .>0 and .==floor)' "$E7_ROOT/response") || return 1
+        [[ -z $personal || $current == "$personal" ]] || return 1
+        personal=$current
+    done
+    e8_api 200 owner GET groups --get --data-urlencode "search=$E7_LABEL-team" || return 1
+    jq -ce --argjson owner "$personal" --arg name "$E7_LABEL-team" '
+        map(select(.full_path==($name+"-deletion_scheduled-"+(.id|tostring)))) |
+        select(length==1 and .[0].visibility=="private" and .[0].parent_id==null) |
+        .[0].id | select(type=="number" and .>0 and .==floor and .!=$owner) |
+        {owner:$owner,pending_group:.}' "$E7_ROOT/response"
+}
+
 e8_round() {
-    local side name
+    local side name namespaces
     node tools/e8/compare-ui.cjs "$E7_RUN/ce" "$E7_RUN/forge" > "$e8_results/ui-comparison.json"
     for side in ce forge; do
         target "$side"
+        namespaces=$(e8_namespace_ids) || namespaces=null
         jq -n --slurpfile marker "$E7_ROOT/marker.json" --slurpfile ui "$E7_ROOT/ui.json" \
+            --argjson namespaces "$namespaces" \
             --argjson git "$(<"$E7_ROOT/git/id")" --argjson registry "$(<"$E7_ROOT/registry/project")" \
             --argjson ci "$(<"$E7_ROOT/ci/project")" --argjson first "$(<"$E7_ROOT/ci/first")" --argjson last "$(<"$E7_ROOT/ci/last")" \
             --arg artifact "$(sha256sum < "$E7_ROOT/ci/expected" | cut -d' ' -f1)" \
-            '$marker[0]+{projects:{git:$git,registry:$registry,ci:$ci,ui:$ui[0].id},work_item:$ui[0].iid,
+            '$marker[0]+{namespace_ids:$namespaces,projects:{git:$git,registry:$registry,ci:$ci,ui:$ui[0].id},work_item:$ui[0].iid,
               events:($ui[0].cycles*2),pipelines:{first:$first,last:$last,last_artifact_sha256:$artifact}}' > "$E7_ROOT/manifest.json"
         {
             jq -s '{supplemental:add}' "$E7_ROOT/checks.jsonl"
@@ -268,6 +350,7 @@ e8_access_snapshot() {
     "$@" -c "SELECT json_build_object(
         'id',m.id,'source_id',m.source_id,'source_type',m.source_type,'user_id',m.user_id,
         'access_level',m.access_level,'state',m.state,'expires_at',m.expires_at,
+        'created_at',m.created_at AT TIME ZONE 'UTC',
         'forge_import_restricted',m.type<>'ProjectMember' OR m.requested_at IS NOT NULL
           OR m.invite_token IS NOT NULL OR m.invite_email IS NOT NULL OR m.ldap IS TRUE OR m.override IS TRUE
           OR m.member_role_id IS NOT NULL OR u.state<>'active' OR u.user_type<>0)

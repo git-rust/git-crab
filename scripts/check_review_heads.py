@@ -1,0 +1,136 @@
+"""Find inline review revisions absent from one frozen target project's branch and tag histories."""
+
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("invalid review checkpoint")
+
+
+def number(value):
+    require(type(value) is int and 0 < value < 2**63 - 1)
+    return value
+
+
+def unique(pairs):
+    result = dict(pairs)
+    require(len(pairs) == len(result))
+    return result
+
+
+def diff_counts(row, project, review, seen):
+    # The SQL export uses null when there are no notes. An omitted inventory is unknown.
+    if "notes" not in row:
+        return None, None
+    notes = row["notes"]
+    if notes is None:
+        return 0, 0
+    require(isinstance(notes, list))
+    count, threads = 0, set()
+    for note in notes:
+        key = number(note["id"])
+        require(key not in seen and number(note["project_id"]) == project
+                and note["noteable_type"] == "MergeRequest" and number(note["noteable_id"]) == review
+                and note["system"] is False)
+        seen.add(key)
+        if note["type"] == "DiffNote":
+            thread = note["discussion_id"]
+            require(isinstance(thread, str) and thread.strip())
+            threads.add(thread)
+            count += 1
+    return count, len(threads)
+
+
+def read_versions(project, source, inventory):
+    reviews, iids, versions, notes = {}, set(), set(), set()
+    identities, checks, forks = [], [], []
+    for line in source:
+        row = json.loads(line, object_pairs_hook=unique)
+        review, iid = number(row["id"]), number(row["iid"])
+        require(number(row["target_project_id"]) == project and review not in reviews and iid not in iids)
+        iids.add(iid)
+        parent = dict(merge_request_id=review, iid=iid)
+        origin = number(row["source_project_id"])
+        if origin != project:
+            forks.append(dict(parent, source_project_id=origin))
+        ids = row["inline_diff_ids"]
+        require(isinstance(ids, list) and ids and isinstance(row["inline_diffs"], list))
+        require(ids == sorted(set(map(number, ids))) and number(row["latest_merge_request_diff_id"]) == ids[-1])
+        count, threads = diff_counts(row, project, review, notes)
+        reviews[review] = dict(parent, version_ids=ids, diff_notes=count, diff_threads=threads)
+        for key, version in zip(ids, row["inline_diffs"], strict=True):
+            require(number(version["project_id"]) == project and number(version["merge_request_id"]) == review
+                    and number(version["id"]) == key and key not in versions
+                    and number(version["diff_type"]) == 1 and version["stored_externally"] is False)
+            versions.add(key)
+            identities.append(f"{review}:{key}")
+            for field in ("start_commit_sha", "head_commit_sha"):
+                sha = version[field]
+                require(isinstance(sha, str) and re.fullmatch("[0-9a-f]{40}", sha) and sha != "0" * 40)
+                checks.append(dict(parent, version_id=key, field=field, sha=sha))
+    # scripts/export-review-versions.sql orders identities bytewise, before the newline.
+    digest = sha256("".join(f"{key}\n" for key in sorted(identities)).encode()).hexdigest()
+    require(type(inventory["records"]) is int and inventory == {
+        "records": len(versions), "identities_sha256": digest})
+    return checks, forks, reviews
+
+
+def unreachable(repo, checks):
+    # Match archived_reviews::reachable. Object existence or a review-only ref is insufficient.
+    env = dict(PATH=os.environ["PATH"], GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+               GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
+    git = ["git", "--git-dir", repo]
+    for path in ("commondir", "info/grafts", "objects/info/alternates"):
+        require(not os.path.lexists(repo / path))
+    info = subprocess.run([*git, "rev-parse", "--is-bare-repository", "--is-shallow-repository",
+                           "--show-object-format"], env=env, capture_output=True, check=True)
+    require(info.stdout.splitlines() == [b"true", b"false", b"sha1"])
+    # Read actual commits once. A stale commit-graph can list missing objects.
+    missing = {check["sha"].encode() for check in checks}
+    with subprocess.Popen([*git, "-c", "core.commitGraph=false", "rev-list", "--branches", "--tags", "--"],
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        for sha in process.stdout:
+            missing.discard(sha.rstrip())
+        require(process.wait() == 0)
+    return [check for check in checks if check["sha"].encode() in missing]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project", required=True, type=int, help="Numeric target project ID on CE")
+    parser.add_argument("--repository", required=True, type=Path, help="Frozen local bare copy of the target project")
+    parser.add_argument("--source", required=True, type=Path, help="Merge request NDJSON with regular inline versions")
+    parser.add_argument("--inventory", required=True, type=Path, help="Independent export-review-versions.sql output")
+    parser.add_argument("--report", required=True, type=Path, help="New private JSON file outside the repository")
+    args = parser.parse_args()
+    try:
+        repo = args.repository.resolve(strict=True)
+        require(not args.report.resolve().is_relative_to(repo))
+        inventory = json.loads(args.inventory.read_bytes(), object_pairs_hook=unique)
+        with args.source.open("rb") as source:
+            checks, forks, reviews = read_versions(number(args.project), source, inventory)
+        missing = unreachable(repo, checks)
+        blocked = {item["merge_request_id"] for group in (missing, forks) for item in group}
+        counts = dict(reviews=len(reviews), versions=inventory["records"], unreachable=len(missing), forks=len(forks))
+        report = dict(target_project_id=args.project, inventory=inventory, counts=counts, unreachable=missing,
+                      unsupported_fork_inline_history=forks, blocked_history=[reviews[key] for key in sorted(blocked)])
+        with open(args.report, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
+            json.dump(report, out, indent=2)
+            out.write("\n")
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, RuntimeError):
+        print("Cannot check the inline review export, inventory, bare repository or report path.", file=sys.stderr)
+        return 2
+    print(json.dumps(counts))
+    return int(bool(missing or forks))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

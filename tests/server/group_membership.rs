@@ -4,6 +4,99 @@ use std::{fs, process::Command};
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
+fn group_members_expose_only_the_selected_public_email() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let api = Api::new(&base, &owner);
+    let peer = Api::new(&base, &reader);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Team","path":"team","visibility":"private"}),
+    );
+    let members = format!("/api/v4/groups/{}/members", group["id"]);
+    assert_eq!(api.get(&members)[0].get("public_email"), Some(&Value::Null));
+    peer.expect("GET", &members, None, 404);
+    let id = peer.get("/api/v4/user")["id"].clone();
+    let direct = format!("{members}/{id}");
+    let child = api.post(
+        "/api/v4/groups",
+        json!({"name":"Child","path":"child","parent_id":group["id"],"visibility":"private"}),
+    );
+    let inherited = format!("/api/v4/groups/{}/members/all", child["id"]);
+    let set = |stmt: &str| {
+        checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            stmt,
+        ]));
+    };
+    set("UPDATE accounts SET primary_email='reader@example.invalid' WHERE username='reader'");
+    let grant = api.post(&members, json!({"user_id":id,"access_level":20}));
+    assert_eq!(grant.get("public_email"), Some(&Value::Null));
+    assert!(grant.get("email").is_none());
+    assert!(grant["created_at"].is_string());
+    let verify = |expected: Value| {
+        let profile = api.get(&format!("/api/v4/users/{id}"));
+        assert_eq!(profile.get("public_email"), Some(&expected));
+        for path in [&members, &format!("{members}/all"), &inherited] {
+            let row = api.get(&format!("{path}/{id}"));
+            assert_eq!(row["id"], id);
+            assert_eq!(row["created_at"], grant["created_at"]);
+            assert_eq!(row.get("public_email"), Some(&expected));
+            for field in ["email", "primary_email", "commit_email"] {
+                assert!(row.get(field).is_none());
+            }
+            let list = api.get(&format!("{path}?query=rEaDeR&per_page=1"));
+            assert_eq!(list, json!([row]));
+        }
+    };
+    let search = |email: &str, found: bool| {
+        for path in [&members, &inherited] {
+            let list = api.get(&format!("{path}?query={email}"));
+            if found {
+                assert_eq!(list.as_array().unwrap().len(), 1);
+                assert_eq!(list[0]["id"], id);
+            } else {
+                assert_eq!(list, json!([]));
+            }
+        }
+    };
+    verify(Value::Null);
+    search("reader@example.invalid", false);
+    set("UPDATE accounts SET public_email=primary_email WHERE username='reader'");
+    let updated = api.put(&direct, json!({"access_level":30}));
+    assert_eq!(updated["public_email"], "reader@example.invalid");
+    verify(json!("reader@example.invalid"));
+    search("READER@example.invalid", true);
+    search("reader@example", false);
+    set("UPDATE accounts SET primary_email_verified_at=NULL WHERE username='reader'");
+    verify(Value::Null);
+    search("reader@example.invalid", false);
+    set("INSERT INTO account_secondary_emails(username,email)
+         VALUES ('reader','alias@example.invalid');
+         UPDATE accounts SET public_email='alias@example.invalid' WHERE username='reader'");
+    verify(Value::Null);
+    search("alias@example.invalid", false);
+    set("UPDATE account_secondary_emails SET confirmed_at=now() WHERE username='reader'");
+    verify(json!("alias@example.invalid"));
+    search("alias@example.invalid", true);
+    search("reader@example.invalid", false);
+    set("UPDATE accounts SET resource_bot=true WHERE username='reader'");
+    assert_eq!(api.get(&direct).get("public_email"), Some(&Value::Null));
+    search("alias@example.invalid", false);
+    set("UPDATE accounts SET resource_bot=false,public_email='' WHERE username='reader'");
+    verify(json!(""));
+    search("alias@example.invalid", false);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
 fn private_group_members_include_the_user_profile_url() {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
@@ -22,6 +115,7 @@ fn private_group_members_include_the_user_profile_url() {
     assert_eq!(members.as_array().unwrap().len(), 1);
     assert_eq!(members[0]["username"], "owner");
     assert_eq!(members[0]["id"], api.get("/api/v4/user")["id"]);
+    assert_eq!(members[0].get("locked"), Some(&json!(false)));
     let owner_avatar = format!("/api/v4/users/{}/avatar", members[0]["id"]);
     assert_eq!(members[0]["avatar_url"], format!("{base}{owner_avatar}"));
     let image = request(&base, &owner_avatar, &["--header", &owner.private]);
@@ -424,7 +518,8 @@ fn project_member_creator_masks_private_group_bot_name() {
     );
     let project = owner.post(
         "/api/v4/projects",
-        json!({"name":"sample","namespace_id":group["id"],"visibility":"private"}),
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private",
+            "default_branch":"main","initialize_with_readme":true}),
     );
     let issued = owner.post(
         &format!("/api/v4/groups/{}/access_tokens", group["id"]),
@@ -448,8 +543,34 @@ fn project_member_creator_masks_private_group_bot_name() {
     let from_project = reader.get(&path);
     assert_eq!(from_project["created_by"]["id"], issued["user_id"]);
     assert_eq!(from_project["created_by"]["name"], "****");
+
+    // A project grant and a merge by the same group bot follow the same visibility rule.
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let commit = owner.post(
+        &format!("{scope}/repository/commits"),
+        json!({
+            "branch":"topic","start_branch":"main","commit_message":"Add guide",
+            "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+        }),
+    );
+    let list = format!("{scope}/merge_requests");
+    let request = owner.post(
+        &list,
+        json!({"title":"Add guide","source_branch":"topic","target_branch":"main"}),
+    );
+    let detail = format!("{list}/{}", request["iid"]);
+    let merged = manager.put(&format!("{detail}/merge"), json!({"sha":commit["id"]}));
+    assert_eq!(merged["merge_user"], created["created_by"]);
+    let check_actor = |membership: &serde_json::Value| {
+        let row = reader.get(&detail);
+        assert_eq!(row["merge_user"], membership["created_by"]);
+        assert_eq!(row["merged_by"], row["merge_user"]);
+    };
+    check_actor(&from_project);
     owner.post(&format!("/api/v4/groups/{}/members", group["id"]), body);
-    assert_eq!(reader.get(&path)["created_by"]["name"], "Group manager");
+    let from_group = reader.get(&path);
+    assert_eq!(from_group["created_by"]["name"], "Group manager");
+    check_actor(&from_group);
 }
 
 #[tokio::test]

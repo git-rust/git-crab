@@ -1,13 +1,26 @@
 """Exercise user-visible links on the same paired, read-only GitLab fixture."""
 import argparse
 import json
-import os
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from playwright.sync_api import Error, TimeoutError, sync_playwright
 
-from capture import SIZES, authenticate, context, relative, restrict_network
+from capture import SIZES, authenticate, context, launch, relative, restrict_network
 from fixture import ISSUE, MERGE_REQUEST
+
+
+def project_issue_id(ctx, base, fixture):
+    # The CE drawer identifies the issue by its instance ID as well as its IID.
+    # Read the ID independently of the browser URL, using this actor's session.
+    project = quote(fixture['path'], safe='')
+    response = ctx.request.get(f"{base}/api/v4/projects/{project}/issues/{fixture['issue']}", max_redirects=0)
+    if response.status != 200:
+        return None
+    issue = response.json()
+    if issue.get('title') != ISSUE or type(issue.get('iid')) is not int or issue['iid'] != fixture['issue']:
+        return None
+    issue_id = issue.get('id')
+    return issue_id if type(issue_id) is int and issue_id > 0 else None
 
 
 def flow(ctx, base, project, name, path, labels, expected, *, timeout=30000):
@@ -46,7 +59,7 @@ def flow(ctx, base, project, name, path, labels, expected, *, timeout=30000):
     except Error as exc:
         if 'ERR_HTTP_RESPONSE_CODE_FAILURE' not in str(exc):
             raise
-        probe = ctx.request.get(base + project + path, fail_on_status_code=False)
+        probe = ctx.request.get(base + project + path, fail_on_status_code=False, max_redirects=0)
         row.update(result='no-browser-document', status=probe.status)
     finally:
         page.close()
@@ -58,8 +71,12 @@ def stock_navigation(ctx, base, project):
     step = 'open project'
     row = {'flow': 'stock-navigation', 'result': 'passed'}
     try:
-        page.goto(base + project, wait_until='domcontentloaded')
+        response = page.goto(base + project, wait_until='domcontentloaded')
+        if response.status != 200:
+            row.update(result='http-error', status=response.status)
+            return row
         page.get_by_test_id('user-menu-toggle').wait_for()
+        row['entry'] = relative(page.url)
         step = 'open project notification settings'
         page.get_by_test_id('notification-dropdown').get_by_role('combobox').press('Enter')
         mention = page.get_by_role('option').filter(has_text='On mention')
@@ -75,13 +92,17 @@ def stock_navigation(ctx, base, project):
         menu.locator('[data-testid="menu-section-button"][aria-label="Code"]').click()
         step = 'open Repository from Code'
         menu.get_by_role('link', name='Repository', exact=True).first.click()
-        page.wait_for_url(lambda url: '/-/tree/' in urlsplit(url).path)
+        page.wait_for_url(lambda url: urlsplit(url).path == project + '/-/tree/main')
         page.get_by_role('link', name='README.md', exact=True).first.wait_for()
+        row['repository_destination'] = relative(page.url)
         step = 'sign out from original user menu'
         page.get_by_test_id('user-menu-toggle').click()
         page.get_by_test_id('sign-out-link').click()
         page.wait_for_url(lambda url: urlsplit(url).path == '/users/sign_in')
-        if ctx.request.get(base + '/api/v4/user').status != 401:
+        page.locator('[name="user[password]"]').wait_for()
+        row['destination'] = relative(page.url)
+        row['session_status'] = ctx.request.get(base + '/api/v4/user', max_redirects=0).status
+        if row['session_status'] != 401:
             row.update(result='session-active-after-sign-out', failed_step=step)
     except TimeoutError:
         row.update(result='missing-link-or-content', failed_step=step, destination=relative(page.url))
@@ -98,7 +119,7 @@ def run(cfg, fixture, side, local_only=False, stock_shell=False):
     result = []
     blocked = set()
     with sync_playwright() as driver:
-        browser = driver.chromium.launch(executable_path=os.environ.get('CHROMIUM') or None)
+        browser = launch(driver, cfg['base'], local_only)
         version = browser.version
         for size in SIZES:
             ctx = context(browser, size, local_only)
@@ -107,6 +128,8 @@ def run(cfg, fixture, side, local_only=False, stock_shell=False):
             authenticate(ctx, cfg)
             for name, path, labels, expected in checks:
                 item = flow(ctx, cfg['base'], project, name, path, labels, expected)
+                if local_only and stock_shell and name == 'open-issue':
+                    item['issue_api_id'] = project_issue_id(ctx, cfg['base'], fixture)
                 result.append({'viewport': size, **item})
                 print(size, name, item['result'], flush=True)
             if stock_shell:

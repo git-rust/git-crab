@@ -23,6 +23,7 @@ jobs:
       dependencies: ${{ steps.diff.outputs.dependencies }}
       python: ${{ steps.diff.outputs.python }}
       frontend: ${{ steps.diff.outputs.frontend }}
+      graphql: ${{ steps.diff.outputs.graphql }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,10 +42,14 @@ jobs:
             exit 0
           fi
 
-          rust=false dependencies=false python=false frontend=false
+          rust=false dependencies=false python=false frontend=false graphql=false
           while IFS= read -r -d '' path; do
             case "$path" in
-              docs/*.md|README.md|CONTRIBUTING.md|CODE_OF_CONDUCT.md|SECURITY.md|SUPPORT.md|ACCESSIBILITY.md) ;;
+              docs/*.md|README.md|README.ru.md|CONTRIBUTING.md|CODE_OF_CONDUCT.md|SECURITY.md|SUPPORT.md|ACCESSIBILITY.md) ;;
+              # Only operator guides. E7/E8 also contain Rust sources and embedded fixtures.
+              tools/e7/README.md|tools/e7/resources.md|tools/e8/reverse/README.md) ;;
+              tools/e8/capacity.md|tools/e8/exchange.md|tools/e8/forward.md|tools/e8/review-history.md) ;;
+              tools/e8/registry-checkpoint.md|tools/e8/registry-lab.md) ;;
               .github/ISSUE_TEMPLATE/*.yml|.github/PULL_REQUEST_TEMPLATE.md) ;;
               AGENTS.md|CLAUDE.md|.github/copilot-instructions.md|.agents/skills/*/SKILL.md) ;;
               Cargo.toml|Cargo.lock|rust-toolchain.toml|*/Cargo.toml|*/Cargo.lock)
@@ -57,9 +62,14 @@ jobs:
               src/*|interop/*|migrations/*|tests/*|web/*) rust=true ;;
               *) rust=true dependencies=true python=true frontend=true ;;
             esac
+            case "$path" in
+              tests/compat/graphql_*.cjs|tests/fixtures/ce-*/ce-graphql-*.json|deploy/ce_profiles.py|\
+              deploy/prepare-ce-graphql.sh|.github/workflows/paired-ce.yml|.github/workflows/quality.yml)
+                frontend=true graphql=true ;;
+            esac
           done < "$paths"
-          printf 'rust=%s\ndependencies=%s\npython=%s\nfrontend=%s\n' \
-            "$rust" "$dependencies" "$python" "$frontend" >> "$GITHUB_OUTPUT"
+          printf 'rust=%s\ndependencies=%s\npython=%s\nfrontend=%s\ngraphql=%s\n' \
+            "$rust" "$dependencies" "$python" "$frontend" "$graphql" >> "$GITHUB_OUTPUT"
 
   community:
     name: Contributor documentation
@@ -92,7 +102,7 @@ jobs:
   gate:
     name: Quality gate
     if: always()
-    needs: [changes, community, rust, dependencies, review, secrets, python, frontend]
+    needs: [changes, community, rust, server, integration, dependencies, review, secrets, python, frontend]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -111,6 +121,8 @@ jobs:
               flags = jobs["changes"]["outputs"]
               allowed_skips = {key for key in ("dependencies", "python", "frontend")
                                if flags.get(key) == "false"}
+              if flags.get("rust") == "false":
+                  allowed_skips.add("integration")
           failed = []
           for name, job in jobs.items():
               result = job["result"]
@@ -123,7 +135,7 @@ jobs:
           PY
 
   rust:
-    name: Rust (${{ matrix.package }})
+    name: Rust (${{ matrix.label || matrix.package }})
     needs: changes
     # Keep every named matrix status even when no Rust steps are needed.
     if: ${{ !cancelled() }}
@@ -136,49 +148,103 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [forge-server, forge-ce-web, forge-gitaly, forge-ce-work-items]
+        include:
+          - package: forge-server
+            label: forge-server package
+          - package: forge-ce-web
+          - package: forge-gitaly
+          - package: forge-ce-work-items
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN_RUST_CHECKS == 'true'
         with:
           persist-credentials: false
+      - uses: ./.github/actions/server-cache
+        if: env.RUN_RUST_CHECKS == 'true' && matrix.package == 'forge-server'
       - run: ./scripts/check-rust "$PACKAGE"
         if: env.RUN_RUST_CHECKS == 'true'
         env:
           PACKAGE: ${{ matrix.package }}
+
+  server:
+    name: Rust (forge-server)
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RUN_RUST_CHECKS: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN_RUST_CHECKS == 'true'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/server-cache
+        if: env.RUN_RUST_CHECKS == 'true'
+        with:
+          graph: integration
+      - name: Build server and integration tests once with workspace defaults
+        if: env.RUN_RUST_CHECKS == 'true'
+        shell: bash
+        run: |
+          test_binary=$(cargo test --locked --test server --no-run --message-format=json-render-diagnostics |
+            jq -r 'select(.reason == "compiler-artifact" and .target.kind == ["test"]
+                          and .target.name == "server") | .executable')
+          cp "$test_binary" target/debug/server-tests
+          tar -I 'zstd -1' -cf "$RUNNER_TEMP/server.tar.zst" target/debug/{forge-server,server-tests}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        if: env.RUN_RUST_CHECKS == 'true'
+        with:
+          name: server-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  integration:
+    name: PostgreSQL (${{ matrix.shard }})
+    needs: [changes, server]
+    if: >-
+      ${{ !cancelled() && needs.server.result == 'success' &&
+          (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.server.outputs.artifact }}
+          path: ${{ runner.temp }}
+          merge-multiple: true
+      - name: Prepare disposable PostgreSQL clusters on tmpfs
+        run: |
+          tar -xf "$RUNNER_TEMP/server.tar.zst"
+          bash .github/scripts/postgres-tmpfs
+      - name: Run server integration tests
+        env:
+          SHARD: ${{ strategy.job-index }}
+          SHARDS: ${{ strategy.job-total }}
+        run: bash .github/scripts/server-shard
       - name: Git and PostgreSQL smoke
-        if: env.RUN_RUST_CHECKS == 'true' && matrix.package == 'forge-server'
-        run: |
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          postgres --version
-          git --version
-          python3 --version
-          cargo build --locked --bin forge-server
-          set -o pipefail
-          # Keep test names and source locations visible on the PR without copying fixture data.
-          report="$RUNNER_TEMP/server-tests.log"
-          # The crash replay writes to a separate CE instance and requires its operator token.
-          # Keep the local interruption and restore rehearsal in this job.
-          paired=migration_rehearsal::rollback::replay_confirmed_writes_after_a_crash
-          if ! cargo test --locked --test server -- --ignored --skip "$paired" 2>&1 | tee "$report"; then
-            awk '
-              /^test [[:alnum:]_:]+ \.\.\. FAILED$/ { failures = failures $2 "%0A" }
-              /^thread / && /panicked at (tests|src)\/[[:alnum:]_\/.]+\.rs:[0-9]+:[0-9]+:/ {
-                if (match($0, /(tests|src)\/[[:alnum:]_\/.]+\.rs:[0-9]+:[0-9]+/))
-                  locations = locations substr($0, RSTART, RLENGTH) "%0A"
-              }
-              END { print "::error::Server tests failed%0A" failures locations }
-            ' "$report"
-            exit 1
-          fi
-          python3 tests/smoke.py
+        if: strategy.job-index == 0
+        run: python3 tests/smoke.py
       - name: Local compatibility contracts
-        if: env.RUN_RUST_CHECKS == 'true' && matrix.package == 'forge-server'
+        if: strategy.job-index == 1
         timeout-minutes: 5
-        run: |
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          export FORGE_BIN="$PWD/target/debug/forge-server"
-          python3 -B scripts/compat.py run --tier pr --timeout 90
+        env:
+          FORGE_BIN: ${{ github.workspace }}/target/debug/forge-server
+        run: python3 -B scripts/compat.py run --tier pr --timeout 90
 
   review:
     name: Dependency review
@@ -261,7 +327,14 @@ jobs:
           tar -xOzf "$archive" "$package/ruff" > "$tool_dir/ruff"
           chmod +x "$tool_dir/ruff"
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
-      - run: ruff check --no-cache tests scripts
+      - name: Lint Python and run offline E8 tests
+        run: |
+          ruff check --no-cache tests scripts tools/e8
+          python3 -B -m unittest discover -s tools/e8
+      - name: Test CE import and CI history offline
+        run: |
+          python3 -B deploy/test-ce-import.py
+          python3 -B deploy/test-ce-ci-history.py
 
   frontend:
     name: Verify GitLab CE frontend
@@ -275,3 +348,16 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/package-ce.py
       - run: node --check frontend/verify_sources.mjs
+
+      - name: Compile the pinned CE browser operations and check their selections
+        if: github.event_name == 'pull_request' && needs.changes.outputs.graphql != 'false'
+        run: |
+          set -euo pipefail
+          bash deploy/prepare-ce-graphql.sh
+          PYTHONPATH=deploy python3 -B - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from ce_profiles import graphql_control
+
+          graphql_control(Path(os.environ["RUNNER_TEMP"]) / "paired-graphql", os.environ["GITHUB_SHA"])
+          PYTHON

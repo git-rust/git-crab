@@ -96,41 +96,82 @@ impl Bundle {
     }
 }
 
-fn pagination(value: &Value, out: &mut Vec<Value>) {
+fn pagination(value: &Value, out: &mut Vec<Value>) -> Result<(), &'static str> {
+    const INVALID: &str = "pagination_contract";
     match value {
-        Value::Array(values) => values.iter().for_each(|v| pagination(v, out)),
+        Value::Array(values) => values.iter().try_for_each(|v| pagination(v, out))?,
         Value::Object(object) => {
             if let Some(info) = object.get("pageInfo") {
                 let mut page = json!({});
                 for key in ["hasNextPage", "hasPreviousPage"] {
                     if let Some(flag) = info.get(key) {
-                        assert!(flag.is_boolean());
-                        page[key] = flag.clone();
+                        page[key] = json!(flag.as_bool().ok_or(INVALID)?);
                     }
                 }
                 for key in ["startCursor", "endCursor"] {
                     if let Some(cursor) = info.get(key) {
-                        assert!(cursor.is_string() || cursor.is_null());
+                        if !cursor.is_string() && !cursor.is_null() {
+                            return Err(INVALID);
+                        }
                         page[key] = json!(!cursor.is_null());
                     }
                 }
+                if !info.is_null() && page == json!({}) {
+                    return Err(INVALID);
+                }
                 for key in ["nodes", "edges"] {
                     if let Some(rows) = object.get(key) {
-                        page[key] = json!(rows.as_array().map(Vec::len));
+                        page[key] = if rows.is_null() {
+                            Value::Null
+                        } else {
+                            json!(rows.as_array().ok_or(INVALID)?.len())
+                        };
                     }
                 }
                 out.push(if info.is_null() { Value::Null } else { page });
             }
-            object.values().for_each(|v| pagination(v, out));
+            object.values().try_for_each(|v| pagination(v, out))?;
         }
         _ => {}
     }
+    Ok(())
+}
+
+// Match the two namespace errors and personal defaults checked by E8's
+// project-queries.cjs. Field resolvers may finish in either order.
+fn preferences_result(reply: &Value, actor_id: i64, revoked: bool) -> Result<Value, &'static str> {
+    if revoked {
+        let errors = reply["errors"].as_array().ok_or("wrong_denial")?;
+        let fields = ["workItemPreferences", "workItemPreferencesWithType"];
+        if errors.len() != fields.len()
+            || !fields.iter().all(|field| {
+                errors.iter().any(|error| {
+                    error["message"] == DENIED && error["path"] == json!(["currentUser", field])
+                })
+            })
+        {
+            return Err("wrong_denial");
+        }
+    } else if reply.get("errors").is_some() {
+        return Err("unexpected_graphql_errors");
+    }
+    let expected = json!({"currentUser":{
+        "id":format!("gid://gitlab/User/{actor_id}"), "userPreferences":{"workItemsDisplaySettings":{}},
+        "workItemPreferences":null, "workItemPreferencesWithType":null
+    }});
+    if reply["data"] != expected {
+        return Err("wrong_visibility");
+    }
+    Ok(
+        json!({"data":{"currentUser":"present"},"error":revoked.then_some("preferences_denied"),"pagination":[]}),
+    )
 }
 
 fn query_result(
     name: &str,
     reply: &Value,
     baseline: &Value,
+    issue: &Value,
     revoked: bool,
     ce: bool,
 ) -> Result<Value, &'static str> {
@@ -172,10 +213,35 @@ fn query_result(
         if value.is_null() != (revoked && private) {
             return Err("wrong_visibility");
         }
-        summary[key] = json!(if value.is_null() { "null" } else { "present" });
+        // The only scalar root in the pinned page queries is the application
+        // flag. Keep its two states distinct without copying response text.
+        summary[key] = match (key.as_str(), value) {
+            ("gitpodEnabled", Value::Bool(true)) => json!("enabled"),
+            ("gitpodEnabled", Value::Bool(false)) => json!("disabled"),
+            ("gitpodEnabled", _) => return Err("wrong_selection"),
+            (_, Value::Null) => json!("null"),
+            (_, Value::Object(_)) => json!("present"),
+            _ => return Err("wrong_selection"),
+        };
+    }
+    if !revoked && matches!(name, "namespaceWorkItem" | "workItemNotesByIid") {
+        let item = &reply["data"]["namespace"]["workItem"];
+        let expected_id = format!("gid://gitlab/WorkItem/{}", issue["id"]);
+        let expected_iid = issue["iid"].to_string();
+        if item["id"] != expected_id || item["iid"] != expected_iid {
+            return Err("wrong_selection");
+        }
+        // The last REST update cleared the description. Only namespaceWorkItem
+        // selects both the direct field and the description widget.
+        if name == "namespaceWorkItem"
+            && (item.get("description") != Some(&Value::Null)
+                || item["features"]["description"].get("description") != Some(&Value::Null))
+        {
+            return Err("wrong_selection");
+        }
     }
     let mut pages = Vec::new();
-    pagination(&reply["data"], &mut pages);
+    pagination(&reply["data"], &mut pages)?;
     Ok(json!({"error":missing.then_some("denied"),"data":summary,"pagination":pages}))
 }
 
@@ -187,11 +253,59 @@ fn paired_browser_runs_reject_absent_and_short_bundles() {
 }
 
 #[test]
+fn browser_preferences_require_both_denials_and_the_actors_own_defaults() {
+    let mut reply = json!({"data":{"currentUser":{
+        "id":"gid://gitlab/User/17", "userPreferences":{"workItemsDisplaySettings":{}},
+        "workItemPreferences":null, "workItemPreferencesWithType":null
+    }}});
+    let owner = preferences_result(&reply, 17, false).unwrap();
+    assert_eq!(owner["error"], Value::Null);
+    assert!(preferences_result(&reply, 17, true).is_err());
+    reply["errors"] = json!([
+        {"message":DENIED,"path":["currentUser","workItemPreferencesWithType"]},
+        {"message":DENIED,"path":["currentUser","workItemPreferences"]}
+    ]);
+    let report = preferences_result(&reply, 17, true).unwrap();
+    assert_eq!(
+        report,
+        json!({"data":{"currentUser":"present"},"error":"preferences_denied","pagination":[]})
+    );
+    assert!(preferences_result(&reply, 17, false).is_err());
+    assert!(preferences_result(&reply, 18, true).is_err());
+    let mut one = reply.clone();
+    one["errors"].as_array_mut().unwrap().pop();
+    assert!(preferences_result(&one, 17, true).is_err());
+    let mut extra = reply.clone();
+    extra["errors"]
+        .as_array_mut()
+        .unwrap()
+        .push(reply["errors"][0].clone());
+    assert!(preferences_result(&extra, 17, true).is_err());
+    for (path, value) in [
+        ("/errors/0/path", reply["errors"][1]["path"].clone()),
+        ("/errors/1/message", json!("other")),
+        (
+            "/data/currentUser/workItemPreferences",
+            json!({"displaySettings":{}}),
+        ),
+        (
+            "/data/currentUser/workItemPreferencesWithType",
+            json!({"sort":"PRIVATE"}),
+        ),
+        ("/data/currentUser/userPreferences", Value::Null),
+    ] {
+        let mut invalid = reply.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(preferences_result(&invalid, 17, true).is_err());
+    }
+}
+
+#[test]
 fn browser_evidence_checks_errors_permissions_and_hides_values() {
     let baseline = json!({"browser_roots":{"x":["project"]}});
     let owner = json!({"data":{"project":{"nodes":[{"title":"secret"}],
         "pageInfo":{"endCursor":"secret","hasNextPage":true}}}});
-    let report = query_result("x", &owner, &baseline, false, false).unwrap();
+    let report = query_result("x", &owner, &baseline, &Value::Null, false, false).unwrap();
     assert_eq!(
         report["pagination"],
         json!([{"nodes":1,"endCursor":true,"hasNextPage":true}])
@@ -199,7 +313,101 @@ fn browser_evidence_checks_errors_permissions_and_hides_values() {
     assert!(!report.to_string().contains("secret"));
     let invalid = json!({"errors":[{"message":"unexpected"}],"data":{"project":null}});
     for reply in [invalid, owner] {
-        assert!(query_result("x", &reply, &baseline, true, false).is_err());
+        assert!(query_result("x", &reply, &baseline, &Value::Null, true, false).is_err());
+    }
+}
+
+#[test]
+fn browser_work_item_reads_verify_identity_and_the_cleared_description() {
+    let baseline = json!({"browser_roots":{
+        "workItemNotesByIid":["namespace"],"namespaceWorkItem":["namespace"]
+    }});
+    let issue = json!({"id":17,"iid":3});
+    let valid = json!({"data":{"namespace":{"workItem":{
+        "id":"gid://gitlab/WorkItem/17","iid":"3","description":null,
+        "features":{"description":{"description":null}}
+    }}}});
+    let hidden = json!({"data":{"namespace":null}});
+    for name in ["workItemNotesByIid", "namespaceWorkItem"] {
+        let observe =
+            |reply: &Value, revoked| query_result(name, reply, &baseline, &issue, revoked, false);
+        assert!(observe(&valid, false).is_ok());
+        assert!(observe(&hidden, true).is_ok());
+        assert_eq!(observe(&valid, true), Err("wrong_visibility"));
+        for field in ["id", "iid"] {
+            let mut other = valid.clone();
+            other["data"]["namespace"]["workItem"][field] = json!("other");
+            assert_eq!(observe(&other, false), Err("wrong_selection"));
+        }
+    }
+    for path in [
+        "/data/namespace/workItem",
+        "/data/namespace/workItem/features/description",
+    ] {
+        for stale in [None, Some(""), Some("content")] {
+            let mut reply = valid.clone();
+            let fields = reply.pointer_mut(path).unwrap().as_object_mut().unwrap();
+            if let Some(text) = stale {
+                fields.insert("description".into(), json!(text));
+            } else {
+                fields.remove("description");
+            }
+            assert_eq!(
+                query_result("namespaceWorkItem", &reply, &baseline, &issue, false, true),
+                Err("wrong_selection")
+            );
+        }
+    }
+}
+
+#[test]
+fn browser_evidence_distinguishes_boolean_flags_and_rejects_invalid_root_types() {
+    let baseline = json!({"browser_roots":{"info":["gitpodEnabled"],"detail":["project"]}});
+    for revoked in [false, true] {
+        for (flag, label) in [(true, "enabled"), (false, "disabled")] {
+            let reply = json!({"data":{"gitpodEnabled":flag}});
+            let report =
+                query_result("info", &reply, &baseline, &Value::Null, revoked, false).unwrap();
+            assert_eq!(report["data"]["gitpodEnabled"], label);
+        }
+    }
+    for invalid in [json!("private"), json!([]), json!({})] {
+        let reply = json!({"data":{"gitpodEnabled":invalid}});
+        assert_eq!(
+            query_result("info", &reply, &baseline, &Value::Null, false, true),
+            Err("wrong_selection")
+        );
+    }
+    for invalid in [json!("private"), json!([]), json!(false)] {
+        let reply = json!({"data":{"project":invalid}});
+        assert_eq!(
+            query_result("detail", &reply, &baseline, &Value::Null, false, false),
+            Err("wrong_selection")
+        );
+    }
+}
+
+#[test]
+fn malformed_pagination_is_a_redacted_case_failure() {
+    let baseline = json!({"browser_roots":{"x":["project"]}});
+    let observe = |connection: Value| {
+        let reply = json!({"data":{"project":{"groups":[connection]}}});
+        query_result("x", &reply, &baseline, &Value::Null, false, false)
+    };
+    let valid = json!({"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]});
+    assert_eq!(
+        observe(valid).unwrap()["pagination"],
+        json!([{"hasNextPage":false,"endCursor":false,"nodes":0}])
+    );
+    for invalid in [
+        json!({"pageInfo":"private"}),
+        json!({"pageInfo":{}}),
+        json!({"pageInfo":{"hasNextPage":"private"}}),
+        json!({"pageInfo":{"startCursor":false}}),
+        json!({"pageInfo":{"hasNextPage":true},"nodes":{"name":"private"}}),
+        json!({"pageInfo":{"endCursor":null},"edges":0}),
+    ] {
+        assert_eq!(observe(invalid), Err("pagination_contract"));
     }
 }
 
@@ -243,11 +451,38 @@ impl Evidence {
     }
 }
 
+fn capture_schema(base: &str, owner: &NamedTempFile, path: std::ffi::OsString) {
+    use std::io::Write;
+    let mut file = fs::File::create_new(path).expect("provide a fresh schema path");
+    let payload = json!({
+        "query": include_str!("../compat/graphql_introspection.graphql"),
+        "operationName": "IntrospectionQuery",
+    });
+    let header = format!("@{}", owner.path().display());
+    let (status, body) = super::request_bytes(
+        base,
+        "/api/graphql",
+        &[
+            "--max-time",
+            "60",
+            "-H",
+            &header,
+            "-H",
+            "Content-Type: application/json",
+            "--data-binary",
+            &payload.to_string(),
+        ],
+    );
+    assert_eq!(status, 200);
+    file.write_all(&body).unwrap();
+}
+
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
 fn browser_queries_on_private_project() {
     let evidence = env::var_os("FORGE_TEST_GRAPHQL_EVIDENCE");
     let paired = evidence.is_some()
+        || env::var_os("FORGE_TEST_GRAPHQL_SCHEMA").is_some()
         || env::var_os("FORGE_TEST_CE_URL").is_some()
         || env::var_os("FORGE_TEST_GRAPHQL_RUN").is_some();
     let bundle = Bundle::load(
@@ -327,7 +562,11 @@ impl ExpectedDiff<'_> {
                 "title":"Fixture review","sourceBranch":"topic"}]}),
             "wrong GraphQL blob matches for a ready diff"
         );
-        assert_eq!(by_file("README.md"), json!({"count":0,"nodes":[]}));
+        assert_eq!(
+            by_file("README.md"),
+            json!({"count":0,"nodes":[]}),
+            "unchanged path matched a ready diff"
+        );
     }
 }
 
@@ -387,13 +626,39 @@ fn exercise(
         head: change["id"].as_str().unwrap(),
     };
     let review_path = format!("{path}/merge_requests/{}", expected.iid);
+    let full_path = &project["path_with_namespace"];
+    let week_ago =
+        chrono::DateTime::<chrono::Utc>::from(SystemTime::now() - Duration::from_secs(7 * 86400));
+    let by_file = |actor: &NamedTempFile, file: &str| {
+        api(
+            base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({
+                "query": "query($fullPath: ID!, $file: String!, $since: Time!) {
+                    project(fullPath: $fullPath) {
+                        id
+                        mergeRequests(state: opened, targetBranches: [\"main\"],
+                            blobPath: $file, createdAfter: $since) {
+                            count nodes { id title sourceBranch }
+                        }
+                    }
+                }",
+                "variables":{"fullPath":full_path,"file":file,"since":week_ago.to_rfc3339()}
+            })),
+            200,
+        )
+    };
     let began = Instant::now();
     let elapsed = expected
         .wait(
             Duration::from_secs(45),
             || {
                 api(base, &review_path, peer, "GET", None, 404);
-                let denied = project_query(base, peer, project, "id");
+                // Check the same blob selection for the outsider on every poll.
+                // Only the owner's REST snapshot determines readiness.
+                let denied = by_file(peer, "example.txt");
                 assert!(denied.get("errors").is_none());
                 assert_eq!(denied["data"].get("project"), Some(&Value::Null));
                 api(base, &review_path, owner, "GET", None, 200)
@@ -406,29 +671,9 @@ fn exercise(
         "\nCE_CASE diff.ready\nREST merge request diff ready in {} ms",
         elapsed.as_millis()
     );
-    let full_path = &project["path_with_namespace"];
-    let week_ago =
-        chrono::DateTime::<chrono::Utc>::from(SystemTime::now() - Duration::from_secs(7 * 86400));
     expected.check_blobs(|file| {
-        let reply = api(
-            base,
-            "/api/graphql",
-            owner,
-            "POST",
-            Some(json!({
-                "query": "query($fullPath: ID!, $file: String!, $since: Time!) {
-                    project(fullPath: $fullPath) {
-                        mergeRequests(state: opened, targetBranches: [\"main\"],
-                            blobPath: $file, createdAfter: $since) {
-                            count nodes { id title sourceBranch }
-                        }
-                    }
-                }",
-                "variables":{"fullPath":full_path,"file":file,"since":week_ago.to_rfc3339()}
-            })),
-            200,
-        );
-        assert!(reply.get("errors").is_none(), "{reply}");
+        let reply = by_file(owner, file);
+        assert!(reply.get("errors").is_none());
         reply["data"]["project"]["mergeRequests"].clone()
     });
     println!("\nCE_CASE diff.blobs");
@@ -496,6 +741,7 @@ fn exercise(
             shape[key] = op["variables"][key].clone();
         }
         for &(role, actor) in &actors {
+            println!("\nGQL_PROBE {}", rows.len() + 1);
             let reply = api(
                 base,
                 "/api/graphql",
@@ -504,11 +750,22 @@ fn exercise(
                 Some(json!({"query":op["query"],"variables":variables,"operationName":name})),
                 200,
             );
-            let result = query_result(name, &reply, &baseline, role == "revoked", ce)
-                .unwrap_or_else(|error| {
-                    failures.push((name, role, error));
-                    json!({"error":error})
-                });
+            let revoked = role == "revoked";
+            let result = if name == "getUserWorkItemsPreferences" {
+                let actor_id = api(base, "/api/v4/user", actor, "GET", None, 200)["id"]
+                    .as_i64()
+                    .expect("missing actor id");
+                preferences_result(&reply, actor_id, revoked)
+            } else {
+                query_result(name, &reply, &baseline, &issue, revoked, ce)
+            }
+            .unwrap_or_else(|error| {
+                // Report the index and a fixed query_result category even if
+                // one of the private captures later fails to complete.
+                println!("\nGQL_REJECT {} {error}", rows.len() + 1);
+                failures.push((name, role, error));
+                json!({"error":error})
+            });
             rows.push(json!({"name":name,"role":role,"variables":shape,"result":result}));
         }
     }
@@ -525,6 +782,12 @@ fn exercise(
             "requests_executed":rows.len(),"rows":rows
         });
         serde_json::to_writer(output.file, &result).unwrap();
+        println!("\nGQL_CAPTURE responses");
+        // Keep schema collection independent of the browser request count.
+        if let Some(path) = env::var_os("FORGE_TEST_GRAPHQL_SCHEMA") {
+            capture_schema(base, owner, path);
+            println!("\nGQL_CAPTURE schema");
+        }
     }
     assert!(
         failures.is_empty(),
@@ -631,6 +894,7 @@ fn check_subscription(
     assert!(!read(peer));
     let mut rows = Vec::new();
     for want in [true, false, true] {
+        println!("\nGQL_PROBE {}", rows.len() + 1);
         let reply = toggle(want);
         assert!(reply.get("errors").is_none());
         let data = &reply["data"]["updateIssuableSubscription"];
@@ -650,6 +914,7 @@ fn check_subscription(
         None,
         204,
     );
+    println!("\nGQL_PROBE {}", rows.len() + 1);
     let denied = toggle(false);
     let errors = denied["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1);
@@ -948,4 +1213,34 @@ fn diff_readiness_does_not_accept_an_empty_blob_result() {
     let (expected, ready) = diff_fixture();
     assert!(expected.ready(&ready));
     expected.check_blobs(|_| json!({"count":0,"nodes":[]}));
+}
+
+#[test]
+fn diff_readiness_rejects_a_ready_response_at_the_deadline() {
+    let (expected, ready) = diff_fixture();
+    let clock = std::cell::Cell::new(Duration::ZERO);
+    let timeout = Duration::from_secs(1);
+    let error = expected
+        .wait(
+            timeout,
+            || {
+                clock.set(timeout);
+                ready.clone()
+            },
+            || clock.get(),
+            |_| panic!("the late response must end polling"),
+        )
+        .unwrap_err();
+    assert!(error.contains("timed out"));
+}
+
+#[test]
+#[should_panic(expected = "unchanged path matched a ready diff")]
+fn diff_readiness_rejects_matches_on_the_unchanged_path() {
+    let (expected, ready) = diff_fixture();
+    assert!(expected.ready(&ready));
+    expected.check_blobs(|_| {
+        json!({"count":1,"nodes":[{"id":"gid://gitlab/MergeRequest/6",
+            "title":"Fixture review","sourceBranch":"topic"}]})
+    });
 }
