@@ -358,6 +358,14 @@ def resources(pair, obs, label, window, limits, misses):
     return result
 
 
+def check_host_clock(rounds):
+    # resources() already matched the two sides of each window. E7 reads
+    # getconf CLK_TCK on the same Linux host throughout this profile.
+    rates = {rounds[label]["resources"][window]["ce"]["clock_ticks_per_second"]
+             for label in "AB" for window in WINDOWS}
+    require(len(rates) == 1, "inconsistent clock frequency across windows")
+
+
 def check_checkpoint(report):
     """Bind the evaluator's recovery summary to the same frozen pair as the measurements."""
     exchange = report["exchange"]
@@ -452,6 +460,7 @@ def assess(report, record, source_sha, *, direct=False):
                 for side in SIDES:
                     require(0 < duration <= result[side]["periodic_ms"], "incomplete process window")
                 windows.append(result)
+        check_host_clock(report["rounds"])
         # Older and manual records have no labels. Never mix them with a labeled set.
         if labeled or "windows_sha256" in record:
             require(labeled == len(windows), "missing capacity window label")

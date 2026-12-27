@@ -483,13 +483,16 @@ class Capacity(unittest.TestCase):
             self.evaluate()
 
     def test_sampler_rounding_and_nonconcurrent_peaks(self):
-        pair = self.report["rounds"]["A"]["resources"]["idle"]
-        for side, row in pair.items():
-            # Each service used one tick, and two peaked on different snapshots.
+        # Each service used one tick on the same host across all windows.
+        for label, window, side in product("AB", c.WINDOWS, c.SIDES):
+            row = self.report["rounds"][label]["resources"][window][side]
             row["clock_ticks_per_second"] = 128
             for values in row["services"].values():
                 values["cpu_ms"] = 1000 // 128
             row["total"]["cpu_ms"] = len(row["services"]) * 1000 // 128
+        # Two services peaked on different snapshots.
+        pair = self.report["rounds"]["A"]["resources"]["idle"]
+        for row in pair.values():
             for name in ("runner", "proxy"):
                 row["services"][name]["mean_pss_bytes"] += 1024 // row["samples"]
                 row["services"][name]["peak_pss_bytes"] += 1024
