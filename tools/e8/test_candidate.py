@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import candidate
 import registry_checkpoint as registry
@@ -479,6 +479,44 @@ class Evidence(unittest.TestCase):
         path.write_bytes(log.replace("\r\n", "\n").encode("utf-8-sig"))
         with self.assertRaises(ValueError):
             self.evaluate_receipt(access_log=path)
+
+    def test_access_step_streams_short_reads_and_hashes_ignored_lines(self):
+        self.attach_capacity()
+        path = self.workflow(timestamp="2026-12-26T21:24:00.1234567Z ")
+        marker = "##[debug]" + "ä" * 50000
+        log = (marker + "\r\n" + path.read_text().replace("\n", "\r\n") + marker).encode("utf-8-sig")
+        self.receipt["effective_access"]["log_sha256"] = hashlib.sha256(log).hexdigest()
+
+        class ShortReads(io.BytesIO):
+            def readinto(self, buf):
+                # Split the BOM, multibyte text and records across reads.
+                return super().readinto(memoryview(buf)[:1 if self.tell() < 3 else 37])
+
+            def read(self, size=-1):
+                if size < 0:
+                    raise AssertionError("whole-file read")
+                return super().read(size)
+
+        def stream(data):
+            step = Mock(spec=Path)
+            step.read_bytes.side_effect = AssertionError("whole-file read")
+            step.open.return_value = io.BufferedReader(ShortReads(data))
+            return step
+
+        self.assertEqual(self.evaluate_receipt(access_log=stream(log))["verdict"], "GO")
+        with self.assertRaises(ValueError):
+            self.evaluate_receipt(access_log=stream(log + b" "))
+
+    def test_access_step_rejects_duplicate_fields_and_missing_records(self):
+        self.attach_capacity()
+        path = self.workflow()
+        lines = path.read_bytes().splitlines(keepends=True)
+        duplicate = lines[2].replace(b"{", b'{"phase":"source",', 1)
+        for data in (b"".join(lines[:-1]), b"".join(lines[:2] + [duplicate] + lines[3:])):
+            path.write_bytes(data)
+            self.receipt["effective_access"]["log_sha256"] = hashlib.sha256(data).hexdigest()
+            with self.assertRaises(ValueError):
+                self.evaluate_receipt(access_log=path)
 
     def test_access_log_cannot_override_a_revocation_or_fill_missing_rows(self):
         def regrant(rows):

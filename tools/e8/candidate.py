@@ -208,16 +208,28 @@ def summary(report, bound, planned, measured, rollback=None, access=None, *, cap
             "verdict": "GO" if passed else "NO-GO"}
 
 
+def access_lines(path, expected):
+    # Hash the original bytes, including runner markers and line endings.
+    checksum = hashlib.sha256()
+    encoding = "utf-8-sig"
+    with path.open("rb") as stream:
+        for raw in stream:
+            checksum.update(raw)
+            yield from raw.decode(encoding).splitlines()
+            encoding = "utf-8"  # Only strip a BOM at the very start of the file.
+    if checksum.hexdigest() != expected:
+        raise ValueError("unbound access job output")
+
+
 def access_from_log(path, bound, evidence):
     """Read the approved output of one ce-access.yml comparison step, never a saved verdict alone."""
-    data = path.read_bytes()
     if (not isinstance(evidence, dict) or set(evidence) != {"candidate", "log_sha256"}
-            or evidence["candidate"] != bound or evidence["log_sha256"] != hashlib.sha256(data).hexdigest()):
+            or evidence["candidate"] != bound):
         raise ValueError("unbound access job output")
     docs = {phase: {"provider": "gitlab-foss-19.6.2" if phase == "source" else "gitcrab", "observations": []}
             for phase in ("source", "converted", "restored")}
     capture = None
-    for line in data.decode("utf-8-sig").splitlines():
+    for line in access_lines(path, evidence["log_sha256"]):
         line = re.sub(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ", "", line)
         if not line.startswith("{"):
             continue
@@ -225,7 +237,10 @@ def access_from_log(path, bound, evidence):
         if capture is not None:
             raise ValueError("multiple access reports")
         if "phase" in item:
-            docs[item["phase"]]["observations"].append(item)
+            rows = docs[item["phase"]]["observations"]
+            if len(rows) >= 92:
+                raise ValueError("too many access observations")
+            rows.append(item)
         elif set(item) != {"stage", "confirmed"}:
             capture = item
     # The pinned CE image reports exactly eleven characters via /version.
