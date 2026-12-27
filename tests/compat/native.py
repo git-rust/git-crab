@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from run import PIN, ce_tools, api, git, server, smoke
+from run import PIN, ce_tools, api, git, server, smoke, valid_run_id
 import qa_failures
 
 
@@ -110,6 +110,10 @@ def main(args):
     env = os.environ.copy()
     if "QA_BROWSER" in env and env["QA_BROWSER"] not in ("chrome", "firefox"):
         raise SystemExit("QA_BROWSER must be chrome or firefox")
+    if (args.run_id is None) != (args.round is None):
+        raise SystemExit("Supply --run-id and --round together")
+    if args.run_id is not None and (not valid_run_id(args.run_id) or args.label not in ("ce", "forge") or not args.base):
+        raise SystemExit("Paired QA requires a valid run ID, a ce or forge target and --base")
     initialization = ["--require", str(ce_tools.require("qa/qa_preload_user.rb"))] if args.preload_user else []
     checkout = args.upstream.resolve()
     assert git(checkout, "rev-parse", "HEAD") == PIN, "expected GitLab FOSS CE 19.6.2"
@@ -188,6 +192,8 @@ def main(args):
                   "specs": specs, "group_visibility":args.group_visibility, "exit": result.returncode, "rspec": summary}
         if "QA_BROWSER" in env:
             report["browser"] = env["QA_BROWSER"]
+        if args.run_id is not None:
+            report.update(run_id=args.run_id, round=args.round)
         report["mode"] = "upstream_qa_with_preload" if args.preload_user else "upstream_qa"
         try:
             observed = failures.read_bytes() if observer else b""
@@ -227,5 +233,7 @@ if __name__ == "__main__":
     parser.add_argument("--group-visibility", choices=("public", "private"), default="public")
     parser.add_argument("--suite", choices=tuple(SUITES), default="api")
     parser.add_argument("--label", default="forge")
+    parser.add_argument("--run-id", help="Paired candidate run ID")
+    parser.add_argument("--round", choices=("A", "B"), help="Paired candidate round")
     parser.add_argument("--output", type=Path, required=True)
     sys.exit(main(parser.parse_args()))
