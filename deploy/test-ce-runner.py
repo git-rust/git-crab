@@ -330,6 +330,7 @@ class Gate(unittest.TestCase):
                         "/api/v4/projects/22/runners": [],
                         "/api/v4/projects/8/repository/branches/main": {"protected": True}}
         credentials = {"removed": (403, b""), "test-runner": (200, b'{"id":9}')}
+        checks = []
 
         live = {"id": 11, "source": "push", "sha": SHA, "ref": "main", "status": "canceled"}
 
@@ -349,6 +350,8 @@ class Gate(unittest.TestCase):
             if token == "outsider":
                 if path == "/api/v4/projects/8/jobs/15":
                     return canceled_access, b""
+                if path == "/api/v4/projects/8/jobs/14/trace":
+                    checks.append("consumer denial")
                 return 404, b""
             if path.endswith("/artifacts"):
                 return 200, archive.getvalue()
@@ -359,11 +362,13 @@ class Gate(unittest.TestCase):
 
         def verify(base, path, body):
             self.assertEqual(path, gate.VERIFY)
+            checks.append(body["token"])
             return credentials[body["token"]]
 
         with patch.object(lab, "coordinator", side_effect=verify), patch.object(lab, "api", side_effect=api), \
                 patch.object(lab, "request", side_effect=request):
             result = inspect()
+            self.assertEqual(checks, ["removed", "consumer denial", "test-runner"])
             self.assertEqual(result["job_ids"], jobs)
             self.assertEqual(result["artifact"], sha256(archive.getvalue()).hexdigest())
             with self.subTest(converted=False, username="reader"), self.assertRaises(ValueError):
@@ -405,8 +410,10 @@ class Gate(unittest.TestCase):
                 inspect()
             live["status"] = "canceled"
             traces["producer"] += b"extra bytes"
+            checks.clear()
             with self.assertRaises(ValueError):
                 inspect()
+            self.assertEqual(checks, ["removed"])
             report["producer"] = sha256(traces["producer"]).hexdigest()
             rows.append(rows[0])
             with self.assertRaises(ValueError):

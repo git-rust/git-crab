@@ -227,7 +227,6 @@ def evidence(base, owner, peer, state, *, converted):
     # Historical job metadata alone cannot prove the replacement still has
     # the same access after import replay and restart.
     verify_credential(base, old, 403)
-    verify_credential(base, runner)
     check_registration(base, owner, scope, runner, TAG)
     unrelated = api(base, owner, f"/api/v4/projects/{other}/runners")
     require(isinstance(unrelated, list)
@@ -278,6 +277,9 @@ def evidence(base, owner, peer, state, *, converted):
             status, data = request(base, owner, path + "/artifacts")
             require(status == 200 and data == archive and request(base, peer, path + "/artifacts")[0] == 404)
             result["artifact"] = proof(data, sha)
+    # A successful verification updates the manager heartbeat. Read the
+    # original job and manager records before contacting the coordinator.
+    verify_credential(base, runner)
     return result
 
 
