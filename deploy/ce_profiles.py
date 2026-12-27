@@ -380,6 +380,23 @@ def graphql_control(root, revision):
     return env | {"FORGE_TEST_GRAPHQL_OPERATIONS": str(bundle)}
 
 
+def notes_page(pages):
+    # The pinned query selects one discussion page of at most 15 nodes.
+    # Cursor flags indicate presence only. Never copy a page or a cursor.
+    if pages == []:
+        return "absent"
+    if pages == [None]:
+        return "null"
+    if type(pages) is not list or len(pages) != 1 or type(pages[0]) is not dict:
+        return "unconfirmed"
+    page = pages[0]
+    flags = ("startCursor", "endCursor", "hasPreviousPage", "hasNextPage")
+    if (set(page) != {"nodes", *flags} or type(page["nodes"]) is not int or not 0 <= page["nodes"] <= 15
+            or any(type(page[key]) is not bool for key in flags)):
+        return "unconfirmed"
+    return {key: page[key] for key in ("nodes", *flags)}
+
+
 def comparison(report, env, digest):
     require(report["upstream"] == UPSTREAM and report["candidate"] == env["E8_FORGE_SHA"]
             and report["run"] == env["FORGE_TEST_GRAPHQL_RUN"] and report["binary_sha256"] == digest
@@ -401,6 +418,8 @@ def comparison(report, env, digest):
             if reason is not None:
                 require(status == "different" and reason in failures)
                 item[side] = reason
+        if status == "different" and name == "workItemNotesByIid" and role == "owner":
+            item["pages"] = {side: notes_page(row.get(side, {}).get("pagination")) for side in ("ce", "forge")}
         outcomes.append(item)
     known = [row for row in rows if row["status"] == "known_ce_missing_field"]
     matches = sum(row["status"] == "match" for row in rows)
@@ -462,7 +481,12 @@ def schema_evidence(report, root):
     for name, row in zip(names, report["operations"], strict=True):
         known = row["ce"] == "known_ce_missing_field" and name == "projectGenerateDescriptionPermissions"
         require((known or row["ce"] in ("valid", "invalid")) and row["forge"] in ("valid", "invalid"))
-        outcomes.append({"operation": name, "ce": row["ce"], "forge": row["forge"]})
+        item = {"operation": name, "ce": row["ce"], "forge": row["forge"]}
+        if "ce_reason" in row:
+            require(name == "workspaceAutocompleteUsersSearch" and row["ce"] == "invalid" and row["forge"] == "valid"
+                    and row["ce_reason"] == "autocomplete_identity_nullability")
+            item["ce_reason"] = row["ce_reason"]
+        outcomes.append(item)
     return {"stage": "graphql.schemas", "roots": counts, "documents_validated_per_side": len(outcomes),
             "introspection_requests_per_side": 1, "validation_requests": 0, "outcomes": outcomes,
             "root_signatures_equal": all(v["ce"] == v["forge"] == v["match"] for v in counts.values()),

@@ -399,8 +399,18 @@ function pairedSchemas(gql, docs, ce, forge) {
     const candidate = gql.validate(target, doc);
     const known = name === 'projectGenerateDescriptionPermissions' && errors.length === 1
       && errors[0].message.startsWith('Cannot query field "generateDescription" on type "ProjectPermissions".');
-    return { name, ce: known ? 'known_ce_missing_field' : errors.length ? 'invalid' : 'valid',
+    const result = { name, ce: known ? 'known_ce_missing_field' : errors.length ? 'invalid' : 'valid',
       forge: candidate.length ? 'invalid' : 'valid' };
+    // Two direct selections reuse the same User fragment. Keep the document
+    // invalid and identify only this exact GraphQL.js 16.11 conflict.
+    if (name === 'workspaceAutocompleteUsersSearch' && !candidate.length && errors.length === 2
+      && errors.every(({ message, nodes }) => message.startsWith('Fields "compositeIdentityEnforced" conflict '
+        + 'because they return conflicting types "Boolean!" and "Boolean".')
+        && nodes?.length === 2 && nodes.every((node) => node.name?.value === 'compositeIdentityEnforced'))
+      && errors[0].nodes[0] !== errors[1].nodes[0] && errors[0].nodes[1] === errors[1].nodes[1]) {
+      result.ce_reason = 'autocomplete_identity_nullability';
+    }
+    return result;
   });
   return { upstream: PIN, bundle_sha256: digest(JSON.stringify(docs) + '\n'),
     roots: diff, operations, documents_validated: { ce: operations.length, forge: operations.length },
