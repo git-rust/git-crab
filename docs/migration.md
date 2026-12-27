@@ -1053,19 +1053,28 @@ after the coordinator accepts the first nonempty trace upload. The
 Runner must retry the same bytes. An overlapping retry must resume
 from the coordinator's stored cursor. The driver checks the SHA-256
 of each accepted trace against the raw job log, including after restart.
-Each isolated loopback receiver must see one authenticated push.
+Each isolated loopback receiver must see one authenticated push to
+protected `main`, from the archived SHA to the new SHA. The checkout SHA
+and the only commit in the payload must both match the new SHA.
 
 On GitCrab a hook subscribes to job and pipeline events for the initial
 history import and the replay after the live push. It subscribes only to
 pushes during the live run. The server stops before each import. The
 driver checks that the queues stay empty, the archived job cannot retry,
-and the revoked CE runner token fails on GitCrab. After restart the job
-IDs, statuses, project and pipeline IDs, stages, tags, trace digests and
-artifact digests must match. The canceled untagged job must have no
-start time, Runner or Runner manager. The
-`archived_tag` report covers the single historical job. The top-level
-pipeline, job, delivery and trace recovery counts cover only the two new
-pushes. The converted inventory includes both pipelines and all four jobs.
+and CE rejects both the drained registration and the worker registration
+when revoked. GitCrab must reject both registrations after import and
+again after restart. The same push, hook and delivery records must survive
+replay and restart. The driver matches the pipeline's push receipt, project,
+branch and commit range to the stored delivery and reports only counts.
+The restart must also preserve the job IDs, statuses,
+project and pipeline IDs, stages, tags, trace digests and artifact digests.
+On CE, after conversion and after restart, both the job list and the owner's
+job detail must show the untagged job as canceled with no start time,
+Runner or Runner manager. The non-member must read their own profile and
+receive 404 for that job. The `archived_tag` report covers the single
+historical job. The top-level pipeline, job, delivery and trace recovery
+counts cover only the two new pushes. The converted inventory includes
+both pipelines and all four jobs.
 
 Use `python3 -B deploy/test-ce-ci-history.py` and
 `python3 -B deploy/test-ce-runner.py` for offline controls. They
