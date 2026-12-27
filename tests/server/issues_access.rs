@@ -662,3 +662,135 @@ fn project_issue_type_tracks_the_stored_kind_after_edit() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
+fn issue_search_counts_visible_unmerged_closing_references() {
+    check_closing_references(ReviewChange::Description);
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
+fn issue_search_follows_retargeting_a_closed_merge_request() {
+    check_closing_references(ReviewChange::ClosedTarget);
+}
+
+enum ReviewChange {
+    Description,
+    ClosedTarget,
+}
+
+fn check_closing_references(change: ReviewChange) {
+    super::paired::with_project(
+        json!({"visibility":"private","default_branch":"main","initialize_with_readme":true,
+               "builds_access_level":"disabled","merge_requests_access_level":"enabled"}),
+        |base, owner, reader, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            let create = |suffix: &str, body: Value| {
+                api(
+                    base,
+                    &format!("{path}/{suffix}"),
+                    owner,
+                    "POST",
+                    Some(body),
+                    201,
+                )
+            };
+            let user = api(base, "/api/v4/user", reader, "GET", None, 200);
+            create("members", json!({"user_id":user["id"],"access_level":20}));
+            let first = create("issues", json!({"title":"Reference target"}));
+            let other = create("issues", json!({"title":"Mention only"}));
+            let check = |expected: u64| {
+                for role in [owner, reader] {
+                    for (word, issue, count) in [
+                        ("Reference", &first, expected),
+                        ("Mention", &other, 0),
+                        ("Reference", &first, expected),
+                    ] {
+                        let query = format!("{path}/search?scope=issues&search={word}");
+                        let hit = api(base, &query, role, "GET", None, 200);
+                        assert_eq!(hit.as_array().unwrap().len(), 1);
+                        assert_eq!(hit[0]["id"], issue["id"]);
+                        assert_eq!(hit[0]["state"], "opened");
+                        assert_eq!(hit[0]["merge_requests_count"].as_u64(), Some(count));
+                    }
+                }
+            };
+            check(0);
+            let head = create(
+                "repository/commits",
+                json!({
+                    "branch":"topic","start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":"work","content":"one"}]
+                }),
+            );
+            let linked = format!("Closes #{}\n\nSee #{}", first["iid"], other["iid"]);
+            let mr = create(
+                "merge_requests",
+                json!({
+                    "title":"Related work","source_branch":"topic","target_branch":"main","description":linked
+                }),
+            );
+            let item = format!("{path}/merge_requests/{}", mr["iid"]);
+            super::wait_for(30, "prepared merge request", || {
+                let row = api(base, &item, owner, "GET", None, 200);
+                if row["prepared_at"].is_string() && row["diff_refs"]["head_sha"] == head["id"] {
+                    return Some(());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                None
+            });
+            let direct_path = format!("{item}/closes_issues");
+            let mention = json!({"description":format!("See #{}",first["iid"])});
+            let steps = match change {
+                ReviewChange::Description => vec![
+                    (None, 1),
+                    (Some(mention), 0),
+                    (Some(json!({"description":linked})), 1),
+                    (Some(json!({"state_event":"close"})), 1),
+                    (Some(json!({"state_event":"reopen"})), 1),
+                ],
+                ReviewChange::ClosedTarget => {
+                    create(
+                        "repository/branches",
+                        json!({"branch":"release","ref":"main"}),
+                    );
+                    vec![
+                        (None, 1),
+                        (Some(json!({"state_event":"close"})), 1),
+                        (Some(json!({"target_branch":"release"})), 1),
+                        (Some(json!({"target_branch":"main"})), 1),
+                        (Some(json!({"state_event":"reopen"})), 1),
+                        (Some(mention), 0),
+                        (Some(json!({"state_event":"close"})), 0),
+                        (Some(json!({"target_branch":"release"})), 0),
+                    ]
+                }
+            };
+            for (edit, expected) in steps {
+                if let Some(edit) = edit {
+                    let target = edit.get("target_branch").cloned();
+                    let row = api(base, &item, owner, "PUT", Some(edit), 200);
+                    if let Some(target) = target {
+                        assert_eq!(row["target_branch"], target);
+                        assert_eq!(row["state"], "closed");
+                        if target == "release" && expected == 1 {
+                            let member = format!("{path}/members/{}", user["id"]);
+                            let visible = api(base, &direct_path, reader, "GET", None, 200);
+                            assert_eq!(visible[0]["id"], first["id"]);
+                            api(base, &member, owner, "DELETE", None, 204);
+                            api(base, &direct_path, reader, "GET", None, 404);
+                            create("members", json!({"user_id":user["id"],"access_level":20}));
+                        }
+                    }
+                }
+                let direct = api(base, &direct_path, owner, "GET", None, 200);
+                assert_eq!(direct.as_array().unwrap().len() as u64, expected);
+                if expected == 1 {
+                    assert_eq!(direct[0]["id"], first["id"]);
+                }
+                check(expected);
+            }
+        },
+    );
+}

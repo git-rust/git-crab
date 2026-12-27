@@ -1088,6 +1088,12 @@ pub(super) async fn edit(
                 )
                 .into());
             }
+            if closed_retarget != Some(true) {
+                input
+                    .options
+                    .refresh_closing_candidates(&mut tx, &repo, &review, closed_retarget.is_some())
+                    .await?;
+            }
             sqlx::query(
                 "UPDATE reviews SET updated_at=greatest(updated_at,clock_timestamp()),
                     updated_by_id=(SELECT api_id FROM accounts WHERE username=$2) WHERE id=$1",
@@ -2169,6 +2175,17 @@ pub(super) async fn closes(
             status.revisions.as_ref(),
         )
         .await?
+    } else if status.state == "closed" {
+        // CE keeps the saved closing links when a closed MR is retargeted.
+        sqlx::query_scalar(
+            "SELECT i.iid FROM review_closing_candidates c JOIN issues i ON i.id=c.issue_id
+             WHERE c.review_id=$1 AND i.project_id=$2",
+        )
+        .bind(review.id)
+        .bind(project.id)
+        .fetch_all(&app.db)
+        .await
+        .map_err(internal)?
     } else {
         vec![]
     };
