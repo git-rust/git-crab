@@ -284,6 +284,10 @@ jobs:
         run: |
           ruff check --no-cache tests scripts tools/e8
           python3 -B -m unittest discover -s tools/e8
+      - name: Test CE import and CI history offline
+        run: |
+          python3 -B deploy/test-ce-import.py
+          python3 -B deploy/test-ce-ci-history.py
 
   frontend:
     name: Verify GitLab CE frontend

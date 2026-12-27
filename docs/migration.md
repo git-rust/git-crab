@@ -733,12 +733,14 @@ Project IDs, IIDs and paths from the manifest are preserved. Issues and merge re
 
 Use a private, writable target project with its source ID preserved and a matching repository import record. Import accounts with the same `--source-instance`. Keep GitCrab offline and finish this step before creating new pipelines in the project.
 
-Export pipeline, job and artifact metadata from the restored CE database. Set `pipeline_id` only when selecting a single pipeline.
+Export pipeline, job and artifact metadata from the restored CE database into a new private file. Use the result only if `psql` exits successfully. For a full project, omit `pipeline_id` or set it to an empty string. The export checks that every job links to a pipeline and every artifact links to a job in the same project and partition. It stops before the first row with `unlinked_ci_job` or `unlinked_ci_artifact` if a link is missing. Reconcile the source snapshot before retrying.
 
 ```sh
-PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 -v pipeline_id=5 \
+PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 \
   -f scripts/export-project-ci-history.sql > ci-history.ndjson
 ```
+
+Add `-v pipeline_id=5` to select one pipeline. This skips the project-wide link checks. Run the full export before evaluating the project for migration.
 
 Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage ZIP archives (type 1), archived traces (type 3) and gzip JUnit reports (type 4) from `artifacts.tar.gz` as `<artifact ID>.bin`. The limit is 16 MiB per ZIP or gzip report and 8 MiB per trace. Keep the index metadata (type 2) in the NDJSON. The importer skips its payload, so you can omit the corresponding `.bin` file. Compare `skipped_metadata` in the import receipt with the number of type 2 records.
 
@@ -753,7 +755,7 @@ GitCrab keeps the original file expiration and applies the lock at the root pipe
 
 - Select completed branch or tag pipelines from `api`, `push` or `schedule` and finished jobs. Require the commit to be reachable from the imported branch. A tag must resolve to that exact commit, including on replay. A branch of the same name cannot substitute for a tag.
 - For scheduled history, import the schedule first with `import-ci-schedules`, the same source instance and project, and the user map. Use full branch or tag refs and `raw=false` for schedule variables. GitCrab creates disabled schedules. A missing or deleted schedule mapping blocks the initial history import.
-- For parent and child pipelines, omit `pipeline_id` and export both records together. Keep `parent` and the bridge's local include path. The importer supports one child level, one bridge link and one local configuration file on the same project and ref.
+- For parent and child pipelines, omit `pipeline_id` and export both records together. Keep `parent` and the bridge's local include path. The importer supports one child level, one bridge link and one local configuration file on the same project and ref. Re-export with the current SQL script. It requires an explicit local include in a one-element array, no strategy and default forwarding (`yaml_variables=true`, `pipeline_variables=false`). Older exports can omit strategy and forwarding overrides. The current export keeps unsupported bridge jobs visible so preflight can block them.
 - To preserve original pipeline, job or schedule URLs, add `--preserve-source-ids` to the corresponding history or schedule command. Resolve any ID collisions before continuing.
 
 ```sh
@@ -1037,6 +1039,12 @@ and current SQL position strings. These are opaque Ruby YAML values.
 The check uses CE REST to compare the line and SHA triple with the
 rewritten version. Anonymous and blocked readers must lose access to
 all six endpoints per MR.
+
+After branch deletion the check fetches each target project's branches
+and tags into an empty bare repository. It checks the two SQL version
+IDs against the independent inventory. Both start commits must remain
+reachable and both proposal heads must be unreachable in each target.
+The check discards these copies without creating a bundle.
 
 The `ce.review_source_only` record lists both histories, both resolved
 threads and all four notes under `not_imported`. No branch or tag
