@@ -161,6 +161,7 @@ fn imports_live_reviews_for_exact_branch_history_with_lock_retries_and_restore()
             "id": 87,
             "iid": 15,
             "title": "Fix regression",
+            "discussion_locked": false,
             "resource_state_events": (["closed", "reopened"].map(|state| json!({
                 "user_id": 20, "state": state, "created_at": time0, "source_commit": null,
                 "close_after_error_tracking_resolve": false, "close_auto_resolve_prometheus_alert": false
@@ -504,8 +505,13 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     assert_eq!(mr["description"], "");
     assert_ne!(mr["imported"], false);
     assert_ne!(mr["imported_from"], "none");
+    assert!(mr.get("merge_after").is_none());
     assert!(mr.get("closed_by").is_none());
     assert_eq!(mr["squash"], json!(true));
+    assert!(
+        mr.get("discussion_locked")
+            .is_none_or(|v| v.as_bool() == Some(false))
+    );
     assert_eq!(mr["squash_on_merge"], json!(true));
     assert_eq!(mr["draft"], json!(true));
     assert!(mr.get("head_pipeline").is_none());

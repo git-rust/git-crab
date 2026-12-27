@@ -517,10 +517,19 @@ fn merge_request_simple_view_is_scoped_to_the_three_collections() {
         let simple = api.get(&format!("{list}?view=simple"));
         assert_eq!(simple[0]["id"], mr["id"]);
         assert_eq!(simple[0].as_object().unwrap().len(), 9);
+        assert!(simple[0].get("should_remove_source_branch").is_none());
+        assert_eq!(mr.get("should_remove_source_branch"), Some(&Value::Null));
         for scope in [project, group, "/api/v4"] {
             let path = format!("{scope}/merge_requests");
             assert_eq!(api.get(&format!("{path}?view=simple")), simple);
-            assert!(api.get(&path)[0].get("author").is_some());
+            let full = api.get(&path);
+            assert_eq!(full[0]["id"], mr["id"]);
+            assert!(full[0].get("author").is_some());
+            assert_eq!(
+                full[0].get("should_remove_source_branch"),
+                Some(&Value::Null),
+                "full collection {scope}"
+            );
             for view in ["full", "Simple", ""] {
                 let url = format!("{path}?view={view}");
                 let error = api.expect("GET", &url, None, 400);
