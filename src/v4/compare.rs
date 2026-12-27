@@ -225,14 +225,20 @@ pub(super) async fn merge_base(
         return Err(bad_request("Supply between two and 32 refs"));
     }
     let mut shas = Vec::with_capacity(names.len());
+    let mut unknown = Vec::new();
     for name in names {
-        let sha = tree::resolve(&repo, Some(&name))
-            .await
-            .map_err(|error| match error.0 {
-                StatusCode::NOT_FOUND => bad_request("Unknown comparison ref"),
-                _ => error,
-            })?;
-        shas.push(sha);
+        match tree::resolve(&repo, Some(&name)).await {
+            Ok(sha) => shas.push(sha),
+            Err(WebError(StatusCode::NOT_FOUND, _)) => unknown.push(name),
+            Err(error) => return Err(error),
+        }
+    }
+    if !unknown.is_empty() {
+        let noun = if unknown.len() == 1 { "ref" } else { "refs" };
+        let message = format!("Could not find {noun}: {}", unknown.join(", "));
+        let mut response = json::response(&serde_json::json!({"message": message}))?;
+        *response.status_mut() = StatusCode::BAD_REQUEST;
+        return Ok(response);
     }
     let mut args = vec!["merge-base", "--octopus"];
     args.extend(shas.iter().map(String::as_str));
