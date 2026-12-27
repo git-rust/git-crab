@@ -296,6 +296,7 @@ impl Query {
         assignee_wildcard_id: Option<boards::label_lists::cards::AssigneeWildcard>,
         reviewer_username: Option<String>,
         reviewer_wildcard_id: Option<mr_list::ReviewerWildcard>,
+        #[graphql(default_with = "Some(false)")] include_archived: Option<bool>,
         author_username: Option<String>,
         draft: Option<bool>,
         label_name: Option<Vec<String>>,
@@ -338,7 +339,9 @@ impl Query {
         .list(
             ctx,
             None,
-            dashboard_merge_requests::Scope::Search,
+            dashboard_merge_requests::Scope::Search {
+                include_archived: include_archived.unwrap_or(false),
+            },
             mr_list::Pagination {
                 before,
                 after,

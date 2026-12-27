@@ -437,6 +437,69 @@ fn work_item_updates_assign_and_clear_project_and_group_milestones() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn root_merge_requests_include_archived_projects_only_when_requested() {
+    fixture(|api, outsider, group, project| {
+        let active = api.post(
+            "/api/v4/projects",
+            json!({"name":"active","visibility":"private","initialize_with_readme":true,"default_branch":"main"}),
+        );
+        let active = format!("/api/v4/projects/{}", active["id"]);
+        for (path, title) in [(active.as_str(), "Active"), (project, "Archived")] {
+            api.post(
+                &format!("{path}/repository/commits"),
+                json!({"branch":"feature","start_branch":"main","commit_message":"Add feature",
+                       "actions":[{"action":"create","file_path":"topic.txt","content":title}]}),
+            );
+            api.post(
+                &format!("{path}/merge_requests"),
+                json!({"title":title,"source_branch":"feature","target_branch":"main"}),
+            );
+        }
+
+        let query = r#"query Archived($include: Boolean) {
+            implicit: mergeRequests(authorUsername: "owner", first: 1) {
+                count nodes { title } pageInfo { hasNextPage }
+            }
+            selected: mergeRequests(authorUsername: "owner", includeArchived: $include) {
+                count nodes { title }
+            }
+        }"#;
+        let read = |viewer, value| {
+            let response = graphql(viewer, query, json!({"include": value}));
+            assert!(response.get("errors").is_none(), "{response}");
+            response["data"].clone()
+        };
+        for (target, status) in [(project, 201), (group, 200)] {
+            api.expect("POST", &format!("{target}/archive"), None, status);
+            for flag in [Some(false), None, Some(true)] {
+                let data = read(api, json!(flag));
+                assert_eq!(
+                    data["implicit"],
+                    json!({"count":1,"nodes":[{"title":"Active"}],"pageInfo":{"hasNextPage":false}})
+                );
+                let selected = &data["selected"];
+                if flag == Some(true) {
+                    let nodes = selected["nodes"].as_array().unwrap();
+                    assert_eq!(selected["count"], 2);
+                    assert_eq!(nodes.len(), 2);
+                    assert!(nodes.contains(&json!({"title":"Active"})));
+                    assert!(nodes.contains(&json!({"title":"Archived"})));
+                } else {
+                    assert_eq!(selected, &json!({"count":1,"nodes":[{"title":"Active"}]}));
+                }
+            }
+            assert_eq!(
+                read(outsider, json!(true))["selected"],
+                json!({"count":0,"nodes":[]})
+            );
+            api.expect("POST", &format!("{target}/unarchive"), None, status);
+            assert_eq!(read(api, json!(false))["selected"]["count"], 2);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_simple_view_is_scoped_to_the_three_collections() {
     fixture(|api, outsider, group, project| {
         let commit = api.post(
