@@ -179,9 +179,16 @@ pub(crate) async fn reconcile(
             && let Some(review_id) = live.review_id
         {
             versions
-                .problem(db, id, review_id, review.latest_diff, &live.version_ids)
+                .problem(
+                    db,
+                    id,
+                    review.latest_diff,
+                    Some((review_id, &live.version_ids)),
+                )
                 .await?
                 .or_else(|| live.archive_problem(&review))
+        } else if row.is_none() {
+            versions.problem(db, id, review.latest_diff, None).await?
         } else {
             None
         };

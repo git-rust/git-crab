@@ -404,26 +404,28 @@ impl Manifest {
         Ok(())
     }
 
-    /// Check only imported snapshots. A push after import creates a version
-    /// without a receipt and cannot stand in for a missing source version.
+    /// Check the source inventory and blobs even before the first receipt.
+    /// Only imported versions count when comparing with a live review.
     pub(super) async fn problem(
         &mut self,
         db: &mut PgConnection,
         source: i64,
-        review: Uuid,
         latest: Option<i64>,
-        ids: &[i64],
+        imported: Option<(Uuid, &[i64])>,
     ) -> Result<Option<&'static str>> {
         let mut versions = self.snapshots.remove(&source).unwrap_or_default();
         versions.sort_by_key(|v| v.version_id);
-        if versions.is_empty() && (!ids.is_empty() || latest.is_some()) {
+        if versions.is_empty()
+            && (latest.is_some() || imported.is_some_and(|(_, ids)| !ids.is_empty()))
+        {
             return Ok(Some("missing_diff_manifest"));
         }
-        if !versions
-            .iter()
-            .map(|v| v.version_id)
-            .eq(ids.iter().copied())
-            || latest.is_some_and(|id| ids.last() != Some(&id))
+        if imported.is_some_and(|(_, ids)| {
+            !versions
+                .iter()
+                .map(|v| v.version_id)
+                .eq(ids.iter().copied())
+        }) || latest.is_some_and(|id| versions.last().is_none_or(|v| v.version_id != id))
         {
             return Ok(Some("diff_version_set_differs"));
         }
@@ -431,6 +433,9 @@ impl Manifest {
             let inline = version.inline_blob.is_some();
             let Ok(bytes) = version.take_blob(&self.directory) else {
                 return Ok(Some("missing_or_invalid_external_diff_blob"));
+            };
+            let Some((review, _)) = imported else {
+                continue;
             };
             // Keep at most one external blob in memory, even for long-lived reviews.
             let stored: Option<StoredVersion> = sqlx::query_as(

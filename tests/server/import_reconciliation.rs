@@ -296,7 +296,58 @@ fn strict_audit_requires_an_explained_copy_of_the_source() {
             format!("merge_request_approvals/{absent}"),
         ]
     );
+    // A declared version with no data cannot be recovered by retrying the import.
+    let path = export.tree.join("merge_requests.ndjson");
+    let original = fs::read_to_string(&path).unwrap();
+    let mut incomplete: Value = serde_json::from_str(&original).unwrap();
+    incomplete["latest_merge_request_diff_id"] = json!(84);
+    incomplete["inline_diff_ids"] = json!([84]);
+    incomplete["inline_diffs"] = json!([]);
+    let check_history = |action: &str| {
+        export.write("merge_requests", std::slice::from_ref(&incomplete));
+        assert!(export.problems().contains(&format!(
+            "merge_requests/unexplained_outcome/{action}/invalid_inline_diff_history"
+        )));
+        fs::write(&path, &original).unwrap();
+    };
+    let mut external: Value = serde_json::from_str(&original).unwrap();
+    external["latest_merge_request_diff_id"] = json!(84);
+    export.write("merge_requests", std::slice::from_ref(&external));
+    assert!(
+        export.problems().contains(
+            &"merge_requests/unexplained_outcome/absent/missing_diff_manifest".to_owned()
+        )
+    );
+    let manifest = export.root.join("diffs.ndjson");
+    let sha = &external["source_branch_sha"];
+    let item = json!({
+        "source_project":42, "source_review":87, "version_id":84, "created_at":TIME,
+        "base_commit_sha":sha, "start_commit_sha":sha, "head_commit_sha":sha,
+        "blob":"diff.bin", "size":0, "sha256":HEXLOWER.encode(&Sha256::digest(b"")),
+        "metadata":{"state":"collected","real_size":"0","files":[],"commits":[]}
+    });
+    fs::write(&manifest, format!("{item}\n")).unwrap();
+    let check_external = |reason: &str| {
+        let result = export.audit(
+            Some(&export.manifest()),
+            &["--external-diffs", manifest.to_str().unwrap()],
+        );
+        assert!(!result.status.success());
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(
+            report["reconciliation"]["relations"]["merge_requests"]["outcomes"]["absent"][reason],
+            1
+        );
+    };
+    check_external("missing_or_invalid_external_diff_blob");
+    fs::write(export.root.join("diff.bin"), b"").unwrap();
+    check_external("no_import_receipt");
+    external["latest_merge_request_diff_id"] = json!(85);
+    export.write("merge_requests", &[external]);
+    check_external("diff_version_set_differs");
+    check_history("absent");
     export.import(IMPORTS[5]);
+    check_history("changed");
     let first = export.passes();
     for relation in IMPORTS {
         export.import(relation);

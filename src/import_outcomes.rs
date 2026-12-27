@@ -229,7 +229,8 @@ impl Ledger {
         problem: Option<&'static str>,
     ) {
         let (action, reason, target) = match receipt {
-            None => (Action::Absent, "no_import_receipt", None),
+            // Invalid nested history cannot be fixed by retrying the same input.
+            None => (Action::Absent, problem.unwrap_or("no_import_receipt"), None),
             Some(Receipt { live: None, .. }) => {
                 (Action::LocallyDeleted, "imported_target_deleted", None)
             }
