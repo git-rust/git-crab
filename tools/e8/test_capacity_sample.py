@@ -228,6 +228,26 @@ echo '{"fixture":true}'
                              cwd=Path(__file__).resolve().parents[2], timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)
 
+    def test_resume_requires_the_same_ui_client_settings(self):
+        saved = self.root / 'input.json'
+        pinned = {'affinity': 'per_client', 'cpus': [4, 2], 'nice_adjustment': 10}
+        inherited = {'affinity': 'inherited', 'nice_adjustment': 0}
+        for profile, cpus, valid in (
+            (inherited, '', True), (pinned, '4,2', True),
+            (inherited, '4,2', False), (pinned, '', False), (pinned, '2,4', False),
+            (pinned, '4,3', False), (pinned, '04,2', False), (None, '', False),
+            (pinned | {'nice_adjustment': 0}, '4,2', False),
+            (pinned | {'cpus': [4, 4]}, '4,4', False),
+        ):
+            saved.write_text(json.dumps({'environment': {'profile': {'ui_clients': profile}}}))
+            run = subprocess.run(
+                ['bash', '-c', 'source tools/e8/exchange.sh && e8_check_ui_clients "$1"', 'test', str(saved)],
+                cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=5,
+                env={'PATH': os.environ['PATH'], 'E8_BROWSER_CPUS': cpus})
+            with self.subTest(profile=profile, cpus=cpus):
+                self.assertEqual(run.returncode, 0 if valid else 1, run.stderr)
+                self.assertEqual(run.stdout, b'')
+
     def test_truncated_or_duplicate_database_reply(self):
         for raw in (b'', b'{"active":2}', b'{"active":2,"active":1}\n'):
             reader, writer = os.pipe()

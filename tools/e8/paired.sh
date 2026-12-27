@@ -38,6 +38,7 @@ else
     [[ ! -e $E8_OUTPUT && ! -e $FBASE && ! -e $E8_LAB/b && ! -e $E8_CHECKPOINT/reader ]]
     [[ $(docker exec "$E8_DISPOSABLE_CE_ID" gitlab-ctl status | awk -F'[: ]+' '/^run:/{print $2}' || true) == postgresql ]]
 fi
+e8_check_ui_clients "$E8_A"
 [[ $(jq -er .environment.forge.revision "$E8_A") == "$E8_FORGE_SHA" ]]
 [[ $(sha256sum < "$FORGE_BIN" | cut -d' ' -f1) == "$(jq -er .environment.forge.sha256 "$E8_A")" ]]
 jq -e '.error=="" and .rounds.B==null and .rounds.A!=null and
