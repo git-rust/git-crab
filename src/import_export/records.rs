@@ -294,6 +294,7 @@ pub(crate) fn notes(
             let Some(value) = raw.get("position").filter(|v| {
                 matches!(v["position_type"].as_str(), Some("text" | "file"))
                     && v["line_range"].is_null()
+                    && raw["original_position"]["line_range"].is_null()
             }) else {
                 skips.unsupported(object, source_id, "unsupported_diff_position");
                 continue;
@@ -404,4 +405,51 @@ pub(crate) async fn apply_metadata(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn diff_notes_never_reduce_a_line_range_to_one_line() {
+        let users = BTreeMap::from([(2, "reviewer".to_owned())]);
+        let position = json!({
+            "base_sha": "a".repeat(40), "start_sha": "a".repeat(40), "head_sha": "b".repeat(40),
+            "position_type": "text", "old_path": "review.txt", "new_path": "review.txt",
+            "new_line": 2, "line_range": null
+        });
+        let note = json!({
+            "id": 91, "noteable_type": "MergeRequest", "noteable_id": 61, "project_id": 8,
+            "type": "DiffNote", "discussion_id": "d".repeat(40), "author_id": 2, "system": false,
+            "note": "Check this", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z",
+            "position": position, "original_position": position
+        });
+        let mut skips = Skips::default();
+        let mut input = vec![note.clone()];
+        for (id, key) in [(92, "position"), (93, "original_position")] {
+            let mut ranged = note.clone();
+            ranged["id"] = json!(id);
+            ranged[key]["line_range"] = json!({
+                "start": {"type": "new", "new_line": 1}, "end": {"type": "new", "new_line": 2}
+            });
+            input.push(ranged);
+        }
+        let parsed = notes(
+            input,
+            &users,
+            8,
+            61,
+            Kind::Review,
+            &mut BTreeSet::new(),
+            &mut skips,
+        )
+        .unwrap();
+        assert_eq!(parsed.into_keys().collect::<Vec<_>>(), [91]);
+        assert_eq!(
+            skips.count_reason(Object::MergeRequestNotes, "unsupported_diff_position"),
+            2
+        );
+    }
 }
