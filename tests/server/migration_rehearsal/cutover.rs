@@ -304,20 +304,31 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         ]);
         command
     };
-    let reject_resume = |command: &mut Command, reason: &str| {
-        expect_failure(command, reason);
-        // PostgreSQL may still hold this command's lease after the CLI exits.
-        // Observe its release before issuing the next exclusive command.
-        wait_for(10, "the rejected resume to release its lease", || {
-            let phase = worker_phase(&target);
-            assert_eq!(phase["checkpoint"], id);
-            assert_eq!(phase["workers_paused"], true);
-            if phase["phase"] == "resume" {
+    // PostgreSQL may still hold this command's lease after the CLI exits.
+    // Observe its release before issuing the next exclusive command.
+    let wait_for_resume = |checkpoint: Option<&str>| {
+        wait_for(10, "resume to release its lease", || {
+            let status = worker_phase(&target);
+            assert_eq!(status.get("checkpoint"), Some(&json!(checkpoint)));
+            if status["phase"] == "resume" {
+                assert_eq!(status["workers_paused"], true);
                 return None;
             }
-            assert_eq!(phase["phase"], "frozen");
+            assert_eq!(
+                status["phase"],
+                if checkpoint.is_some() {
+                    "frozen"
+                } else {
+                    "stopped"
+                }
+            );
+            assert_eq!(status["workers_paused"], checkpoint.is_some());
             Some(())
         });
+    };
+    let reject_resume = |command: &mut Command, reason: &str| {
+        expect_failure(command, reason);
+        wait_for_resume(Some(id));
     };
     reject_resume(&mut resume("owner", ORIGIN), "source isolation");
     reject_resume(
@@ -340,14 +351,12 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
             .args(["--source-isolated", "--receipts"])
             .arg(receipts),
     );
+    wait_for_resume(None);
     expect_failure(
         resume("owner", ORIGIN).arg("--source-isolated"),
         "no frozen checkpoint",
     );
-    let resumed = worker_phase(&target);
-    assert_eq!(resumed["phase"], "stopped");
-    assert_eq!(resumed["workers_paused"], false);
-    assert!(resumed["checkpoint"].is_null());
+    wait_for_resume(None);
     check_frozen(&db);
     checked(target.forge().args(["create-user", "target-only"]));
     stopped();
