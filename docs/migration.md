@@ -575,6 +575,13 @@ Only the target project is inspected. Exit 2 means the check could not
 complete. Discard any partial report, verify the input and retry with a
 new report path. Use the external diff procedure for mixed storage.
 
+The private report lists each affected MR once under `blocked_history`,
+including all version IDs that must stay together. For the SQL export it
+counts the MR's `DiffNote` records and distinct discussion IDs. If the
+`notes` field is absent, both counts are unknown (`null`). An explicit
+SQL null means no matching notes. The counts describe the supplied snapshot.
+Check thread contents, resolution and permissions separately against CE.
+
 Exit 0 confirms this reachability check only. The identity digest covers
 version IDs. Still compare the SHA triples with CE and run strict audit
 to check patches, approvals, notes and restored API responses. Do not add

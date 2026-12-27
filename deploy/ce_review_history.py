@@ -91,8 +91,10 @@ def verify_target(directory, run_git, origin, target, base, heads, *, source, re
     # identities in memory and retain only the existing bundle.
     expected_versions = json.loads(inventory, object_pairs_hook=check_review_heads.unique)
     project = target["id"]
-    checks, forks, count = check_review_heads.read_versions(project, [review_line], expected_versions)
-    require(count == 1 and len(checks) == 4 and not (retained and forks))
+    checks, forks, reviews = check_review_heads.read_versions(project, [review_line], expected_versions)
+    review, = reviews.values()
+    require(review["diff_notes"] == 2 and review["diff_threads"] == 1
+            and len(checks) == 4 and not (retained and forks))
     require([item["source_project_id"] for item in forks] == ([] if source == project else [source]))
     remote = origin + "/" + target["path_with_namespace"] + ".git"
     branch = target["default_branch"]

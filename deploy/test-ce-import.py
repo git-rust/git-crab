@@ -979,6 +979,8 @@ class ReviewSource(unittest.TestCase):
                         return None
                     self.assertEqual(report.stat().st_mode & 0o777, 0o600)
                     output = json.loads(report.read_text())
+                    for value in ("private thread", "private text"):
+                        self.assertNotIn(value, result.stdout + result.stderr + report.read_text())
                     self.assertEqual(json.loads(result.stdout), output["counts"])
                     return output
 
@@ -988,14 +990,35 @@ class ReviewSource(unittest.TestCase):
                              [dict(merge_request_id=41, iid=1, version_id=i, field="head_commit_sha", sha=sha)
                               for i, sha in ((80, first), (81, last))])
             self.assertEqual(missing["counts"], dict(reviews=1, versions=2, unreachable=2, forks=0))
+            # Count an affected review once even if both heads and its fork are blocked.
+            unknown = dict(merge_request_id=41, iid=1, version_ids=[80, 81], diff_notes=None, diff_threads=None)
+            self.assertEqual(missing["blocked_history"], [unknown])
+            self.assertEqual(check(row | {"notes": None}, 1)["blocked_history"],
+                             [unknown | dict(diff_notes=0, diff_threads=0)])
+            note = dict(project_id=11, noteable_type="MergeRequest", noteable_id=41, type="DiffNote",
+                        discussion_id="private thread", system=False, note="private text")
+            notes = [note | {"id": 101}, note | {"id": 102}, note | {"id": 103, "type": None}]
+            affected = unknown | dict(diff_notes=2, diff_threads=1)
+            row = row | {"notes": notes}
             fork = row | {"source_project_id": 12}
-            self.assertEqual(check(fork, 1)["unreachable"], missing["unreachable"])
+            both = check(fork, 1)
+            self.assertEqual(both["unreachable"], missing["unreachable"])
+            self.assertEqual(both["blocked_history"], [affected])
+            for bad in ({"id": 102}, {"id": True}, {"project_id": 12}, {"noteable_id": 42},
+                        {"noteable_type": "Issue"}, {"discussion_id": ""}, {"system": True}):
+                with self.subTest(bad=bad):
+                    check(row | {"notes": [notes[0] | bad, notes[1]]}, 2)
             # A descendant and an annotated tag both retain their histories.
             child = git("commit-tree", tree, "-p", first, "-m", "descendant")
             git("update-ref", "refs/heads/other", child)
-            self.assertEqual(check(row, 1)["unreachable"], missing["unreachable"][1:])
+            partial = check(row, 1)
+            self.assertEqual(partial["unreachable"], missing["unreachable"][1:])
+            self.assertEqual(partial["blocked_history"], [affected])
             git("tag", "-a", "kept", last, "-m", "kept")
-            self.assertEqual(check(row, 0)["unreachable"], [])
+            retained = check(row, 0)
+            self.assertEqual(retained["unreachable"], [])
+            self.assertEqual(retained["blocked_history"], [])
+            self.assertEqual(check(fork, 1)["blocked_history"], [affected])
             self.assertEqual(check(fork, 1)["unsupported_fork_inline_history"],
                              [dict(merge_request_id=41, iid=1, source_project_id=12)])
             absent = "c" * 40
@@ -1057,8 +1080,10 @@ class ReviewSource(unittest.TestCase):
             export.mkdir()
             versions = [dict(id=i, project_id=11, merge_request_id=41, diff_type=1, stored_externally=False,
                              start_commit_sha=base, head_commit_sha=head) for i, head in enumerate(heads, 80)]
+            notes = [dict(id=i, project_id=11, noteable_type="MergeRequest", noteable_id=41, type="DiffNote",
+                          discussion_id="same-thread", system=False) for i in (101, 102)]
             row = dict(id=41, iid=1, target_project_id=11, source_project_id=11,
-                       latest_merge_request_diff_id=81, inline_diff_ids=[80, 81], inline_diffs=versions)
+                       notes=notes, latest_merge_request_diff_id=81, inline_diff_ids=[80, 81], inline_diffs=versions)
             listing = control.inventory(["41:80", "41:81"])
 
             def bundle(directory, review=row, inventory=listing):
@@ -1076,6 +1101,8 @@ class ReviewSource(unittest.TestCase):
 
             # Keep the refs intact and change only the independent CE evidence.
             cases = [(row, control.inventory(["41:79", "41:81"])), (row | {"source_project_id": 12}, listing)]
+            cases.extend([(row | {"notes": notes[:1]}, listing),
+                          (row | {"notes": [notes[0], notes[1] | {"discussion_id": "different-thread"}]}, listing)])
             for index in (0, 1):
                 for field in ("start_commit_sha", "head_commit_sha"):
                     changed = deepcopy(row)
