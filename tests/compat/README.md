@@ -313,8 +313,10 @@ The driver checks per-example RSpec JSON against the selected IDs, counts
 and start messages. It retains IDs and outcomes and discards raw exception
 objects, which can include credentials. Summary-only logs confer no credit.
 Each side of `contracts.qa` and `contracts.schemas` keeps its own result.
-Missing or inconsistent reports produce `setup_error`. Failed, pending and
-explicitly skipped examples remain distinct. A case is covered only when
+Missing or inconsistent reports produce `setup_error`. RSpec's JSON labels
+both skipped and pending examples as pending. A second formatter records
+their IDs and RSpec's skip flag in the same run. The launcher checks those
+IDs against the original JSON and discards the reasons. A case is covered only when
 both sides pass. `contracts.remaining_qa` lists all other IDs in sorted order,
 including unselected examples. Do not copy these results into another round.
 
