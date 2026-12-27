@@ -12,7 +12,7 @@ use tempfile::NamedTempFile;
 struct Client<'a> {
     base: &'a str,
     owner: &'a NamedTempFile,
-    scope: String,
+    project_id: i64,
 }
 
 // Ignore asynchronous diff statistics. A refused or conflicting rebase
@@ -59,11 +59,59 @@ fn clean_replay(source: &Value, target: &Value, result: &Value, ci: bool) -> boo
             .all(|(path, id)| result.get(*path) == Some(id))
 }
 
+fn setup_pushes_seen(events: &Value, project_id: i64, source: &str, target: &str) -> bool {
+    let rows = events.as_array().unwrap();
+    [("topic", source), ("development", target)]
+        .into_iter()
+        .all(|(branch, sha)| {
+            rows.iter().any(|row| {
+                let push = &row["push_data"];
+                row["project_id"] == project_id
+                    && row["action_name"] == "pushed new"
+                    && push["action"] == "created"
+                    && push["ref_type"] == "branch"
+                    && push["ref"] == branch
+                    && push["commit_to"] == sha
+            })
+        })
+}
+
+#[test]
+fn rebase_setup_requires_both_branch_pushes_at_the_expected_tips() {
+    fn push(name: &str, sha: &str) -> Value {
+        json!({
+            "project_id":42,"action_name":"pushed new",
+            "push_data":{"action":"created","ref_type":"branch","ref":name,"commit_to":sha}
+        })
+    }
+    let topic = push("topic", "source");
+    let target = push("development", "target");
+    let ready = |events| setup_pushes_seen(&events, 42, "source", "target");
+    assert!(ready(json!([target, topic])));
+    assert!(!ready(json!([target])));
+    assert!(!ready(json!([topic, topic])));
+    for (field, wrong) in [
+        ("/project_id", json!(43)),
+        ("/action_name", json!("deleted")),
+        ("/push_data/action", json!("removed")),
+        ("/push_data/ref_type", json!("tag")),
+        ("/push_data/ref", json!("main")),
+        ("/push_data/commit_to", json!("old")),
+    ] {
+        let mut other = topic.clone();
+        *other.pointer_mut(field).unwrap() = wrong;
+        assert!(!ready(json!([other, target])), "{field}");
+    }
+}
+
 impl Client<'_> {
+    fn endpoint(&self, path: &str) -> String {
+        format!("/api/v4/projects/{}{path}", self.project_id)
+    }
     fn call(&self, path: &str, method: &str, body: Option<Value>, status: u16) -> Value {
         api(
             self.base,
-            &format!("{}{path}", self.scope),
+            &self.endpoint(path),
             self.owner,
             method,
             body,
@@ -108,6 +156,17 @@ impl Client<'_> {
             "branch":"development","start_branch":"main","commit_message":"Advance development",
             "actions":[{"action":"create","file_path":if conflict {"guide.txt"} else {"extra.txt"},"content":"Target text\n"}],
         }));
+        // CE checks for affected MRs before recording each push event. Opening
+        // the MR earlier can queue a diff refresh for the initial topic push.
+        wait_for(15, "both setup branch pushes", || {
+            setup_pushes_seen(
+                &self.get("/events?action=pushed"),
+                self.project_id,
+                source["id"].as_str().unwrap(),
+                target["id"].as_str().unwrap(),
+            )
+            .then_some(())
+        });
         let mr = self.create(
             "/merge_requests",
             json!({"source_branch":"topic","target_branch":"development","title":"Update guide"}),
@@ -196,7 +255,7 @@ fn failed_rebase_error_survives_edits_but_not_close_and_reopen() {
     let client = Client {
         base: &base,
         owner: &owner,
-        scope: format!("/api/v4/projects/{}", project["id"]),
+        project_id: project["id"].as_i64().unwrap(),
     };
     let (path, source, target) = client.diverge(true, false);
     client.enqueue(&path, true);
@@ -268,7 +327,7 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                 let client = Client {
                     base,
                     owner,
-                    scope: format!("/api/v4/projects/{}", project["id"]),
+                    project_id: project["id"].as_i64().unwrap(),
                 };
                 let (path, source, target) = client.diverge(conflict, ci);
                 let pipelines = ci.then(|| {
@@ -301,7 +360,7 @@ fn paired_rebase_replays_the_topic_or_reports_conflict_without_moving_refs() {
                 };
                 let tree = |branch: &str| client.get(&format!("/repository/tree?ref={branch}"));
                 let before = (!conflict).then(|| (tree("topic"), tree("development")));
-                let endpoint = format!("{}{path}/rebase", client.scope);
+                let endpoint = client.endpoint(&format!("{path}/rebase"));
                 api(base, &endpoint, peer, "PUT", None, 404);
                 let denied = unchanged();
                 assert_eq!(denied.get("merge_error"), Some(&Value::Null));
@@ -385,18 +444,18 @@ fn rebase_survives_restart_respects_policy_and_updates_ci_and_approvals_once() {
         Some(json!({"name":"rebase","default_branch":"main","initialize_with_readme":true})),
         201,
     );
-    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let project_id = project["id"].as_i64().unwrap();
     let client = Client {
         base: &base,
         owner: &owner,
-        scope: scope.clone(),
+        project_id,
     };
     let (path, source, target) = client.diverge(false, true);
     let peer = api(&base, "/api/v4/user", &other, "GET", None, 200);
     client.create("/members", json!({"user_id":peer["id"],"access_level":20}));
     api(
         &base,
-        &format!("{scope}{path}/rebase"),
+        &client.endpoint(&format!("{path}/rebase")),
         &other,
         "PUT",
         None,
@@ -430,7 +489,7 @@ fn rebase_survives_restart_respects_policy_and_updates_ci_and_approvals_once() {
     let client = Client {
         base: &base,
         owner: &owner,
-        scope,
+        project_id,
     };
     let rebased = client.verify_change(&path, &source, &target);
     assert_eq!(
