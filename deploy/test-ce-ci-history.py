@@ -260,6 +260,8 @@ class Capture(unittest.TestCase):
         row = {"source_id": 11, "target_id": 11, "action": "matched", "jobs": {"10": 10}}
         report = {"pipelines": [row], "skipped_junit": 0, "skipped_metadata": 0}
         history.receipt(source, report, "matched")
+        with self.assertRaises(ValueError):
+            history.receipt(junit_fixture(), report | {"skipped_junit": 1}, "matched")
         for field in ("skipped_junit", "skipped_metadata"):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 history.receipt(source, report | {field: False}, "matched")
@@ -290,6 +292,8 @@ class Capture(unittest.TestCase):
                 if "ci_job_artifacts" in args[-1]:
                     rows = [[10, "archive", "2026-01-05T04:04:05.123456+01:00", True, False],
                             [10, "junit", "2026-01-06T03:04:06+00:00", True, False]]
+                    if fault == ("missing_junit", phase, self.events.count("matched")):
+                        rows = [row for row in rows if row[1] != "junit"]
                     if phase == "restored" and fault == "lost_lock":
                         rows[0][3] = False
                     if phase == "restored" and fault == "released":
@@ -407,6 +411,14 @@ class Capture(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 self.exercise_target(fault)
             self.assertIn("delete", self.events)
+
+    def test_missing_junit_row_fails_even_when_the_download_still_matches(self):
+        for phase, replays in (("imported", 0), ("matched", 1), ("restored", 1), ("matched", 2)):
+            with self.subTest(phase=phase, replays=replays):
+                with self.assertRaises(ValueError):
+                    self.exercise_target(("missing_junit", phase, replays))
+                self.assertEqual(self.events[-1], "read-" + phase)
+                self.assertEqual(self.events.count("matched"), replays)
 
     def test_pipeline_job_list_is_private_at_each_checkpoint(self):
         checkpoints = (("read-imported", 0), ("read-matched", 1), ("read-restored", 1),

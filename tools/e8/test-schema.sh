@@ -2,7 +2,12 @@
 # Check the migration boundary and reject a same-number, different-SQL snapshot.
 set -euo pipefail
 source tools/e8/reverse/schema.sh
-: "${FORGE_BIN:?path to the current GitCrab server}"
+
+if [[ $# == 0 ]]; then
+    : "${FORGE_BIN:?path to the current GitCrab server}"
+elif [[ $# != 1 || $1 != --fixture-302 ]]; then
+    exit 2
+fi
 umask 077
 root=$(mktemp -d /tmp/e8-schema.XXXXXXXX)
 cleanup() {
@@ -18,17 +23,76 @@ initdb -D "$root/db" -U bench --auth-host=reject --auth-local=trust --locale=C.U
 pg_ctl -D "$root/db" -o "-h '' -k $root -p $PGPORT" -w -l "$root/log" start >/dev/null
 source_sql() { psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
 [[ $(source_sql -c 'SHOW data_directory') == "$root/db" ]]
+[[ $(source_sql -c 'SHOW server_version_num') == 17???? ]]
+[[ $(source_sql -c "SELECT current_setting('listen_addresses') = ''") == t ]]
+if [[ ${1:-} == --fixture-302 ]]; then
+    # Apply only the real 0302 DDL. The SQLx rows model the historical prefix.
+    source_sql -f migrations/0302_migration_runs.sql
+    source_sql -c 'CREATE TABLE _sqlx_migrations(version bigint PRIMARY KEY, success boolean, checksum bytea)'
+    python3 -B - <<'PY' | source_sql
+import hashlib
+from pathlib import Path
+for path in sorted(Path("migrations").glob("*.sql")):
+    version = int(path.name.split("_")[0])
+    if version <= 302:
+        digest = hashlib.sha384(path.read_bytes()).hexdigest()
+        print(f"INSERT INTO _sqlx_migrations VALUES ({version},true,decode('{digest}','hex'));")
+PY
+    [[ $(source_sql -c 'SELECT count(*) FROM _sqlx_migrations') == 276 ]]
+    # A failed migration above the last success must still invalidate the history.
+    source_sql -c 'UPDATE _sqlx_migrations SET success=false WHERE version=302'
+    if check_schema migrations 301 2>"$root/error"; then
+        echo 'Accepted a failed 302 as a complete 301 history' >&2
+        exit 1
+    fi
+    grep -q 'history does not match' "$root/error"
+    source_sql -c 'UPDATE _sqlx_migrations SET success=true WHERE version=302'
+    [[ $(check_sqlx_history migrations 302) == 276 ]]
+    check_state() {
+        source_inventory >"$root/inventory"
+        cmp - "$root/inventory" <<<"$1"
+        if check_schema migrations 302 2>"$root/error"; then exit 1; fi
+        grep -q 'Unsupported SQLx migration 302' "$root/error"
+    }
+    check_state '_sqlx_migrations|276'
+    source_sql -c "INSERT INTO migration_runs(source_instance,manifest_sha256,build_sha256,storage)
+        VALUES('fixture',repeat('a',64),repeat('b',64),'synthetic')"
+    check_state $'_sqlx_migrations|276\nmigration_runs|1'
+    source_sql -c "INSERT INTO migration_checkpoints(source_instance,object,stage,input_sha256)
+        VALUES('fixture','project','repository',repeat('c',64))"
+    check_state $'_sqlx_migrations|276\nmigration_checkpoints|1\nmigration_runs|1'
+    source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=302'
+    [[ $(check_schema migrations 301) == 275 ]]
+    # The version now looks supported. Both extra tables must still reach the checkpoint comparison.
+    source_inventory >"$root/inventory"
+    cmp - "$root/inventory" <<<$'_sqlx_migrations|275\nmigration_checkpoints|1\nmigration_runs|1'
+    source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=296'
+    if check_schema migrations 301 2>"$root/error"; then exit 1; fi
+    grep -q 'history does not match' "$root/error"
+    echo '0302 fixture verified. Conversion remains blocked.'
+    exit 0
+fi
 DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
-check_schema migrations 301
+# Test the real embedded SQLx history before simulating earlier prefixes.
+[[ $(source_sql -c 'SELECT max(version) FROM _sqlx_migrations') == 382 ]]
+[[ $(check_sqlx_history migrations 382) == 331 ]]
+if check_schema migrations 382 2>"$root/error"; then exit 1; fi
+grep -q 'Unsupported SQLx migration 382' "$root/error"
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'
+if check_sqlx_history migrations 382 2>"$root/error"; then exit 1; fi
+grep -q 'history does not match' "$root/error"
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version > 301'
+echo 'Verified 331 SQLx rows through 0382 and rejected a missing 0363.'
+[[ $(check_schema migrations 301) == 275 ]]
 [[ $(visit_table 301) == navigation_namespace_visits ]]
 [[ $(source_sql -c "SELECT to_regclass('$(visit_table 301)') IS NOT NULL") == t ]]
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version > 299'
-check_schema migrations 299
+[[ $(check_schema migrations 299) == 273 ]]
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version > 293'
-check_schema migrations 293
+[[ $(check_schema migrations 293) == 267 ]]
 [[ $(visit_table 293) == navigation_project_visits ]]
 source_sql -c "UPDATE _sqlx_migrations SET checksum='wrong' WHERE version=287"
 if check_schema migrations 293 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version > 286'
-check_schema migrations 286
+[[ $(check_schema migrations 286) == 260 ]]
