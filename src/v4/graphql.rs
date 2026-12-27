@@ -267,6 +267,10 @@ impl Query {
         namespace_id: Option<wiki::NamespaceId>,
     ) -> Result<Option<wiki::WikiPageMeta>> {
         if namespace_id.is_some() {
+            if project_id.is_some() {
+                let error = Error::new("Only one of `namespace_id` or `project_id` are allowed.");
+                ctx.add_error(ctx.set_error_path(error.into_server_error(ctx.item.pos)));
+            }
             return Ok(None);
         }
         wiki::read(ctx, project_id, slug).await
