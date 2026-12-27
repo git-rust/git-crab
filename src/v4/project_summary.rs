@@ -128,30 +128,113 @@ pub(super) fn plain_readme(path: &str) -> bool {
     readme_rank(path.rsplit('/').next().unwrap_or_default()) == Some(1)
 }
 
-async fn readme(app: &App, p: &Project, viewer: &str) -> WebResult<Option<String>> {
-    let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
-    let Some(raw) = repo
-        .output(
+// Keep names only, scoped to an immutable project revision. All authorization,
+// current path and URL decisions stay with the caller on each request.
+type ReadmeCell = std::sync::Arc<tokio::sync::OnceCell<Option<String>>>;
+
+#[derive(Default)]
+struct ReadmeCache {
+    entries: HashMap<Uuid, (String, ReadmeCell)>,
+}
+
+impl ReadmeCache {
+    fn slot(&mut self, project: Uuid, sha: &str) -> ReadmeCell {
+        const MAX_PROJECTS: usize = 1024;
+        if let Some((revision, cell)) = self.entries.get(&project)
+            && revision == sha
+        {
+            return cell.clone();
+        }
+        if self.entries.len() >= MAX_PROJECTS
+            && !self.entries.contains_key(&project)
+            && let Some(victim) = self.entries.keys().next().copied()
+        {
+            self.entries.remove(&victim);
+        }
+        let cell = ReadmeCell::default();
+        self.entries.insert(project, (sha.to_owned(), cell.clone()));
+        cell
+    }
+}
+
+// Ask for the HEAD ref first in the existing visible-ref probe. An unrelated
+// visible ref is enough for empty_repo but cannot identify the default tree.
+async fn visible_ref(repo: &Repo, branch: &str) -> WebResult<(bool, Option<String>)> {
+    let raw = repo
+        .read(
             &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{}^{{commit}}", p.default_branch),
+                "for-each-ref",
+                "--count=1",
+                "--sort=-HEAD",
+                "--format=%(objectname)%00%(refname)",
+                "refs/heads/",
+                "refs/tags/",
             ],
-            128,
+            8192,
         )
-        .await?
-    else {
-        return Ok(None);
+        .await?;
+    if raw.is_empty() {
+        return Ok((false, None));
+    }
+    let mut fields = raw.trim_ascii_end().splitn(2, |b| *b == 0);
+    let sha = fields.next().unwrap_or_default();
+    if fields.next() != Some(branch.as_bytes()) {
+        return Ok((true, None));
+    }
+    Ok((
+        true,
+        Some(std::str::from_utf8(sha).map_err(internal)?.to_owned()),
+    ))
+}
+
+async fn readme(
+    app: &App,
+    p: &Project,
+    repo: &Repo,
+    branch: &str,
+    tip: Option<String>,
+) -> WebResult<Option<String>> {
+    let sha = if let Some(id) = tip {
+        id
+    } else {
+        let Some(raw) = repo
+            .output(
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{branch}^{{commit}}"),
+                ],
+                128,
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        std::str::from_utf8(&raw)
+            .map_err(internal)?
+            .trim()
+            .to_owned()
     };
-    let sha = std::str::from_utf8(&raw).map_err(internal)?.trim();
-    let files = crate::repository::tree_entries(&repo, sha, "", false).await?;
-    let name = files
-        .iter()
-        .filter(|e| e.kind == "blob" && e.mode.starts_with("100"))
-        .filter_map(|e| readme_rank(&e.name).map(|rank| (rank, &e.name)))
-        .min();
-    if let Some((_, name)) = name {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<ReadmeCache>> =
+        std::sync::LazyLock::new(Default::default);
+    let cell = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .slot(p.id, &sha);
+    let name = cell
+        .get_or_try_init(|| async {
+            let files = crate::repository::tree_entries(repo, &sha, "", false).await?;
+            let name = files
+                .into_iter()
+                .filter(|e| e.kind == "blob" && e.mode.starts_with("100"))
+                .filter_map(|e| readme_rank(&e.name).map(|rank| (rank, e.name)))
+                .min()
+                .map(|(_, name)| name);
+            WebResult::Ok(name)
+        })
+        .await?;
+    if let Some(name) = name {
         let mut url = app
             .origin
             .join(&format!("{}/{}", p.owner, p.name))
@@ -215,15 +298,28 @@ pub(super) async fn page(
     for p in projects {
         let mut row = p.json(app);
         let meta = by_id.remove(&p.id).ok_or_else(missing)?;
-        if !simple {
-            if p.code_visible() {
-                let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
-                let empty = !repo.has_visible_refs().await?;
-                row["empty_repo"] = json!(empty);
-                if empty {
-                    row["readme_url"] = Value::Null;
+        if p.code_visible() {
+            let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;
+            let branch = format!("refs/heads/{}", p.default_branch);
+            let (probe, tip) = if simple {
+                (true, None)
+            } else {
+                let (visible, tip) = visible_ref(&repo, &branch).await?;
+                row["empty_repo"] = json!(!visible);
+                (visible, tip)
+            };
+            if !probe {
+                row["readme_url"] = Value::Null;
+            } else {
+                match readme(app, p, &repo, &branch, tip).await {
+                    Ok(url) => row["readme_url"] = json!(url),
+                    // A preview limit must not break full project details for large roots.
+                    Err(err) if !simple && err.0 == StatusCode::PAYLOAD_TOO_LARGE => {}
+                    Err(err) => return Err(err),
                 }
             }
+        }
+        if !simple {
             row["shared_with_groups"] = shares.remove(&p.id).unwrap_or_else(|| json!([]));
             row["lfs_enabled"] = json!(meta.lfs_enabled);
             row["archived"] = json!(meta.archived);
@@ -354,9 +450,6 @@ pub(super) async fn page(
                 "permissions",
             ] {
                 object.remove(extra);
-            }
-            if p.code_visible() {
-                row["readme_url"] = json!(readme(app, p, viewer).await?);
             }
         }
         rows.push(row);
@@ -503,4 +596,50 @@ async fn fetch_statistics(
         .map(|(date, count)| json!({"date":date,"count":count}))
         .collect::<Vec<_>>();
     Ok(Json(json!({"fetches":{"total":total,"days":rows}})))
+}
+
+#[cfg(test)]
+mod readme_cache_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn unchanged_revisions_reuse_both_positive_and_negative_names() {
+        let mut cache = ReadmeCache::default();
+        let project = Uuid::new_v4();
+        let negative = cache.slot(project, "before");
+        negative.set(None).unwrap();
+        assert_eq!(cache.slot(project, "before").get(), Some(&None));
+        let current = cache.slot(project, "after");
+        assert!(current.get().is_none());
+        assert!(!Arc::ptr_eq(&current, &negative));
+        assert!(Arc::ptr_eq(&current, &cache.slot(project, "after")));
+        current.set(Some("README.md".into())).unwrap();
+        assert_eq!(
+            cache.slot(project, "after").get().unwrap().as_deref(),
+            Some("README.md")
+        );
+        assert!(cache.slot(Uuid::new_v4(), "after").get().is_none());
+        assert!(cache.slot(project, "before").get().is_none());
+        for _ in 0..1100 {
+            cache.slot(Uuid::new_v4(), "head");
+        }
+        assert_eq!(cache.entries.len(), 1024);
+    }
+
+    #[tokio::test]
+    async fn failed_readme_tree_lookups_can_retry() {
+        let mut cache = ReadmeCache::default();
+        let project = Uuid::new_v4();
+        let cell = cache.slot(project, "head");
+        assert!(
+            cell.get_or_try_init(|| async { Err::<Option<String>, _>("failed") })
+                .await
+                .is_err()
+        );
+        let again = cache.slot(project, "head");
+        assert!(again.get().is_none());
+        again.set(Some("README.md".into())).unwrap();
+        assert_eq!(cell.get().unwrap().as_deref(), Some("README.md"));
+    }
 }
