@@ -505,6 +505,8 @@ gitcrab import-merge-requests \
   --external-diffs ./external-diffs/external-diffs.ndjson
 ```
 
+For each review in the external manifest, the highest supplied version ID must match `latest_merge_request_diff_id` in the review export when present. Both preview and import check this before writing. Use the independent inventory and strict audit to detect missing older versions or a review omitted from the manifest.
+
 Changed content or a conflicting version ID stops the import. Repeat with the same manifest and verify zero new versions. The versions API lists local pushes first, then imported versions by descending GitLab version ID. Compare commits, diffs and permissions at `/api/v4/projects/:id/merge_requests/:iid/versions/:version_id` using the mapped project ID.
 
 For an open or closed same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import reviews with external versions in a separate batch. If a single review has both inline and external versions, keep it out of the migration until all versions can be reconciled together. Splitting one review across batches cannot establish complete history.
@@ -651,7 +653,7 @@ For an absent merge request, `no_import_receipt` means the audit found no record
 | --- | --- |
 | `invalid_inline_diff_history` | Compare the ordered `inline_diff_ids` with `inline_diffs`, the latest ID and the final commit SHAs. |
 | `missing_diff_manifest` | Supply the declared versions. For external diffs, pass the same `--external-diffs` manifest to the audit and the importer. |
-| `diff_version_set_differs` | Check that the latest declared diff ID matches the last version in the export. |
+| `diff_version_set_differs` | Compare the highest supplied version ID for that review with the declared latest ID. Check the entire set against the stored versions. |
 | `missing_or_invalid_external_diff_blob` | Check that the file is readable next to the manifest and matches its byte count and SHA-256 digest. |
 
 If you pass an unreadable manifest file to `--external-diffs`, the audit stops before it can report per-review outcomes. After import, a mismatch with the stored versions counts as `changed`. A deleted review stays `locally_deleted`.
