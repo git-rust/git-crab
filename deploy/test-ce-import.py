@@ -886,10 +886,13 @@ class ReviewSource(unittest.TestCase):
             env = dict(PATH=os.environ["PATH"], HOME=work, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                        GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0")
 
-            def git(*args):
+            def run_git(cwd, *args):
                 return subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                                       *args], cwd=checkout, env=env,
+                                       *args], cwd=cwd, env=env,
                                       capture_output=True, check=True, text=True).stdout.strip()
+
+            def git(*args):
+                return run_git(checkout, *args)
 
             git("init", "--bare", str(remote))
             git("init", "-b", "main")
@@ -906,6 +909,32 @@ class ReviewSource(unittest.TestCase):
             for head, message in zip((first, last), reviews.MESSAGES, strict=True):
                 self.assertEqual(git("show", "-s", "--format=%P", head), base)
                 self.assertEqual(git("show", head + ":" + reviews.FILE), message)
+
+            # Export from surviving remote refs only, after deleting the proposal.
+            heads = [first, last]
+            tags = ["refs/tags/" + tag for tag in control.TAGS]
+            git("push", "origin", "main", *(f"{sha}:{ref}" for sha, ref in zip(heads, tags, strict=True)))
+            git("push", "origin", "--delete", reviews.SOURCE)
+            export = Path(work) / "export"
+            export.mkdir()
+            reviews.tagged_bundle(export, run_git, remote.as_uri(), base, heads)
+            restored = export / "restored.git"
+            git("clone", "--bare", export / "review.bundle", restored)
+            run_git(restored, "fsck", "--strict", "--full")
+            self.assertCountEqual(run_git(restored, "show-ref").splitlines(),
+                                  [f"{base} refs/heads/main", f"{first} {tags[0]}", f"{last} {tags[1]}"])
+
+            # The author still has both objects. Neither a missing nor a moved tag may pass.
+            for index, tag in enumerate(tags):
+                for wrong in (None, base):
+                    git("push", "origin", "--delete", tag)
+                    if wrong:
+                        git("push", "origin", f"{wrong}:{tag}")
+                    with self.subTest(tag=tag, moved=bool(wrong)), tempfile.TemporaryDirectory(dir=work) as temp:
+                        with self.assertRaises(ValueError if wrong else subprocess.CalledProcessError):
+                            reviews.tagged_bundle(Path(temp), run_git, remote.as_uri(), base, heads)
+                        self.assertFalse((Path(temp) / "review.bundle").exists())
+                    git("push", "origin", f"+{heads[index]}:{tag}")
 
     def test_missing_or_changed_version_fails_even_with_an_intact_review(self):
         created = "2026-03-01T08:30:01.123456Z"

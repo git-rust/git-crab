@@ -1006,8 +1006,10 @@ exclude these histories.
 
 A separate third private project tests a supported case. CE creates
 `review-first` and `review-last` tags for the two commits while the
-source branch exists. The Git bundle includes only those tags and
-`main`. Before closing the MR, the reviewer approves the exact rewritten
+source branch exists. After branch deletion the rehearsal fetches only
+`main` and those two tags into an empty repository. It checks all three
+commit IDs and runs `git fsck --strict --full` before creating the bundle.
+Before closing the MR, the reviewer approves the exact rewritten
 head. The check matches the SQL approval to the project, MR and final
 patch and compares the reviewer and timestamp with both CE readers.
 After source cleanup a fresh GitCrab cluster imports the repository,
