@@ -254,6 +254,7 @@ fn imports_bare_git_repositories_with_read_only_previews_and_safe_retries() {
     assert!(!bad_name.status.success());
     let project = get(&base, path, &owner);
     assert_eq!(project["default_branch"], "trunk");
+    assert_eq!(project["import_status"], "finished");
     assert_eq!(
         request(&base, path, &["--header", &outsider.private]).0,
         404
@@ -366,6 +367,7 @@ fn imports_bare_git_repositories_with_read_only_previews_and_safe_retries() {
     checked(&mut import(&empty, &storage, "empty-import", dsn));
     let empty = get(&base, "/api/v4/projects/alice%2Fempty-import", &owner);
     assert_eq!(empty["default_branch"], "unborn");
+    assert_eq!(empty["import_status"], "finished");
     assert!(
         checked(
             owner

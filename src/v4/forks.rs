@@ -413,7 +413,10 @@ pub(super) async fn detail(app: &App, actor: &str, project: &Project) -> WebResu
     .await
     .map_err(internal)?;
     if let Some((id, owner, path, name, copied)) = parent {
-        value["import_status"] = json!(if copied { "finished" } else { "none" });
+        // A link alone must not overwrite an existing import on the full project.
+        if actor.is_empty() {
+            value["import_status"] = json!(if copied { "finished" } else { "none" });
+        }
         let full = format!("{owner}/{path}");
         value["forked_from_project"] = json!({"id":id,"name":name,"path":path,"path_with_namespace":full,"web_url":format!("{}{full}",app.origin)});
     }

@@ -82,6 +82,7 @@ struct Meta {
     last_activity_at: DateTime<Utc>,
     star_count: i64,
     forks_count: i64,
+    imported: Option<bool>,
 }
 
 // Match CE's NotificationSetting.levels for the membership source.
@@ -257,6 +258,11 @@ pub(super) async fn page(
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
     let metadata:Vec<Meta>=sqlx::query_as("SELECT p.id,p.wiki_access_level AS wiki_level,p.pages_access_level,p.snippets_access_level AS snippets_level,p.archived,(p.deletion_marked_at AT TIME ZONE 'UTC')::date deletion_date,p.topics,p.pipeline_variable_role,p.build_timeout,p.ci_separated_caches,p.public_jobs,p.builds_access_level,p.merge_requests_access_level,p.repository_access_level,p.releases_access_level,p.packages_enabled,p.package_registry_level,p.created_at,p.updated_at,p.last_activity_at,
         p.issues_access_level,coalesce(p.lfs_enabled,n.lfs_enabled) AS lfs_enabled,
+        CASE WHEN NOT $3 AND $2<>'' AND p.ready THEN
+            p.import_digest IS NOT NULL OR EXISTS (
+                SELECT FROM project_forks f WHERE f.project_id=p.id AND f.copied_repository
+            )
+        END AS imported,
         CASE WHEN $2<>'' THEN forge_project_open_issues_count(p.id,$2) END AS open_issues_count,
         CASE WHEN NOT p.description_is_null THEN p.description END AS description,
         group_preference.access_level AS group_notification_source_level,
@@ -441,6 +447,9 @@ pub(super) async fn page(
                 row["container_registry_access_level"] =
                     json!(meta.container_registry_access_level);
             }
+        }
+        if let Some(imported) = meta.imported {
+            row["import_status"] = json!(if imported { "finished" } else { "none" });
         }
         meta.add(&mut row);
         if simple {
