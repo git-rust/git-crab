@@ -258,6 +258,8 @@ def evidence(base, owner, peer, state, *, converted):
     canceled = scope + f"/jobs/{jobs['untagged']}"
     check_job(api(base, owner, canceled), "untagged")
     require(request(base, peer, canceled)[0] == 404)
+    if not converted:
+        stage("ce.canceled-readback", 1)
     result = {"pipeline_id": pipeline, "job_ids": jobs, "statuses": statuses}
     for job, marker in (("producer", "produced-"), ("consumer", "consumed-")):
         path = scope + f"/jobs/{jobs[job]}"
@@ -277,6 +279,8 @@ def evidence(base, owner, peer, state, *, converted):
             status, data = request(base, owner, path + "/artifacts")
             require(status == 200 and data == archive and request(base, peer, path + "/artifacts")[0] == 404)
             result["artifact"] = proof(data, sha)
+        if not converted:
+            stage("ce." + job + "-readback", 1)
     # A successful verification updates the manager heartbeat. Read the
     # original job and manager records before contacting the coordinator.
     verify_credential(base, runner)
@@ -356,6 +360,7 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
         wait_for(lambda: api(base, owner, pending)["status"] == "canceled", "canceled job")
         wait_for(lambda: api(base, owner, scope + f"/pipelines/{pipeline['id']}")["status"] == "canceled",
                  "canceled pipeline")
+        stage(phase + ".canceled", 1)
         state = scope, sha, pipeline["id"], jobs, runner, old, mask, policy.artifact, traces, other["id"]
         return state, evidence(base, owner, peer, state, converted=phase == "converted"), route, recovered
     except Exception:
@@ -575,12 +580,17 @@ def paired(directory, identity):
             hook_id = subscribe(base, owner, project, hook, include_history=False)
             stage("ce.push-subscribed", 1)
             state, ce, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "ce")
+            stage("ce.live-verified", 1)
             # Check the worker that ran both jobs as well as the drained registration.
             worker, drained = state[4:6]
             require(archive_evidence(base, owner, peer, source, archive, converted=False, live=ce) == archived)
+            stage("ce.archive-rechecked", 1)
             api(base, owner, route, "DELETE", expected=204)
             verify_credential(base, worker, 403)
+            stage("ce.worker-retired", 1)
             hook.observe(base, owner, project, hook_id, source["sha"], sha)
+            stage("ce.journal-verified", 1)
+        stage("ce.receiver-verified", 1)
     ce.update(deliveries=hook.deliveries, trace_recovered=recovered)
     stage("ce.delivery", ce["deliveries"])
     target, totals = converted(directory, env, identity, source, archive, sha, archived, (worker, drained))

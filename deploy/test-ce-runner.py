@@ -135,7 +135,8 @@ class Gate(unittest.TestCase):
                   patch.object(lab, "push", side_effect=[(state, {}, "/runners/8", True),
                                                          (target, {}, "/runners/11", True)]),
                   patch.object(lab, "coordinator", side_effect=coordinator),
-                  patch.multiple(lab, stage=Mock(), api=Mock(), inventory=Mock(return_value=({}, [23, 7, 31])),
+                  patch.object(lab, "stage") as stage,
+                  patch.multiple(lab, api=Mock(), inventory=Mock(return_value=({}, [23, 7, 31])),
                                  archive_evidence=Mock(),
                                  seed=Mock(return_value=SHA), allow_receiver=Mock(), subscribe=Mock(), idle=Mock(),
                                  evidence=Mock(return_value={}))):
@@ -153,6 +154,13 @@ class Gate(unittest.TestCase):
                     self.assertEqual(probes, [("ce", "worker"), ("target", "worker"),
                                               ("target", "drained"), ("restart", "worker"),
                                               ("restart", "drained")])
+                late = ["ce.live-verified", "ce.archive-rechecked"]
+                if accepted != ("ce", "worker"):
+                    late.extend(["ce.worker-retired", "ce.journal-verified", "ce.receiver-verified"])
+                start = stage.call_args_list.index(call("ce.push-subscribed", 1)) + 1
+                self.assertEqual(stage.call_args_list[start:start + len(late)], [call(name, 1) for name in late])
+                if accepted == ("ce", "worker"):
+                    self.assertEqual(stage.call_count, start + len(late))
 
     def test_ce_only_allows_the_assigned_loopback_receiver(self):
         cid = "a" * 64
@@ -373,8 +381,16 @@ class Gate(unittest.TestCase):
             self.assertEqual(result["artifact"], sha256(archive.getvalue()).hexdigest())
             with self.subTest(converted=False, username="reader"), self.assertRaises(ValueError):
                 inspect(converted=False)
-            with patch.dict(profile, username="rollbackpeer"):
+            with patch.dict(profile, username="rollbackpeer"), patch("builtins.print") as emitted:
                 self.assertEqual(inspect(converted=False), result)
+                expected = [call(json.dumps({"stage": "ce." + name + "-readback", "confirmed": 1}), flush=True)
+                            for name in ("canceled", "producer", "consumer")]
+                self.assertEqual(emitted.call_args_list, expected)
+                for index, name in enumerate(("producer", "consumer"), 1):
+                    emitted.reset_mock()
+                    with patch.dict(traces, {name: b"private trace"}), self.assertRaises(ValueError):
+                        inspect(converted=False)
+                    self.assertEqual(emitted.call_args_list, expected[:index])
             profile_status = 401
             with self.subTest(profile_status=profile_status), self.assertRaises(ValueError):
                 inspect()
