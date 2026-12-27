@@ -94,6 +94,10 @@ pub(super) struct Manifest {
 }
 
 impl Manifest {
+    pub fn includes(&self, object: Object) -> bool {
+        self.project.relations.contains_key(&object)
+    }
+
     pub fn read(path: &Path, source_project: i64) -> Result<Self> {
         Self::parse(&read_limited(path)?, source_project)
     }

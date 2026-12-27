@@ -30,6 +30,7 @@ const SUPPORTED: &[&str] = &[
     "labels",
     "lfs_objects",
     "merge_request_approvals",
+    "merge_request_diff_versions",
     "merge_request_links",
     "merge_request_notes",
     "merge_request_state_events",

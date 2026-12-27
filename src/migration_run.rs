@@ -483,6 +483,7 @@ impl Run<'_> {
             users: &users,
             projects: Some(&projects),
             external_diffs: None,
+            version_inventory: project.records.contains_key("merge_request_diff_versions"),
         };
         let mut conn = self.db.acquire().await?;
         let target: Uuid = sqlx::query_scalar("SELECT id FROM projects WHERE api_id=$1 AND ready")

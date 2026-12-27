@@ -145,13 +145,14 @@ pub(super) const PROTECTION: [(&str, &str); 2] = [
 ];
 
 /// Types that the stages above import and the final audit checks.
-const COVERED: [&str; 14] = [
+const COVERED: [&str; 15] = [
     "issue_links",
     "issue_notes",
     "issue_state_events",
     "issues",
     "labels",
     "merge_request_approvals",
+    "merge_request_diff_versions",
     "merge_request_links",
     "merge_request_notes",
     "merge_request_state_events",

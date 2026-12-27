@@ -557,10 +557,21 @@ jq -r .id tree/project/issues.ndjson | LC_ALL=C sort | sha256sum
 | `issue_notes`, `merge_request_notes`, `issue_state_events` | Source ID, or `null` if the export omits it |
 | `issue_links`, `merge_request_links` | `ISSUE:label:LABEL` or `ISSUE:milestone:MILESTONE` with source IDs |
 | `merge_request_approvals` | `MERGE_REQUEST:user:USER` with source IDs |
+| `merge_request_diff_versions` | `MERGE_REQUEST:VERSION` with source IDs, one line per inline or external version |
 | `merge_request_state_events` | Source event ID, or `null` for the standard CE export |
 | `releases` | Tag |
 | `release_links` | `TAG:asset:NAME` or `TAG:milestone:MILESTONE` |
 | `project_policies` | Field name in the project API |
+
+To check the complete version history, include `merge_request_diff_versions`
+in the reviewed manifest. Build the count and digest from a separate CE
+inventory of each merge request and its version IDs. For example, the two
+lines for versions 84 and 87 of merge request 61 are `61:84` and `61:87`.
+Sort the lines as strings and terminate each with a newline. The audit checks
+the version set as a whole before verifying any member. Existing manifests
+without this relation still compare exported versions against the imported
+ones. They cannot detect a version omitted from both the export and its own
+ID list before the first import.
 
 An unknown record type is an error. `accepted` can explain only `skipped` and `unsupported` records and needs the exact count. `untracked` acknowledges export files that no importer reads.
 

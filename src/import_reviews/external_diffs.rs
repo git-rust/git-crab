@@ -241,6 +241,15 @@ impl Manifest {
         self.snapshots.keys()
     }
 
+    pub(super) fn version_ids(&self, review: i64) -> Vec<i64> {
+        self.snapshots
+            .get(&review)
+            .into_iter()
+            .flatten()
+            .map(|v| v.version_id)
+            .collect()
+    }
+
     pub(super) fn has_inline(&self, source_review: i64) -> bool {
         self.snapshots
             .get(&source_review)
