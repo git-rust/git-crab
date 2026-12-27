@@ -358,7 +358,12 @@ impl Query {
         boards::actions::detail(ctx, id, issue_filters).await
     }
 
-    async fn organization(&self, ctx: &Context<'_>) -> Result<Option<work_items::Organization>> {
+    async fn organization(
+        &self,
+        ctx: &Context<'_>,
+        // The scalar accepts only the current organization. Null and omission select it too.
+        #[graphql(name = "id")] _id: Option<project_topics::OrganizationId>,
+    ) -> Result<Option<work_items::Organization>> {
         let request = ctx.data::<ApiRequest>()?;
         Ok(
             (!request.actor.is_empty()).then(|| work_items::Organization {
