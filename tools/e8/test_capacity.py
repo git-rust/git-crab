@@ -487,6 +487,16 @@ class Capacity(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.evaluate()
 
+    def test_simultaneous_peak_includes_constant_services(self):
+        row = self.report["rounds"]["B"]["resources"]["load"]["forge"]
+        # Runner uses one extra KiB on the first poll and one less on the last.
+        # Every other service has equal mean and peak, so none can offset the spike.
+        row["services"]["runner"]["peak_pss_bytes"] += 1024
+        with self.assertRaisesRegex(ValueError, "inconsistent simultaneous PSS peak"):
+            self.evaluate()
+        row["total"]["peak_pss_bytes"] += 1024
+        self.assertEqual(self.evaluate()["misses"], ["B.load.peak_pss_bytes"])
+
     def test_sampler_rounding_and_nonconcurrent_peaks(self):
         # Each service used one tick on the same host across all windows.
         for label, window, side in product("AB", c.WINDOWS, c.SIDES):
