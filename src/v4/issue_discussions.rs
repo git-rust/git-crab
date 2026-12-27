@@ -39,7 +39,7 @@ struct Body {
 struct Entry {
     discussion_id: String,
     individual_note: bool,
-    edit: Option<Value>,
+    activity: Option<Value>,
     #[sqlx(flatten)]
     note: Note,
 }
@@ -96,24 +96,27 @@ async fn read_groups(
     scope: ReadScope,
 ) -> WebResult<Vec<Discussion>> {
     let (thread, key, individual, filter) = scope.query();
-    // Only the work item timeline needs edit metadata. Its rows have already
+    // Only the work item timeline needs activity metadata. Its rows have already
     // passed the issue visibility check in this same read snapshot.
-    let edit = match scope {
+    let activity = match scope {
         ReadScope::Comments => "NULL::jsonb",
         ReadScope::All | ReadScope::Activity => {
             "(SELECT jsonb_build_object('old_title',e.old_title,'new_title',e.new_title,
-                'has_avatar',EXISTS(SELECT FROM account_avatars WHERE username=e.author),
+                'mention',mr.id IS NOT NULL,
+                'has_avatar',EXISTS(SELECT FROM account_avatars WHERE username=n.author),
                 'writable',NOT pr.archived AND pr.deletion_marked_at IS NULL,
                 'access',CASE m.role WHEN 'owner' THEN 'Owner' WHEN 'maintainer' THEN 'Maintainer'
                     WHEN 'writer' THEN 'Developer' WHEN 'reader' THEN 'Reporter'
                     WHEN 'planner' THEN 'Planner' WHEN 'guest' THEN 'Guest' END)
-              FROM issue_edit_events e JOIN projects pr ON pr.id=p.project_id
-              LEFT JOIN project_membership m ON m.id=pr.id AND m.actor=e.author
-              WHERE n.system AND e.id=n.id AND e.issue_id=n.issue_id)"
+              FROM projects pr
+              LEFT JOIN issue_edit_events e ON e.id=n.id AND e.issue_id=n.issue_id
+              LEFT JOIN issue_review_mentions mr ON mr.id=n.id AND mr.issue_id=n.issue_id
+              LEFT JOIN project_membership m ON m.id=pr.id AND m.actor=n.author
+              WHERE n.system AND pr.id=p.project_id AND (e.id IS NOT NULL OR mr.id IS NOT NULL))"
         }
     };
     let query = format!(
-        "SELECT {key} AS discussion_id, {individual} AS individual_note, {edit} AS edit, {} {}{filter}
+        "SELECT {key} AS discussion_id, {individual} AS individual_note, {activity} AS activity, {} {}{filter}
          AND {key}=ANY($3)
          ORDER BY array_position($3,{key}), n.created_at, n.id",
         thread.columns(),
@@ -128,8 +131,8 @@ async fn read_groups(
     let mut used = 0;
     while let Some(row) = rows.try_next().await.map_err(internal)? {
         let mut note = row.note.json(ISSUE, ctx.project.api_id, iid);
-        if let Some(edit) = row.edit {
-            note["edit"] = edit;
+        if let Some(activity) = row.activity {
+            note["activity"] = activity;
         }
         used += serde_json::to_vec(&note).map_err(internal)?.len();
         if used > LIST_LIMIT as usize {
@@ -221,11 +224,12 @@ pub(super) async fn read_page(
     let (thread, key, _, filter) = scope.query();
     // An issue reader need not have repository or merge request access.
     // Pick one source for counts, cursors and notes in the same snapshot.
-    let show_reviews = if matches!(scope, ReadScope::Comments) || !ctx.project.code_visible() {
+    let show_reviews = if matches!(scope, ReadScope::Comments) {
         false
     } else {
         let readable: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM forge_readable_projects($1) WHERE id=$2)",
+            "SELECT EXISTS(SELECT FROM forge_readable_projects($1)
+             WHERE id=$2 AND forge_repository_code_readable(id,$1))",
         )
         .bind(&ctx.actor)
         .bind(ctx.project.id)

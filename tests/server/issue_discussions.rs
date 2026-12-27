@@ -594,7 +594,8 @@ fn issue_activity_tracks_visible_review_mentions_once_before_pagination() {
             namespace(fullPath: "owner/references") { workItem(iid: $iid) {
                 features { notes { discussions(first: $first, sort: CREATED_ASC, filter: FILTER) {
                     pageInfo { hasNextPage endCursor }
-                    nodes { id notes { nodes { body system systemNoteIconName author { username } } } }
+                    nodes { id notes { nodes { body system systemNoteIconName author { username }
+                        authorIsContributor maxAccessLevelOfAuthor lastEditedAt updatedAt systemNoteMetadata { id } } } }
                 } } }
             } }
         }"#.replace("FILTER",filter);
@@ -627,10 +628,16 @@ fn issue_activity_tracks_visible_review_mentions_once_before_pagination() {
     let address = format!("{project}/merge_requests/{}", mr["iid"]);
     let all = page(api, "1", 15, "ALL_NOTES");
     assert_eq!(all["nodes"].as_array().unwrap().len(), 4);
+    let mention = &all["nodes"][3]["notes"]["nodes"][0];
+    assert!(mention["lastEditedAt"].is_string());
+    assert!(mention["systemNoteMetadata"]["id"].is_string());
     assert_eq!(
         all["nodes"][3]["notes"]["nodes"],
         json!([{"body":format!("mentioned in merge request !{}",mr["iid"]),
-        "system":true,"systemNoteIconName":"comment-dots","author":{"username":"owner"}}])
+        "system":true,"systemNoteIconName":"comment-dots","author":{"username":"owner"},
+        "authorIsContributor":false,"maxAccessLevelOfAuthor":"Owner",
+        "lastEditedAt":mention["updatedAt"],"updatedAt":mention["updatedAt"],
+        "systemNoteMetadata":mention["systemNoteMetadata"]}])
     );
     assert_eq!(api.get(&issue)["updated_at"], initial["updated_at"]);
     assert_eq!(page(api, "1", 15, "ONLY_COMMENTS")["nodes"], json!([]));
@@ -662,7 +669,18 @@ fn issue_activity_tracks_visible_review_mentions_once_before_pagination() {
         page(api, "1", 3, "ONLY_ACTIVITY")["pageInfo"]["hasNextPage"],
         false
     );
-    api.put(&project, json!({"merge_requests_access_level":"enabled"}));
+    api.put(
+        &project,
+        json!({"repository_access_level":"disabled","builds_access_level":"disabled"}),
+    );
+    assert_eq!(
+        page(api, "1", 3, "ALL_NOTES")["pageInfo"]["hasNextPage"],
+        false
+    );
+    api.put(
+        &project,
+        json!({"repository_access_level":"enabled","merge_requests_access_level":"enabled"}),
+    );
     assert_eq!(page(api, "1", 15, "ALL_NOTES"), all);
     api.expect("DELETE", &address, None, 204);
     assert_eq!(page(api, "2", 15, "ALL_NOTES")["nodes"], json!([]));
