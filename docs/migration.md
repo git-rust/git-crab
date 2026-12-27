@@ -958,7 +958,10 @@ regression to pass. It creates a private branch and tag with the same name
 on different commits in a fresh pinned CE lab. The coordinator client
 claims one job and uploads a known trace, ZIP archive and gzip JUnit
 report. The archive expires after three days and the report after four.
-Their distinct timestamps make swapped or collapsed expiry dates visible. No external
+The local Linux container and the driver share a clock. For each file,
+subtracting its requested lifetime from the CE expiry must yield a time
+within that upload's request and response window, allowing one microsecond
+for SQL precision. The job expiry must match the last upload. No external
 runner, shell executor or user-supplied script runs. The job compares the API
 payloads with the SQL snapshot, captures the Git bundle and records
 the installed artifact lock codes. An unarchived trace is reported to
