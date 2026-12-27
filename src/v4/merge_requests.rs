@@ -1356,6 +1356,15 @@ async fn list_items(
             let state = states.get(&row.id).copied().unwrap_or("opened");
             let mut body = row.json(app, project, state);
             row.add_references(&mut body, project, group);
+            // Detached forks can retain a source record pointing to the target project.
+            if row.native_opened
+                && !row.historical
+                && row.source_api_id.is_none()
+                && !row.auto_merge_enabled()
+                && matches!(state, "opened" | "closed")
+            {
+                body["should_remove_source_branch"] = Value::Null;
+            }
             let prefix = format!("refs/forge/merged/{}/", row.id);
             let receipt = |kind: &str| refs.get(&format!("{prefix}{kind}"));
             let head = if state == "merged" {
