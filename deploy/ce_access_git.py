@@ -160,7 +160,7 @@ def ssh_client(directory, env, port, public, route=ROUTE):
     from run import smoke
 
     require(0 < port < 65536 and route in (ROUTE, "landing/archive"))
-    (directory / "known_hosts").write_text("forge-test " + key_material(public) + "\n")
+    (directory / "known-hosts").write_text("forge-test " + key_material(public) + "\n")
     clean = {key: env[key] for key in ("PATH", "HOME", "LANG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
     ssh = smoke.ssh_context(directory, clean, directory / "readonly")
     ssh["GIT_SSH_COMMAND"] += " -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=10"

@@ -5,6 +5,7 @@ from email.message import Message
 import json
 from pathlib import Path
 import runpy
+import shlex
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -345,6 +346,20 @@ class Access(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         lab.review(docs)
                     row["actual"] = original
+
+    def test_ssh_client_pins_the_key_in_the_file_used_by_git(self):
+        env = {key: "" for key in ("PATH", "HOME", "LANG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
+        with tempfile.TemporaryDirectory() as work, patch.object(
+                lab.sys, "path", [str(lab.ROOT / "tests/compat"), *lab.sys.path]), patch("run.smoke.git") as git:
+            for material in ("A" * 68, "B" * 68):
+                public = "ssh-ed25519 " + material
+                client = lab.probes.ssh_client(Path(work), env, 2222, public + " fixture")
+                client("ls-remote", "refs/heads/main")
+                options = shlex.split(git.call_args.args[0]["GIT_SSH_COMMAND"])
+                self.assertIn("StrictHostKeyChecking=yes", options)
+                self.assertIn("HostKeyAlias=forge-test", options)
+                path, = [arg.split("=", 1)[1] for arg in options if arg.startswith("UserKnownHostsFile=")]
+                self.assertEqual(Path(path).read_text(), "forge-test " + public + "\n")
 
     def test_deploy_key_import_must_match_the_source_id_and_replay_removal(self):
         report = {"imported": 1, "matched": 0, "removed": 0, "locally_modified": 0,
