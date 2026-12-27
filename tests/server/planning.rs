@@ -396,6 +396,21 @@ fn merge_request_simple_view_is_scoped_to_the_three_collections() {
             &list,
             json!({"title":"Cover","source_branch":"topic","target_branch":"main"}),
         );
+        for order in [
+            "created_at",
+            "label_priority",
+            "milestone_due",
+            "popularity",
+            "priority",
+            "title",
+            "updated_at",
+            "merged_at",
+        ] {
+            assert_eq!(
+                api.get(&format!("{list}?order_by={order}"))[0]["id"],
+                mr["id"]
+            );
+        }
         let simple = api.get(&format!("{list}?view=simple"));
         assert_eq!(simple[0]["id"], mr["id"]);
         assert_eq!(simple[0].as_object().unwrap().len(), 9);
@@ -403,6 +418,12 @@ fn merge_request_simple_view_is_scoped_to_the_three_collections() {
             let path = format!("{scope}/merge_requests");
             assert_eq!(api.get(&format!("{path}?view=simple")), simple);
             assert!(api.get(&path)[0].get("author").is_some());
+            let invalid = format!("{path}?order_by=closed_at");
+            let error = api.expect("GET", &invalid, None, 400);
+            assert_eq!(
+                serde_json::from_str::<Value>(&error).unwrap(),
+                json!({"error":"order_by does not have a valid value"})
+            );
             for view in ["full", "Simple", ""] {
                 let url = format!("{path}?view={view}");
                 let error = api.expect("GET", &url, None, 400);
@@ -422,6 +443,7 @@ fn merge_request_simple_view_is_scoped_to_the_three_collections() {
             let full = api.get(path);
             assert_eq!(full[0]["id"], mr["id"]);
             assert!(full[0].get("author").is_some());
+            assert_eq!(api.get(&format!("{path}?order_by=closed_at")), full);
             for view in ["simple", "full"] {
                 assert_eq!(api.get(&format!("{path}?view={view}")), full);
             }
