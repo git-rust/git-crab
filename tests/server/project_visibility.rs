@@ -70,6 +70,79 @@ fn full_project_reports_the_variable_restriction_to_project_admins() {
 }
 
 #[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_variable_restriction_follows_the_minimum_role_and_its_visibility() {
+    use super::{Api, GitAccount};
+
+    const ROLE: &str = "ci_pipeline_variables_minimum_override_role";
+    const RESTRICTED: &str = "restrict_user_defined_variables";
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reporter = GitAccount::create(&db, root.path(), &base, "reporter");
+    let owner = Api::new(&base, &owner);
+    let reporter = Api::new(&base, &reporter);
+    let group = owner.post(
+        "/api/v4/groups",
+        json!({"name":"swap-lab","path":"swap-lab","visibility":"private"}),
+    );
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({
+            "name":"sample","path":"sample","namespace_id":group["id"],
+            "visibility":"private","default_branch":"main","initialize_with_readme":false,
+            "auto_devops_enabled":false,"builds_access_level":"disabled"
+        }),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let check = |row: &Value, role: &str, restricted: bool| {
+        assert_eq!(row["id"], project["id"]);
+        assert_eq!(row["builds_access_level"], "disabled");
+        assert_eq!(row[ROLE], role);
+        assert_eq!(row[RESTRICTED].as_bool(), Some(restricted));
+    };
+    let hidden = |row: &Value| {
+        assert_eq!(row["id"], project["id"]);
+        assert!(row.get(ROLE).is_none());
+        assert!(row.get(RESTRICTED).is_none());
+    };
+    check(&project, "developer", false);
+    let detail = owner.get("/api/v4/projects/swap-lab%2Fsample");
+    assert_eq!(detail["permissions"]["group_access"]["access_level"], 50);
+    assert_eq!(
+        detail["permissions"].get("project_access"),
+        Some(&Value::Null)
+    );
+    check(&detail, "developer", false);
+
+    reporter.expect("GET", &path, None, 404);
+    owner.post(
+        &format!("{path}/members"),
+        json!({"user_id":reporter.get("/api/v4/user")["id"],"access_level":20}),
+    );
+    let allowed = reporter.get(&path);
+    assert_eq!(allowed["permissions"]["project_access"]["access_level"], 20);
+    hidden(&allowed);
+    reporter.expect("PUT", &path, Some(json!({"description":"Denied"})), 403);
+    check(&owner.get(&path), "developer", false);
+    for actor in [owner, reporter] {
+        hidden(&actor.get("/api/v4/projects?simple=true&search=sample")[0]);
+    }
+    for (role, restricted) in [
+        ("maintainer", true),
+        ("owner", true),
+        ("no_one_allowed", true),
+        ("developer", false),
+    ] {
+        let changed = owner.put(&path, json!({(ROLE):role}));
+        check(&changed, role, restricted);
+        check(&owner.get(&path), role, restricted);
+        hidden(&reporter.get(&path));
+    }
+}
+
+#[test]
 #[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
 fn full_project_exposes_the_object_format_before_the_first_push() {
     use super::{deploy_keys::api, paired::with_project};
