@@ -1007,6 +1007,32 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
     Ok((!options.preflight).then_some(batch))
 }
 
+#[cfg(test)]
+fn assert_missing_stage(check: &Check, job: i64) {
+    let code = "missing_job_stage";
+    assert_eq!(check.blockers.get(code), Some(&1));
+    assert!(
+        check
+            .examples
+            .iter()
+            .any(|entry| entry["reason"] == code && entry["source_id"] == job)
+    );
+}
+
+#[test]
+fn only_an_explicit_null_stage_identifies_a_missing_stage_join() {
+    // An absent or malformed field alone cannot prove that the SQL LEFT JOIN failed.
+    let row = json!({"id":8, "project_id":93, "jobs":[
+        {"id":9}, {"id":10,"stage":"private"}, {"id":11,"stage":false}, {"id":12,"stage":null}
+    ]});
+    let mut check = Check::default();
+    check.malformed(&serde_json::to_vec(&row).unwrap(), None, 93);
+    assert_eq!(check.counts["jobs"], 4);
+    assert_eq!(check.blockers["invalid_pipeline_record"], 1);
+    assert_missing_stage(&check, 12);
+    assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+}
+
 #[test]
 fn incomplete_pipelines_only_compare_numeric_source_projects() {
     for (project, mismatch) in [
@@ -1318,6 +1344,8 @@ fn incomplete_pipelines_keep_sibling_artifact_diagnostics() {
         let mut partial = Check::default();
         partial.malformed(&serde_json::to_vec(&row).unwrap(), Some(&folder), 93);
         assert_eq!(partial.blockers.remove("invalid_pipeline_record"), Some(1));
+        assert_missing_stage(&partial, 10);
+        assert_eq!(partial.blockers.remove("missing_job_stage"), Some(1));
         assert_eq!(partial.blockers, full.blockers);
         if let Some((reason, id)) = blocker {
             for check in [&full, &partial] {
@@ -1406,6 +1434,8 @@ fn incomplete_pipelines_preserve_job_state_blockers() {
         let mut partial = Check::default();
         partial.malformed(&line, None, 93);
         assert_eq!(partial.blockers.remove("invalid_pipeline_record"), Some(1));
+        assert_missing_stage(&partial, 9);
+        assert_eq!(partial.blockers.remove("missing_job_stage"), Some(1));
         assert_eq!(partial.blockers, complete.blockers, "{field}");
         assert_eq!(partial.counts, complete.counts, "{field}");
         assert_eq!(
@@ -1559,7 +1589,11 @@ fn incomplete_pipelines_keep_staged_identity_conflicts() {
                     !check.blockers.contains_key("duplicate_staged_trace"),
                     "{field}"
                 );
-                assert_eq!(check.blockers.len(), 1 + usize::from(partial));
+                if partial {
+                    assert_eq!(check.blockers["invalid_pipeline_record"], 1);
+                    assert_missing_stage(&check, 111);
+                }
+                assert_eq!(check.blockers.len(), if partial { 3 } else { 1 });
             }
         }
     }
@@ -1596,6 +1630,7 @@ fn incomplete_pipelines_keep_staged_identity_conflicts() {
         let (check, batch) = inspect([&a, &b], true);
         assert!(batch.pipelines.is_empty() && batch.job_ids.is_empty());
         assert_eq!(check.blockers["invalid_pipeline_record"], 2);
+        assert_eq!(check.blockers["missing_job_stage"], 2);
         assert_eq!(
             check.blockers.get("duplicate_partition_job").copied(),
             duplicate.then_some(1)
@@ -1636,7 +1671,8 @@ fn incomplete_pipelines_keep_staged_identity_conflicts() {
                         n
                     );
                 }
-                assert_eq!(check.blockers.len(), 1 + duplicates.iter().sum::<usize>());
+                assert_missing_stage(&check, 111);
+                assert_eq!(check.blockers.len(), 2 + duplicates.iter().sum::<usize>());
                 let report = serde_json::to_string(&check).unwrap();
                 assert!(!report.contains("private") && !report.contains(&digest));
             }
@@ -1745,7 +1781,12 @@ fn incomplete_bridges_report_only_absent_children() {
         assert!(!check.blockers.contains_key(missing));
     }
     for rows in [[&incomplete, &partial_child], [&partial_child, &incomplete]] {
-        assert_eq!(inspect(&rows, 0).blockers, BTreeMap::from([(invalid, 2)]));
+        let check = inspect(&rows, 0);
+        assert_missing_stage(&check, 19);
+        assert_eq!(
+            check.blockers,
+            BTreeMap::from([(invalid, 2), ("missing_job_stage", 1)])
+        );
     }
     // An incomplete child cannot satisfy a fully decoded parent's import requirements.
     assert_eq!(inspect(&[&parent, &partial_child], 0).blockers[missing], 1);
@@ -1783,7 +1824,8 @@ fn incomplete_pipelines_keep_unarchived_trace_blockers() {
         assert_eq!(check.counts.get("unarchived_traces"), Some(&1));
         assert_eq!(check.blockers["invalid_pipeline_record"], 1);
         assert_eq!(check.blockers.get(reason), Some(&1));
-        assert_eq!(check.blockers.len(), 2);
+        assert_missing_stage(&check, 10);
+        assert_eq!(check.blockers.len(), 3);
         assert!(
             check
                 .examples
