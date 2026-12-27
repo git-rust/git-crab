@@ -508,6 +508,8 @@ class ReviewSource(unittest.TestCase):
             for key, value in (("noteable_iid", 2), ("position", position | {"head_sha": "f" * 40}),
                                ("position", position | {"new_line": True}), ("position", position | {"new_line": 1.0}),
                                ("position", position | {"new_line": 2}), ("resolved_by", {"id": 6}),
+                               ("position", position | {"line_range": {"start": {}, "end": {}}}),
+                               ("position", position | {"line_range": {}}),
                                ("internal", True), ("confidential", True),
                                ("resolved", False), ("resolved_at", opened), ("author", {"id": 8})):
                 changed = deepcopy(thread)
@@ -596,6 +598,10 @@ class ReviewSource(unittest.TestCase):
         self.assertEqual(result["notes"][0]["resolved_at"], "2026-03-01T08:30:01.123456+00:00")
         self.assertEqual(result["notes"][0]["original_position"]["head_sha"], heads[1])
         self.assertEqual(row["notes"][0]["position"], "same")
+        ranged = deepcopy(discussion)
+        ranged["notes"][0]["position"]["line_range"] = {}
+        with self.assertRaises(ValueError):
+            control.prepare(row, event, ranged)
         for change in ({"source_project_id": 6}, {"state_id": 1}, {"inline_diffs": [latest]},
                        {"inline_diff_ids": [45]}, {"notes": notes[::-1]},
                        {"notes": [notes[0] | {"original_position": "moved"}, notes[1]]}):
@@ -694,7 +700,10 @@ class ReviewSource(unittest.TestCase):
         relation = "merge_request_diff_versions"
         expected = dict(records=2, identities_sha256=sha256(b"41:80\n41:81\n").hexdigest())
 
-        def exercise(*, lost_receipt=None, bad_summary=False, missing_problem=False):
+        remaining = dict(records=1, identities_sha256=sha256(b"41:81\n").hexdigest(), source="present",
+                         outcomes={"changed": {"diff_version_set_differs": 1}})
+
+        def exercise(*, lost_receipt=None, bad_summary=False, missing_problem=False, partial=remaining):
             phases, omissions = [], []
 
             def run(binary, command, *args, env, check):
@@ -706,12 +715,14 @@ class ReviewSource(unittest.TestCase):
                 data = json.loads(source.read_text())
                 if data != row:
                     self.assertEqual(data["inline_diffs"], row["inline_diffs"][1:])
-                    omissions.append(data["inline_diff_ids"])
-                    both = omissions[-1] == [81]
+                    omissions.append((env["DATABASE_URL"], len(phases), data["inline_diff_ids"]))
+                    both = data["inline_diff_ids"] == [81]
                     reason = "diff_version_set_differs" if both else "invalid_inline_diff_history"
                     problem = dict(relation=relation, problem="record_count_differs", expected=2, actual=1)
                     report = dict(passed=False, problems=[] if missing_problem or not both else [problem],
                                   relations={"merge_requests": {"outcomes": {"changed": {reason: 1}}}})
+                    if both and partial is not None:
+                        report["relations"][relation] = partial
                 else:
                     phases.append(env["DATABASE_URL"])
                     saved = self.tagged_receipts()
@@ -745,15 +756,20 @@ class ReviewSource(unittest.TestCase):
                 for observed in observe.call_args_list:
                     self.assertEqual(observed.args[4:], ((14, 15, 16), commits))
             self.assertEqual(phases, ["review-converted"] * 2 + ["review-restored"] * 2)
-            self.assertEqual(omissions, [[80, 81], [81]])
             self.assertTrue(result["missing_version_rejected"])
             self.assertEqual(result["versions"], 2)
+            return omissions
 
-        exercise()
-        for change in (dict(missing_problem=True), dict(bad_summary=True),
+        omissions = exercise()
+        for change in (dict(missing_problem=True), dict(bad_summary=True), dict(partial=None),
+                       dict(partial=remaining | {"identities_sha256": sha256(b"41:80\n").hexdigest()}),
+                       dict(partial=remaining | {"outcomes": {"verified": {"matched": 1}}}),
+                       dict(partial=remaining | {"records": True}),
                        *(dict(lost_receipt=i) for i in range(1, 5))):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 exercise(**change)
+        self.assertEqual(omissions, [("review-converted", 0, [80, 81]), ("review-converted", 0, [81]),
+                                     ("review-restored", 2, [81])])
 
     def test_version_inventory_consumes_source_identities_once(self):
         ids = ["41:81", "41:80"]
@@ -963,6 +979,8 @@ class ReviewSource(unittest.TestCase):
                         return None
                     self.assertEqual(report.stat().st_mode & 0o777, 0o600)
                     output = json.loads(report.read_text())
+                    for value in ("private thread", "private text"):
+                        self.assertNotIn(value, result.stdout + result.stderr + report.read_text())
                     self.assertEqual(json.loads(result.stdout), output["counts"])
                     return output
 
@@ -972,14 +990,35 @@ class ReviewSource(unittest.TestCase):
                              [dict(merge_request_id=41, iid=1, version_id=i, field="head_commit_sha", sha=sha)
                               for i, sha in ((80, first), (81, last))])
             self.assertEqual(missing["counts"], dict(reviews=1, versions=2, unreachable=2, forks=0))
+            # Count an affected review once even if both heads and its fork are blocked.
+            unknown = dict(merge_request_id=41, iid=1, version_ids=[80, 81], diff_notes=None, diff_threads=None)
+            self.assertEqual(missing["blocked_history"], [unknown])
+            self.assertEqual(check(row | {"notes": None}, 1)["blocked_history"],
+                             [unknown | dict(diff_notes=0, diff_threads=0)])
+            note = dict(project_id=11, noteable_type="MergeRequest", noteable_id=41, type="DiffNote",
+                        discussion_id="private thread", system=False, note="private text")
+            notes = [note | {"id": 101}, note | {"id": 102}, note | {"id": 103, "type": None}]
+            affected = unknown | dict(diff_notes=2, diff_threads=1)
+            row = row | {"notes": notes}
             fork = row | {"source_project_id": 12}
-            self.assertEqual(check(fork, 1)["unreachable"], missing["unreachable"])
+            both = check(fork, 1)
+            self.assertEqual(both["unreachable"], missing["unreachable"])
+            self.assertEqual(both["blocked_history"], [affected])
+            for bad in ({"id": 102}, {"id": True}, {"project_id": 12}, {"noteable_id": 42},
+                        {"noteable_type": "Issue"}, {"discussion_id": ""}, {"system": True}):
+                with self.subTest(bad=bad):
+                    check(row | {"notes": [notes[0] | bad, notes[1]]}, 2)
             # A descendant and an annotated tag both retain their histories.
             child = git("commit-tree", tree, "-p", first, "-m", "descendant")
             git("update-ref", "refs/heads/other", child)
-            self.assertEqual(check(row, 1)["unreachable"], missing["unreachable"][1:])
+            partial = check(row, 1)
+            self.assertEqual(partial["unreachable"], missing["unreachable"][1:])
+            self.assertEqual(partial["blocked_history"], [affected])
             git("tag", "-a", "kept", last, "-m", "kept")
-            self.assertEqual(check(row, 0)["unreachable"], [])
+            retained = check(row, 0)
+            self.assertEqual(retained["unreachable"], [])
+            self.assertEqual(retained["blocked_history"], [])
+            self.assertEqual(check(fork, 1)["blocked_history"], [affected])
             self.assertEqual(check(fork, 1)["unsupported_fork_inline_history"],
                              [dict(merge_request_id=41, iid=1, source_project_id=12)])
             absent = "c" * 40
@@ -1039,12 +1078,67 @@ class ReviewSource(unittest.TestCase):
             git("push", "origin", "--delete", reviews.SOURCE)
             export = Path(work) / "export"
             export.mkdir()
-            reviews.tagged_bundle(export, run_git, remote.as_uri(), base, heads)
+            versions = [dict(id=i, project_id=11, merge_request_id=41, diff_type=1, stored_externally=False,
+                             start_commit_sha=base, head_commit_sha=head) for i, head in enumerate(heads, 80)]
+            notes = [dict(id=i, project_id=11, noteable_type="MergeRequest", noteable_id=41, type="DiffNote",
+                          discussion_id="same-thread", system=False) for i in (101, 102)]
+            row = dict(id=41, iid=1, target_project_id=11, source_project_id=11,
+                       notes=notes, latest_merge_request_diff_id=81, inline_diff_ids=[80, 81], inline_diffs=versions)
+            listing = control.inventory(["41:80", "41:81"])
+
+            def bundle(directory, review=row, inventory=listing):
+                project = dict(id=11, default_branch="main", path_with_namespace="origin")
+                reviews.verify_target(directory, run_git, Path(work).as_uri(), project, base, heads,
+                                      source=11, retained=True, review_line=json.dumps(review),
+                                      inventory=json.dumps(inventory))
+
+            bundle(export)
             restored = export / "restored.git"
             git("clone", "--bare", export / "review.bundle", restored)
             run_git(restored, "fsck", "--strict", "--full")
             self.assertCountEqual(run_git(restored, "show-ref").splitlines(),
                                   [f"{base} refs/heads/main", f"{first} {tags[0]}", f"{last} {tags[1]}"])
+
+            # Keep the refs intact and change only the independent CE evidence.
+            cases = [(row, control.inventory(["41:79", "41:81"])), (row | {"source_project_id": 12}, listing)]
+            cases.extend([(row | {"notes": notes[:1]}, listing),
+                          (row | {"notes": [notes[0], notes[1] | {"discussion_id": "different-thread"}]}, listing)])
+            for index in (0, 1):
+                for field in ("start_commit_sha", "head_commit_sha"):
+                    changed = deepcopy(row)
+                    changed["inline_diffs"][index][field] = "f" * 40
+                    cases.append((changed, listing))
+            for index, (review, inventory) in enumerate(cases):
+                with self.subTest(case=index), tempfile.TemporaryDirectory(dir=work) as temp:
+                    with self.assertRaises(ValueError):
+                        bundle(Path(temp), review, inventory)
+                    self.assertEqual(list(Path(temp).iterdir()), [])
+
+            # The two source-only cases have a target with just the original default branch.
+            upstream = Path(work) / "upstream.git"
+            git("init", "--bare", str(upstream))
+            git("push", str(upstream), "main")
+            target = dict(id=11, default_branch="main", path_with_namespace="upstream")
+
+            def unretained(review=row, inventory=listing, source=11, project=target):
+                with tempfile.TemporaryDirectory(dir=work) as temp:
+                    reviews.verify_target(Path(temp), run_git, Path(work).as_uri(), project, base, heads,
+                                          source=source, retained=False, review_line=json.dumps(review),
+                                          inventory=json.dumps(inventory))
+                    self.assertEqual(list(Path(temp).iterdir()), [])
+
+            unretained()
+            unretained(row | {"source_project_id": 12}, source=12)
+            for index, (review, inventory) in enumerate(cases):
+                with self.subTest(source_only=index), self.assertRaises(ValueError):
+                    unretained(review, inventory)
+            with self.assertRaises(ValueError):
+                unretained(project=target | {"path_with_namespace": "origin"})
+            with self.assertRaises(ValueError):
+                unretained(row | {"source_project_id": 12}, source=12,
+                           project=target | {"path_with_namespace": "origin"})
+            with self.assertRaises(ValueError):
+                unretained(row | {"source_project_id": 12}, source=13)
 
             # The author still has both objects. Neither a missing nor a moved tag may pass.
             for index, tag in enumerate(tags):
@@ -1054,7 +1148,7 @@ class ReviewSource(unittest.TestCase):
                         git("push", "origin", f"{wrong}:{tag}")
                     with self.subTest(tag=tag, moved=bool(wrong)), tempfile.TemporaryDirectory(dir=work) as temp:
                         with self.assertRaises(ValueError if wrong else subprocess.CalledProcessError):
-                            reviews.tagged_bundle(Path(temp), run_git, remote.as_uri(), base, heads)
+                            bundle(Path(temp))
                         self.assertFalse((Path(temp) / "review.bundle").exists())
                     git("push", "origin", f"+{heads[index]}:{tag}")
 

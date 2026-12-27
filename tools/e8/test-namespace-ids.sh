@@ -39,3 +39,43 @@ for changed in git registry ci ui; do
         exit 1
     fi
 done
+
+# Run the read, edit and restart checks against a remapped issue. Only the
+# target IDs from preflight can identify it after a converted exchange.
+driver=$PWD/tools/e8/inherited.sh
+cd "$E7_ROOT"
+export E7_ROOT=$PWD E7_CREDS E7_LABEL E7_RUN=$PWD E8_REPLAY=1
+echo '{"work_item":1,"ui":{"title":"Task"},"origin":"e712345678-ce","marker":{"id":51,"iid":2,"project_id":14}}' > source.json
+echo '{"passed":true,"run_id":"e712345678"}' > admitted.json
+echo 11 > inherited-snippet
+mkdir -p tools/e8
+cat > tools/e8/exchange.sh <<'API'
+e8_api() {
+    case "$3 $4" in
+        'GET 24/labels'|'GET todos?'*) echo '[]' ;;
+        'GET 24/issues/1/resource_state_events?'*) jq -nc '[range(44)|{id:.}]' ;;
+        'GET 24/issues') jq -c '[{iid:1,title:"Task"},.]' before ;;
+        'GET 21/snippets/11/raw') printf example ;;
+        'DELETE 21/snippets/11'|'GET 21/snippets/11') return 0 ;;
+        'PUT 24/issues/2') cat put ;;
+        'GET 24/issues/2') cat after ;;
+        *) exit 2 ;;
+    esac > "$response"
+}
+API
+echo '{"title":"e712345678-ce","id":91,"iid":2,"project_id":24,"description":null}' > before
+jq '.description="Updated after transfer"' before > edited
+cp edited after
+cp edited put
+for phase in issues edit durable; do bash "$driver" "$phase"; done
+cp edited before
+if bash "$driver" issues; then echo "Accepted an already edited marker" >&2; exit 1; fi
+jq '.id+=1' edited > put
+if bash "$driver" edit; then echo "Accepted a different PUT response" >&2; exit 1; fi
+cp edited put
+for field in id iid project_id; do
+    jq --arg field "$field" '.[$field]+=1' edited > after
+    for phase in edit durable; do
+        if bash "$driver" "$phase"; then echo "Accepted a different $field during $phase" >&2; exit 1; fi
+    done
+done

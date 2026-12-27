@@ -40,8 +40,12 @@ impl Check {
         let map = std::cell::OnceCell::new();
         for pipeline in batch.pipelines.values() {
             let root = match &pipeline.parent {
-                None => Some(&pipeline.iid),
-                Some(parent) => batch.identities.get(&(parent.partition_id, parent.id)),
+                None => Some(pipeline.key()),
+                Some(parent) => batch
+                    .identities
+                    .get(&(parent.partition_id, parent.id))
+                    .copied()
+                    .filter(|key| batch.pipelines.contains_key(key)),
             };
             for file in pipeline
                 .jobs
@@ -74,8 +78,8 @@ impl Check {
                     self.block("unverified_artifact_lock", Some(file.id));
                     continue;
                 };
-                if let Some(&iid) = root
-                    && *batch.locks.entry(iid).or_insert(locked) != locked
+                if let Some(key) = root
+                    && *batch.locks.entry(key).or_insert(locked) != locked
                 {
                     self.block("conflicting_artifact_locks", Some(file.id));
                 }
@@ -108,8 +112,8 @@ impl Check {
                 *success = (*success).max(order(row));
             }
         }
-        for (&iid, &locked) in &batch.locks {
-            let row = &batch.pipelines[&iid];
+        for (&key, &locked) in &batch.locks {
+            let row = &batch.pipelines[&key];
             if let Some(prior) = previous.get(&(row.partition_id, row.id)) {
                 // A later local pipeline may have legitimately released it.
                 if prior.receipt.pipeline_id.is_some() && prior.stored_lock != Some(locked) {

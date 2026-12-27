@@ -43,6 +43,15 @@ export E7_RUN=$lab/run E8_CHECKPOINT=$lab/checkpoint
 
 Record the commit that built the server in `E8_FORGE_SHA` if you use a previously built candidate. Both rounds must use the same server revision and executable digest. The driver checkout may differ from the server revision. Keep the driver at the same commit across rounds. The evaluator checks both identities before admitting writes and again when reading the final report.
 
+Before starting or resuming a paired run, the driver checks the highest SQLx
+migration in the local `E8_FORGE_SHA` tree. The [reverse converter](reverse/README.md)
+accepts versions 284 through 301. A server at migration 382 cannot complete this
+exchange. If the candidate history is unavailable locally, the driver warns and
+defers the check. The restored checkpoint must always pass the full migration
+checksum and data inventory checks.
+Run `bash tools/e8/test-paired-schema.sh` to check both startup paths with
+synthetic migration histories before preparing any instances.
+
 Put the measured databases and repositories on disk. A separate private tmpfs can hold `E8_CHECKPOINT` if it fits both dumps, the storage archives and the restored PostgreSQL clusters.
 
 For `--access-log`, select the exact server tested by the isolated access job

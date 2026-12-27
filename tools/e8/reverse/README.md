@@ -8,6 +8,17 @@ request log. Production data and other source shapes remain unsupported.
 
 Before replay, the converter compares each SQLx checksum with the corresponding
 file in this checkout. Matching version numbers alone cannot identify a schema.
+Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
+against a build of this revision. It creates an isolated database, checks all
+331 SQLx rows through 382, rejects conversion and exercises a missing 363.
+It then simulates earlier histories in the temporary database.
+
+Migration 302 adds resumable migration state. With PostgreSQL 17 and Python 3 on PATH,
+run `bash tools/e8/test-schema.sh --fixture-302` from the repository root.
+The test applies the 0302 DDL in a temporary cluster on a private Unix
+socket and simulates SQLx history with the repository migration digests.
+It checks a failed upgrade, empty tables, a started run and a completed
+stage. The converter still rejects 302.
 
 Only complete migration histories are supported. Upgrade snapshots missing
 296–299 before recording a new checkpoint. The converter rejects issue start

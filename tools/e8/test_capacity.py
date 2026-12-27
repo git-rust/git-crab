@@ -109,8 +109,11 @@ def client_input(report):
         rows[:0] = [{"op": op, "bytes": size, "ms": 10} for i in range(count)
                     for op, size in (("registry.generic.publish", 65536), ("registry.generic.download", 65536),
                                      ("registry.oci.push", 66600 + i), ("registry.oci.pull", 66600 + i))]
+        start = 1_800_000_000_000_000 + (300_000_000 if label == "B" else 0)
+        if stage == "load":
+            start += 120_000_000
         for i, row in enumerate(rows[:4 * count]):
-            row["start_us"] = 1_800_000_000_000_000 + i * 10_000
+            row["start_us"] = start + i * 10_000
     return source
 
 
@@ -484,6 +487,16 @@ class Capacity(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.evaluate()
 
+    def test_simultaneous_peak_includes_constant_services(self):
+        row = self.report["rounds"]["B"]["resources"]["load"]["forge"]
+        # Runner uses one extra KiB on the first poll and one less on the last.
+        # Every other service has equal mean and peak, so none can offset the spike.
+        row["services"]["runner"]["peak_pss_bytes"] += 1024
+        with self.assertRaisesRegex(ValueError, "inconsistent simultaneous PSS peak"):
+            self.evaluate()
+        row["total"]["peak_pss_bytes"] += 1024
+        self.assertEqual(self.evaluate()["misses"], ["B.load.peak_pss_bytes"])
+
     def test_sampler_rounding_and_nonconcurrent_peaks(self):
         # Each service used one tick on the same host across all windows.
         for label, window, side in product("AB", c.WINDOWS, c.SIDES):
@@ -715,7 +728,7 @@ class Capacity(unittest.TestCase):
             source = client_input(report)
             for side in c.SIDES:
                 rows = source["rounds"][label]["raw"][side]["load"]
-                start = 1_800_000_000_000_000
+                start = rows[0]["start_us"]
                 for i, row in enumerate(r for r in rows if r["op"].startswith("registry.")):
                     late = bool((i // 4) % 2) != (alternate and side == "forge")
                     row["ms"] = slow if late else 50
@@ -758,6 +771,19 @@ class Capacity(unittest.TestCase):
                 c.check_registry(data)
             rows[1]["start_us"] += 1
             c.check_registry(data)
+
+    def test_registry_load_cannot_overlap_warmup(self):
+        for label in "AB":
+            data = client_input(self.report)
+            # Preserve durations, client skew and all barriers within each series.
+            for raw in data["rounds"][label]["raw"].values():
+                last = next(row for row in reversed(raw["warm"]) if row["op"].startswith("registry."))
+                shift = raw["load"][0]["start_us"] - last["start_us"] - c.micros(last["ms"]) + 1
+                for row in raw["load"]:
+                    if row["op"].startswith("registry."):
+                        row["start_us"] -= shift
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "overlap"):
+                c.assess_input(data, self.report, self.record, "e" * 64)
 
     def test_registry_timestamps_use_whole_microseconds(self):
         data = client_input(self.report)

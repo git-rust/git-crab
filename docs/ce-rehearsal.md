@@ -4,7 +4,24 @@
 
 ## Scope for the next run
 
-Start with GitCrab [eda33c9](https://github.com/git-rust/git-crab/commit/eda33c9f21818e3fee254a71198eeadeddec878e) on Linux x86_64 and [GitLab FOSS CE 19.6.2](upstream.md) at `1d622aeef067af01274e9569ac3760c8c15c7e1d`. Record the server binary digest, client versions, enabled features and fixture manifest before starting. The candidate binary digest and deployment capacity target remain unmeasured. Pin a fresh candidate and repeat both rounds if the build changes.
+**The two-way run is blocked.** The original GitCrab candidate
+[eda33c9](https://github.com/git-rust/git-crab/commit/eda33c9f21818e3fee254a71198eeadeddec878e)
+included [migration 339](https://github.com/git-rust/git-crab/blob/eda33c9f21818e3fee254a71198eeadeddec878e/migrations/0339_badges.sql).
+Its [reverse converter](https://github.com/git-rust/git-crab/blob/eda33c9f21818e3fee254a71198eeadeddec878e/tools/e8/reverse/schema.sh#L4-L9)
+stops at 301. The [preflight on `6e9a2127`](https://github.com/git-rust/git-crab/blob/6e9a2127f0b79fab8bbcc6f40ce2c1a4493878a9/tools/e8/reverse/schema.sh#L2-L20)
+rejects both the original candidate and `6e9a2127` itself (migration 382).
+
+Before round A, verify that the reverse converter supports the candidate's
+migration history and populated tables. Pin one eligible GitCrab build on
+Linux x86_64 and [GitLab FOSS CE 19.6.2](upstream.md) at `1d622aeef067af01274e9569ac3760c8c15c7e1d`.
+Record the binary digest, client versions, enabled services, host limits and
+fixture manifest. Repeat both rounds if the build changes.
+
+The [scenario plan](../tools/e8/exchange.md#scenario-assignments-on-27-december-2026)
+assigns 601 of 4,001 required IDs. The other 3,400 IDs lack a scenario.
+The 21 capability gaps are separate. [Workload v1](../tools/e8/capacity-v1.json)
+specifies 15 operations, 42 warm-up samples and 740 timed samples per side
+in each round. These are planned counts. Matched capacity remains unmeasured.
 
 - Use the four synthetic projects per side in the [two-way exchange](../tools/e8/exchange.md). Keep independent PostgreSQL clusters, Git storage, LFS, uploads, CI artifacts, package storage, registry data and encryption keys. Record project, ref, object and file counts and byte totals at the same frozen checkpoint. Production data and production credentials are excluded.
 - Run Git over HTTPS and SSH, REST, GraphQL, upstream QA, Chromium, Runner, artifact and package clients, private Registry reads and writes, and the isolated callback receiver. Keep the [full inventory](../tests/fixtures/ce-19.6.2/) in scope, including contracts without a client. No narrower pilot is approved.
@@ -202,7 +219,37 @@ The jobs used separate fixtures. Neither ran both [exchange rounds](../tools/e8/
 The [21 capability gaps](../tools/e8/coverage.json) still include webhooks,
 merge requests, reviews and import/export. Full replacement remains **NO-GO**.
 
+### Firefox QA on 27 December
+
+Two jobs compared [GitCrab `a2e80d6c`](https://github.com/git-rust/git-crab/commit/a2e80d6ccf0ef3c76e03ef2e29a14b8a5ef050bd)
+with GitLab FOSS CE 19.6.2 (`1d622aeef06`) using Firefox 161.0 and geckodriver 0.37.1.
+
+- [Native QA](https://github.com/git-rust/git-crab/actions/runs/52067391677/job/160994085522) passed all nine selected RSpec examples and all 14 REST schema checks on each side in round A. There were no failures, pending examples, skips or setup errors. The selection left 359 of 368 QA IDs untested. [#43](https://github.com/git-rust/git-crab/issues/43) tracks the link between results, candidate and round.
+- [Design QA](https://github.com/git-rust/git-crab/actions/runs/52067391677/job/160994085853) verified two PNG uploads in separate private projects on each side. The GIF annotation example passed once per side in another project. A fresh query confirmed a positive note count. This closed [#213](https://github.com/git-rust/git-crab/issues/213). These checks are separate from the nine native examples.
+
+Neither job tested Chrome, round B or a restored system.
+
+### Import after branch deletion on 27 December
+
+The [import job](https://github.com/git-rust/git-crab/actions/runs/52069253802/job/161000030500)
+on [GitCrab `61f960f1`](https://github.com/git-rust/git-crab/commit/61f960f13a73b306396a6bbb8c92c54b834b4770)
+passed 30 offline checks. All ten import checkpoints against CE 19.6.2 passed with no skips.
+After deleting the source branch, the job [fetched only `main` and two tags](https://github.com/git-rust/git-crab/blob/61f960f13a73b306396a6bbb8c92c54b834b4770/deploy/ce_review_history.py#L81-L93)
+into an empty repository. Both versions of one closed merge request, a historical
+approval and two notes in a resolved thread survived restore and two replays.
+GitCrab binary SHA-256 was `eb64ecedf2dbb0e877edda4502da7aefd81063f2a27f7dadaba4435279504f8c`.
+
+Two other merge requests, including one from a fork, still have [CE-only evidence](https://github.com/git-rust/git-crab/issues/31)
+for four versions and two resolved threads. The [local history check](https://github.com/git-rust/git-crab/pull/662)
+ran only on synthetic offline data. The job did not include the [additional identity checks](https://github.com/git-rust/git-crab/pull/665).
+
 ## Evidence still required
+
+Full replacement remains **NO-GO**. GitCrab `386a6902` embeds migrations through
+[382](https://github.com/git-rust/git-crab/blob/386a6902523a8045584cf4100db781561697d14e/migrations/0382_issue_review_mentions.sql).
+The [reverse converter](https://github.com/git-rust/git-crab/blob/386a6902523a8045584cf4100db781561697d14e/tools/e8/reverse/schema.sh#L4-L9)
+accepts schema versions 284 through 301. This blocks conversion back to CE for
+that build in [#55](https://github.com/git-rust/git-crab/issues/55).
 
 A single candidate still needs both workload rounds, verified conversion in both directions, rollback with the full workload and matched resource measurements.
 

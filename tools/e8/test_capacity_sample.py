@@ -175,12 +175,23 @@ class Sampling(unittest.TestCase):
                              E7_LABEL=self.report['run_id'])
             result = {}
             limits = SimpleNamespace(stdout=b'400000 100000\n8589934592\n0-3\n')
+
+            def ready(readers, _write, _errors, timeout):
+                # Cold psql startup needs 1.5s. Every measured poll is immediate.
+                if reads.call_count < 2:
+                    return (readers if timeout >= 1.5 else []), [], []
+                self.assertLessEqual(timeout, 1)
+                return readers, [], []
+
             with patch.dict(os.environ, variables), patch.object(sample, 'CG', self.root), self.clock(), \
                     patch.object(sample.subprocess, 'run', return_value=limits) as read_limits, \
-                    patch.object(sample, 'receive', return_value=session()), \
+                    patch.object(sample.select, 'select', ready), \
+                    patch.object(sample.os, 'read', return_value=json.dumps(session()).encode() + b'\n') as reads, \
                     patch.object(sample.signal, 'signal'), patch.object(sample, 'connection') as connection:
-                connection.side_effect = lambda *_: SimpleNamespace(stdin=io.BytesIO(), stdout=None)
+                stream = SimpleNamespace(fileno=lambda: 7)
+                connection.side_effect = lambda *_: SimpleNamespace(stdin=io.BytesIO(), stdout=stream)
                 sample.live('load', result)
+            self.assertEqual(reads.call_count, 2 + 2 * 62)
             self.assertEqual(read_limits.call_count, 2)
             self.assertEqual(connection.call_count, 2)
             self.assertIn('/var/opt/gitlab/postgresql', connection.call_args_list[0].args[1])
@@ -227,6 +238,30 @@ echo '{"fixture":true}'
         run = subprocess.run(['bash', 'tools/e7/test-windows.sh'], env=env, capture_output=True,
                              cwd=Path(__file__).resolve().parents[2], timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_record_timed_http_and_ssh_client_versions(self):
+        script = r"""
+set -euo pipefail
+source tools/e8/exchange.sh
+curl() { [[ $* == "-q --version" ]] && printf 'curl 8.14.1 (fixture) libcurl/8.14.1\nFeatures: test\n'; }
+ssh() { [[ $* == "-V" ]] && echo 'OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1' >&2; }
+"""
+        checkout = Path(__file__).resolve().parents[2]
+        captured = subprocess.run(['bash', '-c', script + 'e8_transport_clients'], cwd=checkout,
+                                  capture_output=True, timeout=5, check=True)
+        versions = {'curl': '8.14.1', 'ssh': 'OpenSSH_10.0p2'}
+        self.assertEqual(json.loads(captured.stdout), versions)
+        saved = self.root / 'input.json'
+        for key in ('', 'curl', 'ssh'):
+            clients = versions | {'git': 'fixture'}
+            if key:
+                clients[key] = 'different'
+            saved.write_text(json.dumps({'environment': {'clients': clients}}))
+            result = subprocess.run(['bash', '-c', script + 'e8_check_transport_clients "$1"', 'test', saved],
+                                    cwd=checkout, capture_output=True, timeout=5)
+            with self.subTest(changed=key):
+                self.assertEqual(result.returncode, 1 if key else 0, result.stderr)
+                self.assertEqual(result.stdout, b'')
 
     def test_resume_requires_the_same_ui_client_settings(self):
         saved = self.root / 'input.json'

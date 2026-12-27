@@ -4,6 +4,8 @@
 set -euo pipefail
 umask 077
 source tools/e8/exchange.sh
+source tools/e8/reverse/schema.sh
+check_candidate_schema "${E8_FORGE_SHA:?}"
 bash tools/e8/require-ce.sh
 : "${E8_LAB:?fresh private directory outside the repository}" "${E7_CE_CONTAINER:?}" "${E8_DISPOSABLE_CE_ID:?}"
 : "${E7_CE_CREDS:?four confirmed fixture users}" "${E8_CI_EXE:?}" "${E8_EXE:?}"
@@ -39,6 +41,7 @@ else
     [[ $(docker exec "$E8_DISPOSABLE_CE_ID" gitlab-ctl status | awk -F'[: ]+' '/^run:/{print $2}' || true) == postgresql ]]
 fi
 e8_check_ui_clients "$E8_A"
+e8_check_transport_clients "$E8_A"
 [[ $(jq -er .environment.forge.revision "$E8_A") == "$E8_FORGE_SHA" ]]
 [[ $(sha256sum < "$FORGE_BIN" | cut -d' ' -f1) == "$(jq -er .environment.forge.sha256 "$E8_A")" ]]
 jq -e '.error=="" and .rounds.B==null and .rounds.A!=null and
