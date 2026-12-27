@@ -5,6 +5,7 @@ import gzip
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -296,9 +297,11 @@ class Capture(unittest.TestCase):
                     if phase == "restored" and fault == "junit_expiry":
                         rows[1][2] = None
                     return SimpleNamespace(stdout=json.dumps(rows))
-                if phase == "matched" and fault == "delivery":
-                    return SimpleNamespace(stdout=b"1|1|1|0")
-                return SimpleNamespace(stdout=b"1|1|0|0" if phase else b"0|0|0|0")
+                counts = {"ci_pipelines": int(bool(phase)), "ci_jobs": int(bool(phase))}
+                if phase == "matched" and isinstance(fault, str):
+                    counts[fault] = counts.get(fault, 0) + 1
+                tables = re.findall(r"FROM (\w+)", args[-1])
+                return SimpleNamespace(stdout="|".join(str(counts.get(table, 0)) for table in tables).encode())
             if args[0] == "restore":
                 phase = "restored"
             elif args[0] == "import-ci-history" and "--preflight" in args:
@@ -407,10 +410,14 @@ class Capture(unittest.TestCase):
                         self.exercise_target((actor, read))
                     self.assertEqual(self.events.count("trace-retained"), read)
 
-    def test_matched_receipt_cannot_hide_an_additional_delivery(self):
-        with self.assertRaises(ValueError):
-            self.exercise_target("delivery")
-        self.assertEqual(self.events, ["imported", "read-imported", "matched"])
+    def test_matched_receipt_cannot_hide_new_work_or_a_completed_delivery(self):
+        for table in ("ci_pipelines", "ci_jobs", "ci_pipeline_schedules", "push_events",
+                      "pipeline_webhook_deliveries", "system_webhook_deliveries", "integration_deliveries",
+                      "project_webhook_events", "system_webhook_events", "integration_hook_logs", "delivery_effects"):
+            with self.subTest(table=table):
+                with self.assertRaises(ValueError):
+                    self.exercise_target(table)
+                self.assertEqual(self.events, ["imported", "read-imported", "matched"])
 
     def test_api_must_preserve_job_parent_dates_and_expiry(self):
         created = "2026-01-02T03:04:05.123456+00:00"

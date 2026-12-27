@@ -301,11 +301,18 @@ def target(directory, env, source, archive_id, archive):
     def cli(*args, check=True):
         return smoke.run(BINARY, *args, env=env, check=check)
 
-    def totals():
-        sql = "SELECT " + ", ".join(f"(SELECT count(*) FROM {table})" for table in
-                                    ("ci_pipelines", "ci_jobs", "pipeline_webhook_deliveries", "integration_deliveries"))
-        return smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1",
-                         "-c", sql, env=env).stdout.strip()
+    def check_work(imported):
+        # This isolated tag has no schedule. Check both queues and durable effects
+        # while the server is stopped, since a worker could already have sent an event.
+        expected = {
+            "ci_pipelines": imported, "ci_jobs": imported, "ci_pipeline_schedules": 0, "push_events": 0,
+            "pipeline_webhook_deliveries": 0, "system_webhook_deliveries": 0, "integration_deliveries": 0,
+            "project_webhook_events": 0, "system_webhook_events": 0, "integration_hook_logs": 0, "delivery_effects": 0,
+        }
+        sql = "SELECT " + ", ".join(f"(SELECT count(*) FROM {table})" for table in expected)
+        actual = smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1",
+                           "-c", sql, env=env).stdout.strip()
+        require(actual == "|".join(map(str, expected.values())).encode())
 
     project = str(source["project_id"])
     job, = source["jobs"]
@@ -317,7 +324,7 @@ def target(directory, env, source, archive_id, archive):
     counts = preflight_counts(job, json.loads((files / "artifact-locks.json").read_text()))
 
     def inspect(root, owner, outsider):
-        require(totals() == b"1|1|0|0")
+        check_work(1)
         with smoke.application(root, env) as base:
             saved = wire(base, owner, route)
             saved_job, = wire(base, owner, route + "/jobs")
@@ -336,7 +343,7 @@ def target(directory, env, source, archive_id, archive):
             for path in (route + "/retry", link + "/retry", link + "/play"):
                 code, response = smoke.api(base, "/api/v4" + path, "Bearer " + owner, "POST")
                 require(code == 403 and b"Imported CI history cannot be executed" in response)
-        require(totals() == b"1|1|0|0")
+        check_work(1)
 
     name = ["--owner", "owner", "--name", "history"]
     backup = directory / "backup"
@@ -357,12 +364,13 @@ def target(directory, env, source, archive_id, archive):
                         "--preserve-source-project-id", project, "--source", directory / "project.bundle", "--repos", repos]
                 plan = json.loads(cli(*repo, "--dry-run").stdout)
                 cli(*repo, "--expect-snapshot", plan["snapshot_sha256"])
+                check_work(0)
                 failed = cli(*history, "--preflight", check=False)
                 check_preflight(json.loads(failed.stdout), failed.returncode, archive_id, counts)
-                require(totals() == b"0|0|0|0")
+                check_work(0)
                 (files / f"{archive_id}.bin").write_bytes(archive)
                 check_preflight(json.loads(cli(*history, "--preflight").stdout), 0, None, counts)
-                require(totals() == b"0|0|0|0")
+                check_work(0)
                 stage("gitcrab.preflight", 2)
                 receipt(source, json.loads(cli(*history).stdout), "imported")
             else:
@@ -379,11 +387,13 @@ def target(directory, env, source, archive_id, archive):
                     wire(base, owner, link + "/artifacts", method="DELETE", expected=204)
                     check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
                     check_private_reads(base, outsider, "outsider", route, link)
+                check_work(1)
                 receipt(source, json.loads(cli(*history).stdout), "matched")
+                check_work(1)
                 with smoke.application(root, env) as base:
                     check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
                     check_private_reads(base, outsider, "outsider", route, link)
-                require(totals() == b"1|1|0|0")
+                check_work(1)
                 stage("gitcrab.artifact-deletion", 1)
             stage("gitcrab." + phase, 1)
     return counts
