@@ -43,6 +43,14 @@ struct Variable {
 #[serde(untagged)]
 pub(super) enum Entry {
     Parsed(Snapshot),
+    // Only the typed snapshot is eligible for import. Retain the source
+    // link for diagnostics when an individual variable cannot be decoded.
+    Incomplete {
+        partition_id: i64,
+        pipeline_id: i64,
+        project_id: Option<i64>,
+        sha: Option<String>,
+    },
     Invalid(serde::de::IgnoredAny),
 }
 
