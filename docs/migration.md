@@ -539,6 +539,41 @@ type or inconsistent parent makes the command fail before printing a result.
 An empty project returns zero and the digest of empty input. The count
 does not establish that the commits or external files are recoverable.
 
+### Locate missing review commits before importing
+
+For an inline-only project, check the frozen target project's bare copy
+against the [regular versions](../tools/e8/forward-reviews.sql) and the
+independent inventory above. Use the same CE snapshot for all three.
+Use a self-contained, non-shallow SHA-1 repository with the approved branches
+and tags. Verify its identity, refs and integrity first. Set `CHECKOUT` to the
+absolute path of the GitCrab checkout. Use a read-only CE database role and
+keep the SQL output and report in a fresh private directory outside the checkout.
+
+```sh
+umask 077
+psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
+  -f "$CHECKOUT/scripts/export-review-versions.sql" > versions.json
+psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
+  -f "$CHECKOUT/tools/e8/forward-reviews.sql" > reviews.ndjson
+python3 -B "$CHECKOUT/scripts/check_review_heads.py" --project 42 \
+  --repository project.git --source reviews.ndjson --inventory versions.json \
+  --report private-review-check.json
+```
+
+The check walks only local branch and tag history. It prints counts and
+creates a new private report. Exit 1 lists each unreachable start or head
+by MR ID, IID, version ID, field and SHA. A shared missing commit appears
+once per use. The report also lists incoming fork reviews separately under
+`unsupported_fork_inline_history`, even if all commits are reachable.
+Only the target project is inspected. Exit 2 means the check could not
+complete. Discard any partial report, verify the input and retry with a
+new report path. Use the external diff procedure for mixed storage.
+
+Exit 0 confirms this reachability check only. The identity digest covers
+version IDs. Still compare the SHA triples with CE and run strict audit
+to check patches, approvals, notes and restored API responses. Do not add
+refs to hide a missing version.
+
 ### Check that nothing was lost
 
 Importers skip records outside the project and records that GitCrab cannot represent, then exit successfully. `audit-project-export` without further options reports counts and also succeeds. Add `--manifest` to require an exact match between the reviewed source, the import receipts and the live rows. The command then exits nonzero on any difference that the manifest does not explain.
