@@ -718,14 +718,14 @@ class Capacity(unittest.TestCase):
                     self.assertEqual(result["status"], "within_profile")
 
     def test_paired_registry_requires_ordered_samples_and_durations(self):
-        for invalid in (None, True, -1, "reordered"):
+        for stage, invalid in product(("warm", "load"), (None, True, -1, "reordered")):
             data = client_input(self.report)
-            rows = data["rounds"]["B"]["raw"]["forge"]["load"]
+            rows = data["rounds"]["B"]["raw"]["forge"][stage]
             if invalid == "reordered":
                 rows[0], rows[1] = rows[1], rows[0]
             else:
                 rows[0]["ms"] = invalid
-            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+            with self.subTest(stage=stage, invalid=invalid), self.assertRaises(ValueError):
                 c.assess_input(data, self.report, self.record, "e" * 64)
 
     def test_signals_are_ordered_by_measurement_and_require_offsets(self):

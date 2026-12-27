@@ -200,11 +200,12 @@ def check_registry(source):
     size = PROFILE["fixture"]["generic_package_bytes"]
     generic = ("registry.generic.publish", "registry.generic.download")
     ops = ("registry.oci.push", "registry.oci.pull")
+    sequence = [*generic, *ops]
     registry_ms = {}
     for label in "AB":
         for stage in ("warm", "load"):
             expected = counts(stage)
-            images = {}
+            images, timings = {}, []
             for side in SIDES:
                 rows = source["rounds"][label]["raw"][side][stage]
                 for op in generic:
@@ -220,18 +221,15 @@ def check_registry(source):
                 require(all(type(n) is int and n > 0 for n in sizes) and sizes[::2] == sizes[1::2],
                         f"{label}.{stage}.{side} inconsistent OCI push/pull bytes")
                 images[side] = sizes[::2]
+                steps = [row for row in rows if row.get("op") in sequence]
+                require([row["op"] for row in steps] == sequence * expected[ops[0]],
+                        f"{label}.{stage}.{side} registry operations out of order")
+                timings.append([number(row.get("ms")) for row in steps])
             require(images["ce"] == images["forge"], f"{label}.{stage} different OCI image sizes")
             if stage == "load":
                 # registry.sh waits for both clients before each operation.
                 # The slower client can change even within a single release.
-                sequence = [*generic, *ops]
-                timings = []
                 for side in SIDES:
-                    rows = source["rounds"][label]["raw"][side][stage]
-                    steps = [row for row in rows if row.get("op") in sequence]
-                    require([row["op"] for row in steps] == sequence * expected[ops[0]],
-                            f"{label}.{side} registry operations out of order")
-                    timings.append([number(row.get("ms")) for row in steps])
                     services = source["rounds"][label]["resources"]["load"][side]["services"]
                     check_registry_traffic(services, f"{label}.load.{side}", sum(images[side]))
                 registry_ms[label] = math.fsum(max(pair) for pair in zip(*timings, strict=True))
