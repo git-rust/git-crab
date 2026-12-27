@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -877,6 +878,87 @@ class ReviewSource(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 reviews.check_remaining_refs(branches, tags, "main", "a" * 40)
+
+    def test_review_head_precheck_lists_every_blocker_without_publishing_revisions(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            repo = root / "project.git"
+            env = dict(PATH=os.environ["PATH"], GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                       GIT_ALLOW_PROTOCOL="file", GIT_AUTHOR_NAME="Fixture", GIT_COMMITTER_NAME="Fixture",
+                       GIT_AUTHOR_EMAIL="fixture@example.invalid", GIT_COMMITTER_EMAIL="fixture@example.invalid")
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=repo, env=env, input="", text=True,
+                                      capture_output=True, check=True).stdout.strip()
+
+            repo.mkdir()
+            git("init", "--bare", "--initial-branch=main")
+            tree = git("mktree")
+            base = git("commit-tree", tree, "-m", "base")
+            git("update-ref", "refs/heads/main", base)
+            first, last = [git("commit-tree", tree, "-p", base, "-m", message) for message in reviews.MESSAGES]
+            git("update-ref", "refs/merge-requests/1/head", last)
+            versions = [dict(id=i, project_id=11, merge_request_id=41, diff_type=1, stored_externally=False,
+                             start_commit_sha=base, head_commit_sha=head) for i, head in enumerate((first, last), 80)]
+            row = dict(id=41, iid=1, target_project_id=11, source_project_id=11, title="private title",
+                       latest_merge_request_diff_id=81, inline_diff_ids=[80, 81], inline_diffs=versions)
+            inventory, source = root / "inventory.json", root / "reviews.ndjson"
+            inventory.write_text(json.dumps(control.inventory(["41:80", "41:81"])))
+
+            def check(data, expected):
+                source.write_text(json.dumps(data) + "\n")
+                with tempfile.TemporaryDirectory(dir=root) as workdir:
+                    report = Path(workdir) / "private.json"
+                    before = git("show-ref")
+                    result = subprocess.run([sys.executable, "-B", trial.ROOT / "scripts/check_review_heads.py",
+                                             "--project", "11", "--repository", repo, "--source", source,
+                                             "--inventory", inventory, "--report", report],
+                                            env=env, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    self.assertEqual(git("show-ref"), before)
+                    for value in (base, first, last, "private title", work):
+                        self.assertNotIn(value, result.stdout + result.stderr)
+                    if expected == 2:
+                        self.assertFalse(report.exists())
+                        return None
+                    self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+                    output = json.loads(report.read_text())
+                    self.assertEqual(json.loads(result.stdout), output["counts"])
+                    return output
+
+            # Both objects exist, but only one has a private ref and neither has a branch or tag.
+            missing = check(row, 1)
+            self.assertEqual(missing["unreachable"],
+                             [dict(merge_request_id=41, iid=1, version_id=i, field="head_commit_sha", sha=sha)
+                              for i, sha in ((80, first), (81, last))])
+            self.assertEqual(missing["counts"], dict(reviews=1, versions=2, unreachable=2, forks=0))
+            fork = row | {"source_project_id": 12}
+            self.assertEqual(check(fork, 1)["unreachable"], missing["unreachable"])
+            # A descendant and an annotated tag both retain their histories.
+            child = git("commit-tree", tree, "-p", first, "-m", "descendant")
+            git("update-ref", "refs/heads/other", child)
+            self.assertEqual(check(row, 1)["unreachable"], missing["unreachable"][1:])
+            git("tag", "-a", "kept", last, "-m", "kept")
+            self.assertEqual(check(row, 0)["unreachable"], [])
+            self.assertEqual(check(fork, 1)["unsupported_fork_inline_history"],
+                             [dict(merge_request_id=41, iid=1, source_project_id=12)])
+            absent = "c" * 40
+            changed = row | {"inline_diffs": [versions[0] | {"start_commit_sha": absent}, versions[1]]}
+            self.assertEqual(check(changed, 1)["unreachable"],
+                             [dict(merge_request_id=41, iid=1, version_id=80, field="start_commit_sha", sha=absent)])
+            check(row | {"inline_diff_ids": [81], "inline_diffs": versions[1:]}, 2)
+            for fields in ({"merge_request_id": 42}, {"project_id": 12}, {"head_commit_sha": "bad"},
+                           {"diff_type": True}, {"stored_externally": True}):
+                with self.subTest(fields=fields):
+                    check(row | {"inline_diffs": [versions[0] | fields, versions[1]]}, 2)
+            # A stale commit-graph can still list a missing parent through its descendant.
+            git("commit-graph", "write", "--reachable")
+            obj = repo / "objects" / first[:2] / first[2:]
+            saved = obj.rename(root / "omitted-commit")
+            check(row, 2)
+            saved.rename(obj)
+            (repo / "shallow").write_text(base + "\n")
+            check(row, 2)
 
     def test_force_push_is_a_rewrite_with_a_lease(self):
         with tempfile.TemporaryDirectory() as work:
