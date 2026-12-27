@@ -94,6 +94,42 @@ fn ancestor_search_is_opt_in_for_both_results_and_totals() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn personal_namespace_web_url_matches_the_user_profile() {
+    fixture(|base, owner, parent, _| {
+        let get = |path: &str| api(base, path, owner, "GET", None, 200);
+        let me = get("/api/v4/user");
+        assert_eq!(me["username"], "owner");
+        let profile = me["web_url"].as_str().unwrap();
+        assert!(profile.ends_with("/owner"));
+
+        let personal = get("/api/v4/namespaces?search=owner");
+        let rows = personal.as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let id = rows[0]["id"].as_i64().unwrap();
+        assert_ne!(id, parent);
+        let by_id = get(&format!("/api/v4/namespaces/{id}"));
+        let by_path = get("/api/v4/namespaces/owner");
+        for ns in [&rows[0], &by_id, &by_path] {
+            assert_eq!(ns["id"], id);
+            assert_eq!(ns["kind"], "user");
+            assert_eq!(ns["path"], "owner");
+            assert_eq!(ns["full_path"], "owner");
+            assert_eq!(ns["web_url"], profile);
+        }
+
+        let group = get(&format!("/api/v4/namespaces/{parent}"));
+        assert_eq!(group["kind"], "group");
+        assert!(
+            group["web_url"]
+                .as_str()
+                .unwrap()
+                .ends_with("/groups/scopedqa123")
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn existence_suggests_only_available_sibling_paths() {
     fixture(|base, owner, parent, _| {
         let check = |path: &str| {
