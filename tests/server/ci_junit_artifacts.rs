@@ -207,17 +207,20 @@ report_only:
         })),
         201,
     );
-    let claim = || {
-        api(
-            "POST",
-            "/jobs/request",
-            None,
-            Some(json!({
-                "token":runner["token"], "system_id":"s_junit_fixture",
-                "info":{"name":"gitlab-runner","version":"19.6.0","platform":"linux","architecture":"amd64"}
-            })),
-            201,
-        )
+    let claim = || -> Value {
+        let payload = json!({
+            "token":runner["token"], "system_id":"s_junit_fixture",
+            "info":{"name":"gitlab-runner","version":"19.6.0","platform":"linux","architecture":"amd64"}
+        });
+        fs::write(&body_path, payload.to_string()).unwrap();
+        wait_for(10, "a pending JUnit job", || {
+            let (status, body) = request(&base, "/api/v4/jobs/request", &["--json", &body_arg]);
+            if status == 204 {
+                return None;
+            }
+            assert_eq!(status, 201);
+            Some(serde_json::from_str(&body).unwrap())
+        })
     };
     let first = claim();
     let second = claim();

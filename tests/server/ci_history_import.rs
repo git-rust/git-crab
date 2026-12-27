@@ -1,4 +1,4 @@
-use super::{Postgres, checked, request, serve};
+use super::{Postgres, checked, request, serve, wait_for};
 use flate2::{Compression, write::GzEncoder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -54,7 +54,12 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     };
     checked(git().args(["init", "-b", "artifact-proof"]));
     fs::write(source_repo.join("child.yml"), "job: {script: echo child}\n").unwrap();
-    checked(git().args(["add", "child.yml"]));
+    fs::write(
+        source_repo.join(".gitlab-ci.yml"),
+        "fresh: {script: echo fresh, variables: {CURRENT_TEST: fresh}}\n",
+    )
+    .unwrap();
+    checked(git().args(["add", "child.yml", ".gitlab-ci.yml"]));
     for message in ["Previous branch tip", "Artifact proof"] {
         checked(git().args([
             "-c",
@@ -71,6 +76,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let sha = sha.trim();
     let before = String::from_utf8(checked(git().args(["rev-parse", "HEAD^"]))).unwrap();
     let before = before.trim();
+    checked(git().args(["branch", "fresh-job", before]));
     // The branch and the annotated tag have the same name but different commits.
     checked(git().args([
         "-c",
@@ -888,18 +894,20 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     );
     // A live status in another project still occupies a globally shared job ID.
     // The target must remain free of live pipelines until its history is imported.
-    let post = |path: &str, data: Value| {
-        let (status, body) = request(&base, path, &["-H", &owner, "--json", &data.to_string()]);
-        assert_eq!(status, 201, "{body}");
+    let post = |base: &str, path: &str, data: Value| {
+        let (status, body) = request(base, path, &["-H", &owner, "--json", &data.to_string()]);
+        assert_eq!(status, 201);
         serde_json::from_str::<Value>(&body).unwrap()
     };
     let other = post(
+        &base,
         "/api/v4/projects",
         json!({"name":"external-checks","initialize_with_readme":true,"default_branch":"main"}),
     );
     let other = format!("/api/v4/projects/{}", other["id"]);
     let head = json_get(&base, &format!("{other}/repository/commits/main"), &owner);
     let external = post(
+        &base,
         &format!("{other}/statuses/{}", head["id"].as_str().unwrap()),
         json!({"state":"success","name":"external-check"}),
     );
@@ -1052,7 +1060,15 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     );
     refused(&mut preserve());
     point_tag(original.trim());
-    checked(&mut preserve());
+    // The child was deleted. Keep a historical snapshot on the tag through restore.
+    write_variables(&json!([{
+        "project_id":93,"partition_id":100,"pipeline_id":81,"sha":before,"variables":variables
+    }]));
+    checked(
+        preserve()
+            .arg("--variables-snapshot")
+            .arg(variable_file.path()),
+    );
     let observe = |base: &str, database: &Postgres| {
         let retention = "SELECT p.keep_latest_artifact,forge_ci_artifacts_released(p.id),
             a.expires_at='2099-01-02T03:04:15Z'::timestamptz
@@ -1073,6 +1089,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         assert!(downloaded == live_trace);
         download(base, &url, &outsider, 404);
         let path = format!("{project}/pipelines/81");
+        assert!(json_get(base, &format!("{path}/variables"), &owner) == variables);
         let run = json_get(base, &path, &reporter_auth);
         assert_eq!(run["iid"], 41);
         assert_eq!(run["tag"], true);
@@ -1137,4 +1154,54 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     );
     let (_app, base) = serve(restored.forge(), &fresh);
     observe(&base, &restored);
+
+    // Only now request new work in the same project, at the same commit as the tag.
+    let pipeline = post(
+        &base,
+        &format!("{project}/pipeline"),
+        json!({"ref":"fresh-job"}),
+    );
+    assert_eq!(pipeline["sha"], before);
+    assert_ne!(pipeline["id"], 81);
+    let jobs = json_get(
+        &base,
+        &format!("{project}/pipelines/{}/jobs", pipeline["id"]),
+        &owner,
+    );
+    assert_eq!(jobs.as_array().unwrap().len(), 1);
+    assert_eq!(jobs[0]["name"], "fresh");
+    let runner = post(
+        &base,
+        "/api/v4/user/runners",
+        json!({"runner_type":"project_type","project_id":93,"run_untagged":true}),
+    );
+    // Inspect the coordinator response without executing the job or logging its credentials.
+    let mut input = tempfile::NamedTempFile::new().unwrap();
+    serde_json::to_writer(
+        &mut input,
+        &json!({"token":runner["token"],"system_id":"s_abcdef123456","info":{
+            "name":"gitlab-runner","version":"19.6.0","platform":"linux","architecture":"amd64"
+        }}),
+    )
+    .unwrap();
+    let body_file = format!("@{}", input.path().display());
+    let job: Value = wait_for(10, "a new CI job", || {
+        let (status, body) = request(&base, "/api/v4/jobs/request", &["--json", &body_file]);
+        if status == 204 {
+            return None;
+        }
+        assert_eq!(status, 201);
+        Some(serde_json::from_str(&body).unwrap())
+    });
+    assert_eq!(job["id"], jobs[0]["id"]);
+    let vars = job["variables"].as_array().unwrap();
+    assert!(
+        vars.iter()
+            .any(|v| v["key"] == "CURRENT_TEST" && v["value"] == "fresh")
+    );
+    assert!(
+        !vars
+            .iter()
+            .any(|v| v["key"] == "HISTORY_TEST" || v["value"] == value)
+    );
 }
