@@ -184,6 +184,8 @@ def main(args):
         executed = re.findall(r"Starting test: ([^\r\n]+)", log)
         report = {"examples": executed, "upstream": PIN, "target": args.label, "runner": "bin/qa Test::Instance::All",
                   "specs": specs, "group_visibility":args.group_visibility, "exit": result.returncode, "rspec": summary}
+        if env.get("QA_BROWSER") in ("chrome", "firefox"):
+            report["browser"] = env["QA_BROWSER"]
         report["mode"] = "upstream_qa_with_preload" if args.preload_user else "upstream_qa"
         try:
             observed = failures.read_bytes() if observer else b""

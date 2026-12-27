@@ -159,7 +159,7 @@ def verify_example(raw, console, code, primary=b""):
             **counts, **categories}
 
 
-def browser(bundle, root, base, user, password, token):
+def browser(bundle, root, base, user, password, token, selected):
     loopback_port(base)
     # QA writes per-run artifacts in its checkout. Keep each side in its own local clone.
     checkout = root / "source"
@@ -175,7 +175,7 @@ def browser(bundle, root, base, user, password, token):
                     created=True)
     require(group["visibility"] == "public" and group["path"] == name)
     qa = checkout / "qa"
-    env.update(GIT_CONFIG_GLOBAL=str(root / ".gitconfig"), GIT_ALLOW_PROTOCOL="file:http",
+    env.update(selected, GIT_CONFIG_GLOBAL=str(root / ".gitconfig"), GIT_ALLOW_PROTOCOL="file:http",
                GITLAB_USERNAME=user, GITLAB_PASSWORD=password, GITLAB_QA_ACCESS_TOKEN=token,
                GITLAB_SANDBOX_NAME=name, QA_NO_ADMIN_ENV="true",
                QA_CREATE_UNIQUE_TEST_USERS="false", WEBDRIVER_HEADLESS="true",
@@ -221,10 +221,12 @@ def candidate(root):
         yield base, token, user, password, token
 
 
-def measure(side, bundle, documents, image, target):
+def measure(side, bundle, documents, image, target, selected):
     base, owner_token, user, password, token = target
     loopback_port(base)
-    row = {"side": side, "expected_uploads": 2, "qa": {"status": "missing"}, "annotated": False}
+    require(selected["QA_BROWSER"] in ("chrome", "firefox"))
+    row = {"side": side, "browser": selected["QA_BROWSER"], "expected_uploads": 2,
+           "qa": {"status": "missing"}, "annotated": False}
     projects = set()
     for _ in range(row["expected_uploads"]):
         try:
@@ -235,7 +237,7 @@ def measure(side, bundle, documents, image, target):
     row["verified_uploads"] = len(projects)
     try:
         with tempfile.TemporaryDirectory(prefix="design-browser-") as work:
-            group, row["qa"] = browser(bundle, Path(work), base, user, password, token)
+            group, row["qa"] = browser(bundle, Path(work), base, user, password, token, selected)
             if row["qa"]["status"] == "passed":
                 annotated(base, token, documents["list"], group)
                 row["annotated"] = True
@@ -256,21 +258,22 @@ def trusted_revision():
 
 
 def exercise():
-    from ce_lab import disposable
+    from ce_lab import disposable, qa_browser
     os.chdir(ROOT)
     os.umask(0o077)
     revision = trusted_revision()
     bundle = Path(os.environ["RUNNER_TEMP"]) / "paired-design"
+    selected = qa_browser(bundle)
     documents, image, ce_revision = prepare(bundle)
     with BINARY.open("rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
     require(re.fullmatch("[a-f0-9]{40}", revision) and re.fullmatch("[a-f0-9]{40}", ce_revision))
     with tempfile.TemporaryDirectory(prefix="design-forge-") as work, candidate(Path(work)) as target:
-        forge = measure("forge", bundle, documents, image, target)
+        forge = measure("forge", bundle, documents, image, target, selected)
     with disposable(peer=True) as private:
         target = (private["FORGE_TEST_CE_URL"], private["QA_TOKEN"], private["QA_PEER_USERNAME"],
                   private["QA_PEER_PASSWORD"], private["QA_PEER_TOKEN"])
-        ce = measure("ce", bundle, documents, image, target)
+        ce = measure("ce", bundle, documents, image, target, selected)
     with BINARY.open("rb") as binary:
         require(hashlib.file_digest(binary, "sha256").hexdigest() == digest)
     require(forge and ce and trusted_revision() == revision)

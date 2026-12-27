@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
+from itertools import product
 
 import ce_native_qa as replay
 from test_qa_report import declarations
@@ -17,7 +18,7 @@ from test_qa_report import declarations
 def results(state=None):
     rows = declarations()
     plan = replay.qa_report.selection(rows)
-    candidate = {"run_id": "123a1", "revision": "b" * 40, "binary_sha256": "c" * 64,
+    candidate = {"browser": "chrome", "run_id": "123a1", "revision": "b" * 40, "binary_sha256": "c" * 64,
                  "ce_revision": replay.PIN, "private": "never-export"}
     report = {"qa_plan": {"declarations": rows, "suites": plan}, "round": "A", "candidate": candidate,
               "rspec_sha256": {}, "results": []}
@@ -41,9 +42,10 @@ def results(state=None):
     return report, qa, schemas
 
 
-def prepare(work, profile, *, ruby="3.4.10", bundler="4.0.19", installed=None):
+def prepare(work, profile, *, ruby="3.4.10", bundler="4.0.19", installed=None,
+            browser=None, missing=None, override=None):
     root = Path(work)
-    for command in ("dirname", "mkdir", "awk", "grep", "cut"):
+    for command in ("dirname", "mkdir", "awk", "grep", "cut", "ln"):
         (root / command).symlink_to(shutil.which(command))
     commands = {
         "git": """case "$*" in
@@ -70,7 +72,13 @@ def prepare(work, profile, *, ruby="3.4.10", bundler="4.0.19", installed=None):
                 esac""",
             "google-chrome": "echo Google Chrome 145.0.0.0",
             "chromedriver": "echo ChromeDriver 145.0.0.1",
+            "firefox": "echo Mozilla Firefox 161.0",
+            "geckodriver": "echo 'geckodriver 0.37.1 (build)'; echo never-export",
         })
+        if missing:
+            del commands[missing]
+        if override:
+            commands.update(override)
         commands["tar"] = 'mkdir ruby-3.4.10; echo "#!/bin/bash" > ruby-3.4.10/configure; chmod +x ruby-3.4.10/configure'
         (root / "chmod").symlink_to(shutil.which("chmod"))
     for name, script in commands.items():
@@ -84,6 +92,8 @@ def prepare(work, profile, *, ruby="3.4.10", bundler="4.0.19", installed=None):
     shutil.copyfile(Path(__file__).with_name(script.name), script)
     env = {"PATH": work, "RUNNER_TEMP": work, "GITHUB_SHA": replay.PIN, "GITHUB_REF": "refs/heads/main",
            "GITHUB_EVENT_NAME": "workflow_dispatch", "RUBY": ruby, "BUNDLER": bundler}
+    if browser is not None:
+        env["QA_BROWSER"] = browser
     env["ACTUAL_BUNDLER"] = installed or ""
     return subprocess.run(["/bin/bash", script, profile], env=env, capture_output=True, text=True)
 
@@ -91,20 +101,24 @@ def prepare(work, profile, *, ruby="3.4.10", bundler="4.0.19", installed=None):
 class BrowserReset(unittest.TestCase):
     def test_probe_is_private_and_requires_a_completed_reset(self):
         probe = Path(__file__).resolve().with_name("check-ce-qa-browser.sh")
-        for profile in ("native", "design"):
+        browsers = (("chrome", "chromedriver"), ("firefox", "geckodriver"))
+        for profile, (browser, driver) in product(("native", "design"), browsers):
             for status, marker, expected in (
                 (0, "passed", "passed"), (0, "", "failed"), (0, "unexpected", "failed"),
                 (42, "invalid-argument", "invalid-argument"), (42, "", "failed"),
                 (124, "", "timeout"), (1, "passed", "failed"),
             ):
-                with self.subTest(profile=profile, status=status, marker=marker), tempfile.TemporaryDirectory() as work:
+                with self.subTest(profile=profile, browser=browser, status=status, marker=marker), tempfile.TemporaryDirectory() as work:
                     root = Path(work, "paired-" + profile)
                     qa = root / "source/qa"
                     qa.mkdir(parents=True)
+                    (root / driver).symlink_to(shutil.which("true"))
                     bundle = root / "ruby/bin/bundle"
                     bundle.parent.mkdir(parents=True)
                     bundle.write_text(f"""#!/bin/bash
 set -eu
+key=SE_{driver.upper()}
+[[ $QA_BROWSER == "{browser}" && ${{!key}} == "{root}/{driver}" ]]
 [[ $PWD == "{qa}" && $BUNDLE_GEMFILE == "$PWD/Gemfile" && $BUNDLE_PATH == "{root}/gems" ]]
 [[ $BUNDLE_FROZEN == true && $SE_OFFLINE == true && $SE_AVOID_STATS == true && $WEBDRIVER_HEADLESS == true ]]
 [[ $HOME == "$TMPDIR" && -d $HOME && -z ${{QA_TOKEN:-}}${{QA_REMOTE_GRID:-}}${{CI:-}} ]]
@@ -117,12 +131,72 @@ exit {status}
 """)
                     bundle.chmod(0o700)
                     env = dict(PATH=os.environ["PATH"], RUNNER_TEMP=work, QA_TOKEN="never-export",
-                               QA_REMOTE_GRID="never-export", CI="true")
+                               QA_BROWSER=browser, QA_REMOTE_GRID="never-export", CI="true")
                     result = subprocess.run(["bash", probe, profile], env=env, capture_output=True, text=True)
-                    self.assertEqual(result.stdout, f"Capybara reset: {expected}\n")
+                    self.assertEqual(result.stdout, f"Checking Capybara reset with {browser}\nCapybara reset: {expected}\n")
                     self.assertEqual(result.stderr, "")
                     self.assertEqual(result.returncode, int(expected != "passed"))
                     self.assertFalse(Path((root / "scratch").read_text().strip()).exists())
+
+    def test_only_the_requested_local_driver_is_accepted(self):
+        for profile in ("native", "design"):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as work:
+                result = prepare(work, profile, installed="4.0.19", browser="firefox")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Firefox 161.0, geckodriver 0.37.1", result.stdout)
+                self.assertNotIn("never-export", result.stdout + result.stderr)
+                bundle = Path(work, "paired-" + profile)
+                with patch.dict(os.environ, {"QA_BROWSER": "firefox"}):
+                    self.assertEqual(replay.qa_browser(bundle),
+                                     {"QA_BROWSER": "firefox", "SE_GECKODRIVER": str(bundle / "geckodriver")})
+                for other in ("chrome", "", "never-export"):
+                    with patch.dict(os.environ, {"QA_BROWSER": other}), self.assertRaises(ValueError):
+                        replay.qa_browser(bundle)
+
+    def test_missing_driver_or_unknown_selection_does_not_fall_back(self):
+        for browser, missing in (("firefox", "geckodriver"), ("firefox", "firefox"), ("chrome", "chromedriver"),
+                                 ("never-export", None), ("", None)):
+            with self.subTest(browser=browser, missing=missing), tempfile.TemporaryDirectory() as work:
+                result = prepare(work, "native", installed="4.0.19", browser=browser, missing=missing)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("never-export", result.stdout + result.stderr)
+                if missing is None:
+                    self.assertFalse(Path(work, "requests").exists())
+                probe = Path(__file__).with_name("check-ce-qa-browser.sh")
+                env = {"PATH": os.environ["PATH"], "RUNNER_TEMP": work, "QA_BROWSER": browser}
+                blocked = subprocess.run(["bash", probe, "native"], env=env, capture_output=True, text=True)
+                self.assertNotEqual(blocked.returncode, 0)
+                self.assertNotIn("never-export", blocked.stdout + blocked.stderr)
+
+    def test_misidentified_browsers_and_drivers_are_rejected(self):
+        for browser, name, version in (
+            ("chrome", "google-chrome", "Mozilla Firefox 145.0.0.0"),
+            ("chrome", "chromedriver", "geckodriver 145.0.0.1"),
+            ("chrome", "chromedriver", "ChromeDriver 146.0.0.1"),
+            ("firefox", "firefox", "Google Chrome 161.0.0.0"),
+            ("firefox", "geckodriver", "ChromeDriver 161.0.0.1"),
+        ):
+            with self.subTest(browser=browser, name=name), tempfile.TemporaryDirectory() as work:
+                result = prepare(work, "native", installed="4.0.19", browser=browser,
+                                 override={name: "echo " + version})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(version, result.stdout + result.stderr)
+
+    def test_native_sides_reject_mixed_or_missing_browser_evidence(self):
+        for target, base in (("ce", "http://127.0.0.1:18765"), ("forge", None)):
+            report = {"qa_plan": {"suites": {"browser": ["id"]}}, "candidate": {"browser": "firefox"}}
+            env = {"QA_BROWSER": "firefox", "QA_TOKEN": "fixture", "GITLAB_PASSWORD": "fixture"}
+            for observed in ("firefox", "chrome", None):
+                record = {"browser": observed, "rspec_json_sha256": "a" * 64}
+                with self.subTest(target=target, observed=observed), \
+                        patch.object(replay.paired, "target_checks", return_value=({"id": "passed"}, {})), \
+                        patch.object(replay.paired, "read_json", return_value=record):
+                    args = (target, Path("."), None, env, report, "fixture", base)
+                    if observed == "firefox":
+                        self.assertEqual(replay.measure(*args), ({"id": "passed"}, {}))
+                    else:
+                        with self.assertRaises(ValueError):
+                            replay.measure(*args)
 
 
 class NativeReplay(unittest.TestCase):
@@ -215,7 +289,7 @@ class NativeReplay(unittest.TestCase):
         self.assertEqual(identity, {
             "stage": "qa.candidate", "round": "A", "paired_qa": 8,
             "candidate": {"revision": "b" * 40, "binary_sha256": "c" * 64,
-                          "ce_revision": replay.PIN, "run_id": "123a2"},
+                          "ce_revision": replay.PIN, "run_id": "123a2", "browser": "chrome"},
         })
         saved = json.loads(summary.getvalue().split("```json\n")[1].split("```")[0])
         self.assertEqual(identity["candidate"], saved["candidate"])
@@ -223,7 +297,7 @@ class NativeReplay(unittest.TestCase):
                                   "remaining_qa": 360, "paired_schemas": 13})
 
     def test_invalid_candidate_never_reaches_the_job_log_or_summary(self):
-        for field in ("binary_sha256", "revision", "ce_revision", "run_id"):
+        for field in ("binary_sha256", "revision", "ce_revision", "run_id", "browser"):
             data = results()
             data[0]["candidate"][field] = "never-export"
             summary = StringIO()

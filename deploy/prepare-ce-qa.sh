@@ -6,6 +6,12 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 [[ $# == 1 && ( $1 == native || $1 == design ) ]]
 [[ $RUNNER_TEMP == /* && $GITHUB_REF == refs/heads/main && $GITHUB_EVENT_NAME == workflow_dispatch ]]
 [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain) ]]
+browser=${QA_BROWSER-chrome}
+case $browser in
+    chrome) driver=chromedriver; directory=${CHROMEWEBDRIVER:-} ;;
+    firefox) driver=geckodriver; directory=${GECKOWEBDRIVER:-} ;;
+    *) exit 1 ;;
+esac
 root=$RUNNER_TEMP/paired-$1
 mkdir -m 700 "$root"
 pin=1d622aeef067af01274e9569ac3760c8c15c7e1d
@@ -69,13 +75,27 @@ if [[ $installed_bundler != "$bundler" ]]; then
     exit 1
 fi
 [[ -z $(git status --porcelain --untracked-files=no) ]]
-# Use the hosted runner's Chrome and ChromeDriver. Never let Selenium
-# download a driver after any disposable credentials have been created.
-if ! command -v chromedriver >/dev/null && [[ -x ${CHROMEWEBDRIVER:-}/chromedriver ]]; then
-    ln -s "$CHROMEWEBDRIVER/chromedriver" "$root/ruby/bin/chromedriver"
+# Bind the selected preinstalled driver to this profile. An explicit service
+# path keeps Selenium Manager out of discovery and prevents driver downloads.
+path=$(type -P "$driver" || true)
+if [[ -z $path && $directory == /* ]]; then path=$directory/$driver; fi
+[[ $path == /* && -f $path && -x $path ]]
+ln -s "$path" "$root/$driver"
+if [[ $browser == chrome ]]; then
+    info=$(google-chrome --version 2>/dev/null)
+    [[ $info =~ ^Google\ Chrome\ ([0-9]+(\.[0-9]+){3})[[:space:]]*$ ]]
+    chrome=${BASH_REMATCH[1]}
+    info=$("$root/$driver" --version 2>/dev/null)
+    [[ $info =~ ^ChromeDriver\ ([0-9]+(\.[0-9]+){3})([[:space:]]|$) ]]
+    version=${BASH_REMATCH[1]}
+    [[ ${chrome%%.*} == "${version%%.*}" ]]
+    printf 'Ruby %s, Bundler %s, Chrome %s, ChromeDriver %s\n' "$ruby_version" "$bundler" "$chrome" "$version"
+else
+    firefox=$(firefox --version 2>/dev/null)
+    [[ $firefox =~ ^Mozilla\ Firefox\ ([0-9]+(\.[0-9]+){1,3})$ ]]
+    version=${BASH_REMATCH[1]}
+    gecko=$("$root/$driver" --version 2>/dev/null)
+    [[ $gecko =~ ^geckodriver\ ([0-9]+\.[0-9]+\.[0-9]+)([[:space:]]|$) ]]
+    printf 'Ruby %s, Bundler %s, Firefox %s, geckodriver %s\n' "$ruby_version" "$bundler" "$version" "${BASH_REMATCH[1]}"
 fi
-chrome=$(google-chrome --version | grep -oE '[0-9]+(\.[0-9]+){3}')
-driver=$(chromedriver --version | grep -oE '^[^ ]+ [0-9]+(\.[0-9]+){3}' | cut -d' ' -f2)
-[[ ${chrome%%.*} == "${driver%%.*}" ]]
-printf 'Ruby %s, Bundler %s, Chrome %s, ChromeDriver %s\n' "$ruby_version" "$bundler" "$chrome" "$driver"
 sha256sum Gemfile.lock
