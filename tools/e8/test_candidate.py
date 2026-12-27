@@ -1,6 +1,9 @@
 """Small synthetic contracts exercise the decision without a live exchange."""
+from contextlib import redirect_stdout
 from copy import deepcopy
 import hashlib
+import io
+from itertools import product
 import json
 import runpy
 import subprocess
@@ -11,6 +14,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import candidate
+import registry_checkpoint as registry
+import test_capacity
 
 
 def access_evidence(bound):
@@ -78,9 +83,10 @@ class Evidence(unittest.TestCase):
     def admit(self, now=3):
         return candidate.check_identity(self.raw, self.receipt, now)
 
-    def verdict(self):
-        return candidate.summary(self.report, self.admit(), self.rows, self.rows, self.recovery,
-                                 self.receipt["effective_access"])
+    def verdict(self, measured=None):
+        actual = self.rows if measured is None else measured
+        return candidate.summary(self.report, self.admit(), self.rows, actual, self.recovery,
+                                 self.receipt["effective_access"], capacity_status="within_profile")
 
     def test_matched(self):
         result = self.verdict()
@@ -93,8 +99,11 @@ class Evidence(unittest.TestCase):
         self.assertNotIn(candidate.digest(["forge_to_ce", 0]), json.dumps(result))
 
     def test_no_credit_for_legacy_receipt_or_unmeasured_target(self):
-        self.assertEqual(candidate.summary(self.report, self.bound, self.rows, self.rows,
-                                           access=self.receipt["effective_access"])["verdict"], "NO-GO")
+        self.assertEqual(self.verdict()["verdict"], "GO")
+        legacy = candidate.summary(self.report, self.bound, self.rows, self.rows,
+                                   access=self.receipt["effective_access"], capacity_status="within_profile")
+        self.assertFalse(legacy["checks"]["recovery"])
+        self.assertEqual(legacy["verdict"], "NO-GO")
         for target, expected in ((None, "open"), (9, "missed")):
             self.recovery["target_ms"] = target
             result = self.verdict()
@@ -131,26 +140,49 @@ class Evidence(unittest.TestCase):
         with patch.dict(exchange, {"round_b": "interrupted"}):
             self.assertEqual(self.verdict()["verdict"], "NO-GO")
 
-    def test_driver_error_cannot_disappear_or_accompany_a_success(self):
-        self.raw["error"] = "driver-step"
-        self.receipt["input_sha256"] = candidate.digest(self.raw)
-        with self.assertRaises(ValueError):
+    def test_missing_registry_layer_blocks_an_otherwise_passing_recovery(self):
+        self.attach_capacity()
+        identity = registry.Identity("lab", "freeze", "metadata", "blobs", "filesystem")
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / "checkpoint"
+            approved = registry.fixture(root, identity, "owner/demo")
+            self.assertEqual(registry.check(root, identity, approved)["unique_layers"], 1)
+            self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+            tag = registry.load(root / "metadata.json")["distribution"]["tags"]["latest"]
+            manifest = registry.load(registry.blob(root, tag))
+            registry.blob(root, manifest["layers"][0]["digest"]).unlink()
+            with self.assertRaisesRegex(registry.Blocked, "missing_blob") as blocked:
+                registry.restore(root, identity, approved, Path(work) / "restored")
+
+        # Bind the driver failure to both receipts. No stale digest or budget
+        # miss should be responsible for rejecting this candidate.
+        self.raw["error"] = str(blocked.exception)
+        self.bind_input()
+        with self.assertRaisesRegex(ValueError, "inconsistent evaluator output"):
             self.evaluate_receipt()
         self.report["error"] = self.raw["error"]
         result = self.evaluate_receipt()
         self.assertEqual(result["verdict"], "NO-GO")
-        self.assertNotIn("driver-step", json.dumps(result))
+        self.assertFalse(result["checks"]["recovery"])
+        self.assertEqual(result["capacity"], "unverified")
+        self.assertTrue(result["checks"]["resource_budgets"])
+        self.assertNotIn("missing_blob", json.dumps(result))
 
     def test_both_rollbacks_preserve_every_acknowledgment(self):
-        for phase in ("before_writes", "after_writes"):
-            for direction in ("ce_to_forge", "forge_to_ce"):
-                for key in ("accepted", "recovered", "rolled_back"):
-                    with self.subTest(phase=phase, direction=direction, key=key):
-                        broken = deepcopy(self.recovery)
-                        broken[phase]["acknowledgments"][direction][key].pop()
-                        result = candidate.summary(self.report, self.bound, self.rows, self.rows, broken,
-                                                   self.receipt["effective_access"])
+        self.attach_capacity()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        for phase, direction in product(("before_writes", "after_writes"), ("ce_to_forge", "forge_to_ce")):
+            ledger = self.recovery[phase]["acknowledgments"][direction]
+            for key in ("accepted", "recovered", "rolled_back"):
+                ids = ledger[key]
+                for change, entries in (("loss", ids[:-1]), ("duplicate", ids + ids[-1:])):
+                    with (self.subTest(phase=phase, direction=direction, key=key, change=change),
+                          patch.dict(ledger, {key: entries})):
+                        result = self.evaluate_receipt()
+                        self.assertFalse(result["checks"]["recovery"])
                         self.assertEqual(result["verdict"], "NO-GO")
+
+    def test_post_write_rollback_includes_prior_and_new_writes(self):
         # Even a self-consistent trial must retain the old writes and prove a new one.
         trial = self.recovery["after_writes"]["acknowledgments"]["ce_to_forge"]
         for values in trial.values():
@@ -177,9 +209,109 @@ class Evidence(unittest.TestCase):
                     self.assertEqual(self.verdict()["verdict"], "NO-GO")
 
     def test_budget_miss_or_skipped_round_overrules_a_pass_bit(self):
-        for change in ({"misses": ["A.ci"]}, {"skipped": True}):
-            self.report["budgets"]["A"] = {"passed": True, "misses": [], **change}
-            self.assertEqual(self.verdict()["verdict"], "NO-GO")
+        self.assertEqual(self.verdict()["verdict"], "GO")
+        for label in "AB":
+            for change in ({"misses": [f"{label}.ci"]}, {"skipped": True}):
+                with self.subTest(label=label, change=change), patch.dict(self.report["budgets"][label], change):
+                    self.assertEqual(self.verdict()["verdict"], "NO-GO")
+
+    def bind_input(self):
+        data = (json.dumps(self.raw, indent=2) + "\n").encode()
+        self.receipt["input_sha256"] = candidate.digest(self.raw)
+        self.receipt["capacity"]["input_sha256"] = hashlib.sha256(data).hexdigest()
+
+    def attach_capacity(self):
+        # Use the capacity suite's full synthetic channels, including the raw
+        # queue and Registry samples. The evaluator itself stays mocked.
+        measured, observations = test_capacity.fixture()
+        measured.update(run_id=self.raw["run_id"], exchange=self.raw["exchange"])
+        measured["environment"]["forge"].update(self.raw["environment"]["forge"])
+        client = test_capacity.client_input(measured)
+        for key in "AB":
+            self.raw["rounds"][key].update(client["rounds"][key])
+        self.raw["environment"] = measured["environment"]
+        self.report.update(rounds=measured["rounds"], environment=deepcopy(self.raw["environment"]))
+        self.bound = candidate.identity(self.raw)
+        self.receipt.update(candidate=self.bound, effective_access=access_evidence(self.bound))
+        observations.update(candidate={k: self.bound[k] for k in ("run_id", "revision", "binary_sha256")},
+                            target_ms=self.recovery["target_ms"], initial_copy_ms=self.recovery["initial_copy_ms"],
+                            **deepcopy(self.recovery["after_writes"]))
+        self.receipt["capacity"] = observations
+        self.bind_input()
+        return observations
+
+    def test_clean_budget_flags_cannot_replace_supplemental_observations(self):
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        self.receipt["capacity"] = {"status": "within_profile"}
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        record = self.attach_capacity()
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "GO")
+        self.assertEqual(result["capacity"], "within_profile")
+        self.assertNotIn("synthetic NVMe", json.dumps(result))
+        with self.assertRaisesRegex(ValueError, "unverified transfer"):
+            candidate.capacity.assess(self.report, record, record["input_sha256"])
+        for section, changes in [
+            (record["acknowledgments"], {"ce_to_forge": record["acknowledgments"]["forge_to_ce"]}),
+            (record, {"input_sha256": "a" * 64}), (record, {"profile_sha256": "f" * 64}),
+            (record, {"initial_copy_ms": 1}), (record, {"target_ms": 1000}), (record, {"rollback_ms": 1}),
+            (record["rounds"]["A"]["idle"]["cgroup"], {"lost_samples": 1}),
+            (record["rounds"]["B"]["load"]["cgroup"], {"oom_kill": 1}),
+            (record["rounds"]["B"]["load"]["database"]["forge"], {"lost_samples": 1}),
+            (record["rounds"], {"B": None}),
+            (self.report["transfer_modes"], {"ce_to_forge": "converted", "forge_to_ce": "converted"}),
+        ]:
+            with self.subTest(change=changes), patch.dict(section, changes):
+                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+
+    def test_replacing_the_restored_round_with_the_first_cannot_hide_a_failure(self):
+        record = self.attach_capacity()
+        rounds = record["rounds"]
+        for label, windows in rounds.items():
+            for name, window in windows.items():
+                window.update(round=label, window=name)
+        record["windows_sha256"] = candidate.capacity.windows_digest(record["input_sha256"], rounds)
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        clean = deepcopy(rounds["B"]["load"])
+        rounds["B"]["load"]["cgroup"]["oom_kill"] = 1
+        record["windows_sha256"] = candidate.capacity.windows_digest(record["input_sha256"], rounds)
+        self.assertEqual(self.evaluate_receipt()["capacity"], "failed")
+        with patch.dict(rounds["B"], load=clean):
+            self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        with patch.dict(record, windows_sha256=None):
+            self.assertEqual(self.evaluate_receipt()["capacity"], "unverified")
+        rounds["B"] = deepcopy(rounds["A"])
+        result = self.evaluate_receipt()
+        self.assertEqual(result["capacity"], "unverified")
+        self.assertEqual(result["verdict"], "NO-GO")
+
+    def test_independent_ledger_order_does_not_change_the_decision(self):
+        record = self.attach_capacity()
+        after = record["acknowledgments"]["ce_to_forge"]
+        for key in ("accepted", "recovered", "rolled_back"):
+            after[key].reverse()
+            self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        after["rolled_back"].append(after["rolled_back"][0])
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        after["rolled_back"].pop()
+        for values in after.values():
+            values[0] = "0" * 64
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+
+    def test_changed_raw_queue_needs_independent_verification(self):
+        self.attach_capacity()
+        rows = self.raw["rounds"]["B"]["raw"]["forge"]["load"]
+        next(row for row in rows if row["op"] == "ci.pipeline")["queue_ms"] = 99
+        self.bind_input()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+
+    def test_regression_in_one_round_blocks_the_full_decision(self):
+        self.attach_capacity()
+        self.report["rounds"]["B"]["load"]["forge"]["git.https.clone"]["p95_ms"] = 12
+        result = self.evaluate_receipt()
+        self.assertTrue(result["checks"]["resource_budgets"])
+        self.assertEqual(result["capacity"], "failed")
+        self.assertEqual(result["verdict"], "NO-GO")
 
     def evaluate_receipt(self, times=(3, 3), access_log=None):
         with tempfile.TemporaryDirectory() as tmp:
@@ -199,6 +331,7 @@ class Evidence(unittest.TestCase):
                                           access_log=access_log)
 
     def test_evaluator_receives_exact_bytes_and_cannot_replace_a_run(self):
+        self.attach_capacity()
         result = self.evaluate_receipt()
         self.assertEqual(result["verdict"], "GO")
         self.assertEqual(result["input_sha256"], self.receipt["input_sha256"])
@@ -230,6 +363,7 @@ class Evidence(unittest.TestCase):
         return path
 
     def test_access_log_accepts_the_pinned_driver_output_only(self):
+        self.attach_capacity()
         path = self.workflow(timestamp="2026-12-26T21:24:00.1234567Z ")
         verdict = self.evaluate_receipt(access_log=path)
         self.assertEqual(verdict["verdict"], "GO")
@@ -245,6 +379,7 @@ class Evidence(unittest.TestCase):
                 self.evaluate_receipt(access_log=self.workflow({field: value}))
 
     def test_downloaded_access_step_keeps_runner_markers_and_exact_bytes(self):
+        self.attach_capacity()
         path = self.workflow()
         lines = ["##[group]Run export PATH=...", "\x1b[36;1mpython3 -B deploy/ce_access.py\x1b[0m",
                  "shell: /usr/bin/bash -e {0}", "env:", "  LAB_ENVIRONMENT: github-hosted", "##[endgroup]",
@@ -271,24 +406,37 @@ class Evidence(unittest.TestCase):
             self.evaluate_receipt(access_log=path)
 
     def test_requires_access_from_all_three_phases_on_the_same_candidate(self):
+        self.attach_capacity()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+
+        def check_rejection():
+            result = self.evaluate_receipt()
+            self.assertEqual(result["capacity"], "within_profile")
+            self.assertFalse(result["checks"]["effective_access"])
+            self.assertEqual(result["verdict"], "NO-GO")
+
         complete = self.receipt.pop("effective_access")
-        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        with self.subTest(missing="effective_access"):
+            check_rejection()
         for key in ("run_id", "revision", "binary_sha256", "fixtures_sha256", "clients_sha256", "ce_revision"):
             with self.subTest(key=key):
                 evidence = deepcopy(complete)
                 self.receipt["effective_access"] = evidence
                 evidence["candidate"][key] = "other"
-                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+                check_rejection()
         for phase in ("source", "converted", "restored"):
-            with self.subTest(phase=phase):
-                evidence = deepcopy(complete)
-                self.receipt["effective_access"] = evidence
-                evidence[phase]["observations"].pop()
-                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
-                del evidence[phase]
-                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+            evidence = deepcopy(complete)
+            self.receipt["effective_access"] = evidence
+            evidence[phase]["observations"].pop()
+            with self.subTest(phase=phase, missing="observation"):
+                check_rejection()
+            del evidence[phase]
+            with self.subTest(phase=phase, missing="phase"):
+                check_rejection()
 
     def test_recomputes_revocation_without_publishing_private_observations(self):
+        self.attach_capacity()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
         rows = self.receipt["effective_access"]["restored"]["observations"]
         row = next(r for r in rows if r["action"] == "revoked_token")
         row.update(actual="allow", status=200, representation="object", effect="visible")
@@ -303,6 +451,8 @@ class Evidence(unittest.TestCase):
         self.assertNotIn("private-note", json.dumps(result))
 
     def test_access_drift_is_counted_separately_from_a_changed_grant(self):
+        self.attach_capacity()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
         rows = self.receipt["effective_access"]["converted"]["observations"]
         outsider = next(r for r in rows if r["actor"] == "outsider" and r["transport"] == "graphql")
         outsider.update(status=200, representation="masked")
@@ -315,10 +465,12 @@ class Evidence(unittest.TestCase):
         member = next(r for r in rows if r["role"] == "inherited_reporter")
         member.update(actual="deny", status=403, representation="denied", effect="hidden")
         result = self.evaluate_receipt()
+        self.assertFalse(result["checks"]["effective_access"])
         self.assertEqual(result["verdict"], "NO-GO")
         self.assertEqual(result["effective_access"]["lost_permissions"], 1)
 
     def test_public_blockers_prevent_approval_and_do_not_echo_private_text(self):
+        self.attach_capacity()
         self.receipt["blocking_issues"] = [55, 53]
         self.receipt["notes"] = "private-note"
         result = self.evaluate_receipt()
@@ -334,15 +486,16 @@ class Evidence(unittest.TestCase):
                 self.evaluate_receipt()
 
     def test_candidate_reports_a_skipped_qa_suite_separately_from_passing_rest(self):
-        qa = ("qa", "private-case", "covered", "skipped", "scenario", "owner", 200, "client")
-        rows = [*self.rows, qa]
-        result = candidate.summary(self.report, self.bound, rows, rows, self.recovery,
-                                   self.receipt["effective_access"])
-        self.assertEqual(result["verdict"], "NO-GO")
-        self.assertEqual(result["families"]["qa"]["B"]["skipped"], 1)
-        self.assertEqual(result["families"]["qa"]["A"]["covered"], 1)
-        self.assertEqual(result["families"]["rest"]["B"]["covered"], 1)
-        self.assertNotIn("private-case", json.dumps(result))
+        qa = ("qa", "private-case", "covered", "covered", "scenario", "owner", 200, "client")
+        self.rows.append(qa)
+        self.assertEqual(self.verdict()["verdict"], "GO")
+        for status in ("skipped", "missing"):
+            result = self.verdict([self.rows[0], (*qa[:3], status, *qa[4:])])
+            self.assertEqual(result["verdict"], "NO-GO")
+            self.assertEqual(result["families"]["qa"]["B"][status], 1)
+            self.assertEqual(result["families"]["qa"]["A"]["covered"], 1)
+            self.assertEqual(result["families"]["rest"]["B"]["covered"], 1)
+            self.assertNotIn("private-case", json.dumps(result))
 
     def test_stale_or_future(self):
         for now in (1, 4):
@@ -350,10 +503,24 @@ class Evidence(unittest.TestCase):
                 self.admit(now)
 
     def test_wrong_build(self):
-        self.raw["environment"]["forge"]["sha256"] = "0" * 64
-        self.receipt["input_sha256"] = candidate.digest(self.raw)
-        with self.assertRaises(ValueError):
-            self.admit()
+        self.attach_capacity()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        self.receipt["candidate"] = self.bound | {"binary_sha256": "0" * 64}
+        with self.assertRaisesRegex(ValueError, "unexpected build"):
+            self.evaluate_receipt()
+        # A stale approval must fail before invoking the evaluator. Exercise
+        # the CLI's fail-closed output with the same unexpired receipt.
+        with tempfile.TemporaryDirectory() as work:
+            source, receipt = (Path(work) / name for name in ("source", "receipt"))
+            source.write_text(json.dumps(self.raw, indent=2) + "\n")
+            receipt.write_text(json.dumps(self.receipt))
+            cli = Path(__file__).with_name("contract-report.py")
+            args = [str(cli), "--candidate", str(receipt), "--evaluator", __file__, str(source)]
+            with patch.object(sys, "argv", args), patch("candidate.time.time", return_value=3), \
+                    patch("candidate.subprocess.run") as run, redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(runpy.run_path(str(cli))["main"](), 2)
+            run.assert_not_called()
+            self.assertEqual(json.loads(output.getvalue())["verdict"], "NO-GO")
 
     def test_only_one_round(self):
         del self.raw["rounds"]["B"]
@@ -388,11 +555,11 @@ class Evidence(unittest.TestCase):
                 candidate.summary(self.report, self.bound, self.rows, rows)
 
     def test_no_credit_for_skips_or_one_sided_results(self):
+        self.assertEqual(self.verdict()["verdict"], "GO")
         for status in ("skipped", "failed", "missing"):
             row = self.rows[0]
             actual = [(*row[:3], status, *row[4:])]
-            result = candidate.summary(self.report, self.bound, self.rows, actual, self.recovery,
-                                       self.receipt["effective_access"])
+            result = self.verdict(actual)
             self.assertEqual(result["verdict"], "NO-GO")
 
     def test_conversion_is_distinct_from_direct_boot(self):

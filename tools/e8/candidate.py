@@ -111,7 +111,31 @@ def effective_access(bound, evidence):
     }
 
 
-def summary(report, bound, planned, measured, rollback=None, access=None):
+def direct_capacity(raw, report, receipt, source_sha):
+    """Recompute the direct pair's resource checks without disclosing host data."""
+    try:
+        record = receipt["capacity"]
+        rollback = receipt["recovery"]
+        # Capacity observations and the decision must cover the same post-write trial.
+        for key in ("initial_copy_ms", "target_ms"):
+            if record[key] != rollback[key]:
+                return "unverified"
+        trial = rollback["after_writes"]
+        if record["rollback_ms"] != trial["rollback_ms"]:
+            return "unverified"
+        # Both recovery validators reject duplicate and missing writes independently.
+        # The two observers can read those writes back in different orders.
+        for direction in capacity.DIRECTIONS:
+            expected = trial["acknowledgments"][direction]
+            observed = record["acknowledgments"][direction]
+            if set(expected["accepted"]) != set(observed["accepted"]):
+                return "unverified"
+        return capacity.assess_input(raw, report, record, source_sha, direct=True)["status"]
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):
+        return "unverified"
+
+
+def summary(report, bound, planned, measured, rollback=None, access=None, *, capacity_status="unverified"):
     # The catalog comes independently from the compiled evaluator. Require every
     # ID, including any result that is absent from both observed rounds.
     def index(rows):
@@ -146,15 +170,17 @@ def summary(report, bound, planned, measured, rollback=None, access=None):
         "recovery": timing["downtime"] == "met",
         "effective_access": decisions["candidate_passed"],
         "functional_parity": parity,
+        "capacity": capacity_status == "within_profile",
         "resource_budgets": all(report["budgets"][k]["passed"] is True
                                 and report["budgets"][k].get("skipped", False) is False
                                 and report["budgets"][k]["misses"] == [] for k in ROUNDS),
     }
     # Even successful conversions do not certify a direct database swap.
     passed = (report["passed"] is True and not report["failures"] and checks["direct_boot"]
-              and checks["recovery"] and checks["effective_access"] and parity and checks["resource_budgets"])
+              and checks["recovery"] and checks["effective_access"] and parity
+              and checks["resource_budgets"] and checks["capacity"])
     return {"version": 1, "candidate": bound, "scope": "full CE replacement", "checks": checks,
-            "recovery": timing, "effective_access": decisions,
+            "recovery": timing, "effective_access": decisions, "capacity": capacity_status,
             "contracts": len(planned), "rounds": counts, "capability_gaps": gaps,
             "families": {name: round_counts(rows) for name, rows in families.items()},
             "verdict": "GO" if passed else "NO-GO"}
@@ -219,7 +245,8 @@ def evaluate(source, record, evaluator, rows, ids, *, access_log=None):
     if access_log is not None:
         access, capture = access_from_log(access_log, bound, access)
     verdict = summary(report, bound, list(rows(planned["coverage"], ids)),
-                      list(rows(report["coverage"], ids)), receipt.get("recovery"), access)
+                      list(rows(report["coverage"], ids)), receipt.get("recovery"), access,
+                      capacity_status=direct_capacity(raw, report, receipt, hashlib.sha256(data).hexdigest()))
     if access_log is not None:
         totals = verdict["effective_access"].copy()
         totals["phases"] = totals.pop("phase_count")
