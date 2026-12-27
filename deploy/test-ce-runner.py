@@ -223,17 +223,32 @@ class Gate(unittest.TestCase):
 
     def test_ce_only_allows_the_assigned_loopback_receiver(self):
         cid = "a" * 64
-        with patch.object(lab, "run") as call:
+        with patch.object(lab, "run", return_value="LAB_CACHE_SECONDS=60\n") as call, patch("time.sleep") as sleep:
             for origin in ("http://example.invalid:12345", BASE + "/redirect",
                            "http://127.0.0.1:65536", "http://127.0.0.1:0"):
                 with self.assertRaises(ValueError):
                     lab.allow_receiver(cid, origin)
             call.assert_not_called()
+            sleep.assert_not_called()
             lab.allow_receiver(cid, BASE)
             call.assert_called_once()
+            sleep.assert_called_once_with(61)
             self.assertIn("LAB_RECEIVER=127.0.0.1:12345", call.call_args.args)
             self.assertIn(b"outbound_local_requests_whitelist: [ENV.fetch('LAB_RECEIVER')]",
                           call.call_args.kwargs["data"])
+
+    def test_receiver_wait_uses_one_bounded_ce_cache_interval(self):
+        for value in ("", "-1", "0", "30.5", "121", "1\nLAB_CACHE_SECONDS=1", "other", "7", "120"):
+            with self.subTest(value=value), patch.object(lab, "run", return_value="LAB_CACHE_SECONDS=" + value + "\n"), \
+                    patch("time.sleep") as sleep, patch("builtins.print") as output:
+                if value in ("7", "120"):
+                    lab.allow_receiver("c" * 64, BASE)
+                    sleep.assert_called_once_with(int(value) + 1)
+                else:
+                    with self.assertRaises(ValueError):
+                        lab.allow_receiver("c" * 64, BASE)
+                    sleep.assert_not_called()
+                output.assert_not_called()
 
     def test_requires_hosted_main_and_one_native_regression(self):
         valid = {"GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
