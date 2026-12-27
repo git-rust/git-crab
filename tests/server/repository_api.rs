@@ -282,6 +282,19 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
         &info,
         [&owner, &reader, &outsider],
     );
+    let blame = format!("{repo}/files/README.md/blame?ref=main");
+    let range = |start| format!("{blame}&range%5Bstart%5D={start}&range%5Bend%5D=1");
+    assert_eq!(
+        get(&base, &range(1), &reader)[0]["lines"],
+        json!(["hello from Rust"])
+    );
+    assert_eq!(request(&base, &range(2), &outsider_auth).0, 404);
+    let (status, body) = request(&base, &range(2), &reader_auth);
+    assert_eq!(status, 400);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["message"],
+        "range[start] must be less than or equal to range[end]"
+    );
     for path in ["README.md", "docs/тест #1.txt", "sample.bin"] {
         let encoded = form_urlencoded::byte_serialize(path.as_bytes())
             .collect::<String>()
