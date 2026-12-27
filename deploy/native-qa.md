@@ -37,4 +37,27 @@ Run the guards offline without a server or Ruby installation.
 python3 -B tests/compat/test_qa_report.py
 python3 -B deploy/test-ce-native-qa.py
 bash -n deploy/prepare-ce-qa.sh
+bash -n deploy/check-ce-qa-browser.sh
 ```
+
+## Check browser session cleanup
+
+Before creating any accounts or starting either server, both jobs
+[open a disposable Chrome session](ce_qa_browser.rb) using the pinned QA
+browser configuration. Visiting `about:blank` makes the session active
+so that Capybara actually runs `reset!`. The [launcher](check-ce-qa-browser.sh)
+uses a temporary home, offline driver discovery and a 90-second timeout.
+It discards the child process output.
+
+The fixed result is `passed`, `invalid-argument`, `timeout` or `failed`.
+Only a completed reset with a clean process exit passes. The
+`invalid-argument` result identifies Selenium's invalid argument exception
+during reset. [Capybara 3.40.0](https://github.com/teamcapybara/capybara/blob/3.40.0/lib/capybara/selenium/driver_specializations/chrome_driver.rb#L36-L55)
+sends a wildcard origin when clearing storage.
+[Chrome 158](https://github.com/chromium/chromium/blob/158.0.8127.88/content/browser/devtools/protocol/storage_handler.cc#L626-L667)
+rejects this input. See the [upstream reproduction](https://github.com/teamcapybara/capybara/issues/2865).
+The diagnostic alone cannot identify why an individual RSpec example failed.
+
+A failed reset fails the job. The original QA and API checks still run
+to preserve independent evidence, including REST results. A failed setup,
+skipped probe or cancellation blocks the profile. The probe earns no QA credit.
