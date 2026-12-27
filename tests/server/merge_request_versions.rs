@@ -314,6 +314,30 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     let approval = get(&votes);
     assert_eq!(approval[0]["user"]["username"], "reviewer");
     assert_eq!(approval[0]["approved_at"], date);
+    // A vote has its own receipt. Its source key stays 61:user:2 across both changes.
+    let reject_vote = |data: &Value| {
+        audit(
+            data,
+            None,
+            Some(("merge_request_approvals", "live_content_differs")),
+        );
+        let output = import(data).arg("--inline-diffs").output().unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("GitLab approval or user mapping changed since import")
+        );
+        assert_eq!(get(&votes), approval);
+        assert_eq!(get(&current_votes)["approved"], false);
+    };
+    let mut retimed = row.clone();
+    retimed["approvals"][0]["created_at"] = json!(opened);
+    reject_vote(&retimed);
+    let original_users = fs::read(&users).unwrap();
+    fs::write(&users, "1\towner\n2\toutsider\n").unwrap();
+    reject_vote(&row);
+    fs::write(&users, original_users).unwrap();
+    audit(&row, None, None);
     let list = get(&versions);
     assert_eq!(list.as_array().unwrap().len(), 2);
     let earlier = get(&first_detail);
