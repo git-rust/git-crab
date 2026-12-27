@@ -10,6 +10,7 @@ from urllib.parse import quote
 from ce_lab import require, run
 import ce_review_control as control
 
+VERSION_INVENTORY = Path(__file__).resolve().parents[1] / "scripts/export-review-versions.sql"
 VERSIONS = Path(__file__).resolve().parents[1] / "tools/e8/forward-reviews.sql"
 SOURCE = "review-source"
 FILE = "review.txt"
@@ -330,6 +331,10 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
                          retained=heads if retained else None)
     events = path + "/resource_state_events"
     wait_for(lambda: owner(events), "manual CE review closure")
+    # Each fixture project has one incoming review. Check its complete source
+    # inventory separately from the export used to populate the target.
+    inventory = run(*sql, "-v", f"project_id={project}", data=VERSION_INVENTORY.read_bytes())
+    require(json.loads(inventory) == control.inventory(f"{created['id']}:{entry['id']}" for entry in listing))
     snapshot = run(*sql, "-v", f"project_id={project}", "-v", f"review_id={created['id']}",
                    data=b"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL TIME ZONE 'UTC';\n"
                         + VERSIONS.read_bytes() + b"\n" + CLOSURE + (APPROVAL if retained else b"") + b"COMMIT;\n")
