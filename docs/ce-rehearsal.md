@@ -202,7 +202,37 @@ The jobs used separate fixtures. Neither ran both [exchange rounds](../tools/e8/
 The [21 capability gaps](../tools/e8/coverage.json) still include webhooks,
 merge requests, reviews and import/export. Full replacement remains **NO-GO**.
 
+### Firefox QA on 27 December
+
+Two jobs compared [GitCrab `a2e80d6c`](https://github.com/git-rust/git-crab/commit/a2e80d6ccf0ef3c76e03ef2e29a14b8a5ef050bd)
+with GitLab FOSS CE 19.6.2 (`1d622aeef06`) using Firefox 161.0 and geckodriver 0.37.1.
+
+- [Native QA](https://github.com/git-rust/git-crab/actions/runs/52067391677/job/160994085522) passed all nine selected RSpec examples and all 14 REST schema checks on each side in round A. There were no failures, pending examples, skips or setup errors. The selection left 359 of 368 QA IDs untested. [#43](https://github.com/git-rust/git-crab/issues/43) tracks the link between results, candidate and round.
+- [Design QA](https://github.com/git-rust/git-crab/actions/runs/52067391677/job/160994085853) verified two PNG uploads in separate private projects on each side. The GIF annotation example passed once per side in another project. A fresh query confirmed a positive note count. This closed [#213](https://github.com/git-rust/git-crab/issues/213). These checks are separate from the nine native examples.
+
+Neither job tested Chrome, round B or a restored system.
+
+### Import after branch deletion on 27 December
+
+The [import job](https://github.com/git-rust/git-crab/actions/runs/52069253802/job/161000030500)
+on [GitCrab `61f960f1`](https://github.com/git-rust/git-crab/commit/61f960f13a73b306396a6bbb8c92c54b834b4770)
+passed 30 offline checks. All ten import checkpoints against CE 19.6.2 passed with no skips.
+After deleting the source branch, the job [fetched only `main` and two tags](https://github.com/git-rust/git-crab/blob/61f960f13a73b306396a6bbb8c92c54b834b4770/deploy/ce_review_history.py#L81-L93)
+into an empty repository. Both versions of one closed merge request, a historical
+approval and two notes in a resolved thread survived restore and two replays.
+GitCrab binary SHA-256 was `eb64ecedf2dbb0e877edda4502da7aefd81063f2a27f7dadaba4435279504f8c`.
+
+Two other merge requests, including one from a fork, still have [CE-only evidence](https://github.com/git-rust/git-crab/issues/31)
+for four versions and two resolved threads. The [local history check](https://github.com/git-rust/git-crab/pull/662)
+ran only on synthetic offline data. The job did not include the [additional identity checks](https://github.com/git-rust/git-crab/pull/665).
+
 ## Evidence still required
+
+Full replacement remains **NO-GO**. GitCrab `386a6902` embeds migrations through
+[382](https://github.com/git-rust/git-crab/blob/386a6902523a8045584cf4100db781561697d14e/migrations/0382_issue_review_mentions.sql).
+The [reverse converter](https://github.com/git-rust/git-crab/blob/386a6902523a8045584cf4100db781561697d14e/tools/e8/reverse/schema.sh#L4-L9)
+accepts schema versions 284 through 301. This blocks conversion back to CE for
+that build in [#55](https://github.com/git-rust/git-crab/issues/55).
 
 A single candidate still needs both workload rounds, verified conversion in both directions, rollback with the full workload and matched resource measurements.
 
