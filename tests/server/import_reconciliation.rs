@@ -191,7 +191,7 @@ impl Export {
         command
     }
 
-    fn import(&self, relation: &str) {
+    fn import_command(&self, relation: &str) -> Command {
         let name = format!("import-{}", relation.replace('_', "-"));
         let mut command = self.command(&name);
         command.arg(self.tree.join(format!("{relation}.ndjson")));
@@ -201,7 +201,11 @@ impl Export {
         if matches!(relation, "merge_requests" | "releases") {
             command.arg("--repos").arg(self.root.join("repos"));
         }
-        checked(&mut command);
+        command
+    }
+
+    fn import(&self, relation: &str) {
+        checked(&mut self.import_command(relation));
     }
 
     fn audit(&self, manifest: Option<&Value>, extra: &[&str]) -> Output {
@@ -764,6 +768,8 @@ fn strict_audit_notices_records_imported_with_another_user_mapping() {
 
     let users = export.root.join("users.tsv");
     let original = fs::read_to_string(&users).unwrap();
+    // User 99 is still unmapped and has never been imported.
+    export.import("merge_requests");
     let replay = |relation: &str| {
         fs::write(&users, format!("{original}99\tcarol\n")).unwrap();
         export.import(relation);
@@ -801,6 +807,47 @@ fn strict_audit_notices_records_imported_with_another_user_mapping() {
                 .iter()
                 .all(|problem| problem["relation"] == json!(object))
         );
+        if relation == "merge_requests" {
+            let reject = || {
+                for preview in [true, false] {
+                    let mut command = export.import_command(relation);
+                    if preview {
+                        command.arg("--dry-run");
+                    }
+                    let result = command.output().unwrap();
+                    assert!(!result.status.success());
+                    let error = String::from_utf8_lossy(&result.stderr);
+                    assert!(
+                        error.contains("missing user mapping for a previously imported approval")
+                    );
+                    assert!(!error.contains("carol"));
+                }
+            };
+            reject();
+            let saved = fs::read(&requests).unwrap();
+            let mut changed: Value = serde_json::from_slice(&saved).unwrap();
+            // An export without approval history makes no claim about past votes.
+            let mut partial = changed.clone();
+            partial.as_object_mut().unwrap().remove("approvals");
+            export.write("merge_requests", &[partial]);
+            export.import(relation);
+
+            // A missing mapping must not hide a changed vote on replay.
+            changed["approvals"][1]["created_at"] = json!("2024-01-02T00:00:01Z");
+            export.write("merge_requests", &[changed]);
+            reject();
+            fs::write(&requests, saved).unwrap();
+            assert_eq!(
+                sql(
+                    &export.db,
+                    "SELECT count(*) FROM gitlab_review_approvals
+                     WHERE source_user=99 AND username='carol' AND approved_at='2024-01-02T00:00:00Z'"
+                ),
+                "1"
+            );
+            // Retrying the original export with its original mapping still works.
+            replay(relation);
+        }
         sql(
             &export.db,
             &format!("DELETE FROM {table} WHERE source_user=99"),
