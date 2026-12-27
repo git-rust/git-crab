@@ -38,6 +38,7 @@ const NUMBERED_TABLES: &[&str] = &[
     "issue_edit_events",
     "issue_review_mentions",
     "issue_notes",
+    "issue_design_notes",
 ];
 
 #[derive(clap::Args)]

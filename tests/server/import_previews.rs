@@ -544,6 +544,46 @@ fn finishes(child: Child, report: &str) {
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+async fn review_preview_locks_note_writers_before_copying_the_shared_sequence() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Fixture::create(root.path());
+    rows(
+        &fixture.path("reviews.ndjson"),
+        &[fixture.review(3, 91, &fixture.old)],
+    );
+    let mut writer = PgConnection::connect(fixture.db.dsn.as_str())
+        .await
+        .unwrap();
+    let mut tx = writer.begin().await.unwrap();
+    sqlx::query("LOCK TABLE issue_design_notes IN ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let mut preview = fixture.import_reviews();
+    preview.arg("--dry-run");
+    let mut preview = start(preview);
+    // An issue import may write both kinds of note in one transaction. The
+    // preview must first exclude ordinary writers and only then wait for designs.
+    let ordered = wait_for(30, "the design writer", || {
+        if preview.try_wait().unwrap().is_some() {
+            return Some(false);
+        }
+        let locks = sql(
+            &fixture.db,
+            "SELECT EXISTS(SELECT FROM pg_locks WHERE pid=p.pid AND granted
+                 AND relation='issue_notes'::regclass AND mode='ShareRowExclusiveLock')
+               AND NOT EXISTS(SELECT FROM pg_locks WHERE pid=p.pid AND relation='issue_notes_id_seq'::regclass)
+             FROM pg_locks p WHERE NOT granted AND relation='issue_design_notes'::regclass",
+        );
+        (!locks.is_empty()).then_some(locks == "t")
+    });
+    tx.commit().await.unwrap();
+    finishes(preview, "dry run: 1 merge requests imported");
+    assert!(ordered);
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 async fn preview_waits_for_an_import_of_the_same_project() {
     let root = tempfile::tempdir().unwrap();
     let fixture = Fixture::create(root.path());
