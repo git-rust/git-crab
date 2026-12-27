@@ -12,6 +12,7 @@ TARGETS = {
     "C": "CE on GitCrab data",
 }
 PAIRS = {"seed": ("ce", "rust"), "replay": ("B", "C")}
+REST_CASES = frozenset(json.loads(Path(__file__).with_name("rest-cases.json").read_text()))
 PRIVATE = re.compile(
     r"(^|_)(emails?|password|passwd|secret|tokens?|credentials?|cookie|authorization|"
     r"key|fingerprint|fingerprint_sha256|username|avatar_url|author_name|committer_name|"
@@ -111,7 +112,12 @@ def _diff(left, right, path=""):
     yield {"path": path, "kind": kind, "left": _typed(left), "right": _typed(right)}
 
 
-def _observation(case):
+def is_response(case):
+    return (case.get("kind") == "rest" and type(case.get("status")) is int
+            and 100 <= case["status"] <= 599 and "body" in case and isinstance(case.get("headers"), dict))
+
+
+def _observation(name, case):
     if case is None:
         return {"result": "missing"}, MISSING
     if case.get("kind") == "skip":
@@ -119,11 +125,11 @@ def _observation(case):
     schema_errors = [_clean(message) for message in case.get("schema_errors", [])]
     ok = case.get("ok") is True and not schema_errors
     payload = {key: case[key] for key in ("kind", "status", "body") if key in case}
-    if case.get("kind") == "rest":
-        ok = ok and type(case.get("status")) is int and 100 <= case["status"] <= 599 and "body" in case
+    if name in REST_CASES or case.get("kind") == "rest":
+        ok = ok and is_response(case)
     elif case.get("kind") not in {"git", "check"}:
         ok = False
-    if "headers" in case:
+    if isinstance(case.get("headers"), dict):
         payload["headers"] = {key.lower(): val for key, val in case["headers"].items()}
     # A second pass also covers headers and callers with unnormalized synthetic data.
     summary = {"result": "passed" if ok else "failed"}
@@ -147,7 +153,7 @@ def _pair(phase, runs, expected, differences):
         values = []
         for label, run in ((left, a), (right, b)):
             if run.get("started") is True:
-                record[label], value = _observation(run.get("cases", {}).get(name))
+                record[label], value = _observation(name, run.get("cases", {}).get(name))
                 values.append(value)
             else:
                 record[label] = {"result": "blocked"}
@@ -192,8 +198,8 @@ def _run(run, phase):
     startup = "started" if started is True else "startup failed" if started is False else "blocked"
     counts = dict(passed=0, failed=0, skipped=0)
     if started is True:
-        for case in run.get("cases", {}).values():
-            counts[_observation(case)[0]["result"]] += 1
+        for name, case in run.get("cases", {}).items():
+            counts[_observation(name, case)[0]["result"]] += 1
     errors = [_clean(error) for error in run.get("errors", [])]
     metrics = run.get("metrics", {}) if started is True else {}
     if run.get("phase", phase) != phase:
