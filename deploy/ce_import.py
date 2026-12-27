@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import traceback
 from urllib.parse import quote
 
 from ce_lab import VERSION, disposable, require, run
@@ -416,8 +417,22 @@ def exercise():
                           issue_discussions=2, issue_label_links=2, issue_milestone_links=2, generic_files=1)))
 
 
+def failure_sites(error):
+    """Keep one call site per driver, without paths, source text or exception data."""
+    drivers = {str(ROOT / "deploy" / name): name
+               for name in ("ce_import.py", "ce_review_history.py", "ce_review_control.py")}
+    sites = {}
+    for frame, line in traceback.walk_tb(error.__traceback__):
+        name = drivers.get(frame.f_code.co_filename)
+        if name and line:
+            sites[name] = line
+    return " -> ".join(f"{name}:{line}" for name, line in sites.items())
+
+
 if __name__ == "__main__":
     try:
         exercise()
-    except Exception:
+    except Exception as error:
+        if sites := failure_sites(error):
+            print("Import check failed at", sites, file=sys.stderr)
         sys.exit("Isolated import failed. Missing evidence, changed inputs or unverified cleanup blocks completion.")

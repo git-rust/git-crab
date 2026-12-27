@@ -15,6 +15,23 @@ import ce_review_history as reviews
 
 
 class ImportEvidence(unittest.TestCase):
+    def test_failure_sites_only_name_the_import_drivers_and_lines(self):
+        def fail():
+            reviews.check_remaining_refs([{}], [], "private-target", "private-base", retained=["a", "b"])
+
+        for action, expected in (
+            (fail, r"ce_review_history.py:[1-9][0-9]* -> ce_review_control.py:[1-9][0-9]*"),
+            (lambda: trial.evidence("private value"), r"ce_import.py:[1-9][0-9]*"),
+            (lambda: int("private value"), ""),
+        ):
+            with self.subTest(expected=expected):
+                try:
+                    action()
+                except ValueError as error:
+                    self.assertRegex(trial.failure_sites(error), "^" + expected + "$")
+                else:
+                    self.fail("negative control did not fail")
+
     def test_exact_test_and_all_restore_markers_required(self):
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
         marks = "".join(f"CE_IMPORT {marker}\n" for marker in trial.MARKERS)
