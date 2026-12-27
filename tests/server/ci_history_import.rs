@@ -347,9 +347,28 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     }
     refused(&mut import(&blocked));
     assert_eq!(before_import(), untouched);
-    // A duplicate IID prevents graph traversal. Job and file IDs remain unambiguous.
+    // A duplicate IID must not hide independent job, file, schedule or relationship blockers.
     let mut collision = scheduled.clone();
     collision["iid"] = pipeline["iid"].clone();
+    let mut orphan = push.clone();
+    orphan["source"] = json!(12);
+    orphan["parent"] = json!({"partition_id":100,"id":404,"bridge_id":18});
+    orphan["jobs"][0]["artifacts"][0]["expires_at"] = json!("2099-01-02T03:04:15Z");
+    for (first, last) in [(&collision, &pipeline), (&pipeline, &collision)] {
+        fs::write(&blocked, format!("{first}\n{orphan}\n{last}\n")).unwrap();
+        let report = preview(&mut import(&blocked), false);
+        for code in [
+            "missing_schedule_receipt",
+            "duplicate_pipeline_or_iid",
+            "missing_parent_pipeline",
+            "missing_or_invalid_artifact_locks",
+        ] {
+            assert_eq!(report["blockers"][code], 1, "{code}");
+        }
+        assert_eq!(report["counts"]["new_pipelines"], 3);
+        refused(&mut import(&blocked));
+        assert_eq!(before_import(), untouched);
+    }
     let mut other = push.clone();
     other["jobs"][0]["id"] = pipeline["jobs"][0]["id"].clone();
     other["jobs"][0]["artifacts"][0]["id"] = pipeline["jobs"][0]["artifacts"][0]["id"].clone();
@@ -641,6 +660,28 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     check_locks("unverified_artifact_lock");
     write_locks(revision, 77, 1);
 
+    // A repeated source cannot identify a parent or child. The same numeric
+    // ID in a different partition remains a distinct source even if its IID collides.
+    for (original, other, partition, new) in [
+        (&parent, &child, 100, 1),
+        (&child, &parent, 100, 1),
+        (&parent, &child, 101, 3),
+    ] {
+        let mut repeated = scheduled.clone();
+        repeated["partition_id"] = json!(partition);
+        repeated["id"] = original["id"].clone();
+        repeated["iid"] = original["iid"].clone();
+        let log = &mut repeated["jobs"][0]["unarchived_trace"];
+        log["partition_id"] = json!(partition);
+        log["pipeline_id"] = original["id"].clone();
+        for (first, last) in [(original, &repeated), (&repeated, original)] {
+            fs::write(&topology, format!("{first}\n{other}\n{last}\n")).unwrap();
+            let report = preview(&mut import(&topology), false);
+            assert_eq!(report["blockers"], json!({"duplicate_pipeline_or_iid":1}));
+            assert_eq!(report["counts"]["new_pipelines"], new);
+            assert_eq!(before_import(), before_locks);
+        }
+    }
     for lone in [&parent, &child] {
         fs::write(&topology, format!("{lone}\n")).unwrap();
         refused(&mut import(&topology));
