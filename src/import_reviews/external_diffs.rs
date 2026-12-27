@@ -237,6 +237,21 @@ impl Manifest {
         Ok(manifest)
     }
 
+    pub(super) fn check_external_reviews(&self, rows: &BTreeMap<i64, super::Review>) -> Result<()> {
+        for (id, versions) in &self.snapshots {
+            let review = rows
+                .get(id)
+                .context("external diff references a merge request missing from this import")?;
+            if let Some(latest) = review.latest_diff {
+                ensure!(
+                    versions.iter().map(|v| v.version_id).max() == Some(latest),
+                    "external diff manifest does not match the declared latest version for merge request {id}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn reviews(&self) -> impl Iterator<Item = &i64> {
         self.snapshots.keys()
     }
