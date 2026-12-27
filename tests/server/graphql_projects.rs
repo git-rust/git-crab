@@ -5,6 +5,48 @@ use std::io::Write;
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn organization_accepts_a_nullable_current_organization_id() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "orgowner");
+    let (_app, base) = serve(db.forge(), root.path());
+    let id = "gid://gitlab/Organizations::Organization/1";
+    let query = json!({
+        "query": "query CurrentOrganization($id: OrganizationsOrganizationID) {
+            implicit: organization { __typename id }
+            explicitNull: organization(id: null) { __typename id }
+            supplied: organization(id: $id) { __typename id }
+        }",
+        "variables": {"id": id}
+    });
+    let signed_in = api(
+        &base,
+        "/api/graphql",
+        &owner,
+        "POST",
+        Some(query.clone()),
+        200,
+    );
+    assert!(signed_in.get("errors").is_none(), "{signed_in}");
+    let expected = json!({"__typename": "Organization", "id": id});
+    assert_eq!(
+        signed_in["data"],
+        json!({"implicit": expected, "explicitNull": expected, "supplied": expected})
+    );
+
+    let (status, body) = request(&base, "/api/graphql", &["--json", &query.to_string()]);
+    assert_eq!(status, 200);
+    let anonymous: Value = serde_json::from_str(&body).unwrap();
+    assert!(anonymous.get("errors").is_none(), "{anonymous}");
+    assert_eq!(
+        anonymous["data"],
+        json!({"implicit": null, "explicitNull": null, "supplied": null})
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn initial_commit_hint_tracks_default_branch_protection() {
     use super::deploy_keys::{api, auth_for};
     let root = tempfile::tempdir().unwrap();
