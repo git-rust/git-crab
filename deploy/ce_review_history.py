@@ -78,6 +78,21 @@ def push(git, checkout, base, index, previous=""):
     return head
 
 
+def tagged_bundle(directory, run_git, remote, base, heads):
+    """Start empty after branch deletion. Only main and the two CE tags may supply the history."""
+    refs = {"refs/heads/main": base}
+    refs.update({"refs/tags/" + tag: head for tag, head in zip(control.TAGS, heads, strict=True)})
+    expected = sorted(f"{sha} {ref}" for ref, sha in refs.items())
+    bundle = directory / "review.bundle"
+    with tempfile.TemporaryDirectory(dir=directory) as repo:
+        run_git(repo, "init", "--bare", "--initial-branch=main")
+        run_git(repo, "fetch", "--no-tags", "--no-write-fetch-head", remote, *(f"{ref}:{ref}" for ref in refs))
+        require(sorted(run_git(repo, "show-ref").splitlines()) == expected)
+        run_git(repo, "fsck", "--strict", "--full")
+        run_git(repo, "bundle", "create", bundle, *refs)
+        require(sorted(run_git(repo, "bundle", "list-heads", bundle).splitlines()) == expected)
+
+
 def check_remaining_refs(branches, tags, target, base, *, retained=None):
     """Only the separate positive control may have tags after branch deletion."""
     require(isinstance(branches, list) and len(branches) == 1)
@@ -257,20 +272,24 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
     source_path = f"/projects/{source['id']}"
     source_branch = source_path + "/repository/branches/" + SOURCE
 
-    with tempfile.TemporaryDirectory(dir=directory) as work:
-        checkout = Path(work) / "clone"
-        env = dict(PATH=private["PATH"], HOME=work, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+    remote = origin + "/" + source["path_with_namespace"] + ".git"
+
+    def run_git(cwd, *args):
+        env = dict(PATH=private["PATH"], HOME=str(cwd), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                    GIT_TERMINAL_PROMPT="0", NO_PROXY="*", no_proxy="*", GIT_AUTHOR_NAME=author,
                    GIT_COMMITTER_NAME=author, GIT_AUTHOR_EMAIL="rollbackpeer@example.invalid",
                    GIT_COMMITTER_EMAIL="rollbackpeer@example.invalid")
+        auth = smoke.auth("rollbackpeer", private["QA_PEER_TOKEN"]) if args[0] in ("clone", "push", "fetch") else None
+        return smoke.git(env, "-c", "http.followRedirects=false", *args, credentials=auth,
+                         cwd=cwd).stdout.decode().strip()
+
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        checkout = Path(work) / "clone"
+        run_git(work, "clone", remote, checkout)
 
         def git(*args):
-            remote = args[0] in ("clone", "push", "fetch")
-            auth = smoke.auth("rollbackpeer", private["QA_PEER_TOKEN"]) if remote else None
-            return smoke.git(env, "-c", "http.followRedirects=false", *args, credentials=auth,
-                             cwd=checkout if args[0] != "clone" else work).stdout.decode().strip()
+            return run_git(checkout, *args)
 
-        git("clone", origin + "/" + source["path_with_namespace"] + ".git", checkout)
         require(git("rev-parse", "HEAD") == base)
         first = push(git, checkout, base, 0)
         proposal = {"title": "Rewritten proposal", "source_branch": SOURCE, "target_branch": target}
@@ -300,13 +319,6 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
         heads = [first, last]
         if retained:
             owner(scope + "/repository/tags", "POST", {"tag_name": control.TAGS[1], "ref": last}, 201)
-            git("fetch", "origin", "--tags")
-            bundle = directory / "review.bundle"
-            refs = {"refs/heads/" + target: base}
-            refs.update({"refs/tags/" + tag: sha for tag, sha in zip(control.TAGS, heads, strict=True)})
-            git("bundle", "create", bundle, *refs)
-            bundled = git("bundle", "list-heads", bundle).splitlines()
-            require(sorted(bundled) == sorted(f"{sha} {ref}" for ref, sha in refs.items()))
         details = [owner(versions + f"/{item['id']}") for item in listing]
         require(details[1] == initial_detail)
         for head, version in zip(heads, reversed(details), strict=True):
@@ -329,6 +341,8 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
     check_remaining_refs(owner(scope + "/repository/branches?per_page=100"),
                          owner(scope + "/repository/tags?per_page=100"), target, base,
                          retained=heads if retained else None)
+    if retained:
+        tagged_bundle(directory, run_git, remote, base, heads)
     events = path + "/resource_state_events"
     wait_for(lambda: owner(events), "manual CE review closure")
     # Each fixture project has one incoming review. Check its complete source
