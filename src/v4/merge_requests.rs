@@ -1378,6 +1378,9 @@ async fn list_items(
             } else {
                 None
             };
+            if row.native_opened && !row.historical && matches!(state, "opened" | "closed") {
+                body["merged_at"] = Value::Null;
+            }
             body["sha"] = json!(head.or(row.historical_head.as_ref()));
             body["merge_commit_sha"] = json!(published.or(row.historical_merge_sha.as_ref()));
             body["squash_commit_sha"] = json!(squash);

@@ -39,6 +39,10 @@ fn merged_at_is_explicit_and_survives_repeated_reads() {
         for (event, state) in [("close", "closed"), ("reopen", "opened")] {
             unmerged(&owner.put(&path, json!({"state_event":event})), state);
             unmerged(&owner.get(&path), state);
+            let rows = reader.get(&list);
+            assert_eq!(rows[0]["id"], mr["id"]);
+            assert_eq!(rows[0]["state"], state);
+            assert_eq!(rows[0].get("merged_at"), Some(&Value::Null), "{state}");
         }
         let merged = owner.put(&format!("{path}/merge"), json!({"sha":commit["id"]}));
         assert_eq!(merged["state"], "merged");
