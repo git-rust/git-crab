@@ -52,6 +52,19 @@ cargo test --locked --example e8
 
 Use an isolated host, synthetic repositories and two disposable databases.
 Keep the record outside the checkout beside the lab's private inputs.
+Before round A, confirm that the shared cgroup exposes the `full` line
+and its `total` counter in `/sys/fs/cgroup/io.pressure`. Both manual and
+automated measurements need it. In addition to the [E7 ports](../e7/README.md),
+reserve loopback port 18558 for the [converted server](forward.md) and
+18567 and 18568 for the [two restored registries](bridge.sh).
+
+The [driver](exchange.sh) records curl and OpenSSH versions in
+`environment.clients.curl` and `environment.clients.ssh` alongside Git and
+the other clients. Include them in the expected [client digest](exchange.md#check-a-candidate-against-the-pinned-inventory).
+The driver compares both versions before conversion and again before
+round B. Keep earlier reports as captured. A checkpoint without these
+versions needs a fresh round A with the current driver.
+
 Before starting, select the maximum acceptable time in milliseconds from
 the fence until the first verified write. Leave `target_ms` null if there
 is no approved objective. Create a fresh record with restricted permissions.
