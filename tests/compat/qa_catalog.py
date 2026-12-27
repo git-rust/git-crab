@@ -188,6 +188,18 @@ def examples(directory, flag_states, services, upstream=None):
     return result, sources
 
 
+def valid_rspec_evidence(report, examples, *, failed=0, pending=0):
+    """Check the JSON formatter's counts and exit alongside the individual outcomes."""
+    digest = report.get("rspec_json_sha256")
+    summary = report.get("summary")
+    expected = {"example_count": examples, "failure_count": failed,
+                "pending_count": pending, "errors_outside_of_examples_count": 0}
+    return (isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest) is not None
+            and type(report.get("exit")) is int and report["exit"] == int(bool(failed))
+            and isinstance(summary, dict)
+            and all(type(summary.get(key)) is int and summary[key] == count for key, count in expected.items()))
+
+
 def record_execution(rows, reports):
     by_description = defaultdict(list)
     for row in rows.values():
@@ -215,7 +227,8 @@ def record_execution(rows, reports):
             log_hash = sha256(log).hexdigest()
             descriptions = STARTED.findall(log.decode("utf-8", errors="replace"))
         descriptions = descriptions or []
-        asserted_pass = (bool(descriptions) and summary is not None and report["exit"] == 0
+        asserted_pass = (bool(descriptions) and summary is not None
+                         and valid_rspec_evidence(report, len(descriptions))
                          and report.get("target") == target and report.get("mode") == "upstream_qa"
                          and int(summary[1]) == len(descriptions)
                          and int(summary[2]) == 0 and int(summary[3] or 0) == 0)
@@ -253,7 +266,7 @@ def record_execution(rows, reports):
             "mode": mode, "setup": report.get("setup"),
             "names_log_sha256": log_hash,
             "group_visibility": report.get("group_visibility"),
-            "exit": report["exit"], "rspec_summary": summaries, "observed_ids": sorted(observed),
+            "exit": report.get("exit"), "rspec_summary": summaries, "observed_ids": sorted(observed),
             "ambiguous_or_unmatched": sorted(unresolved), "all_observed_passed": asserted_pass,
         })
         if any(spec.removeprefix("./").startswith("qa/specs/features/browser_ui/") for spec in report.get("specs", ())):

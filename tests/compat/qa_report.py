@@ -2,7 +2,6 @@
 from collections import Counter
 import hashlib
 import json
-import re
 
 import native
 import qa_catalog
@@ -59,8 +58,7 @@ def native_cases(report, target, suite, declarations, ids, command_exit):
     invalid = dict.fromkeys(ids, "setup_error")
     if (target not in TARGETS or report.get("target") != target or report.get("upstream") != PIN
             or report.get("mode") != "upstream_qa" or report.get("setup")
-            or report.get("runner") != qa_catalog.SUITE or report.get("specs") != native.SUITES[suite][0]
-            or not re.fullmatch("[0-9a-f]{64}", str(report.get("rspec_json_sha256", "")))):
+            or report.get("runner") != qa_catalog.SUITE or report.get("specs") != native.SUITES[suite][0]):
         return invalid
     try:
         cases = qa_catalog.by_id(report["results"])
@@ -77,14 +75,11 @@ def native_cases(report, target, suite, declarations, ids, command_exit):
         required = Counter(row["full_description"] for row in cases.values() if row["status"] in ("passed", "failed"))
         if not required <= started <= Counter(row["full_description"] for row in cases.values()):
             return invalid
-        expected = {"example_count": len(ids), "failure_count": counts["failed"],
-                    "pending_count": counts["pending"] + counts["skipped"], "errors_outside_of_examples_count": 0}
-        summary = report["summary"]
-        if any(type(summary[key]) is not int or summary[key] != value for key, value in expected.items()):
+        if not qa_catalog.valid_rspec_evidence(report, len(ids), failed=counts["failed"],
+                                               pending=counts["pending"] + counts["skipped"]):
             return invalid
         # The Python wrapper also fails a pending-only run, even though RSpec exits zero.
-        if (type(report["exit"]) is not int or report["exit"] != int(bool(counts["failed"]))
-                or command_exit != int(counts["passed"] != len(ids))):
+        if type(command_exit) is not int or command_exit != int(counts["passed"] != len(ids)):
             return invalid
         return statuses
     except (KeyError, TypeError, ValueError):

@@ -276,6 +276,11 @@ python3 tests/compat/qa_catalog.py --upstream "$CE_CHECKOUT" --declarations "$QA
 
 Append `--native-report ce PATH` or `--native-report forge PATH` to the catalog command for each report from `tools/ce/qa/run-gitlab-qa` or `native.py`. Check the declaration count and digests against the [pinned QA data](../fixtures/ce-19.6.2/ce-qa-19.6.2.json).
 
+The catalog credits an observed ID only when the report includes the RSpec
+JSON digest, the per-example results and consistent RSpec counts and exit
+status. An incomplete report can still identify examples in `observed_ids`.
+Those observations earn no passes.
+
 Keep separate catalogs for Chrome and Firefox. The UI report's `browser`
 field records the requested configuration. It cannot verify the browser or
 driver that ran an example. Reports without this field can be imported
@@ -303,8 +308,12 @@ The driver runs [native.py](native.py) with seed 20261 on CE and a disposable
 local server. Both sides select the same nine examples across six suites.
 The `api` suite has two examples, `browser` one sign-in example,
 `issue-create` one, `issue-edit-close` two, `repository-clone` two and
-`mr-create` one. Git, Ruby, Bundler, Chromium and ChromeDriver must be
-available to the test account. The 14 REST schema checks also require the
+`mr-create` one. The command records the requested `candidate.browser`
+and passes it to the native client on both sides. It defaults to `chrome`.
+Use `QA_BROWSER=firefox` for a separate Firefox comparison. A missing
+or different browser label invalidates the affected native suite. The
+test account needs Git, Ruby, Bundler and the selected browser with
+its matching driver. The 14 REST schema checks also require the
 pinned Ruby validator. The report binds this slice to the run ID, round,
 GitCrab revision and binary hash, CE revision and per-suite evidence hashes.
 Each run creates new local projects. A round label alone cannot establish

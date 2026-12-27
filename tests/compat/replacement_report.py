@@ -115,6 +115,9 @@ def record(args, results, name, target, cases, file, log, code):
 
 def target_checks(args, target, env, report, secrets):
     results = report["results"]
+    browser = report["candidate"]["browser"]
+    if browser not in ("chrome", "firefox"):
+        raise ValueError("QA_BROWSER must be chrome or firefox")
     upstream, root = args.upstream, args.output / target
     ce = target == "ce"
     remote = ["--base", args.ce_base] if ce else []
@@ -133,11 +136,15 @@ def target_checks(args, target, env, report, secrets):
             with qa_target(args, ce, env) as (base, qa_env, qa_secrets):
                 code = execute([sys.executable, HERE / "native.py", upstream, "--base", base, "--label", target,
                                 "--group", args.ce_qa_group, "--group-visibility", args.ce_qa_group_visibility,
-                                "--suite", suite, "--output", directory], native_log, qa_env, [*secrets, *qa_secrets])
+                                "--suite", suite, "--output", directory],
+                               native_log, qa_env | {"QA_BROWSER": browser}, [*secrets, *qa_secrets])
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             code = 1
             write_log(native_log, f"QA setup failed ({type(error).__name__})\n", secrets)
-        cases = qa_report.native_cases(read_json(native_file), target, suite,
+        observed = read_json(native_file)
+        if observed.get("browser") != browser:
+            observed = {}
+        cases = qa_report.native_cases(observed, target, suite,
                                        report["qa_plan"]["declarations"], ids, code)
         record(args, results, f"qa_native_{suite}", target, cases, native_file, native_log, code)
         examples.update(cases)
@@ -174,6 +181,9 @@ def main():
     parser.add_argument("--run-id", required=True, help="Candidate lab run ID")
     parser.add_argument("--performance", action="store_true")
     args = parser.parse_args()
+    browser = os.environ.get("QA_BROWSER", "chrome")
+    if browser not in ("chrome", "firefox"):
+        parser.error("QA_BROWSER must be chrome or firefox")
     args.output, args.upstream, args.ce_actors = (path.resolve() for path in (args.output, args.upstream, args.ce_actors))
     args.ce_base = args.ce_base.rstrip("/")
     if git(args.upstream, "rev-parse", "HEAD") != PIN:
@@ -209,7 +219,7 @@ def main():
     if report["forge"]["source_dirty"]:
         parser.error("Record paired evidence from a clean GitCrab checkout")
     report.update(candidate={"run_id": args.run_id, "revision": report["forge"]["revision"],
-                             "binary_sha256": digest, "ce_revision": PIN},
+                             "binary_sha256": digest, "ce_revision": PIN, "browser": browser},
                   round=args.round, qa_plan={"declaration_sources": sources, "suites": plan,
                                              "declarations": declarations})
     env = os.environ.copy()
