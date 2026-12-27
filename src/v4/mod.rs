@@ -435,6 +435,10 @@ pub fn routes(app: App) -> Router<App> {
             notes::issue_activity(),
         )
         .route(
+            "/projects/{id}/issues/{iid}/participants",
+            get(issues::participants),
+        )
+        .route(
             "/projects/{id}/issues/{iid}/resource_state_events",
             get(issues::state_events::list),
         )

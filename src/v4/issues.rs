@@ -544,6 +544,77 @@ pub(super) async fn detail(
     Ok(Json(body))
 }
 
+// CE considers assignees, then notes and system activity, then the author.
+// Check each participant's current access before counting or slicing the list.
+// The caller's ability to see an internal note is a separate condition.
+const PARTICIPANTS: &str = "FROM issue_details i
+    JOIN LATERAL (
+        SELECT DISTINCT ON (username) username, priority, ordinal FROM (
+            SELECT i.assignee_name AS username, 0 AS priority, 0::bigint AS ordinal
+            UNION ALL
+            SELECT n.author, CASE WHEN n.system THEN 2 ELSE 1 END, n.id
+            FROM issue_activity n WHERE n.issue_id=i.id
+              AND (NOT n.internal OR forge_can_read_internal_issue_notes($2,i.project_id))
+            UNION ALL SELECT i.author, 3, 0
+        ) sources ORDER BY username,priority,ordinal
+    ) people ON true
+    JOIN accounts u ON u.username=people.username
+    WHERE i.id=$1 AND EXISTS(
+        SELECT FROM forge_visible_projects(u.username) p WHERE p.id=i.project_id
+          AND (NOT i.confidential OR greatest(p.direct_level,p.group_level)>=15)
+    )";
+
+pub(super) async fn participants(
+    State(app): State<App>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Path((id, iid)): Path<(String, i64)>,
+    Query(paging): Query<Pagination>,
+) -> WebResult<Response> {
+    let actor = super::viewer(&app, &headers).await?;
+    let mut tx = snapshot(&app.db).await?;
+    let project = super::find_from_connection(&mut *tx, &actor, &id, super::VISIBLE_PROJECTS)
+        .await
+        .map_err(project_error)?;
+    let ctx = Context::with_project(actor, project)?;
+    let issue = ctx.readable_issue_id(&mut tx, iid).await?;
+    let page = paging.validate()?;
+    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {PARTICIPANTS}"))
+        .bind(issue)
+        .bind(&ctx.actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+    type Entry = (i64, String, String, Option<String>, bool, bool);
+    let rows: Vec<Entry> = sqlx::query_as(&format!(
+        "SELECT u.api_id,u.username,
+                CASE WHEN u.resource_bot AND $2='' THEN '****'
+                     ELSE coalesce(u.display_name,u.username) END,
+                {},u.blocked,coalesce(u.login_locked_until>statement_timestamp(),false)
+         {PARTICIPANTS}
+         ORDER BY people.priority,people.ordinal,u.api_id LIMIT $3 OFFSET $4",
+        super::profiles::PUBLIC_EMAIL
+    ))
+    .bind(issue)
+    .bind(&ctx.actor)
+    .bind(i64::from(page.size))
+    .bind(page.offset() as i64)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    let users = rows
+        .into_iter()
+        .map(|(id, username, name, email, blocked, locked)| {
+            let mut user =
+                super::profiles::public_account(&app, id, &username, name, email, blocked);
+            user["locked"] = Value::Bool(locked);
+            user
+        })
+        .collect();
+    page.response(&app.origin, &uri, users, total as u64)
+}
+
 #[derive(Default, Deserialize)]
 pub(super) struct NewIssue {
     #[serde(skip)]
