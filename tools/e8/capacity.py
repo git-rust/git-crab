@@ -50,6 +50,23 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+def valid_cpuset(value):
+    # Linux prints cpuset.cpus.effective as maximal, ascending runs of set bits.
+    if not isinstance(value, str):
+        return False
+    minimum = 0
+    for part in value.split(","):
+        span = re.fullmatch(r"(0|[1-9][0-9]*)(?:-([1-9][0-9]*))?", part)
+        if not span:
+            return False
+        first = int(span[1])
+        last = int(span[2]) if span[2] else first
+        if first < minimum or (span[2] and last <= first):
+            return False
+        minimum = last + 2
+    return True
+
+
 def number(value, *, minimum=0, integer=False):
     require(type(value) in ((int,) if integer else (int, float))
             and math.isfinite(value) and value >= minimum, "missing or invalid counter")
@@ -101,7 +118,7 @@ def check_identity(report, record, source_sha):
     require(set(limits) == {"cpu_max", "memory_max", "cpus", "shared"}
             and limits["shared"] is True and re.fullmatch(r"(?:[1-9]\d*|max) [1-9]\d*", limits["cpu_max"])
             and re.fullmatch(r"[1-9]\d*|max", limits["memory_max"])
-            and re.fullmatch(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*", limits["cpus"]), "invalid cgroup budget")
+            and valid_cpuset(limits["cpus"]), "invalid cgroup budget")
     return limits
 
 

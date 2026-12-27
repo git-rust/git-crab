@@ -34,6 +34,27 @@ class Sampling(unittest.TestCase):
         (self.root / 'io.pressure').write_text('some avg10=0 total=500\nfull avg10=0 total=321\n')
         self.cg = sample.cgroup(self.root)
 
+    def test_effective_cpu_ranges_must_be_possible_even_if_all_windows_agree(self):
+        def set_cpus(value):
+            (self.root / 'cpuset.cpus.effective').write_text(value + '\n')
+            self.budget['cpus'] = value
+            for windows in self.record['rounds'].values():
+                for observation in windows.values():
+                    for limits in observation['limits'].values():
+                        limits['cpus'] = value
+
+        for value in ('0', '0-3', '0-4,6,8-10', '1,3,7-12,1024'):
+            with self.subTest(value=value):
+                set_cpus(value)
+                self.assertEqual(sample.host_limits(self.root), self.budget)
+                self.assertEqual(c.assess(self.report, self.record, 'e' * 64)['status'], 'within_profile')
+        for value in ('', '3-0', '4-4', '0-1,1-2', '1,3,1', '0-1,2', '01-03', '1,,3'):
+            set_cpus(value)
+            with self.subTest(value=value, step='capture'), self.assertRaises(ValueError):
+                sample.host_limits(self.root)
+            with self.subTest(value=value, step='assessment'), self.assertRaises(ValueError):
+                c.assess(self.report, self.record, 'e' * 64)
+
     def test_exact_contract_deltas_and_first_signal(self):
         self.assertEqual(sample.host_limits(self.root), self.budget)
         self.assertEqual(self.cg, {'oom': 1, 'oom_kill': 1, 'cpu_throttled': 20, 'memory_high': 8, 'io_full_us': 321})

@@ -39,7 +39,7 @@ def limits(lines):
     cpu, memory, cpus = lines
     c.require(re.fullmatch(r'(?:[1-9]\d*|max) [1-9]\d*', cpu)
               and re.fullmatch(r'[1-9]\d*|max', memory)
-              and re.fullmatch(r'\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*', cpus), 'invalid limits')
+              and c.valid_cpuset(cpus), 'invalid limits')
     return {'cpu_max': cpu, 'memory_max': memory, 'cpus': cpus, 'shared': True}
 
 
