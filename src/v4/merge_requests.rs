@@ -1381,6 +1381,7 @@ async fn list_items(
             body["sha"] = json!(head.or(row.historical_head.as_ref()));
             body["merge_commit_sha"] = json!(published.or(row.historical_merge_sha.as_ref()));
             body["squash_commit_sha"] = json!(squash);
+            body["author"]["bot"] = json!(row.author_bot);
             if state == "merged" || row.historical {
                 let squashed = squash.is_some() || (row.historical && row.squash);
                 body["squash"] = json!(squashed);
