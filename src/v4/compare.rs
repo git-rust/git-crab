@@ -221,7 +221,10 @@ pub(super) async fn merge_base(
             _ => {}
         }
     }
-    if !(2..=32).contains(&names.len()) {
+    if names.len() == 1 {
+        return Err(bad_request("Provide at least 2 refs"));
+    }
+    if names.is_empty() || names.len() > 32 {
         return Err(bad_request("Supply between two and 32 refs"));
     }
     let mut shas = Vec::with_capacity(names.len());
