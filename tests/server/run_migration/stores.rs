@@ -1,5 +1,6 @@
 use super::*;
 use crate::request;
+use history::CiOutputs;
 use std::os::unix::fs::PermissionsExt;
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
@@ -14,6 +15,15 @@ fn fixture(root: &Path) -> Source {
 }
 
 fn files_fixture(root: &Path, rename: bool, frozen_digest: Option<String>) -> Source {
+    files_with_ci(root, rename, frozen_digest, None)
+}
+
+fn files_with_ci(
+    root: &Path,
+    rename: bool,
+    frozen_digest: Option<String>,
+    outputs: Option<&CiOutputs>,
+) -> Source {
     Source::create_with(
         root,
         |snapshot| {
@@ -122,7 +132,7 @@ fn files_fixture(root: &Path, rename: bool, frozen_digest: Option<String>) -> So
                 fs::Permissions::from_mode(0o600),
             )
             .unwrap();
-            let job = json!({
+            let mut job = json!({
                 "id":7, "ref":"main", "tag":false, "name":"proof", "type":"Ci::Build",
                 "when":"on_success", "stage":"test", "status":"success", "retried":false, "user_id":1,
                 "artifacts":[{"id":6, "size":8, "type":3, "store":1, "locked":2, "sha256":digest,
@@ -130,6 +140,19 @@ fn files_fixture(root: &Path, rename: bool, frozen_digest: Option<String>) -> So
                 "created_at":TIME, "started_at":TIME, "finished_at":TIME, "stage_index":2,
                 "allow_failure":false
             });
+            if let Some(outputs) = outputs {
+                let artifacts = job["artifacts"].as_array_mut().unwrap();
+                for (id, kind, format, name, bytes) in [
+                    (71, 1, 2, "resume.zip", &outputs.archive),
+                    (72, 4, 3, "resume.xml.gz", &outputs.junit),
+                ] {
+                    fs::write(p.join(format!("ci-history-files/{id}.bin")), bytes).unwrap();
+                    artifacts.push(json!({
+                        "id":id, "type":kind, "format":format, "store":1, "filename":name,
+                        "size":bytes.len(), "sha256":sha256(bytes), "accessibility":0, "created_at":TIME
+                    }));
+                }
+            }
             Source::rows(
                 p.join("ci-history.ndjson"),
                 &[json!({
@@ -169,18 +192,25 @@ fn files_fixture(root: &Path, rename: bool, frozen_digest: Option<String>) -> So
             let usage = json!({"objects":1,"bytes":8});
             project["stores"] =
                 json!({"uploads":usage,"packages":usage,"secure_files":usage,"ci_traces":usage});
+            if let Some(outputs) = outputs {
+                project["stores"]["ci_artifacts"] = json!({
+                    "objects":2,"bytes":outputs.archive.len()+outputs.junit.len()
+                });
+            }
         },
     )
 }
 
 #[test]
-#[ignore = "requires local PostgreSQL executables and Git"]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn verifies_policy_files_and_ci_before_allowing_a_rehearsal() {
     let root = tempfile::tempdir().unwrap();
-    let source = fixture(root.path());
+    let outputs = CiOutputs::create();
+    let source = files_with_ci(root.path(), false, None, Some(&outputs));
     let target = Target::with_bob(&source, root.path(), "target");
     checked(target.command("run.json").args(REVIEW));
     let report = target.report("run.json");
+    outputs.verify(&target.db);
     assert_eq!(report["status"], "verified");
     assert_eq!(report["ready_for_rehearsal"], false);
     assert_eq!(
@@ -212,10 +242,13 @@ fn verifies_policy_files_and_ci_before_allowing_a_rehearsal() {
         ),
         "1"
     );
-    target.refuses(
-        target.command("unreviewed.json").arg("--verify-only"),
-        "unresolved findings",
-    );
+    let unreviewed = target
+        .command("unreviewed.json")
+        .arg("--verify-only")
+        .output()
+        .unwrap();
+    assert!(!unreviewed.status.success());
+    assert!(String::from_utf8_lossy(&unreviewed.stderr).contains("unresolved findings"));
     assert_eq!(
         target.report("unreviewed.json")["ready_for_rehearsal"],
         false
@@ -254,26 +287,90 @@ fn verifies_policy_files_and_ci_before_allowing_a_rehearsal() {
 
     let resumed = Target::with_bob(&source, root.path(), "resumed");
     resumed.interrupt_issue_import();
-    checked(&mut resumed.command("resume.json"));
-    checked(&mut resumed.command("again.json"));
-    checked(
-        resumed
-            .command("verify.json")
-            .arg("--verify-only")
-            .args(REVIEW),
+    // The issue interruption precedes CI. Also fail once between committing the
+    // imported history and recording its checkpoint, so resume must match it.
+    assert_eq!(sql(&resumed.db, "SELECT count(*) FROM ci_jobs"), "0");
+    sql(
+        &resumed.db,
+        "CREATE FUNCTION stop_ci_checkpoint() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'test stopped CI checkpoint'; END $$;
+         CREATE TRIGGER stop_ci_checkpoint BEFORE INSERT ON migration_checkpoints
+         FOR EACH ROW WHEN (NEW.object='project:42' AND NEW.stage='pipelines')
+         EXECUTE FUNCTION stop_ci_checkpoint()",
     );
-    assert_eq!(resumed.state(), target.state());
+
+    history::attempt(
+        &resumed,
+        "stop-ci.json",
+        false,
+        Some("imported"),
+        Some("test stopped CI checkpoint"),
+    );
+    sql(
+        &resumed.db,
+        "DROP TRIGGER stop_ci_checkpoint ON migration_checkpoints; DROP FUNCTION stop_ci_checkpoint()",
+    );
+    let point = "SELECT count(*) FROM migration_checkpoints WHERE object='project:42' AND stage='pipelines'";
+    assert_eq!(sql(&resumed.db, point), "0");
+    outputs.verify(&resumed.db);
+    history::attempt(&resumed, "resume.json", false, Some("matched"), None);
+    assert_eq!(sql(&resumed.db, point), "1");
+    outputs.verify(&resumed.db);
+    outputs.read(&resumed);
+    outputs.verify(&resumed.db);
+    history::attempt(&resumed, "again.json", false, None, None);
+    outputs.verify(&resumed.db);
+    history::attempt(&resumed, "verify.json", true, None, None);
+    assert!(
+        resumed.state() == target.state(),
+        "resumed project state differs"
+    );
     let bytes = "SELECT sha256(contents),sha256(data),sha256(trace),checksum
         FROM project_upload_chunks, generic_package_files, ci_jobs, ci_secure_files";
     assert_eq!(sql(&resumed.db, bytes), sql(&target.db, bytes));
-    assert_eq!(
-        sql(
-            &resumed.db,
-            "SELECT count(*) FROM pipeline_webhook_deliveries"
-        ),
-        "0"
+
+    // Changing only the bytes must fail verification even if the cached digest survives.
+    for kind in ["archive", "junit"] {
+        let flip = format!(
+            "UPDATE ci_job_artifacts SET data=set_byte(data,0,get_byte(data,0) # 1)
+             WHERE job_id=7 AND file_type='{kind}' RETURNING job_id"
+        );
+        assert_eq!(sql(&resumed.db, &flip), "7");
+        history::attempt(
+            &resumed,
+            &format!("changed-{kind}.json"),
+            true,
+            None,
+            Some("project:42 pipelines changed since import"),
+        );
+        assert_eq!(sql(&resumed.db, &flip), "7");
+        outputs.verify(&resumed.db);
+    }
+
+    history::attempt(&resumed, "clean-again.json", true, None, None);
+    let backup = root.path().join("ci-backup");
+    checked(
+        resumed
+            .db
+            .forge()
+            .args(["backup", "--repos"])
+            .arg(resumed.root.join("repos"))
+            .arg("--destination")
+            .arg(&backup),
     );
-    assert_eq!(sql(&resumed.db, "SELECT count(*) FROM ci_pipelines"), "1");
+    let restored = Target::create(&source, root.path(), "restored");
+    checked(
+        restored
+            .db
+            .forge()
+            .args(["restore", "--source"])
+            .arg(&backup)
+            .arg("--repos")
+            .arg(restored.root.join("repos")),
+    );
+    outputs.verify(&restored.db);
+    outputs.read(&restored);
+    outputs.verify(&restored.db);
 
     let (app, base) = serve(target.db.forge(), &target.root);
     let path = "/api/v4/projects/team%2Fcore%2Flib";
@@ -286,8 +383,8 @@ fn verifies_policy_files_and_ci_before_allowing_a_rehearsal() {
         String::from_utf8(token).unwrap().trim(),
     );
     let (code, body) = request(&base, path, &["--header", &alice.private, "--location"]);
-    assert_eq!(code, 200, "{body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["id"], 43);
+    assert_eq!(code, 200);
+    assert!(serde_json::from_str::<Value>(&body).unwrap()["id"] == 43);
     let refs = checked(alice.git(&target.root).args([
         "ls-remote",
         &format!("{base}/team/core/lib.git"),
@@ -574,5 +671,7 @@ fn restored_files_follow_renames_and_revocation_and_upload_replay_checks_chunks(
     assert_eq!(read(&owner, numeric).0, 404);
 }
 
+#[path = "stores/history.rs"]
+mod history;
 #[path = "stores/push.rs"]
 mod push;

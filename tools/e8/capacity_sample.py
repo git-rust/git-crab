@@ -39,7 +39,7 @@ def limits(lines):
     cpu, memory, cpus = lines
     c.require(re.fullmatch(r'(?:[1-9]\d*|max) [1-9]\d*', cpu)
               and re.fullmatch(r'[1-9]\d*|max', memory)
-              and re.fullmatch(r'\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*', cpus), 'invalid limits')
+              and c.valid_cpuset(cpus), 'invalid limits')
     return {'cpu_max': cpu, 'memory_max': memory, 'cpus': cpus, 'shared': True}
 
 
@@ -126,9 +126,9 @@ class Window:
         raise ValueError('missed a scheduled sample')
 
 
-def receive(stream):
+def receive(stream, *, timeout=1):
     data = b''
-    deadline = time.monotonic() + 1
+    deadline = time.monotonic() + timeout
     while not data.endswith(b'\n'):
         ready, _, _ = select.select([stream], [], [], max(0, deadline - time.monotonic()))
         c.require(ready and len(data) < 4096, 'database sample timeout')
@@ -214,8 +214,9 @@ def candidate(run_id, environment):
 
 
 def binding(label, window, run_id, environment):
+    clients = json.dumps(c.browser_clients(environment), sort_keys=True, separators=(',', ':')).encode()
     return {'round': label, 'window': window, 'candidate': candidate(run_id, environment),
-            'profile_sha256': c.PROFILE_SHA}
+            'profile_sha256': c.PROFILE_SHA, 'ui_clients_sha256': hashlib.sha256(clients).hexdigest()}
 
 
 def live(name, result):
@@ -265,7 +266,8 @@ def live(name, result):
             process.stdin.write(SQL)
             process.stdin.flush()
         for process in db.values():
-            receive(process.stdout)
+            # Include docker exec and psql startup only before the shared start barrier.
+            receive(process.stdout, timeout=10)
         result['failed_at'] = 'sampling'
         result['elapsed_ms'] = observe(run, window, budget, db)
     result['failed_at'] = 'shared_limits'
@@ -291,6 +293,7 @@ def collect(lab, record):
     env = data['environment']
     c.require(data['error'] == '' and record['profile_sha256'] == c.PROFILE_SHA, 'wrong run or profile')
     blank = c.template()
+    c.require('windows_sha256' not in record, 'refusing to overwrite existing measurements')
     for key in ('rounds', 'input_sha256', 'candidate'):
         c.require(record[key] == blank[key], 'refusing to overwrite existing measurements')
     for label in 'AB':
@@ -298,20 +301,28 @@ def collect(lab, record):
         for name in c.WINDOWS:
             item = read_json((results / f'capacity-{name}.json').read_bytes())
             expected = binding(label, name, data['run_id'], env)
-            c.require(item['status'] == 'complete' and all(item[key] == val for key, val in expected.items()),
+            c.require(item['status'] == 'complete' and all(item.get(key) == val for key, val in expected.items()),
                       'incorrect capacity window')
             pair = data['rounds'][label]['resources'][name]
-            c.require('elapsed_ms' not in item['observation'], 'duplicate observation duration')
+            c.require(not {'elapsed_ms', 'round', 'window'}.intersection(item['observation']),
+                      'duplicate observation metadata')
             c.require(item['observation'].get('database_includes_observer') is True, 'missing automated observer')
-            observation = dict(item['observation'], elapsed_ms=item['elapsed_ms'])
+            observation = dict(item['observation'], elapsed_ms=item['elapsed_ms'], round=label, window=name)
             c.resources(pair, observation, label, name, env['limits'], set())
             for side in c.SIDES:
                 source = (results / f'{side}-{name}.json').read_bytes()
                 c.require(hashlib.sha256(source).hexdigest() == item['e7_sha256'][side]
                           and read_json(source) == pair[side],
                           'mismatched E7 resource samples')
+            # finish_window renames all three files only after the workload succeeds.
+            for prefix in ('capacity', *c.SIDES):
+                c.require(not (results / f'{prefix}-{name}.partial.json').exists(), 'partial capacity window')
             blank['rounds'][label][name] = observation
-    return dict(record, rounds=blank['rounds'], input_sha256=hashlib.sha256(raw).hexdigest(),
+        c.check_database_limits(blank['rounds'][label])
+    c.check_host_clock(data['rounds'])
+    source_sha = hashlib.sha256(raw).hexdigest()
+    return dict(record, rounds=blank['rounds'], input_sha256=source_sha,
+                windows_sha256=c.windows_digest(source_sha, blank['rounds']),
                 candidate=candidate(data['run_id'], env))
 
 

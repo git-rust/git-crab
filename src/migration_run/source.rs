@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io,
     path::{Path, PathBuf},
@@ -39,10 +39,18 @@ struct SourceInstance {
 }
 
 #[derive(Clone, Deserialize)]
+pub(super) struct Relation {
+    records: usize,
+    identities_sha256: String,
+}
+
+#[derive(Clone, Deserialize)]
 pub(crate) struct Project {
     pub source_project: i64,
     pub path: String,
     pub records: BTreeMap<String, u64>,
+    #[serde(default)]
+    relations: BTreeMap<String, Relation>,
     pub target_path: String,
     pub namespace_id: i64,
     pub forked_from: Option<i64>,
@@ -50,6 +58,10 @@ pub(crate) struct Project {
 }
 
 impl Project {
+    pub(super) fn version_inventory(&self) -> Option<&Relation> {
+        self.relations.get("merge_request_diff_versions")
+    }
+
     /// Namespace and name on the target.
     pub fn route(&self) -> Result<(&str, &str)> {
         self.target_path
@@ -95,6 +107,7 @@ pub(crate) struct Source {
     pub manifest: Vec<u8>,
     pub instance: String,
     pub manifest_sha256: String,
+    namespace_count: usize,
     pub namespaces: BTreeMap<i64, Namespace>,
     pub projects: BTreeMap<i64, Project>,
     pub findings: Vec<Finding>,
@@ -106,6 +119,19 @@ pub(crate) struct Source {
 pub(crate) struct Input {
     pub path: PathBuf,
     pub sha256: String,
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct NamespaceIds {
+    group_collisions: usize,
+    personal_id_changes: usize,
+    unlisted_accounts: usize,
+}
+
+impl NamespaceIds {
+    pub(super) fn compatible(&self) -> bool {
+        self.group_collisions == 0 && self.personal_id_changes == 0 && self.unlisted_accounts == 0
+    }
 }
 
 impl Source {
@@ -126,6 +152,7 @@ impl Source {
             manifest: content,
             instance: document.source.source_instance,
             manifest_sha256,
+            namespace_count: document.namespaces.len(),
             namespaces: document
                 .namespaces
                 .into_iter()
@@ -145,6 +172,11 @@ impl Source {
                 .map(|file| (file.path.clone(), file.clone()))
                 .collect(),
         };
+        for project in source.projects.values() {
+            if let Some(expected) = project.version_inventory() {
+                source.check_review_versions(project, expected)?;
+            }
+        }
         crate::migration_plan::files::check(
             &source.root,
             &source.instance,
@@ -159,6 +191,107 @@ impl Source {
             .verify_repositories(&document.stores, &document.repositories)
             .await?;
         Ok(source)
+    }
+
+    /// Check the independent inventory before importing even the first account.
+    /// A truncated export can still have consistent inline_diffs and inline_diff_ids.
+    fn check_review_versions(&self, project: &Project, expected: &Relation) -> Result<()> {
+        // An absent array is different from an explicit null in CE exports.
+        fn array<'de, D, T>(d: D) -> Result<Option<Vec<T>>, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+            T: Deserialize<'de>,
+        {
+            Vec::deserialize(d).map(Some)
+        }
+
+        #[derive(Deserialize)]
+        struct Review {
+            id: i64,
+            source_project_id: Option<i64>,
+            state: Option<String>,
+            latest_merge_request_diff_id: Option<i64>,
+            #[serde(default, deserialize_with = "array")]
+            inline_diff_ids: Option<Vec<i64>>,
+            #[serde(default, deserialize_with = "array")]
+            inline_diffs: Option<Vec<Diff>>,
+        }
+        #[derive(Deserialize)]
+        struct Diff {
+            id: i64,
+            merge_request_id: i64,
+            project_id: i64,
+        }
+
+        let id = project.source_project;
+        let path = super::steps::relation(id, super::steps::Stage::MergeRequests);
+        let mut identities = Vec::new();
+        let needs_reviews = project
+            .relations
+            .get("merge_requests")
+            .is_some_and(|reviews| reviews.records > 0);
+        if expected.records != 0
+            || needs_reviews
+            || self.has(&path)
+            || self.root.join(&path).try_exists()?
+        {
+            let file = self.file(&path)?;
+            let mut seen = BTreeSet::new();
+            crate::import_export::read_rows(&file.path, |line, _| {
+                // The importer accounts for other projects as skipped before reading diffs.
+                let scope: crate::import_reviews::Scope = serde_json::from_slice(line)?;
+                if scope.target_project_id != Some(id) {
+                    return Ok(());
+                }
+                let row: Review = serde_json::from_slice(line)
+                    .map_err(|_| anyhow::anyhow!("invalid merge request diff inventory"))?;
+                let Some(diffs) = row.inline_diffs else {
+                    ensure!(
+                        row.inline_diff_ids.is_none() && row.latest_merge_request_diff_id.is_none(),
+                        "missing inline diff history for project {id}"
+                    );
+                    return Ok(());
+                };
+                let latest = row
+                    .latest_merge_request_diff_id
+                    .context("missing latest diff ID")?;
+                ensure!(
+                    row.id > 0
+                        && row.source_project_id == Some(id)
+                        && diffs.last().is_some_and(|v| v.id == latest)
+                        && (row.inline_diff_ids.is_some()
+                            || row.state.as_deref() == Some("opened")),
+                    "invalid merge request diff inventory for project {id}"
+                );
+                let ids = row.inline_diff_ids.unwrap_or_else(|| vec![latest]);
+                ensure!(
+                    ids.into_iter().eq(diffs.iter().map(|v| v.id))
+                        && diffs.windows(2).all(|pair| pair[0].id < pair[1].id),
+                    "inline diff IDs differ from the exported versions for project {id}"
+                );
+                for version in diffs {
+                    ensure!(
+                        version.project_id == id
+                            && version.merge_request_id == row.id
+                            && (1..i64::MAX).contains(&version.id)
+                            && seen.insert(version.id),
+                        "invalid merge request diff in project {id}"
+                    );
+                    identities.push(format!("{}:{}", row.id, version.id));
+                }
+                Ok(())
+            })?;
+        }
+        ensure!(
+            identities.len() == expected.records,
+            "merge request diff version count differs from the approved manifest for project {id}"
+        );
+        let ids = identities.iter().map(String::as_str).collect();
+        ensure!(
+            crate::import_outcomes::identities_sha256(ids) == expected.identities_sha256,
+            "merge request diff version identities differ from the approved manifest for project {id}"
+        );
+        Ok(())
     }
 
     /// Recompute the graph even for a newly approved digest. This must precede schema setup.
@@ -261,6 +394,56 @@ impl Source {
             "{kind} count differs from the approved manifest"
         );
         Ok(())
+    }
+
+    /// A source user ID can equal a group ID. Only the generated personal
+    /// namespace ID competes with that group in the namespaces table.
+    pub(super) fn namespace_ids(&self) -> Result<NamespaceIds> {
+        ensure!(
+            self.namespace_count == self.namespaces.len(),
+            "duplicate namespace ID"
+        );
+        if self.has(EXISTING_ACCOUNTS) {
+            let file = self.file(EXISTING_ACCOUNTS)?;
+            ensure!(
+                std::fs::metadata(&file.path)?.len() == 0,
+                "existing accounts require a target-specific namespace check"
+            );
+        }
+        let file = self.file(ACCOUNTS)?;
+        let users = crate::import_accounts::fresh_namespace_owners(&file.path)
+            .map_err(|_| anyhow::anyhow!("need valid accounts without explicit mappings"))?;
+        ensure!(!users.is_empty(), "empty source account inventory");
+        let mut report = NamespaceIds::default();
+        let mut owners = BTreeSet::new();
+        for row in self.namespaces.values() {
+            ensure!(row.id > 0 && row.id < i64::MAX, "invalid namespace ID");
+            match row.kind {
+                NamespaceType::Group => {
+                    ensure!(row.owner_id.is_none(), "unexpected group owner ID");
+                    report.group_collisions += usize::from(row.id <= users.len() as i64);
+                }
+                NamespaceType::User => {
+                    let owner = row.owner_id.context("missing personal namespace owner")?;
+                    let pos = users
+                        .binary_search_by_key(&owner, |entry| entry.0)
+                        .map_err(|_| anyhow::anyhow!("missing personal namespace account"))?;
+                    let target = users[pos]
+                        .1
+                        .as_deref()
+                        .context("inactive namespace owner")?;
+                    ensure!(
+                        row.parent_id.is_none()
+                            && owners.insert(owner)
+                            && row.target_path.as_deref() == Some(target),
+                        "ambiguous personal namespace mapping"
+                    );
+                    report.personal_id_changes += usize::from(row.id != pos as i64 + 1);
+                }
+            }
+        }
+        report.unlisted_accounts = users.len() - owners.len();
+        Ok(report)
     }
 
     /// Verify the account export together with the optional mapping to existing accounts.

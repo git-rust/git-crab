@@ -166,6 +166,7 @@ pub(super) struct Directory {
     public_email: Option<String>,
     order_by: Option<String>,
     sort: Option<String>,
+    exclude_humans: Option<String>,
     #[serde(default, deserialize_with = "super::boolean")]
     blocked: bool,
     #[serde(default, deserialize_with = "super::boolean")]
@@ -204,12 +205,32 @@ pub(super) async fn list(
     } else {
         ""
     };
-    let filter = format!(
+    let mut filter = format!(
         "FROM accounts u WHERE ($1::text IS NULL OR lower(username)=lower($1))
          AND ($2::text IS NULL OR strpos(lower(username),lower($2))>0 OR strpos(lower(display_name),lower($2))>0)
          AND (NOT $3 OR blocked) AND (NOT $7 OR NOT blocked) AND ($4::text IS NULL OR {PUBLIC_EMAIL}=$4)
          AND (NOT $5 OR external IS TRUE) AND (NOT $6 OR external IS FALSE)"
     );
+    // Grape treats a blank optional Boolean as unset and accepts specific
+    // case variants. Other spellings have a parameter-specific error body.
+    match query.exclude_humans.as_deref() {
+        Some(
+            "1" | "on" | "On" | "ON" | "t" | "true" | "True" | "TRUE" | "T" | "y" | "yes" | "Yes"
+            | "YES" | "Y",
+        ) => filter.push_str(" AND u.resource_bot"),
+        None
+        | Some(
+            "" | "0" | "off" | "Off" | "OFF" | "f" | "false" | "False" | "FALSE" | "F" | "n" | "no"
+            | "No" | "NO" | "N",
+        ) => {}
+        Some(_) => {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "exclude_humans is invalid"})),
+            )
+                .into_response());
+        }
+    }
     let public_email = query
         .public_email
         .as_deref()
@@ -266,6 +287,22 @@ pub(super) async fn list(
     page.response(&app.origin, &uri, users, total as u64)
 }
 
+fn work_information(user: &Value, language: Option<&str>) -> Value {
+    let present = |field: &str| user[field].as_str().filter(|v| !v.trim().is_empty());
+    match (present("job_title"), present("organization")) {
+        (Some(title), Some(company)) => {
+            let joiner = if language == Some("ru") {
+                " в "
+            } else {
+                " at "
+            };
+            Value::String(format!("{title}{joiner}{company}"))
+        }
+        (Some(text), None) | (None, Some(text)) => Value::String(text.to_owned()),
+        (None, None) => Value::Null,
+    }
+}
+
 fn local_time(timezone: Option<&str>, now: DateTime<Utc>) -> Option<String> {
     let name = timezone.filter(|name| !name.trim().is_empty())?;
     let zone = super::pipeline_schedules::parse_timezone(name).unwrap_or(chrono_tz::UTC);
@@ -279,17 +316,23 @@ struct CurrentAccount {
     current_sign_in_at: Option<DateTime<Utc>>,
     name: String,
     primary_email: Option<String>,
+    account_confirmed_at: Option<DateTime<Utc>>,
     selected_commit_email: Option<String>,
     public_email: Option<String>,
     instance_admin: bool,
     resource_bot: bool,
     imported: bool,
     projects_limit: i32,
+    color_scheme_id: Option<i64>,
     can_create_group: bool,
     can_create_project: bool,
     external: Option<bool>,
     use_primary_commit_email: bool,
     profile_details: Option<SqlJson<Profile>>,
+    last_sign_in_at: Option<DateTime<Utc>>,
+    sign_ins_tracked_from_creation: bool,
+    last_activity_on: Option<chrono::NaiveDate>,
+    activity_due: bool,
 }
 
 pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebResult<Json<Value>> {
@@ -301,15 +344,50 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
         "SELECT api_id,created_at,current_sign_in_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
-                {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details,
-                EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1) AS imported
+                {PUBLIC_EMAIL} AS public_email,account_confirmed_at,instance_admin,resource_bot,projects_limit,color_scheme_id,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details,
+                EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1) AS imported,
+                last_sign_in_at,sign_ins_tracked_from_creation,
+                last_activity_on,
+                (last_activity_on IS DISTINCT FROM (statement_timestamp() AT TIME ZONE 'UTC')::date
+                 AND current_setting('transaction_read_only')='off') AS activity_due
          FROM accounts u WHERE username=$1"
     ))
     .bind(&actor)
     .fetch_one(&app.db)
     .await
     .map_err(internal)?;
+    // A first self read already includes today's persisted day on CE.
+    // Avoid a write statement on ordinary same-day reads or read-only connections.
+    let day = if account.activity_due {
+        let saved: Option<chrono::NaiveDate> = sqlx::query_scalar(
+            "UPDATE accounts SET last_activity_on=(statement_timestamp() AT TIME ZONE 'UTC')::date
+             WHERE api_id=$1 AND username=$2 AND NOT blocked AND last_activity_on IS DISTINCT FROM
+                   (statement_timestamp() AT TIME ZONE 'UTC')::date RETURNING last_activity_on",
+        )
+        .bind(account.api_id)
+        .bind(&actor)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?;
+        if saved.is_some() {
+            saved
+        } else {
+            // Another request may already have advanced the day.
+            sqlx::query_scalar(
+                "SELECT last_activity_on FROM accounts WHERE api_id=$1 AND username=$2 AND NOT blocked",
+            )
+            .bind(account.api_id)
+            .bind(&actor)
+            .fetch_optional(&app.db)
+            .await
+            .map_err(internal)?
+            .ok_or_else(missing)?
+        }
+    } else {
+        account.last_activity_on
+    };
     let mut user = basic(&app, account.api_id, &actor);
+    user["last_activity_on"] = json!(day);
     user["created_at"] = Value::String(
         account
             .created_at
@@ -318,11 +396,30 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     if account.instance_admin {
         user["is_admin"] = Value::Bool(true);
     }
+    if let Some(scheme) = account.color_scheme_id {
+        user["color_scheme_id"] = json!(scheme);
+    }
+    // Previous installations and imported accounts may lack an account confirmation event.
+    if let Some(confirmed) = account.account_confirmed_at {
+        user["confirmed_at"] = json!(confirmed.to_rfc3339_opts(SecondsFormat::Millis, true));
+    }
     // Imported snapshots do not include prior sign-ins.
     if !account.imported || account.current_sign_in_at.is_some() {
         user["current_sign_in_at"] = json!(
             account
                 .current_sign_in_at
+                .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))
+        );
+    }
+    // Unknown histories stay absent until a real prior sign-in is available.
+    if account.last_sign_in_at.is_some()
+        || (account.sign_ins_tracked_from_creation
+            && !account.imported
+            && account.current_sign_in_at.is_none())
+    {
+        user["last_sign_in_at"] = json!(
+            account
+                .last_sign_in_at
                 .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))
         );
     }
@@ -349,14 +446,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     if let Some(email) = account.primary_email {
         user["email"] = Value::String(email);
     }
-    // Defaults belong to the current-user response. Keep missing values in
-    // stored profiles and in the public account representation untouched.
     let mut profile = account.profile_details.map(|p| p.0).unwrap_or_default();
-    profile.bio.get_or_insert_default();
-    profile.location.get_or_insert_default();
-    profile.website_url.get_or_insert_default();
-    profile.organization.get_or_insert_default();
-    profile.job_title.get_or_insert_default();
     profile.private_profile.get_or_insert(false);
     profile
         .preferred_language
@@ -364,17 +454,32 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     user["local_time"] = json!(local_time(profile.timezone.as_deref(), Utc::now()));
     profile.fill_entity(&mut user, true);
     user["theme_id"] = json!(profile.appearance.unwrap_or_default().theme_id());
-    Ok(profile_response(user))
+    Ok(profile_response(
+        user,
+        profile.preferred_language.as_deref(),
+    ))
 }
 
-// These CE user_details handles default to empty strings on both full reads.
-// Leave directory entries, admin writes and stored profile data unchanged.
-fn profile_response(mut user: Value) -> Json<Value> {
-    for handle in ["github", "linkedin", "twitter"] {
-        if user.get(handle).is_none() {
-            user[handle] = json!("");
+// CE user_details defaults these fields to empty strings. A missing profile
+// omits keys and a partial profile can set them to null. Only full reads
+// apply the defaults, leaving stored data, directory entries and writes alone.
+fn profile_response(mut user: Value, viewer_language: Option<&str>) -> Json<Value> {
+    for field in [
+        "github",
+        "linkedin",
+        "twitter",
+        "discord",
+        "bio",
+        "location",
+        "website_url",
+        "organization",
+        "job_title",
+    ] {
+        if user[field].is_null() {
+            user[field] = json!("");
         }
     }
+    user["work_information"] = work_information(&user, viewer_language);
     Json(user)
 }
 
@@ -395,6 +500,7 @@ struct VisibleAccount {
 
 #[derive(FromRow)]
 struct ProfileRead {
+    viewer_language: Option<String>,
     #[sqlx(flatten)]
     account: VisibleAccount,
     created_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -407,7 +513,8 @@ pub(super) async fn get(
 ) -> WebResult<Json<Value>> {
     let viewer = identify_v4(&app.db, &headers).await?;
     let profile: ProfileRead = sqlx::query_as(&format!(
-        "SELECT u.username,coalesce(u.display_name,u.username) AS name,
+        "SELECT me.profile_details->>'preferred_language' AS viewer_language,
+         u.username,coalesce(u.display_name,u.username) AS name,
          CASE WHEN me.instance_admin OR me.api_id=u.api_id OR (
              u.primary_email IS NOT NULL AND u.primary_email_verified_at IS NOT NULL
              AND NOT u.blocked AND NOT coalesce((u.profile_details->>'private_profile')::boolean,false)
@@ -428,7 +535,7 @@ pub(super) async fn get(
         user["created_at"] =
             Value::String(created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     }
-    Ok(profile_response(user))
+    Ok(profile_response(user, profile.viewer_language.as_deref()))
 }
 
 pub(super) async fn admin_account(

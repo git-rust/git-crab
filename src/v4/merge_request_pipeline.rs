@@ -449,20 +449,31 @@ async fn load(
     review: Uuid,
     head: &str,
 ) -> WebResult<Option<MergeRequestPipeline>> {
-    let metadata: Option<Metadata> = sqlx::query_as(
+    let metadata: Option<Metadata> = sqlx::query_as(concat!(
         "SELECT r.api_id,r.iid,r.title,r.description,r.assignee_name,r.milestone_title,r.labels,
             forge_ready_title(r.title)<>r.title draft,r.squash,r.source_branch,r.target_branch,
             p.api_id project_id,p.owner||'/'||p.name project_path,source.id source_uuid,
             source.api_id source_project_id,source.owner||'/'||source.name source_project_path,
-            d.id diff_id,d.base_commit_sha diff_base
+            diff.id diff_id,diff.base_commit_sha diff_base
          FROM review_details r JOIN projects p ON p.id=r.project_id
          LEFT JOIN review_sources f ON f.review_id=r.id
          JOIN projects source ON source.id=coalesce(f.source_project_id,r.project_id)
-         JOIN LATERAL (SELECT id,base_commit_sha FROM review_diff_versions
-            WHERE review_id=r.id AND head_commit_sha=$3 ORDER BY created_at DESC,id DESC LIMIT 1) d ON true
+         JOIN LATERAL (
+            SELECT v.id,v.base_commit_sha FROM review_diff_versions v
+            LEFT JOIN gitlab_review_external_diffs d ON d.version_id=v.id
+            WHERE v.review_id=r.id AND v.head_commit_sha=$3 ",
+        include_str!("../reviews/version_order.sql"),
+        " LIMIT 1) diff ON true
          WHERE r.id=$1 AND r.project_id=$2 AND $4 IN (r.project_id,source.id)
-            AND NOT coalesce(f.detached,false) AND source.ready",
-    ).bind(review).bind(target).bind(head).bind(repo.id).fetch_optional(db).await.map_err(internal)?;
+            AND NOT coalesce(f.detached,false) AND source.ready"
+    ))
+    .bind(review)
+    .bind(target)
+    .bind(head)
+    .bind(repo.id)
+    .fetch_optional(db)
+    .await
+    .map_err(internal)?;
     let Some(row) = metadata else {
         return Ok(None);
     };

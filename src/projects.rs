@@ -360,7 +360,7 @@ pub async fn create_for(app: &App, actor: &str, settings: &Creation) -> WebResul
             .tempdir_in(&*app.repos)
             .map_err(internal)?;
         let command = git()
-            .args(["init", "--bare", "--template="])
+            .args(["init", "--bare", "--template=", "--object-format=sha1"])
             .arg(format!("--initial-branch={branch}"))
             .arg(staging.path())
             .output()

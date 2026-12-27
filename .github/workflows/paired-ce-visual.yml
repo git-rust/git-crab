@@ -30,6 +30,7 @@ jobs:
           python3 -B tests/visual/test_compare.py
           python3 -B tests/visual/test_journeys.py
           python3 -B deploy/test-ce-visual.py
+      - uses: ./.github/actions/server-cache
       - name: Build this checkout's locked candidate
         run: cargo build --locked --package forge-server --bin forge-server
       - name: Compare disposable CE and standalone GitCrab

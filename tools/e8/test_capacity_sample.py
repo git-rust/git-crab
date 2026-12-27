@@ -25,7 +25,7 @@ class Sampling(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
-        self.report, self.record = fixture()
+        self.report, self.record = fixture(max_connections=session()['max_connections'])
         self.budget = self.report['environment']['limits']
         for field, value in zip(sample.LIMITS, ('400000 100000', '8589934592', '0-3')):
             (self.root / field).write_text(value + '\n')
@@ -33,6 +33,27 @@ class Sampling(unittest.TestCase):
         (self.root / 'cpu.stat').write_text('usage_usec 2500\nnr_throttled 20\n')
         (self.root / 'io.pressure').write_text('some avg10=0 total=500\nfull avg10=0 total=321\n')
         self.cg = sample.cgroup(self.root)
+
+    def test_effective_cpu_ranges_must_be_possible_even_if_all_windows_agree(self):
+        def set_cpus(value):
+            (self.root / 'cpuset.cpus.effective').write_text(value + '\n')
+            self.budget['cpus'] = value
+            for windows in self.record['rounds'].values():
+                for observation in windows.values():
+                    for limits in observation['limits'].values():
+                        limits['cpus'] = value
+
+        for value in ('0', '0-3', '0-4,6,8-10', '1,3,7-12,1024'):
+            with self.subTest(value=value):
+                set_cpus(value)
+                self.assertEqual(sample.host_limits(self.root), self.budget)
+                self.assertEqual(c.assess(self.report, self.record, 'e' * 64)['status'], 'within_profile')
+        for value in ('', '3-0', '4-4', '0-1,1-2', '1,3,1', '0-1,2', '01-03', '1,,3'):
+            set_cpus(value)
+            with self.subTest(value=value, step='capture'), self.assertRaises(ValueError):
+                sample.host_limits(self.root)
+            with self.subTest(value=value, step='assessment'), self.assertRaises(ValueError):
+                c.assess(self.report, self.record, 'e' * 64)
 
     def test_exact_contract_deltas_and_first_signal(self):
         self.assertEqual(sample.host_limits(self.root), self.budget)
@@ -115,6 +136,23 @@ class Sampling(unittest.TestCase):
             for side in c.SIDES:
                 self.assertEqual(window.data['database'][side]['lost_samples'], 1)
 
+    def test_signal_at_the_shared_stop_can_follow_both_process_clocks(self):
+        db = {side: SimpleNamespace(stdin=io.BytesIO(), stdout=None) for side in c.SIDES}
+        window = sample.Window(self.budget)
+        # The CE database first fills at the closing boundary, after 61 paired polls.
+        replies = [session()] * (61 * 2) + [session(active=4), session()]
+        with self.clock(), patch.object(sample, 'CG', self.root), patch.object(sample, 'receive', side_effect=replies):
+            elapsed = sample.observe(self.root, window, self.budget, db)
+        self.record['rounds']['B']['load'] = dict(window.data, elapsed_ms=elapsed)
+        for side in c.SIDES:
+            self.report['rounds']['B']['resources']['load'][side]['elapsed_ms'] = elapsed - 1
+        result = c.assess(self.report, self.record, self.record['input_sha256'])
+        self.assertEqual(result['first_saturation'],
+                         {'round': 'B', 'window': 'load', 'signal': 'ce.db_full', 'offset_ms': elapsed})
+        window.data['first_ms']['ce.db_full'] += 1
+        with self.assertRaisesRegex(ValueError, 'signal outside observation window'):
+            c.assess(self.report, self.record, self.record['input_sha256'])
+
     def test_driver_binds_two_local_channels_without_emitting_password_or_sql(self):
         env = self.report['environment']
         for label in 'AB':
@@ -137,12 +175,23 @@ class Sampling(unittest.TestCase):
                              E7_LABEL=self.report['run_id'])
             result = {}
             limits = SimpleNamespace(stdout=b'400000 100000\n8589934592\n0-3\n')
+
+            def ready(readers, _write, _errors, timeout):
+                # Cold psql startup needs 1.5s. Every measured poll is immediate.
+                if reads.call_count < 2:
+                    return (readers if timeout >= 1.5 else []), [], []
+                self.assertLessEqual(timeout, 1)
+                return readers, [], []
+
             with patch.dict(os.environ, variables), patch.object(sample, 'CG', self.root), self.clock(), \
                     patch.object(sample.subprocess, 'run', return_value=limits) as read_limits, \
-                    patch.object(sample, 'receive', return_value=session()), \
+                    patch.object(sample.select, 'select', ready), \
+                    patch.object(sample.os, 'read', return_value=json.dumps(session()).encode() + b'\n') as reads, \
                     patch.object(sample.signal, 'signal'), patch.object(sample, 'connection') as connection:
-                connection.side_effect = lambda *_: SimpleNamespace(stdin=io.BytesIO(), stdout=None)
+                stream = SimpleNamespace(fileno=lambda: 7)
+                connection.side_effect = lambda *_: SimpleNamespace(stdin=io.BytesIO(), stdout=stream)
                 sample.live('load', result)
+            self.assertEqual(reads.call_count, 2 + 2 * 62)
             self.assertEqual(read_limits.call_count, 2)
             self.assertEqual(connection.call_count, 2)
             self.assertIn('/var/opt/gitlab/postgresql', connection.call_args_list[0].args[1])
@@ -190,6 +239,50 @@ echo '{"fixture":true}'
                              cwd=Path(__file__).resolve().parents[2], timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)
 
+    def test_record_timed_http_and_ssh_client_versions(self):
+        script = r"""
+set -euo pipefail
+source tools/e8/exchange.sh
+curl() { [[ $* == "-q --version" ]] && printf 'curl 8.14.1 (fixture) libcurl/8.14.1\nFeatures: test\n'; }
+ssh() { [[ $* == "-V" ]] && echo 'OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1' >&2; }
+"""
+        checkout = Path(__file__).resolve().parents[2]
+        captured = subprocess.run(['bash', '-c', script + 'e8_transport_clients'], cwd=checkout,
+                                  capture_output=True, timeout=5, check=True)
+        versions = {'curl': '8.14.1', 'ssh': 'OpenSSH_10.0p2'}
+        self.assertEqual(json.loads(captured.stdout), versions)
+        saved = self.root / 'input.json'
+        for key in ('', 'curl', 'ssh'):
+            clients = versions | {'git': 'fixture'}
+            if key:
+                clients[key] = 'different'
+            saved.write_text(json.dumps({'environment': {'clients': clients}}))
+            result = subprocess.run(['bash', '-c', script + 'e8_check_transport_clients "$1"', 'test', saved],
+                                    cwd=checkout, capture_output=True, timeout=5)
+            with self.subTest(changed=key):
+                self.assertEqual(result.returncode, 1 if key else 0, result.stderr)
+                self.assertEqual(result.stdout, b'')
+
+    def test_resume_requires_the_same_ui_client_settings(self):
+        saved = self.root / 'input.json'
+        pinned = {'affinity': 'per_client', 'cpus': [4, 2], 'nice_adjustment': 10}
+        inherited = {'affinity': 'inherited', 'nice_adjustment': 0}
+        for profile, cpus, valid in (
+            (inherited, '', True), (pinned, '4,2', True),
+            (inherited, '4,2', False), (pinned, '', False), (pinned, '2,4', False),
+            (pinned, '4,3', False), (pinned, '04,2', False), (None, '', False),
+            (pinned | {'nice_adjustment': 0}, '4,2', False),
+            (pinned | {'cpus': [4, 4]}, '4,4', False),
+        ):
+            saved.write_text(json.dumps({'environment': {'profile': {'ui_clients': profile}}}))
+            run = subprocess.run(
+                ['bash', '-c', 'source tools/e8/exchange.sh && e8_check_ui_clients "$1"', 'test', str(saved)],
+                cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=5,
+                env={'PATH': os.environ['PATH'], 'E8_BROWSER_CPUS': cpus})
+            with self.subTest(profile=profile, cpus=cpus):
+                self.assertEqual(run.returncode, 0 if valid else 1, run.stderr)
+                self.assertEqual(run.stdout, b'')
+
     def test_truncated_or_duplicate_database_reply(self):
         for raw in (b'', b'{"active":2}', b'{"active":2,"active":1}\n'):
             reader, writer = os.pipe()
@@ -199,13 +292,13 @@ echo '{"fixture":true}'
                 with self.assertRaises(ValueError):
                     sample.receive(stream)
 
-    def test_assemble_both_rounds_only_from_bound_complete_windows(self):
+    def write_windows(self):
         env = self.report['environment']
         for label in 'AB':
             results = self.root / label.lower() / 'results'
-            results.mkdir(parents=True)
+            results.mkdir(parents=True, exist_ok=True)
             for name in c.WINDOWS:
-                obs = self.record['rounds'][label][name]
+                obs = self.record['rounds'][label][name].copy()
                 obs['database_includes_observer'] = True
                 elapsed = obs.pop('elapsed_ms')
                 bound = sample.binding(label, name, self.report['run_id'], env)
@@ -219,18 +312,121 @@ echo '{"fixture":true}'
                 file.write_text(json.dumps(bound))
         final = self.root / 'b/results/final.json'
         final.write_text(json.dumps(self.report))
-        manual = self.record | {key: c.template()[key] for key in ('candidate', 'input_sha256', 'rounds')}
-        record = sample.collect(self.root, manual)
+        return self.record | {key: c.template()[key] for key in ('candidate', 'input_sha256', 'rounds')}
+
+    def test_collection_rejects_reassigned_browser_cpus(self):
+        clients = {'affinity': 'per_client', 'cpus': [0, 1], 'nice_adjustment': 10}
+        self.report['environment']['profile']['ui_clients'] = clients
+        manual = self.write_windows()
+        sample.collect(self.root, manual)
+        window = self.root / 'a/results/capacity-idle.json'
+        previous = window.read_bytes()
+        data = json.loads(previous)
+        del data['ui_clients_sha256']
+        window.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'incorrect capacity window'):
+            sample.collect(self.root, manual)
+        window.write_bytes(previous)
+        clients['cpus'].reverse()
+        (self.root / 'b/results/final.json').write_text(json.dumps(self.report))
+        with self.assertRaisesRegex(ValueError, 'incorrect capacity window'):
+            sample.collect(self.root, manual)
+
+    def test_collection_checks_connection_limits_between_windows(self):
+        windows = self.record['rounds']['B']
+        windows['idle']['database']['forge']['max_connections'] = 50
+        with self.assertRaisesRegex(ValueError, 'max_connections'):
+            sample.collect(self.root, self.write_windows())
+        # The post-transfer instance and its peer can have different settings.
+        windows['load']['database']['forge']['max_connections'] = 50
+        sample.collect(self.root, self.write_windows())
+
+    def test_single_host_clock_must_match_across_windows_and_rounds(self):
+        def change_clock(label, name):
+            for row in self.report['rounds'][label]['resources'][name].values():
+                row['clock_ticks_per_second'] = 200
+
+        # Both sides agree within each window. Regenerate all file hashes too.
+        for name in ('load', 'idle'):
+            change_clock('B', name)
+            manual = self.write_windows()
+            with self.subTest(window=name, step='collect'), self.assertRaisesRegex(ValueError, 'clock frequency'):
+                sample.collect(self.root, manual)
+            with self.subTest(window=name, step='assess'), self.assertRaisesRegex(ValueError, 'clock frequency'):
+                c.assess(self.report, self.record, 'e' * 64)
+
+        for name in c.WINDOWS:
+            change_clock('A', name)
+        record = sample.collect(self.root, self.write_windows())
+        self.assertEqual(c.assess(self.report, record, record['input_sha256'])['status'], 'within_profile')
+
+    def test_same_window_from_a_different_run_cannot_hide_an_oom(self):
+        clean = sample.collect(self.root, self.write_windows())
+        self.report['run_id'] = 'e7bb123456'
+        self.record['rounds']['B']['load']['cgroup']['oom_kill'] = 1
+        record = sample.collect(self.root, self.write_windows())
+        sha = record['input_sha256']
+        self.assertNotEqual(clean['input_sha256'], sha)
+        self.assertEqual(c.assess(self.report, record, sha)['status'], 'failed')
+        # A foreign load interval fits all duration and sample count checks.
+        with patch.dict(record['rounds']['B'], load=clean['rounds']['B']['load']):
+            with self.assertRaisesRegex(ValueError, 'capacity window'):
+                c.assess(self.report, record, sha)
+        with patch.dict(record, rounds=clean['rounds'], windows_sha256=clean['windows_sha256']):
+            with self.assertRaisesRegex(ValueError, 'capacity window'):
+                c.assess(self.report, record, sha)
+
+    def test_partial_files_prevent_reusing_previous_complete_windows(self):
+        manual = self.write_windows()
+        previous = sample.collect(self.root, manual)
+        for label in 'ab':
+            results = self.root / label / 'results'
+            for window in c.WINDOWS:
+                for prefix in ('capacity', *c.SIDES):
+                    complete = results / f'{prefix}-{window}.json'
+                    partial = results / f'{prefix}-{window}.partial.json'
+                    saved = complete.read_bytes()
+                    # A failed startup can leave an empty file. A failed client can
+                    # leave complete counters that the shell never promoted.
+                    for data in (b'', saved):
+                        partial.write_bytes(data)
+                        with self.subTest(file=partial.name, label=label, size=len(data)):
+                            with self.assertRaisesRegex(ValueError, 'partial'):
+                                sample.collect(self.root, manual)
+                            self.assertEqual(partial.read_bytes(), data)
+                            self.assertEqual(complete.read_bytes(), saved)
+                    partial.unlink()
+        self.assertEqual(sample.collect(self.root, manual), previous)
+
+    def test_assemble_both_rounds_only_from_bound_complete_windows(self):
+        manual = self.write_windows()
+        results = self.root / 'b/results'
+        final = results / 'final.json'
+        file = results / 'capacity-load.json'
+        bound = json.loads(file.read_bytes())
+        obs, hashes = bound['observation'], bound['e7_sha256']
+        record = json.loads(json.dumps(sample.collect(self.root, manual), sort_keys=True))
         self.assertEqual(record['input_sha256'], hashlib.sha256(final.read_bytes()).hexdigest())
         self.assertEqual(record['rounds']['B']['load']['elapsed_ms'], 60010)
         self.assertEqual(c.assess(self.report, record, record['input_sha256'])['status'], 'within_profile')
+        # Equal measurement intervals are valid. Reusing the first round is not.
+        rounds = record['rounds']
+        with patch.dict(rounds, B=rounds['A']), self.assertRaisesRegex(ValueError, 'capacity window'):
+            c.assess(self.report, record, record['input_sha256'])
+        unbound = {k: v for k, v in rounds['B']['load'].items() if k not in ('round', 'window')}
+        for replacement in (rounds['B']['idle'], rounds['A']['load'], unbound):
+            with patch.dict(rounds['B'], load=replacement), self.assertRaisesRegex(ValueError, 'capacity window'):
+                c.assess(self.report, record, record['input_sha256'])
         with self.assertRaisesRegex(ValueError, 'overwrite'):
             sample.collect(self.root, record)
+        with self.assertRaisesRegex(ValueError, 'overwrite'):
+            sample.collect(self.root, manual | {'windows_sha256': record['windows_sha256']})
         for change in ({'observation': obs | {'database_includes_observer': False}},
                        {'observation': obs | {'database': obs['database'] | {
                            'ce': obs['database']['ce'] | {'peak_active': 0}}}},
                        {'status': 'blocked'}, {'round': 'A'}, {'window': 'idle'}, {'candidate': {}},
                        {'elapsed_ms': 10000}, {'elapsed_ms': 60000}, {'observation': obs | {'elapsed_ms': 60000}},
+                       {'observation': obs | {'round': 'A'}}, {'observation': obs | {'window': 'idle'}},
                        {'e7_sha256': dict.fromkeys(c.SIDES, '0' * 64)}):
             file.write_text(json.dumps(bound | change))
             with self.assertRaises(ValueError):

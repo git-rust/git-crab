@@ -18,7 +18,7 @@ query IntrospectionQuery {
     directives {
       name
       locations
-      args {
+      args(includeDeprecated: true) {
         ...InputValue
       }
     }
@@ -30,7 +30,7 @@ fragment FullType on __Type {
   name
   fields(includeDeprecated: true) {
     name
-    args {
+    args(includeDeprecated: true) {
       ...InputValue
     }
     type {
@@ -39,7 +39,7 @@ fragment FullType on __Type {
     isDeprecated
     deprecationReason
   }
-  inputFields {
+  inputFields(includeDeprecated: true) {
     ...InputValue
   }
   interfaces {
@@ -61,8 +61,11 @@ fragment InputValue on __InputValue {
     ...TypeRef
   }
   defaultValue
+  isDeprecated
+  deprecationReason
 }
 
+# The pinned schema includes [[VulnerabilityDetailCodeFlowNode!]!]!.
 fragment TypeRef on __Type {
   kind
   name
@@ -75,6 +78,14 @@ fragment TypeRef on __Type {
       ofType {
         kind
         name
+        ofType {
+          kind
+          name
+          ofType {
+            kind
+            name
+          }
+        }
       }
     }
   }
