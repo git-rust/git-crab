@@ -47,6 +47,14 @@ with a positive note count in a new design-list response. The separate API
 replay uses `testfile.png`. An absent project, even due to
 upstream cleanup, leaves this postcondition unverified and fails the job.
 
+After a started example fails, the job independently reads the fresh QA
+group, issue and design list with the same ordinary account.
+`failed_qa_readback` records `no-project`, `no-issue`, `no-design`,
+`gif-no-notes`, `gif-with-notes` or `unavailable`. This describes only
+what remains visible after QA. A note count cannot establish its text
+or prove the UI interaction. The example still fails and `annotated`
+stays false for every failed example.
+
 For a failed RSpec example, `qa.failure_step` identifies the innermost
 known line in the pinned spec or its hooks. The `qa.failure_kind` field
 classifies the exception. The [observer](ce_design_failures.rb) reads

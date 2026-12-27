@@ -1,12 +1,13 @@
 """Offline negative controls for the design QA evidence. No GitLab or browser required."""
 from email.parser import BytesParser
 from email.policy import default
+from itertools import product
 import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import ce_design_qa as qa
 
@@ -116,12 +117,16 @@ class DesignChecks(unittest.TestCase):
         self.assertEqual((row["failure_step"], row["failure_kind"]), ("check-annotation", "unknown"))
         self.assertNotIn("secret", json.dumps(row))
 
-    def test_failure_diagnostics_do_not_copy_untrusted_exception_data_or_change_result(self):
-        for exception in (None, ["secret"], {"class": [], "backtrace": {}},
-                          {"class": "Capybara::ElementNotFound-secret", "message": f"{qa.SPEC}:18",
-                           "backtrace": [None, f"/secret/{qa.SPEC}:13", f"{qa.SPEC}:18x"]},
-                          {"class": "secret", "backtrace": [f"{qa.SPEC}:999", f"{qa.SPEC}:22"]}):
+    @patch.object(qa, "browser_readback")
+    def test_failure_diagnostics_do_not_copy_untrusted_exception_data_or_change_result(self, readback):
+        exceptions = (None, ["secret"], {"class": [], "backtrace": {}},
+                      {"class": "Capybara::ElementNotFound-secret", "message": f"{qa.SPEC}:18",
+                       "backtrace": [None, f"/secret/{qa.SPEC}:13", f"{qa.SPEC}:18x"]},
+                      {"class": "secret", "backtrace": [f"{qa.SPEC}:999", f"{qa.SPEC}:22"]})
+        for exception, outcome in product(exceptions, ("gif-with-notes", OSError("secret"))):
+            readback.side_effect = [outcome]
             row = self.failed_example(exception)
+            original = row.copy()
             self.assertEqual((row["failure_step"], row["failure_kind"]), ("unknown", "unknown"))
             with patch.object(qa, "replay", side_effect=[1, 2]), patch("builtins.print") as output, \
                     patch.object(qa, "browser", return_value=({}, row)), patch.object(qa, "annotated") as annotated:
@@ -130,7 +135,12 @@ class DesignChecks(unittest.TestCase):
                 public = output.call_args.args[0]
                 self.assertNotIn("secret", public)
                 self.assertNotIn(qa.SPEC, public)
-                self.assertEqual(json.loads(public)["qa"]["status"], "failed")
+                result = json.loads(public)
+                self.assertEqual(result["qa"], original)
+                self.assertEqual(result["qa"]["status"], "failed")
+                self.assertEqual(result["failed_qa_readback"], outcome if isinstance(outcome, str) else "unavailable")
+                self.assertFalse(result["annotated"])
+                readback.assert_called_with(LOCAL, "x", "", {})
 
     def test_exact_wire_parts_and_byte_identity(self):
         png = b"\x89PNG\r\n\x1a\n\x00\xff"
@@ -210,6 +220,39 @@ class DesignChecks(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         qa.annotated(*args)
+
+    def test_failed_example_readback_classifies_only_the_expected_gif(self):
+        item = {"id": "design-id", "filename": "banana_sample.gif", "notesCount": 1}
+        for projects, issues, designs, expected in (
+            ([], [], [], "no-project"),
+            ([PROJECT], [], [], "no-issue"),
+            ([PROJECT], [{"id": 54}], [], "no-design"),
+            ([PROJECT], [{"id": 54}], [item | {"notesCount": 0}], "gif-no-notes"),
+            ([PROJECT], [{"id": 54}], [item], "gif-with-notes"),
+            ([PROJECT, PROJECT], [{"id": 54}], [item], None),
+            ([PROJECT], [{"id": 54}], [item | {"notesCount": -1}], None),
+            ([PROJECT], [{"id": 54}], [item | {"filename": "testfile.png"}], None),
+        ):
+            with self.subTest(expected=expected), patch.object(qa, "request", side_effect=[projects, issues]), \
+                    patch.object(qa, "designs", return_value=designs) as read:
+                if expected:
+                    self.assertEqual(qa.browser_readback(LOCAL, "token", "query", SANDBOX), expected)
+                else:
+                    with self.assertRaises(ValueError):
+                        qa.browser_readback(LOCAL, "token", "query", SANDBOX)
+                if not projects or not issues:
+                    read.assert_not_called()
+
+    def test_readback_only_queries_the_fresh_group_project_and_work_item(self):
+        item = {"id": "design-id", "filename": "banana_sample.gif", "notesCount": 1}
+        result = {"workItem": {"features": {"designs": {"designCollection": {"designs": {"nodes": [item]}}}}}}
+        with patch.object(qa, "request", side_effect=[[PROJECT], [{"id": 54}], result]) as request:
+            self.assertEqual(qa.browser_readback(LOCAL, "token", "query", SANDBOX), "gif-with-notes")
+            self.assertEqual(request.call_args_list, [
+                call(LOCAL, "token", "/api/v4/groups/10/projects?include_subgroups=true"),
+                call(LOCAL, "token", "/api/v4/projects/4/issues"),
+                call(LOCAL, "token", "/api/graphql", {"query": "query", "variables": {"id": "gid://gitlab/WorkItem/54"}}),
+            ])
 
     def test_api_png_cannot_satisfy_the_browser_gif_readback(self):
         item = {"id": "design-id", "filename": "testfile.png", "notesCount": 1}
