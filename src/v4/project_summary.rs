@@ -56,6 +56,7 @@ struct Meta {
     pages_access_level: crate::package_policy::Level,
     snippets_level: super::wiki::Level,
     archived: bool,
+    namespace_writable: bool,
     deletion_date: Option<chrono::NaiveDate>,
     lfs_enabled: bool,
     packages_enabled: bool,
@@ -262,6 +263,9 @@ pub(super) async fn page(
         group_preference.access_level AS group_notification_source_level,
         group_preference.level AS group_notification_level,
         coalesce(notifications.level,'global') AS project_notification_level,
+        CASE WHEN NOT $3 AND $2<>'' AND n.kind='group'
+            THEN NOT forge_group_archived(n.id) AND NOT forge_group_pending_deletion(n.id)
+            ELSE true END AS namespace_writable,
         (SELECT count(*) FROM project_stars s WHERE s.project_id=p.id) AS star_count,
         (SELECT count(*) FROM project_forks f JOIN forge_readable_projects($2) child ON child.id=f.project_id
          WHERE f.parent_id=p.id) AS forks_count,
@@ -400,11 +404,18 @@ pub(super) async fn page(
                 if meta.open_issues_count.is_some() {
                     links["issues"] = json!(format!("{api}/issues"));
                 }
+                // Keep the legacy NULL fallback of forge_merge_requests_available.
+                let enabled = meta.merge_requests_access_level.is_none_or(|level| {
+                    super::merge_request_access::permits(level, p.direct_level.max(p.group_level))
+                });
+                row["can_create_merge_request_in"] = json!(
+                    enabled
+                        && crate::project_contribution::allowed(viewer, p.code_visible())
+                        && !meta.archived
+                        && meta.deletion_date.is_none()
+                        && meta.namespace_writable
+                );
                 if let Some(level) = meta.merge_requests_access_level {
-                    let enabled = super::merge_request_access::permits(
-                        level,
-                        p.direct_level.max(p.group_level),
-                    );
                     row["merge_requests_access_level"] = json!(level);
                     row["merge_requests_enabled"] = json!(enabled);
                     if enabled {
