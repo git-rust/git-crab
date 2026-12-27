@@ -667,6 +667,8 @@ For the prepared example above, use `--snapshot ./prepared` in the function and 
 
 `--plan` prints the ordered steps with target paths and prerequisites without opening the database. After an interruption repeat the import with a new report name. The coordinator verifies the build, storage path, approved files, mappings, refs, aliases, grants, receipts and completed imports before starting the next step. It checks bytes as well as metadata. A change to a completed step requires investigation. Never delete checkpoints to force a retry.
 
+If the CI import commits before the coordinator records the `pipelines` checkpoint, the first retry can report `matched` for the pipeline and `completed` for the step. The importer recognized the existing pipeline and the coordinator recorded its checkpoint. A later retry reports `resumed` for that step. Check the [recovery test](../tests/server/run_migration/stores.rs) and confirm the original job ID, ZIP, JUnit report and trace before accepting the result.
+
 To check whether personal namespaces would occupy source group IDs, use the digest from your reviewed manifest. This optional check reads the approved account export and namespace inventory before opening the target.
 
 ```sh
@@ -701,7 +703,7 @@ PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 -v pipeline_id=5 \
   -f scripts/export-project-ci-history.sql > ci-history.ndjson
 ```
 
-Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage each archived file from `artifacts.tar.gz` as `<artifact ID>.bin`. Supported payloads include ZIP archives and gzip JUnit reports up to 16 MiB each, plus traces up to 8 MiB. Check the report for skipped metadata and unsupported files.
+Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage ZIP archives (type 1), archived traces (type 3) and gzip JUnit reports (type 4) from `artifacts.tar.gz` as `<artifact ID>.bin`. The limit is 16 MiB per ZIP or gzip report and 8 MiB per trace. Keep the index metadata (type 2) in the NDJSON. The importer skips its payload, so you can omit the corresponding `.bin` file. Compare `skipped_metadata` in the import receipt with the number of type 2 records.
 
 For a ZIP or JUnit artifact with an expiration date, export the numeric lock mapping from the same pinned CE installation and include it in the checksummed snapshot. Run this read-only helper before stopping the disposable CE instance.
 
@@ -726,7 +728,7 @@ gitcrab import-ci-history \
 
 Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
 
-Only local storage with default artifact access is supported. Preserve restricted access by treating other access levels as blockers. Metadata sidecars are counted as skipped. A completed build needs its archived trace (artifact type 3) or an independently verified pending trace. Bridges and unstarted skipped or canceled jobs without an assigned runner need no trace.
+Only local storage with default artifact access is supported. Preserve restricted access by treating other access levels as blockers. A completed build needs its archived trace (artifact type 3) or an independently verified pending trace. Bridges and unstarted skipped or canceled jobs without an assigned runner need no trace.
 
 When CE has completed a job but has yet to archive the log, verify the bytes in `builds.tar.gz` against the job trace read at the same frozen checkpoint. Save them as `<job ID>.log` beside the staged artifacts. In a separate copy of the pipeline export, add `unarchived_trace` to that job with numeric `project_id`, `partition_id`, `pipeline_id`, `job_id`, byte `size` and lowercase hex `sha256`. Keep the original export and source checksums. Missing or duplicate logs, ambiguous job IDs, changed bytes, and supplying both trace forms block import. Never substitute an empty file for a missing log. The verified trace is written in the same transaction as the job. On replay GitCrab rechecks the supplied bytes without overwriting local changes.
 
@@ -1133,6 +1135,17 @@ trace remains readable. A final replay on GitCrab must preserve this
 deletion. These checks cover one synthetic tag pipeline. Bridges,
 variable snapshots and automatic cleanup at expiry need separate runs.
 Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
+
+The [CE 19.6.2 rehearsal on GitCrab `15c89158`](https://github.com/git-rust/git-crab/actions/runs/51999307278/job/160775520060)
+preserved one ZIP and one trace through restore. Verifying JUnit bytes
+from CE remains [open](https://github.com/git-rust/git-crab/issues/32).
+
+In a separate [PostgreSQL test on GitCrab `94f65e4a`](https://github.com/git-rust/git-crab/actions/runs/52060101028/job/160973554876),
+a Reporter downloaded the synthetic ZIP, JUnit report and trace after
+restore. A non-member received 404 for all three. For a new job at the
+same commit, the [coordinator response](https://github.com/git-rust/git-crab/blob/94f65e4a731f61a696ea8958f2e1068a6aaab239/tests/server/ci_history_import.rs#L1158-L1206)
+included the current variable and excluded the historical key and value
+from its variables. The test inspected the assignment without running the job.
 
 ### Private uploads, secure files and packages
 
