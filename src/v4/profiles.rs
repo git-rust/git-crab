@@ -300,6 +300,7 @@ struct CurrentAccount {
     current_sign_in_at: Option<DateTime<Utc>>,
     name: String,
     primary_email: Option<String>,
+    account_confirmed_at: Option<DateTime<Utc>>,
     selected_commit_email: Option<String>,
     public_email: Option<String>,
     instance_admin: bool,
@@ -326,7 +327,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
         })?;
     let account: CurrentAccount = sqlx::query_as(&format!(
         "SELECT api_id,created_at,current_sign_in_at,coalesce(display_name,username) AS name,primary_email,selected_commit_email,
-                {PUBLIC_EMAIL} AS public_email,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details,
+                {PUBLIC_EMAIL} AS public_email,account_confirmed_at,instance_admin,resource_bot,projects_limit,can_create_group,forge_personal_project_allowed(username) AS can_create_project,external,use_primary_commit_email,profile_details,
                 EXISTS(SELECT FROM gitlab_account_imports WHERE username=$1) AS imported,
                 last_sign_in_at,sign_ins_tracked_from_creation,
                 last_activity_on,
@@ -377,6 +378,10 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     );
     if account.instance_admin {
         user["is_admin"] = Value::Bool(true);
+    }
+    // Previous installations and imported accounts may lack an account confirmation event.
+    if let Some(confirmed) = account.account_confirmed_at {
+        user["confirmed_at"] = json!(confirmed.to_rfc3339_opts(SecondsFormat::Millis, true));
     }
     // Imported snapshots do not include prior sign-ins.
     if !account.imported || account.current_sign_in_at.is_some() {
