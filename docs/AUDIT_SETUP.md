@@ -27,6 +27,22 @@ Keep `PATH` and `LD_LIBRARY_PATH` available in the task shell too. Setup exports
 
 The project stays on [Rust 1.100.0](../rust-toolchain.toml). Only RAPx uses nightly, with `target/rapx` isolated because RAPx cleans release artifacts. The initial run used [RAPx 9db4673](https://github.com/safer-rust/RAPx/commit/9db4673ca8d826aff64d216ba8cf4ea8f3459b9c) with nightly-2026-12-27. To pin both, replace `nightly` in the setup commands with `nightly-2026-12-27`, append `--rev 9db4673ca8d826aff64d216ba8cf4ea8f3459b9c` to the RAPx install and export `RAPX_TOOLCHAIN=nightly-2026-12-27` for the audit. Rebuild RAPx when changing compiler versions.
 
+## Routine checks
+
+After the applicable contributor checks, run the following from the root. Include Ruff for Python work.
+
+```bash
+cargo clippy --all-targets --locked
+(
+    export RUSTUP_TOOLCHAIN="${RAPX_TOOLCHAIN:-nightly}" CARGO_TARGET_DIR="$PWD/target/rapx"
+    cargo rapx deslopify -- --locked
+    cargo rapx audit -- --locked
+)
+ruff check
+```
+
+The full `./scripts/audit.sh` run also invokes `cargo rapx perf` when available. Budget for it separately. The [first run](../AUDIT_SUMMARY.md) on the server exceeded 96 minutes and used over 15 GiB of resident memory before it was stopped. GitHub Actions does not run this step.
+
 ## Reading the reports
 
 Each run replaces the nine text reports in the ignored `audit_reports/` directory. Keep them private. A missing tool writes `SKIPPED: <tool>` to the console and its report. Inspect skips even on exit 0. Any failed check gives exit 1 after the other checks run. Both matches and no matches are normal outcomes for ripgrep. Review the matching lines in context.

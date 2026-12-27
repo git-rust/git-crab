@@ -33,6 +33,6 @@ Use the [contribution](.agents/skills/gitcrab-contribute/SKILL.md), [Rust](.agen
 
 ## Audit and anti-slop
 
-- Before finishing, run the applicable CONTRIBUTING and Quality checks (including `./scripts/check-rust` for Rust), then [`./scripts/audit.sh`](docs/AUDIT_SETUP.md). Verify `cargo clippy --all-targets --locked`, `cargo rapx deslopify`, `cargo rapx audit` and, for Python, `ruff check`. Report failures and skips. Cite an exact `file:line` for every finding and omit speculation.
+- Before finishing, run the applicable CONTRIBUTING and Quality checks (including `./scripts/check-rust` for Rust), plus `cargo clippy --all-targets --locked`, `cargo rapx deslopify`, `cargo rapx audit` and, for Python, `ruff check`. Use the [isolated nightly setup](docs/AUDIT_SETUP.md#routine-checks) for RAPx. For a full report including optional performance analysis, run `./scripts/audit.sh`. Report failures and skips. Cite an exact `file:line` for every finding and omit speculation.
 - For existing comments use `antislop` and `antislop-code` in `after` mode. List numbered findings first and edit only confirmed items. Remove ASCII banners, restatements, change history and excuses. Preserve executable code, meaningful `///` docs and explanations of constraints. For UI work in `frontend/` and `web/`, also use `antislop-ui` and `antislop-human`.
 - Avoid new `.unwrap()`, `todo!()`, `unimplemented!()`, empty stubs, dead code and unnecessary single-implementation traits or wrappers. Prefer typed errors (`thiserror`) in internal modules. Propagate or handle errors explicitly.
