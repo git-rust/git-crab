@@ -47,6 +47,7 @@ def exercise(root,env):
                 "github", "linkedin", "twitter", "discord",
                 "bio", "location", "website_url", "organization", "job_title",
             ), "")
+            blank["work_information"] = None
             for basic, detail in ((author, visible), (reader, reader_profile)):
                 assert (set(blank) | {"created_at"}).isdisjoint(basic)
                 assert detail == basic | blank
