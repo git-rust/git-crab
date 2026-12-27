@@ -193,6 +193,12 @@ fn full_project_reports_saved_update_time_after_description_and_visibility_chang
     assert!(
         serde_json::from_str::<Value>(&guest)
             .unwrap()
+            .get("ci_config_path")
+            .is_none()
+    );
+    assert!(
+        serde_json::from_str::<Value>(&guest)
+            .unwrap()
             .get("updated_at")
             .is_none()
     );
@@ -278,6 +284,63 @@ fn guest_project_metadata_distinguishes_empty_and_seeded_repositories() {
 }
 
 #[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn full_project_exposes_the_unset_ci_config_path_only_with_code_access() {
+    use super::{deploy_keys::api, paired::with_project};
+
+    with_project(
+        json!({
+            "visibility":"private","initialize_with_readme":false,"default_branch":"main",
+            "builds_access_level":"disabled","repository_access_level":"enabled"
+        }),
+        |base, owner, peer, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            let check = |row: &Value, visible: bool| {
+                assert_eq!(row["id"], project["id"]);
+                assert_eq!(row.get("ci_config_path"), visible.then_some(&Value::Null));
+            };
+            check(project, true);
+            check(&api(base, &path, owner, "GET", None, 200), true);
+            let user = api(base, "/api/v4/user", peer, "GET", None, 200);
+            let members = format!("{path}/members");
+            let guest = api(
+                base,
+                &members,
+                owner,
+                "POST",
+                Some(json!({"user_id":user["id"],"access_level":10})),
+                201,
+            );
+            assert_eq!(guest["access_level"], 10);
+            check(&api(base, &path, peer, "GET", None, 200), false);
+            let reporter = api(
+                base,
+                &format!("{members}/{}", user["id"]),
+                owner,
+                "PUT",
+                Some(json!({"access_level":20})),
+                200,
+            );
+            assert_eq!(reporter["access_level"], 20);
+            check(&api(base, &path, peer, "GET", None, 200), true);
+
+            let slug = project["path"].as_str().unwrap();
+            for simple in [false, true] {
+                let list = format!("/api/v4/projects?search={slug}&simple={simple}");
+                let rows = api(base, &list, owner, "GET", None, 200);
+                let row = rows
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["id"] == project["id"])
+                    .unwrap();
+                check(row, !simple);
+            }
+        },
+    );
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn mixed_project_page_keeps_guest_markers_independent_when_one_repository_is_unavailable() {
     use super::deploy_keys::{api, auth_for};
@@ -338,6 +401,10 @@ fn mixed_project_page_keeps_guest_markers_independent_when_one_repository_is_una
             assert_eq!(rows.len(), ids.len());
             for (row, id) in rows.iter().zip(ids) {
                 assert_eq!(row["id"], id);
+                assert_eq!(
+                    row.get("ci_config_path"),
+                    (id == reporter && !simple).then_some(&Value::Null)
+                );
                 if id == reporter {
                     assert_eq!(row["default_branch"], "main");
                 } else {
