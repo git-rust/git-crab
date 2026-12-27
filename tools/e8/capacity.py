@@ -321,14 +321,19 @@ def service_totals(row, side):
         low, high = interval(totals)
         require(sum(a for a, _ in bounds) <= high and low <= sum(b for _, b in bounds),
                 f"{key} does not match sampled services")
+        return bounds
 
     reconcile("cpu_ms", 1000, hz)
-    reconcile("mean_pss_bytes", 1024, samples)
+    pss = reconcile("mean_pss_bytes", 1024, samples)
     for key in ("disk_read_bytes", "disk_write_bytes", "tcp_rx_bytes", "tcp_tx_bytes"):
         reconcile(key)
-    # The simultaneous peak can be smaller than the sum of individual peaks.
+    # A service contributes at least its minimum sum minus (samples - 1) peaks
+    # at every poll, including the polls where other services peak.
     peaks = [service["peak_pss_bytes"] for service in services.values()]
-    require(max(peaks) <= totals["peak_pss_bytes"] <= sum(peaks), "inconsistent simultaneous PSS peak")
+    floors = [max(0, low * 1024 - (samples - 1) * peak)
+              for (low, _), peak in zip(pss, peaks, strict=True)]
+    minimum = sum(floors) + max(peak - floor for peak, floor in zip(peaks, floors, strict=True))
+    require(minimum <= totals["peak_pss_bytes"] <= sum(peaks), "inconsistent simultaneous PSS peak")
     return totals
 
 

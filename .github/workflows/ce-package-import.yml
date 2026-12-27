@@ -24,6 +24,7 @@ jobs:
           npm --version
           python3 -B scripts/test_prepare_migration_files.py
           python3 -B deploy/test-ce-package-import.py
+      - uses: ./.github/actions/server-cache
       - name: Prepare the locked candidate and native file regressions
         run: cargo test --locked --package forge-server --test server --no-run
       - name: Capture, import and restore six private CE files

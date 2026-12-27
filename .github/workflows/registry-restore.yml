@@ -26,6 +26,7 @@ jobs:
           [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
           python3 -B tools/e8/test_registry_checkpoint.py
           python3 -B tools/e8/test_registry_lab.py
+      - uses: ./.github/actions/server-cache
       - name: Build this checkout's candidate
         run: cargo build --locked --package forge-server --bin forge-server
       - name: Extract the E7 Registry and TLS proxy without starting services

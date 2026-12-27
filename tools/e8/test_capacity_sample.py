@@ -175,12 +175,23 @@ class Sampling(unittest.TestCase):
                              E7_LABEL=self.report['run_id'])
             result = {}
             limits = SimpleNamespace(stdout=b'400000 100000\n8589934592\n0-3\n')
+
+            def ready(readers, _write, _errors, timeout):
+                # Cold psql startup needs 1.5s. Every measured poll is immediate.
+                if reads.call_count < 2:
+                    return (readers if timeout >= 1.5 else []), [], []
+                self.assertLessEqual(timeout, 1)
+                return readers, [], []
+
             with patch.dict(os.environ, variables), patch.object(sample, 'CG', self.root), self.clock(), \
                     patch.object(sample.subprocess, 'run', return_value=limits) as read_limits, \
-                    patch.object(sample, 'receive', return_value=session()), \
+                    patch.object(sample.select, 'select', ready), \
+                    patch.object(sample.os, 'read', return_value=json.dumps(session()).encode() + b'\n') as reads, \
                     patch.object(sample.signal, 'signal'), patch.object(sample, 'connection') as connection:
-                connection.side_effect = lambda *_: SimpleNamespace(stdin=io.BytesIO(), stdout=None)
+                stream = SimpleNamespace(fileno=lambda: 7)
+                connection.side_effect = lambda *_: SimpleNamespace(stdin=io.BytesIO(), stdout=stream)
                 sample.live('load', result)
+            self.assertEqual(reads.call_count, 2 + 2 * 62)
             self.assertEqual(read_limits.call_count, 2)
             self.assertEqual(connection.call_count, 2)
             self.assertIn('/var/opt/gitlab/postgresql', connection.call_args_list[0].args[1])

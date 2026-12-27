@@ -30,6 +30,7 @@ jobs:
           python3 -B scripts/compat.py check
           python3 -B tests/compat/test_route_inventory.py
           python3 -B tests/compat/test_route_observations.py
+      - uses: ./.github/actions/server-cache
       - name: Build this checkout's locked candidate
         run: cargo build --locked --package forge-server --bin forge-server
       - name: Prepare the Rust integration test binary
