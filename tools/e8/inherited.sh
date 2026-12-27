@@ -15,6 +15,13 @@ marker=$(jq -er .marker.iid "$source_json")
 get() { e8_api 200 "$1" GET "$2"; }
 check() { jq -e "$@" "$response" >/dev/null; }
 
+# Converted targets can remap global IDs. Use the target observed before enrollment.
+verify_marker_edit() {
+    check --slurpfile a "$source_json" --slurpfile target "$E7_ROOT/marker.json" '
+        .title==$a[0].origin and .description=="Updated after transfer"
+        and ({id,iid,project_id}==($target[0].marker|{id,iid,project_id}))'
+}
+
 verify_issue_cleanup() {
     local state
     get owner "$ui/labels"
@@ -128,9 +135,11 @@ case "$1" in
     issues)
         verify_issue_cleanup
         get owner "$ui/issues"
-        check --slurpfile a "$source_json" 'length==2 and
+        check --slurpfile a "$source_json" --slurpfile target "$E7_ROOT/marker.json" 'length==2 and
             any(.[]; .iid==$a[0].work_item and .title==$a[0].ui.title and .description==$a[0].ui.description and .state==$a[0].ui.state)
-            and any(.[]; .iid==$a[0].marker.iid and .title==$a[0].origin)'
+            and any(.[]; .iid==$a[0].marker.iid and .title==$a[0].origin and (.id|type=="number" and .>0 and .==floor)
+                and has("description") and (.description==null or .description=="")
+                and ({id,iid,project_id}==($target[0].marker|{id,iid,project_id})))'
         get owner "$ui/issues/$issue/resource_state_events?per_page=100"
         check 'length==44 and ([.[].id]|unique|length)==44' ;;
     wiki)
@@ -225,9 +234,10 @@ case "$1" in
             printf 'example' | cmp - "$response"
             e8_api 204 owner DELETE "$git/snippets/$id"
             e8_api 200 owner PUT "$ui/issues/$marker" --json '{"description":"Updated after transfer"}'
+            verify_marker_edit
         fi
         e8_api 404 owner GET "$git/snippets/$id"
         get owner "$ui/issues/$marker"
-        check --slurpfile a "$source_json" '.title==$a[0].origin and .description=="Updated after transfer"' ;;
+        verify_marker_edit ;;
     *) exit 2 ;;
 esac
