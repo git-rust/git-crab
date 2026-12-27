@@ -244,8 +244,8 @@ async fn create(
     let hash = registration::password_hash(password).await?;
     registration::lock_identity(&mut tx, &username, email).await?;
     let (_, digest) = random_credential("fg_");
-    let (id,use_primary):(i64,bool)=sqlx::query_as("INSERT INTO accounts(username,display_name,primary_email,password_hash,token_digest,external,projects_limit,can_create_group)
-        SELECT $1,$2,$3,$4,$5,$6,coalesce($7,forge_default_projects_limit()),coalesce($8,forge_default_group_creation()) WHERE NOT EXISTS(SELECT FROM account_registrations WHERE username=$1 OR lower(email)=lower($3))
+    let (id,use_primary):(i64,bool)=sqlx::query_as("INSERT INTO accounts(username,display_name,primary_email,password_hash,token_digest,external,projects_limit,can_create_group,account_confirmed_at)
+        SELECT $1,$2,$3,$4,$5,$6,coalesce($7,forge_default_projects_limit()),coalesce($8,forge_default_group_creation()),statement_timestamp() WHERE NOT EXISTS(SELECT FROM account_registrations WHERE username=$1 OR lower(email)=lower($3))
         ON CONFLICT DO NOTHING RETURNING api_id,use_primary_commit_email")
         .bind(&username).bind(display).bind(email).bind(hash).bind(digest.as_slice()).bind(external).bind(input.projects_limit).bind(input.can_create_group).fetch_optional(&mut *tx).await
         .map_err(|err| if err.as_database_error().is_some_and(|e| e.is_unique_violation()) { WebError(StatusCode::CONFLICT,"Username or email has already been taken") } else { internal(err) })?

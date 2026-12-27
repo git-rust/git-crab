@@ -122,7 +122,7 @@ pub(super) async fn commits(db: &PgPool, id: Uuid) -> WebResult<Vec<Value>> {
     ))
 }
 
-async fn reachable(repo: &Repo, sha: &str) -> WebResult<bool> {
+pub(crate) async fn reachable(repo: &Repo, sha: &str) -> WebResult<bool> {
     if repo.output(&["cat-file", "-t", sha], 128).await?.as_deref() != Some(b"commit\n") {
         return Ok(false);
     }

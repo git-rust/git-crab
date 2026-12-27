@@ -167,6 +167,22 @@ python3 tests/import_ssh_keys.py --synthetic
 cargo test --locked --test server -- --ignored restricted_accounts::
 ```
 
+### Account profile example
+
+Start with the active synthetic account `profile-a` on GitLab FOSS CE 19.6.2 and a fresh GitCrab target. Configure the libpq service `ce_snapshot` for the source and `DATABASE_URL` for the separate target. In a private working directory, set `SCRIPTS` to the absolute path of the checkout’s `scripts` directory. Run the import twice and compare the mappings.
+
+```sh
+set -eu
+umask 077
+psql service=ce_snapshot -XAtq -v username=profile-a -f "$SCRIPTS/export-accounts.sql" > accounts.ndjson
+test -s accounts.ndjson
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > users.tsv
+gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson > replay.tsv
+cmp users.tsv replay.tsv
+```
+
+Profile data can identify users. Protect the snapshot and mapping files. The exporter includes saved pronunciation, LinkedIn, Twitter, Discord, Bluesky, Mastodon, GitHub and ORCID values and omits these optional keys when empty. It exports a saved editor choice as `not_set`, `plain_text_editor` or `rich_text_editor` and omits `text_editor` for missing or unknown preferences. The importer validates these values when provisioning active accounts. Replaying a previous mapping preserves local edits, so repeating an old import cannot recover fields omitted from the original snapshot.
+
 ### Accounts and credentials
 
 Passwords, second factors and tokens stay on the source. Go through this list for the rehearsal and repeat it after the cutover and after each restore. Record names, counts and results only.
@@ -186,6 +202,18 @@ Passwords, second factors and tokens stay on the source. Go through this list fo
 - Register a new OAuth client, update the integration's client ID and secret and repeat consent. Check callback `state`, PKCE S256, single-use codes, restricted scopes, refresh and revocation.
 - Drain active CI jobs or let the job tokens expire. Create a new runner with `POST /api/v4/user/runners` and register it in a separate configuration. Match tags, project scope and `run_untagged`. Test `POST /api/v4/runners/verify` with old, new and revoked credentials. Confirm the official Runner checks out the expected commit and produces the expected trace.
 
+### Preserve public user IDs on an offline target
+
+For a dedicated target that needs the same numeric user URLs, run
+`gitcrab import-accounts --source-instance ce-lab --source accounts.ndjson --preserve-source-user-ids`.
+Use the same option on every retry. By default GitCrab allocates local numbers and records a source mapping.
+
+Stop GitCrab and its workers before using this option. It requires the exclusive maintenance lease and blocks account writes during the transaction. It preserves the source number for new users and restricted authors. Every prior or explicit mapping must already have the requested number.
+Choose a valid local name with `--existing` for restricted authors without a usable name.
+A collision, a mismatched mapping or an exhausted sequence stops the entire import before it emits a mapping.
+Existing accounts keep their numbers. The next local allocation stays above the highest stored user ID.
+This option affects the standalone account conversion command only. Direct database exchange still requires compatible schemas.
+
 ## Preview without changing the target
 
 Commands with `--dry-run` or `--verify-target`, `audit-project-export` and `check-lfs` never create or upgrade the target schema. They require a database at exactly the schema version of the GitCrab build you run and stop with an explanation otherwise.
@@ -201,6 +229,14 @@ A preview leaves rows, ID sequences, Git refs and the repository storage unchang
 A merge request preview locks the review and comment tables until it finishes, so comments on a running server wait for it. Preview large imports with GitCrab offline.
 
 For `import-repository --dry-run`, grant the preview role `SELECT` on `namespaces`, `projects` and `_sqlx_migrations`. To preserve project IDs with `--preserve-source-instance` and `--preserve-source-project-id`, also grant `SELECT` on `gitlab_repository_import_projects`. The preview checks this table for existing ID reservations.
+
+## Preserve group IDs during a direct import
+
+By default `import-groups` assigns local namespace IDs. To keep every source group ID, stop GitCrab and add `--preserve-source-group-ids --source-instance ce-lab` to the direct import. Use a stable label for the frozen source and retry with the same options. Record the source label and the ID map separately. This option does not change `run-migration` or assign personal namespace IDs.
+
+Rehearse on a clean target after importing accounts. Personal namespaces and groups share the same ID space. An occupied ID, a prior import of a source ID or an ID that leaves no room for the next allocation stops the entire tree. Do not renumber a personal namespace or overwrite a remapped import. Use the normal mapping mode if the ranges overlap.
+
+A retry verifies the tree receipt, owner access, paths and IDs, even without `--users`. The fingerprint includes the source label and the destination parent ID for a nested import. If that parent was renamed, pass its current path to `--parent`. Moving the tree to another parent invalidates the receipt. A successful retry also advances a lagging namespace sequence past the highest occupied ID. The receipt is removed if the group is deleted, so it cannot reserve a deleted ID. Keep the target offline through verification and use a clean target after deletion or conflicting receipts.
 
 ## Import a repository
 
@@ -400,6 +436,20 @@ Use the [nested Registry restore rehearsal](../tools/e8/registry-checkpoint.md) 
 
 ## Import project records
 
+### Direct project grant dates
+
+For an eligible, mapped project member, supply an optional RFC 3339 `created_at` with an explicit time zone and up to microsecond precision. A new grant or a replacement for an expired grant keeps that instant. An undated grant uses the database statement time. REST reports milliseconds. Existing active access and its original creator and date remain unchanged.
+
+The membership receipt records the supplied instant, including whether it was absent. Replay accepts equivalent time zones and leaves local edits and revocations in place. A changed, added or removed source date requires review. Receipts from before migration 0365 have no recorded date. Replay those with the original undated input. If the source contains an explicit date that was never recorded, compare the live grant and the frozen input before proceeding. Use a clean target to rebuild the original history. Strict audit reports any mismatch with a supplied date.
+
+### Direct group grant dates
+
+For an eligible mapped group member, import an optional RFC 3339 `created_at` with an explicit time zone and microsecond precision or less. A fresh grant or a replacement for expired local access uses the supplied instant, falling back to the database statement time for undated input. Import keeps existing active access and its local date. The receipt records the source instant separately. The local root owner retains the grant created during group setup.
+
+`import-groups` accepts an equivalent instant in another time zone and preserves local edits and revocations during replay. It requires review if a source instant was added, removed or changed. Receipts from before migration 0366 have no group source timestamp. For those receipts compare any dated input against the frozen export and use a clean target to rebuild the original history. Never infer the source time from the local grant.
+
+`run-migration` also compares approved group dates against receipts and live active grants. A conflicting local grant needs review. The locally provisioned root owner's date is exempt from the live comparison.
+
 ### Webhooks
 
 Save one `GET /api/v4/projects/:id/hooks/:hook_id` response per NDJSON line. Prepare a private JSON array of `id`, `source_url`, `target_url` and any applicable `token` and `signing_token`. Obtain the secrets separately from the REST snapshot, which only records their presence. Use test receivers and keep delivery disabled during the import.
@@ -414,6 +464,8 @@ GitCrab checks destination URLs against its network policy. Unsupported active s
 
 ### Issues and state changes
 
+For individual issue notes, `import-issues` preserves an exported 40-digit hexadecimal `discussion_id` through the first reply. Notes without a source ID retain the local address. Older databases keep their existing URLs. If an earlier import omitted a supplied discussion ID from its receipt, replaying the source with that ID fails the receipt check. Use a fresh target to preserve those source addresses.
+
 Use `import-issues` with NDJSON containing original issue IDs and `--users` for the author map. Review confidential issues separately before opting in with `--include-confidential`. CE exports can omit state event IDs and the originating merge request. Match each event to the same snapshot by issue, actor, state and timestamp. Supply an explicit ID map for ambiguous matches.
 
 For `closed` and `reopened` events, include the original `id` and `issue_id` under `resource_state_events`. Include the original `source_commit` as a full 40-digit Git object ID for commit-driven closures and explicit `null` for manual events. GitCrab records the source's statement of origin. Verify reachability separately in the repository snapshot. Require `source_merge_request_id` to be explicit `null` and `close_after_error_tracking_resolve` and `close_auto_resolve_prometheus_alert` to be `false`. Leave unknown values unknown and review the skipped counts. Never fill these fields by inference. Replaying a verified export can add commit-driven closures to existing manual-only history while preserving local note removals.
@@ -427,6 +479,10 @@ Pass `--design-archive` to `import-issues` with the extracted project export dir
 GitCrab validates image [DiffNotes](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/import_export/project/import_export.yml#L35-42) nested under `designs[].notes` against the design path, revision, Git parent and visible file. Check both the current and original positions after re-export. Replies must share the same two positions and resolution. Equal creation times within a thread require original note IDs. The target allocates local note and discussion IDs.
 
 Import stops on internal or system notes, nested activity events, fractional coordinates, changed revisions or inconsistent replies. Keep these records for separate review. Export of annotated issues requires the design LFS objects, unlocked discussions, recorded original coordinates and a verified Git parent. Pins created before migration 0362 remain readable. Their original coordinates were never recorded, so they block portable export.
+
+### Merge request discussion addresses
+
+`import-merge-requests` preserves an individual note's 40-digit hexadecimal `discussion_id` through the first reply. Notes without a source ID keep their generated address. Within one merge request, each individual address must be unique and separate from any thread. Older databases keep their existing URLs. If an earlier receipt omitted a supplied discussion ID, replay with that ID fails the receipt check. Use a fresh target to preserve those source addresses.
 
 ### External merge request diffs
 
@@ -449,7 +505,17 @@ gitcrab import-merge-requests \
 
 Changed content or a conflicting version ID stops the import. Repeat with the same manifest and verify zero new versions. Compare commits, diffs and permissions at `/api/v4/projects/:id/merge_requests/:iid/versions/:version_id` using the mapped project ID.
 
-For an open same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import external versions in a separate batch. For strict reconciliation, pass the same `--external-diffs` manifest to `audit-project-export` outside the project NDJSON directory. The audit checks the imported version set, timestamps, SHA triples, commit order, metadata and patch bytes. Later local pushes cannot replace a missing source version. A missing manifest for a declared version and an incomplete archive both stop reconciliation.
+For an open or closed same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import external versions in a separate batch. For strict reconciliation, pass the same `--external-diffs` manifest to `audit-project-export` outside the project NDJSON directory. The audit checks the imported version set, timestamps, SHA triples, commit order, metadata and patch bytes. Later local pushes cannot replace a missing source version. A missing manifest for a declared version and an incomplete archive both stop reconciliation.
+
+For a closed, unmerged review, supply the full ordered `inline_diff_ids`,
+`metrics.latest_closed_at` and the final `merge_request_diff` with its base,
+start and head commit SHAs. The final version must match that triple and
+predate or coincide with closure. The original source branch can be gone.
+Each version's start and head must still be reachable through the project's
+existing branches or tags at import and replay. A missing commit, a private
+ref alone or an incomplete archived patch or commit list blocks this import.
+Keep the source inventory independently for comparison. Never recreate
+branches or publish private refs to make a review pass these checks.
 
 A plain export with neither a diff inventory nor a latest diff ID cannot establish the complete version history. Obtain those details independently from the approved snapshot. The migration runner cannot stage a separate external diff manifest. Use the standalone commands for those projects.
 
@@ -555,6 +621,17 @@ migrate --verify-only --report verification.json
 For the prepared example above, use `--snapshot ./prepared` in the function and run `migrate --upload-metadata-root "$(realpath frozen)" --report run-1.json` for the import step.
 
 `--plan` prints the ordered steps with target paths and prerequisites without opening the database. After an interruption repeat the import with a new report name. The coordinator verifies the build, storage path, approved files, mappings, refs, aliases, grants, receipts and completed imports before starting the next step. It checks bytes as well as metadata. A change to a completed step requires investigation. Never delete checkpoints to force a retry.
+
+To check whether personal namespaces would occupy source group IDs, use the digest from your reviewed manifest. This optional check reads the approved account export and namespace inventory before opening the target.
+
+```sh
+gitcrab run-migration --manifest migration-manifest.json --approved-sha256 "$approved" \
+  --snapshot ./snapshot --plan --check-namespace-ids
+```
+
+The check models a pristine target where GitCrab provisions all accounts in source user ID order before importing any groups. Restricted authors take a namespace ID but cannot own a personal namespace in the inventory. Existing account mappings require a separate check on a copy of the target.
+
+The command prints only counts. `group_collisions` counts group IDs occupied by a generated personal namespace. `personal_id_changes` counts declared personal namespaces that would receive a different ID. `unlisted_accounts` counts accounts with no personal namespace in the inventory. Any positive count produces a nonzero exit. Zero counts cover only these ID checks. The command never reserves IDs or changes the import policy.
 
 The report lists decisions from the manifest, for example webhooks that require new secrets or a fork whose parent is outside the plan. It also identifies skipped direct group memberships by source group and membership ID. For `unmapped_group_member`, review the account: its mapping may be missing, or the target keeps it blocked although the snapshot calls it active. For `restricted_group_member`, review the role or eligibility. Accepting a loss grants no access. Repeat every accepted decision on each invocation.
 
@@ -694,7 +771,7 @@ Record one JSON document per phase with `provider` set to `gitlab-foss-19.6.2` f
 | --- | --- |
 | `actual` | `allow` or `deny` based on access to the intended object. A GraphQL null can represent denial even at HTTP 200. |
 | `status` | Numeric HTTP status or Git process exit code. Investigate transport and server failures separately. |
-| `representation` | Use `object` for JSON, `bytes` for downloads, `refs` for Git, `html` for cookie requests, `dom` for browser actions and `empty` for a verified 204 write. Use `masked` for a GraphQL null, `login` for a sign-in prompt and `denied` for rejected requests. For a protected tag, only classify a 400 response as denied when it identifies the protection rule. |
+| `representation` | Use `object` for JSON, `bytes` for downloads, `refs` for Git, `html` for cookie requests, `dom` for browser actions and `empty` for a verified 204 write. Use `masked` for a GraphQL null, `login` for a sign-in prompt and `denied` for rejected requests. For protected tag creation, record a 201 object on success or a 403 refusal. Accept a 400 refusal only if the response identifies the protection rule. |
 | `effect` | `visible` or `hidden` for reads. For writes, verify `persisted` or `unchanged` from an independent account. |
 | `observer` | Alias of the independent reader for writes, otherwise JSON null. |
 
@@ -736,13 +813,23 @@ are removed before the candidate starts. A cleanup failure stops the run.
 
 The [fixture](../deploy/ce_import.py) exports one ordinary account with
 `scripts/export-accounts.sql` before and after the administrator blocks it.
-Two private projects have distinct confidential issues with the same IID,
-each with a manual closure and an internal note by that account. Each issue
+Two private projects have distinct confidential issues with the same IID
+and an internal note by that account. The author closes the first issue
+manually. The administrator pushes a commit through the CE Commits API
+to the second project's default branch using `Closes #<iid>`. The job
+waits for both the closed issue and its state event. It checks the
+closing user and the exact commit SHA against the branch tip, CE REST
+and SQL. This scenario transfers the event origin only. The repositories
+are outside the scope of this issue import. Each issue
 has a project label and a project milestone. The milestones share an IID
 but have distinct titles and IDs. The first project also supplies a Generic
 package with a known payload. All records come from this disposable source.
 Before import, the job matches the SQL
 issue, note and closure event to the administrator's CE REST reads by ID.
+It finds each internal note in the CE discussion list and matches its
+discussion ID to SQL. Both the administrator and the author must be able
+to open that address and read the same single note. Anonymous requests
+and reads with the blocked account must fail.
 It checks the authors, parent links, visibility, closure origin and dates
 at REST millisecond precision. The import uses the original SQL timestamps.
 The capture excludes primary email and credentials. It is a scoped
@@ -750,13 +837,31 @@ rehearsal, with separate read-only SQL snapshots
 for the account transitions and the issue histories. It does not attest
 to a production write freeze.
 
+The [source-only MR check](../deploy/ce_review_history.py) uses the existing
+Developer in the first project. It waits for the first version, pushes a
+replacement commit with the same parent using an explicit Git lease, then
+waits for the second version. The administrator closes the MR and removes
+the source branch. Both users must still see both versions. The check matches
+the [regular diff inventory](../tools/e8/forward-reviews.sql), SHA triples,
+commit identities and patch bytes with CE REST. It checks the closing user
+and timestamp against the MR metrics separately from the manual closure event.
+Anonymous and blocked reads must fail. The separate `ce.review_source_only`
+report lists `closed_mr_inline_history` under `not_imported`. Neither head
+of this rewritten proposal survives in a project branch or tag. The GitCrab
+import and restore checkpoints below exclude this MR.
+
 The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
 test. The [additional checks](../tests/server/import_accounts/ce.rs) run
 only with the private fixture directory supplied by this workflow. The
-workflow requires seven checkpoints covering a missing package file,
+workflow requires nine checkpoints covering a missing package file,
 active access, blocked access, stale inventory replay, independent restore,
-restored issue assignments and replay on the restored copy. Before any replay can replace records,
+restored issue assignments, internal discussion addresses, commit closure
+and replay on the restored copy. At every checkpoint that reads issues,
+the owner checks the manual and commit closure event details and opens
+the original CE discussion ID under the mapped project and issue IID.
+The author must see the same note until blocked. The outsider must never
+gain access. Before any replay can replace records,
 it checks the restored data directly. At each read, a strict
 `audit-project-export` compares the source issue, internal note, manual
 closure, label, milestone and both links to their live records. The REST
@@ -780,8 +885,10 @@ is an independent manual workflow on `main`. Its
 [driver](../deploy/ce_ci_history.py) first requires the native CI history
 regression to pass. It creates a private branch and tag with the same name
 on different commits in a fresh pinned CE lab. The coordinator client
-claims one job and uploads a known trace and ZIP. No external runner,
-shell executor or user-supplied script runs. The job compares the API
+claims one job and uploads a known trace, ZIP archive and gzip JUnit
+report. The archive expires after three days and the report after four.
+Their distinct timestamps make swapped or collapsed expiry dates visible. No external
+runner, shell executor or user-supplied script runs. The job compares the API
 payloads with the SQL snapshot, captures the Git bundle and records
 the installed artifact lock codes. An unarchived trace is reported to
 the importer as a staged log with its own digest.
@@ -789,13 +896,23 @@ the importer as a staged log with its own digest.
 The target must reject the missing ZIP in read-only preflight, accept
 the complete capture and leave job and delivery counts unchanged in
 both checks. The workflow verifies one imported job, the original
-project, pipeline and job URLs, tag SHA, trace and ZIP bytes, outsider
-denial and rejection of retries. The job must refer to the correct
-pipeline and retain its status, stage, timestamps and artifact expiry.
-The workflow repeats these checks after restoring
-into a new cluster. The summary counts skipped index records separately.
-A result covers this single tag pipeline. It leaves bridges, JUnit,
-variable snapshots and production retention policies for separate runs.
+project, pipeline and job URLs, tag SHA, trace, ZIP and JUnit bytes,
+outsider denial and rejection of retries and manual execution. On both
+servers, a signed-in non-member must be able to read their own profile and
+receive 404 for the private pipeline, job, ZIP, report and trace. Anonymous
+reads of those five resources must return 401, 403 or 404. The driver compares
+each file's expiry with the original SQL snapshot. The job must refer
+to the correct pipeline and retain its status, stage, timestamps and
+artifact expiry. The driver reads the imported state before replay, then
+restarts the server to repeat the checks after replay. It performs both
+checks again on a fresh restore so reimport cannot hide lost data. The
+summary counts skipped index records separately.
+
+After capture on CE and after restore on GitCrab, the owner deletes the
+job artifacts. The ZIP and JUnit report must both return 404 while the
+trace remains readable. A final replay on GitCrab must preserve this
+deletion. These checks cover one synthetic tag pipeline. Bridges,
+variable snapshots and automatic cleanup at expiry need separate runs.
 Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
 
 ### Private uploads, secure files and packages
@@ -834,3 +951,66 @@ Run `python3 -B deploy/test-ce-package-import.py` and
 `python3 -B scripts/test_prepare_migration_files.py` for offline failure
 controls. Only the manual job can supply the paired evidence. It prints
 counts and revision information, and keeps no raw file artifacts.
+
+### Private project Runner rehearsal
+
+Run [Isolated CE project Runner](../.github/workflows/ce-runner.yml)
+manually on `main` on a GitHub-hosted Linux worker. It accepts no inputs.
+The [driver](../deploy/ce_runner.py) requires exactly one native pass for
+each of `ci_history_import::preserves_imported_ci_history_and_artifact_permissions`
+and `run_migration::stores::push::one_push_after_import_survives_restart_without_delivery_or_job_replay`.
+These regressions check archived data and interrupted trace upload
+using the coordinator protocol.
+
+The independent client check builds an image containing the official
+Linux amd64 Runner 19.6.0, revision `9e4c6b50`. The [gate](../deploy/runner_gate.py)
+pins the binary SHA-256 and Python image. Each shell execution gets a
+fresh unprivileged container with no network, host mounts or Docker socket.
+The filesystem is read-only except for temporary storage. A loopback
+[adapter](../deploy/runner_box.py) forwards framed requests over the
+container's standard streams. The host allows only the lab coordinator,
+the fixed project's Git reads and the expected job and artifact routes.
+It checks the assigned project, pipeline, commit, job, protected branch,
+masked variable and literal commands before passing a job to the Runner.
+Any mismatch blocks the run. Never supply another repository or runner.
+
+The [tag history fixture](../deploy/ce_ci_history.py) first creates
+the private `root/tag-history` project on pinned CE. A coordinator
+client completes its tag pipeline with a synthetic trace and ZIP. No
+executor runs that job. The driver saves the bundle and history, replaces
+the tag configuration with the two trusted scripts and pushes that
+commit once on CE and once after importing the bundle and CI history
+into GitCrab.
+Each side drains and revokes an idle project runner. With the producer
+pending and its dependents still waiting, the driver checks that neither
+an unrelated project nor a mismatched tag can claim it. It then registers
+a matching replacement. A producer checks
+out the pushed SHA and publishes it as an artifact. Its dependent consumer
+must download the same ZIP in a separate container. The driver compares
+the payload and traces, checks masking and outsider denial, and cancels
+the untagged job. For each producer the adapter closes one connection
+after the coordinator accepts the first nonempty trace upload. The
+Runner must retry the same bytes. An overlapping retry must resume
+from the coordinator's stored cursor. The driver checks the SHA-256
+of each accepted trace against the raw job log, including after restart.
+Each isolated loopback receiver must see one authenticated push.
+
+On GitCrab a hook subscribes to job and pipeline events for the initial
+history import and the replay after the live push. It subscribes only to
+pushes during the live run. The server stops before each import. The
+driver checks that the queues stay empty, the archived job cannot retry,
+and the revoked CE runner token fails on GitCrab. After restart the job
+IDs, statuses, project and pipeline IDs, stages, tags, trace digests and
+artifact digests must match. The canceled untagged job must have no
+start time, Runner or Runner manager. The
+`archived_tag` report covers the single historical job. The top-level
+pipeline, job, delivery and trace recovery counts cover only the two new
+pushes. The converted inventory includes both pipelines and all four jobs.
+
+Use `python3 -B deploy/test-ce-ci-history.py` and
+`python3 -B deploy/test-ce-runner.py` for offline controls. They
+cannot establish that the real executor or webhook worked. A successful
+manual run covers the fixed repository conversion and client sequence.
+The interruption affects the upload connection while the Runner process
+stays alive. Process recovery and migration of an existing installation's
+Runner configuration remain unverified.
