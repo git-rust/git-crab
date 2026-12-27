@@ -182,6 +182,44 @@ class Evidence(unittest.TestCase):
                         self.assertFalse(result["checks"]["recovery"])
                         self.assertEqual(result["verdict"], "NO-GO")
 
+    def test_loss_counts_keep_verified_timings_and_exclude_private_ids(self):
+        capacity = self.attach_capacity()
+        phase = self.recovery["after_writes"]["acknowledgments"]
+        direction, peer = phase
+        trial = phase[direction]
+        old, lost = trial["accepted"]
+        extra = candidate.digest(["unexpected"])
+        for readback, rollback, losses, extras in (
+                ([old], [old, lost], 1, 0), ([old, lost], [old], 1, 0),
+                ([old], [old], 1, 0), ([old, extra], [old, extra], 1, 1),
+                ([old, lost, extra], [old, lost], 0, 1)):
+            with self.subTest(readback=readback, rollback=rollback), patch.dict(
+                    trial, recovered=readback, rolled_back=rollback):
+                result = self.evaluate_receipt()
+                self.assertEqual(result["verdict"], "NO-GO")
+                self.assertFalse(result["checks"]["recovery"])
+                self.assertTrue(result["checks"]["capacity"])
+                timing = result["recovery"]
+                self.assertEqual(timing["downtime"], "met")
+                self.assertEqual(timing["fence_to_reads_ms"], 5)
+                self.assertEqual(timing["fence_to_writes_ms"], 10)
+                self.assertEqual(timing["before_writes"]["lost_acknowledgments"][direction], 0)
+                after = timing["after_writes"]
+                self.assertEqual(after["rollback_ms"], 10)
+                self.assertEqual(after["lost_acknowledgments"], {direction: losses, peer: 0})
+                self.assertEqual(after["unexpected_acknowledgments"], {direction: extras, peer: 0})
+                self.assertEqual(after["verified_acknowledgments"][direction], 2 - losses)
+                for digest in (old, lost, extra):
+                    self.assertNotIn(digest, json.dumps(result))
+                with patch.dict(capacity["acknowledgments"], {direction: trial}):
+                    self.assertEqual(self.evaluate_receipt()["capacity"], "unverified")
+
+    def test_unusable_readbacks_never_report_zero_loss(self):
+        trial = self.recovery["before_writes"]["acknowledgments"]["forge_to_ce"]
+        for invalid in (None, [], ["malformed"], trial["accepted"] * 2):
+            with patch.dict(trial, rolled_back=invalid):
+                self.assertEqual(self.verdict()["recovery"], {"downtime": "unverified"})
+
     def test_post_write_rollback_includes_prior_and_new_writes(self):
         # Even a self-consistent trial must retain the old writes and prove a new one.
         trial = self.recovery["after_writes"]["acknowledgments"]["ce_to_forge"]

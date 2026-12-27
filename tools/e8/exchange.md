@@ -534,6 +534,15 @@ trial, a missing acknowledgment or a legacy receipt without recovery data
 keeps the decision at NO-GO. Leave an unapproved `target_ms` null. The
 summary reports an open downtime objective until one is approved and met.
 
+For each rollback trial, count a write as verified only when both the
+recovered store and the rolled-back store contain the accepted value.
+`lost_acknowledgments` counts accepted writes missing from either store,
+once per direction even when both copies lack the same write.
+`unexpected_acknowledgments` counts distinct writes in either store that
+were absent from the accepted ledger. Any nonzero count blocks recovery
+even if `downtime` is `met`. Missing, empty or duplicate ledgers leave
+recovery unverified. Keep the write identifiers private.
+
 Read `e8.transfer_modes` for each direction (`direct`, `converted` or
 `blocked`). The `blocked_transfers` count refers to directions. The
 `budgets` entries distinguish a skipped round from a failed or passed

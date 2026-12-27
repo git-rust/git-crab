@@ -18,6 +18,7 @@ else:
 CE = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 SIDES = ("ce", "forge")
 ROUNDS = ("A", "B")
+ROLLBACKS = ("before_writes", "after_writes")
 SUMMARY = {"version": 1, "scope": "full CE replacement"}
 
 
@@ -75,17 +76,18 @@ def recovery(report, record):
         capacity.check_checkpoint(report)
         result = {}
         previous = {}
-        for phase in ("before_writes", "after_writes"):
+        for phase in ROLLBACKS:
             trial = record[phase]
             inputs = {"initial_copy_ms": record["initial_copy_ms"], "target_ms": record.get("target_ms"),
                       "rollback_ms": trial["rollback_ms"], "acknowledgments": trial["acknowledgments"]}
-            timing = capacity.recovery(report, inputs, set())
+            timing = capacity.recovery_trial(report, inputs, set())
             for direction in capacity.DIRECTIONS:
                 accepted = set(inputs["acknowledgments"][direction]["accepted"])
                 if direction in previous and not previous[direction] < accepted:
                     raise ValueError("round B lost prior writes or added no acknowledged write")
                 previous[direction] = accepted
-            result[phase] = {key: timing.pop(key) for key in ("rollback_ms", "verified_acknowledgments")}
+            fields = ("rollback_ms", "verified_acknowledgments", "lost_acknowledgments", "unexpected_acknowledgments")
+            result[phase] = {key: timing.pop(key) for key in fields}
             result.update(timing)
         return result
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
@@ -181,7 +183,8 @@ def summary(report, bound, planned, measured, rollback=None, access=None, *, cap
     checks = {
         "direct_boot": all(mode == "direct" for mode in modes.values()),
         "conversion": all(mode == "converted" for mode in modes.values()),
-        "recovery": timing["downtime"] == "met",
+        "recovery": timing["downtime"] == "met" and all(
+            capacity.acknowledgments_match(timing[phase]) for phase in ROLLBACKS),
         "effective_access": decisions["candidate_passed"],
         "functional_parity": parity,
         "capacity": capacity_status == "within_profile",
