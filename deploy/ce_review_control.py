@@ -9,6 +9,7 @@ from ce_lab import require
 
 TAGS = ("review-first", "review-last")
 PROJECT = "source-tagged"
+VERSIONS = "merge_request_diff_versions"
 
 
 def check_tags(tags, heads):
@@ -53,7 +54,23 @@ def inventory(ids):
     return {"records": len(ids), "identities_sha256": sha256(lines.encode()).hexdigest()}
 
 
-def check_receipts(row, observed, receipts):
+def save_versions(directory, listing):
+    """Keep the REST identities checked against SQL before preparing the import."""
+    pairs = [[item["merge_request_id"], item["id"]] for item in reversed(listing)]
+    (directory / "review-versions.json").write_text(json.dumps(pairs))
+
+
+def version_targets(directory, row):
+    pairs = json.loads((directory / "review-versions.json").read_text())
+    require(len(pairs) == 2 and type(row["id"]) is int and row["id"] > 0)
+    for review, version in pairs:
+        require(type(review) is int and review == row["id"] and type(version) is int)
+    ids = [version for _, version in pairs]
+    require(0 < ids[0] < ids[1] and row["inline_diff_ids"] == ids)
+    return {f"{review}:{version}": {"id": str(version)} for review, version in pairs}
+
+
+def check_receipts(row, observed, receipts, versions):
     """Bind the REST IDs to the original CE identities, including the vote's parent."""
     review, notes, event = observed
     require(all(type(identifier) is int and identifier > 0 for identifier in (review, *notes, event)))
@@ -63,7 +80,9 @@ def check_receipts(row, observed, receipts):
     for saved, actual in zip(row["notes"], notes, strict=True):
         expected["merge_request_notes", str(saved["id"])] = {"id": str(actual)}
     expected["merge_request_state_events", str(row["resource_state_events"][0]["id"])] = {"id": str(event)}
-    require(len(receipts) == len(expected) == 5)
+    for identity, target in versions.items():
+        expected[VERSIONS, identity] = target
+    require(len(receipts) == len(expected) == 7)
     for receipt in receipts:
         target = expected.pop((receipt.get("object"), receipt.get("source_id")), None)
         require(target is not None and receipt.get("action") == "verified" and receipt.get("target") == target)
@@ -161,7 +180,9 @@ def target(directory, env, binary):
     tree = directory / "review-audit"
     tree.mkdir()
     manifest = directory / "review-manifest.json"
+    versions = version_targets(directory, row)
     relations = {"merge_requests": inventory([row["id"]]),
+                 VERSIONS: inventory(versions),
                  "merge_request_state_events": inventory([row["resource_state_events"][0]["id"]]),
                  "merge_request_notes": inventory([n["id"] for n in row["notes"]]),
                  "merge_request_approvals": inventory([f"{row['id']}:user:{row['approvals'][0]['user_id']}"])}
@@ -171,18 +192,23 @@ def target(directory, env, binary):
     def cli(*command, check=True):
         return smoke.run(binary, *command, env=env, check=check)
 
-    def audit(omit=False):
-        data = row | {"inline_diffs": row["inline_diffs"][1:]} if omit else row
+    def audit(data, rejected=None):
         (tree / "merge_requests.ndjson").write_text(json.dumps(data) + "\n")
         with tempfile.TemporaryDirectory(dir=directory) as work:
             details = Path(work) / "details.ndjson"
             result = cli("audit-project-export", *args, "--source", tree, "--manifest", manifest,
                          "--details", details, check=False)
             report = json.loads(result.stdout)["reconciliation"]
-            require((result.returncode != 0) == omit and report["passed"] is (not omit))
-            if omit:
-                require(report["relations"]["merge_requests"]["outcomes"]["changed"]["invalid_inline_diff_history"] == 1)
+            passed = rejected is None
+            require((result.returncode == 0) == passed and report["passed"] is passed)
+            if not passed:
+                require(report["relations"]["merge_requests"]["outcomes"]["changed"].get(rejected) == 1)
+                if rejected == "diff_version_set_differs":
+                    require({"relation": VERSIONS, "problem": "record_count_differs",
+                             "expected": 2, "actual": 1} in report["problems"])
                 return []
+            require(report["relations"].get(VERSIONS) == relations[VERSIONS] | {
+                "source": "present", "outcomes": {"verified": {"matched": 2}}})
             return [json.loads(line) for line in details.read_text().splitlines()]
 
     expected = None
@@ -207,18 +233,20 @@ def target(directory, env, binary):
                     api(base, owner, scope + "/members", "POST", {"user_id": readers[1], "access_level": 30}, 201)
                 cli(*load, "--dry-run")
                 cli(*load)
-                audit(omit=True)
+                omitted = row | {"inline_diffs": row["inline_diffs"][1:]}
+                audit(omitted, "invalid_inline_diff_history")
+                audit(omitted | {"inline_diff_ids": row["inline_diff_ids"][1:]}, "diff_version_set_differs")
             else:
                 cli("restore", "--source", backup, "--repos", repos)
             for replay in (False, True):
                 if replay:
                     cli(*load)
-                receipts = audit()
+                receipts = audit(row)
                 with smoke.application(root, env, binary=binary) as base:
                     require(reader_ids(base, owner, peer, outsider) == readers)
                     for token in (owner, peer):
                         ids, paths = observe(base, token, scope, row, readers[0], reviewer=token == owner)
-                        check_receipts(row, ids, receipts)
+                        check_receipts(row, ids, receipts, versions)
                         if expected is None:
                             expected = ids
                         require(ids == expected)

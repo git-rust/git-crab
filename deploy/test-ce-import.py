@@ -546,33 +546,133 @@ class ReviewSource(unittest.TestCase):
                 with self.subTest(index=index, change=change), self.assertRaises(ValueError):
                     check(altered)
 
+    @staticmethod
+    def tagged_receipts():
+        target = dict(id="14", iid=7)
+        return [dict(object=kind, source_id=source, action="verified", target=actual)
+                for kind, source, actual in (
+                    ("merge_requests", "41", target),
+                    ("merge_request_notes", "32", {"id": "10"}),
+                    ("merge_request_notes", "31", {"id": "11"}),
+                    ("merge_request_approvals", "41:user:8", target),
+                    ("merge_request_state_events", "19", {"id": "51"}),
+                    ("merge_request_diff_versions", "41:81", {"id": "81"}),
+                    ("merge_request_diff_versions", "41:80", {"id": "80"}))]
+
     def test_tagged_review_and_ordered_notes_must_match_private_receipts(self):
         from ce_review_control import check_receipts
 
         row = dict(id=41, iid=7, notes=[{"id": 31}, {"id": 32}], approvals=[{"user_id": 8}],
                    resource_state_events=[{"id": 19}])
-        target = dict(id="14", iid=7)
-        receipts = [dict(object=kind, source_id=source, action="verified", target=actual)
-                    for kind, source, actual in (
-                        ("merge_requests", "41", target),
-                        ("merge_request_notes", "32", {"id": "10"}),
-                        ("merge_request_notes", "31", {"id": "11"}),
-                        ("merge_request_approvals", "41:user:8", target),
-                        ("merge_request_state_events", "19", {"id": "51"}))]
+        versions = {"41:80": {"id": "80"}, "41:81": {"id": "81"}}
+        receipts = self.tagged_receipts()
+        target = receipts[0]["target"]
         observed = (14, [11, 10], 51)
-        check_receipts(row, observed, receipts)
+        check_receipts(row, observed, receipts, versions)
         for change in ((15, [11, 10], 51), (14, [10, 11], 51), (14, ["11", 10], 51), (14, [11, 10], 52)):
             with self.assertRaises(ValueError):
-                check_receipts(row, change, receipts)
-        with self.assertRaises(ValueError):
-            check_receipts(row, observed, receipts[:-1])
+                check_receipts(row, change, receipts, versions)
+        for incomplete in (receipts[:-1], receipts[:-2], receipts + receipts[-1:]):
+            with self.assertRaises(ValueError):
+                check_receipts(row, observed, incomplete, versions)
         for index, patch_row in [(0, {"target": target | {"iid": 8}}), (1, receipts[2]),
                                  (2, {"action": "changed"}), (3, {"source_id": "41:user:9"}),
-                                 (3, {"target": target | {"id": "15"}}), (4, {"source_id": "20"})]:
+                                 (3, {"target": target | {"id": "15"}}), (4, {"source_id": "20"}),
+                                 (5, {"source_id": "14:81"}), (5, {"action": "changed"}),
+                                 (5, {"target": {"id": "81", "iid": 7}}), (6, {"target": {"id": "81"}}),
+                                 (6, {"target": {"id": 80}}), (6, receipts[5])]:
             changed = deepcopy(receipts)
             changed[index].update(patch_row)
             with self.subTest(index=index), self.assertRaises(ValueError):
-                check_receipts(row, observed, changed)
+                check_receipts(row, observed, changed, versions)
+
+    def test_tagged_source_versions_are_independent_of_the_prepared_review(self):
+        from ce_review_control import save_versions, version_targets
+
+        listing = [dict(merge_request_id=41, id=i) for i in (81, 80)]
+        row = dict(id=41, inline_diff_ids=[80, 81])
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            save_versions(directory, listing)
+            self.assertEqual(version_targets(directory, row), {"41:80": {"id": "80"}, "41:81": {"id": "81"}})
+            for changed in ({"id": 42}, {"inline_diff_ids": [81]}, {"inline_diff_ids": [79, 81]}):
+                with self.subTest(change=changed), self.assertRaises(ValueError):
+                    version_targets(directory, row | changed)
+            for items in (listing[:1], listing[::-1], listing[:1] * 2, listing + listing[:1],
+                          [listing[0], listing[1] | {"merge_request_id": 14}],
+                          [listing[0], listing[1] | {"id": 80.0}]):
+                with self.subTest(items=items), self.assertRaises(ValueError):
+                    save_versions(directory, items)
+                    version_targets(directory, row)
+
+    def test_tagged_manifest_survives_omission_replay_and_restore(self):
+        from contextlib import nullcontext
+        from hashlib import sha256
+        from types import SimpleNamespace
+        import ce_review_control as control
+
+        listing = [dict(merge_request_id=41, id=i) for i in (81, 80)]
+        row = dict(id=41, iid=7, target_project_id=5, author_id=6, notes=[{"id": 31, "author_id": 8}, {"id": 32}],
+                   approvals=[{"user_id": 8}], resource_state_events=[{"id": 19}], inline_diff_ids=[80, 81],
+                   inline_diffs=[item | {"head_commit_sha": str(item["id"]) * 20} for item in reversed(listing)])
+        relation = "merge_request_diff_versions"
+        expected = dict(records=2, identities_sha256=sha256(b"41:80\n41:81\n").hexdigest())
+
+        def exercise(*, lost_receipt=None, bad_summary=False, missing_problem=False):
+            phases, omissions = [], []
+
+            def run(binary, command, *args, env, check):
+                if command != "audit-project-export":
+                    return SimpleNamespace(stdout=args[0].encode() if command == "create-user" else b"")
+                manifest = json.loads(args[args.index("--manifest") + 1].read_text())
+                self.assertEqual(manifest["projects"][0]["relations"][relation], expected)
+                source = args[args.index("--source") + 1] / "merge_requests.ndjson"
+                data = json.loads(source.read_text())
+                if data != row:
+                    self.assertEqual(data["inline_diffs"], row["inline_diffs"][1:])
+                    omissions.append(data["inline_diff_ids"])
+                    both = omissions[-1] == [81]
+                    reason = "diff_version_set_differs" if both else "invalid_inline_diff_history"
+                    problem = dict(relation=relation, problem="record_count_differs", expected=2, actual=1)
+                    report = dict(passed=False, problems=[] if missing_problem or not both else [problem],
+                                  relations={"merge_requests": {"outcomes": {"changed": {reason: 1}}}})
+                else:
+                    phases.append(env["DATABASE_URL"])
+                    saved = self.tagged_receipts()
+                    if lost_receipt == len(phases):
+                        saved.pop()
+                    details = args[args.index("--details") + 1]
+                    details.write_text("".join(json.dumps(entry) + "\n" for entry in saved))
+                    summary = expected | dict(source="present", outcomes={"verified": {"matched": 2}})
+                    if bad_summary:
+                        summary["identities_sha256"] = "0" * 64
+                    report = dict(passed=True, relations={relation: summary})
+                return SimpleNamespace(returncode=int(not report["passed"]),
+                                       stdout=json.dumps({"reconciliation": report}))
+
+            smoke = SimpleNamespace(run=run, cluster=lambda root, env: nullcontext(root.name),
+                                    application=lambda *args, **kw: nullcontext("unused"))
+            with tempfile.TemporaryDirectory() as work, \
+                    patch.dict("sys.modules", ci_migration_drain=SimpleNamespace(smoke=smoke)), \
+                    patch("ce_package_import.api", return_value={"id": 13, "visibility": "private"}), \
+                    patch("ce_package_import.request", return_value=(404, b"")), \
+                    patch.object(control, "check_tags"), \
+                    patch.object(control, "reader_ids", return_value=(14, 15, 16)), \
+                    patch.object(control, "observe", return_value=((14, [11, 10], 51), ["/fixture"])):
+                directory = Path(work)
+                control.save_versions(directory, listing)
+                (directory / "review.ndjson").write_text(json.dumps(row))
+                result = control.target(directory, {}, "unused")
+            self.assertEqual(phases, ["review-converted"] * 2 + ["review-restored"] * 2)
+            self.assertEqual(omissions, [[80, 81], [81]])
+            self.assertTrue(result["missing_version_rejected"])
+            self.assertEqual(result["versions"], 2)
+
+        exercise()
+        for change in (dict(missing_problem=True), dict(bad_summary=True),
+                       *(dict(lost_receipt=i) for i in range(1, 5))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                exercise(**change)
 
     def test_tagged_target_checks_mapped_patch_and_thread_after_restore(self):
         from ce_review_control import observe
