@@ -449,6 +449,7 @@ Every catalog ID is required for a full replacement. An unassigned ID has no map
 | `effective_access.candidate` | Run, revisions, binary, client and fixture identity recorded independently with the access evidence. Must match the complete `candidate` object. |
 | `effective_access.source`, `effective_access.converted`, `effective_access.restored` | Three private [access comparison documents](../../docs/migration.md#compare-effective-access) from this run when supplying observations inline |
 | `effective_access.log_sha256` | SHA-256 of the approved comparison step output when supplying observations via `--access-log` |
+| `access_review` | Private explanation and evidence digest for reviewed status or representation differences, when present |
 | `capacity` | Completed private [capacity record](capacity.md) for these exact input bytes, including both observation windows in both rounds |
 | `recovery.target_ms`, `recovery.initial_copy_ms` | Approved maximum fence-to-write time and measured initial storage copy duration |
 | `recovery.before_writes`, `recovery.after_writes` | Independent rollback trials, each with `rollback_ms` and `acknowledgments` |
@@ -498,9 +499,19 @@ digests. The operator must verify that association independently before approvin
 the file. Keep different builds and unrelated access runs separate.
 
 The public `effective_access` summary separates authorization failures
-from status and representation differences. Review both kinds of drift
-and list unresolved differences in `blocking_issues`. Keep observation rows,
-sessions and raw responses out of the public record.
+from status and representation differences. Matching responses need no
+additional review. If responses differ, explain every difference in the
+private receipt's `access_review.explanation` and set
+`access_review.evidence_sha256` to `candidate.digest(receipt["effective_access"])`.
+This covers the candidate and the exact three documents or the original
+log digest. Review the observations again if that evidence changes.
+
+Only `checks.access_differences_explained` is added to the public summary
+when responses differ. A missing, blank or stale explanation forces NO-GO.
+The operator must verify the explanation and list unresolved differences
+in `blocking_issues`. No explanation can override a changed grant, a failed
+check or a blocking issue. Keep observation rows, sessions and raw responses
+out of the public record.
 
 For a direct swap, include the full supplemental record under
 `capacity`. Use the same target, initial copy duration, post-write

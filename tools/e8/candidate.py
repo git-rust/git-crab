@@ -146,7 +146,8 @@ def budget_status(budget):
     return "failed"
 
 
-def summary(report, bound, planned, measured, rollback=None, access=None, *, capacity_status="unverified"):
+def summary(report, bound, planned, measured, rollback=None, access=None, *, capacity_status="unverified",
+            access_reviewed=False):
     # The catalog comes independently from the compiled evaluator. Require every
     # ID, including any result that is absent from both observed rounds.
     def index(rows):
@@ -190,9 +191,12 @@ def summary(report, bound, planned, measured, rollback=None, access=None, *, cap
         "capacity": capacity_status == "within_profile",
         "resource_budgets": all(status == "passed" for status in budgets.values()),
     }
+    if decisions.get("status_differences") or decisions.get("representation_differences"):
+        checks["access_differences_explained"] = access_reviewed is True
     # Even successful conversions do not certify a direct database swap.
     passed = (report["passed"] is True and not report["failures"] and checks["direct_boot"]
               and checks["recovery"] and checks["effective_access"] and parity
+              and checks.get("access_differences_explained", True)
               and checks["resource_budgets"] and checks["capacity"])
     return {**SUMMARY, "candidate": bound, "checks": checks,
             "e8": {"passed": report["passed"] is True, "failure_count": len(report["failures"]),
@@ -260,10 +264,16 @@ def evaluate(source, record, evaluator, rows, ids, *, access_log=None):
         if set(group["contracts"]) != set(keys):
             raise ValueError("incomplete evaluator output")
     access = receipt.get("effective_access")
+    # Bind the operator's explanation to all three documents or the original
+    # job digest and build identity. Counts alone can describe different cases.
+    review = receipt.get("access_review")
+    reviewed = (isinstance(review, dict) and isinstance(review.get("explanation"), str)
+                and bool(review["explanation"].strip()) and review.get("evidence_sha256") == digest(access))
     if access_log is not None:
         access, capture = access_from_log(access_log, bound, access)
     verdict = summary(report, bound, list(rows(planned["coverage"], ids)),
                       list(rows(report["coverage"], ids)), receipt.get("recovery"), access,
+                      access_reviewed=reviewed,
                       capacity_status=direct_capacity(raw, report, receipt, hashlib.sha256(data).hexdigest()))
     if access_log is not None:
         totals = verdict["effective_access"].copy()

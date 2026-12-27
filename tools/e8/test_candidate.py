@@ -506,6 +506,7 @@ class Evidence(unittest.TestCase):
         rows = self.receipt["effective_access"]["restored"]["observations"]
         row = next(r for r in rows if r["action"] == "revoked_token")
         row.update(actual="allow", status=200, representation="object", effect="visible")
+        self.explain_access()
         result = self.evaluate_receipt()
         self.assertEqual(result["verdict"], "NO-GO")
         self.assertFalse(result["checks"]["effective_access"])
@@ -518,22 +519,73 @@ class Evidence(unittest.TestCase):
 
     def test_access_drift_is_counted_separately_from_a_changed_grant(self):
         self.attach_capacity()
-        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        matched = self.evaluate_receipt()
+        self.assertEqual(matched["verdict"], "GO")
+        self.assertNotIn("access_differences_explained", matched["checks"])
         rows = self.receipt["effective_access"]["converted"]["observations"]
         outsider = next(r for r in rows if r["actor"] == "outsider" and r["transport"] == "graphql")
         outsider.update(status=200, representation="masked")
         result = self.evaluate_receipt()
         self.assertTrue(result["checks"]["effective_access"])
+        self.assertEqual(result["verdict"], "NO-GO")
+        self.assertFalse(result["checks"]["access_differences_explained"])
         self.assertEqual(result["effective_access"]["cases_per_phase"], 92)
         self.assertEqual(result["effective_access"]["phase_count"], 3)
         for key in ("status_differences", "representation_differences"):
             self.assertEqual(result["effective_access"][key], 1)
+        self.explain_access()
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
         member = next(r for r in rows if r["role"] == "inherited_reporter")
         member.update(actual="deny", status=403, representation="denied", effect="hidden")
+        self.explain_access()
         result = self.evaluate_receipt()
         self.assertFalse(result["checks"]["effective_access"])
         self.assertEqual(result["verdict"], "NO-GO")
         self.assertEqual(result["effective_access"]["lost_permissions"], 1)
+
+    def explain_access(self):
+        self.receipt["access_review"] = {
+            "evidence_sha256": candidate.digest(self.receipt["effective_access"]),
+            "explanation": "Private review of the masked project response",
+        }
+
+    def test_access_review_is_private_and_bound_to_the_exact_observations(self):
+        self.attach_capacity()
+        rows = self.receipt["effective_access"]["restored"]["observations"]
+        row = next(r for r in rows if r["actor"] == "outsider" and r["transport"] == "rest")
+        row["status"] = 404
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        self.explain_access()
+        review = self.receipt["access_review"]
+        result = self.evaluate_receipt()
+        self.assertEqual(result["verdict"], "GO")
+        self.assertTrue(result["checks"]["access_differences_explained"])
+        for value in review.values():
+            self.assertNotIn(value, json.dumps(result))
+        for change in ({"explanation": True}, {"explanation": "  "}, {"evidence_sha256": "a" * 64}):
+            with self.subTest(change=change), patch.dict(review, change):
+                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        with patch.dict(self.receipt, blocking_issues=[55]):
+            self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+        # The number of differences stays the same.
+        row["status"] = 401
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
+
+    def test_access_review_tracks_the_approved_log_digest(self):
+        self.attach_capacity()
+
+        def change(rows):
+            target = next(r for r in rows if r["phase"] == "converted" and r["actor"] == "outsider"
+                          and r["transport"] == "rest")
+            target["status"] = 404
+
+        counts = {"status_differences": 1}
+        log = self.workflow(counts, change)
+        self.assertEqual(self.evaluate_receipt(access_log=log)["verdict"], "NO-GO")
+        self.explain_access()
+        self.assertEqual(self.evaluate_receipt(access_log=log)["verdict"], "GO")
+        replacement = self.workflow(counts, change, timestamp="2026-12-26T21:24:00Z ")
+        self.assertEqual(self.evaluate_receipt(access_log=replacement)["verdict"], "NO-GO")
 
     def test_public_blockers_prevent_approval_and_do_not_echo_private_text(self):
         self.attach_capacity()
