@@ -259,7 +259,8 @@ impl Source {
                     row.id > 0
                         && row.source_project_id == Some(id)
                         && diffs.last().is_some_and(|v| v.id == latest)
-                        && (row.inline_diff_ids.is_some() || row.state.as_deref() == Some("opened")),
+                        && (row.inline_diff_ids.is_some()
+                            || row.state.as_deref() == Some("opened")),
                     "invalid merge request diff inventory for project {id}"
                 );
                 let ids = row.inline_diff_ids.unwrap_or_else(|| vec![latest]);

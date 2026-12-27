@@ -1014,7 +1014,10 @@ fn checks_review_version_inventory_before_opening_the_target() {
             for mut cmd in [plan, run] {
                 let output = cmd.output().unwrap();
                 let error = String::from_utf8_lossy(&output.stderr);
-                assert!(!output.status.success() && error.contains(reason), "{error}");
+                assert!(
+                    !output.status.success() && error.contains(reason),
+                    "{error}"
+                );
             }
             assert!(!report.exists());
         } else {
@@ -1050,7 +1053,11 @@ fn checks_review_version_inventory_before_opening_the_target() {
     let mut legacy = review(&[101]);
     legacy.as_object_mut().unwrap().remove("inline_diff_ids");
     let single = || Some(relation(&["61:101"]));
-    check(Some(legacy.clone()), single(), Some("invalid merge request diff"));
+    check(
+        Some(legacy.clone()),
+        single(),
+        Some("invalid merge request diff"),
+    );
     legacy["state"] = json!("opened");
     check(Some(legacy), single(), None);
     let mut wrong_empty = relation(&["61:84"]);
