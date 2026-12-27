@@ -174,6 +174,8 @@ struct Review {
     latest_diff: Option<i64>,
     #[serde(skip)]
     approvals: Vec<approvals::Vote>,
+    #[serde(skip)]
+    unmapped_approvers: Vec<i64>,
     // Like votes, a closure has its own receipt. Keep legacy parent hashes stable.
     #[serde(skip)]
     closure: Option<closure::Closure>,
@@ -396,15 +398,17 @@ fn read(
             .iter_mut()
             .filter_map(|(number, note)| note.thread.take().map(|thread| (*number, thread)))
             .collect();
+        let (approvals, unmapped_approvers) = approvals::read(
+            row.approvals.unwrap_or_default(),
+            row.id,
+            users,
+            &mut batch.skips,
+        )?;
         let review = Review {
             latest_diff: row.latest_merge_request_diff_id,
             closure,
-            approvals: approvals::mapped(
-                row.approvals.unwrap_or_default(),
-                row.id,
-                users,
-                &mut batch.skips,
-            )?,
+            approvals,
+            unmapped_approvers,
             source_project: foreign,
             squash: (archive.is_none() && status.squash == Some(true)).then_some(true),
             archived_squash: status.squash == Some(true)
@@ -779,6 +783,7 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
                 "source merge request {source_id} or its user mapping changed since import"
             );
             if let Some(id) = id {
+                approvals::check_replay(&mut tx, id, &r.unmapped_approvers).await?;
                 approvals_imported += approvals::store(&mut tx, id, &r.approvals).await?;
                 if let Some(source_repo) = &foreign_repo {
                     let saved: Option<(Uuid, bool)> = sqlx::query_as(

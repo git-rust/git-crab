@@ -8,12 +8,12 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(super) struct Batch {
-    pub pipelines: BTreeMap<i64, Pipeline>,
-    pub identities: BTreeMap<(i64, i64), i64>,
+    pub pipelines: BTreeMap<PipelineKey, Pipeline>,
+    pub identities: BTreeMap<(i64, i64), PipelineKey>,
     pub pipeline_ids: BTreeSet<i64>,
     pub job_ids: BTreeSet<i64>,
     pub edges: Vec<ChildEdge>,
-    pub locks: BTreeMap<i64, bool>,
+    pub locks: BTreeMap<PipelineKey, bool>,
     pub variable_snapshots: BTreeMap<(i64, i64), variables::Snapshot>,
     pub directory: Option<File>,
     pub skipped_metadata: usize,
@@ -26,6 +26,17 @@ struct ArtifactDimensions {
     store: Option<i64>,
     access: Option<i64>,
     size: Option<u64>,
+}
+
+impl ArtifactDimensions {
+    fn annotate(self, examples: &mut [Value]) {
+        for entry in examples {
+            entry["artifact_type"] = json!(self.kind);
+            entry["store"] = json!(self.store);
+            entry["access"] = json!(self.access);
+            entry["size"] = json!(self.size);
+        }
+    }
 }
 
 // Only open a staged log when all four identities agree with the enclosing row.
@@ -42,10 +53,6 @@ struct TraceSource<'a> {
 // links from incomplete rows, separate from the importable batch and report.
 type BridgeLink = (i64, i64, i64, i64);
 
-// An IID collision can displace a pipeline before variable snapshots are read.
-// Keep its source project and commit for comparison. A repeated source key is ambiguous.
-type DisplacedSources = BTreeMap<(i64, i64), Option<(i64, String)>>;
-
 #[derive(Default, Serialize)]
 struct Check {
     counts: BTreeMap<&'static str, usize>,
@@ -55,6 +62,8 @@ struct Check {
     incomplete_bridges: BTreeSet<BridgeLink>,
     #[serde(skip)]
     incomplete_children: BTreeSet<BridgeLink>,
+    #[serde(skip)]
+    ambiguous_children: BTreeSet<BridgeLink>,
     #[serde(skip)]
     staged_files: BTreeSet<i64>,
     #[serde(skip)]
@@ -91,12 +100,7 @@ impl Check {
         }
     }
 
-    fn artifact_dimensions(
-        &mut self,
-        id: Option<i64>,
-        first: usize,
-        fields: ArtifactDimensions,
-    ) -> bool {
+    fn artifact_dimensions(&mut self, id: Option<i64>, fields: &ArtifactDimensions) -> bool {
         let mut supported = true;
         let limit = match fields.kind {
             Some(1 | 4) => Some(ZIP_LIMIT as u64),
@@ -126,12 +130,6 @@ impl Check {
                 self.block(reason, id);
             }
         }
-        for entry in &mut self.examples[first..] {
-            entry["artifact_type"] = json!(fields.kind);
-            entry["store"] = json!(fields.store);
-            entry["access"] = json!(fields.access);
-            entry["size"] = json!(fields.size);
-        }
         supported
     }
 
@@ -158,10 +156,11 @@ impl Check {
         }
     }
 
-    fn artifact(&mut self, file: &Artifact, directory: Option<&File>) {
+    fn artifact(&mut self, types: &mut BTreeSet<i64>, file: &Artifact, directory: Option<&File>) {
         self.count("artifacts");
         let id = Some(file.id);
         let first = self.examples.len();
+        self.artifact_identity(types, id, Some(file.kind));
         let valid = label(&file.filename)
             && !file.filename.contains(['/', '\\'])
             && !matches!(file.filename.as_str(), "." | "..")
@@ -178,34 +177,32 @@ impl Check {
         if !format {
             self.block("unsupported_artifact_format_or_expiry", id);
         }
-        let supported = self.artifact_dimensions(
-            id,
-            first,
-            ArtifactDimensions {
-                kind: Some(file.kind),
-                store: Some(file.store),
-                access: Some(file.accessibility),
-                size: Some(file.size as u64),
-            },
-        );
+        let fields = ArtifactDimensions {
+            kind: Some(file.kind),
+            store: Some(file.store),
+            access: Some(file.accessibility),
+            size: Some(file.size as u64),
+        };
+        let supported = self.artifact_dimensions(id, &fields);
         if file.kind == 2 {
             self.count("skipped_metadata");
         } else if supported && valid && format {
-            let Some(directory) = directory else {
-                self.block("missing_artifact", id);
-                return;
-            };
-            if let Err(error) = file.bytes(directory) {
-                let reason = if error.downcast_ref::<rustix::io::Errno>()
-                    == Some(&rustix::io::Errno::NOENT)
-                {
-                    "missing_artifact"
-                } else {
-                    "invalid_artifact_bytes"
-                };
-                self.block(reason, id);
+            match directory.map(|dir| file.bytes(dir)) {
+                None => self.block("missing_artifact", id),
+                Some(Err(error)) => {
+                    let reason = if error.downcast_ref::<rustix::io::Errno>()
+                        == Some(&rustix::io::Errno::NOENT)
+                    {
+                        "missing_artifact"
+                    } else {
+                        "invalid_artifact_bytes"
+                    };
+                    self.block(reason, id);
+                }
+                Some(Ok(_)) => {}
             }
         }
+        fields.annotate(&mut self.examples[first..]);
     }
 
     fn trace(&mut self, pipeline: &Pipeline, job: &Job, directory: Option<&File>) {
@@ -218,7 +215,7 @@ impl Check {
             archived: job.artifacts.iter().any(|file| file.kind == 3),
         };
         if let Some(trace) = &job.unarchived_trace {
-            self.unarchived_trace(source, Some(trace), directory);
+            self.unarchived_trace(source, trace, directory);
         } else {
             self.trace_without_live_log(
                 source,
@@ -240,39 +237,63 @@ impl Check {
         }
     }
 
+    fn trace_identity(
+        &mut self,
+        source: TraceSource<'_>,
+        project: i64,
+        partition: i64,
+        pipeline: i64,
+        job: i64,
+    ) -> bool {
+        let id = source.job_id;
+        if source.archived || source.kind != Some("Ci::Build") {
+            self.block("unexpected_unarchived_trace", id);
+            return false;
+        }
+        if source.project_id != Some(project)
+            || source.partition_id != Some(partition)
+            || source.pipeline_id != Some(pipeline)
+            || id != Some(job)
+        {
+            self.block("unarchived_trace_mismatch", id);
+            return false;
+        }
+        // A verified job ID names the same file across source partitions.
+        if job > 0 && !self.staged_logs.insert(job) {
+            self.block("duplicate_staged_trace", id);
+        }
+        true
+    }
+
     fn unarchived_trace(
         &mut self,
         source: TraceSource<'_>,
-        trace: Option<&UnarchivedTrace>,
+        trace: &UnarchivedTrace,
         directory: Option<&File>,
     ) {
         let id = source.job_id;
         self.count("unarchived_traces");
-        let Some(trace) = trace else {
-            self.block("invalid_unarchived_trace_record", id);
-            return;
-        };
-        if source.archived || source.kind != Some("Ci::Build") {
-            self.block("unexpected_unarchived_trace", id);
+        if !self.trace_identity(
+            source,
+            trace.project_id,
+            trace.partition_id,
+            trace.pipeline_id,
+            trace.job_id,
+        ) {
             return;
         }
-        if source.project_id != Some(trace.project_id)
-            || source.partition_id != Some(trace.partition_id)
-            || source.pipeline_id != Some(trace.pipeline_id)
-            || id != Some(trace.job_id)
-        {
+        let valid_digest = lower_hex(&trace.sha256, 64);
+        if !valid_digest {
             self.block("unarchived_trace_mismatch", id);
-            return;
         }
-        // A verified job ID names the same file across source partitions.
-        if trace.job_id > 0 && !self.staged_logs.insert(trace.job_id) {
-            self.block("duplicate_staged_trace", id);
-        }
-        if !lower_hex(&trace.sha256, 64) {
-            self.block("unarchived_trace_mismatch", id);
-        } else if trace.size > TRACE_LIMIT {
+        if trace.size > TRACE_LIMIT {
             self.block("unarchived_trace_too_large", id);
-        } else if let Some(directory) = directory {
+            return;
+        }
+        if !valid_digest {
+            return;
+        }
+        if let Some(directory) = directory {
             if let Err(error) = trace.bytes(directory) {
                 let reason = if error.downcast_ref::<rustix::io::Errno>()
                     == Some(&rustix::io::Errno::NOENT)
@@ -352,8 +373,7 @@ impl Check {
             self.trace(pipeline, job, batch.directory.as_ref());
             let mut types = BTreeSet::new();
             for file in &job.artifacts {
-                self.artifact_identity(&mut types, Some(file.id), Some(file.kind));
-                self.artifact(file, batch.directory.as_ref());
+                self.artifact(&mut types, file, batch.directory.as_ref());
             }
         }
     }
@@ -453,9 +473,27 @@ impl Check {
                 kind: job["type"].as_str(),
                 archived: files.clone().any(|file| file["type"] == 3),
             };
-            if !job["unarchived_trace"].is_null() {
-                let trace = UnarchivedTrace::deserialize(&job["unarchived_trace"]).ok();
-                self.unarchived_trace(source, trace.as_ref(), directory);
+            let record = &job["unarchived_trace"];
+            if !record.is_null() {
+                if let Ok(trace) = UnarchivedTrace::deserialize(record) {
+                    self.unarchived_trace(source, &trace, directory);
+                } else {
+                    self.count("unarchived_traces");
+                    self.block("invalid_unarchived_trace_record", job_id);
+                    // Check the filename independently. Never read bytes for an invalid record.
+                    if let (Some(project), Some(partition), Some(pipeline), Some(job)) = (
+                        record["project_id"].as_i64(),
+                        record["partition_id"].as_i64(),
+                        record["pipeline_id"].as_i64(),
+                        record["job_id"].as_i64(),
+                    ) && self.trace_identity(source, project, partition, pipeline, job)
+                        && record["size"]
+                            .as_u64()
+                            .is_some_and(|size| size > TRACE_LIMIT as u64)
+                    {
+                        self.block("unarchived_trace_too_large", job_id);
+                    }
+                }
             } else if source.archived {
                 self.count("archived_traces");
             } else if let Some(status) = job["status"].as_str()
@@ -478,24 +516,22 @@ impl Check {
             }
             let mut types = BTreeSet::new();
             for file in files {
-                let id = file["id"].as_i64();
-                self.artifact_identity(&mut types, id, file["type"].as_i64());
                 if let Ok(artifact) = serde_json::from_value(file.clone()) {
-                    self.artifact(&artifact, directory);
+                    self.artifact(&mut types, &artifact, directory);
                 } else {
                     self.count("artifacts");
                     let first = self.examples.len();
+                    let id = file["id"].as_i64();
+                    let fields = ArtifactDimensions {
+                        kind: file["type"].as_i64(),
+                        store: file["store"].as_i64(),
+                        access: file["accessibility"].as_i64(),
+                        size: file["size"].as_u64(),
+                    };
+                    self.artifact_identity(&mut types, id, fields.kind);
                     self.block("invalid_artifact_record", id);
-                    self.artifact_dimensions(
-                        id,
-                        first,
-                        ArtifactDimensions {
-                            kind: file["type"].as_i64(),
-                            store: file["store"].as_i64(),
-                            access: file["accessibility"].as_i64(),
-                            size: file["size"].as_u64(),
-                        },
-                    );
+                    self.artifact_dimensions(id, &fields);
+                    fields.annotate(&mut self.examples[first..]);
                 }
             }
         }
@@ -546,20 +582,34 @@ impl Check {
         }
     }
 
+    fn ambiguous_child(&mut self, row: &Pipeline) {
+        if row.source == 12
+            && let Some(link) = &row.parent
+        {
+            self.ambiguous_children.insert((
+                row.project_id,
+                link.partition_id,
+                link.id,
+                link.bridge_id,
+            ));
+        }
+    }
+
     fn relationships(&mut self, batch: &mut Batch) {
-        let mut linked = BTreeMap::new();
-        let mut incomplete = std::mem::take(&mut self.incomplete_bridges);
+        let mut parents = BTreeSet::new();
+        let mut linked = BTreeSet::new();
+        let mut missing = std::mem::take(&mut self.incomplete_bridges);
         for child in batch.pipelines.values() {
             let Some(link) = &child.parent else { continue };
             if child.source == 12 {
-                incomplete.remove(&(child.project_id, link.partition_id, link.id, link.bridge_id));
+                missing.remove(&(child.project_id, link.partition_id, link.id, link.bridge_id));
             }
-            let Some(root) = batch
-                .identities
-                .get(&(link.partition_id, link.id))
-                .and_then(|iid| batch.pipelines.get(iid))
-            else {
+            let Some(key) = batch.identities.get(&(link.partition_id, link.id)) else {
                 self.block("missing_parent_pipeline", Some(child.id));
+                continue;
+            };
+            // A duplicated source is present but cannot identify a parent.
+            let Some(root) = batch.pipelines.get(key) else {
                 continue;
             };
             if root.parent.is_some()
@@ -580,31 +630,39 @@ impl Check {
                 self.block("missing_bridge_job", Some(child.id));
                 continue;
             }
-            if linked.insert(root.iid, link.bridge_id).is_some() {
+            linked.insert((root.key(), link.bridge_id));
+            if !parents.insert(root.key()) {
                 self.block("ambiguous_bridge", Some(link.bridge_id));
             }
             batch.edges.push(ChildEdge {
-                parent_iid: root.iid,
+                parent: root.key(),
                 bridge_id: link.bridge_id,
-                child_iid: child.iid,
+                child: child.key(),
             });
         }
-        // A child may precede its bridge. Diagnostic links never create import edges.
-        for key in incomplete {
-            if !self.incomplete_children.contains(&key) {
-                self.block("missing_child_pipeline", Some(key.3));
-            }
-        }
+        // An incomplete child can explain an incomplete bridge, but cannot
+        // satisfy a complete parent. Count each missing link only once.
+        missing.retain(|key| !self.incomplete_children.contains(key));
         for pipeline in batch.pipelines.values() {
             for job in &pipeline.jobs {
-                if job.trigger.is_some() && linked.get(&pipeline.iid) != Some(&job.id) {
-                    self.block("missing_child_pipeline", Some(job.id));
+                if job.trigger.is_some() && !linked.contains(&(pipeline.key(), job.id)) {
+                    missing.insert((
+                        pipeline.project_id,
+                        pipeline.partition_id,
+                        pipeline.id,
+                        job.id,
+                    ));
                 }
+            }
+        }
+        for key in missing {
+            if !self.ambiguous_children.contains(&key) {
+                self.block("missing_child_pipeline", Some(key.3));
             }
         }
     }
 
-    fn variables(&mut self, path: &Path, batch: &mut Batch, displaced: &DisplacedSources) {
+    fn variables(&mut self, path: &Path, batch: &mut Batch) {
         let Ok(rows) = variables::read(path) else {
             self.block("invalid_or_insecure_variable_file", None);
             return;
@@ -633,21 +691,13 @@ impl Check {
             if !seen.insert(identity) {
                 self.block("duplicate_variable_snapshot", id);
             }
-            let source = match displaced.get(&identity) {
-                Some(Some((project, sha))) => Some((*project, sha)),
-                Some(None) => None,
-                None => batch
-                    .identities
-                    .get(&identity)
-                    .and_then(|iid| batch.pipelines.get(iid))
-                    .map(|p| (p.project_id, &p.sha)),
-            };
-            match source {
-                None if !batch.identities.contains_key(&identity) => {
-                    self.block("variable_pipeline_missing", id)
-                }
-                Some((owner, commit))
-                    if project.is_some_and(|v| v != owner) || sha.is_some_and(|v| v != commit) =>
+            match batch.identities.get(&identity) {
+                None => self.block("variable_pipeline_missing", id),
+                Some(key)
+                    if batch.pipelines.get(key).is_some_and(|source| {
+                        project.is_some_and(|v| v != source.project_id)
+                            || sha.is_some_and(|v| v != &source.sha)
+                    }) =>
                 {
                     self.block("variable_pipeline_mismatch", id)
                 }
@@ -845,12 +895,12 @@ impl Check {
             }
         }
         for edge in &batch.edges {
-            let prior = |iid| {
-                let pipeline = &batch.pipelines[&iid];
+            let prior = |key| {
+                let pipeline = &batch.pipelines[&key];
                 previous.get(&(pipeline.partition_id, pipeline.id))
             };
-            let parent = prior(edge.parent_iid);
-            let child = prior(edge.child_iid);
+            let parent = prior(edge.parent);
+            let child = prior(edge.child);
             if parent.is_some() != child.is_some() {
                 self.block("incomplete_bridge_receipts", Some(edge.bridge_id));
             } else if let (Some(parent), Some(child)) = (parent, child)
@@ -887,7 +937,6 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
     if batch.directory.is_none() {
         check.block("missing_artifact_directory", None);
     }
-    let mut displaced = DisplacedSources::new();
     import_export::read_rows(&options.target.source, |line, _| {
         check.count("pipelines");
         let Ok(pipeline) = serde_json::from_slice::<Pipeline>(line) else {
@@ -905,27 +954,34 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
             check.block("duplicate_or_exhausted_pipeline_id", Some(id));
         }
         let identity = (pipeline.partition_id, id);
-        if batch.identities.insert(identity, pipeline.iid).is_some() {
-            displaced.insert(identity, None);
+        let key = pipeline.key();
+        if let Some(previous) = batch.identities.insert(identity, key) {
+            // Keep the source marked present, but never pick a winner for receipt
+            // checks, variables or parent links when the source itself is repeated.
+            if let Some(first) = batch.pipelines.remove(&previous) {
+                check.ambiguous_child(&first);
+            }
+            check.ambiguous_child(&pipeline);
             check.block("duplicate_pipeline_or_iid", Some(id));
-        } else if let Some(previous) = batch.pipelines.insert(pipeline.iid, pipeline) {
-            displaced
-                .entry((previous.partition_id, previous.id))
-                .or_insert(Some((previous.project_id, previous.sha)));
-            check.block("duplicate_pipeline_or_iid", Some(id));
+        } else {
+            batch.pipelines.insert(key, pipeline);
         }
         Ok(())
     })?;
-    if batch.pipelines.is_empty() {
+    if batch.identities.is_empty() {
         check.block("no_readable_pipelines", None);
     }
-    // Duplicates may leave the identity map ambiguous. Do not follow its links.
-    if !check.blockers.contains_key("duplicate_pipeline_or_iid") {
-        check.relationships(&mut batch);
-        check.retention(&mut batch);
+    // Equal IIDs are adjacent. Their distinct sources can still be classified.
+    let mut last = None;
+    for pipeline in batch.pipelines.values() {
+        if last.replace(pipeline.iid) == Some(pipeline.iid) {
+            check.block("duplicate_pipeline_or_iid", Some(pipeline.id));
+        }
     }
+    check.relationships(&mut batch);
+    check.retention(&mut batch);
     if let Some(path) = &options.variables_snapshot {
-        check.variables(path, &mut batch, &displaced);
+        check.variables(path, &mut batch);
     }
     batch.skipped_metadata = check
         .counts
@@ -1032,7 +1088,7 @@ fn bounded_artifact_examples_do_not_truncate_blocker_counts() {
     // Three reasons per artifact, so the example limit cuts through artifact 34.
     for id in 1..=35 {
         file.id = id;
-        check.artifact(&file, None);
+        check.artifact(&mut BTreeSet::new(), &file, None);
     }
     assert_eq!(check.counts["artifacts"], 35);
     for code in [
@@ -1083,6 +1139,52 @@ fn malformed_artifacts_keep_independent_numeric_blockers_without_exposing_source
     assert_eq!(sample["store"], 2);
     assert_eq!(sample["access"], 2);
     assert_eq!(sample["size"], TRACE_LIMIT + 1);
+}
+
+#[test]
+fn missing_invalid_and_duplicate_junit_files_keep_numeric_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = File::open(dir.path()).unwrap();
+    let data = b"private invalid gzip";
+    let digest = format!("{:x}", Sha256::digest(data));
+    let file = json!({"id":51,"type":4,"format":3,"store":1,"accessibility":0,"size":data.len(),
+        "filename":"private.xml.gz","sha256":digest,"created_at":"2026-01-02T03:04:05Z"});
+    let mut partial = file.clone();
+    partial["sha256"] = Value::Null;
+    let row = json!({"id":8,"jobs":[{"id":9,"status":"skipped","finished_at":"2026-01-02T03:04:05Z",
+        "artifacts":[file,partial]}]});
+    let line = serde_json::to_vec(&row).unwrap();
+    for (directory, reason) in [
+        (None, "missing_artifact"),
+        (Some(&folder), "missing_artifact"),
+        (Some(&folder), "invalid_artifact_bytes"),
+    ] {
+        if reason == "invalid_artifact_bytes" {
+            std::fs::write(dir.path().join("51.bin"), data).unwrap();
+        }
+        let mut check = Check::default();
+        check.malformed(&line, directory, 93);
+        assert_eq!(check.counts["artifacts"], 2);
+        assert_eq!(check.blockers.len(), 5);
+        for code in [
+            reason,
+            "duplicate_staged_artifact",
+            "invalid_or_duplicate_artifact",
+            "invalid_artifact_record",
+        ] {
+            assert_eq!(check.blockers[code], 1);
+            assert!(check.examples.contains(&json!({
+                "reason":code,"source_id":51,"artifact_type":4,"store":1,"access":0,"size":data.len()
+            })));
+        }
+        assert!(
+            check
+                .examples
+                .contains(&json!({"reason":"invalid_pipeline_record","source_id":8}))
+        );
+        let report = serde_json::to_string(&check).unwrap();
+        assert!(!report.contains("private") && !report.contains(&digest));
+    }
 }
 
 #[test]
@@ -1138,7 +1240,7 @@ fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
             }))
             .unwrap();
             let mut check = Check::default();
-            check.artifact(&artifact, Some(&folder));
+            check.artifact(&mut BTreeSet::new(), &artifact, Some(&folder));
             if kind == 3 {
                 fs::write(dir.path().join("7.log"), &data).unwrap();
                 let trace = UnarchivedTrace {
@@ -1399,7 +1501,7 @@ fn incomplete_pipelines_keep_staged_identity_conflicts() {
             };
             check.pipeline(&pipeline, 93);
             check.jobs(&pipeline, &mut batch, preserve);
-            batch.pipelines.insert(pipeline.iid, pipeline);
+            batch.pipelines.insert(pipeline.key(), pipeline);
         }
         let report = serde_json::to_value(&check).unwrap();
         assert_eq!(report.as_object().unwrap().len(), 3);
@@ -1407,6 +1509,32 @@ fn incomplete_pipelines_keep_staged_identity_conflicts() {
         (check, batch)
     };
     let full = row(10, 100, 18, 31);
+    // The four source IDs can identify 18.log even if its size or checksum is absent.
+    for field in ["size", "sha256"] {
+        for (link, duplicate) in [(json!(18), true), (json!(19), false), (json!("18"), false)] {
+            let mut other = row(11, 101, 18, 32);
+            let trace = &mut other["jobs"][0]["unarchived_trace"];
+            trace[field] = Value::Null;
+            trace["job_id"] = link;
+            for rows in [[&full, &other], [&other, &full]] {
+                let (check, batch) = inspect(rows, false);
+                assert_eq!(batch.pipelines.len(), 1);
+                assert_eq!(check.counts["unarchived_traces"], 2);
+                assert_eq!(check.blockers["invalid_pipeline_record"], 1);
+                assert_eq!(check.blockers["invalid_unarchived_trace_record"], 1);
+                assert_eq!(
+                    check.blockers.get("duplicate_staged_trace").copied(),
+                    duplicate.then_some(1),
+                    "{field}"
+                );
+                assert!(
+                    !check
+                        .blockers
+                        .contains_key("invalid_unarchived_trace_bytes")
+                );
+            }
+        }
+    }
     // A live trace cannot claim a staged filename through a mismatched source link.
     for (field, wrong) in [
         ("job_id", 19),
@@ -1483,7 +1611,7 @@ fn incomplete_pipelines_keep_staged_identity_conflicts() {
             for rows in [[&full, &other], [&other, &full]] {
                 let (check, batch) = inspect(rows, preserve);
                 assert_eq!(batch.pipelines.len(), 1);
-                assert!(batch.pipelines.contains_key(&10));
+                assert!(batch.pipelines.contains_key(&(10, 100, 10)));
                 assert_eq!(batch.job_ids.len(), if preserve { 2 } else { 0 });
                 assert!(!batch.job_ids.contains(&111));
                 assert_eq!(check.blockers["invalid_pipeline_record"], 1);
@@ -1528,12 +1656,17 @@ fn incomplete_bridges_report_only_absent_children() {
             check.jobs(&pipeline, &mut batch, false);
             batch
                 .identities
-                .insert((pipeline.partition_id, pipeline.id), pipeline.iid);
-            batch.pipelines.insert(pipeline.iid, pipeline);
+                .insert((pipeline.partition_id, pipeline.id), pipeline.key());
+            batch.pipelines.insert(pipeline.key(), pipeline);
         }
         check.relationships(&mut batch);
         assert_eq!(batch.edges.len(), edges);
-        assert_eq!(check.counts["bridges"], 1);
+        let bridges = rows
+            .iter()
+            .flat_map(|row| row["jobs"].as_array().unwrap())
+            .filter(|job| job["type"] == "Ci::Bridge")
+            .count();
+        assert_eq!(check.counts["bridges"], bridges);
         let report = serde_json::to_value(&check).unwrap();
         assert_eq!(report.as_object().unwrap().len(), 3);
         assert!(!report.to_string().contains("private"));
@@ -1575,8 +1708,32 @@ fn incomplete_bridges_report_only_absent_children() {
             .iter()
             .any(|e| e["reason"] == missing && e["source_id"] == 18)
     );
+    // The same bridge appears in a full row and in an incomplete copy.
+    for rows in [[&parent, &incomplete], [&incomplete, &parent]] {
+        let check = inspect(&rows, 0);
+        assert_eq!(check.blockers[invalid], 1);
+        assert_eq!(check.blockers["duplicate_partition_job"], 1);
+        assert_eq!(check.blockers[missing], 1);
+    }
     for rows in [[&parent, &child], [&child, &parent]] {
         assert!(inspect(&rows, 1).blockers.is_empty());
+    }
+    // Two linked bridges exceed the supported topology, but neither child is missing.
+    let mut two = parent.clone();
+    let mut second = two["jobs"][0].clone();
+    second["id"] = json!(20);
+    second["name"] = json!("second bridge");
+    two["jobs"].as_array_mut().unwrap().push(second);
+    let mut other = child.clone();
+    other["id"] = json!(12);
+    other["iid"] = json!(22);
+    other["parent"]["bridge_id"] = json!(20);
+    other["jobs"][0]["id"] = json!(21);
+    for rows in [[&two, &child, &other], [&other, &child, &two]] {
+        assert_eq!(
+            inspect(&rows, 2).blockers,
+            BTreeMap::from([("ambiguous_bridge", 1)])
+        );
     }
     for rows in [[&incomplete, &child], [&child, &incomplete]] {
         let check = inspect(&rows, 0);
@@ -1634,6 +1791,33 @@ fn incomplete_pipelines_keep_unarchived_trace_blockers() {
         assert!(!report.contains("private") && !report.contains(&"b".repeat(64)));
     };
     inspect(&row, "unarchived_trace_too_large");
+    // A bad digest cannot hide a known size or allow reading any bytes.
+    for (digest, reason) in [
+        (Value::Null, "invalid_unarchived_trace_record"),
+        (json!("private digest"), "unarchived_trace_mismatch"),
+    ] {
+        let mut other = row.clone();
+        other["jobs"][0]["unarchived_trace"]["sha256"] = digest;
+        for (job, size, oversized) in [
+            (10, TRACE_LIMIT + 1, true),
+            (10, TRACE_LIMIT, false),
+            (11, TRACE_LIMIT + 1, false),
+        ] {
+            let trace = &mut other["jobs"][0]["unarchived_trace"];
+            trace["job_id"] = json!(job);
+            trace["size"] = json!(size);
+            let mut check = Check::default();
+            check.malformed(&serde_json::to_vec(&other).unwrap(), None, 93);
+            assert_eq!(check.counts["unarchived_traces"], 1);
+            assert_eq!(check.blockers[reason], 1);
+            assert_eq!(
+                check.blockers.get("unarchived_trace_too_large").copied(),
+                oversized.then_some(1)
+            );
+            assert!(!check.blockers.contains_key("missing_unarchived_trace"));
+            assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+        }
+    }
     row["jobs"][0]["unarchived_trace"]["size"] = json!(10);
     inspect(&row, "missing_unarchived_trace");
     row["jobs"][0]["unarchived_trace"]["job_id"] = json!(11);
@@ -1653,8 +1837,8 @@ fn incomplete_variable_snapshots_keep_pipeline_blockers_without_values() {
         "created_at":stamp, "updated_at":stamp, "finished_at":stamp, "jobs":[]
     }))
     .unwrap();
-    batch.identities.insert((100, 8), 1);
-    batch.pipelines.insert(1, pipeline);
+    batch.identities.insert((100, 8), pipeline.key());
+    batch.pipelines.insert(pipeline.key(), pipeline);
 
     let file = tempfile::NamedTempFile::new().unwrap();
     let rows = json!([
@@ -1666,7 +1850,7 @@ fn incomplete_variable_snapshots_keep_pipeline_blockers_without_values() {
     ]);
     std::fs::write(file.path(), rows.to_string()).unwrap();
     let mut check = Check::default();
-    check.variables(file.path(), &mut batch, &DisplacedSources::new());
+    check.variables(file.path(), &mut batch);
     assert_eq!(check.counts["variable_snapshots"], 4);
     assert_eq!(check.blockers["invalid_variable_snapshot"], 3);
     for reason in [

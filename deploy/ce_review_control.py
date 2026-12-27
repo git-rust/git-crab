@@ -32,7 +32,7 @@ def prepare(row, event, thread):
         # two original SQL columns match. No YAML deserialization here.
         require(raw["id"] == actual["id"] and raw["position"] and raw["position"] == raw["original_position"])
         observed = actual["position"]
-        require(not observed.get("line_range"))
+        require(observed.get("line_range") is None)
         position = {key: observed[key] for key in ("base_sha", "start_sha", "head_sha", "position_type",
                                                    "old_path", "new_path", "new_line")}
         position["old_line"] = observed.get("old_line")

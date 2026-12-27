@@ -118,6 +118,20 @@ fn read_only_commands(root: &Path) -> Vec<Vec<String>> {
             "import-merge-requests",
             &[&target, &export, &["--users", missing, "--dry-run"]],
         ),
+        command(
+            "import-ci-history",
+            &[
+                &target,
+                &export,
+                &[
+                    "--source-instance",
+                    "ce-lab",
+                    "--files",
+                    missing,
+                    "--preflight",
+                ],
+            ],
+        ),
         command("audit-project-export", &[&target, &export]),
         command("check-lfs", &[&target]),
     ]

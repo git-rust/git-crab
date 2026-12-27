@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 from urllib.parse import quote
 
@@ -78,17 +79,43 @@ def push(git, checkout, base, index, previous=""):
     return head
 
 
-def tagged_bundle(directory, run_git, remote, base, heads):
-    """Start empty after branch deletion. Only main and the two CE tags may supply the history."""
-    refs = {"refs/heads/main": base}
-    refs.update({"refs/tags/" + tag: head for tag, head in zip(control.TAGS, heads, strict=True)})
+def verify_target(directory, run_git, origin, target, base, heads, *, source, retained, review_line, inventory):
+    """Check the upstream after deletion, even when the proposal came from a fork."""
+    sys.path.insert(0, str(VERSION_INVENTORY.parent))
+    try:
+        import check_review_heads
+    finally:
+        sys.path.pop(0)
+
+    # Check the original SQL row while the bare copy is available. Keep the
+    # identities in memory and retain only the existing bundle.
+    expected_versions = json.loads(inventory, object_pairs_hook=check_review_heads.unique)
+    project = target["id"]
+    checks, forks, count = check_review_heads.read_versions(project, [review_line], expected_versions)
+    require(count == 1 and len(checks) == 4 and not (retained and forks))
+    require([item["source_project_id"] for item in forks] == ([] if source == project else [source]))
+    remote = origin + "/" + target["path_with_namespace"] + ".git"
+    branch = target["default_branch"]
+    refs = {"refs/heads/" + branch: base}
+    if retained:
+        refs.update({"refs/tags/" + tag: head for tag, head in zip(control.TAGS, heads, strict=True)})
+        refspecs = [f"{ref}:{ref}" for ref in refs]
+    else:
+        # Reject any extra branch or tag, including ones added since the REST read.
+        refspecs = ["refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"]
     expected = sorted(f"{sha} {ref}" for ref, sha in refs.items())
-    bundle = directory / "review.bundle"
     with tempfile.TemporaryDirectory(dir=directory) as repo:
-        run_git(repo, "init", "--bare", "--initial-branch=main")
-        run_git(repo, "fetch", "--no-tags", "--no-write-fetch-head", remote, *(f"{ref}:{ref}" for ref in refs))
+        run_git(repo, "init", "--bare", "--initial-branch=" + branch)
+        run_git(repo, "fetch", "--no-tags", "--no-write-fetch-head", remote, *refspecs)
         require(sorted(run_git(repo, "show-ref").splitlines()) == expected)
         run_git(repo, "fsck", "--strict", "--full")
+        missing = check_review_heads.unreachable(Path(repo), checks)
+        if not retained:
+            require([(item["field"], item["sha"]) for item in missing]
+                    == [("head_commit_sha", head) for head in heads])
+            return
+        require(not missing)
+        bundle = directory / "review.bundle"
         run_git(repo, "bundle", "create", bundle, *refs)
         require(sorted(run_git(repo, "bundle", "list-heads", bundle).splitlines()) == expected)
 
@@ -217,7 +244,7 @@ def check_thread(row, thread, created, actor, admin):
         position = saved.get("position")
         require(isinstance(position, str) and position.strip() and position == saved.get("original_position"))
         require(control.same_payload({key: note["position"].get(key) for key in expected}, expected)
-                and note["position"].get("old_line") is None)
+                and note["position"].get("old_line") is None and note["position"].get("line_range") is None)
         require(previous <= milliseconds(saved["created_at"]) == milliseconds(note["created_at"]))
         previous = milliseconds(saved["created_at"])
         # to_jsonb preserves the zone-less resolution timestamp. The SQL snapshot runs in UTC.
@@ -341,8 +368,6 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
     check_remaining_refs(owner(scope + "/repository/branches?per_page=100"),
                          owner(scope + "/repository/tags?per_page=100"), target, base,
                          retained=heads if retained else None)
-    if retained:
-        tagged_bundle(directory, run_git, remote, base, heads)
     events = path + "/resource_state_events"
     wait_for(lambda: owner(events), "manual CE review closure")
     # Each fixture project has one incoming review. Check its complete source
@@ -352,7 +377,8 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
     snapshot = run(*sql, "-v", f"project_id={project}", "-v", f"review_id={created['id']}",
                    data=b"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL TIME ZONE 'UTC';\n"
                         + VERSIONS.read_bytes() + b"\n" + CLOSURE + (APPROVAL if retained else b"") + b"COMMIT;\n")
-    row, event, *approvals = map(json.loads, snapshot.splitlines())
+    lines = snapshot.removesuffix("\n").split("\n")
+    row, event, *approvals = map(json.loads, lines)
     require(row["target_branch"] == target and len(approvals) == int(retained))
     endpoints = [versions + f"/{item['id']}" for item in listing]
     paths = [path, events, versions, *endpoints, thread[0]]
@@ -367,6 +393,8 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
             check_approval(row, approvals[0], api(paths[-1]), admin, api is owner)
         require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
     check_versions(row, listing, details, base, heads, author)
+    verify_target(directory, run_git, origin, project_info, base, heads, source=source["id"],
+                  retained=retained, review_line=lines[0], inventory=inventory)
     if retained:
         control.save_versions(directory, listing)
         record = control.prepare(row, event, discussion)

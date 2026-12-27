@@ -6,6 +6,8 @@ use std::{fs, process::Command};
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn preserves_imported_review_versions_after_target_update_push_and_retry() {
+    use super::import_reconciliation::expected;
+
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
     let git = |args: &[&str]| {
@@ -128,10 +130,10 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     });
     let users = dir.join("users.tsv");
     fs::write(&users, "1\towner\n2\treviewer\n").unwrap();
-    let import = |source: &Value| {
+    let import_to = |target: &Postgres, repositories: &std::path::Path, source: &Value| {
         let input = dir.join("reviews.ndjson");
         fs::write(&input, format!("{source}\n")).unwrap();
-        let mut cmd = db.forge();
+        let mut cmd = target.forge();
         cmd.args([
             "import-merge-requests",
             "--owner",
@@ -146,9 +148,10 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         .arg("--source")
         .arg(input)
         .arg("--repos")
-        .arg(&repos);
+        .arg(repositories);
         cmd
     };
+    let import = |source: &Value| import_to(&db, &repos, source);
     let reject = |bad: &Value| {
         let result = import(bad).arg("--inline-diffs").output().unwrap();
         assert!(!result.status.success(), "unexpectedly accepted {bad}");
@@ -209,15 +212,15 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     assert_eq!(get(&format!("{project}/merge_requests")), json!([]));
     checked(import(&row).arg("--inline-diffs"));
     checked(import(&row).arg("--inline-diffs"));
-    let audit = |data: &Value,
-                 extra: Option<(&Value, &std::path::Path)>,
-                 expected_reason: Option<(&str, &str)>| {
-        use super::import_reconciliation::expected;
+    let prepare_audit = |target: &Postgres,
+                         data: &Value,
+                         extra: Option<(&Value, &std::path::Path)>,
+                         voters: &[&str]| {
         let tree = dir.join("tree");
         fs::create_dir_all(&tree).unwrap();
         let mut source = format!("{data}\n");
         let mut ids = vec!["61"];
-        let mut command = db.forge();
+        let mut command = target.forge();
         if let Some((other, path)) = extra {
             ids.push("62");
             source.push_str(&format!("{other}\n"));
@@ -229,11 +232,11 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         }
         fs::write(tree.join("merge_requests.ndjson"), source).unwrap();
         let manifest = dir.join("manifest.json");
-        let mut document = json!({"format_version":1,"projects":[{"source_project":8,
+        let document = json!({"format_version":1,"projects":[{"source_project":8,
             "relations":{"merge_requests":expected(&ids),"merge_request_notes":expected(&["91"]),
-            "merge_request_approvals":expected(&["61:user:2"])}}]});
+            "merge_request_approvals":expected(voters)}}]});
         fs::write(&manifest, document.to_string()).unwrap();
-        let result = command
+        command
             .args([
                 "--owner",
                 "owner",
@@ -247,9 +250,14 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             .arg("--source")
             .arg(tree)
             .arg("--manifest")
-            .arg(&manifest)
-            .output()
-            .unwrap();
+            .arg(&manifest);
+        (command, manifest, document)
+    };
+    let audit = |data: &Value,
+                 extra: Option<(&Value, &std::path::Path)>,
+                 expected_reason: Option<(&str, &str)>| {
+        let (mut command, manifest, mut document) = prepare_audit(&db, data, extra, &["61:user:2"]);
+        let result = command.output().unwrap();
         let summary = String::from_utf8_lossy(&result.stdout);
         let report: Value = serde_json::from_slice(&result.stdout).unwrap();
         let check = &report["reconciliation"];
@@ -264,7 +272,7 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         if extra.is_some() {
             // Compare both imports again with an independent inventory. The local
             // push on MR 61 is not a third imported version of that review.
-            let mut versions = expected(&["61:84", "61:87", "62:99"]);
+            let mut versions = expected(&["61:84", "61:87", "62:98", "62:99"]);
             document["projects"][0]["relations"][key] = versions.clone();
             fs::write(&manifest, document.to_string()).unwrap();
             let mixed = command.output().unwrap();
@@ -274,9 +282,10 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             assert_eq!(audit["passed"], expected_reason.is_none(), "{audit}");
             versions["source"] = json!("present");
             versions["outcomes"] = if expected_reason.is_some() {
-                json!({"verified":{"matched":2},"changed":{"missing_or_invalid_external_diff_blob":1}})
+                // An invalid blob prevents verification of both versions of MR 62.
+                json!({"verified":{"matched":2},"changed":{"missing_or_invalid_external_diff_blob":2}})
             } else {
-                json!({"verified":{"matched":3}})
+                json!({"verified":{"matched":4}})
             };
             assert_eq!(audit["relations"][key], versions);
         }
@@ -507,16 +516,44 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     slice["size"] = json!(diff.len());
     slice["offset"] = json!(0);
     slice["binary"] = json!(false);
+    // CE orders by version ID even when the source clock moved backwards.
     let manifest = json!({"source_project":8,"source_review":62,"version_id":99,
-        "created_at":date,"base_commit_sha":ancestor,"start_commit_sha":start,"head_commit_sha":head,
+        "created_at":opened,"base_commit_sha":ancestor,"start_commit_sha":start,"head_commit_sha":head,
         "blob":"diff.bin","sha256":format!("{:x}", Sha256::digest(diff)),"size":diff.len(),
         "metadata":{"state":"collected","real_size":"1","commits":[{"id":head}],"files":[slice]}});
+    let text = first["files"][0]["diff"].as_str().unwrap();
+    slice["size"] = json!(text.len());
+    let prior = json!({"source_project":8,"source_review":62,"version_id":98,
+        "created_at":date,"base_commit_sha":ancestor,"start_commit_sha":ancestor,"head_commit_sha":first_head,
+        "blob":"prior.bin","sha256":format!("{:x}", Sha256::digest(text)),"size":text.len(),
+        "metadata":{"state":"collected","real_size":"1","commits":[{"id":first_head}],"files":[slice]}});
     let path = dir.join("external.ndjson");
-    fs::write(&path, format!("{manifest}\n")).unwrap();
+    fs::write(&path, format!("{prior}\n{manifest}\n")).unwrap();
+    fs::write(dir.join("prior.bin"), text).unwrap();
     fs::write(dir.join("diff.bin"), diff).unwrap();
+    // A local push can precede the first import of the external history.
+    checked(&mut import(&external));
+    let external_review = format!("{project}/merge_requests/4");
+    let external_versions = format!("{external_review}/versions");
+    let local_head = Api::new(&base, &owner).post(
+        &format!("{project}/repository/commits"),
+        json!({
+            "branch":"external","commit_message":"Local change",
+            "actions":[{"action":"create","file_path":"local.txt","content":"local"}]
+        }),
+    );
+    let local = wait_for(8, "the local version before external import", || {
+        let list = get(&external_versions);
+        (list[0]["head_commit_sha"] == local_head["id"]).then_some(list)
+    });
+    assert_eq!(local.as_array().unwrap().len(), 1);
+    assert!(local[0]["id"].as_i64().unwrap() < 98);
     checked(import(&external).arg("--external-diffs").arg(&path));
     checked(import(&external).arg("--external-diffs").arg(&path));
-    let external_detail = format!("{project}/merge_requests/4/versions/99");
+    let prior_detail = format!("{external_versions}/98");
+    let external_detail = format!("{external_versions}/99");
+    let prior_version = get(&prior_detail);
+    assert_eq!(prior_version["diffs"], earlier["diffs"]);
     let other = get(&external_detail);
     assert_eq!(other["diffs"], initial["diffs"]);
     audit(&row, Some((&external, &path)), None);
@@ -577,7 +614,6 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             .any(|d| d["new_path"] == "next.txt")
     );
     let comments = format!("{review}/discussions/{thread}");
-    let external = format!("{project}/merge_requests/4/versions/99");
     let verify = |base: &str| {
         for actor in [&owner, &reviewer] {
             let api = Api::new(base, actor);
@@ -587,11 +623,22 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             assert_eq!(mr["sha"], rewritten);
             assert_eq!(mr["created_at"], opened);
             assert_eq!(api.get(&versions), after_force);
+            let latest = api.get(&external_review);
+            assert_eq!(latest["sha"], local_head["id"]);
+            assert_eq!(latest["changes_count"], "2");
+            assert_eq!(api.get(&format!("{external_versions}?per_page=1")), local);
+            for (page, id, created) in [(2, 99, opened), (3, 98, date)] {
+                let items = api.get(&format!("{external_versions}?per_page=1&page={page}"));
+                assert_eq!(items.as_array().unwrap().len(), 1);
+                assert_eq!(items[0]["id"], id);
+                assert_eq!(items[0]["created_at"], created);
+            }
             for (path, expected) in [
                 (&first_detail, &earlier),
                 (&detail, &initial),
                 (&superseded, &previous),
-                (&external, &other),
+                (&prior_detail, &prior_version),
+                (&external_detail, &other),
             ] {
                 let restored = api.get(path);
                 for key in [
@@ -643,7 +690,9 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             &first_detail,
             &detail,
             &superseded,
-            &external,
+            &external_versions,
+            &prior_detail,
+            &external_detail,
         ] {
             assert_eq!(Api::new(base, &outsider).send("GET", path, None).0, 404);
         }
@@ -693,6 +742,51 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     assert_eq!(withdrawn["approved_by"], json!([]));
     check_graphql(client, false);
     assert_eq!(client.get(&votes), approval);
+
+    // The parent receipt excludes approvals. After deletion it cannot tell the
+    // imported vote from one supplied for the first time in a later export.
+    fs::write(dir.join("diff.bin"), diff).unwrap();
+    fs::write(&users, "1\towner\n2\treviewer\n3\toutsider\n").unwrap();
+    let mut later = row.clone();
+    later["approvals"] = json!([row["approvals"][0], {"user_id":3,"created_at":date}]);
+    let (mut command, _, _) = prepare_audit(
+        &restored,
+        &later,
+        Some((&external, &path)),
+        &["61:user:2", "61:user:3"],
+    );
+    let mut outcomes = || {
+        let result = command.output().unwrap();
+        assert!(!result.status.success());
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let check = &report["reconciliation"];
+        assert_eq!(check["passed"], false);
+        assert!(check["problems"].as_array().unwrap().iter().any(|p| {
+            p["relation"] == "merge_request_approvals"
+                && p["problem"] == "unexplained_outcome"
+                && p["action"] == "absent"
+        }));
+        check["relations"]["merge_request_approvals"]["outcomes"].clone()
+    };
+    assert_eq!(
+        outcomes(),
+        json!({"verified":{"matched":1},"absent":{"no_import_receipt":1}})
+    );
+    Api::new(&base, &owner).expect("DELETE", &review, None, 204);
+    client.expect("GET", &votes, None, 404);
+    assert_eq!(outcomes(), json!({"absent":{"parent_review_deleted":2}}));
+    let replay = import_to(&restored, &fresh.join("repos"), &row)
+        .arg("--inline-diffs")
+        .output()
+        .unwrap();
+    assert!(!replay.status.success());
+    assert!(
+        String::from_utf8_lossy(&replay.stderr)
+            .contains("diff belongs to a merge request deleted after import")
+    );
+    client.expect("GET", &review, None, 404);
+    client.expect("GET", &votes, None, 404);
+    assert_eq!(outcomes(), json!({"absent":{"parent_review_deleted":2}}));
 }
 
 #[test]
