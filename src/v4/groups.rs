@@ -503,11 +503,18 @@ async fn children(
 ) -> WebResult<Response> {
     listing(&app, headers, uri, q, k, Some(id)).await
 }
+#[derive(Deserialize)]
+struct GroupDetail {
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    with_projects: Option<bool>,
+}
+
 async fn detail(
     State(app): State<App>,
     Extension(k): Extension<Collection>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    OriginalUri(uri): OriginalUri,
 ) -> WebResult<Json<Value>> {
     let groups = matches!(k, Collection::Groups);
     let actor = viewer(&app, &headers, groups).await?;
@@ -520,11 +527,57 @@ async fn detail(
         if groups { VISIBLE_GROUPS } else { FROM },
     )
     .await?;
-    if groups {
-        return shares::detail(&app, &mut tx, &actor, &ns).await;
+    if !groups {
+        return Ok(Json(ns.json(&app)));
     }
-    Ok(Json(ns.json(&app)))
+    let Query(query) = Query::<GroupDetail>::try_from_uri(&uri)
+        .map_err(|_| bad_request("Invalid with_projects"))?;
+    let Json(mut group) = shares::detail(&app, &mut tx, &actor, &ns).await?;
+    if query.with_projects == Some(false) {
+        return Ok(Json(group));
+    }
+
+    // API v4 embeds two independently capped lists, without descendants.
+    let sql = project_page_sql(&project_filter(), "DESC", "LIMIT 100");
+    let direct = embedded_projects(&mut tx, &sql, &actor, ns.id, false).await?;
+    let shared = embedded_projects(&mut tx, &sql, &actor, ns.id, true).await?;
+    tx.commit().await.map_err(internal)?;
+    for (key, rows) in [("projects", direct), ("shared_projects", shared)] {
+        let mut items = if rows.is_empty() {
+            Vec::new()
+        } else {
+            super::project_summary::page(&app, &actor, &rows, actor.is_empty()).await?
+        };
+        // GroupDetail uses Project, not ProjectWithAccess.
+        for item in &mut items {
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove("permissions");
+            }
+        }
+        group[key] = Value::Array(items);
+    }
+    Ok(Json(group))
 }
+
+async fn embedded_projects(
+    conn: &mut PgConnection,
+    sql: &str,
+    actor: &str,
+    group: i64,
+    shared: bool,
+) -> WebResult<Vec<Project>> {
+    sqlx::query_as(sql)
+        .bind(actor)
+        .bind(group)
+        .bind(!shared)
+        .bind(false)
+        .bind(shared)
+        .bind("")
+        .fetch_all(conn)
+        .await
+        .map_err(internal)
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewGroup {
@@ -763,6 +816,15 @@ async fn edit(
     tx.commit().await.map_err(internal)?;
     Ok(Json(group.json(&app)))
 }
+fn project_filter() -> String {
+    format!("{VISIBLE_PROJECTS} WHERE p.actor=$1
+      AND (($3 AND (n.id=$2 OR ($4 AND $2=ANY(n.traversal_ids))))
+           OR ($5 AND EXISTS(SELECT 1 FROM project_group_links l JOIN namespaces g ON g.id=l.group_id
+               WHERE l.project_id=p.id AND (g.id=$2 OR ($4 AND $2=ANY(g.traversal_ids)))
+                 AND forge_membership_active(l.expires_at) AND NOT forge_group_pending_deletion(g.id))))
+      AND (strpos(lower(p.name),lower($6))>0 OR strpos(lower(p.display_name),lower($6))>0)")
+}
+
 async fn projects(
     State(app): State<App>,
     Extension(SharedOnly(only_shared)): Extension<SharedOnly>,
@@ -775,12 +837,7 @@ async fn projects(
     let page = q.pagination.validate()?;
     let mut tx = issues::snapshot(&app.db).await?;
     let ns = lookup_from(&mut tx, &actor, &id, true, VISIBLE_GROUPS).await?;
-    let filter=format!("{VISIBLE_PROJECTS} WHERE p.actor=$1
-      AND (($3 AND (n.id=$2 OR ($4 AND $2=ANY(n.traversal_ids))))
-           OR ($5 AND EXISTS(SELECT 1 FROM project_group_links l JOIN namespaces g ON g.id=l.group_id
-               WHERE l.project_id=p.id AND (g.id=$2 OR ($4 AND $2=ANY(g.traversal_ids)))
-                 AND forge_membership_active(l.expires_at) AND NOT forge_group_pending_deletion(g.id))))
-      AND (strpos(lower(p.name),lower($6))>0 OR strpos(lower(p.display_name),lower($6))>0)");
+    let filter = project_filter();
     let include_children = q.include_subgroups && !only_shared;
     let shared = only_shared || q.with_shared.unwrap_or(true);
     let search = q.search.unwrap_or_default();
