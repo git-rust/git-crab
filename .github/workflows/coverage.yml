@@ -6,6 +6,9 @@ on:
   pull_request:
     paths:
       - .github/workflows/coverage.yml
+      - .github/scripts/server-shard
+      - .github/scripts/postgres-tmpfs
+      - .github/actions/server-cache/action.yml
       - scripts/coverage.py
       - scripts/test_coverage.py
   workflow_dispatch:
@@ -18,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  measure:
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     steps:
@@ -27,17 +30,102 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: rustup component add llvm-tools-preview
+      - uses: ./.github/actions/server-cache
       - name: Test report generation
         run: python3 scripts/test_coverage.py
-      - name: Collect unit, CLI, PostgreSQL, smoke and adapter coverage
+      - name: Prepare disposable PostgreSQL clusters on tmpfs
+        run: bash .github/scripts/postgres-tmpfs
+      - name: Build once and collect unit, CLI, smoke and adapter profiles
         run: |
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          python3 scripts/coverage.py "$RUNNER_TEMP/coverage"
-          cat "$RUNNER_TEMP/coverage/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/coverage.py --prepare "$RUNNER_TEMP/objects"
+          tar -I 'zstd -1' -cf "$RUNNER_TEMP/server.tar.zst" target/debug/{forge-server,server-tests}
+          tar -I 'zstd -1' -cf "$RUNNER_TEMP/objects.tar.zst" -C "$RUNNER_TEMP" objects
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: instrumented-server
+          path: ${{ runner.temp }}/server.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-objects
+          path: ${{ runner.temp }}/objects.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  postgres:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4]
+    outputs:
+      count: ${{ strategy.job-total }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: instrumented-server
+          path: ${{ runner.temp }}
+      - name: Prepare instrumented server and disposable clusters
+        run: |
+          tar -xf "$RUNNER_TEMP/server.tar.zst"
+          mkdir "$RUNNER_TEMP/profiles"
+          bash .github/scripts/postgres-tmpfs
+      - name: Collect PostgreSQL profiles
+        env:
+          SHARD: ${{ strategy.job-index }}
+          SHARDS: ${{ strategy.job-total }}
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/profiles/%8m%c.profraw
+        run: bash .github/scripts/server-shard
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: postgres-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/profiles/
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  measure:
+    needs: postgres
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: rustup component add llvm-tools-preview
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-objects
+          path: ${{ runner.temp }}
+      - run: tar -xf "$RUNNER_TEMP/objects.tar.zst" -C "$RUNNER_TEMP"
+      # LLVM uses the same profile filenames on different runners. Keep the
+      # artifact subdirectories separate until llvm-profdata merges them.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: postgres-*
+          path: ${{ runner.temp }}/objects/profiles
+      - name: Merge every shard and verify child process coverage
+        env:
+          SHARDS: ${{ needs.postgres.outputs.count }}
+        run: |
+          python3 scripts/coverage.py --merge "$SHARDS" "$RUNNER_TEMP/objects"
+          cat "$RUNNER_TEMP/objects/report/summary.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rust-coverage
-          path: ${{ runner.temp }}/coverage/
+          path: ${{ runner.temp }}/objects/report/
           if-no-files-found: error
           retention-days: 14
 
