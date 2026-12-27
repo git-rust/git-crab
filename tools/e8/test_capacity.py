@@ -39,6 +39,7 @@ def fixture():
     env = {"limits": limits, "clients": clients, "profile": c.PROFILE["environment"].copy(),
            "forge": {"revision": "b" * 40, "sha256": "c" * 64, "require_ce_assets": True},
            "ce": {"revision": c.CE, "image": c.IMAGE, "version": "19.6.2"}}
+    env["profile"]["ui_clients"] = {"affinity": "inherited", "nice_adjustment": 0}
     candidate = {"run_id": "e7aa123456", "revision": "b" * 40, "binary_sha256": "c" * 64}
     report = {"run_id": candidate["run_id"], "environment": env, "error": "", "passed": False,
               "transfer_modes": dict.fromkeys(c.DIRECTIONS, "converted"),
@@ -165,10 +166,14 @@ class Capacity(unittest.TestCase):
     def test_profile_preserves_integer_types_and_accepts_browser_affinity(self):
         profile = self.report["environment"]["profile"]
         profile["concurrency"] = {"other": 1, "api": [1, 4]}
-        for ui in ({"affinity": "inherited", "nice_adjustment": 0},
-                   {"affinity": "per_client", "cpus": [0, 1], "nice_adjustment": 10}):
+        for ui, detail in (({"affinity": "inherited", "nice_adjustment": 0}, "inherited"),
+                           ({"affinity": "per_client", "cpus": [3, 0], "nice_adjustment": 10},
+                            "CPU 3 to CE and CPU 0 to GitCrab")):
             profile["ui_clients"] = ui
-            self.assertEqual(self.evaluate()["status"], "within_profile")
+            result = self.evaluate()
+            self.assertEqual(result["status"], "within_profile")
+            self.assertEqual(result["ui_clients"], ui)
+            self.assertIn(detail, capacity_table.markdown(result))
         for changed in ({"concurrency": {"other": True, "api": [1, 4]}},
                         {"concurrency": {"other": 1, "api": [True, 4]}},
                         {"concurrency": {"other": 1, "api": [1.0, 4.0]}},
@@ -177,6 +182,27 @@ class Capacity(unittest.TestCase):
                 ValueError, "different workload"
             ):
                 self.evaluate()
+
+    def test_reject_invalid_browser_scheduling(self):
+        profile = self.report["environment"]["profile"]
+        del profile["ui_clients"]
+        with self.assertRaisesRegex(ValueError, "browser"):
+            self.evaluate()
+        pinned = {"affinity": "per_client", "cpus": [0, 1], "nice_adjustment": 10}
+        invalid = [None, {}, {"affinity": "inherited", "nice_adjustment": False},
+                   pinned | {"affinity": "inherited"}, pinned | {"nice_adjustment": 10.0},
+                   pinned | {"nice_adjustment": 0}, pinned | {"note": "private"}]
+        for cpus in ([0], [0, 1, 2], [0, 0], [-1, 0], [0, 4], [False, 1], [0, 1.0], "0,1"):
+            invalid.append(pinned | {"cpus": cpus})
+        for ui in invalid:
+            profile["ui_clients"] = ui
+            with self.subTest(ui=ui), self.assertRaisesRegex(ValueError, "browser"):
+                self.evaluate()
+        profile["ui_clients"] = pinned
+        data = json.loads(json.dumps(client_input(self.report)))
+        data["environment"]["profile"]["ui_clients"]["cpus"] = [False, True]
+        with self.assertRaisesRegex(ValueError, "browser"):
+            c.assess_input(data, self.report, self.record, "e" * 64)
 
     @patch("capacity.subprocess.run")
     def test_recomputes_frozen_input_and_refuses_replaced_bytes_or_report(self, runner):

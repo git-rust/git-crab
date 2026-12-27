@@ -21,6 +21,13 @@ wait five seconds, measure idle and then run the timed load. The latency
 columns cover only that load. [Playwright](../e7/ui.cjs) disables the
 browser HTTP cache. Neither round measures cold startup.
 
+The JSON result and Markdown table include the browser client settings
+from `environment.profile.ui_clients`. Inherited affinity uses a nice
+adjustment of zero. With [per-client affinity](exchange.md), the two CPU
+IDs must be distinct integers in the effective CPU set, CE first and GitCrab
+second. Both clients request a nice adjustment of 10. These fields describe
+the requested settings. They cannot establish where a process actually ran.
+
 ## Offline controls
 
 ```sh
@@ -91,6 +98,11 @@ and round fields blank for the collector. It checks each window against the
 candidate and exact CE and Forge resource files and binds the result to the
 completed round B `final.json`. The intermediate `input.json` predates the
 B measurements. The collector does not evaluate the exchange.
+
+Each automated window also records `ui_clients_sha256` over the browser
+settings. The collector checks all four against the final input. Keep older
+window files without this digest for historical review. A new collection
+requires fresh measurements if those files lack the browser settings digest.
 
 The collector keeps the original `round` and `window` on all four
 observations and writes `windows_sha256` over the input digest and the

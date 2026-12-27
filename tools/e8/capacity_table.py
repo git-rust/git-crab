@@ -19,6 +19,9 @@ def markdown(report):
               "First saturation signal in {round} {window} was {signal} at {offset_ms} ms.".format(**first))
     missed = "Missed thresholds include " + ", ".join(report["misses"]) + "." if report["misses"] else ""
     clients = report["concurrency_per_side"]
+    ui = report["ui_clients"]
+    affinity = ("Browser clients inherited their CPU affinity." if ui["affinity"] == "inherited" else
+                f"The browser profile assigned CPU {ui['cpus'][0]} to CE and CPU {ui['cpus'][1]} to GitCrab.")
     windows = report["resources"]
     warm = c.counts("warm")
     metrics = ("n", "errors", "timeouts", "p50_ms", "p95_ms", "p99_ms", "ops_per_second")
@@ -32,6 +35,7 @@ def markdown(report):
         f"with binary SHA-256 `{candidate['binary_sha256']}`.",
         f"Profile SHA-256 `{report['profile_sha256']}`. Input SHA-256 `{report['input_sha256']}`.",
         f"Both rounds used the cache setting `{c.PROFILE['environment']['cache']}`.",
+        f"{affinity} The requested nice adjustment was {ui['nice_adjustment']}.",
         f"{c.PROFILE['topology']} Each side used API concurrency {clients['api']} and "
         f"concurrency {clients['other']} for other operations. Shared limits were cpu.max `{limits['cpu_max']}`, "
         f"memory.max `{limits['memory_max']}` and CPUs `{limits['cpus']}`.",

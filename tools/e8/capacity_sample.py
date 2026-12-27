@@ -214,8 +214,9 @@ def candidate(run_id, environment):
 
 
 def binding(label, window, run_id, environment):
+    clients = json.dumps(c.browser_clients(environment), sort_keys=True, separators=(',', ':')).encode()
     return {'round': label, 'window': window, 'candidate': candidate(run_id, environment),
-            'profile_sha256': c.PROFILE_SHA}
+            'profile_sha256': c.PROFILE_SHA, 'ui_clients_sha256': hashlib.sha256(clients).hexdigest()}
 
 
 def live(name, result):
@@ -299,7 +300,7 @@ def collect(lab, record):
         for name in c.WINDOWS:
             item = read_json((results / f'capacity-{name}.json').read_bytes())
             expected = binding(label, name, data['run_id'], env)
-            c.require(item['status'] == 'complete' and all(item[key] == val for key, val in expected.items()),
+            c.require(item['status'] == 'complete' and all(item.get(key) == val for key, val in expected.items()),
                       'incorrect capacity window')
             pair = data['rounds'][label]['resources'][name]
             c.require(not {'elapsed_ms', 'round', 'window'}.intersection(item['observation']),
