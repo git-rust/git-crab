@@ -369,6 +369,36 @@ fn projects_sort_is_private_to_the_user_and_distinguishes_omission_from_null() {
         save(json!({"projectsSort":"NAME_DESC"}), json!("NAME_DESC"));
         assert_eq!(read(&owner)["projectsSort"], "NAME_DESC");
     }
+    // Omission inside an inline input also keeps the saved selection. An
+    // unrelated omitted variable must not turn a requested reset into a no-op.
+    for (default, variables, expected) in [
+        ("", json!({"wiki":true}), json!("NAME_DESC")),
+        ("", json!({"sort":null}), Value::Null),
+        (" = NAME_ASC", json!({}), json!("NAME_ASC")),
+        (" = null", json!({}), Value::Null),
+        (
+            " = NAME_ASC",
+            json!({"sort":"NAME_DESC"}),
+            json!("NAME_DESC"),
+        ),
+    ] {
+        let query = format!(
+            "mutation($sort: ProjectSort{default}, $wiki: Boolean) {{
+                userPreferencesUpdate(input: {{projectsSort: $sort, wikiUseAutoCommitMessage: $wiki}}) {{
+                    userPreferences {{ projectsSort wikiUseAutoCommitMessage }}
+                }}
+            }}"
+        );
+        let reply = graphql(&owner, &query, variables);
+        assert!(reply.get("errors").is_none(), "{reply}");
+        let want = json!({"projectsSort":expected,"wikiUseAutoCommitMessage":true});
+        assert_eq!(
+            reply["data"]["userPreferencesUpdate"]["userPreferences"],
+            want
+        );
+        assert_eq!(read(&owner), want);
+        assert_eq!(read(&reader), initial);
+    }
     save(json!({"wikiUseAutoCommitMessage":true}), json!("NAME_DESC"));
     let invalid = update(json!({"projectsSort":"NOT_A_SORT"}));
     assert!(invalid.get("errors").is_some());

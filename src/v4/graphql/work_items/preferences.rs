@@ -219,6 +219,33 @@ pub(in crate::v4::graphql) async fn update_project(
     })
 }
 
+// async-graphql resolves an omitted nullable variable in an inline input to null.
+// Only inspect a null sort. Preserve each variable name in the input object so
+// a missing variable in a different preference cannot mask an explicit reset.
+fn omitted_sort_variable(ctx: &Context<'_>) -> bool {
+    let Some(input) = ctx.item.node.get_argument("input") else {
+        return false;
+    };
+    let Ok(Value::Object(fields)) = input
+        .node
+        .clone()
+        .into_const_with(|name| Ok::<_, ()>(Value::Enum(name)))
+    else {
+        return false;
+    };
+    let Some(Value::Enum(name)) = fields.get("projectsSort") else {
+        return false;
+    };
+    let env = &ctx.query_env;
+    !env.variables.contains_key(name)
+        && env
+            .operation
+            .node
+            .variable_definitions
+            .iter()
+            .any(|def| &def.node.name.node == name && def.node.default_value.is_none())
+}
+
 pub(in crate::v4::graphql) async fn update_user(
     ctx: &Context<'_>,
     input: UserPreferencesUpdateInput,
@@ -240,6 +267,7 @@ pub(in crate::v4::graphql) async fn update_user(
         || input.merge_requests_sort.is_some();
     let sort = match input.projects_sort {
         MaybeUndefined::Undefined => None,
+        MaybeUndefined::Null if omitted_sort_variable(ctx) => None,
         MaybeUndefined::Null => Some(None),
         MaybeUndefined::Value(ProjectSort::Similarity) => {
             return Err(Error::new("Invalid project sort"));
