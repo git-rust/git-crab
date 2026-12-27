@@ -406,7 +406,7 @@ impl ScheduleOwner {
         sort: Option<projects::ProjectSort>,
         min_access_level: Option<projects::AccessLevelEnum>,
         programming_language_name: Option<String>,
-        include_personal: Option<bool>,
+        #[graphql(default_with = "Some(false)")] include_personal: Option<bool>,
         after: Option<String>,
         before: Option<String>,
         first: Option<i32>,
@@ -423,7 +423,7 @@ impl ScheduleOwner {
             programming_language_name,
             sort: sort.map(projects::ProjectSort::list_order).transpose()?,
             scope: Some(projects::UserScope::Contributed {
-                include_personal: include_personal.unwrap_or(true),
+                include_personal: include_personal.unwrap_or(false),
             }),
             ..Default::default()
         }
