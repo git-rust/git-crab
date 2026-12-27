@@ -24,6 +24,7 @@ jobs:
           python3 -B deploy/test-ce-ci-history.py
           test -s scripts/export-ci-artifact-locks.rb
           grep -q '^def upload_archive(' tests/ci_job_protocol.py
+      - uses: ./.github/actions/server-cache
       - name: Prepare the locked candidate and native CI regression
         run: cargo test --locked --package forge-server --test server --no-run
       - name: Capture and restore a private CE tag pipeline
