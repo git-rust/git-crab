@@ -237,6 +237,21 @@ impl Manifest {
         Ok(manifest)
     }
 
+    pub(super) fn check_external_reviews(&self, rows: &BTreeMap<i64, super::Review>) -> Result<()> {
+        for (id, versions) in &self.snapshots {
+            let review = rows
+                .get(id)
+                .context("external diff references a merge request missing from this import")?;
+            if let Some(latest) = review.latest_diff {
+                ensure!(
+                    versions.iter().map(|v| v.version_id).max() == Some(latest),
+                    "external diff manifest does not match the declared latest version for merge request {id}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn reviews(&self) -> impl Iterator<Item = &i64> {
         self.snapshots.keys()
     }
@@ -483,4 +498,44 @@ impl Manifest {
         }
         Ok(None)
     }
+}
+
+#[test]
+fn empty_external_diff_preserves_rename_without_a_patch() -> Result<()> {
+    use std::fs;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("external-diffs.ndjson");
+    let row = json!({
+        "source_project": 8, "source_review": 62, "version_id": 99,
+        "created_at": "2026-01-02T03:04:05Z", "base_commit_sha": "a".repeat(40),
+        "start_commit_sha": "a".repeat(40), "head_commit_sha": "b".repeat(40),
+        "blob": "external-diff-99.bin", "size": 0, "sha256": format!("{:x}", Sha256::digest(b"")),
+        "metadata": {
+            "state": "collected", "real_size": "1", "commits": [{"id": "b".repeat(40)}],
+            "files": [{
+                "offset": 0, "size": 0, "binary": false,
+                "old_path": "old.txt", "new_path": "new.txt",
+                "a_mode": "100644", "b_mode": "100644", "new_file": false, "renamed_file": true,
+                "deleted_file": false, "collapsed": false, "too_large": false,
+                "generated_file": false
+            }]
+        }
+    });
+    fs::write(&path, format!("{row}\n"))?;
+    let mut manifest = Manifest::read(&path, 8)?;
+    let snapshot = &mut manifest.snapshots.get_mut(&62).unwrap()[0];
+    assert!(snapshot.take_blob(&manifest.directory).is_err());
+    fs::write(dir.path().join("external-diff-99.bin"), b"")?;
+    let blob = snapshot.take_blob(&manifest.directory)?;
+    assert!(blob.is_empty());
+    for unidiff in [false, true] {
+        let files = snapshot.metadata.diffs(&blob, unidiff)?;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["diff"], "");
+        assert_eq!(files[0]["renamed_file"], true);
+        assert_eq!(files[0]["old_path"], "old.txt");
+        assert_eq!(files[0]["new_path"], "new.txt");
+    }
+    Ok(())
 }

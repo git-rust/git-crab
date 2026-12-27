@@ -24,6 +24,7 @@ jobs:
           python3 -B deploy/test-ce-ci-history.py
           python3 -B deploy/test-ce-runner.py
           test -s tests/server/run_migration/stores/push.rs
+      - uses: ./.github/actions/server-cache
       - name: Build the locked candidate and native coordinator regression
         run: cargo test --locked --package forge-server --test server --no-run
       - name: Rehearse a trusted push on the source and converted project

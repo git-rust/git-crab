@@ -28,6 +28,17 @@ struct ArtifactDimensions {
     size: Option<u64>,
 }
 
+impl ArtifactDimensions {
+    fn annotate(self, examples: &mut [Value]) {
+        for entry in examples {
+            entry["artifact_type"] = json!(self.kind);
+            entry["store"] = json!(self.store);
+            entry["access"] = json!(self.access);
+            entry["size"] = json!(self.size);
+        }
+    }
+}
+
 // Only open a staged log when all four identities agree with the enclosing row.
 struct TraceSource<'a> {
     project_id: Option<i64>,
@@ -89,12 +100,7 @@ impl Check {
         }
     }
 
-    fn artifact_dimensions(
-        &mut self,
-        id: Option<i64>,
-        first: usize,
-        fields: ArtifactDimensions,
-    ) -> bool {
+    fn artifact_dimensions(&mut self, id: Option<i64>, fields: &ArtifactDimensions) -> bool {
         let mut supported = true;
         let limit = match fields.kind {
             Some(1 | 4) => Some(ZIP_LIMIT as u64),
@@ -124,12 +130,6 @@ impl Check {
                 self.block(reason, id);
             }
         }
-        for entry in &mut self.examples[first..] {
-            entry["artifact_type"] = json!(fields.kind);
-            entry["store"] = json!(fields.store);
-            entry["access"] = json!(fields.access);
-            entry["size"] = json!(fields.size);
-        }
         supported
     }
 
@@ -156,10 +156,11 @@ impl Check {
         }
     }
 
-    fn artifact(&mut self, file: &Artifact, directory: Option<&File>) {
+    fn artifact(&mut self, types: &mut BTreeSet<i64>, file: &Artifact, directory: Option<&File>) {
         self.count("artifacts");
         let id = Some(file.id);
         let first = self.examples.len();
+        self.artifact_identity(types, id, Some(file.kind));
         let valid = label(&file.filename)
             && !file.filename.contains(['/', '\\'])
             && !matches!(file.filename.as_str(), "." | "..")
@@ -176,34 +177,32 @@ impl Check {
         if !format {
             self.block("unsupported_artifact_format_or_expiry", id);
         }
-        let supported = self.artifact_dimensions(
-            id,
-            first,
-            ArtifactDimensions {
-                kind: Some(file.kind),
-                store: Some(file.store),
-                access: Some(file.accessibility),
-                size: Some(file.size as u64),
-            },
-        );
+        let fields = ArtifactDimensions {
+            kind: Some(file.kind),
+            store: Some(file.store),
+            access: Some(file.accessibility),
+            size: Some(file.size as u64),
+        };
+        let supported = self.artifact_dimensions(id, &fields);
         if file.kind == 2 {
             self.count("skipped_metadata");
         } else if supported && valid && format {
-            let Some(directory) = directory else {
-                self.block("missing_artifact", id);
-                return;
-            };
-            if let Err(error) = file.bytes(directory) {
-                let reason = if error.downcast_ref::<rustix::io::Errno>()
-                    == Some(&rustix::io::Errno::NOENT)
-                {
-                    "missing_artifact"
-                } else {
-                    "invalid_artifact_bytes"
-                };
-                self.block(reason, id);
+            match directory.map(|dir| file.bytes(dir)) {
+                None => self.block("missing_artifact", id),
+                Some(Err(error)) => {
+                    let reason = if error.downcast_ref::<rustix::io::Errno>()
+                        == Some(&rustix::io::Errno::NOENT)
+                    {
+                        "missing_artifact"
+                    } else {
+                        "invalid_artifact_bytes"
+                    };
+                    self.block(reason, id);
+                }
+                Some(Ok(_)) => {}
             }
         }
+        fields.annotate(&mut self.examples[first..]);
     }
 
     fn trace(&mut self, pipeline: &Pipeline, job: &Job, directory: Option<&File>) {
@@ -374,8 +373,7 @@ impl Check {
             self.trace(pipeline, job, batch.directory.as_ref());
             let mut types = BTreeSet::new();
             for file in &job.artifacts {
-                self.artifact_identity(&mut types, Some(file.id), Some(file.kind));
-                self.artifact(file, batch.directory.as_ref());
+                self.artifact(&mut types, file, batch.directory.as_ref());
             }
         }
     }
@@ -518,24 +516,22 @@ impl Check {
             }
             let mut types = BTreeSet::new();
             for file in files {
-                let id = file["id"].as_i64();
-                self.artifact_identity(&mut types, id, file["type"].as_i64());
                 if let Ok(artifact) = serde_json::from_value(file.clone()) {
-                    self.artifact(&artifact, directory);
+                    self.artifact(&mut types, &artifact, directory);
                 } else {
                     self.count("artifacts");
                     let first = self.examples.len();
+                    let id = file["id"].as_i64();
+                    let fields = ArtifactDimensions {
+                        kind: file["type"].as_i64(),
+                        store: file["store"].as_i64(),
+                        access: file["accessibility"].as_i64(),
+                        size: file["size"].as_u64(),
+                    };
+                    self.artifact_identity(&mut types, id, fields.kind);
                     self.block("invalid_artifact_record", id);
-                    self.artifact_dimensions(
-                        id,
-                        first,
-                        ArtifactDimensions {
-                            kind: file["type"].as_i64(),
-                            store: file["store"].as_i64(),
-                            access: file["accessibility"].as_i64(),
-                            size: file["size"].as_u64(),
-                        },
-                    );
+                    self.artifact_dimensions(id, &fields);
+                    fields.annotate(&mut self.examples[first..]);
                 }
             }
         }
@@ -1092,7 +1088,7 @@ fn bounded_artifact_examples_do_not_truncate_blocker_counts() {
     // Three reasons per artifact, so the example limit cuts through artifact 34.
     for id in 1..=35 {
         file.id = id;
-        check.artifact(&file, None);
+        check.artifact(&mut BTreeSet::new(), &file, None);
     }
     assert_eq!(check.counts["artifacts"], 35);
     for code in [
@@ -1143,6 +1139,52 @@ fn malformed_artifacts_keep_independent_numeric_blockers_without_exposing_source
     assert_eq!(sample["store"], 2);
     assert_eq!(sample["access"], 2);
     assert_eq!(sample["size"], TRACE_LIMIT + 1);
+}
+
+#[test]
+fn missing_invalid_and_duplicate_junit_files_keep_numeric_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = File::open(dir.path()).unwrap();
+    let data = b"private invalid gzip";
+    let digest = format!("{:x}", Sha256::digest(data));
+    let file = json!({"id":51,"type":4,"format":3,"store":1,"accessibility":0,"size":data.len(),
+        "filename":"private.xml.gz","sha256":digest,"created_at":"2026-01-02T03:04:05Z"});
+    let mut partial = file.clone();
+    partial["sha256"] = Value::Null;
+    let row = json!({"id":8,"jobs":[{"id":9,"status":"skipped","finished_at":"2026-01-02T03:04:05Z",
+        "artifacts":[file,partial]}]});
+    let line = serde_json::to_vec(&row).unwrap();
+    for (directory, reason) in [
+        (None, "missing_artifact"),
+        (Some(&folder), "missing_artifact"),
+        (Some(&folder), "invalid_artifact_bytes"),
+    ] {
+        if reason == "invalid_artifact_bytes" {
+            std::fs::write(dir.path().join("51.bin"), data).unwrap();
+        }
+        let mut check = Check::default();
+        check.malformed(&line, directory, 93);
+        assert_eq!(check.counts["artifacts"], 2);
+        assert_eq!(check.blockers.len(), 5);
+        for code in [
+            reason,
+            "duplicate_staged_artifact",
+            "invalid_or_duplicate_artifact",
+            "invalid_artifact_record",
+        ] {
+            assert_eq!(check.blockers[code], 1);
+            assert!(check.examples.contains(&json!({
+                "reason":code,"source_id":51,"artifact_type":4,"store":1,"access":0,"size":data.len()
+            })));
+        }
+        assert!(
+            check
+                .examples
+                .contains(&json!({"reason":"invalid_pipeline_record","source_id":8}))
+        );
+        let report = serde_json::to_string(&check).unwrap();
+        assert!(!report.contains("private") && !report.contains(&digest));
+    }
 }
 
 #[test]
@@ -1198,7 +1240,7 @@ fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
             }))
             .unwrap();
             let mut check = Check::default();
-            check.artifact(&artifact, Some(&folder));
+            check.artifact(&mut BTreeSet::new(), &artifact, Some(&folder));
             if kind == 3 {
                 fs::write(dir.path().join("7.log"), &data).unwrap();
                 let trace = UnarchivedTrace {
