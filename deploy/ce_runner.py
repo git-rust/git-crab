@@ -289,12 +289,15 @@ def evidence(base, owner, peer, state, *, converted):
 
 def subscribe(base, owner, project, hook, *, include_history, existing=None):
     """Observe job and pipeline events during imports. The one live push gets only a push subscription."""
+    require(type(project) is int and project > 0)
     path = f"/api/v4/projects/{project}/hooks"
     settings = {"push_events": True, "pipeline_events": include_history, "job_events": include_history}
     url = hook.origin + "/hooks"
 
     def check(row):
         require(isinstance(row, dict) and type(row.get("id")) is int and row["id"] > 0 and row.get("url") == url
+                and type(row.get("project_id")) is int and row["project_id"] == project
+                and row.get("token_present") is True
                 and all(row.get(key) is expected for key, expected in settings.items()))
         return row["id"]
 
