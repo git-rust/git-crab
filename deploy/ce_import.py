@@ -343,14 +343,31 @@ def capture(directory, private, cid):
     denied = check_outsider(base, private["QA_TOKEN"], admin, actor,
                             [*private_paths, *local_paths, *fork_paths, *tagged_paths])
     stage("ce.outsider", denied)
+    return denied
 
 
 def evidence(output):
-    summaries = re.findall(r"^test result: .*", output, re.M)
-    require(len(summaries) == 1 and summaries[0].startswith(
+    lines = [line for line in output.splitlines() if line.startswith(("CE_IMPORT", "test result:"))]
+    require(lines and lines[-1].startswith(
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
-    require(tuple(re.findall(r"^CE_IMPORT ([^\r\n]+)$", output, re.M)) == MARKERS)
-    return {"confirmed": len(MARKERS), "expected": len(MARKERS), "skipped": 0}
+    markers = tuple(line.removeprefix("CE_IMPORT ") for line in lines[:-1])
+    require(markers == MARKERS)
+    return {"confirmed": len(markers), "expected": len(MARKERS), "skipped": 0,
+            "active_restored": "active-restored" in markers}
+
+
+def check_report(result, denied):
+    """Only the completed issue rehearsal and the retained review count toward the target."""
+    require(type(denied) is int and denied == 25)
+    require(isinstance(result, dict) and "tagged_control" in result)
+    totals = {key: value for key, value in result.items() if key != "tagged_control"}
+    expected = {"confirmed": 10, "expected": 10, "skipped": 0, "active_restored": True}
+    tagged = {"projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
+              "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
+              "manual_closure_events": 1, "missing_version_rejected": True}
+    for actual, required in ((totals, expected), (result["tagged_control"], tagged)):
+        # Python considers True, 1 and 1.0 equal. Keep counters and flags distinct.
+        require(actual == required and all(type(actual[k]) is type(v) for k, v in required.items()))
 
 
 def target(directory, private):
@@ -388,11 +405,13 @@ def exercise():
     with tempfile.TemporaryDirectory(prefix="ci-", dir="/tmp") as work:
         directory = Path(work)
         with disposable(peer=True, with_container=True) as (private, cid):
-            capture(directory, private, cid)
+            denied = capture(directory, private, cid)
         result = target(directory, private)
     require(digest() == binary and run("git", "rev-parse", "HEAD").strip() == revision
             and not run("git", "status", "--porcelain"))
+    check_report(result, denied)
     print(json.dumps(dict(result, candidate=revision, binary_sha256=binary, ce=VERSION[0], revision=VERSION[1],
+                          ce_outsider_denied_reads=denied,
                           projects=2, issues=2, internal_notes=2, manual_closures=1, commit_closures=1,
                           issue_discussions=2, issue_label_links=2, issue_milestone_links=2, generic_files=1)))
 
