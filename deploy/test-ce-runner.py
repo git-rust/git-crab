@@ -72,6 +72,37 @@ class Gate(unittest.TestCase):
                 api.assert_not_called()
                 write.assert_called_once_with(json.dumps({"stage": "hook.create", "status": code}), flush=True)
 
+    def test_hook_creation_only_labels_known_validation_errors(self):
+        hook = lab.Hook(BASE, "synthetic")
+        known = {
+            "Invalid url given": "url",
+            "Invalid branch filter given": "branch_filter",
+            "Project can't be blank": "project",
+            "Custom headers validation failed: must be a valid json schema": "custom_headers",
+        }
+        cases = [(422, json.dumps({"error": message}).encode(), code) for message, code in known.items()]
+        cases.extend([
+            (422, b'{"error":"Invalid url given"}', "url"),
+            (400, b'{"error":"Invalid url given"}', None),
+            (422, b'{"error":"Invalid url given","error":"Invalid url given"}', None),
+            (422, b'{"error":"Invalid url given","extra":"private"}', None),
+            (422, b'{"error":"Invalid url given: private"}', None),
+            (422, b'{"error":["Invalid url given"]}', None),
+            (422, b'{"message":"Invalid url given"}', None),
+            (422, b'{"error":"private"}', None),
+        ])
+        for status, data, code in cases:
+            with self.subTest(status=status, code=code), patch.object(lab, "api") as api, \
+                    patch.object(lab, "request", return_value=(status, data)) as post, patch("builtins.print") as write:
+                with self.assertRaises(ValueError):
+                    lab.subscribe(BASE, "owner", 8, hook, include_history=False)
+                post.assert_called_once()
+                api.assert_not_called()
+                expected = {"stage": "hook.create", "status": status}
+                if code:
+                    expected["validation"] = code
+                write.assert_called_once_with(json.dumps(expected), flush=True)
+
     def test_idle_control_cannot_start_with_an_already_paused_registration(self):
         created = {"id": 8, "token": "fixture"}
         active = {"id": 8, "runner_type": "project_type", "access_level": "ref_protected",

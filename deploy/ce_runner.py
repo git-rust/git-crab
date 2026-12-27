@@ -287,6 +287,23 @@ def evidence(base, owner, peer, state, *, converted):
     return result
 
 
+def hook_validation(data):
+    # Match only complete CE 19.6.2 errors. Keep duplicate keys visible.
+    try:
+        fields = json.loads(data, object_pairs_hook=tuple)
+    except (ValueError, RecursionError):
+        return None
+    for message, label in (
+        ("Invalid url given", "url"),
+        ("Invalid branch filter given", "branch_filter"),
+        ("Project can't be blank", "project"),
+        ("Custom headers validation failed: must be a valid json schema", "custom_headers"),
+    ):
+        if fields == (("error", message),):
+            return label
+    return None
+
+
 def subscribe(base, owner, project, hook, *, include_history, existing=None):
     """Observe job and pipeline events during imports. The one live push gets only a push subscription."""
     path = f"/api/v4/projects/{project}/hooks"
@@ -302,7 +319,10 @@ def subscribe(base, owner, project, hook, *, include_history, existing=None):
         payload = json.dumps(settings | {"url": url, "token": hook.token}).encode()
         status, data = request(base, owner, path, "POST", payload)
         # Never retry creation or log an error body that can contain the receiver URL or token.
-        print(json.dumps({"stage": "hook.create", "status": status}), flush=True)
+        event = {"stage": "hook.create", "status": status}
+        if status == 422 and (label := hook_validation(data)):
+            event["validation"] = label
+        print(json.dumps(event), flush=True)
         require(status == 201)
         existing = check(json.loads(data))
     else:

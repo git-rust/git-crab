@@ -1185,8 +1185,10 @@ protected `main`, from the archived SHA to the new SHA. The checkout SHA
 and the only commit in the payload must both match the new SHA.
 After creating or updating a hook, the driver reads it back and checks
 the receiver URL, ID and event flags. The `hook.create` marker reports
-only the HTTP status. Creation runs once per side. An unconfirmed
-subscription stops the rehearsal before the push.
+the HTTP status. For a recognized [CE 19.6.2 validation error](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/services/web_hooks/create_service_spec.rb#L60-116)
+on HTTP 422, it also reports a fixed `validation` label (`url`, `branch_filter`,
+`project` or `custom_headers`). The response body stays private. Creation runs
+once per side. An unconfirmed subscription stops the rehearsal before the push.
 
 On GitCrab a hook subscribes to job and pipeline events for the initial
 history import and the replay after the live push. It subscribes only to
