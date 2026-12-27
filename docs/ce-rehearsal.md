@@ -189,6 +189,19 @@ on CE, the converted copy and a fresh restore. Six HTTP status differences
 preserved the denials. Full replacement remains **NO-GO**. The two runs
 lack a common build, paired load measurements and a two-way rollback.
 
+### Import and Runner on 27 December
+
+Two isolated jobs passed against GitLab FOSS CE 19.6.2 at `1d622aeef06`.
+Both used [GitCrab `eaf13da2`](https://github.com/git-rust/git-crab/commit/eaf13da2d3267553b77b48ac7b6c1fa3c7290f2a)
+with binary SHA-256 `eb64ecedf2dbb0e877edda4502da7aefd81063f2a27f7dadaba4435279504f8c`.
+
+- [Import and restore](https://github.com/git-rust/git-crab/actions/runs/52063688931/job/160982313795) passed all ten checkpoints with no skips. A separate review with two versions retained by tags survived restore and two replays. For [two reviews with deleted source branches](https://github.com/git-rust/git-crab/issues/31), the job checked all four versions only on CE.
+- [Runner 19.6.0](https://github.com/git-rust/git-crab/actions/runs/52063684864/job/160982300234) verified a push on CE and another on the converted GitCrab copy. Each produced one accepted webhook and one pipeline. Two jobs succeeded per pipeline and the untagged job was canceled before it started. On each side Runner retried the producer trace after a lost acknowledgment. [Replay and restart](https://github.com/git-rust/git-crab/issues/40#issuecomment-8113258923) created no additional work on GitCrab.
+
+The jobs used separate fixtures. Neither ran both [exchange rounds](../tools/e8/exchange.md).
+The [21 capability gaps](../tools/e8/coverage.json) still include webhooks,
+merge requests, reviews and import/export. Full replacement remains **NO-GO**.
+
 ## Evidence still required
 
 A single candidate still needs both workload rounds, verified conversion in both directions, rollback with the full workload and matched resource measurements.
