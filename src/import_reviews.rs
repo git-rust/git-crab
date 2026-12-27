@@ -676,18 +676,13 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         "cannot combine inline snapshots and an external diff manifest in the same import"
     );
     let importing_inline = batch.diffs.is_some();
-    let mut diffs = options
-        .external_diffs
-        .as_deref()
-        .map(|path| external_diffs::Manifest::read(path, source))
-        .transpose()?
-        .or(batch.diffs);
-    if let Some(manifest) = &diffs {
-        ensure!(
-            manifest.reviews().all(|id| batch.rows.contains_key(id)),
-            "external diff references a merge request missing from this import"
-        );
-    }
+    let mut diffs = if let Some(path) = &options.external_diffs {
+        let manifest = external_diffs::Manifest::read(path, source)?;
+        manifest.check_external_reviews(&batch.rows)?;
+        Some(manifest)
+    } else {
+        batch.diffs
+    };
     let mut tx = db.begin().await?;
     let mut forks = match (mapping.as_ref(), options.actor.as_deref()) {
         (Some(mapping), Some(actor)) => Some(

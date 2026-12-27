@@ -528,7 +528,7 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         "blob":"prior.bin","sha256":format!("{:x}", Sha256::digest(text)),"size":text.len(),
         "metadata":{"state":"collected","real_size":"1","commits":[{"id":first_head}],"files":[slice]}});
     let path = dir.join("external.ndjson");
-    fs::write(&path, format!("{prior}\n{manifest}\n")).unwrap();
+    fs::write(&path, format!("{prior}\n")).unwrap();
     fs::write(dir.join("prior.bin"), text).unwrap();
     fs::write(dir.join("diff.bin"), diff).unwrap();
     // A local push can precede the first import of the external history.
@@ -548,6 +548,41 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     });
     assert_eq!(local.as_array().unwrap().len(), 1);
     assert!(local[0]["id"].as_i64().unwrap() < 98);
+
+    let reject_latest = |source: &Value| {
+        for preview in [true, false] {
+            let mut command = import(source);
+            command.arg("--external-diffs").arg(&path);
+            if preview {
+                command.arg("--dry-run");
+            }
+            let rejected = command.output().unwrap();
+            assert!(!rejected.status.success());
+            assert!(
+                String::from_utf8_lossy(&rejected.stderr)
+                    .contains("external diff manifest does not match the declared latest version")
+            );
+            assert_eq!(get(&external_versions), local);
+        }
+    };
+    // Version 99 is declared but missing. The local push cannot stand in for it.
+    reject_latest(&external);
+    // File order and timestamps both put 98 last. The highest ID is still 99.
+    fs::write(&path, format!("{manifest}\n{prior}\n")).unwrap();
+    let mut stale = external.clone();
+    stale["latest_merge_request_diff_id"] = json!(98);
+    reject_latest(&stale);
+    stale
+        .as_object_mut()
+        .unwrap()
+        .remove("latest_merge_request_diff_id");
+    checked(
+        import(&stale)
+            .arg("--external-diffs")
+            .arg(&path)
+            .arg("--dry-run"),
+    );
+    assert_eq!(get(&external_versions), local);
     checked(import(&external).arg("--external-diffs").arg(&path));
     checked(import(&external).arg("--external-diffs").arg(&path));
     let prior_detail = format!("{external_versions}/98");
@@ -557,6 +592,35 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     let other = get(&external_detail);
     assert_eq!(other["diffs"], initial["diffs"]);
     audit(&row, Some((&external, &path)), None);
+
+    // Keep both MRs and the latest external version. Only the older 62:98 is missing.
+    let latest_only = dir.join("latest-only.ndjson");
+    fs::write(&latest_only, format!("{manifest}\n")).unwrap();
+    let (mut command, inventory, mut document) =
+        prepare_audit(&db, &row, Some((&external, &latest_only)), &["61:user:2"]);
+    let key = "merge_request_diff_versions";
+    document["projects"][0]["relations"][key] = expected(&["61:84", "61:87", "62:98", "62:99"]);
+    fs::write(inventory, document.to_string()).unwrap();
+    let result = command.output().unwrap();
+    assert!(!result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let check = &report["reconciliation"];
+    assert_eq!(check["passed"], false);
+    let mut seen = expected(&["61:84", "61:87", "62:99"]);
+    seen["source"] = json!("present");
+    seen["outcomes"] = json!({"verified":{"matched":2},"changed":{"diff_version_set_differs":1}});
+    assert_eq!(check["relations"][key], seen);
+    assert_eq!(
+        check["problems"],
+        json!([
+            {"relation":"merge_requests","problem":"unexplained_outcome","action":"changed",
+                "reason":"diff_version_set_differs","expected":0,"actual":1},
+            {"relation":key,"problem":"record_count_differs","expected":4,"actual":3},
+            {"relation":key,"problem":"unexplained_outcome","action":"changed",
+                "reason":"diff_version_set_differs","expected":0,"actual":1}
+        ])
+    );
+
     let reject_blob = |reason: &str| {
         audit(
             &row,
