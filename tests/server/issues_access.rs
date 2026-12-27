@@ -713,6 +713,63 @@ fn issue_participants_use_iid_and_paginate_distinct_users() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_participants_include_a_visible_note_author_without_assignment_or_mentions() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let reporter = auth_for(&db, "reporter");
+    let (_app, base) = serve(db.forge(), root.path());
+    let create = |path: &str, body| api(&base, path, &owner, "POST", Some(body), 201);
+    let get = |path: &str, user| api(&base, path, user, "GET", None, 200);
+    let group = create(
+        "/api/v4/groups",
+        json!({"name":"Team","path":"team","visibility":"private"}),
+    );
+    create(
+        "/api/v4/projects",
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private",
+               "builds_access_level":"disabled"}),
+    );
+    let project = "/api/v4/projects/team%2Fsample";
+    let owner_id = get("/api/v4/user", &owner)["id"].as_i64().unwrap();
+    let reporter_id = get("/api/v4/user", &reporter)["id"].as_i64().unwrap();
+    assert_ne!(owner_id, reporter_id);
+    let grant = create(
+        &format!("{project}/members"),
+        json!({"user_id":reporter_id,"access_level":20}),
+    );
+    assert_eq!(grant["access_level"], 20);
+    let issue = create(
+        &format!("{project}/issues"),
+        json!({"title":"Sample issue"}),
+    );
+    assert_eq!(issue["assignees"], json!([]));
+    let item = format!("{project}/issues/{}", issue["iid"]);
+    let note = api(
+        &base,
+        &format!("{item}/notes"),
+        &reporter,
+        "POST",
+        Some(json!({"body":"A regular note"})),
+        201,
+    );
+    assert_eq!(note["internal"], false);
+    for viewer in [&owner, &reporter] {
+        assert_eq!(get(&item, viewer)["author"]["id"], owner_id);
+        let visible = get(&format!("{item}/notes/{}", note["id"]), viewer);
+        assert_eq!(visible["author"]["id"], reporter_id);
+        assert_eq!(visible["body"], "A regular note");
+        let people = get(&format!("{item}/participants"), viewer);
+        let people = people.as_array().unwrap();
+        assert_eq!(people.len(), 2);
+        for id in [owner_id, reporter_id] {
+            assert!(people.iter().any(|person| person["id"] == id));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_participants_filter_internal_notes_and_recheck_membership() {
     let dir = tempfile::tempdir().unwrap();
     let db = Postgres::start(dir.path());
