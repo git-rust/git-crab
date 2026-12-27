@@ -794,3 +794,58 @@ fn check_closing_references(change: ReviewChange) {
         },
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_issue_statistics_count_visible_issues_across_states() {
+    use super::{Api, GitAccount};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let peer = GitAccount::create(&db, root.path(), &base, "peer");
+    let owner = Api::new(&base, &owner);
+    let peer = Api::new(&base, &peer);
+    let project = |name| {
+        let row = owner.post(
+            "/api/v4/projects",
+            json!({"name":name,"visibility":"private"}),
+        );
+        format!("/api/v4/projects/{}", row["id"])
+    };
+    let path = project("desk");
+    let other = project("other");
+    owner.post(&format!("{other}/issues"), json!({"title":"Unrelated"}));
+
+    let issues = format!("{path}/issues");
+    let regular = owner.post(&issues, json!({"title":"Regular"}));
+    owner.post(&issues, json!({"title":"Restricted","confidential":true}));
+    let stats = format!("{path}/issues_statistics");
+    let encoded = "/api/v4/projects/owner%2Fdesk/issues_statistics";
+    let counts = |user: Api<'_>, route: &str, query: &str, opened: i64, closed: i64| {
+        let response = user.get(&format!("{route}{query}"));
+        assert_eq!(
+            response["statistics"]["counts"],
+            json!({"all":opened + closed,"opened":opened,"closed":closed})
+        );
+    };
+    counts(owner, &stats, "", 2, 0);
+    owner.put(
+        &format!("{issues}/{}", regular["iid"]),
+        json!({"state_event":"close"}),
+    );
+    counts(owner, encoded, "?state=closed", 1, 1);
+    counts(owner, &stats, "?search=Regular", 0, 1);
+
+    let members = format!("{path}/members");
+    let id = peer.get("/api/v4/user")["id"].as_i64().unwrap();
+    owner.post(&members, json!({"user_id":id,"access_level":10}));
+    counts(peer, encoded, "", 0, 1);
+    counts(peer, &stats, "?confidential=true", 0, 0);
+    owner.put(&format!("{members}/{id}"), json!({"access_level":20}));
+    counts(peer, &stats, "", 1, 1);
+    counts(peer, encoded, "?confidential=true", 1, 0);
+    counts(peer, encoded, "?scope=created_by_me", 0, 0);
+    peer.expect("GET", &format!("{other}/issues_statistics"), None, 404);
+}
