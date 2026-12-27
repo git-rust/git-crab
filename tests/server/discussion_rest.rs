@@ -753,7 +753,10 @@ fn project_merge_request_simple_view_has_only_the_ce_fields() {
         let simple = format!("{list}?view=simple");
         outsider.expect("GET", &simple, None, 404);
         let full = api.get(&list);
-        assert_eq!(full[0]["id"], api.get(&mr)["id"]);
+        let detail = api.get(&mr);
+        assert_eq!(full[0]["id"], detail["id"]);
+        assert_eq!(detail.get("discussion_locked"), Some(&Value::Null));
+        assert_eq!(full[0].get("discussion_locked"), Some(&Value::Null));
         assert!(full[0].get("author").is_some());
         let keys = [
             "id",

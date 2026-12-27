@@ -129,6 +129,7 @@ impl Row {
             "author":super::profiles::basic(app,self.author_id,&self.author),"state":state,"web_url":url});
         // Only native creation records this event. An open import can lack an archive.
         if self.native_opened && !self.historical {
+            body["discussion_locked"] = Value::Null;
             body["imported"] = json!(false);
             body["imported_from"] = json!("none");
         }
