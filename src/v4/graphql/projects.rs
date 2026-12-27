@@ -67,12 +67,10 @@ pub(super) enum ProjectSort {
 }
 
 impl ProjectSort {
-    // Contributed and starred project lists keep their previous set of accepted sorts.
+    // Project lists still reject storage size and the legacy aliases.
     pub(super) fn list_order(self) -> Result<String> {
         match self {
-            Self::PathAsc
-            | Self::PathDesc
-            | Self::StorageSizeAsc
+            Self::StorageSizeAsc
             | Self::StorageSizeDesc
             | Self::LegacyCreatedAsc
             | Self::LegacyCreatedDesc
