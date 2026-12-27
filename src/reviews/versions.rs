@@ -21,11 +21,17 @@ pub(crate) async fn current(
     status: &super::Status,
 ) -> WebResult<Option<Snapshot>> {
     let head = status.revisions.as_ref().map(|tips| tips.head.as_str());
-    let snapshot: Option<Snapshot> = sqlx::query_as(
-        "SELECT base_commit_sha AS base_sha,start_commit_sha AS start_sha,head_commit_sha AS head_sha
-         FROM review_diff_versions WHERE review_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1",
-    )
-    .bind(review).fetch_optional(db).await.map_err(internal)?;
+    let snapshot: Option<Snapshot> = sqlx::query_as(concat!(
+        "SELECT v.base_commit_sha AS base_sha,v.start_commit_sha AS start_sha,v.head_commit_sha AS head_sha
+         FROM review_diff_versions v LEFT JOIN gitlab_review_external_diffs d ON d.version_id=v.id
+         WHERE v.review_id=$1 ",
+        include_str!("version_order.sql"),
+        " LIMIT 1"
+    ))
+    .bind(review)
+    .fetch_optional(db)
+    .await
+    .map_err(internal)?;
     Ok(snapshot.filter(|snapshot| {
         status.state == "closed" || head.is_none_or(|head| head == snapshot.head_sha)
     }))

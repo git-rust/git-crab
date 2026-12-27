@@ -41,6 +41,7 @@ jobs:
           python3 -B deploy/test-ce-native-qa.py
           python3 -B deploy/test-ce-design-qa.py
           node --check deploy/ce_design_documents.cjs
+      - uses: ./.github/actions/server-cache
       - name: Build this checkout's candidate
         run: cargo build --locked --package forge-server --bin forge-server
       - name: Prepare the locked QA and schema tools before starting CE

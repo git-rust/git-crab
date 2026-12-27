@@ -126,9 +126,9 @@ class Window:
         raise ValueError('missed a scheduled sample')
 
 
-def receive(stream):
+def receive(stream, *, timeout=1):
     data = b''
-    deadline = time.monotonic() + 1
+    deadline = time.monotonic() + timeout
     while not data.endswith(b'\n'):
         ready, _, _ = select.select([stream], [], [], max(0, deadline - time.monotonic()))
         c.require(ready and len(data) < 4096, 'database sample timeout')
@@ -266,7 +266,8 @@ def live(name, result):
             process.stdin.write(SQL)
             process.stdin.flush()
         for process in db.values():
-            receive(process.stdout)
+            # Include docker exec and psql startup only before the shared start barrier.
+            receive(process.stdout, timeout=10)
         result['failed_at'] = 'sampling'
         result['elapsed_ms'] = observe(run, window, budget, db)
     result['failed_at'] = 'shared_limits'
