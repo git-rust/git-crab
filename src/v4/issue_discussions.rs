@@ -92,7 +92,7 @@ async fn read_groups(
     ctx: &Context,
     iid: i64,
     ids: &[String],
-    show_internal: bool,
+    from: &str,
     scope: ReadScope,
 ) -> WebResult<Vec<Discussion>> {
     let (thread, key, individual, filter) = scope.query();
@@ -117,7 +117,7 @@ async fn read_groups(
          AND {key}=ANY($3)
          ORDER BY array_position($3,{key}), n.created_at, n.id",
         thread.columns(),
-        thread.from(show_internal),
+        from,
     );
     let mut rows = sqlx::query_as::<_, Entry>(&query)
         .bind(ctx.project.id)
@@ -177,7 +177,7 @@ async fn get_group(
         ctx,
         iid,
         &[discussion],
-        show_internal,
+        &ISSUE_DISCUSSION.from(show_internal),
         ReadScope::Comments,
     )
     .await?
@@ -219,7 +219,29 @@ pub(super) async fn read_page(
     let mut tx = issues::snapshot(&app.db).await?;
     let show_internal = ISSUE_DISCUSSION.visibility(&mut tx, ctx, iid).await?;
     let (thread, key, _, filter) = scope.query();
-    let from = thread.from(show_internal);
+    // An issue reader need not have repository or merge request access.
+    // Pick one source for counts, cursors and notes in the same snapshot.
+    let show_reviews = if matches!(scope, ReadScope::Comments) || !ctx.project.code_visible() {
+        false
+    } else {
+        let readable: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM forge_readable_projects($1) WHERE id=$2)",
+        )
+        .bind(&ctx.actor)
+        .bind(ctx.project.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if !readable {
+            false
+        } else if ctx.actor.is_empty() {
+            super::merge_request_access::anonymous_public_access(&mut tx, ctx.project.id).await?
+        } else {
+            super::merge_request_access::existing_access(&mut tx, ctx.project.id, &ctx.actor)
+                .await?
+        }
+    };
+    let from = thread.discussion_source(show_internal, show_reviews);
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(DISTINCT {key}) {from}{filter}"))
         .bind(ctx.project.id)
         .bind(iid)
@@ -238,7 +260,7 @@ pub(super) async fn read_page(
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
-    let groups = read_groups(&mut tx, ctx, iid, &ids, show_internal, scope).await?;
+    let groups = read_groups(&mut tx, ctx, iid, &ids, &from, scope).await?;
     tx.commit().await.map_err(internal)?;
     Ok((groups, total as u64))
 }

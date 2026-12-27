@@ -217,8 +217,10 @@ fn note_object(
     );
     let last_edited =
         (row.edit.is_some() || row.updated_at != row.created_at).then_some(row.updated_at);
+    let mention = row.system && row.body.starts_with("mentioned in merge request !");
     let system_note_icon_name = match (row.edit.is_some(), row.system, row.body.as_str()) {
         (true, _, _) => Some("pencil"),
+        _ if mention => Some("comment-dots"),
         (_, true, "closed") => Some("issue-close"),
         (_, true, "reopened") => Some("work-item-issue"),
         _ => None,
@@ -265,7 +267,7 @@ fn note_object(
             award_emoji: !request.actor.is_empty()
                 && row.edit.as_ref().is_some_and(|edit| edit.writable),
         },
-        system_note_metadata: row.edit.map(|_| SystemNoteMetadata {
+        system_note_metadata: (row.edit.is_some() || mention).then(|| SystemNoteMetadata {
             id: ID(format!("gid://gitlab/SystemNoteMetadata/{}", row.id)),
         }),
         discussion: None,

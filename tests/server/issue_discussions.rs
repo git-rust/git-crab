@@ -558,3 +558,112 @@ fn issue_discussions_keep_reply_order_and_current_visibility() {
         0
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_activity_tracks_visible_review_mentions_once_before_pagination() {
+    use super::{Api, GitAccount};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let guest = GitAccount::create(&db, root.path(), &base, "guest");
+    let api = Api::new(&base, &owner);
+    let guest = Api::new(&base, &guest);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"references","visibility":"private",
+        "initialize_with_readme":true,"default_branch":"main"}),
+    );
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    api.post(
+        &format!("{project}/members"),
+        json!({"user_id":guest.get("/api/v4/user")["id"],"access_level":10}),
+    );
+    let create = |title: &str| api.post(&format!("{project}/issues"), json!({"title":title}));
+    assert_eq!(create("First")["iid"], 1);
+    assert_eq!(create("Second")["iid"], 2);
+    let issue = format!("{project}/issues/1");
+    for description in [json!(""), json!("content"), Value::Null] {
+        api.put(&issue, json!({"description":description}));
+    }
+    let initial = api.get(&issue);
+    let page = |reader: Api<'_>, iid: &str, first: i32, filter: &str| {
+        let query = r#"query($iid: String!, $first: Int!) {
+            namespace(fullPath: "owner/references") { workItem(iid: $iid) {
+                features { notes { discussions(first: $first, sort: CREATED_ASC, filter: FILTER) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { id notes { nodes { body system systemNoteIconName author { username } } } }
+                } } }
+            } }
+        }"#.replace("FILTER",filter);
+        let response = reader.expect(
+            "POST",
+            "/api/graphql",
+            Some(json!({"query":query,"variables":{"iid":iid,"first":first}})),
+            200,
+        );
+        let result: Value = serde_json::from_str(&response).unwrap();
+        assert!(result.get("errors").is_none());
+        let page = &result["data"]["namespace"]["workItem"]["features"]["notes"]["discussions"];
+        assert!(page["nodes"].is_array());
+        page.clone()
+    };
+    assert_eq!(
+        page(api, "1", 15, "ALL_NOTES")["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    api.post(&format!("{project}/repository/commits"),json!({"branch":"topic","start_branch":"main",
+        "commit_message":"Example","actions":[{"action":"create","file_path":"example.txt","content":"test"}]}));
+    let mr = api.post(
+        &format!("{project}/merge_requests"),
+        json!({"title":"Review","description":"Closes #1, also #1. `#2` other/project#2",
+        "source_branch":"topic","target_branch":"main"}),
+    );
+    let address = format!("{project}/merge_requests/{}", mr["iid"]);
+    let all = page(api, "1", 15, "ALL_NOTES");
+    assert_eq!(all["nodes"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        all["nodes"][3]["notes"]["nodes"],
+        json!([{"body":format!("mentioned in merge request !{}",mr["iid"]),
+        "system":true,"systemNoteIconName":"comment-dots","author":{"username":"owner"}}])
+    );
+    assert_eq!(api.get(&issue)["updated_at"], initial["updated_at"]);
+    assert_eq!(page(api, "1", 15, "ONLY_COMMENTS")["nodes"], json!([]));
+    assert_eq!(page(api, "2", 15, "ALL_NOTES")["nodes"], json!([]));
+    assert_eq!(
+        page(api, "1", 3, "ONLY_ACTIVITY")["pageInfo"]["hasNextPage"],
+        true
+    );
+    // The guest can see edits, but hidden mentions cannot create an extra page.
+    let visible = page(guest, "1", 3, "ALL_NOTES");
+    assert_eq!(visible["nodes"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        visible["pageInfo"],
+        json!({"hasNextPage":false,"endCursor":null})
+    );
+    api.put(&address, json!({"description":"See #2"}));
+    assert_eq!(page(api, "1", 15, "ALL_NOTES"), all);
+    assert_eq!(
+        page(api, "2", 15, "ALL_NOTES")["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    api.put(&address, json!({"description":"Closes #1"}));
+    assert_eq!(page(api, "1", 15, "ALL_NOTES"), all);
+    api.put(&project, json!({"merge_requests_access_level":"disabled"}));
+    assert_eq!(
+        page(api, "1", 3, "ONLY_ACTIVITY")["pageInfo"]["hasNextPage"],
+        false
+    );
+    api.put(&project, json!({"merge_requests_access_level":"enabled"}));
+    assert_eq!(page(api, "1", 15, "ALL_NOTES"), all);
+    api.expect("DELETE", &address, None, 204);
+    assert_eq!(page(api, "2", 15, "ALL_NOTES")["nodes"], json!([]));
+}
