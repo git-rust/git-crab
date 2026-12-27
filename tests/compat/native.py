@@ -107,6 +107,9 @@ def rspec_json(raw, pending, suite=None, observed=b""):
 
 
 def main(args):
+    env = os.environ.copy()
+    if "QA_BROWSER" in env and env["QA_BROWSER"] not in ("chrome", "firefox"):
+        raise SystemExit("QA_BROWSER must be chrome or firefox")
     initialization = ["--require", str(ce_tools.require("qa/qa_preload_user.rb"))] if args.preload_user else []
     checkout = args.upstream.resolve()
     assert git(checkout, "rev-parse", "HEAD") == PIN, "expected GitLab FOSS CE 19.6.2"
@@ -118,7 +121,6 @@ def main(args):
     assert not git(checkout, "status", "--porcelain", "--untracked-files=no", "--", *tracked), "modified QA source"
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
     # A previous declaration capture must not silently turn this into another dry run.
     for name in ("QA_RSPEC_DRY_RUN", "SPEC_OPTS", "RSPEC_OPTS"):
         env.pop(name, None)
@@ -184,7 +186,7 @@ def main(args):
         executed = re.findall(r"Starting test: ([^\r\n]+)", log)
         report = {"examples": executed, "upstream": PIN, "target": args.label, "runner": "bin/qa Test::Instance::All",
                   "specs": specs, "group_visibility":args.group_visibility, "exit": result.returncode, "rspec": summary}
-        if env.get("QA_BROWSER") in ("chrome", "firefox"):
+        if "QA_BROWSER" in env:
             report["browser"] = env["QA_BROWSER"]
         report["mode"] = "upstream_qa_with_preload" if args.preload_user else "upstream_qa"
         try:

@@ -315,6 +315,12 @@ class Evidence(unittest.TestCase):
             qa_catalog.main(args)
             return json.loads(args.output.read_text())
 
+    def test_invalid_qa_browser_is_rejected_before_checkout_or_execution(self):
+        for value in ("", "FIREFOX", "edge", "chrome ", "unknown-value"):
+            with self.subTest(value=value), patch.dict("os.environ", QA_BROWSER=value):
+                with self.assertRaisesRegex(SystemExit, r"^QA_BROWSER must be chrome or firefox$"):
+                    native.main(SimpleNamespace())
+
     def test_catalog_labels_ui_reports_independently_of_api_reports(self):
         for fields, client in (({}, "browser unspecified"), ({"browserName": "firefox"}, "browser unspecified"),
                                ({"browser": "chrome"}, "requested browser Chrome"),
