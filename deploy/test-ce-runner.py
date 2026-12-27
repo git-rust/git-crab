@@ -1,10 +1,13 @@
 """Offline checks for the disposable Runner. No network, images, Git or processes."""
+from contextlib import nullcontext
 from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
+from pathlib import Path
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 from zipfile import ZipFile
 
 import ce_runner as lab
@@ -13,6 +16,7 @@ import runner_gate as gate
 import runner_receiver as receiver
 
 BASE = "http://127.0.0.1:12345"
+BEFORE = "b" * 40
 SHA = "a" * 40
 
 
@@ -35,6 +39,121 @@ def fixture(job="producer"):
 
 
 class Gate(unittest.TestCase):
+    def test_idle_control_cannot_start_with_an_already_paused_registration(self):
+        created = {"id": 8, "token": "fixture"}
+        active = {"id": 8, "runner_type": "project_type", "access_level": "ref_protected",
+                  "run_untagged": False, "tag_list": [lab.TAG], "paused": False}
+        for change in ({}, {"id": 9}, {"paused": True}, {"paused": 0}):
+            replies = [created, active | change, [{"id": 8}]]
+            with self.subTest(change=change), patch.object(lab, "api", side_effect=replies):
+                with self.assertRaises(ValueError) if change else nullcontext():
+                    self.assertEqual(lab.register(BASE, "owner", 12), ("/api/v4/runners/8", created))
+
+    def test_idle_only_retries_a_ce_queue_conflict_and_requires_an_active_unassigned_runner(self):
+        registration = {"id": 8, "token": "fixture"}
+        active = {"id": 8, "paused": False, "job_execution_status": "idle"}
+
+        def wait(read, _, timeout):
+            self.assertEqual(timeout, 30)
+            for _ in range(2):
+                if read():
+                    return True
+            raise AssertionError("deadline")
+
+        for statuses, detail, failure in (
+                ((204,), None, None), ((409, 204), active, None), ((409, 409, 204), active, None),
+                ((409, 409, 409), None, AssertionError), ((201,), None, ValueError),
+                ((409, 201), None, ValueError), ((409, 403), None, ValueError), ((429,), None, ValueError),
+                ((409, 204), active | {"id": 9}, ValueError), ((409, 204), active | {"paused": True}, ValueError),
+                ((409, 204), active | {"job_execution_status": "active"}, ValueError)):
+            replies = [(code, b"private") for code in statuses]
+            with self.subTest(statuses=statuses, detail=detail), \
+                    patch.dict("sys.modules", {"ci_migration_drain": Mock(wait_for=wait)}), \
+                    patch.object(lab, "coordinator", side_effect=replies) as request, \
+                    patch.object(lab, "api", return_value=detail) as read:
+                with self.assertRaises(failure) if failure else nullcontext():
+                    lab.idle(BASE, registration, ce_owner="owner")
+                self.assertEqual(request.call_args_list, [request.call_args_list[0]] * len(statuses))
+                if detail:
+                    read.assert_called_once_with(BASE, "owner", "/api/v4/runners/8")
+                else:
+                    read.assert_not_called()
+        # A paused registration or the converted coordinator must still return 204 immediately.
+        with patch.object(lab, "coordinator", return_value=(409, b"")) as request, self.assertRaises(ValueError):
+            lab.idle(BASE, registration)
+        request.assert_called_once()
+
+    def test_source_progress_stops_before_the_failed_check_without_printing_inputs(self):
+        private = {"FORGE_TEST_CE_URL": BASE, "QA_TOKEN": "owner-secret", "QA_PEER_TOKEN": "peer-secret"}
+        stages = ("image.pinned", "ce.history-captured", "ce.archive-verified", "ce.commit-prepared",
+                  "ce.receiver-listening", "ce.receiver-allowed", "ce.push-subscribed")
+        for index, last in enumerate(stages):
+            with self.subTest(last=last), patch.object(lab, "disposable") as disposable, \
+                    patch.object(lab.history, "capture", return_value=({"project_id": 8, "sha": BEFORE}, 3, b"archive")) as capture, \
+                    patch.object(lab, "archive_evidence") as archive, patch.object(lab, "seed", return_value=SHA) as seed, \
+                    patch.object(lab, "receiver") as receiver, patch.object(lab, "allow_receiver") as allow, \
+                    patch.object(lab, "subscribe") as subscribe, patch.object(lab, "push") as push, \
+                    patch("builtins.print") as emitted:
+                disposable.return_value.__enter__.return_value = private, "c" * 64
+                failed = (capture, archive, seed, receiver.return_value.__enter__, allow, subscribe, push)[index]
+                failed.side_effect = ValueError("private response")
+                with self.assertRaises(ValueError):
+                    lab.paired(MagicMock(), "image-id")
+                disposable.return_value.__exit__.assert_called_once()
+                if last in ("ce.receiver-listening", "ce.receiver-allowed", "ce.push-subscribed"):
+                    receiver.return_value.__exit__.assert_called_once()
+                if last != "ce.push-subscribed":
+                    push.assert_not_called()
+                self.assertEqual(emitted.call_args_list, [
+                    call(json.dumps({"stage": name, "confirmed": 1}), flush=True) for name in stages[:index + 1]
+                ])
+
+    def test_both_ce_registrations_stay_revoked_during_conversion_and_restart(self):
+        # The drained runner never ran the jobs. The replacement did.
+        live, paused = {"id": 8, "token": "worker"}, {"id": 9, "token": "drained"}
+        state = (None, None, None, {}, live, paused)
+        target = (None, None, None, {}, {"token": "new"}, {"token": "other"})
+        private = {"FORGE_TEST_CE_URL": "ce", "QA_TOKEN": "owner", "QA_PEER_TOKEN": "peer"}
+        for accepted in (None, ("ce", "worker"), ("target", "worker"), ("restart", "worker"),
+                         ("target", "drained"), ("restart", "drained")):
+            smoke = MagicMock()
+            smoke.application.side_effect = [nullcontext(s) for s in ("first", "target", "restart")]
+            smoke.run.return_value.stdout = b'{"snapshot_sha256":"synthetic"}'
+            probes = []
+
+            def coordinator(base, path, body):
+                self.assertEqual(path, gate.VERIFY)
+                probes.append((base, body["token"]))
+                if probes[-1] == accepted:
+                    return 200, json.dumps({"id": 8 if body["token"] == "worker" else 9}).encode()
+                return 403, b""
+
+            with (self.subTest(accepted=accepted), patch.dict("sys.modules", {"run": Mock(smoke=smoke)}),
+                  patch.object(lab, "disposable", return_value=nullcontext((private, "ce-container"))),
+                  patch.object(lab.history, "capture", return_value=({"project_id": 8, "user_id": 7, "sha": BEFORE}, 3, b"archive")),
+                  patch.object(lab.history, "receipt"), patch.object(lab, "receiver", MagicMock()) as hooks,
+                  patch.object(lab, "push", side_effect=[(state, {}, "/runners/8", True),
+                                                         (target, {}, "/runners/11", True)]),
+                  patch.object(lab, "coordinator", side_effect=coordinator),
+                  patch.multiple(lab, stage=Mock(), api=Mock(), inventory=Mock(return_value=({}, [23, 7, 31])),
+                                 archive_evidence=Mock(),
+                                 seed=Mock(return_value=SHA), allow_receiver=Mock(), subscribe=Mock(), idle=Mock(),
+                                 evidence=Mock(return_value={}))):
+                hooks.return_value.__enter__.return_value.observe.return_value = 31
+                if accepted:
+                    with self.assertRaises(ValueError):
+                        lab.paired(MagicMock(), "image")
+                    self.assertEqual(probes[-1], accepted)
+                else:
+                    lab.paired(MagicMock(), "image")
+                    self.assertEqual(hooks.call_args_list, [call(8, BEFORE, SHA, "image", "ce-container"),
+                                                           call(8, BEFORE, SHA, "image")])
+                    observed = hooks.return_value.__enter__.return_value.observe.call_args_list
+                    self.assertEqual([entry.args[0] for entry in observed], ["ce", "target", "restart"])
+                    self.assertEqual(probes, [("ce", "worker"), ("target", "worker"),
+                                              ("target", "drained"), ("restart", "worker"),
+                                              ("restart", "drained")])
+
     def test_ce_only_allows_the_assigned_loopback_receiver(self):
         cid = "a" * 64
         with patch.object(lab, "run") as call:
@@ -70,11 +189,18 @@ class Gate(unittest.TestCase):
 
     def test_only_authenticated_fixture_push_delivery(self):
         headers = {"X-Gitlab-Event": "Push Hook", "X-Gitlab-Token": "proof"}
-        data = {"object_kind": "push", "project_id": 8, "after": SHA, "ref": "refs/heads/main", "ref_protected": True}
-        self.assertTrue(receiver.valid(headers, data, 8, SHA, "proof"))
-        for change in ({"after": "b" * 40}, {"project_id": 9}, {"ref_protected": False}, {"ref": "refs/heads/other"}):
-            self.assertFalse(receiver.valid(headers, data | change, 8, SHA, "proof"))
-        self.assertFalse(receiver.valid(headers, data, 8, SHA, "other"))
+        data = {"object_kind": "push", "event_name": "push", "project_id": 8, "before": BEFORE, "after": SHA,
+                "ref": "refs/heads/main", "ref_protected": True, "checkout_sha": SHA,
+                "commits": [{"id": SHA, "title": "Runner lab"}], "total_commits_count": 1}
+        self.assertTrue(receiver.valid(headers, data, 8, BEFORE, SHA, "proof"))
+        for change in ({"after": BEFORE}, {"project_id": 9}, {"ref_protected": False}, {"ref": "refs/heads/other"},
+                       {"event_name": "tag_push"}, {"before": "0" * 40}, {"checkout_sha": BEFORE},
+                       {"commits": []}, {"commits": [{"id": BEFORE}]}, {"commits": data["commits"] * 2},
+                       {"commits": [None]}, {"commits": None}, {"total_commits_count": 2},
+                       {"total_commits_count": True}, {"total_commits_count": 1.0}, {"project_id": 8.0}):
+            with self.subTest(change=change):
+                self.assertFalse(receiver.valid(headers, data | change, 8, BEFORE, SHA, "proof"))
+        self.assertFalse(receiver.valid(headers, data, 8, BEFORE, SHA, "other"))
 
     def test_relay_requires_unmodified_assignments_and_no_redirects(self):
         with patch.object(gate, "HTTPConnection") as connector:
@@ -190,6 +316,9 @@ class Gate(unittest.TestCase):
         rows[2].update(runner=None, runner_manager=None, started_at=None)
         details = {str(row["id"]): deepcopy(row) | {"commit": {"id": SHA}, "runner": {"id": 9},
                    "runner_manager": {"version": "19.6.0", "system_id": "test"}} for row in rows[:2]}
+        details["15"] = deepcopy(rows[2])
+        profile = {"username": "reader"}
+        profile_status, canceled_access = 200, 404
         traces = {"producer": ("produced-" + SHA + "\ntest-value=[MASKED]\n").encode(),
                   "consumer": ("consumed-" + SHA + "\n").encode()}
         report = {name: sha256(trace).hexdigest() for name, trace in traces.items()}
@@ -206,18 +335,42 @@ class Gate(unittest.TestCase):
             return details[path.rsplit("/", 1)[1]]
 
         def request(base, token, path):
+            if path == "/api/v4/user":
+                self.assertEqual(token, "outsider")
+                return profile_status, json.dumps(profile).encode()
             if token == "outsider":
+                if path == "/api/v4/projects/8/jobs/15":
+                    return canceled_access, b""
                 return 404, b""
             if path.endswith("/artifacts"):
                 return 200, archive.getvalue()
             return 200, traces["producer" if "/jobs/13/" in path else "consumer"]
 
+        def inspect(*, converted=True):
+            return lab.evidence(BASE, "owner", "outsider", state, converted=converted)
+
         with patch.object(lab, "verify_credential"), patch.object(lab, "api", side_effect=api), \
                 patch.object(lab, "request", side_effect=request):
-            result = lab.evidence(BASE, "owner", "outsider", state)
+            result = inspect()
             self.assertEqual(result["job_ids"], jobs)
             self.assertEqual(result["artifact"], sha256(archive.getvalue()).hexdigest())
+            with self.subTest(converted=False, username="reader"), self.assertRaises(ValueError):
+                inspect(converted=False)
+            with patch.dict(profile, username="rollbackpeer"):
+                self.assertEqual(inspect(converted=False), result)
+            profile_status = 401
+            with self.subTest(profile_status=profile_status), self.assertRaises(ValueError):
+                inspect()
+            profile_status = 200
+            for canceled_access in (200, 401, 403):
+                with self.subTest(canceled_access=canceled_access), self.assertRaises(ValueError):
+                    inspect()
+            canceled_access = 404
             for row, field, changed in (
+                    (profile, "username", "root"), (profile, "username", "rollbackpeer"),
+                    (details["15"], "status", "running"), (details["15"], "id", 13),
+                    (details["15"], "runner", {"id": 9}), (details["15"], "runner_manager", {"id": 1}),
+                    (details["15"], "started_at", "started"), (details["15"]["pipeline"], "id", 12),
                     (details["13"], "id", 14), (details["14"], "name", "producer"),
                     (details["14"], "status", "running"), (details["13"]["pipeline"], "id", 12),
                     (rows[0]["pipeline"], "sha", "f" * 40), (rows[0]["pipeline"], "project_id", 7),
@@ -225,18 +378,18 @@ class Gate(unittest.TestCase):
                     (rows[2], "tag_list", [lab.TAG]), (rows[2], "runner", {"id": 9}),
                     (rows[2], "runner_manager", {"system_id": "test"}), (rows[2], "started_at", "started")):
                 with self.subTest(field=field), patch.dict(row, {field: changed}), self.assertRaises(ValueError):
-                    lab.evidence(BASE, "owner", "outsider", state)
+                    inspect()
             live["status"] = "running"
             with self.assertRaises(ValueError):
-                lab.evidence(BASE, "owner", "outsider", state)
+                inspect()
             live["status"] = "canceled"
             traces["producer"] += b"extra bytes"
             with self.assertRaises(ValueError):
-                lab.evidence(BASE, "owner", "outsider", state)
+                inspect()
             report["producer"] = sha256(traces["producer"]).hexdigest()
             rows.append(rows[0])
             with self.assertRaises(ValueError):
-                lab.evidence(BASE, "owner", "outsider", state)
+                inspect()
 
     def test_history_stays_distinct_from_the_followup_push(self):
         saved = {"id": 9, "iid": 3, "project_id": 8, "sha": "c" * 40, "ref": lab.history.TAG,
@@ -291,16 +444,70 @@ class Gate(unittest.TestCase):
                     inspect()
 
     def test_inventory_rejects_retried_jobs_or_extra_deliveries_in_every_phase(self):
-        for pushed in (False, True):
-            count = int(pushed)
+        def read(counts, records, hook):
+            data = json.dumps(counts | {"records": records})
+            with patch.object(lab, "run", return_value=data):
+                return lab.inventory({"DATABASE_URL": "local"}, hook_id=hook)
+
+        for hook in (None, 7):
+            count = int(hook is not None)
             totals = {"imported": 1, "live": count, "jobs": 1 + 3 * count, "pushes": count,
                       "events": count, "accepted": count, "queued": 0}
-            with patch.object(lab, "run", return_value=json.dumps(totals)):
-                self.assertEqual(lab.inventory({"DATABASE_URL": "local"}, pushed=pushed), totals)
+            records = [23, 7, 31] if hook else None
+            self.assertEqual(read(totals, records, hook), (totals, records))
             for key, value in totals.items():
-                with patch.object(lab, "run", return_value=json.dumps(totals | {key: value + 1})), \
-                        self.assertRaises(ValueError):
-                    lab.inventory({"DATABASE_URL": "local"}, pushed=pushed)
+                with self.subTest(key=key, hook=hook), self.assertRaises(ValueError):
+                    read(totals | {key: value + 1}, records, hook)
+            with self.assertRaises(ValueError):
+                read(totals | {"events": bool(count)}, records, hook)
+            if hook is None:
+                with self.assertRaises(ValueError):
+                    read(totals, [23, 7, 31], hook)
+                continue
+            with self.assertRaises(ValueError):
+                read(totals, [23, 1, 31], True)
+            for invalid in (None, [23, 8, 31], [True, 7, 31], [23, 7], [23, 7, 0]):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    read(totals, invalid, hook)
+            for changed in ([24, 7, 31], [23, 7, 32]):
+                self.assertNotEqual(read(totals, changed, hook), (totals, records))
+
+    def test_push_receiver_must_match_the_recorded_event_and_restart(self):
+        headers = {"webhook-id": "synthetic-id", "Idempotency-Key": "synthetic-id"}
+        data = {"object_kind": "push", "event_name": "push", "project_id": 8, "before": BEFORE, "after": SHA,
+                "ref": "refs/heads/main", "ref_protected": True, "checkout_sha": SHA,
+                "commits": [{"id": SHA}], "total_commits_count": 1}
+        event = {"id": 31, "url": BASE + "/hooks", "trigger": "push_hooks", "response_status": "200",
+                 "request_headers": headers, "request_data": data}
+        hook = lab.Hook(BASE, "synthetic")
+        digest = sha256(b"synthetic-id").hexdigest()
+        self.assertEqual(receiver.delivery_digest(headers), digest)
+        for malformed in ({}, {"webhook-id": "other"}, headers | {"Webhook-ID": "duplicate"},
+                          headers | {"Idempotency-Key": "other"}, {"webhook-id": "", "Idempotency-Key": ""}):
+            self.assertIsNone(receiver.delivery_digest(malformed))
+        with self.assertRaises(ValueError):
+            hook.finish(json.dumps([digest]))
+        with patch.dict("sys.modules", {"ci_migration_drain": Mock(wait_for=lambda poll, *a, **k: poll())}), \
+                patch.object(lab, "api", return_value=[event]) as api:
+            def observe():
+                return hook.observe(BASE, "owner", 8, 7, BEFORE, SHA)
+
+            self.assertEqual(observe(), 31)
+            api.assert_called_once_with(BASE, "owner", "/api/v4/projects/8/hooks/7/events")
+            self.assertEqual(observe(), 31)
+            wrong = {"webhook-id": "other", "Idempotency-Key": "other"}
+            for invalid in ([], [event, event], [event | {"request_headers": wrong}], [event | {"id": 32}],
+                            [event | {"response_status": "503"}], [event | {"trigger": "pipeline_hooks"}],
+                            [event | {"url": BASE + "/other"}], [event | {"request_data": data | {"before": SHA}}]):
+                api.return_value = invalid
+                with self.assertRaises(ValueError):
+                    observe()
+        for received in ([], [True], [None], ["other"], [digest, digest]):
+            with self.assertRaises(ValueError):
+                hook.finish(json.dumps(received))
+        self.assertNotIn(digest, repr(hook))
+        hook.finish(json.dumps([digest]))
+        self.assertEqual(hook.deliveries, 1)
 
     def test_only_completed_receiver_and_recovered_live_phases_count(self):
         for result in ([], [False], [True, True], [1], True):
@@ -308,7 +515,8 @@ class Gate(unittest.TestCase):
                 lab.Hook(BASE, "synthetic").finish(json.dumps(result))
         hook = lab.Hook(BASE, "synthetic")
         self.assertNotIn(hook.token, repr(hook))
-        hook.finish(b"[true]")
+        hook.observed = (31, sha256(b"synthetic-id").hexdigest())
+        hook.finish(json.dumps([hook.observed[1]]))
         phase = {"pipeline_id": 11, "job_ids": {"producer": 13, "consumer": 14, "untagged": 15},
                  "statuses": {"producer": "success", "consumer": "success", "untagged": "canceled"},
                  "deliveries": hook.deliveries, "trace_recovered": True}
@@ -394,6 +602,28 @@ class Gate(unittest.TestCase):
         for bad in ("http://127.0.0.2:90", "https://example.invalid", BASE + "/admin", BASE + "@example.invalid"):
             with self.assertRaises(ValueError):
                 gate.Policy(bad, SHA, 8, 11, {}, "producer", "example-mask")
+
+    def test_private_umask_keeps_only_the_two_bootstraps_readable_by_the_runner(self):
+        def check_build(*args, **kwargs):
+            self.assertEqual(args[:2], ("docker", "build"))
+            root = Path(args[-1])
+            scripts = ("runner_box.py", "runner_receiver.py")
+            self.assertEqual({p.name for p in root.iterdir()}, {"Dockerfile", *scripts})
+            for name in scripts:
+                self.assertEqual((root / name).read_bytes(), Path(gate.__file__).with_name(name).read_bytes())
+            steps = (root / "Dockerfile").read_text().splitlines()
+            self.assertEqual([line for line in steps if line.startswith("COPY ")],
+                             ["COPY --chown=0:10001 --chmod=0440 runner_box.py runner_receiver.py /"])
+            self.assertLess(steps.index("USER 10001:10001"),
+                            steps.index("RUN test -r /runner_box.py && test -r /runner_receiver.py"))
+            raise InterruptedError
+
+        previous = os.umask(0o077)
+        try:
+            with patch.object(gate, "run", side_effect=check_build), self.assertRaises(InterruptedError), gate.image():
+                self.fail("unexpected image build")
+        finally:
+            os.umask(previous)
 
     def test_container_requires_network_none_unprivileged_and_read_only(self):
         args = gate.create_args("image", "label")

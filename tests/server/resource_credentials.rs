@@ -417,10 +417,18 @@ fn oauth_exchange_checks_redirect_and_revokes_refresh_with_access() {
     let bearer = header(&format!("Authorization: Bearer {access}"));
     let profile = api(&base, "/api/v4/user", &bearer, "GET", None, 200);
     let preferences = "/api/v4/user/preferences";
-    assert_eq!(
-        api(&base, preferences, &bearer, "GET", None, 200)["user_id"],
-        profile["id"]
+    let before = api(&base, preferences, &bearer, "GET", None, 200);
+    assert_eq!(before["user_id"], profile["id"]);
+    assert_eq!(before["show_whitespace_in_diffs"], true);
+    api(
+        &base,
+        preferences,
+        &bearer,
+        "PUT",
+        Some(json!({"show_whitespace_in_diffs":false})),
+        403,
     );
+    assert_eq!(api(&base, preferences, &bearer, "GET", None, 200), before);
     api(&base, "/api/v4/projects", &bearer, "GET", None, 403);
     assert_eq!(
         form(

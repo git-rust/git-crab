@@ -16,11 +16,16 @@ from run import PIN, REST_SCHEMAS
 
 def declarations():
     # Use the pinned inventory for paths and IDs. No row in this test came from a live run.
-    issues = iter([26, 42, 65, 80])
+    # RSpec reports the opening 'do' of each block, including after multiline arguments.
+    blocks = {
+        "create_issue_spec.rb": {"1:1:1": 25, "1:1:2": 38, "1:1:3": 61, "1:1:4:1": 79},
+        "create_merge_request_spec.rb": {"1:1:1": 22, "1:1:2": 45},
+        "push_over_http_spec.rb": {"1:1:1": 6, "1:1:2": 22},
+    }
     rows = {}
     for key in qa.pinned_ids():
-        path = key.partition("[")[0].removeprefix("./")
-        line = next(issues) if path == native.ISSUE_SPEC else (22 if key.endswith("[1:1:1]") else 45)
+        path, _, index = key.removeprefix("./").partition("[")
+        line = blocks.get(Path(path).name, {}).get(index.removesuffix("]"))
         rows[key] = {"id": key, "file": path, "line": line, "description": key,
                      "execution": {"ce": "unknown", "forge": "unknown"}, "lab_dry_run": "selected"}
     return rows
@@ -50,6 +55,18 @@ class Evidence(unittest.TestCase):
         self.assertEqual(len(self.rows), 368)
         self.assertEqual(list(map(len, self.plan.values())), [2, 1, 1, 2, 2, 1])
         self.assertEqual(set(self.verdicts(sample(self.plan)).values()), {"passed"})
+
+    def test_line_selectors_match_the_pinned_example_blocks(self):
+        expected = {
+            "issue-create": ["1:1:1"], "issue-edit-close": ["1:1:2", "1:1:3"],
+            "issue-attachment": ["1:1:4:1"], "mr-create": ["1:1:1"],
+            "mr-create-metadata": ["1:1:2"], "repository-browser": ["1:1:1:1", "1:1:1"],
+        }
+        plan = qa.selection(self.rows, expected)
+        for suite, indices in expected.items():
+            self.assertEqual([key.partition("[")[2].removesuffix("]") for key in plan[suite]], indices)
+        issue = self.rows[plan["issue-create"][0]]
+        self.assertFalse(qa_catalog.matches_selector(issue, native.ISSUE_SPEC + ":26"))
 
     def test_missing_dry_run_or_substituted_metadata(self):
         with tempfile.TemporaryDirectory() as output:
@@ -219,6 +236,24 @@ class Evidence(unittest.TestCase):
             fixture.write_text(json.dumps(report))
             qa_catalog.record_execution(self.rows, [("ce", fixture)])
         self.assertTrue(all(row["execution"]["ce"] != "passed" for row in self.rows.values()))
+
+    def test_catalog_credits_only_the_selected_example_in_a_shared_spec(self):
+        plan = qa.selection(self.rows, ("mr-create", "mr-create-metadata"))
+        report = sample(plan, "mr-create-metadata")
+        report["rspec"] = ["1 example, 0 failures"]
+        observed, = plan["mr-create-metadata"]
+        selected, = native.SUITES["mr-create"][0]
+        actual, = native.SUITES["mr-create-metadata"][0]
+        with tempfile.TemporaryDirectory() as output:
+            fixture = Path(output) / "report.json"
+            for selector, accepted in ((selected, False), ("./" + actual, True)):
+                with self.subTest(selector=selector):
+                    report["specs"] = [selector]
+                    fixture.write_text(json.dumps(report))
+                    evidence, = qa_catalog.record_execution(self.rows, [("ce", fixture)])
+                    self.assertEqual(evidence["all_observed_passed"], accepted)
+                    self.assertEqual(evidence["observed_ids"], [observed] if accepted else [])
+                    self.assertEqual(self.rows[observed]["execution"]["ce"], "passed" if accepted else "unknown")
 
     def test_unrecognized_fixture_or_wrong_candidate_does_not_pass(self):
         candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64}

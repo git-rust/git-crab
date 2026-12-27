@@ -327,7 +327,10 @@ pub fn routes(app: App) -> Router<App> {
         .route("/projects/{id}/languages", get(languages::list))
         .route("/projects/{id}/forks", get(forks::list))
         .route("/user", get(profiles::current))
-        .route("/user/preferences", get(user_preferences::current))
+        .route(
+            "/user/preferences",
+            get(user_preferences::current).put(user_preferences::update),
+        )
         .route("/version", get(instance_metadata::get))
         .route("/metadata", get(instance_metadata::get))
         .merge(admin_accounts::instance_routes())

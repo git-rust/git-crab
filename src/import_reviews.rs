@@ -1,4 +1,5 @@
 mod approvals;
+mod closure;
 pub(crate) mod external_diffs;
 mod forks;
 pub(crate) mod reconcile;
@@ -133,6 +134,8 @@ struct Exported {
     target_branch_sha: Option<String>,
     merge_request_diff: Option<DiffRefs>,
     metrics: Option<Metrics>,
+    #[serde(default)]
+    resource_state_events: Vec<Value>,
     merge_commit_sha: Option<String>,
     squash_commit_sha: Option<String>,
     created_at: DateTime<Utc>,
@@ -166,6 +169,9 @@ struct Review {
     latest_diff: Option<i64>,
     #[serde(skip)]
     approvals: Vec<approvals::Vote>,
+    // Like votes, a closure has its own receipt. Keep legacy parent hashes stable.
+    #[serde(skip)]
+    closure: Option<closure::Closure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_project: Option<i64>,
     iid: i64,
@@ -234,6 +240,7 @@ fn read(
         skips: Skips::default(),
     };
     let mut note_ids = BTreeSet::new();
+    let mut event_ids = BTreeSet::new();
     read_rows(path, |line, _| {
         let scope: Scope = serde_json::from_slice(line)?;
         let source_id = scope.id.map(|id| id.to_string());
@@ -250,6 +257,11 @@ fn read(
         );
         let foreign = status.source_project_id.filter(|id| *id != source);
         if let Some(reason) = status.restriction(source, projects) {
+            ensure!(
+                history != History::RequireInline,
+                "source merge request IID {} cannot import inline diffs: {reason}",
+                status.iid
+            );
             batch.skipped.push(status.iid);
             batch
                 .skips
@@ -257,11 +269,19 @@ fn read(
             return Ok(());
         }
         let mut row: Exported = serde_json::from_slice(line)?;
+        let inline = history == History::RequireInline || row.inline_diffs || row.inline_diff_ids;
+        // A fork cannot supply inline versions, even with both revisions retained.
+        // Audit still needs the review to compare any existing receipt and its notes.
+        ensure!(
+            history == History::Audit || !inline || foreign.is_none(),
+            "source merge request {}: unsupported inline diff history for a fork",
+            row.id
+        );
         if foreign.is_some() && status.state == "opened" {
             let refs = row.merge_request_diff.as_ref();
             row.source_branch_sha = row
                 .source_branch_sha
-                .or(row.diff_head_sha)
+                .or(row.diff_head_sha.take())
                 .or_else(|| refs.and_then(|v| v.head_commit_sha.clone()));
             row.target_branch_sha = row
                 .target_branch_sha
@@ -278,6 +298,14 @@ fn read(
             row.id > 0 && (foreign.is_some() || row.source_branch != row.target_branch),
             "invalid merge request ID or branches"
         );
+        let closure = closure::read(
+            &row,
+            &status,
+            source,
+            users,
+            &mut event_ids,
+            &mut batch.skips,
+        )?;
         let description = row.description.unwrap_or_default();
         records::valid_text(&row.title, 256, true)?;
         records::valid_text(&description, 65536, false)?;
@@ -364,6 +392,7 @@ fn read(
             .collect();
         let review = Review {
             latest_diff: row.latest_merge_request_diff_id,
+            closure,
             approvals: approvals::mapped(
                 row.approvals.unwrap_or_default(),
                 row.id,
@@ -410,7 +439,7 @@ fn read(
             notes,
             diff_notes,
         };
-        if (history == History::RequireInline || row.inline_diffs || row.inline_diff_ids)
+        if inline
             && let Err(error) = batch
                 .diffs
                 .get_or_insert_default()
@@ -718,6 +747,9 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
     if options.dry_run {
         // An import locks the project and its counter before it inserts, so keep that order.
         crate::preview::isolate_sequences(&mut tx, NUMBERED_TABLES).await?;
+        if batch.rows.values().any(|review| review.closure.is_some()) {
+            crate::preview::isolate_sequences(&mut tx, &["resource_events"]).await?;
+        }
     }
     for (source_id, r) in batch.rows {
         let foreign_repo = match (&forks, r.source_project) {
@@ -757,6 +789,10 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
                     }
                 }
                 if let Some(history) = &r.archive {
+                    if history.state == "closed" {
+                        closure::apply(&mut tx, project, source, source_id, r.closure.as_ref())
+                            .await?;
+                    }
                     let refresh = options.refresh_history
                         && archived_reviews::incomplete(&mut tx, id).await?;
                     if refresh || diffs.as_ref().is_some_and(|m| m.has_inline(source_id)) {
@@ -883,6 +919,9 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         {
             partial_history += 1;
         }
+        if let Some(event) = &r.closure {
+            closure::apply(&mut tx, project, source, source_id, Some(event)).await?;
+        }
         if let Some(manifest) = &mut diffs {
             versions_imported += manifest
                 .store(&mut tx, source_id, id, &archive_repo, r.archive.is_some())
@@ -919,6 +958,10 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
         batch.skips.count(Object::MergeRequestLinks),
         batch.skips.count(Object::MergeRequestApprovals)
     );
+    let incomplete = batch.skips.count(Object::MergeRequestStateEvents);
+    if incomplete != 0 {
+        println!("{incomplete} merge request state events skipped for incomplete provenance");
+    }
     if importing_inline {
         println!("{versions_imported} inline diff versions imported");
     } else if diffs.is_some() {

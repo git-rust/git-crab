@@ -6,6 +6,7 @@ use std::{fs, path::Path, process::Command};
 const PROJECT: &str = "/api/v4/projects/owner%2Farchive";
 const OPENED: &str = "2026-03-01T08:30:01.123456Z";
 const CLOSED: &str = "2026-03-01T09:00:01.123456Z";
+const EVENT_TIME: &str = "2026-03-01T09:00:01.012345Z";
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let bytes = checked(
@@ -75,23 +76,33 @@ fn source(dir: &Path) -> Value {
     );
     json!({
         "id":61,"iid":3,"target_project_id":8,"source_project_id":8,"state":"closed",
-        "title":"Archived proposal","author_id":1,"created_at":OPENED,"updated_at":CLOSED,
-        "source_branch":"removed","target_branch":"main","metrics":{"latest_closed_at":CLOSED},
+        "title":"Archived proposal","author_id":2,"created_at":OPENED,"updated_at":CLOSED,
+        "source_branch":"removed","target_branch":"main","metrics":{"latest_closed_at":CLOSED,"latest_closed_by_id":1},
+        "resource_state_events":[{
+            "id":93,"merge_request_id":61,"issue_id":null,"user_id":1,"created_at":EVENT_TIME,"state":"closed",
+            "source_commit":null,"source_merge_request_id":null,
+            "close_after_error_tracking_resolve":false,"close_auto_resolve_prometheus_alert":false
+        }],
         "merge_request_diff":{"base_commit_sha":base,"start_commit_sha":base,
                               "head_commit_sha":versions[1]["head_commit_sha"]},
         "latest_merge_request_diff_id":87,"inline_diff_ids":[84,87],"inline_diffs":versions
     })
 }
 
-fn audit(db: &Postgres, dir: &Path, row: &Value, problem: Option<&str>) {
+fn reconcile(db: &Postgres, dir: &Path, row: &Value) -> Value {
     let tree = dir.join("export");
     fs::create_dir_all(&tree).unwrap();
     fs::write(tree.join("merge_requests.ndjson"), format!("{row}\n")).unwrap();
     let manifest = dir.join("manifest.json");
+    let event_id = if row["resource_state_events"][0].get("id").is_some() {
+        "93"
+    } else {
+        "null"
+    };
     fs::write(
         &manifest,
         json!({"format_version":1,"projects":[{"source_project":8,
-            "relations":{"merge_requests":expected(&["61"])}}]})
+            "relations":{"merge_requests":expected(&["61"]),"merge_request_state_events":expected(&[event_id])}}]})
         .to_string(),
     )
     .unwrap();
@@ -114,9 +125,14 @@ fn audit(db: &Postgres, dir: &Path, row: &Value, problem: Option<&str>) {
         .arg(manifest)
         .output()
         .unwrap();
-    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
-    let checks = &report["reconciliation"];
-    assert_eq!(result.status.success(), problem.is_none(), "{checks}");
+    let mut report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let checks = report["reconciliation"].take();
+    assert_eq!(checks["passed"], result.status.success());
+    checks
+}
+
+fn audit(db: &Postgres, dir: &Path, row: &Value, problem: Option<&str>) {
+    let checks = reconcile(db, dir, row);
     assert_eq!(checks["passed"], problem.is_none());
     if let Some(reason) = problem {
         assert_eq!(
@@ -134,6 +150,7 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     let row = source(dir);
     let db = Postgres::start(dir);
     let token = checked(db.forge().args(["create-user", "owner"]));
+    checked(db.forge().args(["create-user", "author"]));
     let repos = dir.join("repos");
     checked(
         db.forge()
@@ -158,7 +175,7 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
         .unwrap();
     let refs = git(&repo, &["show-ref"]);
     let users = dir.join("users.tsv");
-    fs::write(&users, "1\towner\n").unwrap();
+    fs::write(&users, "1\towner\n2\tauthor\n").unwrap();
     let import = |db: &Postgres, repos: &Path, record: &Value| {
         let input = dir.join("reviews.ndjson");
         fs::write(&input, format!("{record}\n")).unwrap();
@@ -190,10 +207,45 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
             "{error}"
         );
     };
-    for key in ["inline_diff_ids", "merge_request_diff", "metrics"] {
+    for key in ["inline_diff_ids", "merge_request_diff"] {
         let mut invalid = row.clone();
         invalid.as_object_mut().unwrap().remove(key);
         reject(&invalid, "conflicting closed merge request history");
+    }
+    for key in ["resource_state_events", "metrics"] {
+        let mut invalid = row.clone();
+        invalid.as_object_mut().unwrap().remove(key);
+        reject(&invalid, "manual closure");
+    }
+    let mut ambiguous = row.clone();
+    let mut earlier = row["resource_state_events"][0].clone();
+    earlier["id"] = json!(92);
+    earlier["created_at"] = json!("2026-03-01T08:59:00Z");
+    ambiguous["resource_state_events"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, earlier);
+    reject(&ambiguous, "single manual closure event");
+    let report = reconcile(&db, dir, &ambiguous);
+    assert_eq!(report["passed"], false);
+    assert_eq!(
+        report["relations"]["merge_request_state_events"]["source"],
+        "unreadable"
+    );
+    let mut unmapped = row.clone();
+    unmapped["metrics"]["latest_closed_by_id"] = json!(77);
+    unmapped["resource_state_events"][0]["user_id"] = json!(77);
+    reject(&unmapped, "no local username mapped for source user");
+    for (field, value) in [
+        ("user_id", json!(2)),
+        ("merge_request_id", json!(62)),
+        ("source_commit", json!("a".repeat(40))),
+        ("source_merge_request_id", json!(62)),
+        ("close_after_error_tracking_resolve", json!(true)),
+    ] {
+        let mut invalid = row.clone();
+        invalid["resource_state_events"][0][field] = value;
+        reject(&invalid, "manual closure");
     }
     for key in ["base_commit_sha", "start_commit_sha", "head_commit_sha"] {
         let mut invalid = row.clone();
@@ -224,7 +276,19 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     private_only("refs/heads/first-target", 84);
     private_only("refs/tags/first", 84);
     private_only("refs/tags/last", 87);
+    let event_sequence = || {
+        checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            "SELECT last_value,is_called FROM resource_events_id_seq",
+        ]))
+    };
+    let before = event_sequence();
     checked(import(&db, &repos, &row).arg("--dry-run"));
+    assert_eq!(event_sequence(), before);
     let (app, base) = serve(db.forge(), dir);
     let owner = GitAccount::with_token(
         dir,
@@ -241,8 +305,68 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
         &format!("{PROJECT}/members"),
         json!({"user_id":reviewer_id,"access_level":30}),
     );
-    let report = checked(&mut import(&db, &repos, &row));
+    // A prior archive lacks both sources of attribution. Enrich it once without
+    // fabricating the closer from the MR author or recreating a removed event.
+    let mut legacy = row.clone();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("resource_state_events");
+    legacy["metrics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("latest_closed_by_id");
+    let report = checked(&mut import(&db, &repos, &legacy));
     assert!(String::from_utf8_lossy(&report).contains("2 inline diff versions imported"));
+    let review = format!("{PROJECT}/merge_requests/3");
+    let events = format!("{review}/resource_state_events");
+    // The stock CE export includes the closer metric but lacks the event
+    // and parent IDs. Keep the MR without claiming an event was verified.
+    let mut stock = row.clone();
+    for key in [
+        "id",
+        "issue_id",
+        "merge_request_id",
+        "source_merge_request_id",
+    ] {
+        stock["resource_state_events"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+    }
+    let output = checked(&mut import(&db, &repos, &stock));
+    assert!(String::from_utf8_lossy(&output).contains("1 merge request state events skipped"));
+    let report = reconcile(&db, dir, &stock);
+    assert_eq!(report["passed"], false);
+    assert_eq!(
+        report["relations"]["merge_request_state_events"]["outcomes"]["unsupported"]["incomplete_provenance"],
+        1
+    );
+    let mut partial = stock.clone();
+    partial["resource_state_events"][0]["id"] = json!(93);
+    reject(&partial, "manual closure");
+    let mut mixed = stock.clone();
+    mixed["resource_state_events"]
+        .as_array_mut()
+        .unwrap()
+        .push(row["resource_state_events"][0].clone());
+    reject(&mixed, "single manual closure event");
+    assert!(api.get(&review).get("closed_by").is_none());
+    assert_eq!(api.get(&events), json!([]));
+    checked(import(&db, &repos, &row).arg("--dry-run"));
+    assert_eq!(api.get(&events), json!([]));
+    checked(&mut import(&db, &repos, &row));
+    reject(&legacy, "previously imported manual closure omitted");
+    reject(&stock, "previously imported manual closure omitted");
+    let mut changed = row.clone();
+    changed["resource_state_events"][0]["created_at"] = json!(CLOSED);
+    reject(&changed, "source manual closure or mapped actor changed");
+    let report = reconcile(&db, dir, &changed);
+    assert_eq!(report["passed"], false);
+    assert_eq!(
+        report["relations"]["merge_request_state_events"]["outcomes"]["changed"]["source_changed_since_import"],
+        1
+    );
     assert_eq!(git(&repo, &["show-ref"]), refs);
     // Receipts cannot authorize replay after refs change or while a writer
     // holds the repository lock. These failures must leave both versions intact.
@@ -271,14 +395,30 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     checked(import(&db, &repos, &row).arg("--refresh-history"));
     audit(&db, dir, &row, None);
 
-    let review = format!("{PROJECT}/merge_requests/3");
     let versions = format!("{review}/versions");
+    let event = api.get(&events)[0].clone();
+    let detail = format!("{events}/{}", event["id"]);
     let verify = |base: &str| {
+        // The restored server listens on a new port. Require its own profile URLs.
+        let mut event = event.clone();
+        let actor = &mut event["user"];
+        actor["avatar_url"] = json!(format!("{base}/api/v4/users/{}/avatar", actor["id"]));
+        actor["web_url"] = json!(format!("{base}/owner"));
         for user in [&owner, &reviewer] {
             let client = Api::new(base, user);
             let mr = client.get(&review);
             assert_eq!(mr["state"], "closed");
             assert_eq!(mr["closed_at"], CLOSED);
+            assert_eq!(mr["closed_by"]["username"], "owner");
+            assert_eq!(mr["author"]["username"], "author");
+            assert_eq!(client.get(&events), json!([event]));
+            assert_eq!(client.get(&detail), event);
+            assert_eq!(event["user"]["id"], mr["closed_by"]["id"]);
+            assert_eq!(event["created_at"], EVENT_TIME);
+            assert_eq!(event["state"], "closed");
+            assert_eq!(event["resource_id"], mr["id"]);
+            assert_eq!(event["source_commit"], Value::Null);
+            assert_eq!(event["source_merge_request_id"], Value::Null);
             assert_eq!(mr["sha"], row["merge_request_diff"]["head_commit_sha"]);
             assert_eq!(client.get(&format!("{review}/commits"))[0]["id"], mr["sha"]);
             assert_eq!(
@@ -314,12 +454,15 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
             404,
         );
         api.expect("PUT", &review, Some(json!({"state_event":"reopen"})), 409);
-        for path in [
-            &versions,
-            &format!("{versions}/84"),
-            &format!("{versions}/87"),
+        // The event feed hides private projects. Versions require a login.
+        for (path, anonymous) in [
+            (&events, 404),
+            (&detail, 404),
+            (&versions, 401),
+            (&format!("{versions}/84"), 401),
+            (&format!("{versions}/87"), 401),
         ] {
-            assert_eq!(request(base, path, &[]).0, 401);
+            assert_eq!(request(base, path, &[]).0, anonymous, "{path}");
             Api::new(base, &outsider).expect("GET", path, None, 404);
         }
     };
@@ -350,6 +493,7 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
     let replay = checked(&mut import(&restored, &copy, &row));
     assert!(String::from_utf8_lossy(&replay).contains("0 inline diff versions imported"));
     audit(&restored, dir, &row, None);
+    verify(&base);
     Api::new(&base, &owner).expect(
         "DELETE",
         &format!("{PROJECT}/members/{reviewer_id}"),
@@ -357,4 +501,41 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
         204,
     );
     Api::new(&base, &reviewer).expect("GET", &format!("{versions}/84"), None, 404);
+    Api::new(&base, &reviewer).expect("GET", &detail, None, 404);
+    checked(Command::new("psql").args([
+        "-XAtq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        restored.dsn.as_str(),
+        "-c",
+        "INSERT INTO resource_events(review_id,kind,action,author,created_at)
+         SELECT review_id,kind,action,author,created_at FROM resource_events WHERE kind='state'",
+    ]));
+    let conflict = import(&restored, &copy, &row).output().unwrap();
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("manual closure changed locally"));
+    let report = reconcile(&restored, dir, &row);
+    assert_eq!(report["passed"], false);
+    assert_eq!(
+        report["relations"]["merge_request_state_events"]["outcomes"]["changed"]["live_content_differs"],
+        1
+    );
+    checked(Command::new("psql").args([
+        "-XAtq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        restored.dsn.as_str(),
+        "-c",
+        "DELETE FROM resource_events WHERE kind='state' AND review_id IS NOT NULL",
+    ]));
+    let removed = import(&restored, &copy, &row).output().unwrap();
+    assert!(!removed.status.success());
+    assert!(String::from_utf8_lossy(&removed.stderr).contains("manual closure removed locally"));
+    assert_eq!(Api::new(&base, &owner).get(&events), json!([]));
+    let report = reconcile(&restored, dir, &row);
+    assert_eq!(report["passed"], false);
+    assert_eq!(
+        report["relations"]["merge_request_state_events"]["outcomes"]["locally_deleted"]["imported_target_deleted"],
+        1
+    );
 }

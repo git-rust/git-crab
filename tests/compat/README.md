@@ -49,7 +49,13 @@ all project deletions were accepted.
   fixed failure category even if the other side cannot finish. The `captures`
   list records which private files were written. A completed write still
   requires independent validation. Each endpoint also answers one named
-  introspection request.
+  introspection request per attempt.
+  The CE browser test runs twice on the same instance, each time with a
+  fresh private project. Both attempts must confirm the exact diff, reject
+  the unchanged path, finish the operations and receive HTTP 202 for cleanup.
+  Compare the `first` and `repeat` values of `ready_ms` to check readiness
+  on initial use and after the first project. This does not measure a cold
+  process start. Only the first CE capture enters the paired comparison.
   The job checks all pinned CE root names, reports field signature totals
   by root type and validates the 67 documents against both live schemas.
   Unexpected validation errors fail the job. Other missing schema fields
@@ -184,7 +190,7 @@ python3 -B tests/compat/route_inventory.py \
   --paired "$OUT/paired/ce.route_observations.json" --catalog "$OUT/paired/rest.json"
 ```
 
-The client claims one synthetic job via the Runner API, uploads a ZIP and checks a raw entry on a branch containing a slash. It checks eight file HEAD headers against file and commit data. It derives the Git blob ID from the committed fixture bytes and verifies both GET responses against that ID and content. After the last push it configures project and group Asana integrations with random dummy keys, then checks anonymous access and reads the saved settings. The unknown slug is a negative control on the project PUT, so the five probes describe four registered routes. No external Asana account or Runner executable is needed. The client requests fixture cleanup on exit. Discard the isolated CE environment after the run.
+The client claims one synthetic job via the Runner API, uploads a ZIP and checks a raw entry on a branch containing a slash. It checks ten file HEAD headers, including encoding and executable mode, and requires all ten to be absent on denial. It derives the Git blob ID from the committed fixture bytes and verifies both GET responses against that ID, content and file mode. After the last push it configures project and group Asana integrations with random dummy keys, then checks anonymous access and reads the saved settings. The unknown slug is a negative control on the project PUT, so the five probes describe four registered routes. No external Asana account or Runner executable is needed. The client requests fixture cleanup on exit. Discard the isolated CE environment after the run.
 
 For the nonempty text entry, the [by-ref route](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/ci/job_artifacts.rb#L162) requests [content detection](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/helpers.rb#L1277-1291). [Workhorse](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/workhorse/internal/headers/content_headers.go#L70-80) serves this attachment as `application/octet-stream`. The job-ID route uses the filename extension. The hosted profile reports the by-ref media as one of `binary`, `plain_text`, `absent` or `other` for each side.
 

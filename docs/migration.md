@@ -552,6 +552,7 @@ jq -r .id tree/project/issues.ndjson | LC_ALL=C sort | sha256sum
 | `issue_notes`, `merge_request_notes`, `issue_state_events` | Source ID, or `null` if the export omits it |
 | `issue_links`, `merge_request_links` | `ISSUE:label:LABEL` or `ISSUE:milestone:MILESTONE` with source IDs |
 | `merge_request_approvals` | `MERGE_REQUEST:user:USER` with source IDs |
+| `merge_request_state_events` | Source event ID, or `null` for the standard CE export |
 | `releases` | Tag |
 | `release_links` | `TAG:asset:NAME` or `TAG:milestone:MILESTONE` |
 | `project_policies` | Field name in the project API |
@@ -930,18 +931,77 @@ rehearsal, with separate read-only SQL snapshots
 for the account transitions and the issue histories. It does not attest
 to a production write freeze.
 
-The [source-only MR check](../deploy/ce_review_history.py) uses the existing
-Developer in the first project. It waits for the first version, pushes a
-replacement commit with the same parent using an explicit Git lease, then
-waits for the second version. The administrator closes the MR and removes
-the source branch. Both users must still see both versions. The check matches
-the [regular diff inventory](../tools/e8/forward-reviews.sql), SHA triples,
-commit identities and patch bytes with CE REST. It checks the closing user
-and timestamp against the MR metrics separately from the manual closure event.
-Anonymous and blocked reads must fail. The separate `ce.review_source_only`
-report lists `closed_mr_inline_history` under `not_imported`. Neither head
-of this rewritten proposal survives in a project branch or tag. The GitCrab
-import and restore checkpoints below exclude this MR.
+The [source-only MR check](../deploy/ce_review_history.py) compares two
+proposals with the same project-local IID and distinct global IDs. The
+Developer pushes the first proposal in the first project. For the second,
+the Developer forks the second private project and pushes to the fork.
+The check verifies its parent, default branch and tip before cloning.
+The MR belongs to the upstream project, where both readers inspect it.
+
+For each MR the Developer rewrites the proposal with a Git lease. The
+administrator comments on the added line of the new version, the Developer
+replies and the administrator resolves the thread and closes the MR.
+After branch deletion, the default branch and tags must remain unchanged
+in both the upstream project and any fork.
+Compare the two versions with the [regular diff inventory](../tools/e8/forward-reviews.sql)
+and CE REST, including SHA triples, commit identities and patch bytes.
+Verify closure metrics independently of state events. Both readers open
+the original discussion address. Compare the order, authors, timestamps,
+text and resolver of both notes with SQL. Both readers must see ordinary
+notes in the private project. Reject internal notes and any resolution
+attributed to a push. For each note, require matching, nonempty original
+and current SQL position strings. These are opaque Ruby YAML values.
+The check uses CE REST to compare the line and SHA triple with the
+rewritten version. Anonymous and blocked readers must lose access to
+all six endpoints per MR.
+
+The `ce.review_source_only` record lists both histories, both resolved
+threads and all four notes under `not_imported`. No branch or tag
+retains the rewritten commits. The GitCrab import and restore counts
+exclude these histories.
+
+A separate third private project tests a supported case. CE creates
+`review-first` and `review-last` tags for the two commits while the
+source branch exists. The Git bundle includes only those tags and
+`main`. Before closing the MR, the reviewer approves the exact rewritten
+head. The check matches the SQL approval to the project, MR and final
+patch and compares the reviewer and timestamp with both CE readers.
+After source cleanup a fresh GitCrab cluster imports the repository,
+closed MR, both versions, resolved discussion, historical approval and
+the manual closure event. Both readers compare the closing account,
+event list and event detail against the private audit identity map.
+The event time and the closure metric keep their original timestamps.
+
+The CE 19.6.2 project export omits the state event ID, parent IDs and
+source MR ID. GitCrab keeps the MR and reports each such event as
+`unsupported` with reason `incomplete_provenance`. The metric alone
+cannot identify a verified event. A strict audit requires an explicit
+exception for the exact number of omitted events.
+
+To preserve one manual close of a same-project MR, supply a
+`resource_state_events` entry
+from the same snapshot as `metrics.latest_closed_by_id` and
+`metrics.latest_closed_at`. Keep the original `id`, `merge_request_id`,
+`user_id`, `created_at` and `state` (`closed`). The actor must match the
+metric. Supply explicit nulls for `issue_id`, `source_commit` and
+`source_merge_request_id`. Both `close_after_error_tracking_resolve` and
+`close_auto_resolve_prometheus_alert` must be false. Include its source ID under
+`merge_request_state_events` in the strict manifest. An older archive
+without this evidence leaves attribution unknown. An unchanged archive
+can receive the missing proof once. Conflicting evidence, multiple events
+and replays after local event deletion stop the import.
+
+The check uses the REST positions only when the original and current
+SQL position columns match. It rejects a missing version in the strict
+audit while the MR is still present. The author and reviewer read the
+versions, notes and approval again after replay, backup and restore,
+before any repairing write and after another replay. Both GitCrab
+approval endpoints must show the same reviewer and timestamp. Only the
+reviewer sees `user_has_approved: true`, and neither reader can approve
+the closed MR. The outsider must still get 404 and the deleted branch
+must stay absent. The `tagged_control`
+result covers only this same-project case. It does not establish that
+fork or unreferenced revisions can be migrated.
 
 The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
@@ -1089,19 +1149,28 @@ after the coordinator accepts the first nonempty trace upload. The
 Runner must retry the same bytes. An overlapping retry must resume
 from the coordinator's stored cursor. The driver checks the SHA-256
 of each accepted trace against the raw job log, including after restart.
-Each isolated loopback receiver must see one authenticated push.
+Each isolated loopback receiver must see one authenticated push to
+protected `main`, from the archived SHA to the new SHA. The checkout SHA
+and the only commit in the payload must both match the new SHA.
 
 On GitCrab a hook subscribes to job and pipeline events for the initial
 history import and the replay after the live push. It subscribes only to
 pushes during the live run. The server stops before each import. The
 driver checks that the queues stay empty, the archived job cannot retry,
-and the revoked CE runner token fails on GitCrab. After restart the job
-IDs, statuses, project and pipeline IDs, stages, tags, trace digests and
-artifact digests must match. The canceled untagged job must have no
-start time, Runner or Runner manager. The
-`archived_tag` report covers the single historical job. The top-level
-pipeline, job, delivery and trace recovery counts cover only the two new
-pushes. The converted inventory includes both pipelines and all four jobs.
+and CE rejects both the drained registration and the worker registration
+when revoked. GitCrab must reject both registrations after import and
+again after restart. The same push, hook and delivery records must survive
+replay and restart. The driver matches the pipeline's push receipt, project,
+branch and commit range to the stored delivery and reports only counts.
+The restart must also preserve the job IDs, statuses,
+project and pipeline IDs, stages, tags, trace digests and artifact digests.
+On CE, after conversion and after restart, both the job list and the owner's
+job detail must show the untagged job as canceled with no start time,
+Runner or Runner manager. The non-member must read their own profile and
+receive 404 for that job. The `archived_tag` report covers the single
+historical job. The top-level pipeline, job, delivery and trace recovery
+counts cover only the two new pushes. The converted inventory includes
+both pipelines and all four jobs.
 
 Use `python3 -B deploy/test-ce-ci-history.py` and
 `python3 -B deploy/test-ce-runner.py` for offline controls. They

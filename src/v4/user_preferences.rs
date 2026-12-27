@@ -1,13 +1,92 @@
+use super::input::{Input, WriteResult};
 use crate::{
     App,
-    access::{WebResult, internal, missing, profile_actor},
+    access::{WebResult, authenticated_v4, internal, lock_token, missing, profile_actor},
 };
-use axum::{Json, extract::State, http::HeaderMap};
-use serde_json::Value;
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+};
+use serde_json::{Map, Value, json};
 
 pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebResult<Json<Value>> {
     // CE's API::Users allows read_user on GET and HEAD, including preferences.
     let actor = profile_actor(&app.db, &headers).await?;
+    read(&app.db, &actor).await
+}
+
+pub(super) async fn update(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Input(mut params): Input<Map<String, Value>>,
+) -> WriteResult<Json<Value>> {
+    let (actor, digest) = authenticated_v4(&app.db, &headers).await?;
+    let mut flag = |name: &str| {
+        params
+            .remove(name)
+            .map(super::boolean)
+            .transpose()
+            .map_err(|_| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": format!("{name} is invalid")})),
+                )
+            })
+    };
+    let view = flag("view_diffs_file_by_file")?;
+    let space = flag("show_whitespace_in_diffs")?;
+    // Only the two diff flags are writable here. Reject mixed updates instead
+    // of acknowledging settings that would not be saved.
+    if !params.is_empty() || (view.is_none() && space.is_none()) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"Expected diff preferences"})),
+        )
+            .into());
+    }
+    let mut tx = app.db.begin().await.map_err(internal)?;
+    // Serialize the initial save for one account. A fresh statement after
+    // the lock sees a preference inserted by a concurrent request.
+    let id: i64 = sqlx::query_scalar(
+        "SELECT api_id FROM accounts WHERE username=$1 AND NOT blocked FOR UPDATE",
+    )
+    .bind(&actor)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    lock_token(&mut tx, &actor, &digest).await?;
+    // Only the INSERT branch allocates a preference id. Updates keep
+    // omitted fields and repeated values leave the row unchanged.
+    sqlx::query(
+        "MERGE INTO user_preferences AS prefs
+         USING (VALUES ($1::bigint,$2::boolean,$3::boolean)) AS desired(user_id,files,whitespace)
+            ON prefs.user_id=desired.user_id
+         WHEN MATCHED AND (
+              prefs.view_diffs_file_by_file<>desired.files OR
+              prefs.show_whitespace_in_diffs<>desired.whitespace
+         ) THEN UPDATE SET
+            view_diffs_file_by_file=coalesce(desired.files,prefs.view_diffs_file_by_file),
+            show_whitespace_in_diffs=coalesce(desired.whitespace,prefs.show_whitespace_in_diffs),
+            updated_at=statement_timestamp()
+         WHEN NOT MATCHED THEN INSERT
+            (user_id,created_at,updated_at,view_diffs_file_by_file,show_whitespace_in_diffs)
+         VALUES (desired.user_id,statement_timestamp(),statement_timestamp(),
+                 coalesce(desired.files,false),coalesce(desired.whitespace,true))",
+    )
+    .bind(id)
+    .bind(view)
+    .bind(space)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let saved = read(&mut *tx, &actor).await?;
+    tx.commit().await.map_err(internal)?;
+    Ok(saved)
+}
+
+async fn read<'a>(db: impl sqlx::PgExecutor<'a>, actor: &str) -> WebResult<Json<Value>> {
     // CE User#user_preference builds an unsaved preference when none exists.
     // Its id is null. A GET must neither allocate an id nor change settings.
     let prefs = sqlx::query_scalar::<_, Value>(
@@ -31,7 +110,7 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
          WHERE a.username=$1 AND NOT a.blocked",
     )
     .bind(actor)
-    .fetch_optional(&app.db)
+    .fetch_optional(db)
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;

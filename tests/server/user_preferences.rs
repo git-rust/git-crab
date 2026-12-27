@@ -101,3 +101,213 @@ fn self_preferences_read_unsaved_and_persisted_settings_without_writes() {
     assert_eq!(read(&base, &owner), control);
     assert_eq!(rows, state());
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn partial_diff_preferences_survive_another_sign_in() {
+    use super::{integration_commands::login, request};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let peer = auth_for(&db, "reader");
+    let read = |base: &str, user: &tempfile::NamedTempFile| api(base, PATH, user, "GET", None, 200);
+    let enter = |base: &str, jar_name: &str, expected: &Value| {
+        let jar = root.path().join(jar_name);
+        let jar = jar.to_str().unwrap();
+        login(&db, base, "reader", jar);
+        let (status, body) = request(base, PATH, &["--cookie", jar]);
+        assert_eq!(status, 200);
+        assert_eq!(&serde_json::from_str::<Value>(&body).unwrap(), expected);
+        let (status, _) = request(
+            base,
+            "/users/sign_out",
+            &[
+                "-X",
+                "POST",
+                "--cookie",
+                jar,
+                "--header",
+                &format!("Origin: {base}"),
+            ],
+        );
+        assert_eq!(status, 303);
+    };
+    let rows = || {
+        let sql = "SELECT a.username,p.id,p.user_id,p.xmin FROM user_preferences p
+                   JOIN accounts a ON p.user_id=a.api_id ORDER BY a.username";
+        checked(Command::new("psql").args([
+            "-XAtqw",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            db.dsn.as_str(),
+            "-c",
+            sql,
+        ]))
+    };
+    let sequence = || {
+        let sql = "SELECT last_value,is_called FROM user_preferences_id_seq";
+        checked(Command::new("psql").args([
+            "-XAtqw",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            db.dsn.as_str(),
+            "-c",
+            sql,
+        ]))
+    };
+    let (control, expected) = {
+        let (_app, base) = serve(db.forge(), root.path());
+        let me = |user: &tempfile::NamedTempFile| {
+            api(&base, "/api/v4/user", user, "GET", None, 200)["id"]
+                .as_i64()
+                .unwrap()
+        };
+        let mut control = defaults(me(&owner));
+        let mut expected = defaults(me(&peer));
+        assert_ne!(control["user_id"], expected["user_id"]);
+        assert_eq!(read(&base, &owner), control);
+        assert_eq!(read(&base, &peer), expected);
+        assert!(rows().is_empty());
+        let save = |who: &tempfile::NamedTempFile, state: &mut Value, field: &str, value: bool| {
+            let initial = state["id"].is_null();
+            let previous = sequence();
+            let saved = api(&base, PATH, who, "PUT", Some(json!({(field): value})), 200);
+            if initial {
+                assert_ne!(sequence(), previous);
+                assert!(saved["id"].as_i64().is_some_and(|id| id > 0));
+                state["id"] = saved["id"].clone();
+            } else {
+                assert_eq!(sequence(), previous);
+            }
+            state[field] = json!(value);
+            assert_eq!(saved, *state);
+            assert_eq!(read(&base, who), *state);
+        };
+        for value in [true, false] {
+            save(&owner, &mut control, "view_diffs_file_by_file", value);
+            assert_eq!(read(&base, &peer), expected);
+        }
+        for (field, value) in [
+            ("show_whitespace_in_diffs", false),
+            ("view_diffs_file_by_file", true),
+            ("view_diffs_file_by_file", false),
+        ] {
+            save(&peer, &mut expected, field, value);
+            assert_eq!(read(&base, &owner), control);
+        }
+        assert_ne!(control["id"], expected["id"]);
+        let previous = rows();
+        save(&peer, &mut expected, "view_diffs_file_by_file", false);
+        assert_eq!(previous, rows());
+        let stored = String::from_utf8(previous).unwrap();
+        let mut lines = stored.lines();
+        for (actor, user) in [("owner", &control), ("reader", &expected)] {
+            let relation = format!("{actor}|{}|{}|", user["id"], user["user_id"]);
+            assert!(lines.next().unwrap().starts_with(&relation));
+        }
+        assert!(lines.next().is_none());
+        enter(&base, "first.cookies", &expected);
+        (control, expected)
+    };
+    let (_app, base) = serve(db.forge(), root.path());
+    enter(&base, "second.cookies", &expected);
+    assert_eq!(read(&base, &owner), control);
+    assert_eq!(read(&base, &peer), expected);
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+async fn partial_diff_preference_validation_and_scopes_do_not_create_rows() {
+    use super::request;
+    use sqlx::{Connection, PgConnection};
+    use std::io::Write;
+    use tokio::time::{Duration, interval, timeout};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "admin");
+    let user = auth_for(&db, "ordinary");
+    checked(db.forge().args(["grant-instance-admin", "admin"]));
+    let (_app, base) = serve(db.forge(), root.path());
+    let id = api(&base, "/api/v4/user", &user, "GET", None, 200)["id"]
+        .as_i64()
+        .unwrap();
+    let settings = defaults(id);
+    assert_eq!(api(&base, PATH, &user, "GET", None, 200), settings);
+    let valid = json!({"show_whitespace_in_diffs":false});
+    let (status, _) = request(&base, PATH, &["-X", "PUT", "--json", &valid.to_string()]);
+    assert_eq!(status, 401);
+
+    let issue = |scope: &str| {
+        let issued = api(
+            &base,
+            &format!("/api/v4/users/{id}/personal_access_tokens"),
+            &admin,
+            "POST",
+            Some(json!({"name":format!("diff-{scope}"),"scopes":[scope]})),
+            201,
+        );
+        let mut header = tempfile::NamedTempFile::new().unwrap();
+        writeln!(
+            header,
+            "PRIVATE-TOKEN: {}",
+            issued["token"].as_str().unwrap()
+        )
+        .unwrap();
+        (header, issued["id"].as_i64().unwrap())
+    };
+    let (reader, _) = issue("read_api");
+    assert_eq!(api(&base, PATH, &reader, "GET", None, 200), settings);
+    api(&base, PATH, &reader, "PUT", Some(valid.clone()), 403);
+    for invalid in [
+        json!({}),
+        json!({"view_diffs_file_by_file": null}),
+        json!({"view_diffs_file_by_file": true, "show_whitespace_in_diffs": null}),
+        json!({"view_diffs_file_by_file": true, "show_whitespace_in_diffs": "invalid"}),
+        json!({"view_diffs_file_by_file": true, "user_id": 29}),
+    ] {
+        api(&base, PATH, &user, "PUT", Some(invalid), 400);
+        assert_eq!(api(&base, PATH, &user, "GET", None, 200), settings);
+    }
+    let (writer, token_id) = issue("api");
+    let saved = api(&base, PATH, &writer, "PUT", Some(valid), 200);
+    assert_eq!(saved["show_whitespace_in_diffs"], false);
+
+    // Let authentication finish, but hold the account until the admin has
+    // revoked the token. Wait for the actual lock conflict before revoking.
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut gate = conn.begin().await.unwrap();
+    sqlx::query("SELECT username FROM accounts WHERE api_id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
+    let url = base.clone();
+    let pending = tokio::task::spawn_blocking(move || {
+        let undo = json!({"show_whitespace_in_diffs":true});
+        api(&url, PATH, &writer, "PUT", Some(undo.clone()), 401);
+        (writer, undo)
+    });
+    timeout(Duration::from_secs(4), async {
+        let mut poll = interval(Duration::from_millis(10));
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted
+             AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+        )
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap()
+        {
+            poll.tick().await;
+        }
+    })
+    .await
+    .expect("preference update did not wait for the account");
+    let revoke = format!("/api/v4/personal_access_tokens/{token_id}");
+    api(&base, &revoke, &admin, "DELETE", None, 204);
+    gate.commit().await.unwrap();
+    let (writer, undo) = pending.await.unwrap();
+    api(&base, PATH, &writer, "PUT", Some(undo), 401);
+    assert_eq!(api(&base, PATH, &user, "GET", None, 200), saved);
+}

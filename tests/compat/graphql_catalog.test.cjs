@@ -365,7 +365,10 @@ test('live schema validation separates root signatures, 67 documents and zero br
       });
       return 'type ' + kind + ' { ' + fields.join(' ') + ' }';
     });
-    types.push('type ProjectPermissions { read: Boolean ' + (ce ? '' : 'generateDescription: Boolean') + ' }');
+    types.push('type ProjectPermissions { users: AutocompletedUser read: Boolean '
+      + (ce ? '' : 'generateDescription: Boolean') + ' }');
+    types.push('interface User { compositeIdentityEnforced: Boolean }');
+    types.push('type AutocompletedUser implements User { compositeIdentityEnforced: Boolean' + (ce ? '!' : '') + ' }');
     const schema = gql.buildSchema(types.join('\n'));
     const result = gql.graphqlSync({ schema, source, operationName: 'IntrospectionQuery' });
     assert.equal(result.errors, undefined);
@@ -387,6 +390,17 @@ test('live schema validation separates root signatures, 67 documents and zero br
   assert.ok(result.operations.every((op) => op.forge === 'valid' && op.ce !== 'invalid'));
   assert.throws(() => pairedSchemas(gql, docs.slice(1), ce, forge), /Incomplete/);
   assert.throws(() => pairedSchemas(gql, docs, forge, ce), /root inventory/);
+  const auto = docs.find((op) => op.name === 'workspaceAutocompleteUsersSearch');
+  const users = 'users { compositeIdentityEnforced ...UserIdentity }';
+  auto.query = `query { first: project { ${users} } second: project { ${users} } }
+    fragment UserIdentity on User { compositeIdentityEnforced }`;
+  const inspect = () => pairedSchemas(gql, docs, ce, forge).operations.find((op) => op.name === auto.name);
+  assert.deepEqual(inspect(), { name: auto.name, ce: 'invalid', forge: 'valid',
+    ce_reason: 'autocomplete_identity_nullability' });
+  auto.query = auto.query.replace('second: project', 'PRIVATE_UNKNOWN_FIELD second: project');
+  assert.deepEqual(inspect(), { name: auto.name, ce: 'invalid', forge: 'invalid' });
+  auto.query = `query { project { ${users} } } fragment UserIdentity on User { compositeIdentityEnforced }`;
+  assert.deepEqual(inspect(), { name: auto.name, ce: 'invalid', forge: 'valid' });
   docs[0].query = 'query { PRIVATE_UNKNOWN_FIELD }';
   const invalid = pairedSchemas(gql, docs, ce, forge).operations;
   assert.equal(invalid[0].ce, 'invalid');

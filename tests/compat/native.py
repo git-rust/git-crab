@@ -33,6 +33,8 @@ GENERIC_PACKAGE = "qa/specs/features/browser_ui/5_package/package_registry/gener
 MR_PUSH = "qa/specs/features/api/3_create/merge_request/push_options"
 WIKI_ROOT = "qa/specs/features/browser_ui/2_plan/project_wiki/"
 REPOSITORY_UI = "qa/specs/features/browser_ui/3_create/repository/"
+# Use RSpec's block source location (the opening 'do') for every line selector.
+# An interior line can run the example but cannot match its declaration metadata.
 SUITES = {
     "mr-create": (["qa/specs/features/browser_ui/3_create/merge_request/create_merge_request_spec.rb:22"], 1),
     "mr-create-metadata": (["qa/specs/features/browser_ui/3_create/merge_request/create_merge_request_spec.rb:45"], 1),
@@ -60,11 +62,11 @@ SUITES = {
     "file-variables": ([FILE_VARIABLE], 2),
     "directory-events": ([USERS, PUSH_EVENTS], 4),
     "issue-template": (["qa/specs/features/browser_ui/2_plan/issue/custom_issue_template_spec.rb"], 1),
-    "issue-create": ([f"{ISSUE_SPEC}:26"], 1),
+    "issue-create": ([f"{ISSUE_SPEC}:25"], 1),
     "issue-owner": (["qa/specs/features/browser_ui/9_tenant_scale/project/project_owner_permissions_spec.rb"], 4),
     "issue-all": ([ISSUE_SPEC], 4),
-    "issue-attachment": ([f"{ISSUE_SPEC}:80"], 1),
-    "issue-edit-close": ([f"{ISSUE_SPEC}:42", f"{ISSUE_SPEC}:65"], 2),
+    "issue-attachment": ([f"{ISSUE_SPEC}:79"], 1),
+    "issue-edit-close": ([f"{ISSUE_SPEC}:38", f"{ISSUE_SPEC}:61"], 2),
 }
 
 

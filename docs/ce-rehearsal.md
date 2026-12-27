@@ -87,9 +87,65 @@ The successful jobs recorded these GitCrab binary SHA-256 digests.
 - `a3e24f3a` — `3bd4be0210d6f6569db64fe79979c7db04b4e428a65d04d7a9b6fb18e7985530`
 - `15c89158` — `2465c721cb2b0dc3a689030949739fd311b5288ced06b73a6319f9e7c340ecf1`
 
+### Desktop and mobile comparison
+
+The [26 December browser run](https://github.com/git-rust/git-crab/actions/runs/52014322210/job/160823730618)
+compared CE 19.6.2 with GitCrab [ccfa51cc](https://github.com/git-rust/git-crab/commit/ccfa51cc959fc0e7152985af9d368c5df261e6c4).
+All eight navigation checks matched. Both viewports reached the same source file,
+issue drawer, merge request and repository tree, including the sign-out check.
+The visual check failed. None of the 26 screenshot pairs matched exactly.
+
+The CE issue page failed its own shell check at both sizes. Verify the reference
+page before attributing those two differences to GitCrab. The other 24 pairs
+rendered on both sides. These selected pages show the percentage of pixels
+where at least one RGB channel differed by more than 16.
+
+| Page | 1440 × 900 | 390 × 844 |
+| --- | ---: | ---: |
+| Profile | 5.837% | 15.221% |
+| Project overview | 1.451% | 8.821% |
+| README | 2.419% | 5.264% |
+| Merge request | 1.695% | 0.848% |
+
+The mobile profile had the largest difference. The percentages help prioritize
+investigation in [#20](https://github.com/git-rust/git-crab/issues/20).
+The [comparison](../deploy/ce_visual.py) requires an exact match.
+This run used fresh stores and does not cover migration or recovery.
+GitCrab binary SHA-256 was `ce56b98c3d8786d9fa1587a5b3746b9f1751a5ce3d328c11e58cb0bf19755ac6`.
+
 ### README preview
 
 The [isolated README comparison](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657208959) passed on `c783f17`. The [E8 notes](../tools/e8/exchange.md#readme-preview) record the role-specific assertions. The separate diff job failed during completion on CE and remains open under [#46](https://github.com/git-rust/git-crab/issues/46).
+
+### Paired profiles on 26 December
+
+Five of six jobs passed in [run 52019481597](https://github.com/git-rust/git-crab/actions/runs/52019481597).
+Each job compared GitLab FOSS CE 19.6.2 (`1d622aeef06`) with
+[GitCrab `999b3542`](https://github.com/git-rust/git-crab/commit/999b35422ac88e0462e58d0756767eac670c1443)
+on fresh data. All six reported the same GitCrab binary SHA-256,
+`720896384fa70f165451bab52a273ac15de360107844198a7a9337035f34fdee`.
+
+| Profile | Result on this build |
+| --- | --- |
+| [REST dispatch](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253516) | All five probes matched across four registered routes. The unknown integration slug was a negative control. |
+| [Git LFS](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253559) | With `git-lfs/3.8.1`, the HTTP transfer, role, lock and revocation scenario passed once per side. SSH was outside this profile. |
+| [Rebase](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253316) | Passed. See the [rebase checklist](compatibility.md#merge-request-rebase). |
+| [README](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253546) | Both sides passed five shared summary checks and seven browser checks. GitCrab also passed its activity check. |
+| [Diff](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253611) | Both sides passed diff readiness and the changed and unchanged blob checks once. |
+| [GraphQL](https://github.com/git-rust/git-crab/actions/runs/52019481597/job/160840253613) | Failed. Both sides completed 136 requests. In static validation, 66 of 67 documents passed against both live schemas. Only GitCrab accepted `workspaceAutocompleteUsersSearch`. Of 953 CE root signatures, 32 matched, 80 differed and 841 were missing. |
+
+The GraphQL response comparison found 133 matches and two known CE missing-field
+responses. The remaining pair differed for the owner's `workItemNotesByIid`
+request. The run did not establish the cause.
+
+The [REST client](https://github.com/git-rust/git-crab/blob/999b35422ac88e0462e58d0756767eac670c1443/tests/compat/route_observations.py)
+verified project and group Asana updates, a raw job artifact on a branch containing a slash
+and file HEAD with eight metadata headers. It checked denials and read back stored data.
+The [catalog](../tests/compat/README.md#rest-dispatch-and-paired-evidence) recorded
+4 verified, 0 divergent, 0 unsupported and 1,540 untested routes.
+The separate count of 656 matching signatures measures route shape.
+The paired observations had SHA-256 `be1c4d3f270fabb764eba605c50ce5be3e659390f88f6205cd367cbd70feefe5`.
+These jobs did not exercise database exchange, post-restore writes or rollback.
 
 ## Evidence still required
 

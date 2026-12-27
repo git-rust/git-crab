@@ -600,6 +600,23 @@ fn preflight(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
         .context("missing conversion verdict")?;
     ensure!(direct || converted, "blocked");
     ensure!(direct != converted, "ambiguous transfer mode");
+    let meta = &input["environment"];
+    let resume = &input["exchange"]["resume"];
+    ensure!(
+        digest(&meta["forge"]["revision"], 40)
+            && digest(&meta["forge"]["sha256"], 64)
+            && resume["forge_revision"] == meta["forge"]["revision"]
+            && resume["forge_sha256"] == meta["forge"]["sha256"],
+        "round B used a different or unverified Forge build"
+    );
+    // Older converted reports may omit both driver revisions.
+    if direct || meta.get("driver_revision").is_some() || resume.get("driver_revision").is_some() {
+        ensure!(
+            digest(&meta["driver_revision"], 40)
+                && resume["driver_revision"] == meta["driver_revision"],
+            "round B used a different or unverified driver revision"
+        );
+    }
     let proof = &transfer["proof"];
     let a = &input["rounds"]["A"]["state"];
     let source = &a[src]["origin"];
@@ -618,6 +635,35 @@ fn preflight(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
         "incomplete source manifest"
     );
     let copy = &transfer["direct"];
+    if direct {
+        ensure!(
+            copy.get("compatible").is_none_or(|value| value == true)
+                && !matches!(
+                    copy["startup"].as_str(),
+                    Some("blocked before SQLx migration" | "blocked before Rails boot")
+                )
+                && ["error", "sqlstate"]
+                    .iter()
+                    .all(|&key| copy[key].is_null() || copy[key] == ""),
+            "direct success conflicts with startup diagnostics"
+        );
+        ensure!(
+            proof["projects"] == a[src]["projects"]
+                && ["id", "iid", "project_id"]
+                    .iter()
+                    .all(|&key| proof["marker"][key] == a[src]["marker"][key]),
+            "missing or changed project or marker IDs before direct replay"
+        );
+        let ids = &a[src]["namespace_ids"];
+        ensure!(
+            ["owner", "pending_group"]
+                .iter()
+                .all(|&key| ids[key].as_i64().is_some_and(|id| id > 0))
+                && ids["owner"] != ids["pending_group"]
+                && proof["namespace_ids"] == *ids,
+            "missing or changed namespace IDs before direct replay"
+        );
+    }
     let hash = &copy["source_sha256"];
     ensure!(
         copy["projects"] == 4
@@ -625,6 +671,13 @@ fn preflight(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
             && copy["restore"] == "passed"
             && copy["origins"] == json!([source]),
         "unverified SQL copy or incorrect origin"
+    );
+    let other = &input["exchange"][format!("{dst}_to_{src}")]["direct"]["source_sha256"];
+    ensure!(
+        hash.as_str()
+            .zip(other.as_str())
+            .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b)),
+        "one SQL dump cannot verify both origins"
     );
     if converted {
         let report = &transfer["converted"];
@@ -665,6 +718,10 @@ fn transfer(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
     );
     // A direct restore has no converter to remap the source IDs.
     if mode == "direct" {
+        ensure!(
+            a[src]["namespace_ids"] == b[dst]["namespace_ids"],
+            "direct replay changed the owner or pending group namespace ID"
+        );
         ensure!(
             a[src]["projects"] == b[dst]["projects"]
                 && a[src]["work_item"] == b[dst]["work_item"]
@@ -1013,12 +1070,6 @@ fn evaluate(input: &Value) -> Value {
         }
     }
     if !input["rounds"]["B"].is_null() {
-        let resume = &input["exchange"]["resume"];
-        if resume["forge_sha256"] != meta["forge"]["sha256"]
-            || resume["forge_revision"] != meta["forge"]["revision"]
-        {
-            failures.push("round B used a different or unverified Forge build".into());
-        }
         for (src, dst) in TRANSFERS {
             let path = &input["exchange"][format!("{src}_to_{dst}")]["converted"];
             if path["passed"] == true && path["single_checkpoint"] != true {
@@ -1231,7 +1282,7 @@ mod tests {
         }
         r["raw"] = json!({"ce":rows,"forge":rows});
         let mut input = json!({"rounds":{"A":r,"B":r},"run_id":"synthetic","error":"",
-            "environment":{
+            "environment":{"driver_revision":"c".repeat(40),
                 "ce":{"version":"19.6.2","revision":"1d622aeef067af01274e9569ac3760c8c15c7e1d","image":"sha256:f0e3d703314267518b87f9b46d8065c51e4023d7769f255c1471d16a15922831"},
                 "forge":{"revision":revision,"sha256":build,"require_ce_assets":true},
                 "clients":{"git":"test","chromium":"test","registry":"v4.43.0-gitlab","node":"test","runner":"19.6.0",
@@ -1245,9 +1296,14 @@ mod tests {
         input["exchange"]["resume"] = json!({"attempt":"b".repeat(32),"reads_verified_ms":1900,
             "writes_verified_ms":2100,"conversion_and_restart_ms":620,
             "forge_sha256":build,
-            "forge_revision":revision});
+            "forge_revision":revision,"driver_revision":"c".repeat(40)});
         for (src, dst) in TRANSFERS {
             input["rounds"]["A"]["state"][src]["origin"] = json!(src);
+            let namespaces = if src == "ce" {
+                json!({"owner": 11, "pending_group": 4_294_967_301_i64})
+            } else {
+                json!({"owner": 23, "pending_group": 42})
+            };
             let b = &mut input["rounds"]["B"]["state"][dst];
             b["origin"] = json!(src);
             b["new_deleted_iid"] = json!(4);
@@ -1261,6 +1317,7 @@ mod tests {
             b["git"]["refs"] = json!("e".repeat(64));
             for (key, side) in [("A", src), ("B", dst)] {
                 let state = &mut input["rounds"][key]["state"][side];
+                state["namespace_ids"] = namespaces.clone();
                 let tag = state["registry"]["tag"].clone();
                 let refs = state["git"]["refs"].clone();
                 let sha = state["ci"]["sha"].clone();
@@ -1353,11 +1410,14 @@ mod tests {
                 extras["standalone_access"]["manifestRequiresAuth"] = json!(true);
                 extras["standalone_access"]["manifestTag"] = tag;
             }
+            let source = &input["rounds"]["A"]["state"][src];
+            let dump = (if src == "ce" { "a" } else { "b" }).repeat(64);
             input["exchange"][format!("{src}_to_{dst}")] = json!({
-                "direct":{"projects":4,"passed":true,"restore":"passed","origins":[src],"source_sha256":"a".repeat(64)},
-                "converted":{"passed":false,"complete":true,"single_checkpoint":true,"version":1,"origin":src,"source_sha256":"a".repeat(64),
+                "direct":{"projects":4,"passed":true,"restore":"passed","origins":[src],"source_sha256":dump},
+                "converted":{"passed":false,"complete":true,"single_checkpoint":true,"version":1,"origin":src,"source_sha256":dump,
                     "checks":STORES.map(|s|(s, true)).into_iter().collect::<std::collections::BTreeMap<_,_>>()},
-                "proof":{"observed":src,"expected":src,"manifest_equal":true,
+                "proof":{"observed":src,"expected":src,"manifest_equal":true,"namespace_ids":namespaces,
+                "projects":source["projects"],"marker":{"id":12,"iid":2,"project_id":4},
                 "reads":READS.map(|s|(s, true)).into_iter().collect::<std::collections::BTreeMap<_,_>>(),
                 "client_verified":true,
                 "original_isolated":true,"restarted":true}});
@@ -1449,6 +1509,8 @@ mod tests {
             "/ce_to_forge/converted/source_sha256",
             "/ce_to_forge/direct/origins",
             "/forge_to_ce/proof/client_verified",
+            "/forge_to_ce/proof/projects",
+            "/forge_to_ce/proof/marker",
             "/forge_to_ce/proof/reads/ci_settings",
             "/ce_to_forge/proof/reads/ci_settings",
             "/ce_to_forge/proof/reads/ci_schedules",
@@ -1574,6 +1636,95 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_schema_probe_is_not_a_direct_start() {
+        let mut input = fixture();
+        input["rounds"]["B"] = Value::Null;
+        for (src, dst) in TRANSFERS {
+            let name = format!("{src}_to_{dst}");
+            input["exchange"][&name]["direct"]["compatible"] = json!(true);
+            assert_eq!(admission(&input)["passed"], true, "{dst}");
+            let startup = if src == "ce" {
+                "blocked before SQLx migration"
+            } else {
+                "blocked before Rails boot"
+            };
+            for (key, value) in [
+                ("compatible", json!(false)),
+                ("startup", json!(startup)),
+                ("error", json!("incompatible schema")),
+                ("sqlstate", json!("42P07")),
+            ] {
+                let mut changed = input.clone();
+                changed["exchange"][&name]["direct"][key] = value;
+                assert_eq!(admission(&changed)["passed"], false, "{dst}/{key}");
+            }
+            // Conversion reuses a verified dump after the diagnostic startup failure.
+            let path = &mut input["exchange"][&name];
+            path["direct"]["passed"] = json!(false);
+            path["direct"]["compatible"] = json!(false);
+            path["direct"]["startup"] = json!(startup);
+            path["direct"]["error"] = json!("incompatible schema");
+            path["converted"]["passed"] = json!(true);
+        }
+        assert_eq!(admission(&input)["passed"], true);
+    }
+
+    #[test]
+    fn admission_requires_two_distinct_sql_dumps() {
+        let mut input = fixture();
+        input["rounds"]["B"] = Value::Null;
+        for hash in ["a".repeat(64), "A".repeat(64)] {
+            input["exchange"]["forge_to_ce"]["direct"]["source_sha256"] = json!(hash);
+            assert_eq!(admission(&input)["passed"], false);
+        }
+    }
+
+    #[test]
+    fn replay_rejects_build_changes_before_any_write() {
+        let mut input = fixture();
+        input["rounds"]["B"] = Value::Null;
+        // A pinned server may be older than the driver used in both rounds.
+        assert_eq!(admission(&input)["passed"], true);
+        for (key, len) in [
+            ("forge_revision", 40),
+            ("forge_sha256", 64),
+            ("driver_revision", 40),
+        ] {
+            for value in [json!("d".repeat(len)), Value::Null] {
+                let mut changed = input.clone();
+                changed["exchange"]["resume"][key] = value;
+                assert_eq!(admission(&changed)["passed"], false, "{key}");
+            }
+        }
+        let env = input["environment"].as_object_mut().unwrap();
+        env.remove("driver_revision");
+        let resume = input["exchange"]["resume"].as_object_mut().unwrap();
+        resume.remove("driver_revision");
+        assert_eq!(admission(&input)["passed"], false);
+        for (src, dst) in TRANSFERS {
+            let path = &mut input["exchange"][format!("{src}_to_{dst}")];
+            path["direct"]["passed"] = json!(false);
+            path["converted"]["passed"] = json!(true);
+        }
+        assert_eq!(admission(&input)["passed"], true);
+        for key in ["forge_revision", "driver_revision"] {
+            let mut changed = input.clone();
+            changed["exchange"]["resume"][key] = json!("d".repeat(40));
+            assert_eq!(admission(&changed)["passed"], false, "{key}");
+        }
+    }
+
+    #[test]
+    fn changed_driver_cannot_certify_the_second_round() {
+        let mut input = fixture();
+        input["exchange"]["resume"]["driver_revision"] = json!("d".repeat(40));
+        let result = evaluate(&input);
+        assert!(result["recovery"]["interval"].is_null());
+        assert_eq!(result["transfer_modes"]["ce_to_forge"], "blocked");
+        assert_eq!(result["transfer_modes"]["forge_to_ce"], "blocked");
+    }
+
+    #[test]
     fn supplemental_recovery_and_mixed_builds_are_diagnostic_only() {
         let mut input = fixture();
         input["exchange"]["resume"]["forge_sha256"] = json!("f".repeat(64));
@@ -1659,6 +1810,32 @@ mod tests {
     }
 
     #[test]
+    fn direct_replay_checks_restored_projects_and_marker_before_writes() {
+        let mut input = fixture();
+        input["rounds"]["B"] = Value::Null;
+        assert_eq!(admission(&input)["passed"], true);
+        for (src, dst) in TRANSFERS {
+            for pointer in [
+                "/projects/git",
+                "/projects/registry",
+                "/projects/ci",
+                "/projects/ui",
+                "/marker/id",
+                "/marker/iid",
+                "/marker/project_id",
+            ] {
+                let mut changed = input.clone();
+                let proof = &mut changed["exchange"][format!("{src}_to_{dst}")]["proof"];
+                *proof.pointer_mut(pointer).unwrap() = json!(101);
+                if pointer == "/projects/ui" {
+                    proof["marker"]["project_id"] = json!(101);
+                }
+                assert_eq!(admission(&changed)["passed"], false, "{dst}{pointer}");
+            }
+        }
+    }
+
+    #[test]
     fn direct_exchange_preserves_source_project_and_issue_ids() {
         let input = fixture();
         for (src, dst) in TRANSFERS {
@@ -1685,15 +1862,54 @@ mod tests {
     }
 
     #[test]
+    fn direct_exchange_checks_namespaces_before_writes_and_after_replay() {
+        let input = fixture();
+        for (src, dst) in TRANSFERS {
+            let name = format!("{src}_to_{dst}");
+            assert_eq!(transfer(&input, src, dst).unwrap(), "direct");
+            for key in ["owner", "pending_group"] {
+                let mut changed = input.clone();
+                changed["exchange"][&name]["proof"]["namespace_ids"][key] = json!(101);
+                assert!(preflight(&changed, src, dst).is_err(), "{dst} before {key}");
+                let mut changed = input.clone();
+                changed["rounds"]["B"]["state"][dst]["namespace_ids"][key] = json!(101);
+                assert!(transfer(&changed, src, dst).is_err(), "{dst} after {key}");
+            }
+            for invalid in [
+                Value::Null,
+                json!({"owner": 1}),
+                json!({"owner": 1, "pending_group": 1}),
+                json!({"owner": 0, "pending_group": 2}),
+                json!({"owner": 1, "pending_group": "2"}),
+            ] {
+                let mut changed = input.clone();
+                changed["rounds"]["A"]["state"][src]["namespace_ids"] = invalid.clone();
+                changed["exchange"][&name]["proof"]["namespace_ids"] = invalid;
+                assert!(preflight(&changed, src, dst).is_err(), "{dst}");
+            }
+        }
+    }
+
+    #[test]
     fn conversion_can_remap_global_ids() {
         let mut input = fixture();
         let path = &mut input["exchange"]["forge_to_ce"];
         path["direct"]["passed"] = json!(false);
         path["converted"]["passed"] = json!(true);
+        path["proof"]["projects"]["ui"] = json!(42);
+        path["proof"]["marker"]["project_id"] = json!(42);
+        path["proof"]["marker"]["id"] = json!(73);
         let target = &mut input["rounds"]["B"]["state"]["ce"];
         target["projects"]["ui"] = json!(42);
         target["marker"]["project_id"] = json!(42);
         target["marker"]["id"] = json!(73);
+        target["namespace_ids"] = json!({"owner": 12, "pending_group": 88});
+        assert_eq!(transfer(&input, "forge", "ce").unwrap(), "converted");
+        input["rounds"]["A"]["state"]["forge"]["namespace_ids"] = Value::Null;
+        input["rounds"]["B"]["state"]["ce"]["namespace_ids"] = Value::Null;
+        input["exchange"]["forge_to_ce"]["proof"]["namespace_ids"] = Value::Null;
+        input["exchange"]["forge_to_ce"]["proof"]["projects"] = Value::Null;
+        input["exchange"]["forge_to_ce"]["proof"]["marker"] = Value::Null;
         assert_eq!(transfer(&input, "forge", "ce").unwrap(), "converted");
     }
 

@@ -254,7 +254,7 @@ fn empty_project_readme_is_explicit_null_for_code_readers() {
             check(&api(base, &path, reader, "GET", None, 200));
             check(&api(base, &path, owner, "GET", None, 200));
 
-            // A Guest can still see the project, but not repository metadata.
+            // A Guest sees repository state on a full response, without a README URL.
             api(
                 base,
                 &format!("{path}/members/{}", peer["id"]),
@@ -265,6 +265,143 @@ fn empty_project_readme_is_explicit_null_for_code_readers() {
             );
             let guest = api(base, &path, reader, "GET", None, 200);
             assert!(guest.get("readme_url").is_none());
+            assert!(guest.get("default_branch").is_none());
+            assert_eq!(guest["empty_repo"], true);
         },
     );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn populated_project_readme_agrees_by_id_path_and_list() {
+    super::paired::with_project(
+        json!({"visibility":"private","initialize_with_readme":true,"default_branch":"main",
+               "auto_devops_enabled":false,"builds_access_level":"disabled"}),
+        |base, owner, reader, project| {
+            let full = project["path_with_namespace"].as_str().unwrap();
+            let slug = project["path"].as_str().unwrap();
+            let id = format!("/api/v4/projects/{}", project["id"]);
+            let path = format!("/api/v4/projects/{}", full.replace('/', "%2F"));
+            api(base, &id, reader, "GET", None, 404);
+            let peer = api(base, "/api/v4/user", reader, "GET", None, 200);
+            api(
+                base,
+                &format!("{id}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":peer["id"],"access_level":20})),
+                201,
+            );
+            let expected = format!("/{full}/-/blob/main/README.md");
+            for actor in [owner, reader] {
+                let simple = api(
+                    base,
+                    &format!("/api/v4/projects?search={slug}&simple=true"),
+                    actor,
+                    "GET",
+                    None,
+                    200,
+                );
+                let found = |list: &serde_json::Value| {
+                    let rows = list.as_array().unwrap();
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0]["id"], project["id"]);
+                    rows[0].clone()
+                };
+                let expected_url = found(&simple)["readme_url"].clone();
+                assert_eq!(
+                    url::Url::parse(expected_url.as_str().unwrap())
+                        .unwrap()
+                        .path(),
+                    expected
+                );
+                let list = api(
+                    base,
+                    &format!("/api/v4/projects?search={slug}"),
+                    actor,
+                    "GET",
+                    None,
+                    200,
+                );
+                for detail in [
+                    api(base, &id, actor, "GET", None, 200),
+                    api(base, &path, actor, "GET", None, 200),
+                    found(&list),
+                ] {
+                    assert_eq!(detail["id"], project["id"]);
+                    assert_eq!(detail["readme_url"], expected_url);
+                }
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
+fn readme_cache_tracks_branch_changes_deletions_and_lost_code_access() {
+    use super::{Api, GitAccount};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let owner = Api::new(&base, &owner);
+    let reader = Api::new(&base, &reader);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"guide","visibility":"private","initialize_with_readme":true,"default_branch":"main"}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let peer = reader.get("/api/v4/user")["id"].clone();
+    owner.post(
+        &format!("{scope}/members"),
+        json!({"user_id":peer,"access_level":20}),
+    );
+    let rows = || {
+        let listed = |suffix: &str| {
+            let list = reader.get(&format!("/api/v4/projects?search=guide{suffix}"));
+            assert_eq!(list[0]["id"], project["id"]);
+            list[0].clone()
+        };
+        [reader.get(&scope), listed(""), listed("&simple=true")]
+    };
+    let check = |branch: &str| {
+        let expected = format!("{base}/owner/guide/-/blob/{branch}/README.md");
+        for row in rows() {
+            assert_eq!(row["readme_url"], expected);
+        }
+    };
+    check("main");
+    // Same commit, different branch. Only the file name can be reused.
+    owner.post(
+        &format!("{scope}/repository/branches"),
+        json!({"branch":"docs","ref":"main"}),
+    );
+    owner.put(&scope, json!({"default_branch":"docs"}));
+    check("docs");
+    owner.expect(
+        "DELETE",
+        &format!("{scope}/repository/files/README.md"),
+        Some(json!({"branch":"docs","commit_message":"Remove guide"})),
+        204,
+    );
+    for row in rows() {
+        assert_eq!(row.get("readme_url"), Some(&json!(null)));
+    }
+    owner.put(&scope, json!({"default_branch":"main"}));
+    check("main");
+    owner.put(
+        &format!("{scope}/members/{peer}"),
+        json!({"access_level":10}),
+    );
+    let [detail, listed, simple] = rows();
+    for row in [&detail, &listed, &simple] {
+        assert!(row.get("readme_url").is_none());
+        assert!(row.get("default_branch").is_none());
+    }
+    assert_eq!(detail["empty_repo"], false);
+    assert_eq!(listed["empty_repo"], false);
+    assert!(simple.get("empty_repo").is_none());
+    assert!(owner.get(&scope)["readme_url"].is_string());
 }

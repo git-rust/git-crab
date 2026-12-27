@@ -18,7 +18,10 @@ def sampled_services(side):
     services = {name: dict.fromkeys(c.COUNTERS, size) for name in names}
     for values in services.values():
         values.update(mean_pss_bytes=size * 1024, peak_pss_bytes=size * 1024)
-    services["proxy"].update(tcp_rx_bytes=100 * 65536, tcp_tx_bytes=100 * 65536)
+    images = sum(66600 + i for i in range(100))
+    for key in ("tcp_rx_bytes", "tcp_tx_bytes"):
+        services["proxy"][key] = 100 * 65536 + images
+        services["registry"][key] = images
     return {"elapsed_ms": 60010, "samples": 61, "clock_ticks_per_second": 100, "services": services,
             "periodic_ms": 60000, "periodic_offsets_ms": list(range(0, 60000, 1000)),
             "total": {key: sum(row[key] for row in services.values()) for key in c.COUNTERS}}
@@ -93,11 +96,14 @@ def ci_input(report):
 
 def client_input(report):
     source = ci_input(report)
+    for label in "AB":
+        source["rounds"][label]["resources"] = report["rounds"][label]["resources"]
     for label, side, stage in product("AB", c.SIDES, ("warm", "load")):
         rows = source["rounds"][label]["raw"][side][stage]
         count = 2 if stage == "warm" else 100
-        rows[:0] = [{"op": op, "bytes": 65536} for _ in range(count)
-                    for op in ("registry.generic.publish", "registry.generic.download")]
+        rows[:0] = [{"op": op, "bytes": size} for i in range(count)
+                    for op, size in (("registry.generic.publish", 65536), ("registry.generic.download", 65536),
+                                     ("registry.oci.push", 66600 + i), ("registry.oci.pull", 66600 + i))]
     return source
 
 
@@ -107,6 +113,22 @@ class Capacity(unittest.TestCase):
 
     def evaluate(self):
         return c.assess(self.report, self.record, "e" * 64)
+
+    def test_profile_preserves_integer_types_and_accepts_browser_affinity(self):
+        profile = self.report["environment"]["profile"]
+        profile["concurrency"] = {"other": 1, "api": [1, 4]}
+        for ui in ({"affinity": "inherited", "nice_adjustment": 0},
+                   {"affinity": "per_client", "cpus": [0, 1], "nice_adjustment": 10}):
+            profile["ui_clients"] = ui
+            self.assertEqual(self.evaluate()["status"], "within_profile")
+        for changed in ({"concurrency": {"other": True, "api": [1, 4]}},
+                        {"concurrency": {"other": 1, "api": [True, 4]}},
+                        {"concurrency": {"other": 1, "api": [1.0, 4.0]}},
+                        {"git": profile["git"] | {"commits": 64.0}}, {"projects": 4.0}):
+            with self.subTest(changed=changed), patch.dict(profile, changed), self.assertRaisesRegex(
+                ValueError, "different workload"
+            ):
+                self.evaluate()
 
     @patch("capacity.subprocess.run")
     def test_recomputes_frozen_input_and_refuses_replaced_bytes_or_report(self, runner):
@@ -169,6 +191,13 @@ class Capacity(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.evaluate()
 
+    def test_one_sql_dump_cannot_prove_both_origins(self):
+        manifests = self.report["recovery"]["verified_manifest_sql_sha256"]
+        manifests["forge_to_ce"] = manifests["ce_to_forge"]
+        self.report["exchange"]["forge_to_ce"]["direct"]["source_sha256"] = manifests["ce_to_forge"]
+        with self.assertRaisesRegex(ValueError, "same SQL dump"):
+            self.evaluate()
+
     def test_each_generic_package_has_the_profile_payload(self):
         data = client_input(self.report)
         for label, side, stage in product("AB", c.SIDES, ("warm", "load")):
@@ -178,9 +207,55 @@ class Capacity(unittest.TestCase):
                     row["bytes"] = size
                     with self.subTest(label=label, side=side, stage=stage, op=row["op"], size=size):
                         with self.assertRaisesRegex(ValueError, "generic package"):
-                            c.check_generic_packages(data)
+                            c.check_registry(data)
                 row["bytes"] = 65536
-        c.check_generic_packages(data)
+        c.check_registry(data)
+
+    def test_oci_push_and_pull_must_match_even_when_both_sides_agree(self):
+        for label, stage in product("AB", ("warm", "load")):
+            data = client_input(self.report)
+            for side in c.SIDES:
+                # Break only the first pull. The paired servers still report identical series.
+                data["rounds"][label]["raw"][side][stage][3]["bytes"] -= 1
+            with self.subTest(label=label, stage=stage), self.assertRaisesRegex(ValueError, "OCI"):
+                c.check_registry(data)
+
+    def test_each_oci_image_needs_two_ordered_byte_counts_on_both_sides(self):
+        for invalid in ("missing", "reversed", "different", None, True, 0, -1, 66600.0):
+            data = client_input(self.report)
+            rows = data["rounds"]["B"]["raw"]["forge"]["warm"]
+            if invalid == "missing":
+                del rows[2:4]
+            elif invalid == "reversed":
+                rows[2], rows[3] = rows[3], rows[2]
+            elif invalid == "different":
+                rows[2]["bytes"] = rows[3]["bytes"] = 66601
+            else:
+                for side in c.SIDES:
+                    pair = data["rounds"]["B"]["raw"][side]["warm"][2:4]
+                    pair[0]["bytes"] = pair[1]["bytes"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "OCI"):
+                c.check_registry(data)
+
+    def test_load_counters_include_the_exact_image_bytes_on_each_network_hop(self):
+        source = client_input(self.report)
+        c.check_registry(source)
+        for label, side, service, key in product("AB", c.SIDES, ("registry", "proxy"), ("tcp_rx_bytes", "tcp_tx_bytes")):
+            row = source["rounds"][label]["resources"]["load"][side]
+            # Keep the service sum correct. A byte on another service cannot replace the missing transfer.
+            row["services"][service][key] -= 1
+            row["services"]["runner"][key] += 1
+            with self.subTest(label=label, side=side, service=service, key=key):
+                with self.assertRaisesRegex(ValueError, service):
+                    c.check_registry(source)
+            row["services"][service][key] += 1
+            row["services"]["runner"][key] -= 1
+        # A larger tag on both sides raises the minimum without changing the configured workload.
+        for side in c.SIDES:
+            for image in source["rounds"]["B"]["raw"][side]["load"][2:4]:
+                image["bytes"] += 1
+        with self.assertRaises(ValueError):
+            c.check_registry(source)
 
     def test_raw_ci_samples_must_include_both_queue_times(self):
         for label in "AB":
@@ -225,6 +300,19 @@ class Capacity(unittest.TestCase):
                 c.check_queues(data, self.report)
         row["bytes"] = size
         c.check_queues(data, self.report)
+
+    def test_sequential_job_queues_fit_inside_the_measured_pipeline(self):
+        data = ci_input(self.report)
+        row = data["rounds"]["B"]["raw"]["forge"]["load"][-1]
+        queue = self.report["rounds"]["B"]["load"]["forge"]["ci.pipeline"]["queue_ms"]
+        # One outlier changes p99 but leaves the timed p95 unchanged.
+        row.update(producer_queue_ms=4, consumer_queue_ms=4, queue_ms=8)
+        queue["p99_ms"] = 8
+        c.check_queues(data, self.report)
+        row.update(producer_queue_ms=4.001, queue_ms=8.001)
+        queue["p99_ms"] = 8.001
+        with self.assertRaisesRegex(ValueError, "queue exceeds pipeline"):
+            c.check_queues(data, self.report)
 
     def test_raw_queue_nearest_rank_per_side_and_round(self):
         data = ci_input(self.report)
@@ -302,6 +390,23 @@ class Capacity(unittest.TestCase):
                             self.evaluate()
                     else:
                         self.assertEqual(self.evaluate()["status"], "within_profile")
+
+    def test_one_pss_peak_must_fit_the_sum_of_all_samples(self):
+        row = self.report["rounds"]["B"]["resources"]["load"]["ce"]
+        runner = row["services"]["runner"]
+        # A single nonzero sample. E7 truncates the average to whole bytes.
+        original = runner["peak_pss_bytes"]
+        peak = original * row["samples"] + 1024
+        runner["peak_pss_bytes"] = peak
+        runner["mean_pss_bytes"] = peak // row["samples"]
+        row["total"]["peak_pss_bytes"] += peak - original
+        row["total"]["mean_pss_bytes"] += runner["mean_pss_bytes"] - original
+        self.assertEqual(self.evaluate()["status"], "within_profile")
+        # Raising both peaks preserves their relationship but violates the mean.
+        runner["peak_pss_bytes"] += 1024
+        row["total"]["peak_pss_bytes"] += 1024
+        with self.assertRaises(ValueError):
+            self.evaluate()
 
     def test_sampler_rounding_and_nonconcurrent_peaks(self):
         pair = self.report["rounds"]["A"]["resources"]["idle"]

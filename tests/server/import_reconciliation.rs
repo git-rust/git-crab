@@ -324,6 +324,33 @@ fn strict_audit_requires_an_explained_copy_of_the_source() {
     assert_eq!(issue["source_sha256"].as_str().unwrap().len(), 64);
     let audit = export.audit(Some(&export.manifest()), &private);
     assert!(!audit.status.success(), "private details were overwritten");
+
+    // Keep the MR and its IID intact. Only the author's mapping is missing.
+    let file = export.tree.join("merge_requests.ndjson");
+    let mut review: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let unknown = 9_876_543_210_123_i64;
+    review["author_id"] = json!(unknown);
+    export.write("merge_requests", &[review]);
+    let details = export.root.join("unmapped.ndjson");
+    let audit = export.audit(
+        Some(&export.manifest()),
+        &["--details", details.to_str().unwrap()],
+    );
+    assert!(!audit.status.success());
+    let shared = String::from_utf8(audit.stdout).unwrap();
+    assert!(!shared.contains("Proposal") && !shared.contains(&unknown.to_string()));
+    let report: Value = serde_json::from_str(&shared).unwrap();
+    let check = &report["reconciliation"];
+    assert_eq!(check["passed"], false);
+    assert_eq!(check["relations"]["merge_requests"]["source"], "unreadable");
+    assert_eq!(
+        fs::metadata(&details).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let private = fs::read_to_string(details).unwrap();
+    assert!(private.contains(&format!(
+        "no local username mapped for source user {unknown}"
+    )));
 }
 
 #[test]
@@ -947,24 +974,68 @@ fn strict_audit_checks_the_source_project_of_a_fork_merge_request() {
     let mut request: Value = serde_json::from_str(&text).unwrap();
     request["source_project_id"] = json!(72);
     request["author_id"] = json!(1);
-    export.write("merge_requests", &[request]);
     let projects = export.root.join("projects.tsv");
     fs::write(&projects, "42\talice/demo\n72\talice/fork\n").unwrap();
     let projects = projects.to_str().unwrap();
     for relation in &IMPORTS[..5] {
         export.import(relation);
     }
-    let mut import = export.command("import-merge-requests");
-    import
-        .arg(&requests)
-        .arg("--users")
-        .arg(export.root.join("users.tsv"))
-        .arg("--repos")
-        .arg(export.root.join("repos"))
-        .args(["--actor", "alice", "--projects", projects]);
-    checked(&mut import);
-
+    let import = || {
+        let mut command = export.command("import-merge-requests");
+        command
+            .arg(&requests)
+            .arg("--users")
+            .arg(export.root.join("users.tsv"))
+            .arg("--repos")
+            .arg(export.root.join("repos"))
+            .args(["--actor", "alice", "--projects", projects]);
+        command
+    };
     let audit = || export.audit(Some(&export.manifest()), &["--projects", projects]);
+    // Missing branch data must not hide a project or history restriction.
+    for (source, reason) in [
+        (Value::Null, "deleted_source_project"),
+        (json!(73), "unmapped_source_project"),
+        (json!(72), "unsupported inline diff history for a fork"),
+    ] {
+        let mut row = request.clone();
+        row["source_project_id"] = source;
+        row["source_branch_sha"] = Value::Null;
+        export.write("merge_requests", &[row]);
+        let result = import()
+            .args(["--inline-diffs", "--dry-run"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains(reason));
+        assert!(!error.contains("Proposal"));
+    }
+    let check_history = |action: &str| {
+        let mut row = request.clone();
+        row["inline_diff_ids"] = json!([84, 87]);
+        export.write("merge_requests", &[row]);
+        let result = import().output().unwrap();
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr)
+                .contains("unsupported inline diff history for a fork")
+        );
+        let result = audit();
+        assert!(!result.status.success());
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let reviews = &report["reconciliation"]["relations"]["merge_requests"];
+        assert_eq!(reviews["records"], 1);
+        assert_eq!(
+            reviews["outcomes"][action]["unsupported_fork_inline_history"],
+            1
+        );
+        export.write("merge_requests", std::slice::from_ref(&request));
+    };
+    check_history("unsupported");
+    checked(&mut import());
+    check_history("changed");
+
     let changed = || {
         let output = audit();
         assert!(!output.status.success());

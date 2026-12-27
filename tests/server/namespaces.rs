@@ -28,6 +28,34 @@ fn fixture(check: impl FnOnce(&str, &NamedTempFile, i64, i64)) {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn created_group_includes_the_same_share_list_as_the_detail_response() {
+    let dir = tempfile::tempdir().unwrap();
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    let created = api(
+        &base,
+        "/api/v4/groups",
+        &owner,
+        "POST",
+        Some(json!({"name":"Share check","path":"share-check","visibility":"private"})),
+        201,
+    );
+    let id = created["id"].as_i64().unwrap();
+    assert_eq!(created.get("shared_with_groups"), Some(&json!([])));
+    for selector in [id.to_string(), "share-check".to_string()] {
+        let path = format!("/api/v4/groups/{selector}");
+        let detail = api(&base, &path, &owner, "GET", None, 200);
+        assert_eq!(detail["id"], id);
+        assert_eq!(
+            detail.get("shared_with_groups"),
+            created.get("shared_with_groups")
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn ancestor_search_is_opt_in_for_both_results_and_totals() {
     fixture(|base, owner, parent, child| {
         let search = |query: &str, flags: &str, expected: &[i64]| {

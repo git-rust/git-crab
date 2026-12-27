@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::Duration,
@@ -42,6 +43,28 @@ impl Drop for ImporterGuard<'_> {
             self.stop();
         }
     }
+}
+
+fn restore(postgres: &Postgres, root: &Path) -> (Postgres, PathBuf) {
+    let snapshot = root.join("backup");
+    let mut backup = postgres.forge();
+    backup
+        .args(["backup", "--repos"])
+        .arg(root.join("repos"))
+        .arg("--destination")
+        .arg(&snapshot);
+    checked(&mut backup);
+    let fresh = root.join("fresh");
+    fs::create_dir(&fresh).unwrap();
+    let fresh_db = Postgres::start(&fresh);
+    let mut restore = fresh_db.forge();
+    restore
+        .args(["restore", "--source"])
+        .arg(&snapshot)
+        .arg("--repos")
+        .arg(fresh.join("repos"));
+    checked(&mut restore);
+    (fresh_db, fresh)
 }
 
 #[test]
@@ -138,6 +161,10 @@ fn imports_live_reviews_for_exact_branch_history_with_lock_retries_and_restore()
             "id": 87,
             "iid": 15,
             "title": "Fix regression",
+            "resource_state_events": (["closed", "reopened"].map(|state| json!({
+                "user_id": 20, "state": state, "created_at": time0, "source_commit": null,
+                "close_after_error_tracking_resolve": false, "close_auto_resolve_prometheus_alert": false
+            }))),
             "squash": true,
             "draft": true,
             "assignee_id": 20,
@@ -461,6 +488,13 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
         log.contains("1 merge requests imported") && log.contains("8 unsupported requests, 2 notes")
     };
     assert!(imported(&first) || imported(&second));
+    for report in [&first, &second] {
+        assert!(report.contains("2 merge request state events skipped"));
+    }
+    assert_eq!(
+        api.get(&format!("{scope}/merge_requests/15/resource_state_events")),
+        json!([])
+    );
     assert!(
         first.contains("0 merge requests imported, 1 previously imported")
             || second.contains("0 merge requests imported, 1 previously imported")
@@ -571,24 +605,7 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     );
     checked(alice.git(&work).args(["fsck", "--full"]));
     drop(app);
-    let snapshot = root.join("backup");
-    let mut backup = postgres.forge();
-    backup
-        .args(["backup", "--repos"])
-        .arg(root.join("repos"))
-        .arg("--destination")
-        .arg(&snapshot);
-    checked(&mut backup);
-    let fresh = root.join("fresh");
-    fs::create_dir(&fresh).unwrap();
-    let fresh_db = Postgres::start(&fresh);
-    let mut restore = fresh_db.forge();
-    restore
-        .args(["restore", "--source"])
-        .arg(&snapshot)
-        .arg("--repos")
-        .arg(fresh.join("repos"));
-    checked(&mut restore);
+    let (fresh_db, fresh) = restore(&postgres, root);
     let (_app, base2) = serve(fresh_db.forge(), &fresh);
     let restored = GitAccount::with_token(&fresh, &base2, "alice", &alice_token);
     let restored_api = Api::new(&base2, &restored);
@@ -687,7 +704,10 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     let address = "a".repeat(40);
     let nested = "b".repeat(40);
     let explicit = "c".repeat(40);
-    let load = |first: &str, dry_run: bool, rejection: Option<&str>| {
+    let load = |(db, root): (&Postgres, &Path),
+                first: &str,
+                dry_run: bool,
+                rejection: Option<&str>| {
         let row = json!({
             "source_project_id":8,"target_project_id":8,"author_id":1,"id":87,"iid":15,
             "state":"opened","title":"Review","source_branch":"topic","source_branch_sha":head["id"],
@@ -737,21 +757,30 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     };
     let discussions = format!("{scope}/merge_requests/15/discussions");
     let url = format!("{discussions}/{address}");
-    load(&address, true, None);
-    load("bad", true, Some("invalid source discussion ID"));
+    let initial = (&db, root);
+    load(initial, &address, true, None);
+    load(initial, "bad", true, Some("invalid source discussion ID"));
     load(
+        initial,
         &nested,
         true,
         Some("individual note conflicts with a source discussion"),
     );
-    load(&explicit, true, Some("duplicate individual discussion ID"));
+    load(
+        initial,
+        &explicit,
+        true,
+        Some("duplicate individual discussion ID"),
+    );
     api.expect("GET", &url, None, 404);
-    load(&address, false, None);
+    load(initial, &address, false, None);
     let before = api.get(&discussions);
     assert_eq!(before.as_array().unwrap().len(), 4);
     let first = peer.get(&url);
     assert_eq!(first["id"], address);
     assert_eq!(first["individual_note"], true);
+    assert_eq!(first["resolvable"], false);
+    assert!(first.get("resolved").is_none());
     assert_eq!(first["notes"][0]["body"], "Message 71");
     assert_eq!(first["notes"][0]["author"]["username"], "reader");
     assert_eq!(first["notes"][0]["resolvable"], false);
@@ -772,10 +801,27 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     let generated = format!("{discussions}/{}", fallback["id"].as_str().unwrap());
     assert_eq!(api.get(&generated)["individual_note"], true);
     Api::new(&base, &outsider).expect("GET", &url, None, 404);
+    drop(server);
+    let (fresh_db, fresh) = restore(&db, root);
+    let (server, base) = serve(fresh_db.forge(), &fresh);
+    let api = Api::new(&base, &owner);
+    let peer = Api::new(&base, &reader);
+    let outside = Api::new(&base, &outsider);
+    // Read the backup before any replay can replace missing rows.
+    for actor in [api, peer] {
+        assert_eq!(actor.get(&discussions), before);
+        assert_eq!(actor.get(&url), first);
+        assert_eq!(&actor.get(&generated), fallback);
+    }
+    assert_eq!(outside.get("/api/v4/user")["username"], "outsider");
+    for path in [&discussions, &url, &generated] {
+        outside.expect("GET", path, None, 404);
+    }
     let changed = "d".repeat(40);
     let replay = || {
-        load(&address, false, None);
-        load(&changed, false, Some("changed since import"));
+        let restored = (&fresh_db, fresh.as_path());
+        load(restored, &address, false, None);
+        load(restored, &changed, false, Some("changed since import"));
     };
     replay();
     assert_eq!(api.get(&discussions), before);
@@ -789,7 +835,7 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     replay();
     assert_eq!(peer.get(&url), after);
     drop(server);
-    let (_server, restarted) = serve(db.forge(), root);
+    let (_server, restarted) = serve(fresh_db.forge(), &fresh);
     let restarted_api = Api::new(&restarted, &reader);
     let saved = restarted_api.get(&url);
     assert_eq!(saved["id"], address);
@@ -802,4 +848,15 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
         fallback["notes"][0]["id"]
     );
     Api::new(&restarted, &outsider).expect("GET", &url, None, 404);
+    let deleted = format!("{discussions}/{explicit}");
+    let id = restarted_api.get(&deleted)["notes"][0]["id"].clone();
+    let note = format!("{scope}/merge_requests/15/notes/{id}");
+    Api::new(&restarted, &owner).expect("DELETE", &note, None, 204);
+    let remaining = restarted_api.get(&discussions);
+    assert_eq!(remaining.as_array().unwrap().len(), 3);
+    replay();
+    assert_eq!(restarted_api.get(&discussions), remaining);
+    for path in [&deleted, &note] {
+        restarted_api.expect("GET", path, None, 404);
+    }
 }

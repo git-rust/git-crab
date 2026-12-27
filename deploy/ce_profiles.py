@@ -25,7 +25,7 @@ ROUTE_STEPS = set("startup identity group_create project_create commit runner pi
                   "completion runner_cleanup cleanup compare report project unknown_slug group artifact file_head".split())
 ROUTE_FIELDS = {"status", "response", "headers", "denied", "denial_redacted", "persisted"}
 ROUTE_HEADERS = {"type", "etag", "file-name", "file-path", "size", "ref", "commit-id",
-                 "last-commit-id", "blob-id", "content-sha256"}
+                 "last-commit-id", "blob-id", "content-sha256", "encoding", "execute-filemode"}
 ARTIFACT_TYPES = {"application/octet-stream": "binary", "text/plain": "plain_text", "absent": "absent"}
 DIFF = ("diff.ready", "diff.blobs")
 QUERY_FAILURES = {"wrong_missing_field_response", "wrong_denial", "unexpected_graphql_errors", "missing_data",
@@ -182,7 +182,7 @@ def environment(private, side):
     return env
 
 
-def check(name, side, env, executable):
+def check(name, side, env, executable, *, repeat=False):
     if name in RUST:
         command = [executable, "--ignored", "--exact", RUST[name], "--nocapture"]
     else:
@@ -198,6 +198,8 @@ def check(name, side, env, executable):
     except subprocess.TimeoutExpired as failure:
         output, code = failure.stdout or b"", 124
     result = evidence(name, side, output.decode(errors="replace"), code)
+    if name == "graphql" and side == "ce":
+        result["attempt"] = "repeat" if repeat else "first"
     print(json.dumps(result), flush=True)
     return result["passed"]
 
@@ -378,6 +380,23 @@ def graphql_control(root, revision):
     return env | {"FORGE_TEST_GRAPHQL_OPERATIONS": str(bundle)}
 
 
+def notes_page(pages):
+    # The pinned query selects one discussion page of at most 15 nodes.
+    # Cursor flags indicate presence only. Never copy a page or a cursor.
+    if pages == []:
+        return "absent"
+    if pages == [None]:
+        return "null"
+    if type(pages) is not list or len(pages) != 1 or type(pages[0]) is not dict:
+        return "unconfirmed"
+    page = pages[0]
+    flags = ("startCursor", "endCursor", "hasPreviousPage", "hasNextPage")
+    if (set(page) != {"nodes", *flags} or type(page["nodes"]) is not int or not 0 <= page["nodes"] <= 15
+            or any(type(page[key]) is not bool for key in flags)):
+        return "unconfirmed"
+    return {key: page[key] for key in ("nodes", *flags)}
+
+
 def comparison(report, env, digest):
     require(report["upstream"] == UPSTREAM and report["candidate"] == env["E8_FORGE_SHA"]
             and report["run"] == env["FORGE_TEST_GRAPHQL_RUN"] and report["binary_sha256"] == digest
@@ -399,6 +418,8 @@ def comparison(report, env, digest):
             if reason is not None:
                 require(status == "different" and reason in failures)
                 item[side] = reason
+        if status == "different" and name == "workItemNotesByIid" and role == "owner":
+            item["pages"] = {side: notes_page(row.get(side, {}).get("pagination")) for side in ("ce", "forge")}
         outcomes.append(item)
     known = [row for row in rows if row["status"] == "known_ce_missing_field"]
     matches = sum(row["status"] == "match" for row in rows)
@@ -460,7 +481,12 @@ def schema_evidence(report, root):
     for name, row in zip(names, report["operations"], strict=True):
         known = row["ce"] == "known_ce_missing_field" and name == "projectGenerateDescriptionPermissions"
         require((known or row["ce"] in ("valid", "invalid")) and row["forge"] in ("valid", "invalid"))
-        outcomes.append({"operation": name, "ce": row["ce"], "forge": row["forge"]})
+        item = {"operation": name, "ce": row["ce"], "forge": row["forge"]}
+        if "ce_reason" in row:
+            require(name == "workspaceAutocompleteUsersSearch" and row["ce"] == "invalid" and row["forge"] == "valid"
+                    and row["ce_reason"] == "autocomplete_identity_nullability")
+            item["ce_reason"] = row["ce_reason"]
+        outcomes.append(item)
     return {"stage": "graphql.schemas", "roots": counts, "documents_validated_per_side": len(outcomes),
             "introspection_requests_per_side": 1, "validation_requests": 0, "outcomes": outcomes,
             "root_signatures_equal": all(v["ce"] == v["forge"] == v["match"] for v in counts.values()),
@@ -524,12 +550,20 @@ def exercise(profile):
                     env.update(control, FORGE_TEST_GRAPHQL_EVIDENCE=str(root / f"{side}.json"),
                                FORGE_TEST_GRAPHQL_SCHEMA=str(root / f"{side}-schema.json"))
                 results.append(check(name, side, env, executable))
+                if name == "graphql" and side == "ce":
+                    # Exercise a fresh project on the same running CE instance.
+                    # Keep the first pair intact for the schema and response comparisons.
+                    with tempfile.TemporaryDirectory(dir=root) as work:
+                        warm = env | {"FORGE_TEST_GRAPHQL_RUN": str(uuid4()),
+                                      "FORGE_TEST_GRAPHQL_EVIDENCE": str(Path(work) / "ce.json"),
+                                      "FORGE_TEST_GRAPHQL_SCHEMA": str(Path(work) / "ce-schema.json")}
+                        results.append(check(name, side, warm, executable, repeat=True))
     if profile == "graphql":
         # Unexpected GraphQL errors fail the Rust test after it writes a complete
         # report. Compare that evidence too, without overriding either failed side.
         results.append(compare(root, control, digest))
         results.append(schemas(root, control))
-    expected = {ROUTES: 2, "graphql": 4, LFS: 1}.get(profile, len(PROFILES[profile]) * 2)
+    expected = {ROUTES: 2, "graphql": 5, LFS: 1}.get(profile, len(PROFILES[profile]) * 2)
     print(json.dumps({"profile": profile, "candidate": revision, "binary_sha256": digest,
                       "ce": VERSION[0], "revision": VERSION[1], "completed_stages": sum(results),
                       "expected_stages": expected, "skipped": expected - len(results)}))

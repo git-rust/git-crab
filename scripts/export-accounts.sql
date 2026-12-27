@@ -37,6 +37,11 @@ SELECT json_build_object(
         'mastodon', nullif(d.mastodon, ''),
         'github', nullif(d.github, ''),
         'orcid', nullif(d.orcid, ''),
+        'appearance', CASE u.layout
+            WHEN 0 THEN jsonb_build_object('layout', 'fixed')
+            WHEN 1 THEN jsonb_build_object('layout', 'fluid')
+        END,
+        'achievements_enabled', p.achievements_enabled,
         'text_editor', CASE p.text_editor_type
             WHEN 0 THEN 'not_set'
             WHEN 1 THEN 'plain_text_editor'

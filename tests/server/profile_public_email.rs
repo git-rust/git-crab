@@ -395,3 +395,220 @@ fn check_profile_handle(handle: &str, first: &str, next: &str) {
         verify(expected);
     }
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn profile_detail_renders_only_unset_public_text_as_empty() {
+    use super::{
+        deploy_keys::{api, auth_for},
+        integration_commands::login,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let peer = auth_for(&db, "peer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let who = api(&base, "/api/v4/user", &owner, "GET", None, 200);
+    let path = format!("/api/v4/users/{}", who["id"]);
+    let keys = [
+        "bio",
+        "location",
+        "website_url",
+        "organization",
+        "job_title",
+    ];
+    let verify = |values: [&str; 5]| {
+        let current = api(&base, "/api/v4/user", &owner, "GET", None, 200);
+        let detail = api(&base, &path, &peer, "GET", None, 200);
+        let list = api(
+            &base,
+            "/api/v4/users?username=owner",
+            &peer,
+            "GET",
+            None,
+            200,
+        );
+        assert_eq!(detail["id"], who["id"]);
+        assert_eq!(list[0]["id"], who["id"]);
+        for key in [
+            "email",
+            "commit_email",
+            "created_at",
+            "is_admin",
+            "private_profile",
+            "preferred_language",
+            "timezone",
+        ] {
+            assert!(list[0].get(key).is_none());
+            assert!(detail.get(key).is_none());
+        }
+        for (key, value) in keys.into_iter().zip(values) {
+            assert_eq!(current[key].as_str(), Some(value), "{key}");
+            assert_eq!(detail[key].as_str(), Some(value), "{key}");
+            assert!(list[0].get(key).is_none());
+        }
+    };
+    verify([""; 5]);
+
+    let jar = root.path().join("profile.cookies");
+    let jar = jar.to_str().unwrap();
+    login(&db, &base, "owner", jar);
+    let save = |changes: &[(&str, &str)]| {
+        let mut form = url::form_urlencoded::Serializer::new(String::new());
+        form.append_pair("_method", "put");
+        for (field, value) in changes {
+            form.append_pair(&format!("user[{field}]"), value);
+        }
+        let (status, body) = request(
+            &base,
+            PROFILE,
+            &[
+                "--cookie",
+                jar,
+                "--header",
+                &format!("Origin: {base}"),
+                "--header",
+                "Accept: application/json",
+                "--data",
+                &form.finish(),
+            ],
+        );
+        assert_eq!(status, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["message"],
+            "Profile was successfully updated"
+        );
+    };
+    save(&[("bio", "Short profile")]);
+    verify(["Short profile", "", "", "", ""]);
+    let url = "https://profile.example.invalid/team";
+    save(&[
+        ("location", "North"),
+        ("website_url", url),
+        ("company", "Lab"),
+        ("job_title", "Tester"),
+    ]);
+    let saved = ["Short profile", "North", url, "Lab", "Tester"];
+    verify(saved);
+    save(&[("pronouns", "they"), ("private_profile", "1")]);
+    verify(saved);
+    save(&[("website_url", "")]);
+    verify(["Short profile", "North", "", "Lab", "Tester"]);
+    save(&[
+        ("bio", ""),
+        ("location", ""),
+        ("company", ""),
+        ("job_title", ""),
+    ]);
+    verify([""; 5]);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn profile_work_information_uses_visible_fields_and_reader_language() {
+    use super::{
+        deploy_keys::{api, auth_for},
+        integration_commands::login,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let peer = auth_for(&db, "peer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let jar = root.path().join("work.cookies");
+    let jar = jar.to_str().unwrap();
+    login(&db, &base, "owner", jar);
+    let submit = |jar: &str, path: &str, body: &str| {
+        let (status, response) = request(
+            &base,
+            path,
+            &[
+                "--cookie",
+                jar,
+                "--header",
+                &format!("Origin: {base}"),
+                "--header",
+                "Accept: application/json",
+                "--request",
+                if path == PROFILE { "POST" } else { "PUT" },
+                "--data",
+                body,
+            ],
+        );
+        assert_eq!(status, 200);
+        let saved = serde_json::from_str::<Value>(&response).unwrap();
+        assert!(saved.get("status").is_none());
+    };
+    let save = |path: &str, body: &str| submit(jar, path, body);
+    let verify = |expected: Value, peer_expected: Value| {
+        let me = api(&base, "/api/v4/user", &owner, "GET", None, 200);
+        assert_eq!(me.get("work_information"), Some(&expected));
+        let path = format!("/api/v4/users/{}", me["id"]);
+        let own = api(&base, &path, &owner, "GET", None, 200);
+        assert_eq!(own.get("work_information"), Some(&expected));
+        assert_eq!(own["created_at"], me["created_at"]);
+        let detail = api(&base, &path, &peer, "GET", None, 200);
+        assert_eq!(detail["id"], me["id"]);
+        assert_eq!(detail.get("work_information"), Some(&peer_expected));
+        for key in [
+            "email",
+            "created_at",
+            "preferred_language",
+            "private_profile",
+            "theme_id",
+        ] {
+            assert!(detail.get(key).is_none(), "{key}");
+        }
+        let list = api(
+            &base,
+            "/api/v4/users?username=owner",
+            &peer,
+            "GET",
+            None,
+            200,
+        );
+        assert_eq!(list[0]["id"], me["id"]);
+        assert!(list[0].get("work_information").is_none());
+    };
+    verify(Value::Null, Value::Null);
+    save(PROFILE, "_method=put&user[job_title]=Engineer");
+    verify(json!("Engineer"), json!("Engineer"));
+    save(PROFILE, "_method=put&user[company]=Lab+%26+Team");
+    verify(
+        json!("Engineer at Lab & Team"),
+        json!("Engineer at Lab & Team"),
+    );
+    save("/-/profile/preferences", "user[preferred_language]=ru");
+    verify(
+        json!("Engineer в Lab & Team"),
+        json!("Engineer at Lab & Team"),
+    );
+    save(
+        PROFILE,
+        "_method=put&user[bio]=Unrelated&user[private_profile]=1",
+    );
+    verify(
+        json!("Engineer в Lab & Team"),
+        json!("Engineer at Lab & Team"),
+    );
+    save("/-/profile/preferences", "user[preferred_language]=en");
+    let reader = root.path().join("reader.cookies");
+    let reader = reader.to_str().unwrap();
+    login(&db, &base, "peer", reader);
+    submit(
+        reader,
+        "/-/profile/preferences",
+        "user[preferred_language]=ru",
+    );
+    let viewer = api(&base, "/api/v4/user", &peer, "GET", None, 200);
+    assert_eq!(viewer["preferred_language"], "ru");
+    verify(
+        json!("Engineer at Lab & Team"),
+        json!("Engineer в Lab & Team"),
+    );
+    save(PROFILE, "_method=put&user[job_title]=");
+    verify(json!("Lab & Team"), json!("Lab & Team"));
+    save(PROFILE, "_method=put&user[company]=");
+    verify(Value::Null, Value::Null);
+}

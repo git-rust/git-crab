@@ -90,8 +90,10 @@ def check_identity(report, record, source_sha):
         text(clients[field])
     for field in ("ruby", "bundler", "chromedriver"):
         text(clients["qa"][field])
-    for key, expected in PROFILE["environment"].items():
-        require(env["profile"][key] == expected, "different workload")
+    # Python equality treats true, 1 and 1.0 alike, including in the API concurrency list.
+    expected = PROFILE["environment"]
+    profile = {key: env["profile"][key] for key in expected}
+    require(json.dumps(profile, sort_keys=True) == json.dumps(expected, sort_keys=True), "different workload")
     for key in ("cpu_model", "storage", "network"):
         text(record["host"][key])
     number(record["host"]["ram_bytes"], minimum=1, integer=True)
@@ -122,6 +124,7 @@ def queue_series(raw, metrics, expected):
                 and elapsed > 0 and micros(row.get("submit_ms")) <= elapsed, "invalid CI sample")
         total = micros(row.get("producer_queue_ms")) + micros(row.get("consumer_queue_ms"))
         require(total == micros(row.get("queue_ms")), "inconsistent CI queue")
+        require(total <= elapsed, "CI queue exceeds pipeline duration")
         totals.append(total)
         active += elapsed
     require(len(totals) == expected, "incomplete CI series")
@@ -141,17 +144,44 @@ def check_queues(source, report):
                              report["rounds"][label][stage][side]["ci.pipeline"], expected)
 
 
-def check_generic_packages(source):
+def check_registry_traffic(services, prefix, image_bytes):
+    # edge.cjs forwards each /v2/ upload and download to Registry. Generic packages
+    # also cross the outer proxy, but go to the application behind it.
+    for key, op in (("tcp_rx_bytes", "registry.generic.publish"), ("tcp_tx_bytes", "registry.generic.download")):
+        packages = counts("load")[op] * PROFILE["fixture"]["generic_package_bytes"]
+        require(number(services["registry"][key], integer=True) >= image_bytes,
+                f"{prefix} registry {key} below OCI traffic")
+        require(number(services["proxy"][key], integer=True) >= packages + image_bytes,
+                f"{prefix} proxy {key} below combined package and OCI traffic")
+
+
+def check_registry(source):
     size = PROFILE["fixture"]["generic_package_bytes"]
     for label in "AB":
         for stage in ("warm", "load"):
             expected = counts(stage)
+            images = {}
             for side in SIDES:
                 rows = source["rounds"][label]["raw"][side][stage]
                 for op in ("registry.generic.publish", "registry.generic.download"):
                     sizes = [row.get("bytes") for row in rows if row.get("op") == op]
                     require(len(sizes) == expected[op] and all(type(n) is int and n == size for n in sizes),
                             f"{label}.{stage}.{side}.{op} wrong generic package payload")
+                # registry.sh pushes and pulls the same config, compressed layer and manifest.
+                # Their combined size can change from one tag to the next.
+                ops = ("registry.oci.push", "registry.oci.pull")
+                oci = [row for row in rows if row.get("op") in ops]
+                require([row["op"] for row in oci] == list(ops) * expected[ops[0]],
+                        f"{label}.{stage}.{side} incomplete OCI push/pull pairs")
+                sizes = [row.get("bytes") for row in oci]
+                require(all(type(n) is int and n > 0 for n in sizes) and sizes[::2] == sizes[1::2],
+                        f"{label}.{stage}.{side} inconsistent OCI push/pull bytes")
+                images[side] = sizes[::2]
+            require(images["ce"] == images["forge"], f"{label}.{stage} different OCI image sizes")
+            if stage == "load":
+                for side in SIDES:
+                    services = source["rounds"][label]["resources"]["load"][side]["services"]
+                    check_registry_traffic(services, f"{label}.load.{side}", sum(images[side]))
 
 
 def operations(data, label, misses):
@@ -211,14 +241,18 @@ def service_totals(row, side):
     def reconcile(key, scale=1, divisor=1):
         # E7 floors each published value after summing raw ticks or KiB.
         # Recover the possible integer range before comparing the sums.
-        def interval(value):
+        def interval(service):
+            value = service[key]
             lower = (value * divisor + scale - 1) // scale
             upper = ((value + 1) * divisor - 1) // scale
+            if key == "mean_pss_bytes":
+                # The peak is one of the samples in this sum.
+                lower = max(lower, service["peak_pss_bytes"] // scale)
             require(lower <= upper, f"invalid {key} granularity")
             return lower, upper
 
-        bounds = [interval(service[key]) for service in services.values()]
-        low, high = interval(totals[key])
+        bounds = [interval(service) for service in services.values()]
+        low, high = interval(totals)
         require(sum(a for a, _ in bounds) <= high and low <= sum(b for _, b in bounds),
                 f"{key} does not match sampled services")
 
@@ -256,12 +290,8 @@ def resources(pair, obs, label, window, limits, misses):
     for side in SIDES:
         numbers = service_totals(pair[side], side)
         if window == "load":
-            # registry.sh sends each package through edge.cjs and reads it back uncompressed.
-            proxy = pair[side]["services"]["proxy"]
-            for key, op in (("tcp_rx_bytes", "registry.generic.publish"),
-                            ("tcp_tx_bytes", "registry.generic.download")):
-                require(proxy[key] >= counts("load")[op] * PROFILE["fixture"]["generic_package_bytes"],
-                        f"{prefix}.{side} proxy {key} below generic package traffic")
+            # The sampler can check the fixed package floor before the evaluator sees the OCI rows.
+            check_registry_traffic(pair[side]["services"], f"{prefix}.{side}", image_bytes=0)
         db = {k: number(obs["database"][side][k], integer=True) for k in DATABASE}
         require(db["samples"] == samples and not db["lost_samples"] and db["blocked_samples"] <= samples
                 and 0 < db["max_connections"]
@@ -295,6 +325,7 @@ def check_checkpoint(report):
     proof = report["recovery"]
     manifests = {key: exchange[key]["direct"]["source_sha256"] for key in DIRECTIONS}
     require(proof["verified_manifest_sql_sha256"] == manifests, "different source checkpoints")
+    require(manifests["ce_to_forge"] != manifests["forge_to_ce"], "same SQL dump for both origins")
     start = number(fence["fence_start_ms"], minimum=1, integer=True)
     for operation in ("reads", "writes"):
         verified = number(resume[f"{operation}_verified_ms"], minimum=1, integer=True)
@@ -393,7 +424,7 @@ def evaluate(source, observations, evaluator):
     require(result.returncode in (0, 1) and (result.returncode == 0) == (report["passed"] is True),
             "inconsistent E8 exit status")
     check_queues(source_data, report)
-    check_generic_packages(source_data)
+    check_registry(source_data)
     return assess(report, record, source_sha)
 
 

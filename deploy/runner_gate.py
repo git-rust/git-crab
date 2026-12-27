@@ -185,8 +185,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git bash ca-cer
     && useradd --uid 10001 --home-dir /tmp/runner --shell /bin/bash lab
 ADD --checksum=sha256:{SHA256} {URL} /usr/local/bin/gitlab-runner
 RUN chmod 0555 /usr/local/bin/gitlab-runner
-COPY runner_box.py runner_receiver.py /
+COPY --chown=0:10001 --chmod=0440 runner_box.py runner_receiver.py /
 USER 10001:10001
+RUN test -r /runner_box.py && test -r /runner_receiver.py
 ENTRYPOINT ["python3","-I","-B","-u","/runner_box.py"]
 """)
         run("docker", "build", "--label", label, "--iidfile", root / "image", root, timeout=600)
