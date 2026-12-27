@@ -384,6 +384,7 @@ impl Query {
         assignee_id: Option<String>,
         assignee_usernames: Option<Vec<String>>,
         assignee_wildcard_id: Option<boards::label_lists::cards::AssigneeWildcard>,
+        #[graphql(default_with = "Some(false)")] include_archived: Option<bool>,
         author_username: Option<String>,
         closed_after: Option<Time>,
         closed_before: Option<Time>,
@@ -450,6 +451,7 @@ impl Query {
             filters,
             IssuePage {
                 project: None,
+                include_archived: include_archived.unwrap_or(false),
                 after,
                 before,
                 first,
