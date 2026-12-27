@@ -592,3 +592,26 @@ issues or verify their current status.
 The command recomputes the original paired input with the trusted evaluator. It checks all rows against a second, static export. It returns 2 for invalid evidence, 1 for a measured NO-GO and 0 only for full direct replacement. A successful conversion has a separate flag and cannot approve a direct swap. A limited pilot requires its own approved scope and decision outside this command. Publish only the redacted summary with reviewed run IDs. Keep all raw data private.
 
 On the `2d419a9` inventory the 4,000 contracts included 601 mapped IDs and 3,399 unassigned IDs. The catalog also listed 21 capability gaps. With no paired observations the full replacement verdict is **NO-GO**. This inventory snapshot leaves historical release decisions unchanged.
+
+### Scenario assignments on 27 December 2026
+
+The [eaf13da2 export](https://github.com/git-rust/git-crab/commit/eaf13da2d3267553b77b48ac7b6c1fa3c7290f2a)
+adds the web state `explore/project topic`. It has no assigned scenario.
+Regenerate the inventory and plan together. The current evaluator rejects
+the older export because it lacks that state.
+
+| Contract family | Required IDs | Assigned | Unassigned |
+| --- | ---: | ---: | ---: |
+| REST routes | 1,544 | 311 | 1,233 |
+| GraphQL operations | 991 | 193 | 798 |
+| GraphQL roots | 953 | 30 | 923 |
+| Upstream QA | 368 | 12 | 356 |
+| Web states | 145 | 55 | 90 |
+| Total | 4,001 | 601 | 3,400 |
+
+An assignment identifies the scenario responsible for an ID. The plan
+contains no execution results. The 21 capability gaps are tracked separately.
+The SHA-256 of the plan produced by `contract-report.py --inventory` on this
+revision is `6ad46144110e758722b3244676aa53a4ba72f5dfead125a1be380d15479ba57e`.
+See the [rehearsal record](../../docs/ce-rehearsal.md) for the scope and
+independent results from earlier builds.

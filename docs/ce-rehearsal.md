@@ -171,6 +171,24 @@ Binary digests for Runner, native QA and design QA remain unverified here.
 | [Native QA and REST schemas](https://github.com/git-rust/git-crab/actions/runs/52044810905/job/160921777876) | Failed | Each side passed four of nine QA examples and all 14 REST schema checks. |
 | [Design QA](https://github.com/git-rust/git-crab/actions/runs/52044810905/job/160921778084) | Failed | Each side verified two uploads and failed the annotation example. |
 
+### Rebase and GraphQL follow-up on 27 December
+
+[Run 52052064570](https://github.com/git-rust/git-crab/actions/runs/52052064570)
+on [`c5859096`](https://github.com/git-rust/git-crab/commit/c5859096239d20bf7a40fb11a28bd0a6061bc7f1)
+failed one of six profiles against GitLab FOSS CE 19.6.2. All six reported GitCrab
+binary SHA-256 `ba00b3cbe33c7769f6b8817e487a909300c143c30e8f09a1a8dd5012cc8d7e5c`.
+Of 16 planned stages, 15 passed, one failed and none were skipped or missing.
+
+- [Rebase](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213963) passed all six checks on each side, including the conflict case. The [revised fixture](https://github.com/git-rust/git-crab/blob/c5859096/tests/server/merge_request_versions/rebase.rs#L159-L175) waited for both branch push events before opening the merge request.
+- [GraphQL](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213927) matched 134 of 136 response pairs. Two had the known missing field on CE. Separate schema validation passed for 67 of 67 documents on GitCrab and 66 on CE. For `workspaceAutocompleteUsersSearch`, the CE schema gave [two selections of `compositeIdentityEnforced`](https://github.com/git-rust/git-crab/blob/c5859096/tests/compat/graphql_catalog.cjs#L438-L446) conflicting return types, `Boolean!` and `Boolean`. Of 953 CE root signatures, 32 matched, 80 differed and 841 were missing.
+- [REST](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213626) matched five probes across four routes, leaving 1,540 routes untested. [Git LFS](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213858), [README](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213903) and [diff](https://github.com/git-rust/git-crab/actions/runs/52052064570/job/160945213967) passed.
+
+The [access comparison](https://github.com/git-rust/git-crab/issues/39#issuecomment-8111300327)
+used a separate GitCrab build, `b730e785`. All 92 decisions per phase agreed
+on CE, the converted copy and a fresh restore. Six HTTP status differences
+preserved the denials. Full replacement remains **NO-GO**. The two runs
+lack a common build, paired load measurements and a two-way rollback.
+
 ## Evidence still required
 
 A single candidate still needs both workload rounds, verified conversion in both directions, rollback with the full workload and matched resource measurements.
