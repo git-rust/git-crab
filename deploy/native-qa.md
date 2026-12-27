@@ -14,7 +14,22 @@ The job captures dry runs and verifies the metadata for all 368 pinned declarati
 
 The hosted job creates a fresh public sandbox inside each disposable loopback instance. The API, clone and merge request examples use the [stock project factory](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/qa/qa/resource/project.rb#L36-40), which creates a [public subgroup](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/qa/qa/resource/group.rb#L28-34). Both servers reject that subgroup under a private parent. The sandbox holds synthetic fixtures only. The job checks the loopback origin before creating the group and leaves existing groups unchanged.
 
+After validating the results, the job logs a `qa.candidate` line before
+the totals, even when some cases failed. It identifies the GitCrab and CE
+revisions, executable SHA-256, run ID and attempt (`123a2` means run 123,
+attempt 2), round and count of QA examples passed on both sides.
+
 Review the job summary for per-ID outcomes, declaration selection, evidence hashes, candidate revision and executable digest. The remaining QA list is sorted. Both sides must pass each selected ID. A failure, pending result, skip or missing evidence blocks the job. Raw logs, credentials, screenshots and reports stay in temporary private storage. This is a fresh round A. It provides no evidence about restored instances, round B or examples outside the selection.
+
+For the login, issue and merge request browser examples, a failed case
+also emits a `qa.failure` line. The one-based example number follows the
+suite selection order. The [same observer as design QA](ce-design-qa.md)
+identifies the first failure if a cleanup hook also failed. The step,
+kind, source and frame fields use fixed categories. A `sign-in` step
+identifies the call to the login flow, which includes starting the
+browser and checking the page. It cannot establish why that call failed.
+The original RSpec report and paired checks still determine coverage.
+Repository clone uses Git directly and has no login diagnostic.
 
 Run the guards offline without a server or Ruby installation.
 

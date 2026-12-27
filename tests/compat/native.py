@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 from run import PIN, ce_tools, api, git, server, smoke
+import qa_failures
 
 
 SPECS = [
@@ -70,7 +71,7 @@ SUITES = {
 }
 
 
-def rspec_json(raw, pending):
+def rspec_json(raw, pending, suite=None, observed=b""):
     """Keep IDs, per-example outcomes and counts. Exceptions can contain private request data."""
     data = json.loads(raw)
     flags = json.loads(pending)
@@ -98,8 +99,11 @@ def rspec_json(raw, pending):
     if skipped:
         raise ValueError("Unexpected pending example")
     counts = ("example_count", "failure_count", "pending_count", "errors_outside_of_examples_count")
-    return {"results": results, "summary": {k: data["summary"].get(k) for k in counts},
-            "rspec_json_sha256": hashlib.sha256(raw).hexdigest()}
+    result = {"results": results, "summary": {k: data["summary"].get(k) for k in counts},
+              "rspec_json_sha256": hashlib.sha256(raw).hexdigest()}
+    if suite in qa_failures.BROWSER_STEPS:
+        result["browser_failures"] = qa_failures.browser_failures(data["examples"], suite, observed)
+    return result
 
 
 def main(args):
@@ -158,10 +162,15 @@ def main(args):
             fcntl.flock(lock, fcntl.LOCK_EX)
             evidence = root / "rspec.json"
             pending = root / "pending.json"
+            failures = root / "failures.jsonl"
+            observer = []
+            if args.suite in qa_failures.BROWSER_STEPS:
+                formatter = Path(__file__).resolve().parents[2] / "deploy/ce_design_failures.rb"
+                observer = ["--require", str(formatter), "--format", "GitCrabDesignFailures", "--out", str(failures)]
             command = [ruby, bundle, "exec", "ruby", "bin/qa", "Test::Instance::All", base, "--",
                        *initialization, "--seed", "20261", "--format", "progress", "--format", "json",
                        "--out", str(evidence), "--require", str(Path(__file__).with_name("qa_pending.rb").resolve()),
-                       "--format", "GitCrabQAPending", "--out", str(pending), *specs]
+                       "--format", "GitCrabQAPending", "--out", str(pending), *observer, *specs]
             result = subprocess.run(command, cwd=qa, env=env, text=True, errors="replace",
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
         log = result.stdout
@@ -177,7 +186,11 @@ def main(args):
                   "specs": specs, "group_visibility":args.group_visibility, "exit": result.returncode, "rspec": summary}
         report["mode"] = "upstream_qa_with_preload" if args.preload_user else "upstream_qa"
         try:
-            report.update(rspec_json(evidence.read_bytes(), pending.read_bytes()))
+            observed = failures.read_bytes() if observer else b""
+        except OSError:
+            observed = b""
+        try:
+            report.update(rspec_json(evidence.read_bytes(), pending.read_bytes(), args.suite, observed))
         except (OSError, KeyError, TypeError, ValueError, AttributeError):
             report["evidence_error"] = "Missing or malformed RSpec JSON"
         if args.preload_user:
