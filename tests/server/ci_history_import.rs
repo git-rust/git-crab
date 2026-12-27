@@ -296,6 +296,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let untouched = before_import();
     let blocked = root.join("blocked.ndjson");
     let mut broken = pipeline.clone();
+    broken["project_id"] = json!(94);
     broken["merge_request_id"] = json!(7);
     broken["jobs"][0]["stage"] = json!("secret stage");
     broken["jobs"][0]["artifacts"][0]["filename"] = json!("secret filename");
@@ -327,6 +328,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(report["counts"]["artifacts"], 6);
     assert_eq!(report["counts"]["variable_snapshots"], 2);
     for code in [
+        "wrong_source_project",
         "unsupported_pipeline_source",
         "nonterminal_pipeline",
         "missing_or_unexpected_parent",
@@ -379,6 +381,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let partial = preview(&mut import(&blocked), false);
     assert_eq!(partial["counts"]["artifacts"], 3);
     for code in [
+        "wrong_source_project",
         "invalid_artifact_record",
         "unsupported_artifact_storage",
         "unsupported_artifact_access",
