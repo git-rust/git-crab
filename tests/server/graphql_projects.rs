@@ -315,3 +315,102 @@ fn project_cursors_counts_and_mutations_recheck_access() {
         1
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn projects_sort_is_private_to_the_user_and_distinguishes_omission_from_null() {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let reader = auth_for(&db, "reader");
+    let (_app, base) = serve(db.forge(), root.path());
+    let graphql = |actor: &tempfile::NamedTempFile, query: &str, variables: Value| {
+        api(
+            &base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({"query":query,"variables":variables})),
+            200,
+        )
+    };
+    let read = |actor: &tempfile::NamedTempFile| {
+        let reply = graphql(
+            actor,
+            "query { currentUser { userPreferences { projectsSort wikiUseAutoCommitMessage } } }",
+            json!({}),
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        reply["data"]["currentUser"]["userPreferences"].clone()
+    };
+    // Explore Projects sends this selection even when another preference is omitted.
+    let update = |input: Value| {
+        graphql(
+            &owner,
+            "mutation userPreferencesUpdateMutation($input: UserPreferencesUpdateInput!) {
+                userPreferencesUpdate(input: $input) { userPreferences { projectsSort } }
+            }",
+            json!({"input":input}),
+        )
+    };
+    let save = |input: Value, expected: Value| {
+        let reply = update(input);
+        assert!(reply.get("errors").is_none(), "{reply}");
+        assert_eq!(
+            reply["data"]["userPreferencesUpdate"]["userPreferences"],
+            json!({"projectsSort":expected})
+        );
+    };
+    let initial = json!({"projectsSort":null,"wikiUseAutoCommitMessage":false});
+    assert_eq!(read(&owner), initial);
+    for _ in 0..2 {
+        save(json!({"projectsSort":"NAME_DESC"}), json!("NAME_DESC"));
+        assert_eq!(read(&owner)["projectsSort"], "NAME_DESC");
+    }
+    // Omission inside an inline input also keeps the saved selection. An
+    // unrelated omitted variable must not turn a requested reset into a no-op.
+    for (default, variables, expected) in [
+        ("", json!({"wiki":true}), json!("NAME_DESC")),
+        ("", json!({"sort":null}), Value::Null),
+        (" = NAME_ASC", json!({}), json!("NAME_ASC")),
+        (" = null", json!({}), Value::Null),
+        (
+            " = NAME_ASC",
+            json!({"sort":"NAME_DESC"}),
+            json!("NAME_DESC"),
+        ),
+    ] {
+        let query = format!(
+            "mutation($sort: ProjectSort{default}, $wiki: Boolean) {{
+                userPreferencesUpdate(input: {{projectsSort: $sort, wikiUseAutoCommitMessage: $wiki}}) {{
+                    userPreferences {{ projectsSort wikiUseAutoCommitMessage }}
+                }}
+            }}"
+        );
+        let reply = graphql(&owner, &query, variables);
+        assert!(reply.get("errors").is_none(), "{reply}");
+        let want = json!({"projectsSort":expected,"wikiUseAutoCommitMessage":true});
+        assert_eq!(
+            reply["data"]["userPreferencesUpdate"]["userPreferences"],
+            want
+        );
+        assert_eq!(read(&owner), want);
+        assert_eq!(read(&reader), initial);
+    }
+    save(json!({"wikiUseAutoCommitMessage":true}), json!("NAME_DESC"));
+    let invalid = update(json!({"projectsSort":"NOT_A_SORT"}));
+    assert!(invalid.get("errors").is_some());
+    assert_eq!(
+        read(&owner),
+        json!({"projectsSort":"NAME_DESC","wikiUseAutoCommitMessage":true})
+    );
+    assert_eq!(read(&reader), initial);
+    save(json!({"projectsSort":null}), Value::Null);
+    assert_eq!(
+        read(&owner),
+        json!({"projectsSort":null,"wikiUseAutoCommitMessage":true})
+    );
+    assert_eq!(read(&reader), initial);
+}
