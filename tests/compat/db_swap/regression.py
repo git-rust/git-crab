@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import sys
 
-from compare import PAIRS
+from compare import PAIRS, active_record_confirmed
 
 MEASURES = ("p50_ms", "p95_ms", "p99_ms", "rps", "mean_mib", "peak_mib")
 
@@ -60,7 +60,8 @@ def compare_runs(before, after):
                               "worse": b[m] < a[m] if m == "rps" else b[m] > a[m]}
                            for m in MEASURES}
     return dict(before=before["gitcrab"], after=after["gitcrab"], phases=evidence, metrics=metrics,
-                verified=bool(after["passed"] and all(e["comparable"] for e in evidence.values())
+                verified=bool(after["passed"] and active_record_confirmed(after["runs"]["C"])
+                              and all(e["comparable"] for e in evidence.values())
                               and all(group and not any(m["worse"] for m in group.values())
                                       for group in metrics.values())))
 
