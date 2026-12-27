@@ -52,6 +52,37 @@ pub(super) enum ProjectSort {
     IdAsc,
     IdDesc,
     Similarity,
+    PathAsc,
+    PathDesc,
+    StorageSizeAsc,
+    StorageSizeDesc,
+    #[graphql(name = "created_asc", deprecation = "Use CREATED_ASC")]
+    LegacyCreatedAsc,
+    #[graphql(name = "created_desc", deprecation = "Use CREATED_DESC")]
+    LegacyCreatedDesc,
+    #[graphql(name = "updated_asc", deprecation = "Use UPDATED_ASC")]
+    LegacyUpdatedAsc,
+    #[graphql(name = "updated_desc", deprecation = "Use UPDATED_DESC")]
+    LegacyUpdatedDesc,
+}
+
+impl ProjectSort {
+    // Contributed and starred project lists keep their previous set of accepted sorts.
+    pub(super) fn list_order(self) -> Result<String> {
+        match self {
+            Self::PathAsc
+            | Self::PathDesc
+            | Self::StorageSizeAsc
+            | Self::StorageSizeDesc
+            | Self::LegacyCreatedAsc
+            | Self::LegacyCreatedDesc
+            | Self::LegacyUpdatedAsc
+            | Self::LegacyUpdatedDesc => Err(Error::new("Unsupported project list sort")),
+            sort => Ok(async_graphql::InputType::to_value(&sort)
+                .to_string()
+                .to_ascii_lowercase()),
+        }
+    }
 }
 
 pub(super) enum UserScope {

@@ -1,10 +1,10 @@
 use super::{WorkItemSort, WorkItemsTypeId};
 use crate::{
     access::{authenticated_v4, internal, lock_token},
-    v4::graphql::{ApiRequest, graphql_error, sidebar},
+    v4::graphql::{ApiRequest, graphql_error, projects::ProjectSort, sidebar},
 };
 use async_graphql::{
-    Context, Error, ID, InputObject, InputType, Name, Result, SimpleObject, Value,
+    Context, Error, ID, InputObject, InputType, MaybeUndefined, Name, Result, SimpleObject, Value,
 };
 use serde_json::Value as Json;
 use std::collections::BTreeSet;
@@ -17,17 +17,39 @@ enum MergeRequestsDashboardListType {
 
 #[derive(SimpleObject)]
 pub(in crate::v4::graphql) struct UserPreferences {
+    projects_sort: Option<ProjectSort>,
     work_items_display_settings: Option<Json>,
     merge_request_dashboard_list_type: MergeRequestsDashboardListType,
     merge_request_dashboard_show_drafts: bool,
     wiki_use_auto_commit_message: bool,
 }
 
-impl From<(Json, bool, bool, bool)> for UserPreferences {
-    fn from(
-        (settings, role_based, show_drafts, wiki_use_auto_commit_message): (Json, bool, bool, bool),
-    ) -> Self {
-        Self {
+impl UserPreferences {
+    async fn load<'a>(db: impl sqlx::PgExecutor<'a>, user: &str) -> Result<Self> {
+        // Either kind of preference can be saved first. Reads never create either row.
+        let row: (Json, bool, bool, bool, Option<String>) = sqlx::query_as(
+            "SELECT coalesce(w.display_settings,'{}'::jsonb),coalesce(w.mr_dashboard_role_based,false),
+                    coalesce(w.mr_dashboard_show_drafts,true),coalesce(w.wiki_use_auto_commit_message,false),
+                    p.projects_sort
+             FROM accounts a
+             LEFT JOIN work_item_user_preferences w ON w.username=a.username
+             LEFT JOIN user_preferences p ON p.user_id=a.api_id
+             WHERE a.username=$1",
+        )
+        .bind(user)
+        .fetch_one(db)
+        .await
+        .map_err(internal)
+        .map_err(graphql_error)?;
+        let (settings, role_based, show_drafts, wiki_use_auto_commit_message, sort) = row;
+        // An unknown imported value must not suppress the user's other preferences.
+        let projects_sort = sort
+            .and_then(|name| {
+                ProjectSort::parse(Some(Value::Enum(Name::new(name.to_ascii_uppercase())))).ok()
+            })
+            .filter(|sort| *sort != ProjectSort::Similarity);
+        Ok(Self {
+            projects_sort,
             work_items_display_settings: Some(settings),
             merge_request_dashboard_list_type: if role_based {
                 MergeRequestsDashboardListType::RoleBased
@@ -36,7 +58,7 @@ impl From<(Json, bool, bool, bool)> for UserPreferences {
             },
             merge_request_dashboard_show_drafts: show_drafts,
             wiki_use_auto_commit_message,
-        }
+        })
     }
 }
 
@@ -70,6 +92,7 @@ enum VisibilityPipelineIdType {
 
 #[derive(InputObject)]
 pub(in crate::v4::graphql) struct UserPreferencesUpdateInput {
+    projects_sort: MaybeUndefined<ProjectSort>,
     visibility_pipeline_id_type: Option<VisibilityPipelineIdType>,
     merge_requests_sort: Option<crate::v4::graphql::mr_list::Sort>,
     work_items_display_settings: Option<Json>,
@@ -94,20 +117,7 @@ pub(in crate::v4::graphql) async fn user_preferences(
     if user != request.actor || user.is_empty() {
         return Ok(None);
     }
-    let settings: Option<(Json, bool, bool, bool)> = sqlx::query_as(
-        "SELECT display_settings,mr_dashboard_role_based,mr_dashboard_show_drafts,wiki_use_auto_commit_message
-         FROM work_item_user_preferences WHERE username=$1",
-    )
-    .bind(user)
-    .fetch_optional(&request.app.db)
-    .await
-    .map_err(internal)
-    .map_err(graphql_error)?;
-    Ok(Some(
-        settings
-            .unwrap_or_else(|| (Json::Object(Default::default()), false, true, false))
-            .into(),
-    ))
+    UserPreferences::load(&request.app.db, user).await.map(Some)
 }
 
 pub(in crate::v4::graphql) async fn project_preferences(
@@ -222,13 +232,26 @@ pub(in crate::v4::graphql) async fn update_user(
         .map(|v| v == MergeRequestsDashboardListType::RoleBased);
     let show_drafts = input.merge_request_dashboard_show_drafts;
     let settings = input.work_items_display_settings;
-    if settings.is_none()
-        && role_based.is_none()
-        && show_drafts.is_none()
-        && input.wiki_use_auto_commit_message.is_none()
-        && input.visibility_pipeline_id_type.is_none()
-        && input.merge_requests_sort.is_none()
-    {
+    let other_changes = settings.is_some()
+        || role_based.is_some()
+        || show_drafts.is_some()
+        || input.wiki_use_auto_commit_message.is_some()
+        || input.visibility_pipeline_id_type.is_some()
+        || input.merge_requests_sort.is_some();
+    let sort = match input.projects_sort {
+        MaybeUndefined::Undefined => None,
+        MaybeUndefined::Null => Some(None),
+        MaybeUndefined::Value(ProjectSort::Similarity) => {
+            return Err(Error::new("Invalid project sort"));
+        }
+        MaybeUndefined::Value(value) => {
+            let Value::Enum(name) = value.to_value() else {
+                unreachable!("project sort is a GraphQL enum")
+            };
+            Some(Some(name.as_str().to_ascii_lowercase()))
+        }
+    };
+    if !other_changes && sort.is_none() {
         return Err(Error::new("Display settings are required"));
     }
     if let Some(value) = &settings
@@ -248,9 +271,41 @@ pub(in crate::v4::graphql) async fn update_user(
         .await
         .map_err(internal)
         .map_err(graphql_error)?;
+    // Serialize the initial save with REST preference updates, using the same lock order.
+    let project_change = if let Some(sort) = sort {
+        let id: i64 = sqlx::query_scalar(
+            "SELECT api_id FROM accounts WHERE username=$1 AND NOT blocked FOR UPDATE",
+        )
+        .bind(&actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)
+        .map_err(graphql_error)?;
+        Some((id, sort))
+    } else {
+        None
+    };
     lock_token(&mut tx, &actor, &token)
         .await
         .map_err(graphql_error)?;
+    if let Some((id, sort)) = project_change {
+        sqlx::query(
+            "MERGE INTO user_preferences AS prefs
+             USING (VALUES ($1::bigint,$2::varchar)) AS desired(user_id,projects_sort)
+                ON prefs.user_id=desired.user_id
+             WHEN MATCHED AND prefs.projects_sort IS DISTINCT FROM desired.projects_sort THEN
+                UPDATE SET projects_sort=desired.projects_sort,updated_at=statement_timestamp()
+             WHEN NOT MATCHED THEN
+                INSERT (user_id,created_at,updated_at,projects_sort)
+                VALUES (desired.user_id,statement_timestamp(),statement_timestamp(),desired.projects_sort)",
+        )
+        .bind(id)
+        .bind(sort)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)
+        .map_err(graphql_error)?;
+    }
     if let Some(sort) = input.merge_requests_sort {
         let Value::Enum(name) = sort.to_value() else {
             unreachable!("merge request sort is a GraphQL enum")
@@ -271,29 +326,31 @@ pub(in crate::v4::graphql) async fn update_user(
         .bind(&actor).bind(if visibility==VisibilityPipelineIdType::Iid {"iid"}else{"id"})
         .execute(&mut *tx).await.map_err(internal).map_err(graphql_error)?;
     }
-    let prefs: (Json, bool, bool, bool) = sqlx::query_as(
-        "INSERT INTO work_item_user_preferences AS prefs
-            (username,display_settings,mr_dashboard_role_based,mr_dashboard_show_drafts,wiki_use_auto_commit_message)
-         VALUES($1,coalesce($2,'{}'::jsonb),coalesce($3,false),coalesce($4,true),coalesce($5,false))
-         ON CONFLICT(username) DO UPDATE SET
-            display_settings=coalesce($2,prefs.display_settings),
-            mr_dashboard_role_based=coalesce($3,prefs.mr_dashboard_role_based),
-            mr_dashboard_show_drafts=coalesce($4,prefs.mr_dashboard_show_drafts),
-            wiki_use_auto_commit_message=coalesce($5,prefs.wiki_use_auto_commit_message)
-         RETURNING display_settings,mr_dashboard_role_based,mr_dashboard_show_drafts,wiki_use_auto_commit_message",
-    )
-    .bind(&actor)
-    .bind(&settings)
-    .bind(role_based)
-    .bind(show_drafts)
-    .bind(input.wiki_use_auto_commit_message)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(internal)
-    .map_err(graphql_error)?;
+    if other_changes {
+        sqlx::query(
+            "INSERT INTO work_item_user_preferences AS prefs
+                (username,display_settings,mr_dashboard_role_based,mr_dashboard_show_drafts,wiki_use_auto_commit_message)
+             VALUES($1,coalesce($2,'{}'::jsonb),coalesce($3,false),coalesce($4,true),coalesce($5,false))
+             ON CONFLICT(username) DO UPDATE SET
+                display_settings=coalesce($2,prefs.display_settings),
+                mr_dashboard_role_based=coalesce($3,prefs.mr_dashboard_role_based),
+                mr_dashboard_show_drafts=coalesce($4,prefs.mr_dashboard_show_drafts),
+                wiki_use_auto_commit_message=coalesce($5,prefs.wiki_use_auto_commit_message)",
+        )
+        .bind(&actor)
+        .bind(&settings)
+        .bind(role_based)
+        .bind(show_drafts)
+        .bind(input.wiki_use_auto_commit_message)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)
+        .map_err(graphql_error)?;
+    }
+    let prefs = UserPreferences::load(&mut *tx, &actor).await?;
     tx.commit().await.map_err(internal).map_err(graphql_error)?;
     Ok(UserPreferencesUpdatePayload {
-        user_preferences: prefs.into(),
+        user_preferences: prefs,
         client_mutation_id: input.client_mutation_id,
         errors: Vec::new(),
     })

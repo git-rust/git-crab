@@ -421,11 +421,7 @@ impl ScheduleOwner {
             search,
             min_access_level,
             programming_language_name,
-            sort: sort.map(|s| {
-                async_graphql::InputType::to_value(&s)
-                    .to_string()
-                    .to_ascii_lowercase()
-            }),
+            sort: sort.map(projects::ProjectSort::list_order).transpose()?,
             scope: Some(projects::UserScope::Contributed {
                 include_personal: include_personal.unwrap_or(true),
             }),
@@ -460,11 +456,7 @@ impl ScheduleOwner {
             search,
             min_access_level,
             programming_language_name,
-            sort: sort.map(|s| {
-                async_graphql::InputType::to_value(&s)
-                    .to_string()
-                    .to_ascii_lowercase()
-            }),
+            sort: sort.map(projects::ProjectSort::list_order).transpose()?,
             scope: Some(projects::UserScope::Starred),
             ..Default::default()
         }
