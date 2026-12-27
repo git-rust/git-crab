@@ -1099,8 +1099,8 @@ both checks. The workflow verifies one imported job, the original
 project, pipeline and job URLs, tag SHA, trace, ZIP and JUnit bytes,
 outsider denial and rejection of retries and manual execution. On both
 servers, a signed-in non-member must be able to read their own profile and
-receive 404 for the private pipeline, job, ZIP, report and trace. Anonymous
-reads of those five resources must return 401, 403 or 404. The driver compares
+receive 404 for the private pipeline, job list, job, ZIP, report and trace.
+Anonymous reads of each must return 401, 403 or 404. The driver compares
 each file's expiry with the original SQL snapshot. The job must refer
 to the correct pipeline and retain its status, stage, timestamps and
 artifact expiry. The driver reads the imported state before replay, then

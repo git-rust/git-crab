@@ -137,7 +137,7 @@ def check_private_reads(base, outsider, username, route, link):
     auth = "Bearer " + outsider
     status, profile = smoke.api(base, "/api/v4/user", auth)
     require(status == 200 and json.loads(profile)["username"] == username)
-    for path in (route, link, link + "/artifacts", link + JUNIT_PATH, link + "/trace"):
+    for path in (route, route + "/jobs", link, link + "/artifacts", link + JUNIT_PATH, link + "/trace"):
         require(smoke.api(base, "/api/v4" + path, auth)[0] == 404)
         require(smoke.api(base, "/api/v4" + path)[0] in (401, 403, 404))
 
