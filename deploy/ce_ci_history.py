@@ -168,10 +168,7 @@ def baseline():
 
 
 def capture(directory, private, cid, env, *, with_junit=False):
-    from ci_deployments import wait_for
-    from ci_job_protocol import upload_archive
-    from ci_migration_drain import WIRE, smoke, snapshot, wire
-    from runner_execution import claim_job
+    from ci_migration_drain import wire
 
     base, token = private["FORGE_TEST_CE_URL"], private["QA_TOKEN"]
     require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base) and re.fullmatch("[a-f0-9]{64}", cid))
@@ -189,7 +186,27 @@ def capture(directory, private, cid, env, *, with_junit=False):
     (directory / "existing.tsv").write_text(f"{actor}\towner\n")
     project = api("/projects", "POST", {"name": "tag-history", "visibility": "private",
                                         "initialize_with_readme": True, "auto_devops_enabled": False}, 201)
+    return capture_project(directory, private, cid, env, project, "root", token, actor, with_junit=with_junit)
+
+
+def capture_project(directory, private, cid, env, project, username, token, actor, files_to_commit=(), *,
+                    with_junit=False):
+    """Create one tagged build in a controlled private project using only the coordinator protocol."""
+    from ci_deployments import wait_for
+    from ci_job_protocol import upload_archive
+    from ci_migration_drain import WIRE, smoke, snapshot, wire
+    from runner_execution import claim_job
+
+    base = private["FORGE_TEST_CE_URL"]
+    require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base) and re.fullmatch("[a-f0-9]{64}", cid))
     require(project["visibility"] == "private")
+
+    def api(*args, **kwargs):
+        return wire(base, token, *args, **kwargs)
+
+    def provision(*args, **kwargs):
+        return wire(base, private["QA_TOKEN"], *args, **kwargs)
+
     scope = f"/projects/{project['id']}"
     stage("ce.project-ready", 1)
     old = api(scope + "/repository/branches", "POST", {"branch": TAG, "ref": project["default_branch"]}, 201)
@@ -207,7 +224,8 @@ proof:
         config += "    reports:\n      junit: junit.xml\n"
     commit = api(scope + "/repository/commits", "POST", {"branch": project["default_branch"],
                  "commit_message": "Synthetic tag configuration",
-                 "actions": [{"action": "create", "file_path": ".gitlab-ci.yml", "content": config}]}, 201)["id"]
+                 "actions": [{"action": "create", "file_path": ".gitlab-ci.yml", "content": config},
+                             *files_to_commit]}, 201)["id"]
     require(old["commit"]["id"] != commit)
     api(scope + "/repository/tags", "POST", {"tag_name": TAG, "ref": commit}, 201)
     stage("ce.ref-created", 1)
@@ -216,8 +234,8 @@ proof:
     path = scope + f"/pipelines/{pipeline['id']}"
     job, = wait_for(lambda: api(path + "/jobs"), "pending job")
     stage("ce.job-found", 1)
-    runner = api("/user/runners", "POST", {"runner_type": "project_type", "project_id": project["id"],
-                                          "tag_list": [label], "run_untagged": False}, 201)
+    runner = provision("/user/runners", "POST", {"runner_type": "project_type", "project_id": project["id"],
+                                                "tag_list": [label], "run_untagged": False}, 201)
     try:
         stage("ce.runner-created", 1)
         # Only the coordinator protocol runs. Never execute the returned script.
@@ -279,7 +297,7 @@ proof:
         repository = directory / "mirror.git"
         remote = base + "/" + project["path_with_namespace"] + ".git"
         smoke.git(env, "-c", "http.followRedirects=false", "clone", "--bare", remote, repository,
-                  credentials=smoke.auth("root", token))
+                  credentials=smoke.auth(username, token))
         for kind, expected in (("heads", old["commit"]["id"]), ("tags", commit)):
             sha = smoke.git(env, "rev-parse", f"refs/{kind}/{TAG}^{{commit}}", cwd=repository).stdout
             require(sha.decode().strip() == expected)
@@ -292,7 +310,7 @@ proof:
             stage("ce.artifact-deletion", 1)
         return source, archive_id, data
     finally:
-        api(f"/runners/{runner['id']}", "DELETE", expected=204)
+        provision(f"/runners/{runner['id']}", "DELETE", expected=204)
 
 
 def target(directory, env, source, archive_id, archive):

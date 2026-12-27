@@ -1,6 +1,6 @@
 """Private loopback relay and one freshly provisioned, pinned CE per context."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.client import HTTPConnection
 from ipaddress import ip_address
 import json
@@ -112,7 +112,19 @@ puts "LAB_TOKEN=#{token.token}"
 
 
 @contextmanager
-def disposable(peer=False, project_runner=False, with_container=False):
+def ssh_relay(http_relay):
+    """Reuse the verified CE endpoint without publishing a container port."""
+    with Lab(("127.0.0.1", 0), Relay) as relay:
+        relay.target = (http_relay.target[0], 22)
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        try:
+            yield relay.server_address[1]
+        finally:
+            relay.shutdown()
+
+
+@contextmanager
+def disposable(peer=False, project_runner=False, with_container=False, with_ssh=False):
     os.umask(0o077)
     os.chdir(Path(__file__).resolve().parents[1])
     project = "rollback-" + secrets.token_hex(12)
@@ -145,7 +157,10 @@ def disposable(peer=False, project_runner=False, with_container=False):
             private, cid = setup(compose, relay, peer, project_runner)
             env = dict(os.environ, FORGE_TEST_CE_URL=origin, NO_PROXY="*", no_proxy="*",
                        TMPDIR=work, **private)
-            yield (env, cid) if with_container else env
+            with (ssh_relay(relay) if with_ssh else nullcontext()) as port:
+                if port is not None:
+                    env["FORGE_TEST_CE_SSH_PORT"] = str(port)
+                yield (env, cid) if with_container else env
         finally:
             run(*compose, "down", "-v", "--timeout", "30", timeout=180)
             require(empty(project))

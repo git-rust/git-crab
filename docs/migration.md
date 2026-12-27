@@ -132,7 +132,7 @@ The command trusts the declared versions, times and counts. It verifies file siz
 Maintain one mapping per `(source_instance, source_type, source_id)`. Record the target ID from the API. For issues and merge requests, also record the source and target project IDs and IIDs. Keep current and previous paths, group ancestry, membership scopes, role levels and expiration dates. Give each source instance a distinct namespace root.
 
 1. Export accounts with [export-accounts.sql](../scripts/export-accounts.sql). Use `import-accounts --source-instance ce-lab` with the resulting NDJSON. Map known accounts with `--existing`. Check how it treats [restricted accounts](#restricted-accounts). Prepare `users.tsv` with one numeric source user ID and one existing GitCrab username per row, separated by a tab.
-2. Choose a local owner. Use `import-groups` with the extracted `tree/groups` directory, `--source-root` and `--users`. Import the repositories, then apply direct project roles with `import-project-members`. Check [membership behavior](../tests/import_members.py) after an interrupted import, a replay and a local revocation.
+2. Choose a local owner. Use `import-groups` with the extracted `tree/groups` directory, `--source-root` and `--users`. Import the repositories, then apply direct project roles with `import-project-members`. Both membership importers preserve an eligible Guest at level 10 with its original expiration date. A Guest can see private project metadata but cannot read its repository. Replaying a recorded grant leaves a local revocation in place. Check [membership behavior](../tests/import_members.py) after an interrupted import, a replay and a local revocation.
 3. Use [export-project-identities.sql](../scripts/export-project-identities.sql) and `prepare-export-relation` to recover IDs missing from portable exports of labels, milestones, issues and merge requests. Require an unambiguous match from the same snapshot. Import dependencies before references. Use `audit-project-export` to compare counts with surviving import records. List missing and unsupported objects separately. Before switching, run the [strict check](#check-that-nothing-was-lost).
 4. Verify old and new URLs and Git refs after any transfer through `PUT /api/v4/projects/:id/transfer`. Check group redirects separately. Numeric IDs can already belong to unrelated target projects. Update clients to use the map unless you preserve the source IDs.
 
@@ -797,6 +797,99 @@ Keep credentials, cookies, URLs, payloads and private client logs out of the evi
 The comparator blocks incomplete coverage, unexpected access, unexplained denials, inconsistent effects and inconclusive responses. It reports status and representation differences separately. Review the provenance of each capture independently.
 
 The local `migration_rehearsal::access::compares_converted_and_independently_restored_access` server test runs these probes against real local transports, including a cookie-based web request. Set `FORGE_ACCESS_EVIDENCE_DIR` to a new directory outside the checkout to retain sanitized local rows. Use `--local --converted converted.json --restored restored.json` for that comparison. Local evidence omits rendered-browser rows. Candidate approval requires independent CE evidence and all browser observations for each phase.
+
+### Three-phase access comparison
+
+Run [Isolated CE access comparison](../.github/workflows/ce-access.yml)
+manually on `main` on a GitHub-hosted worker. The
+[driver](../deploy/ce_access.py) requires four native access regressions,
+including migration of direct, inherited and restricted memberships.
+It creates seven ordinary accounts on fresh pinned CE and also probes
+an anonymous client. A separate administrator provisions credentials
+and blocks one previously active Developer. The driver exports the
+account states, nested groups, direct grants, private repository,
+confidential issue, internal note and Generic package. CE records the creator
+as Owner in both groups. Only the parent group has a direct Reporter grant.
+Both users inherit project access. CE gives the Guest a direct grant with
+an expiration date. Each target must show the imported Guest at level 10
+with the same date before the driver exercises the private project.
+
+The fixture sets `public_jobs=false` on CE and checks the returned setting.
+The Guest must be denied the archive, while Reporter and higher roles must
+receive its exact bytes. This check covers private jobs only. It cannot
+establish that the import preserves a project's CI visibility settings or
+that projects with public jobs retain the same access.
+
+The driver compares the original creation times of the direct Guest,
+Developer and Maintainer grants with the REST responses in all three
+phases. It exports UTC microseconds and checks the millisecond values
+returned by the API. CE identifies the Owner who made the grants. The
+export omits grantor identities, so imported memberships must leave
+`created_by` absent. This check cannot prove grantor preservation.
+The Owner checks the Reporter's original grant time on the parent group,
+nested group and project in each phase. Both group responses must also
+keep the profile link. An outsider must be denied the private member details.
+These checks do not increase the access decision count.
+
+The source, converted repository and independently restored backup
+must each supply 92 decisions. All eight actors probe REST project and issue data,
+the internal note, GraphQL visibility, Git HTTP refs, package bytes, a
+Git LFS object and the archive from a synthetic tag pipeline. The hosted
+worker uses `git-lfs` to publish the object and the coordinator protocol
+to upload the archive. The driver checks that a temporary LFS credential
+issued by CE names the same user and discards it. Each actor uses their
+own credentials against the same unsigned path. No job script runs. The driver exports the protected
+branch and tag rules, tries writes as Developer and Maintainer and checks
+each resulting ref as Owner. After moving the project to another private
+group, it checks that the Reporter loses inherited access and the
+Maintainer keeps direct access.
+
+A Maintainer registers a read-only deploy key on CE. Only the public grant is
+imported. Each phase pins the SSH host key, verifies the same main ref, rejects
+a push, checks the destination as Owner and revokes the grant. GitCrab then
+retries the key import offline at the transferred path. A new SSH listener must
+still reject the key.
+
+In Chromium each actor opens the same private overview in a separate
+browser context. Active sessions must identify the expected user. A
+visible project must show the exact project name, path and ID. The
+blocked account retries its previously valid cookie. The Developer
+revisits the project in the same authenticated context after revocation
+and replay. A blank page or a failed navigation stops the run.
+
+The Developer checks a read-only token, its revocation, issue creation
+before and after membership removal, and the original credential after
+membership replay. The read-only token must first identify the Developer
+at `GET /user` and then return 401 after revocation and each membership
+retry. The original credential must still identify the same account.
+After removal, the Developer retries the same LFS
+download URL and requests the private tree with the original session
+cookie. The Owner independently checks persisted writes.
+
+CE expires the original Guest grant with
+[`RemoveExpiredMembersWorker`](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/workers/remove_expired_members_worker.rb).
+As in [the pinned worker test](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/workers/remove_expired_members_worker_spec.rb),
+`travel_to` moves only the Rails runner process past expiry. The worker must
+select just this grant and leave all other membership IDs intact. In each
+disposable GitCrab database the driver ages just the matching imported
+grant by changing its expiry date. The original receipt stays intact.
+This tests access after expiry, without measuring cron scheduling delays.
+
+The Guest token must still identify its holder and lose project access
+both before and after replay. The source rechecks the unchanged membership
+export. Both targets retry the import. The backup precedes these mutations.
+
+After verified cleanup and a complete comparison, the driver prints 276
+contract-checked observations with fixed aliases. It separates authorization
+failures from status and representation differences. Any missing row or
+other blocker fails the workflow. Failed comparisons print only summary
+counts. A workflow definition alone supplies no CE result.
+
+Run `python3 -B deploy/test-ce-access.py` and
+`python3 -B deploy/test-ce-ci-history.py` for the offline controls.
+Use `python3 -B deploy/test-ce-access-browser.py` with Playwright and
+Chromium to test the rendered checks against synthetic pages.
+These commands supply no live access evidence.
 
 ## Rehearse cutover and rollback
 

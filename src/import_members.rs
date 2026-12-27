@@ -3,7 +3,7 @@ use crate::{
     import_export::{read_rows, records},
     import_outcomes::{self, Action, Ledger, OUTSIDE_PROJECT, Object, Receipt, UNMAPPED_USER},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::Value;
@@ -83,6 +83,19 @@ pub(crate) struct Export {
     r#override: Option<bool>,
     member_role_id: Option<Value>,
 }
+
+// Preserve each supported CE level exactly. Other local roles are not
+// automatically eligible for import.
+fn project_role(level: i32) -> Option<&'static str> {
+    match level {
+        10 => Some("guest"),
+        20 => Some("reader"),
+        30 => Some("writer"),
+        40 => Some("maintainer"),
+        _ => None,
+    }
+}
+
 impl Export {
     pub(crate) fn eligible(&self, allow_owner: bool) -> bool {
         !self.forge_import_restricted
@@ -92,7 +105,7 @@ impl Export {
                     && u.state.as_deref().is_none_or(|s| s == "active")
                     && u.bot != Some(true)
             })
-            && (matches!(self.access_level, Some(20 | 30 | 40))
+            && (self.access_level.and_then(project_role).is_some()
                 || (allow_owner && self.access_level == Some(50)))
             && self
                 .state
@@ -366,7 +379,7 @@ pub async fn apply(
                  WHERE NOT forge_membership_active(group_members.expires_at)")
                 .bind(id).bind(&name).bind(level).bind(expires_at).bind(created_at).execute(&mut *conn).await?,
             Target::Project(id)=>{
-                let role=match level {20=>"reader",30=>"writer",40=>"maintainer",_=>bail!("unsupported project level")};
+                let role = project_role(level).context("unsupported project level")?;
                 sqlx::query("INSERT INTO members(project_id,username,role,expires_at,created_at)
                     SELECT $1,$2,$3,$4,coalesce($5,statement_timestamp())
                     WHERE NOT EXISTS(SELECT FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1 AND n.personal_owner=$2)
@@ -486,7 +499,7 @@ pub(crate) async fn reconcile(
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT x.source_member,x.source_user,x.username,x.access_level,x.expires_at,x.source_created_at,
                 a.api_id AS account,m.created_at,m.expires_at AS live_expires_at,
-                forge_project_member_level(m.role) level
+                forge_project_member_level(m.role) AS level
          FROM gitlab_member_imports x JOIN accounts a ON a.username=x.username
          LEFT JOIN members m ON m.project_id=x.project_id AND m.username=x.username
          WHERE x.project_id=$1 AND x.source_container=$2",
@@ -534,4 +547,39 @@ pub(crate) async fn reconcile(
         ledger.classify(Object::ProjectMembers, Some(id.to_string()), action, reason);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Export;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn guest_import_still_requires_an_eligible_direct_grant() {
+        let eligible = |row: Value, group| {
+            let member: Export = serde_json::from_value(row).unwrap();
+            member.eligible(group)
+        };
+        let guest = json!({"user_id": 7, "access_level": 10, "state": 0});
+        for group in [false, true] {
+            assert!(eligible(guest.clone(), group));
+            for (key, value) in [
+                ("forge_import_restricted", json!(true)),
+                ("access_level", json!(15)),
+                ("user", json!({"id": 8})),
+                ("user", json!({"id": 7, "state": "blocked"})),
+                ("user", json!({"id": 7, "bot": true})),
+                ("state", json!(1)),
+                ("requested_at", json!("2026-01-01")),
+                ("invite_token", json!("pending")),
+                ("ldap", json!(true)),
+                ("override", json!(true)),
+                ("member_role_id", json!(1)),
+            ] {
+                let mut row = guest.clone();
+                row[key] = value;
+                assert!(!eligible(row, group), "{key} for group={group}");
+            }
+        }
+    }
 }

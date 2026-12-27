@@ -1219,6 +1219,107 @@ fn verifies_a_lost_fork_link_only_after_an_explicit_decision() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and Git"]
+fn verifies_direct_and_inherited_guests_without_repository_access() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Source::create_with(
+        root.path(),
+        |snapshot| {
+            let append = |file: &str, row: Value| {
+                let path = snapshot.join(file);
+                let rows = fs::read_to_string(&path).unwrap() + &format!("{row}\n");
+                fs::write(path, rows).unwrap();
+            };
+            append(
+                "accounts.ndjson",
+                json!({
+                    "id": 30, "username": "carol", "name": "Carol", "state": "active",
+                    "user_type": 0, "external": false,
+                }),
+            );
+            let guest = |id, source, kind: &str, created: &str| {
+                json!({
+                    "id": id, "source_id": source, "source_type": kind, "user_id": 30,
+                    "access_level": 10, "created_at": created, "expires_at": "2099-12-31",
+                })
+            };
+            let inherited = guest(10, 3, "Namespace", "2024-01-02T03:00:00.000001+03:00");
+            append("groups/2/3/members.ndjson", inherited);
+            let direct = guest(5, 42, "Project", TIME);
+            append("projects/42/tree/project_members.ndjson", direct);
+        },
+        |inventory| {
+            for project in inventory {
+                if project["kind"] == "project" {
+                    project["records"] = json!({});
+                    if project["id"] == 42 {
+                        project["relations"]["project_members"] = relation(&["1", "2", "5"]);
+                    }
+                }
+            }
+        },
+    );
+    let target = Target::with_bob(&source, root.path(), "a");
+    checked(&mut target.command("first.json"));
+    checked(target.command("proof.json").arg("--verify-only"));
+    assert_eq!(target.report("proof.json")["ready_for_rehearsal"], true);
+    let grants = "SELECT api_id,role,direct_level,group_level FROM project_membership
+                  WHERE actor='carol' AND api_id IN (42,43) ORDER BY api_id";
+    assert_eq!(sql(&target.db, grants), "42|guest|10|\n43|guest||10");
+    let readable = "SELECT count(*) FROM project_access WHERE actor='carol' AND api_id IN (42,43)";
+    assert_eq!(sql(&target.db, readable), "0");
+    // Distinguish grants to the same user even after the live memberships are revoked.
+    let receipts = "SELECT count(*) FROM gitlab_member_imports WHERE username='carol'
+                    AND access_level=10 AND expires_at='2099-12-31'
+                    AND ((source_container=42 AND source_created_at='2024-01-02T00:00:00Z')
+                      OR (source_container=3 AND group_source_created_at='2024-01-02T00:00:00.000001Z'))";
+    assert_eq!(sql(&target.db, receipts), "2");
+    let change = |column: &str| {
+        let query = format!("UPDATE members SET {column} WHERE username='carol'");
+        sql(&target.db, &query);
+    };
+    for role in ["planner", "reader"] {
+        change(&format!("role='{role}'"));
+        target.refuses(
+            target.command(&format!("{role}.json")).arg("--verify-only"),
+            "ProjectMembers records of project 42 are Changed",
+        );
+    }
+    change("role='guest',expires_at=NULL");
+    target.refuses(
+        target.command("extended.json").arg("--verify-only"),
+        "ProjectMembers records of project 42 are Changed",
+    );
+    change("expires_at='2099-12-31'");
+    sql(
+        &target.db,
+        "DELETE FROM group_members WHERE username='carol'",
+    );
+    target.refuses(&mut target.command("retry.json"), "carol in group 3");
+    assert_eq!(sql(&target.db, grants), "42|guest|10|");
+    let members = "SELECT count(*) FROM members WHERE username='carol'";
+    sql(&target.db, "DELETE FROM members WHERE username='carol'");
+    let users = root.path().join("users.tsv");
+    fs::write(&users, "1\talice\n20\tbob\n30\tcarol\n").unwrap();
+    let file = source
+        .snapshot
+        .join("projects/42/tree/project_members.ndjson");
+    let mut import = target.db.forge();
+    import.args([
+        "import-project-members",
+        "--owner",
+        "alice",
+        "--name",
+        "demo",
+        "--source-project",
+        "42",
+    ]);
+    checked(import.arg("--users").arg(users).arg("--source").arg(file));
+    assert_eq!(sql(&target.db, members), "0");
+    assert_eq!(sql(&target.db, receipts), "2");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and Git"]
 fn skipped_group_members_need_individual_decisions_on_every_run() {
     let root = tempfile::tempdir().unwrap();
     let source = Source::create_with(
@@ -1230,9 +1331,11 @@ fn skipped_group_members_need_individual_decisions_on_every_run() {
                     "access_level": level,
                 })
             };
+            let mut restricted = member(10, 20, 10);
+            restricted["forge_import_restricted"] = json!(true);
             Source::rows(
                 snapshot.join("groups/2/3/members.ndjson"),
-                &[member(9, 99, 30), member(10, 20, 10)],
+                &[member(9, 99, 30), restricted],
             );
             // The first member is an author whom the source has blocked.
             let accounts = snapshot.join("accounts.ndjson");
