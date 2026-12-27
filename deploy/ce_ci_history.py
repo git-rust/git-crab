@@ -91,7 +91,10 @@ def check_preflight(result, code, missing, expected):
         require(result["blockers"] == {"missing_artifact": 1}
                 and type(result["blockers"]["missing_artifact"]) is int)
         example, = result["examples"]
-        require(example["reason"] == "missing_artifact" and example["source_id"] == missing)
+        numbers = {"source_id": missing["id"], "artifact_type": missing["type"],
+                   "store": missing["store"], "access": missing["accessibility"], "size": missing["size"]}
+        require(example == {"reason": "missing_artifact", **numbers}
+                and all(type(example[key]) is int and type(value) is int for key, value in numbers.items()))
 
 
 def receipt(source, result, action):
@@ -384,7 +387,9 @@ def target(directory, env, source, archive_id, archive):
                 cli(*repo, "--expect-snapshot", plan["snapshot_sha256"])
                 check_work(0)
                 failed = cli(*history, "--preflight", check=False)
-                check_preflight(json.loads(failed.stdout), failed.returncode, archive_id, counts)
+                missing, = (f for f in job["artifacts"] if f["type"] == 1)
+                require(missing["id"] == archive_id)
+                check_preflight(json.loads(failed.stdout), failed.returncode, missing, counts)
                 check_work(0)
                 (files / f"{archive_id}.bin").write_bytes(archive)
                 check_preflight(json.loads(cli(*history, "--preflight").stdout), 0, None, counts)
