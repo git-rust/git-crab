@@ -133,6 +133,55 @@ fn existence_suggests_only_available_sibling_paths() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn personal_namespace_has_only_basic_fields_and_the_owners_avatar() {
+    let dir = tempfile::tempdir().unwrap();
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    // Allocate a group first so the next user's namespace and account IDs differ.
+    let parent = group(&base, &owner, "scopedqa123", None);
+    let person = auth_for(&pg, "person");
+    let get = |path: &str| api(&base, path, &person, "GET", None, 200);
+    let me = get("/api/v4/user");
+    assert_eq!(me["username"], "person");
+    let account = me["id"].as_i64().unwrap();
+    let avatar = me["avatar_url"].as_str().unwrap();
+    assert!(avatar.ends_with(&format!("/api/v4/users/{account}/avatar")));
+
+    let rows = get("/api/v4/namespaces?search=person");
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    let id = rows[0]["id"].as_i64().unwrap();
+    assert_ne!(id, account);
+    let by_id = get(&format!("/api/v4/namespaces/{id}"));
+    let by_path = get("/api/v4/namespaces/person");
+    for ns in [&rows[0], &by_id, &by_path] {
+        assert_eq!(ns["id"], id);
+        assert_eq!(ns["kind"], "user");
+        assert_eq!(ns["path"], "person");
+        assert_eq!(ns["full_path"], "person");
+        assert_eq!(ns["name"], "person");
+        assert_eq!(ns.get("parent_id"), Some(&Value::Null));
+        assert!(ns["web_url"].is_string());
+        assert_eq!(ns["avatar_url"], avatar);
+        assert_eq!(ns.as_object().unwrap().len(), 8);
+    }
+
+    let group = api(
+        &base,
+        &format!("/api/v4/namespaces/{parent}"),
+        &owner,
+        "GET",
+        None,
+        200,
+    );
+    assert_eq!(group["kind"], "group");
+    assert_eq!(group["full_name"], "scopedqa123");
+    assert_eq!(group["access_level"], 50);
+    assert_eq!(group["visibility"], "private");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn empty_member_and_invitation_lists_have_a_first_page() {
     fixture(|base, owner, parent, _| {
         let project = api(
