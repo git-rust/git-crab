@@ -14,6 +14,15 @@ fn fixture(root: &Path) -> Source {
 }
 
 fn files_fixture(root: &Path, rename: bool, frozen_digest: Option<String>) -> Source {
+    files_with_ci(root, rename, frozen_digest, None)
+}
+
+fn files_with_ci(
+    root: &Path,
+    rename: bool,
+    frozen_digest: Option<String>,
+    outputs: Option<&CiOutputs>,
+) -> Source {
     Source::create_with(
         root,
         |snapshot| {
@@ -122,7 +131,7 @@ fn files_fixture(root: &Path, rename: bool, frozen_digest: Option<String>) -> So
                 fs::Permissions::from_mode(0o600),
             )
             .unwrap();
-            let job = json!({
+            let mut job = json!({
                 "id":7, "ref":"main", "tag":false, "name":"proof", "type":"Ci::Build",
                 "when":"on_success", "stage":"test", "status":"success", "retried":false, "user_id":1,
                 "artifacts":[{"id":6, "size":8, "type":3, "store":1, "locked":2, "sha256":digest,
@@ -130,6 +139,19 @@ fn files_fixture(root: &Path, rename: bool, frozen_digest: Option<String>) -> So
                 "created_at":TIME, "started_at":TIME, "finished_at":TIME, "stage_index":2,
                 "allow_failure":false
             });
+            if let Some(outputs) = outputs {
+                let artifacts = job["artifacts"].as_array_mut().unwrap();
+                for (id, kind, format, name, bytes) in [
+                    (71, 1, 2, "resume.zip", &outputs.archive),
+                    (72, 4, 3, "resume.xml.gz", &outputs.junit),
+                ] {
+                    fs::write(p.join(format!("ci-history-files/{id}.bin")), bytes).unwrap();
+                    artifacts.push(json!({
+                        "id":id, "type":kind, "format":format, "store":1, "filename":name,
+                        "size":bytes.len(), "sha256":sha256(bytes), "accessibility":0, "created_at":TIME
+                    }));
+                }
+            }
             Source::rows(
                 p.join("ci-history.ndjson"),
                 &[json!({
@@ -169,18 +191,109 @@ fn files_fixture(root: &Path, rename: bool, frozen_digest: Option<String>) -> So
             let usage = json!({"objects":1,"bytes":8});
             project["stores"] =
                 json!({"uploads":usage,"packages":usage,"secure_files":usage,"ci_traces":usage});
+            if let Some(outputs) = outputs {
+                project["stores"]["ci_artifacts"] = json!({
+                    "objects":2,"bytes":outputs.archive.len()+outputs.junit.len()
+                });
+            }
         },
     )
 }
 
+struct CiOutputs {
+    archive: Vec<u8>,
+    junit: Vec<u8>,
+}
+
+impl CiOutputs {
+    fn create() -> Self {
+        use std::io::{Cursor, Write};
+
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("resume.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"archive before interruption\n").unwrap();
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(br#"<testsuite name="Resume"><testcase name="retained"/></testsuite>"#)
+            .unwrap();
+        Self {
+            archive: zip.finish().unwrap().into_inner(),
+            junit: gzip.finish().unwrap(),
+        }
+    }
+
+    fn verify(&self, db: &Postgres) {
+        assert_eq!(
+            sql(
+                db,
+                "SELECT (SELECT count(*) FROM ci_pipelines), (SELECT count(*) FROM ci_jobs),
+                 (SELECT count(*) FROM ci_job_artifacts), (SELECT count(*) FROM ci_pipeline_schedules WHERE active),
+                 (SELECT count(*) FROM pipeline_webhook_deliveries), (SELECT count(*) FROM integration_deliveries)"
+            ),
+            "1|1|2|0|0|0"
+        );
+        // Hash the actual bytes independently of the stored digest and the other target.
+        assert_eq!(
+            sql(
+                db,
+                "SELECT a.file_type,a.filename,encode(sha256(a.data),'hex')
+                 FROM ci_job_artifacts a JOIN ci_jobs j ON j.id=a.job_id
+                 JOIN ci_pipelines p ON p.id=j.pipeline_id JOIN projects r ON r.id=p.project_id
+                 WHERE r.api_id=42 AND p.id=5 AND p.iid=17 AND p.imported_history AND j.id=7
+                   AND a.digest=sha256(a.data) ORDER BY a.file_type"
+            ),
+            format!(
+                "archive|resume.zip|{}\njunit|resume.xml.gz|{}",
+                sha256(&self.archive),
+                sha256(&self.junit)
+            )
+        );
+        assert_eq!(
+            sql(
+                db,
+                "SELECT encode(sha256(trace),'hex') FROM ci_jobs WHERE id=7"
+            ),
+            sha256(DATA)
+        );
+    }
+
+    fn read(&self, target: &Target<'_>) {
+        let token = checked(target.db.forge().args(["rotate-token", "alice"]));
+        let (_app, base) = serve(target.db.forge(), &target.root);
+        let owner = GitAccount::with_token(
+            &target.root,
+            &base,
+            "alice",
+            String::from_utf8(token).unwrap().trim(),
+        );
+        for (suffix, expected, denied) in [
+            ("artifacts", self.archive.as_slice(), 404),
+            ("artifacts?file_type=junit", self.junit.as_slice(), 404),
+            ("trace", DATA, 401),
+        ] {
+            let path = format!("/api/v4/projects/42/jobs/7/{suffix}");
+            let (code, body) = crate::request_bytes(&base, &path, &["--header", &owner.private]);
+            assert_eq!(code, 200, "{suffix}");
+            assert!(body == expected, "{suffix}");
+            assert_eq!(
+                crate::request_bytes(&base, &path, &[]).0,
+                denied,
+                "{suffix}"
+            );
+        }
+    }
+}
+
 #[test]
-#[ignore = "requires local PostgreSQL executables and Git"]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn verifies_policy_files_and_ci_before_allowing_a_rehearsal() {
     let root = tempfile::tempdir().unwrap();
-    let source = fixture(root.path());
+    let outputs = CiOutputs::create();
+    let source = files_with_ci(root.path(), false, None, Some(&outputs));
     let target = Target::with_bob(&source, root.path(), "target");
     checked(target.command("run.json").args(REVIEW));
     let report = target.report("run.json");
+    outputs.verify(&target.db);
     assert_eq!(report["status"], "verified");
     assert_eq!(report["ready_for_rehearsal"], false);
     assert_eq!(
@@ -212,10 +325,13 @@ fn verifies_policy_files_and_ci_before_allowing_a_rehearsal() {
         ),
         "1"
     );
-    target.refuses(
-        target.command("unreviewed.json").arg("--verify-only"),
-        "unresolved findings",
-    );
+    let unreviewed = target
+        .command("unreviewed.json")
+        .arg("--verify-only")
+        .output()
+        .unwrap();
+    assert!(!unreviewed.status.success());
+    assert!(String::from_utf8_lossy(&unreviewed.stderr).contains("unresolved findings"));
     assert_eq!(
         target.report("unreviewed.json")["ready_for_rehearsal"],
         false
@@ -254,15 +370,100 @@ fn verifies_policy_files_and_ci_before_allowing_a_rehearsal() {
 
     let resumed = Target::with_bob(&source, root.path(), "resumed");
     resumed.interrupt_issue_import();
-    checked(&mut resumed.command("resume.json"));
-    checked(&mut resumed.command("again.json"));
-    checked(
-        resumed
-            .command("verify.json")
-            .arg("--verify-only")
-            .args(REVIEW),
+    // The issue interruption precedes CI. Also fail once between committing the
+    // imported history and recording its checkpoint, so resume must match it.
+    assert_eq!(sql(&resumed.db, "SELECT count(*) FROM ci_jobs"), "0");
+    sql(
+        &resumed.db,
+        "CREATE FUNCTION stop_ci_checkpoint() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'test stopped CI checkpoint'; END $$;
+         CREATE TRIGGER stop_ci_checkpoint BEFORE INSERT ON migration_checkpoints
+         FOR EACH ROW WHEN (NEW.object='project:42' AND NEW.stage='pipelines')
+         EXECUTE FUNCTION stop_ci_checkpoint()",
     );
-    assert_eq!(resumed.state(), target.state());
+    let attempt = |name: &str, verify_only: bool, action: Option<&str>, failure: Option<&str>| {
+        let mut command = resumed.command(name);
+        if verify_only {
+            command.arg("--verify-only").args(REVIEW);
+        }
+        let output = command.output().unwrap();
+        let report = resumed.report(name);
+        let encoded = serde_json::to_vec(&report).unwrap();
+        for channel in [&output.stdout, &output.stderr, &encoded] {
+            let text = String::from_utf8_lossy(channel);
+            for marker in ["MIGRATION_LAB", "synthetic-only", SECRET] {
+                assert!(
+                    !text.contains(marker),
+                    "unexpected fixture data in migration output"
+                );
+            }
+        }
+        // The importer prints its own receipt after committing and before
+        // the coordinator records the checkpoint. Never echo other output.
+        let mut receipts = output
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .filter(|row| row.get("skipped_junit").is_some() || row["pipelines"].is_array());
+        let expected = action.map(|action| {
+            json!({
+                "pipelines":[{"source_id":5,"target_id":5,"action":action,"jobs":{"7":7}}],
+                "skipped_metadata":0,"skipped_junit":0
+            })
+        });
+        assert!(
+            receipts.next() == expected,
+            "unexpected CI receipt for {name}"
+        );
+        assert!(receipts.next().is_none(), "extra CI receipt for {name}");
+        if let Some(reason) = failure {
+            assert!(!output.status.success());
+            assert!(report["status"] == "incomplete");
+            assert!(report["error"].as_str().is_some_and(|e| e.contains(reason)));
+            assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
+        } else {
+            assert!(output.status.success());
+            let mut stages = report["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|step| step["stage"] == "pipelines");
+            let step = stages.next().expect("missing pipeline stage");
+            assert!(stages.next().is_none());
+            assert!(step["subject"]["source_id"] == 42);
+            let progress = if action.is_some() {
+                "completed"
+            } else {
+                "resumed"
+            };
+            assert!(step["progress"] == progress);
+            assert!(report["ready_for_rehearsal"] == verify_only);
+        }
+    };
+    attempt(
+        "stop-ci.json",
+        false,
+        Some("imported"),
+        Some("test stopped CI checkpoint"),
+    );
+    sql(
+        &resumed.db,
+        "DROP TRIGGER stop_ci_checkpoint ON migration_checkpoints; DROP FUNCTION stop_ci_checkpoint()",
+    );
+    let point = "SELECT count(*) FROM migration_checkpoints WHERE object='project:42' AND stage='pipelines'";
+    assert_eq!(sql(&resumed.db, point), "0");
+    outputs.verify(&resumed.db);
+    attempt("resume.json", false, Some("matched"), None);
+    assert_eq!(sql(&resumed.db, point), "1");
+    outputs.verify(&resumed.db);
+    outputs.read(&resumed);
+    attempt("again.json", false, None, None);
+    outputs.verify(&resumed.db);
+    attempt("verify.json", true, None, None);
+    assert!(
+        resumed.state() == target.state(),
+        "resumed project state differs"
+    );
     let bytes = "SELECT sha256(contents),sha256(data),sha256(trace),checksum
         FROM project_upload_chunks, generic_package_files, ci_jobs, ci_secure_files";
     assert_eq!(sql(&resumed.db, bytes), sql(&target.db, bytes));
@@ -275,6 +476,48 @@ fn verifies_policy_files_and_ci_before_allowing_a_rehearsal() {
     );
     assert_eq!(sql(&resumed.db, "SELECT count(*) FROM ci_pipelines"), "1");
 
+    // Changing only the bytes must fail verification even if the cached digest survives.
+    for kind in ["archive", "junit"] {
+        let flip = format!(
+            "UPDATE ci_job_artifacts SET data=set_byte(data,0,get_byte(data,0) # 1)
+             WHERE job_id=7 AND file_type='{kind}' RETURNING job_id"
+        );
+        assert_eq!(sql(&resumed.db, &flip), "7");
+        attempt(
+            &format!("changed-{kind}.json"),
+            true,
+            None,
+            Some("project:42 pipelines changed since import"),
+        );
+        assert_eq!(sql(&resumed.db, &flip), "7");
+        outputs.verify(&resumed.db);
+    }
+
+    attempt("clean-again.json", true, None, None);
+    let backup = root.path().join("ci-backup");
+    checked(
+        resumed
+            .db
+            .forge()
+            .args(["backup", "--repos"])
+            .arg(resumed.root.join("repos"))
+            .arg("--destination")
+            .arg(&backup),
+    );
+    let restored = Target::create(&source, root.path(), "restored");
+    checked(
+        restored
+            .db
+            .forge()
+            .args(["restore", "--source"])
+            .arg(&backup)
+            .arg("--repos")
+            .arg(restored.root.join("repos")),
+    );
+    outputs.verify(&restored.db);
+    outputs.read(&restored);
+    outputs.verify(&restored.db);
+
     let (app, base) = serve(target.db.forge(), &target.root);
     let path = "/api/v4/projects/team%2Fcore%2Flib";
     assert_eq!(request(&base, path, &["--location"]).0, 404);
@@ -286,8 +529,8 @@ fn verifies_policy_files_and_ci_before_allowing_a_rehearsal() {
         String::from_utf8(token).unwrap().trim(),
     );
     let (code, body) = request(&base, path, &["--header", &alice.private, "--location"]);
-    assert_eq!(code, 200, "{body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["id"], 43);
+    assert_eq!(code, 200);
+    assert!(serde_json::from_str::<Value>(&body).unwrap()["id"] == 43);
     let refs = checked(alice.git(&target.root).args([
         "ls-remote",
         &format!("{base}/team/core/lib.git"),
