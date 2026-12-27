@@ -229,14 +229,10 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         }
         fs::write(tree.join("merge_requests.ndjson"), source).unwrap();
         let manifest = dir.join("manifest.json");
-        fs::write(
-            &manifest,
-            json!({"format_version":1,"projects":[{"source_project":8,
+        let mut document = json!({"format_version":1,"projects":[{"source_project":8,
             "relations":{"merge_requests":expected(&ids),"merge_request_notes":expected(&["91"]),
-            "merge_request_approvals":expected(&["61:user:2"])}}]})
-            .to_string(),
-        )
-        .unwrap();
+            "merge_request_approvals":expected(&["61:user:2"])}}]});
+        fs::write(&manifest, document.to_string()).unwrap();
         let result = command
             .args([
                 "--owner",
@@ -251,7 +247,7 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             .arg("--source")
             .arg(tree)
             .arg("--manifest")
-            .arg(manifest)
+            .arg(&manifest)
             .output()
             .unwrap();
         let summary = String::from_utf8_lossy(&result.stdout);
@@ -263,6 +259,27 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             "{summary}"
         );
         assert_eq!(check["passed"], expected_reason.is_none(), "{summary}");
+        let key = "merge_request_diff_versions";
+        assert!(check["relations"].get(key).is_none());
+        if extra.is_some() {
+            // Compare both imports again with an independent inventory. The local
+            // push on MR 61 is not a third imported version of that review.
+            let mut versions = expected(&["61:84", "61:87", "62:99"]);
+            document["projects"][0]["relations"][key] = versions.clone();
+            fs::write(&manifest, document.to_string()).unwrap();
+            let mixed = command.output().unwrap();
+            let report: Value = serde_json::from_slice(&mixed.stdout).unwrap();
+            let audit = &report["reconciliation"];
+            assert_eq!(mixed.status.success(), expected_reason.is_none(), "{audit}");
+            assert_eq!(audit["passed"], expected_reason.is_none(), "{audit}");
+            versions["source"] = json!("present");
+            versions["outcomes"] = if expected_reason.is_some() {
+                json!({"verified":{"matched":2},"changed":{"missing_or_invalid_external_diff_blob":1}})
+            } else {
+                json!({"verified":{"matched":3}})
+            };
+            assert_eq!(audit["relations"][key], versions);
+        }
         if let Some((relation, reason)) = expected_reason {
             assert_eq!(
                 check["relations"][relation]["outcomes"]["changed"][reason], 1,
@@ -461,6 +478,7 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     let external_detail = format!("{project}/merge_requests/4/versions/99");
     let other = get(&external_detail);
     assert_eq!(other["diffs"], initial["diffs"]);
+    audit(&row, Some((&external, &path)), None);
     let reject_blob = |reason: &str| {
         audit(
             &row,

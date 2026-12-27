@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import ce_import as trial
+import ce_review_control as control
 import ce_review_history as reviews
 
 
@@ -481,15 +482,13 @@ class ReviewSource(unittest.TestCase):
                                    status | {"approved_by": [entry | {"approved_at": earlier}]}, 7, True)
 
     def test_tagged_control_cannot_cover_fork_or_unretained_heads(self):
-        from ce_review_control import TAGS, prepare, check_tags
-
         heads = ["a" * 40, "b" * 40]
-        tags = [dict(name=tag, commit=dict(id=head)) for tag, head in zip(TAGS, heads, strict=True)]
-        check_tags(tags[::-1], heads)
+        tags = [dict(name=tag, commit=dict(id=head)) for tag, head in zip(control.TAGS, heads, strict=True)]
+        control.check_tags(tags[::-1], heads)
         for changes in (tags[:1], tags + tags[:1], tags * 2, tags[:1] * 2,
                         [tags[0], tags[1] | {"commit": {"id": heads[0]}}]):
             with self.assertRaises(ValueError):
-                check_tags(changes, heads)
+                control.check_tags(changes, heads)
 
         line = reviews.line_position("c" * 40, heads[1])
         discussion = dict(notes=[dict(id=i, position=line) for i in [31, 32]])
@@ -503,7 +502,7 @@ class ReviewSource(unittest.TestCase):
                      latest_closed_at="2026-03-01T08:31:01.123456Z", merged_at=None,
                      source_commit=None, source_merge_request_id=None, close_after_error_tracking_resolve=False,
                      close_auto_resolve_prometheus_alert=False)
-        result = prepare(row, event, discussion)
+        result = control.prepare(row, event, discussion)
         self.assertEqual(result["state"], "closed")
         self.assertEqual(result["metrics"]["latest_closed_at"], event["latest_closed_at"])
         self.assertEqual(result["metrics"]["latest_closed_by_id"], 8)
@@ -517,21 +516,19 @@ class ReviewSource(unittest.TestCase):
                        {"inline_diff_ids": [45]}, {"notes": notes[::-1]},
                        {"notes": [notes[0] | {"original_position": "moved"}, notes[1]]}):
             with self.subTest(change=change), self.assertRaises(ValueError):
-                prepare(row | change, event, discussion)
+                control.prepare(row | change, event, discussion)
         for change in ({"merge_request_id": 12}, {"id": 0}, {"latest_closed_by_id": 9}):
             with self.assertRaises(ValueError):
-                prepare(row, event | change, discussion)
+                control.prepare(row, event | change, discussion)
 
     def test_tagged_control_requires_three_authenticated_readers_after_restore(self):
-        from ce_review_control import reader_ids
-
         users = ["owner", "rollbackpeer", "outside"]
         profiles = [{"id": i, "username": name} for i, name in enumerate(users, 11)]
 
         def check(rows, status=200):
             replies = [(status if i == 2 else 200, json.dumps(row).encode()) for i, row in enumerate(rows)]
             with patch("ce_package_import.request", side_effect=replies) as get:
-                result = reader_ids("unused", "first", "second", "third")
+                result = control.reader_ids("unused", "first", "second", "third")
                 self.assertEqual([call.args[:3] for call in get.call_args_list],
                                  [("unused", token, "/api/v4/user") for token in ("first", "second", "third")])
                 return result
@@ -560,21 +557,19 @@ class ReviewSource(unittest.TestCase):
                     ("merge_request_diff_versions", "41:80", {"id": "80"}))]
 
     def test_tagged_review_and_ordered_notes_must_match_private_receipts(self):
-        from ce_review_control import check_receipts
-
         row = dict(id=41, iid=7, notes=[{"id": 31}, {"id": 32}], approvals=[{"user_id": 8}],
                    resource_state_events=[{"id": 19}])
         versions = {"41:80": {"id": "80"}, "41:81": {"id": "81"}}
         receipts = self.tagged_receipts()
         target = receipts[0]["target"]
         observed = (14, [11, 10], 51)
-        check_receipts(row, observed, receipts, versions)
+        control.check_receipts(row, observed, receipts, versions)
         for change in ((15, [11, 10], 51), (14, [10, 11], 51), (14, ["11", 10], 51), (14, [11, 10], 52)):
             with self.assertRaises(ValueError):
-                check_receipts(row, change, receipts, versions)
+                control.check_receipts(row, change, receipts, versions)
         for incomplete in (receipts[:-1], receipts[:-2], receipts + receipts[-1:]):
             with self.assertRaises(ValueError):
-                check_receipts(row, observed, incomplete, versions)
+                control.check_receipts(row, observed, incomplete, versions)
         for index, patch_row in [(0, {"target": target | {"iid": 8}}), (1, receipts[2]),
                                  (2, {"action": "changed"}), (3, {"source_id": "41:user:9"}),
                                  (3, {"target": target | {"id": "15"}}), (4, {"source_id": "20"}),
@@ -584,32 +579,29 @@ class ReviewSource(unittest.TestCase):
             changed = deepcopy(receipts)
             changed[index].update(patch_row)
             with self.subTest(index=index), self.assertRaises(ValueError):
-                check_receipts(row, observed, changed, versions)
+                control.check_receipts(row, observed, changed, versions)
 
     def test_tagged_source_versions_are_independent_of_the_prepared_review(self):
-        from ce_review_control import save_versions, version_targets
-
         listing = [dict(merge_request_id=41, id=i) for i in (81, 80)]
         row = dict(id=41, inline_diff_ids=[80, 81])
         with tempfile.TemporaryDirectory() as work:
             directory = Path(work)
-            save_versions(directory, listing)
-            self.assertEqual(version_targets(directory, row), {"41:80": {"id": "80"}, "41:81": {"id": "81"}})
+            control.save_versions(directory, listing)
+            self.assertEqual(control.version_targets(directory, row), {"41:80": {"id": "80"}, "41:81": {"id": "81"}})
             for changed in ({"id": 42}, {"inline_diff_ids": [81]}, {"inline_diff_ids": [79, 81]}):
                 with self.subTest(change=changed), self.assertRaises(ValueError):
-                    version_targets(directory, row | changed)
+                    control.version_targets(directory, row | changed)
             for items in (listing[:1], listing[::-1], listing[:1] * 2, listing + listing[:1],
                           [listing[0], listing[1] | {"merge_request_id": 14}],
                           [listing[0], listing[1] | {"id": 80.0}]):
                 with self.subTest(items=items), self.assertRaises(ValueError):
-                    save_versions(directory, items)
-                    version_targets(directory, row)
+                    control.save_versions(directory, items)
+                    control.version_targets(directory, row)
 
     def test_tagged_manifest_survives_omission_replay_and_restore(self):
         from contextlib import nullcontext
         from hashlib import sha256
         from types import SimpleNamespace
-        import ce_review_control as control
 
         listing = [dict(merge_request_id=41, id=i) for i in (81, 80)]
         row = dict(id=41, iid=7, target_project_id=5, author_id=6, notes=[{"id": 31, "author_id": 8}, {"id": 32}],
@@ -675,8 +667,6 @@ class ReviewSource(unittest.TestCase):
                 exercise(**change)
 
     def test_tagged_target_checks_mapped_patch_and_thread_after_restore(self):
-        from ce_review_control import observe
-
         stamp = "2026-03-01T08:30:01.123456Z"
         times = dict(created_at=stamp, updated_at=stamp)
         base, head = "a" * 40, "b" * 40
@@ -709,7 +699,7 @@ class ReviewSource(unittest.TestCase):
 
         def check(data):
             with patch("ce_package_import.api", side_effect=data):
-                return observe("unused", "fixture", "/projects/42", source, 15, reviewer=True)
+                return control.observe("unused", "fixture", "/projects/42", source, 15, reviewer=True)
 
         found, paths = check(replies)
         self.assertEqual(found, (14, [10, 11], 51))
