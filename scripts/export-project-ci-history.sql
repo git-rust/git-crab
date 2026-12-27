@@ -5,6 +5,33 @@
 \endif
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 
+-- A full export starts from pipelines. Reject rows that the nested joins
+-- would otherwise drop. A single pipeline cannot account for unrelated rows.
+SELECT nullif(:'pipeline_id', '') IS NULL AS full_project
+\gset
+\if :full_project
+SELECT EXISTS (
+    SELECT FROM p_ci_builds b
+    WHERE b.project_id = :'project_id'::bigint AND NOT EXISTS (
+        SELECT FROM p_ci_pipelines p
+        WHERE p.project_id = b.project_id AND p.partition_id = b.partition_id AND p.id = b.commit_id
+    )
+) AS unlinked_ci_job, EXISTS (
+    SELECT FROM p_ci_job_artifacts a
+    WHERE a.project_id = :'project_id'::bigint AND NOT EXISTS (
+        SELECT FROM p_ci_builds b
+        WHERE b.project_id = a.project_id AND b.partition_id = a.partition_id AND b.id = a.job_id
+    )
+) AS unlinked_ci_artifact
+\gset
+\if :unlinked_ci_job
+DO $$ BEGIN RAISE EXCEPTION 'unlinked_ci_job'; END $$;
+\endif
+\if :unlinked_ci_artifact
+DO $$ BEGIN RAISE EXCEPTION 'unlinked_ci_artifact'; END $$;
+\endif
+\endif
+
 SELECT CASE WHEN ancestry.parent IS NULL THEN snapshot.entry
     ELSE (snapshot.entry::jsonb || jsonb_build_object('parent', ancestry.parent))::json END
 FROM p_ci_pipelines p

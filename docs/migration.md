@@ -731,12 +731,14 @@ Project IDs, IIDs and paths from the manifest are preserved. Issues and merge re
 
 Use a private, writable target project with its source ID preserved and a matching repository import record. Import accounts with the same `--source-instance`. Keep GitCrab offline and finish this step before creating new pipelines in the project.
 
-Export pipeline, job and artifact metadata from the restored CE database. Set `pipeline_id` only when selecting a single pipeline.
+Export pipeline, job and artifact metadata from the restored CE database into a new private file. Use the result only if `psql` exits successfully. For a full project, omit `pipeline_id` or set it to an empty string. The export checks that every job links to a pipeline and every artifact links to a job in the same project and partition. It stops before the first row with `unlinked_ci_job` or `unlinked_ci_artifact` if a link is missing. Reconcile the source snapshot before retrying.
 
 ```sh
-PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 -v pipeline_id=5 \
+PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 \
   -f scripts/export-project-ci-history.sql > ci-history.ndjson
 ```
+
+Add `-v pipeline_id=5` to select one pipeline. This skips the project-wide link checks. Run the full export before evaluating the project for migration.
 
 Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage ZIP archives (type 1), archived traces (type 3) and gzip JUnit reports (type 4) from `artifacts.tar.gz` as `<artifact ID>.bin`. The limit is 16 MiB per ZIP or gzip report and 8 MiB per trace. Keep the index metadata (type 2) in the NDJSON. The importer skips its payload, so you can omit the corresponding `.bin` file. Compare `skipped_metadata` in the import receipt with the number of type 2 records.
 

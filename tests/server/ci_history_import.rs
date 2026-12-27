@@ -72,28 +72,67 @@ fn exported_bridges(db: &Postgres) -> Vec<Value> {
             ) AS options(id,extra);
         CREATE TEMP VIEW p_ci_job_definition_instances AS
             SELECT project_id, partition_id, id job_id, id job_definition_id FROM p_ci_job_definitions;
-        CREATE TEMP VIEW p_ci_builds AS
+        CREATE TEMP TABLE p_ci_builds AS
             SELECT project_id, partition_id, id, 10 commit_id, 1 user_id, NULL::int runner_id,
                 'Ci::Bridge'::text type, 'dispatch_child'::text name, 1 stage_id, 2 stage_idx,
                 'success'::text status, 'artifact-proof'::text ref, false tag, 'on_success'::text "when",
                 false retried, false allow_failure, NULL::int failure_reason,
                 timestamp '2026-01-02 03:04:05' created_at, timestamp '2026-01-02 03:04:15' finished_at,
                 NULL::timestamp queued_at, NULL::timestamp started_at, NULL::timestamp erased_at,
-                NULL::timestamp artifacts_expire_at FROM p_ci_job_definitions;
-        SET default_transaction_read_only=on;"#;
-    let output = checked(Command::new("psql").args([
-        "-XAtqw",
-        "-d",
-        db.dsn.as_str(),
-        "-v",
-        "project_id=93",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-c",
-        setup,
-        "-f",
-        "scripts/export-project-ci-history.sql",
-    ]));
+                NULL::timestamp artifacts_expire_at FROM p_ci_job_definitions;"#;
+    let export = |extra: &str| {
+        let mut command = Command::new("psql");
+        command.args([
+            "-XAtqw",
+            "-d",
+            db.dsn.as_str(),
+            "-v",
+            "project_id=93",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            &format!("{setup} {extra} SET default_transaction_read_only=on;"),
+            "-f",
+            "scripts/export-project-ci-history.sql",
+        ]);
+        command
+    };
+    let output = checked(&mut export(""));
+    let other = "
+        INSERT INTO p_ci_pipelines(project_id,partition_id,id) VALUES (93,101,11);
+        INSERT INTO p_ci_builds(project_id,partition_id,id,commit_id)
+            VALUES (93,101,51,11), (94,100,52,99);
+        INSERT INTO p_ci_job_artifacts(project_id,partition_id,job_id,id)
+            VALUES (93,101,51,53), (94,100,99,54);";
+    let full = checked(export(other).args(["-v", "pipeline_id="]));
+    let rows: Vec<_> = serde_json::Deserializer::from_slice(&full)
+        .into_iter::<Value>()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["jobs"][0]["artifacts"][0]["id"], 53);
+    assert!(checked(export(other).args(["-v", "pipeline_id=10"])) == output);
+    for (extra, reason) in [
+        (
+            "INSERT INTO p_ci_builds(project_id,partition_id,id,commit_id,type,name)
+             VALUES (93,100,51,99,'Ci::Build','private-fixture');",
+            "unlinked_ci_job",
+        ),
+        (
+            // Job 31 exists only in partition 100.
+            "INSERT INTO p_ci_job_artifacts(project_id,partition_id,job_id,id,file)
+             VALUES (93,101,31,52,'private-fixture');",
+            "unlinked_ci_artifact",
+        ),
+    ] {
+        let failed = export(extra).output().unwrap();
+        assert!(!failed.status.success(), "expected {reason}");
+        assert!(failed.stdout.is_empty(), "partial export on {reason}");
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert!(error.contains(reason) && !error.contains("private-fixture"));
+        let selected = checked(export(extra).args(["-v", "pipeline_id=10"]));
+        assert!(selected == output);
+    }
     let mut row: Value = serde_json::from_slice(&output).unwrap();
     serde_json::from_value(row["jobs"].take()).unwrap()
 }
@@ -512,6 +551,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let mut modified = archive.clone();
     modified[0] ^= 1;
     fs::write(&archive_file, &modified).unwrap();
+    let report = preview(&mut import(&source), false);
+    assert_eq!(report["blockers"]["invalid_artifact_bytes"], 1);
     refused(&mut import(&source));
     fs::write(&archive_file, &archive).unwrap();
 
@@ -776,6 +817,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let mut wrong_child = child.clone();
     wrong_child["parent"]["bridge_id"] = json!(19);
     fs::write(&topology, format!("{parent}\n{wrong_child}\n")).unwrap();
+    let report = preview(&mut import(&topology), false);
+    assert_eq!(report["blockers"]["missing_bridge_job"], 1);
     refused(&mut import(&topology));
     wrong_child = child.clone();
     wrong_child["project_id"] = json!(94);
