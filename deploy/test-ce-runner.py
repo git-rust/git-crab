@@ -135,7 +135,8 @@ class Gate(unittest.TestCase):
                   patch.object(lab, "push", side_effect=[(state, {}, "/runners/8", True),
                                                          (target, {}, "/runners/11", True)]),
                   patch.object(lab, "coordinator", side_effect=coordinator),
-                  patch.multiple(lab, stage=Mock(), api=Mock(), inventory=Mock(return_value=({}, [23, 7, 31])),
+                  patch.object(lab, "stage") as stage,
+                  patch.multiple(lab, api=Mock(), inventory=Mock(return_value=({}, [23, 7, 31])),
                                  archive_evidence=Mock(),
                                  seed=Mock(return_value=SHA), allow_receiver=Mock(), subscribe=Mock(), idle=Mock(),
                                  evidence=Mock(return_value={}))):
@@ -153,6 +154,13 @@ class Gate(unittest.TestCase):
                     self.assertEqual(probes, [("ce", "worker"), ("target", "worker"),
                                               ("target", "drained"), ("restart", "worker"),
                                               ("restart", "drained")])
+                late = ["ce.live-verified", "ce.archive-rechecked"]
+                if accepted != ("ce", "worker"):
+                    late.extend(["ce.worker-retired", "ce.journal-verified", "ce.receiver-verified"])
+                start = stage.call_args_list.index(call("ce.push-subscribed", 1)) + 1
+                self.assertEqual(stage.call_args_list[start:start + len(late)], [call(name, 1) for name in late])
+                if accepted == ("ce", "worker"):
+                    self.assertEqual(stage.call_count, start + len(late))
 
     def test_ce_only_allows_the_assigned_loopback_receiver(self):
         cid = "a" * 64
@@ -323,11 +331,20 @@ class Gate(unittest.TestCase):
                   "consumer": ("consumed-" + SHA + "\n").encode()}
         report = {name: sha256(trace).hexdigest() for name, trace in traces.items()}
         state = ("/api/v4/projects/8", SHA, 11, jobs, {"id": 9, "token": "test-runner"},
-                 {"token": "removed"}, "test-mask", archive.getvalue(), report)
+                 {"token": "removed"}, "test-mask", archive.getvalue(), report, 22)
+        policy = {"id": 9, "runner_type": "project_type", "access_level": "ref_protected",
+                  "run_untagged": False, "tag_list": [lab.TAG], "paused": False}
+        registration = {"/api/v4/runners/9": policy, "/api/v4/projects/8/runners": [{"id": 9}],
+                        "/api/v4/projects/22/runners": [],
+                        "/api/v4/projects/8/repository/branches/main": {"protected": True}}
+        credentials = {"removed": (403, b""), "test-runner": (200, b'{"id":9}')}
+        checks = []
 
         live = {"id": 11, "source": "push", "sha": SHA, "ref": "main", "status": "canceled"}
 
         def api(base, token, path):
+            if path in registration:
+                return registration[path]
             if "/pipelines?" in path:
                 return [live]
             if "/pipelines/11/jobs" in path:
@@ -341,6 +358,8 @@ class Gate(unittest.TestCase):
             if token == "outsider":
                 if path == "/api/v4/projects/8/jobs/15":
                     return canceled_access, b""
+                if path == "/api/v4/projects/8/jobs/14/trace":
+                    checks.append("consumer denial")
                 return 404, b""
             if path.endswith("/artifacts"):
                 return 200, archive.getvalue()
@@ -349,15 +368,29 @@ class Gate(unittest.TestCase):
         def inspect(*, converted=True):
             return lab.evidence(BASE, "owner", "outsider", state, converted=converted)
 
-        with patch.object(lab, "verify_credential"), patch.object(lab, "api", side_effect=api), \
+        def verify(base, path, body):
+            self.assertEqual(path, gate.VERIFY)
+            checks.append(body["token"])
+            return credentials[body["token"]]
+
+        with patch.object(lab, "coordinator", side_effect=verify), patch.object(lab, "api", side_effect=api), \
                 patch.object(lab, "request", side_effect=request):
             result = inspect()
+            self.assertEqual(checks, ["removed", "consumer denial", "test-runner"])
             self.assertEqual(result["job_ids"], jobs)
             self.assertEqual(result["artifact"], sha256(archive.getvalue()).hexdigest())
             with self.subTest(converted=False, username="reader"), self.assertRaises(ValueError):
                 inspect(converted=False)
-            with patch.dict(profile, username="rollbackpeer"):
+            with patch.dict(profile, username="rollbackpeer"), patch("builtins.print") as emitted:
                 self.assertEqual(inspect(converted=False), result)
+                expected = [call(json.dumps({"stage": "ce." + name + "-readback", "confirmed": 1}), flush=True)
+                            for name in ("canceled", "producer", "consumer")]
+                self.assertEqual(emitted.call_args_list, expected)
+                for index, name in enumerate(("producer", "consumer"), 1):
+                    emitted.reset_mock()
+                    with patch.dict(traces, {name: b"private trace"}), self.assertRaises(ValueError):
+                        inspect(converted=False)
+                    self.assertEqual(emitted.call_args_list, expected[:index])
             profile_status = 401
             with self.subTest(profile_status=profile_status), self.assertRaises(ValueError):
                 inspect()
@@ -367,6 +400,15 @@ class Gate(unittest.TestCase):
                     inspect()
             canceled_access = 404
             for row, field, changed in (
+                    (credentials, "removed", (200, b'{"id":7}')), (credentials, "test-runner", (403, b"")),
+                    (credentials, "test-runner", (200, b'{"id":7}')),
+                    (registration, "/api/v4/projects/8/runners", []),
+                    (registration, "/api/v4/projects/22/runners", [{"id": 9}]),
+                    (registration, "/api/v4/projects/22/runners", [{"id": "9"}]),
+                    (registration, "/api/v4/projects/8/repository/branches/main", {"protected": False}),
+                    (registration, "/api/v4/projects/8/repository/branches/main", {"protected": 1}),
+                    (policy, "run_untagged", True), (policy, "paused", True), (policy, "tag_list", ["other"]),
+                    (policy, "access_level", "not_protected"), (policy, "runner_type", "instance_type"),
                     (profile, "username", "root"), (profile, "username", "rollbackpeer"),
                     (details["15"], "status", "running"), (details["15"], "id", 13),
                     (details["15"], "runner", {"id": 9}), (details["15"], "runner_manager", {"id": 1}),
@@ -384,8 +426,10 @@ class Gate(unittest.TestCase):
                 inspect()
             live["status"] = "canceled"
             traces["producer"] += b"extra bytes"
+            checks.clear()
             with self.assertRaises(ValueError):
                 inspect()
+            self.assertEqual(checks, ["removed"])
             report["producer"] = sha256(traces["producer"]).hexdigest()
             rows.append(rows[0])
             with self.assertRaises(ValueError):
@@ -398,12 +442,14 @@ class Gate(unittest.TestCase):
         job = {"id": 10, "name": "proof", "ref": lab.history.TAG, "tag": True, "status": "success",
                "stage": "test", "created_at": saved["created_at"], "started_at": None,
                "finished_at": saved["finished_at"], "artifacts_expire_at": None}
-        source = saved | {"jobs": [job]}
+        source = saved | {"jobs": [job | {"artifacts": [{"type": 1, "filename": "artifacts.zip"}]}]}
         live = {"pipeline_id": 11, "job_ids": {"producer": 13, "consumer": 14, "untagged": 15}}
         scope = "/api/v4/projects/8"
-        rows = {"/pipelines": [saved], "/jobs": [job], "/pipelines/9": saved,
-                "/pipelines/9/jobs?include_retried=true": [job | {"pipeline": saved}]}
         archive = b"private synthetic archive"
+        metadata = {"file_type": "archive", "file_format": "zip", "filename": "artifacts.zip", "size": len(archive)}
+        returned = job | {"pipeline": saved, "artifacts": [{"file_type": "trace"}, metadata]}
+        rows = {"/pipelines": [saved], "/jobs": [job], "/pipelines/9": saved,
+                "/pipelines/9/jobs?include_retried=true": [returned]}
         payloads = {"/jobs/10/trace": lab.history.TRACE, "/jobs/10/artifacts": archive}
 
         def request(base, token, path, method="GET"):
@@ -426,6 +472,13 @@ class Gate(unittest.TestCase):
             rows["/pipelines"].append({"id": 11})
             rows["/jobs"] += [{"id": number} for number in live["job_ids"].values()]
             self.assertEqual(inspect(), source_result)
+            for target in (False, True):
+                for bad in (None, [], [None], [metadata, metadata], [metadata | {"file_format": "raw"}],
+                            [metadata | {"filename": "other.zip"}], [metadata | {"size": len(archive) - 1}],
+                            [metadata | {"size": float(len(archive))}]):
+                    with self.subTest(target=target, bad=bad), patch.dict(returned, artifacts=bad):
+                        with self.assertRaises(ValueError):
+                            inspect(target=target)
             for path in ("/pipelines", "/jobs", "/pipelines/9/jobs?include_retried=true"):
                 rows[path].append(rows[path][0])
                 with self.assertRaises(ValueError):

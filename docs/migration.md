@@ -507,6 +507,11 @@ Changed content or a conflicting version ID stops the import. Repeat with the sa
 
 For an open or closed same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import external versions in a separate batch. For strict reconciliation, pass the same `--external-diffs` manifest to `audit-project-export` outside the project NDJSON directory. The audit checks the imported version set, timestamps, SHA triples, commit order, metadata and patch bytes. Later local pushes cannot replace a missing source version. A missing manifest for a declared version and an incomplete archive both stop reconciliation.
 
+For a mapped fork with inline versions, strict audit reports
+`unsupported_fork_inline_history`. A valid manual closure on that review
+gets the same reason. A conflicting event still makes the source unreadable.
+Keep the history in the export and stop the migration for that review.
+
 For a closed, unmerged review, supply the full ordered `inline_diff_ids`,
 `metrics.latest_closed_at` and the final `merge_request_diff` with its base,
 start and head commit SHAs. The final version must match that triple and
@@ -572,8 +577,19 @@ Add `--projects` with the mapping you used for fork merge requests. Read `reconc
 | `verified` | The live row matches the source record |
 | `changed` | The source changed after the import, or the live content differs |
 | `locally_deleted` | The record was imported and its target is gone |
-| `absent` | No import receipt. Run or resume the import |
+| `absent` | No import receipt. Check the reason before retrying |
 | `skipped`, `unsupported` | The importer left the record out for the stated reason |
+
+For an absent merge request, `no_import_receipt` means the audit found no record of the import. Check these source problems before retrying.
+
+| Reason | What to check |
+| --- | --- |
+| `invalid_inline_diff_history` | Compare the ordered `inline_diff_ids` with `inline_diffs`, the latest ID and the final commit SHAs. |
+| `missing_diff_manifest` | Supply the declared versions. For external diffs, pass the same `--external-diffs` manifest to the audit and the importer. |
+| `diff_version_set_differs` | Check that the latest declared diff ID matches the last version in the export. |
+| `missing_or_invalid_external_diff_blob` | Check that the file is readable next to the manifest and matches its byte count and SHA-256 digest. |
+
+If you pass an unreadable manifest file to `--external-diffs`, the audit stops before it can report per-review outcomes. After import, a mismatch with the stored versions counts as `changed`. A deleted review stays `locally_deleted`.
 
 The report holds counts, reasons and digests without titles or user names. `--details` creates a new file readable only by you with source and target IDs, target IIDs and a content digest for each record. Keep it in the private migration directory. The check compares content, authors, dates, who closed an issue, draft and squash flags, the source project of fork merge requests, note visibility, release assets and links to labels and milestones. A record that was imported from another file, source project or user mapping and is missing from this source counts as `changed` with the reason `unexpected_import_receipt`. A record with an extra link counts as `changed`, a missing link as `locally_deleted`. Compare assignees, thread resolution and diff positions by hand. Also check whether an open merge request was merged or closed on the target, because Git stores that state.
 
@@ -1003,14 +1019,26 @@ must stay absent. The `tagged_control`
 result covers only this same-project case. It does not establish that
 fork or unreferenced revisions can be migrated.
 
+After both account snapshots, CE creates a separate active user with
+a read-only API token. The check verifies the identity and empty project
+membership list before and after the private reads. The `ce.outsider`
+stage requires 403 or 404 for six issue endpoints and nineteen MR
+endpoints, including the tagged approval. A 401 fails the check. This
+user stays on the disposable CE instance and outside the exported
+account inventory.
+
 The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
 test. The [additional checks](../tests/server/import_accounts/ce.rs) run
 only with the private fixture directory supplied by this workflow. The
-workflow requires nine checkpoints covering a missing package file,
-active access, blocked access, stale inventory replay, independent restore,
-restored issue assignments, internal discussion addresses, commit closure
-and replay on the restored copy. At every checkpoint that reads issues,
+workflow requires ten checkpoints. Before the account is blocked, the
+test restores a fresh copy. The author and owner must read both original
+internal notes and their discussions before and after replay. The
+`active-restored` checkpoint records this result. The other checkpoints
+cover a missing package file, active access, blocked access, stale
+inventory replay, restore after blocking, issue assignments, internal
+discussion addresses, commit closure and replay on the blocked copy.
+At every checkpoint that reads issues,
 the owner checks the manual and commit closure event details and opens
 the original CE discussion ID under the mapped project and issue IID.
 The author must see the same note until blocked. The outsider must never

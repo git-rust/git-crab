@@ -157,6 +157,27 @@ fn verify_receipts(
     check("issue_links", &milestone, observed[0]);
 }
 
+fn restore_copy(db: &Postgres, dir: &Path, root: &Path) -> Postgres {
+    let backup = root.join("backup");
+    checked(
+        db.forge()
+            .args(["backup", "--repos"])
+            .arg(dir.join("repos"))
+            .arg("--destination")
+            .arg(&backup),
+    );
+    let restored = Postgres::start(root);
+    checked(
+        restored
+            .forge()
+            .args(["restore", "--source"])
+            .arg(backup)
+            .arg("--repos")
+            .arg(root.join("repos")),
+    );
+    restored
+}
+
 pub(super) fn verify(source: &Path) {
     assert_eq!(
         Path::new(env!("CARGO_BIN_EXE_forge-server")),
@@ -270,7 +291,12 @@ pub(super) fn verify(source: &Path) {
         let owner = Api::new(&base, &owner);
         let actor = Api::new(&base, &peer);
         let outside = Api::new(&base, &outsider);
-        actor.expect("GET", "/api/v4/user", None, if blocked { 403 } else { 200 });
+        assert_eq!(outside.get("/api/v4/user")["username"], "outsider");
+        if blocked {
+            actor.expect("GET", "/api/v4/user", None, 403);
+        } else {
+            assert_eq!(actor.get("/api/v4/user")["id"], peer_id);
+        }
         for (name, scope, tree, expected) in &fixtures {
             let issue = format!("{scope}/issues/{}", expected["iid"]);
             let saved = owner.get(&issue);
@@ -291,6 +317,14 @@ pub(super) fn verify(source: &Path) {
             assert_eq!(note["body"], expected["notes"][0]["note"]);
             assert_eq!(note["author"]["username"], PEER);
             assert_eq!(note["noteable_id"], saved["id"]);
+            let detail = format!("{issue}/notes/{}", note["id"]);
+            assert!(owner.get(&detail) == *note);
+            outside.expect("GET", &detail, None, 404);
+            if blocked {
+                actor.expect("GET", &detail, None, 403);
+            } else {
+                assert!(actor.get(&detail) == *note);
+            }
             for field in ["created_at", "updated_at"] {
                 assert_eq!(date(&note[field]), date(&expected["notes"][0][field]));
             }
@@ -364,6 +398,16 @@ pub(super) fn verify(source: &Path) {
     import(&db, dir, true);
     observe(&db, dir, false);
     println!("\nCE_IMPORT active");
+    // A blocked author cannot prove that the original notes survived with the right readers.
+    {
+        let fresh = tempfile::tempdir().unwrap();
+        let root = fresh.path();
+        let restored = restore_copy(&db, dir, root);
+        observe(&restored, root, false);
+        import(&restored, root, false);
+        observe(&restored, root, false);
+    }
+    println!("\nCE_IMPORT active-restored");
     assert_eq!(account(&db, "blocked"), mapping);
     observe(&db, dir, true);
     println!("\nCE_IMPORT blocked");
@@ -371,25 +415,9 @@ pub(super) fn verify(source: &Path) {
     import(&db, dir, false);
     observe(&db, dir, true);
     println!("\nCE_IMPORT stale-replay");
-    let backup = dir.join("backup");
-    checked(
-        db.forge()
-            .args(["backup", "--repos"])
-            .arg(dir.join("repos"))
-            .arg("--destination")
-            .arg(&backup),
-    );
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path();
-    let restored = Postgres::start(root);
-    checked(
-        restored
-            .forge()
-            .args(["restore", "--source"])
-            .arg(backup)
-            .arg("--repos")
-            .arg(root.join("repos")),
-    );
+    let restored = restore_copy(&db, dir, root);
     // A replay could otherwise conceal missing records in the backup.
     observe(&restored, root, true);
     println!("\nCE_IMPORT restored");

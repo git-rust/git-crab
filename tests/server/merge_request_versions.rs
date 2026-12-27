@@ -359,10 +359,28 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     reject(&collision);
     // The exported vote records who approved in CE. A fresh vote is
     // required for the currently checked out GitCrab revision.
+    let check_graphql = |api: Api<'_>, approved: bool| {
+        let query = r#"{ project(fullPath: "owner/archive") {
+            mergeRequest(iid: "3") { approved approvedBy { nodes { username } } }
+        } }"#;
+        let body = api.expect("POST", "/api/graphql", Some(json!({"query":query})), 200);
+        let response: Value = serde_json::from_str(&body).unwrap();
+        assert!(response.get("errors").is_none());
+        let voters = if approved {
+            json!([{"username":"reviewer"}])
+        } else {
+            json!([])
+        };
+        assert_eq!(
+            response["data"]["project"]["mergeRequest"],
+            json!({"approved":approved,"approvedBy":{"nodes":voters}})
+        );
+    };
     let client = Api::new(&base, &reviewer);
     let before = client.get(&current_votes);
     assert_eq!(before["approved"], false);
     assert_eq!(before["user_has_approved"], false);
+    check_graphql(client, false);
     let active = client.post(&approve, json!({"sha":head}));
     assert_eq!(active["approved"], true);
     assert_eq!(active["user_has_approved"], true);
@@ -463,6 +481,12 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     fs::write(dir.join("diff.bin"), diff.replace("file.bin", "fake.bin")).unwrap();
     reject_blob("checksum mismatch");
 
+    // Give the revision about to be replaced a live vote of its own.
+    let advanced = pushed[0]["head_commit_sha"].as_str().unwrap();
+    let active = client.post(&approve, json!({"sha":advanced}));
+    assert_eq!(active["approved"], true);
+    check_graphql(client, true);
+
     // Replace the source history over the disposable server's Git transport.
     // The superseded post-import commit is no longer reachable from any branch.
     git(&["switch", "-c", "rewritten", "main"]);
@@ -549,6 +573,7 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             assert_eq!(current["approved"], false);
             assert_eq!(current["approved_by"], json!([]));
             assert_eq!(current["user_has_approved"], false);
+            check_graphql(api, false);
         }
         for path in [
             &review,
@@ -590,6 +615,25 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     );
     let (_app, base) = serve(restored.forge(), &fresh);
     verify(&base);
+
+    // A stale client cannot cast or withdraw a vote on the restored head.
+    let client = Api::new(&base, &reviewer);
+    let withdraw = format!("{review}/unapprove");
+    client.expect("GET", &format!("{current_votes}?sha={advanced}"), None, 409);
+    client.expect("POST", &approve, Some(json!({"sha":advanced})), 409);
+    let fresh_vote = client.post(&approve, json!({"sha":rewritten}));
+    assert_eq!(fresh_vote["user_has_approved"], true);
+    let latest = &fresh_vote["approved_by"][0];
+    assert_eq!(latest["user"]["id"], reviewer_id);
+    assert_ne!(latest["approved_at"].as_str().unwrap(), date);
+    client.expect("POST", &withdraw, Some(json!({"sha":advanced})), 409);
+    assert_eq!(client.get(&current_votes), fresh_vote);
+    check_graphql(client, true);
+    let withdrawn = client.post(&withdraw, json!({"sha":rewritten}));
+    assert_eq!(withdrawn["approved"], false);
+    assert_eq!(withdrawn["approved_by"], json!([]));
+    check_graphql(client, false);
+    assert_eq!(client.get(&votes), approval);
 }
 
 #[test]

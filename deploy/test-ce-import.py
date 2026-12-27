@@ -18,7 +18,8 @@ class ImportEvidence(unittest.TestCase):
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
         marks = "".join(f"CE_IMPORT {marker}\n" for marker in trial.MARKERS)
         self.assertEqual(trial.evidence(marks + summary)["confirmed"], len(trial.MARKERS))
-        for marker in ("restored", "issue-planning", "issue-discussions", "commit-closure", "restored-replay"):
+        self.assertEqual(trial.MARKERS[1:4], ("active", "active-restored", "blocked"))
+        for marker in trial.MARKERS:
             with self.assertRaises(ValueError):
                 trial.evidence(marks.replace(f"CE_IMPORT {marker}\n", "") + summary)
         for bad in (summary, marks, marks + summary * 2, marks * 2 + summary,
@@ -38,6 +39,58 @@ class ImportEvidence(unittest.TestCase):
                          {"verified_primary_email": "private"}, {"user_type": 6}):
             with self.assertRaises(ValueError):
                 trial.identities(source, changed | override, 6)
+
+    def test_ce_outsider_is_a_distinct_active_nonmember_with_read_only_access(self):
+        base = "http://127.0.0.1:8123"
+        paths = [f"/projects/{i}/issues/1{suffix}" for i in (1, 2)
+                 for suffix in ("", "/notes/5", "/discussions/issue")]
+        paths.extend(f"/projects/{i}/merge_requests/1{suffix}" for i in (1, 2, 3)
+                     for suffix in ("", "/resource_state_events", "/versions", "/versions/1",
+                                    "/versions/2", "/discussions/mr"))
+        paths.append("/projects/3/merge_requests/1/approvals")
+        active = dict(id=11, username="reviewoutside", state="active", is_admin=False)
+        grant = dict(user_id=11, scopes=["read_api"], token="fixture-read", active=True)
+
+        def check(user=active, issued=grant, last=active, member=False, denial=404, links=paths):
+            reads = []
+            identities = iter([active, last])
+
+            def request(origin, token, path, method="GET", data=None, media=None):
+                self.assertEqual(origin, base)
+                if method == "POST":
+                    self.assertEqual(token, "fixture-owner")
+                    if path == "/api/v4/users":
+                        self.assertTrue(json.loads(data)["force_random_password"])
+                        return 201, json.dumps(user).encode()
+                    self.assertEqual(path, "/api/v4/users/11/personal_access_tokens")
+                    self.assertEqual(json.loads(data)["scopes"], ["read_api"])
+                    return 201, json.dumps(issued).encode()
+                self.assertEqual((method, token), ("GET", "fixture-read"))
+                if path == "/api/v4/user":
+                    return 200, json.dumps(next(identities)).encode()
+                if path == "/api/v4/projects?membership=true&per_page=1":
+                    return 200, b'[{"id":1}]' if member else b"[]"
+                reads.append(path)
+                return (denial if path.endswith(paths[-1]) else 403), b""
+
+            with patch("ce_package_import.request", request):
+                count = trial.check_outsider(base, "fixture-owner", 1, 6, links)
+            self.assertEqual(count, 25)
+            self.assertEqual(reads, ["/api/v4" + path for path in paths])
+
+        check()
+        for bad in (dict(user=active | {"id": 6}), dict(user=active | {"is_admin": True}),
+                    dict(issued=grant | {"user_id": 1}), dict(issued=grant | {"scopes": ["api"]}),
+                    dict(issued=grant | {"active": False}), dict(issued=grant | {"token": ""}),
+                    dict(member=True), dict(last=active | {"state": "blocked"}), dict(last=active | {"id": 1}),
+                    dict(links=paths[:-1]), dict(links=[*paths[:-1], paths[0]]),
+                    *(dict(denial=status) for status in (200, 302, 401, 500))):
+            with self.assertRaises(ValueError) as error:
+                check(**bad)
+            self.assertNotIn("fixture", str(error.exception))
+        with patch("ce_package_import.request") as request, self.assertRaises(ValueError):
+            trial.check_outsider("https://example.invalid", "fixture-owner", 1, 6, paths)
+        request.assert_not_called()
 
     def test_two_private_issues_must_have_distinct_ids_and_one_iid(self):
         def row(index):
@@ -129,6 +182,18 @@ class ImportEvidence(unittest.TestCase):
         other = {"id": "b" * 40, "individual_note": True, "notes": [note | {"id": 92, "system": True}]}
         path = "/projects/11/issues/1/discussions"
         endpoint = path + "/" + entry["id"]
+        detail = "/projects/11/issues/1/notes/91"
+
+        def direct(owner=note, peer=note):
+            return trial.read_note(detail, note, {detail: owner}.__getitem__, {detail: peer}.__getitem__)
+
+        self.assertEqual(direct(), note)
+        for change in ({"id": 92}, {"project_id": 12}, {"noteable_id": 32}, {"noteable_iid": 2},
+                       {"author": {"id": 7}}, {"internal": False}, {"body": "changed"}, {"system": True}):
+            for role in ("owner", "peer"):
+                with self.assertRaises(ValueError) as error:
+                    direct(**{role: note | change})
+                self.assertNotIn(note["body"], str(error.exception))
 
         def check(items, owner=entry, peer=entry):
             return trial.read_discussion(path, note, {path: items, endpoint: owner}.__getitem__,
@@ -516,9 +581,11 @@ class ReviewSource(unittest.TestCase):
         times = dict(created_at=stamp, updated_at=stamp)
         base, head = "a" * 40, "b" * 40
         address = "d" * 40
-        versions = [dict(id=i, base_commit_sha=base, head_commit_sha=sha, start_commit_sha=base,
-                         patch_id_sha=str(i) * 64, files=[{"diff": "+" + str(i)}], commits=[sha], created_at=stamp)
-                    for i, sha in [(1, "c" * 40), (2, head)]]
+        fields = [dict(id=i, state="collected", real_size="1", created_at=stamp, patch_id_sha=str(i) * 64,
+                       base_commit_sha=base, head_commit_sha=sha, start_commit_sha=base)
+                  for i, sha in [(1, "c" * 40), (2, head)]]
+        versions = [item | dict(files=[{"diff": "+" + str(item["id"])}], commits=[item["head_commit_sha"]])
+                    for item in fields]
         notes = [times | dict(discussion_id=address, note=text, position=reviews.line_position(base, head))
                  for text in reviews.COMMENTS]
         source = times | dict(title="Review", iid=7, merge_request_diff={"head_commit_sha": head},
@@ -531,13 +598,14 @@ class ReviewSource(unittest.TestCase):
             times | dict(id=i + 10, author={"username": username}, body=notes[i]["note"],
                          position=notes[i]["position"], resolved=True, resolved_by={"username": "owner"})
             for i, username in enumerate(("owner", "rollbackpeer"))])
-        details = [item | dict(merge_request_id=14, diffs=item["files"], commits=[{"id": item["head_commit_sha"]}])
-                   for item in versions]
+        summaries = [item | dict(merge_request_id=14) for item in fields]
+        details = [summary | dict(diffs=item["files"], commits=[{"id": item["head_commit_sha"]}])
+                   for summary, item in zip(summaries, versions, strict=True)]
         votes = [dict(user={"id": 15, "username": "owner"}, approved_at=stamp)]
         status = dict(approved=True, user_has_approved=True, user_can_approve=False, approved_by=votes)
         event = dict(id=51, user={"id": 15}, created_at=stamp, state="closed", resource_id=14,
                      resource_type="MergeRequest", source_commit=None, source_merge_request_id=None)
-        replies = [mr, [{"id": 2}, {"id": 1}], *details, thread, [thread], votes, status, [event], event]
+        replies = [mr, summaries[::-1], *details, thread, [thread], votes, status, [event], event]
 
         def check(data):
             with patch("ce_package_import.api", side_effect=data):
@@ -555,13 +623,23 @@ class ReviewSource(unittest.TestCase):
                 check(replies[:-2] + [[event | change], event | change])
         with self.assertRaises(ValueError):
             check(replies[:-1] + [event | {"id": 52}])
+        for key, value in (("head_commit_sha", base), ("merge_request_id", 15), ("patch_id_sha", None)):
+            changed = deepcopy(replies)
+            changed[1][0][key] = value
+            with self.subTest(summary=key), self.assertRaises(ValueError):
+                check(changed)
+        for key, value in (("state", "empty"), ("real_size", "2")):
+            changed = deepcopy(replies)
+            changed[1][0][key] = changed[3][key] = value
+            with self.subTest(version=key), self.assertRaises(ValueError):
+                check(changed)
         for listing in ([], [thread, thread], [thread | {"resolved": False}]):
             changed = deepcopy(replies)
             changed[5] = listing
             with self.subTest(count=len(listing)), self.assertRaises(ValueError):
                 check(changed)
         for index, key, value in [(0, "sha", base), (0, "closed_by", {"id": 16}),
-                                  (2, "diffs", []), (3, "merge_request_id", 15),
+                                  (2, "diffs", []), (2, "id", 2), (3, "merge_request_id", 15),
                                   (4, "resolvable", False), (4, "resolved", False),
                                   (4, "notes", thread["notes"][::-1]), (0, "has_imported_approvals", False),
                                   (7, "user_can_approve", True), (7, "user_has_approved", False), (7, "approved_by", [])]:

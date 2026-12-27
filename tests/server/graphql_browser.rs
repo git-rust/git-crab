@@ -171,6 +171,7 @@ fn query_result(
     name: &str,
     reply: &Value,
     baseline: &Value,
+    issue: &Value,
     revoked: bool,
     ce: bool,
 ) -> Result<Value, &'static str> {
@@ -222,6 +223,22 @@ fn query_result(
             (_, Value::Object(_)) => json!("present"),
             _ => return Err("wrong_selection"),
         };
+    }
+    if !revoked && matches!(name, "namespaceWorkItem" | "workItemNotesByIid") {
+        let item = &reply["data"]["namespace"]["workItem"];
+        let expected_id = format!("gid://gitlab/WorkItem/{}", issue["id"]);
+        let expected_iid = issue["iid"].to_string();
+        if item["id"] != expected_id || item["iid"] != expected_iid {
+            return Err("wrong_selection");
+        }
+        // The last REST update cleared the description. Only namespaceWorkItem
+        // selects both the direct field and the description widget.
+        if name == "namespaceWorkItem"
+            && (item.get("description") != Some(&Value::Null)
+                || item["features"]["description"].get("description") != Some(&Value::Null))
+        {
+            return Err("wrong_selection");
+        }
     }
     let mut pages = Vec::new();
     pagination(&reply["data"], &mut pages)?;
@@ -288,7 +305,7 @@ fn browser_evidence_checks_errors_permissions_and_hides_values() {
     let baseline = json!({"browser_roots":{"x":["project"]}});
     let owner = json!({"data":{"project":{"nodes":[{"title":"secret"}],
         "pageInfo":{"endCursor":"secret","hasNextPage":true}}}});
-    let report = query_result("x", &owner, &baseline, false, false).unwrap();
+    let report = query_result("x", &owner, &baseline, &Value::Null, false, false).unwrap();
     assert_eq!(
         report["pagination"],
         json!([{"nodes":1,"endCursor":true,"hasNextPage":true}])
@@ -296,7 +313,50 @@ fn browser_evidence_checks_errors_permissions_and_hides_values() {
     assert!(!report.to_string().contains("secret"));
     let invalid = json!({"errors":[{"message":"unexpected"}],"data":{"project":null}});
     for reply in [invalid, owner] {
-        assert!(query_result("x", &reply, &baseline, true, false).is_err());
+        assert!(query_result("x", &reply, &baseline, &Value::Null, true, false).is_err());
+    }
+}
+
+#[test]
+fn browser_work_item_reads_verify_identity_and_the_cleared_description() {
+    let baseline = json!({"browser_roots":{
+        "workItemNotesByIid":["namespace"],"namespaceWorkItem":["namespace"]
+    }});
+    let issue = json!({"id":17,"iid":3});
+    let valid = json!({"data":{"namespace":{"workItem":{
+        "id":"gid://gitlab/WorkItem/17","iid":"3","description":null,
+        "features":{"description":{"description":null}}
+    }}}});
+    let hidden = json!({"data":{"namespace":null}});
+    for name in ["workItemNotesByIid", "namespaceWorkItem"] {
+        let observe =
+            |reply: &Value, revoked| query_result(name, reply, &baseline, &issue, revoked, false);
+        assert!(observe(&valid, false).is_ok());
+        assert!(observe(&hidden, true).is_ok());
+        assert_eq!(observe(&valid, true), Err("wrong_visibility"));
+        for field in ["id", "iid"] {
+            let mut other = valid.clone();
+            other["data"]["namespace"]["workItem"][field] = json!("other");
+            assert_eq!(observe(&other, false), Err("wrong_selection"));
+        }
+    }
+    for path in [
+        "/data/namespace/workItem",
+        "/data/namespace/workItem/features/description",
+    ] {
+        for stale in [None, Some(""), Some("content")] {
+            let mut reply = valid.clone();
+            let fields = reply.pointer_mut(path).unwrap().as_object_mut().unwrap();
+            if let Some(text) = stale {
+                fields.insert("description".into(), json!(text));
+            } else {
+                fields.remove("description");
+            }
+            assert_eq!(
+                query_result("namespaceWorkItem", &reply, &baseline, &issue, false, true),
+                Err("wrong_selection")
+            );
+        }
     }
 }
 
@@ -306,21 +366,22 @@ fn browser_evidence_distinguishes_boolean_flags_and_rejects_invalid_root_types()
     for revoked in [false, true] {
         for (flag, label) in [(true, "enabled"), (false, "disabled")] {
             let reply = json!({"data":{"gitpodEnabled":flag}});
-            let report = query_result("info", &reply, &baseline, revoked, false).unwrap();
+            let report =
+                query_result("info", &reply, &baseline, &Value::Null, revoked, false).unwrap();
             assert_eq!(report["data"]["gitpodEnabled"], label);
         }
     }
     for invalid in [json!("private"), json!([]), json!({})] {
         let reply = json!({"data":{"gitpodEnabled":invalid}});
         assert_eq!(
-            query_result("info", &reply, &baseline, false, true),
+            query_result("info", &reply, &baseline, &Value::Null, false, true),
             Err("wrong_selection")
         );
     }
     for invalid in [json!("private"), json!([]), json!(false)] {
         let reply = json!({"data":{"project":invalid}});
         assert_eq!(
-            query_result("detail", &reply, &baseline, false, false),
+            query_result("detail", &reply, &baseline, &Value::Null, false, false),
             Err("wrong_selection")
         );
     }
@@ -331,7 +392,7 @@ fn malformed_pagination_is_a_redacted_case_failure() {
     let baseline = json!({"browser_roots":{"x":["project"]}});
     let observe = |connection: Value| {
         let reply = json!({"data":{"project":{"groups":[connection]}}});
-        query_result("x", &reply, &baseline, false, false)
+        query_result("x", &reply, &baseline, &Value::Null, false, false)
     };
     let valid = json!({"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]});
     assert_eq!(
@@ -696,7 +757,7 @@ fn exercise(
                     .expect("missing actor id");
                 preferences_result(&reply, actor_id, revoked)
             } else {
-                query_result(name, &reply, &baseline, revoked, ce)
+                query_result(name, &reply, &baseline, &issue, revoked, ce)
             }
             .unwrap_or_else(|error| {
                 // Report the index and a fixed query_result category even if

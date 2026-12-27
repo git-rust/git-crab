@@ -157,13 +157,28 @@ class Evidence(unittest.TestCase):
             with self.subTest(issue=issue):
                 self.assertEqual(set(self.verdicts(report).values()), {"setup_error"})
 
-    def test_rspec_json_drops_sensitive_failure_details_and_recognizes_skips(self):
-        data = {"examples": [{"id": self.api[0], "full_description": "test", "status": "pending",
-                              "pending_message": "Temporarily skipped with xit", "exception": "SECRET"}],
-                "summary": {"example_count": 1}}
-        parsed = native.rspec_json(json.dumps(data).encode())
-        self.assertEqual(parsed["results"][0]["status"], "skipped")
+    def test_rspec_skip_is_observed_by_id_instead_of_guessing_from_the_reason(self):
+        examples = [{"id": key, "full_description": key, "status": "pending",
+                     "pending_message": "skip SECRET", "exception": "SECRET"} for key in self.api]
+        data = json.dumps({"examples": examples, "summary": {"example_count": 2}}).encode()
+        flags = [{"id": self.api[1], "skipped": False}, {"id": self.api[0], "skipped": True}]
+        parsed = native.rspec_json(data, json.dumps(flags).encode())
+        self.assertEqual([row["status"] for row in parsed["results"]], ["skipped", "pending"])
         self.assertNotIn("SECRET", json.dumps(parsed))
+        for invalid in ([], flags[:1], flags * 2, flags + [{"id": "unknown", "skipped": True}],
+                        [flags[0], flags[1] | {"skipped": 1}]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                native.rspec_json(data, json.dumps(invalid).encode())
+
+    def test_pending_observer_cannot_reclassify_a_pass_or_failure(self):
+        for status in ("passed", "failed"):
+            data = json.dumps({"examples": [{"id": "test", "full_description": "test", "status": status}],
+                               "summary": {"example_count": 1}}).encode()
+            self.assertEqual(native.rspec_json(data, b"[]")["results"][0]["status"], status)
+            with self.assertRaises(ValueError):
+                native.rspec_json(data, b'[{"id":"test","skipped":true}]')
+        with self.assertRaises(ValueError):
+            native.rspec_json(b'{"examples":[{"id":"test","full_description":"test","status":"skipped"}]}', b"[]")
 
     def test_schema_id_and_candidate_are_required(self):
         candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64}

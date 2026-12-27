@@ -48,13 +48,18 @@ replay uses `testfile.png`. An absent project, even due to
 upstream cleanup, leaves this postcondition unverified and fails the job.
 
 For a failed RSpec example, `qa.failure_step` identifies the innermost
-frame from the pinned spec or its setup and cleanup hooks. The
-`qa.failure_kind` field classifies the exception. When a cleanup error
-follows an earlier failure, RSpec 3.13 hides the individual backtraces
-in its JSON. A [second formatter](ce_design_failures.rb) observes that
-same example and records the first exception's class and selected source
-locations in the private temporary directory. Only the original RSpec
-report supplies status, counts and the evidence digest.
+known line in the pinned spec or its hooks. The `qa.failure_kind` field
+classifies the exception. The [observer](ce_design_failures.rb) reads
+the first exception before RSpec formats its backtrace. It keeps only
+the example ID, exception class, selected source locations and two
+flags in the private temporary directory. The original RSpec report
+alone supplies status, counts and the evidence digest.
+
+`qa.failure_source` identifies a single failure (`single`), the first
+of multiple errors (`primary`) or a fallback to the original report
+(`stock`). The corresponding `qa.failure_frame` distinguishes a pinned
+`spec` or `hook` location from a stack without those locations (`other`)
+or an unavailable stack (`empty`).
 
 The group and project factories share a source line, so
 `group-or-project-setup` cannot distinguish them. An unknown location

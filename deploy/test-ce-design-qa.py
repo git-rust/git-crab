@@ -50,11 +50,13 @@ class DesignChecks(unittest.TestCase):
     def test_multiple_failures_use_the_original_exception_only_for_the_same_failed_example(self):
         wrapper = {"class": "RSpec::Core::MultipleExceptionError", "backtrace": []}
         primary = {"id": qa.EXAMPLE, "class": "Selenium::WebDriver::Error::SessionNotCreatedError",
-                   "backtrace": ["private.rb:99", f"{qa.SPEC}:18"], "message": "private"}
+                   "backtrace": ["private.rb:99", f"{qa.SPEC}:18"], "message": "private",
+                   "multiple": True, "has_frames": True}
         raw = json.dumps(primary).encode()
         row = self.failed_example(wrapper, raw)
         self.assertEqual((row["failure_step"], row["failure_kind"]), ("sign-in", "browser-session"))
         self.assertEqual((row["status"], row["failure_count"]), ("failed", 1))
+        self.assertEqual((row["failure_source"], row["failure_frame"]), ("primary", "spec"))
         self.assertNotIn("private", json.dumps(row))
         self.assertNotIn(qa.SPEC, json.dumps(row))
         for invalid in (b"", b"invalid", b"[]", raw + raw, json.dumps(primary | {"id": "other"}).encode(),
@@ -63,6 +65,27 @@ class DesignChecks(unittest.TestCase):
             self.assertEqual((row["failure_step"], row["failure_kind"]), ("unknown", "multiple-errors"))
         row = self.failed_example({"class": "Capybara::ElementNotFound", "backtrace": [f"{qa.SPEC}:25"]}, raw)
         self.assertEqual((row["failure_step"], row["failure_kind"]), ("upload", "missing-element"))
+
+    def test_single_failure_observer_recovers_pinned_frame_when_stock_filters_it(self):
+        stock = {"class": "Capybara::ElementNotFound", "backtrace": []}
+        observer = {"id": qa.EXAMPLE, "class": stock["class"], "multiple": False, "has_frames": True,
+                    "backtrace": [f"{qa.SPEC}:25"], "message": "private"}
+        for change, source, frame, step in (
+            ({}, "single", "spec", "upload"),
+            ({"backtrace": []}, "single", "other", "unknown"),
+            ({"backtrace": [], "has_frames": False}, "single", "empty", "unknown"),
+            ({"backtrace": ["./qa/specs/spec_helper.rb:106"]}, "single", "hook", "unknown"),
+            ({"id": "private"}, "stock", "empty", "unknown"),
+            ({"multiple": 0}, "stock", "empty", "unknown"),
+            ({"has_frames": 1}, "stock", "empty", "unknown"),
+            ({"multiple": True}, "stock", "empty", "unknown"),
+            ({"class": "private"}, "stock", "empty", "unknown"),
+        ):
+            row = self.failed_example(stock, json.dumps(observer | change).encode())
+            self.assertEqual((row["failure_source"], row["failure_frame"], row["failure_step"]),
+                             (source, frame, step))
+            self.assertEqual((row["status"], row["failure_kind"]), ("failed", "missing-element"))
+            self.assertNotIn("private", json.dumps(row))
 
     def test_only_known_pinned_hook_locations_are_reported(self):
         for line, step in ((83, "user-setup"), (112, "request-check"), (113, "page-check"),

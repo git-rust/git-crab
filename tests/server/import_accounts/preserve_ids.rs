@@ -76,6 +76,10 @@ fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
     let original = "SELECT a.api_id,a.display_name,a.external,a.blocked,n.id FROM accounts a
         JOIN namespaces n ON n.personal_owner=a.username WHERE a.username='local-owner'";
     let owner = sql(&db, original);
+    sql(
+        &db,
+        "UPDATE accounts SET color_scheme_id=7 WHERE username='local-owner'",
+    );
     let source = root.path().join("accounts.ndjson");
     let aliases = root.path().join("existing.tsv");
     let import = |db: &Postgres,
@@ -146,6 +150,15 @@ fn preserves_sparse_account_ids_and_rejects_conflicts_atomically() {
     restart(&mut db, root.path());
     replay(&db);
     assert_eq!(state(&db), saved);
+    // An alias preserves its local choice. Fresh imports have no known scheme.
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT username,color_scheme_id FROM accounts JOIN gitlab_account_imports USING (username)
+             WHERE source_instance='ce-lab' AND color_scheme_id IS NOT NULL"
+        ),
+        "local-owner|7"
+    );
 
     let reject = |instance: &str, rows: &[Value], alias: Option<(i64, &str)>| {
         let before = state(&db);

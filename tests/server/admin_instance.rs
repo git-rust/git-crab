@@ -24,6 +24,91 @@ fn sql(db: &Postgres, statement: &str) -> String {
     String::from_utf8(output).unwrap().trim().to_owned()
 }
 
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+async fn self_color_scheme_captures_the_instance_default_on_creation() {
+    use sqlx::{Connection, PgConnection};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut older = gitcrab_schema::migrator();
+    older.migrations.to_mut().retain(|m| m.version < 373);
+    older.run(&mut conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO accounts(username,token_digest) VALUES ('existing',sha256(gen_random_uuid()::text::bytea))",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    gitcrab_schema::migrator().run(&mut conn).await.unwrap();
+    drop(conn);
+
+    let token = checked(db.forge().args(["rotate-token", "existing"]));
+    let mut existing = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        existing,
+        "Private-Token: {}",
+        std::str::from_utf8(&token).unwrap().trim()
+    )
+    .unwrap();
+    let owner = auth_for(&db, "owner");
+    let me = "/api/v4/user";
+    {
+        let (_app, base) = serve(db.forge(), root.path());
+        let initial = api(&base, me, &owner, "GET", None, 200);
+        assert_eq!(initial["color_scheme_id"], 1);
+    }
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=5",
+    );
+    let reader = auth_for(&db, "reader");
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=2",
+    );
+    let snapshot = root.path().join("old-snapshot.ndjson");
+    std::fs::write(
+        &snapshot,
+        r#"{"id":42,"username":"legacy","name":"Legacy","state":"active","external":false}"#,
+    )
+    .unwrap();
+    checked(
+        db.forge()
+            .args(["import-accounts", "--source-instance", "ce-lab", "--source"])
+            .arg(&snapshot),
+    );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT count(*) FROM accounts WHERE username IN ('existing','legacy') AND color_scheme_id IS NULL"
+        ),
+        "2"
+    );
+    let (_app, base) = serve(db.forge(), root.path());
+    let read = |who: &tempfile::NamedTempFile| api(&base, me, who, "GET", None, 200);
+    assert_eq!(read(&owner)["color_scheme_id"], 1);
+    let account = read(&reader);
+    assert_eq!(account["color_scheme_id"], 5);
+    assert_eq!(read(&reader)["color_scheme_id"], 5);
+    let path = format!("{USERS}/{}", account["id"]);
+    let detail = api(&base, &path, &owner, "GET", None, 200);
+    let entries = api(
+        &base,
+        "/api/v4/users?username=reader",
+        &owner,
+        "GET",
+        None,
+        200,
+    );
+    assert_eq!(detail["id"], account["id"]);
+    assert_eq!(entries[0]["id"], account["id"]);
+    assert!(detail.get("color_scheme_id").is_none());
+    assert!(entries[0].get("color_scheme_id").is_none());
+    assert!(read(&existing).get("color_scheme_id").is_none());
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn admin_limits_blocking_and_recovery_follow_live_credentials() {
@@ -799,6 +884,10 @@ fn current_user_exposes_the_account_confirmation_instant_after_provisioning() {
     let db = Postgres::start(root.path());
     let admin = auth_for(&db, "operator");
     let other = auth_for(&db, "observer");
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=6",
+    );
     checked(db.forge().args(["grant-instance-admin", "operator"]));
     let (_app, base) = serve(db.forge(), root.path());
     let created = api(
@@ -836,6 +925,22 @@ fn current_user_exposes_the_account_confirmation_instant_after_provisioning() {
     assert!(!saved.trim().is_empty());
     let initial = current();
     assert_eq!(initial["confirmed_at"], saved.trim());
+    assert_eq!(initial["color_scheme_id"], 6);
+    sql(
+        &db,
+        "UPDATE instance_settings SET default_syntax_highlighting_theme=1",
+    );
+    api(
+        &base,
+        &path,
+        &admin,
+        "PUT",
+        Some(json!({"name":"Renamed Fixture"})),
+        200,
+    );
+    let edited = current();
+    assert_eq!(edited["name"], "Renamed Fixture");
+    assert_eq!(edited["color_scheme_id"], 6);
     assert_eq!(initial.get("current_sign_in_at"), Some(&json!(null)));
     assert_eq!(initial.get("last_sign_in_at"), Some(&json!(null)));
     assert!(

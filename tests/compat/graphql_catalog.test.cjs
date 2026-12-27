@@ -258,6 +258,32 @@ test('pagination must be possible for the observed root even when both sides agr
   assert.equal(report.rows[ce.rows.indexOf(missing)].ce.failure, 'pagination_contract');
 });
 
+test('work item discussions require the selected PageInfo and respect the requested page size', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const compare = (options) => compareResponses(docs, ce, forge, run, candidate, options);
+  const notes = (side) => side.rows.filter((row) => row.name === 'workItemNotesByIid');
+  const page = { hasNextPage: true, hasPreviousPage: false, startCursor: true, endCursor: true, nodes: 15 };
+  for (const nodes of [null, 15]) {
+    for (const side of [ce, forge]) notes(side)[0].result.pagination = [{ ...page, nodes }];
+    assert.equal(compare().differences, 0);
+  }
+  const invalidPages = [[null], [page, page], [{ ...page, nodes: 16 }], [{ ...page, edges: 15 }]];
+  for (const key of Object.keys(page)) {
+    const partial = { ...page };
+    delete partial[key];
+    invalidPages.push([partial]);
+  }
+  for (const invalid of invalidPages) {
+    for (const side of [ce, forge]) notes(side)[0].result.pagination = invalid;
+    assert.throws(() => compare(), /pagination_contract for owner workItemNotesByIid/);
+    const [owner, revoked] = notes(compare({ collectFailures: true }));
+    assert.deepEqual(owner.ce, { failure: 'pagination_contract' });
+    assert.deepEqual(owner.forge, owner.ce);
+    assert.equal(owner.status, 'different');
+    assert.equal(revoked.status, 'match');
+  }
+});
+
 test('reject fallback, dropped roles, repeats, wrong run, unexpected errors and lost writes', () => {
   const { docs, ce, forge, run } = pairedFixture();
   assert.throws(() => compareResponses(docs.slice(0, 2), ce, forge, run, candidate));

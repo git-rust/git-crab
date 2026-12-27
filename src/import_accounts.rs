@@ -273,11 +273,11 @@ impl ExportedAccount {
         .map_err(|error| anyhow::anyhow!(error.1))?;
         let (_, digest) = access::random_credential("unissued_");
         let insert = if preserve_ids {
-            "INSERT INTO accounts(username, display_name, primary_email, token_digest, profile_details, external, blocked, api_id)
-             OVERRIDING SYSTEM VALUE SELECT $1,$2,$3,$4,$5,$6,$7,$8"
+            "INSERT INTO accounts(username, display_name, primary_email, token_digest, profile_details, external, blocked, api_id, color_scheme_id)
+             OVERRIDING SYSTEM VALUE SELECT $1,$2,$3,$4,$5,$6,$7,$8,NULL"
         } else {
-            "INSERT INTO accounts(username, display_name, primary_email, token_digest, profile_details, external, blocked)
-             SELECT $1,$2,$3,$4,$5,$6,$7"
+            "INSERT INTO accounts(username, display_name, primary_email, token_digest, profile_details, external, blocked, color_scheme_id)
+             SELECT $1,$2,$3,$4,$5,$6,$7,NULL"
         };
         let statement = format!(
             "{insert} WHERE NOT EXISTS (

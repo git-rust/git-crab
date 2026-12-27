@@ -15,8 +15,8 @@ import ce_review_control as control
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/debug/forge-server"
 CASE = "import_accounts::imports_account_snapshot_membership_and_restored_git_access"
-MARKERS = ("package-negative", "active", "blocked", "stale-replay", "restored", "issue-planning",
-           "issue-discussions", "commit-closure", "restored-replay")
+MARKERS = ("package-negative", "active", "active-restored", "blocked", "stale-replay", "restored",
+           "issue-planning", "issue-discussions", "commit-closure", "restored-replay")
 ACCOUNT_PASS = {
     "PASS: CE profile import, collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
     "PASS: Account import, username and email collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
@@ -134,6 +134,21 @@ def check_history(row, issue, note, events):
             require(milliseconds(saved[key]) == milliseconds(observed[key]))
 
 
+def check_note(item, note):
+    require(item["author"]["id"] == note["author"]["id"])
+    for key in ("id", "project_id", "noteable_id", "noteable_type", "noteable_iid", "body",
+                "internal", "system", "created_at", "updated_at"):
+        require(item[key] == note[key])
+
+
+def read_note(path, created, owner, peer):
+    note = owner(path)
+    require(created["internal"] is True and created["system"] is False)
+    check_note(note, created)
+    check_note(peer(path), note)
+    return note
+
+
 def read_discussion(path, note, owner, peer):
     # A plain note's REST representation omits the discussion ID. Find it
     # independently of the SQL snapshot and ignore unrelated system activity.
@@ -144,10 +159,7 @@ def read_discussion(path, note, owner, peer):
     for discussion in (entry, owner(endpoint), peer(endpoint)):
         require(discussion["id"] == address and discussion["individual_note"] is True)
         item, = discussion["notes"]
-        require(item["author"]["id"] == note["author"]["id"])
-        for key in ("id", "project_id", "noteable_id", "noteable_type", "noteable_iid", "body",
-                    "internal", "system", "created_at", "updated_at"):
-            require(item[key] == note[key])
+        check_note(item, note)
     return address
 
 
@@ -184,6 +196,40 @@ def close_by_commit(owner, issue, admin, wait_for):
         return saved, events, sha
 
     return wait_for(recorded, "CE commit closure event")
+
+
+def check_outsider(base, owner, admin, actor, paths):
+    """Use a separate read-only identity after the account snapshots are complete."""
+    from ce_package_import import api, request
+
+    require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base))
+    # Three endpoints per issue, six per unretained MR and seven on the tagged control.
+    require(len(paths) == len(set(paths)) == 25 and all(p.startswith("/projects/") for p in paths))
+    name = "reviewoutside"
+    user = api(base, owner, "/api/v4/users", "POST", {
+        "username": name, "name": "Review outsider", "email": name + "@example.invalid",
+        "skip_confirmation": True, "force_random_password": True,
+    }, 201)
+    uid = user["id"]
+    require(type(uid) is int and uid > 0 and uid not in (admin, actor)
+            and user["username"] == name and user["is_admin"] is False)
+    issued = api(base, owner, f"/api/v4/users/{uid}/personal_access_tokens", "POST", {
+        "name": "Private review checks", "scopes": ["read_api"],
+    }, 201)
+    require(issued["user_id"] == uid and issued["scopes"] == ["read_api"] and issued["active"] is True)
+    token = issued["token"]
+    require(isinstance(token, str) and token)
+
+    def verify():
+        current = api(base, token, "/api/v4/user")
+        require(current["id"] == uid and current["username"] == name and current["state"] == "active")
+        require(api(base, token, "/api/v4/projects?membership=true&per_page=1") == [])
+
+    verify()
+    for path in paths:
+        require(request(base, token, "/api/v4" + path)[0] in (403, 404))
+    verify()
+    return len(paths)
 
 
 def capture(directory, private, cid):
@@ -235,11 +281,12 @@ def capture(directory, private, cid):
             saved, events = owner(path), owner(path + "/resource_state_events")
         else:
             saved, events, closing_commit = close_by_commit(owner, issue, admin, wait_for)
-        internal = owner(path + f"/notes/{note['id']}")
-        require(saved["id"] == issue["id"] and internal["id"] == note["id"] and internal["body"] == note["body"])
+        detail = path + f"/notes/{note['id']}"
+        internal = read_note(detail, note, owner, peer)
+        require(saved["id"] == issue["id"])
         require(saved["milestone"]["id"] == milestone["id"])
         address = read_discussion(path + "/discussions", internal, owner, peer)
-        for endpoint in (path, f"{path}/discussions/{address}"):
+        for endpoint in (path, detail, f"{path}/discussions/{address}"):
             require(smoke.api(base, "/api/v4" + endpoint)[0] in (401, 403, 404))
             private_paths.append(endpoint)
         controls.append((address, saved, internal, events, tag))
@@ -293,6 +340,9 @@ def capture(directory, private, cid):
         (directory / (name + ".ndjson")).write_text(json.dumps(row) + "\n")
     (directory / "owner.tsv").write_text(f"{admin}\towner\n")
     stage("ce.blocked", 2 + len(private_paths))
+    denied = check_outsider(base, private["QA_TOKEN"], admin, actor,
+                            [*private_paths, *local_paths, *fork_paths, *tagged_paths])
+    stage("ce.outsider", denied)
 
 
 def evidence(output):

@@ -291,6 +291,7 @@ def collect(lab, record):
     env = data['environment']
     c.require(data['error'] == '' and record['profile_sha256'] == c.PROFILE_SHA, 'wrong run or profile')
     blank = c.template()
+    c.require('windows_sha256' not in record, 'refusing to overwrite existing measurements')
     for key in ('rounds', 'input_sha256', 'candidate'):
         c.require(record[key] == blank[key], 'refusing to overwrite existing measurements')
     for label in 'AB':
@@ -301,9 +302,10 @@ def collect(lab, record):
             c.require(item['status'] == 'complete' and all(item[key] == val for key, val in expected.items()),
                       'incorrect capacity window')
             pair = data['rounds'][label]['resources'][name]
-            c.require('elapsed_ms' not in item['observation'], 'duplicate observation duration')
+            c.require(not {'elapsed_ms', 'round', 'window'}.intersection(item['observation']),
+                      'duplicate observation metadata')
             c.require(item['observation'].get('database_includes_observer') is True, 'missing automated observer')
-            observation = dict(item['observation'], elapsed_ms=item['elapsed_ms'])
+            observation = dict(item['observation'], elapsed_ms=item['elapsed_ms'], round=label, window=name)
             c.resources(pair, observation, label, name, env['limits'], set())
             for side in c.SIDES:
                 source = (results / f'{side}-{name}.json').read_bytes()
@@ -311,7 +313,9 @@ def collect(lab, record):
                           and read_json(source) == pair[side],
                           'mismatched E7 resource samples')
             blank['rounds'][label][name] = observation
-    return dict(record, rounds=blank['rounds'], input_sha256=hashlib.sha256(raw).hexdigest(),
+    source_sha = hashlib.sha256(raw).hexdigest()
+    return dict(record, rounds=blank['rounds'], input_sha256=source_sha,
+                windows_sha256=c.windows_digest(source_sha, blank['rounds']),
                 candidate=candidate(data['run_id'], env))
 
 

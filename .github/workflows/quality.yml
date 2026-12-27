@@ -127,7 +127,7 @@ jobs:
           PY
 
   rust:
-    name: Rust (${{ matrix.package }})
+    name: Rust (${{ matrix.label || matrix.package }})
     needs: changes
     # Keep every named matrix status even when no Rust steps are needed.
     if: ${{ !cancelled() }}
@@ -140,18 +140,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [forge-server, forge-ce-web, forge-gitaly, forge-ce-work-items]
+        # Smoke uses the workspace's default features. The isolated package
+        # checks build a different dependency graph and can run in parallel.
+        include:
+          - package: forge-server
+            integration: true
+          - package: forge-server
+            label: forge-server package
+          - package: forge-ce-web
+          - package: forge-gitaly
+          - package: forge-ce-work-items
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN_RUST_CHECKS == 'true'
         with:
           persist-credentials: false
       - run: ./scripts/check-rust "$PACKAGE"
-        if: env.RUN_RUST_CHECKS == 'true'
+        if: env.RUN_RUST_CHECKS == 'true' && !matrix.integration
         env:
           PACKAGE: ${{ matrix.package }}
       - name: Git and PostgreSQL smoke
-        if: env.RUN_RUST_CHECKS == 'true' && matrix.package == 'forge-server'
+        if: env.RUN_RUST_CHECKS == 'true' && matrix.integration
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           postgres --version
@@ -177,7 +186,7 @@ jobs:
           fi
           python3 tests/smoke.py
       - name: Local compatibility contracts
-        if: env.RUN_RUST_CHECKS == 'true' && matrix.package == 'forge-server'
+        if: env.RUN_RUST_CHECKS == 'true' && matrix.integration
         timeout-minutes: 5
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"

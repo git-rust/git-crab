@@ -1,6 +1,6 @@
 //! Compares exported merge requests and their nested records with the live target.
 
-use super::{Review, approvals};
+use super::{FORK_HISTORY, Review, approvals};
 use crate::{
     import_export::{
         fingerprint,
@@ -168,7 +168,6 @@ pub(crate) async fn reconcile(
                 .target()
                 .map(|target| (target, row.matches(&review, &title, fork))),
         });
-        const FORK_HISTORY: &str = "unsupported_fork_inline_history";
         let problem = if batch.invalid_versions.contains(&id) {
             Some(if review.source_project.is_some() {
                 FORK_HISTORY
@@ -179,9 +178,16 @@ pub(crate) async fn reconcile(
             && let Some(review_id) = live.review_id
         {
             versions
-                .problem(db, id, review_id, review.latest_diff, &live.version_ids)
+                .problem(
+                    db,
+                    id,
+                    review.latest_diff,
+                    Some((review_id, &live.version_ids)),
+                )
                 .await?
                 .or_else(|| live.archive_problem(&review))
+        } else if row.is_none() {
+            versions.problem(db, id, review.latest_diff, None).await?
         } else {
             None
         };

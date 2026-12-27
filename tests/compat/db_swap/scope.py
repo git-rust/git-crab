@@ -55,11 +55,6 @@ def catalog(root=FIXTURES):
     return ids
 
 
-def is_response(case):
-    return (case.get("kind") == "rest" and type(case.get("status")) is int
-            and 100 <= case["status"] <= 599 and "body" in case and isinstance(case.get("headers"), dict))
-
-
 def diagnostic(phase, cases, name):
     """Recognize only extra records emitted when the planned workload cannot finish."""
     row = cases[name]
@@ -70,7 +65,7 @@ def diagnostic(phase, cases, name):
             or "replay.existing" not in cases):
         return False
     # A transport error still produces a diagnostic even without a response.
-    return type(row.get("ok")) is bool and (is_response(row) or (
+    return type(row.get("ok")) is bool and (compare.is_response(row) or (
         row.get("kind") == "rest" and type(row.get("status")) is int and row["status"] == 0
         and not row["ok"] and row.get("headers") == {} and "body" in row and row["body"] is None))
 
@@ -117,7 +112,7 @@ def assess(data):
                 continue
             outcome = pairs[phase]["cases"][case]["result"]
             responses = [planned[t]["cases"].get(case, {}) for t in targets]
-            if outcome not in ("missing", "blocked", "skipped") and not all(map(is_response, responses)):
+            if outcome not in ("missing", "blocked", "skipped") and not all(map(compare.is_response, responses)):
                 outcome = "incomplete"
             counts[outcome] += 1
             matched[mapping[case]].append({"case": case, "outcome": outcome})

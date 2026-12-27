@@ -13,13 +13,16 @@ class GitCrabDesignFailures
 
   def example_failed(notification)
     example = notification.example
-    return unless example.exception.is_a?(RSpec::Core::MultipleExceptionError)
+    multiple = example.exception.is_a?(RSpec::Core::MultipleExceptionError)
+    first = multiple ? example.exception.all_exceptions.first : example.exception
+    return unless first
 
-    first = example.exception.all_exceptions.first
-    frames = Array(first.backtrace).filter_map do |frame|
+    backtrace = Array(first.backtrace)
+    frames = backtrace.filter_map do |frame|
       path, line = RSpec::Core::Metadata.relative_path(frame).split(':', 3)
       "#{path}:#{line}" if path == example.metadata[:file_path] || path == './qa/specs/spec_helper.rb'
     end
-    @output.puts JSON.generate(id: example.id, class: first.class.name, backtrace: frames)
+    @output.puts JSON.generate(id: example.id, class: first.class.name, backtrace: frames,
+                               multiple: multiple, has_frames: !backtrace.empty?)
   end
 end

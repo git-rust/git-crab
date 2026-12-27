@@ -149,14 +149,21 @@ def register(base, owner, project, tag=TAG):
     runner = api(base, owner, "/api/v4/user/runners", "POST", {
         "runner_type": "project_type", "project_id": project, "access_level": "ref_protected",
         "tag_list": [tag], "run_untagged": False}, 201)
+    route = check_registration(base, owner, f"/api/v4/projects/{project}", runner, tag)
+    return route, runner
+
+
+def check_registration(base, owner, scope, runner, tag):
+    require(type(runner["id"]) is int and runner["id"] > 0)
     route = f"/api/v4/runners/{runner['id']}"
     details = api(base, owner, route)
-    require(details["id"] == runner["id"] and details["paused"] is False
+    require(type(details["id"]) is int and details["id"] == runner["id"] and details["paused"] is False
             and details["runner_type"] == "project_type" and details["access_level"] == "ref_protected"
             and details["run_untagged"] is False and details["tag_list"] == [tag])
-    listed = api(base, owner, f"/api/v4/projects/{project}/runners")
-    require(sum(row["id"] == runner["id"] for row in listed) == 1)
-    return route, runner
+    listed = api(base, owner, scope + "/runners")
+    require(isinstance(listed, list) and all(type(row["id"]) is int for row in listed)
+            and sum(row["id"] == runner["id"] for row in listed) == 1)
+    return route
 
 
 def coordinator(base, path, body):
@@ -173,7 +180,10 @@ def coordinator(base, path, body):
 def verify_credential(base, runner, expected=200):
     body = {"token": runner["token"], "system_id": "s_abcdef123456"}
     status, data = coordinator(base, gate.VERIFY, body)
-    require(status == expected and (status != 200 or json.loads(data)["id"] == runner["id"]))
+    require(status == expected)
+    if status == 200:
+        identity = json.loads(data)["id"]
+        require(type(identity) is int and identity == runner["id"])
 
 
 def idle(base, runner, *, ce_owner=None):
@@ -213,8 +223,15 @@ def queued(rows):
 
 
 def evidence(base, owner, peer, state, *, converted):
-    scope, sha, pipeline, jobs, runner, old, mask, archive, traces = state
+    scope, sha, pipeline, jobs, runner, old, mask, archive, traces, other = state
+    # Historical job metadata alone cannot prove the replacement still has
+    # the same access after import replay and restart.
     verify_credential(base, old, 403)
+    check_registration(base, owner, scope, runner, TAG)
+    unrelated = api(base, owner, f"/api/v4/projects/{other}/runners")
+    require(isinstance(unrelated, list)
+            and all(type(row["id"]) is int and row["id"] != runner["id"] for row in unrelated))
+    require(api(base, owner, scope + "/repository/branches/main")["protected"] is True)
     row, = api(base, owner, scope + "/pipelines?sha=" + sha)
     require(row["id"] == pipeline and row["source"] == "push" and row["sha"] == sha
             and row["ref"] == "main" and row["status"] == "canceled")
@@ -241,6 +258,8 @@ def evidence(base, owner, peer, state, *, converted):
     canceled = scope + f"/jobs/{jobs['untagged']}"
     check_job(api(base, owner, canceled), "untagged")
     require(request(base, peer, canceled)[0] == 404)
+    if not converted:
+        stage("ce.canceled-readback", 1)
     result = {"pipeline_id": pipeline, "job_ids": jobs, "statuses": statuses}
     for job, marker in (("producer", "produced-"), ("consumer", "consumed-")):
         path = scope + f"/jobs/{jobs[job]}"
@@ -260,6 +279,11 @@ def evidence(base, owner, peer, state, *, converted):
             status, data = request(base, owner, path + "/artifacts")
             require(status == 200 and data == archive and request(base, peer, path + "/artifacts")[0] == 404)
             result["artifact"] = proof(data, sha)
+        if not converted:
+            stage("ce." + job + "-readback", 1)
+    # A successful verification updates the manager heartbeat. Read the
+    # original job and manager records before contacting the coordinator.
+    verify_credential(base, runner)
     return result
 
 
@@ -286,7 +310,7 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
     if not api(base, owner, branch)["protected"]:
         api(base, owner, scope + "/protected_branches", "POST",
             {"name": "main", "push_access_level": 40, "merge_access_level": 40}, 201)
-    require(api(base, owner, branch)["protected"])
+    require(api(base, owner, branch)["protected"] is True)
     mask = secrets.token_hex(16)
     api(base, owner, scope + "/variables", "POST",
         {"key": "LAB_MASK", "value": mask, "masked": True, "raw": True, "protected": True}, 201)
@@ -336,7 +360,8 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
         wait_for(lambda: api(base, owner, pending)["status"] == "canceled", "canceled job")
         wait_for(lambda: api(base, owner, scope + f"/pipelines/{pipeline['id']}")["status"] == "canceled",
                  "canceled pipeline")
-        state = scope, sha, pipeline["id"], jobs, runner, old, mask, policy.artifact, traces
+        stage(phase + ".canceled", 1)
+        state = scope, sha, pipeline["id"], jobs, runner, old, mask, policy.artifact, traces, other["id"]
         return state, evidence(base, owner, peer, state, converted=phase == "converted"), route, recovered
     except Exception:
         api(base, owner, route, "DELETE", expected=204)
@@ -359,6 +384,13 @@ def archive_evidence(base, owner, peer, source, archive, *, converted, live=None
     saved_job, = api(base, owner, route + "/jobs?include_retried=true")
     require(saved_job["id"] == job["id"] and saved_job["status"] == saved["status"] == "success"
             and saved["id"] == source["id"] and saved["ref"] == history.TAG and saved["sha"] == source["sha"])
+    # A direct download can still work after the archive disappears from the job listing.
+    original, = (file for file in job["artifacts"] if file["type"] == 1)
+    files = saved_job.get("artifacts")
+    require(isinstance(files, list) and all(isinstance(file, dict) for file in files))
+    listed, = (file for file in files if file.get("file_type") == "archive")
+    require(listed.get("file_format") == "zip" and listed.get("filename") == original["filename"]
+            and type(listed.get("size")) is int and listed["size"] == len(archive))
     if converted:
         history.check_history(source, saved, saved_job)
         for url in (route, link):
@@ -555,12 +587,17 @@ def paired(directory, identity):
             hook_id = subscribe(base, owner, project, hook, include_history=False)
             stage("ce.push-subscribed", 1)
             state, ce, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "ce")
+            stage("ce.live-verified", 1)
             # Check the worker that ran both jobs as well as the drained registration.
             worker, drained = state[4:6]
             require(archive_evidence(base, owner, peer, source, archive, converted=False, live=ce) == archived)
+            stage("ce.archive-rechecked", 1)
             api(base, owner, route, "DELETE", expected=204)
             verify_credential(base, worker, 403)
+            stage("ce.worker-retired", 1)
             hook.observe(base, owner, project, hook_id, source["sha"], sha)
+            stage("ce.journal-verified", 1)
+        stage("ce.receiver-verified", 1)
     ce.update(deliveries=hook.deliveries, trace_recovered=recovered)
     stage("ce.delivery", ce["deliveries"])
     target, totals = converted(directory, env, identity, source, archive, sha, archived, (worker, drained))

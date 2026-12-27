@@ -5,7 +5,7 @@ use crate::{
 };
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use regex::Regex;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::{collections::BTreeSet, sync::LazyLock, time::Duration};
 use uuid::Uuid;
 
@@ -31,6 +31,47 @@ pub(crate) fn mentioned(markdown: &str) -> Vec<i64> {
         }
     }
     ids
+}
+
+fn new_mentions(before: (&str, &str), after: (&str, &str)) -> Vec<i64> {
+    if before == after || !(after.0.contains('#') || after.1.contains('#')) {
+        return Vec::new();
+    }
+    let ids = |(title, description): (&str, &str)| {
+        mentioned(title)
+            .into_iter()
+            .chain(mentioned(description))
+            .collect::<BTreeSet<_>>()
+    };
+    ids(after).difference(&ids(before)).copied().collect()
+}
+
+pub(crate) async fn record_mentions(
+    conn: &mut PgConnection,
+    actor: &str,
+    review: Uuid,
+    before: (&str, &str),
+    after: (&str, &str),
+) -> WebResult<()> {
+    let numbers = new_mentions(before, after);
+    if numbers.is_empty() {
+        return Ok(());
+    }
+    // Resolve only newly added references, against the target project's current issue access.
+    sqlx::query(
+        "INSERT INTO issue_review_mentions(issue_id,review_id,author)
+         SELECT i.id,r.id,$1 FROM reviews r
+         JOIN LATERAL forge_readable_issues($1,r.project_id) i ON i.iid=ANY($3)
+         WHERE r.id=$2
+         ON CONFLICT (issue_id,review_id) DO NOTHING",
+    )
+    .bind(actor)
+    .bind(review)
+    .bind(numbers)
+    .execute(conn)
+    .await
+    .map_err(internal)?;
+    Ok(())
 }
 
 pub fn references(description: &str) -> Vec<i64> {
@@ -294,6 +335,17 @@ pub async fn worker(app: App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_new_local_references_across_both_review_fields() {
+        let before = ("See #1", "Closes #2");
+        let after = (
+            "See #2 and #3",
+            "Fixes #1 and #3. Also #4, `#5`, other/repo#6.",
+        );
+        assert_eq!(new_mentions(before, after), [3, 4]);
+        assert!(new_mentions(before, ("Edited #1", "")).is_empty());
+    }
+
     #[test]
     fn same_project_closing_clauses() {
         assert_eq!(

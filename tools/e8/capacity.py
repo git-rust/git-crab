@@ -66,11 +66,17 @@ def digest(value, length=64):
     return value
 
 
+def windows_digest(source_sha, rounds):
+    """Keep the collected windows together with the exact input they describe."""
+    data = json.dumps([source_sha, rounds], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 def text(value):
     require(isinstance(value, str) and value.strip() and len(value) < 1024, "missing lab metadata")
 
 
-def check_identity(report, record, source_sha):
+def check_identity(report, record, source_sha, *, direct=False):
     env = report["environment"]
     candidate = record["candidate"]
     require(record["profile_sha256"] == PROFILE_SHA and record["input_sha256"] == digest(source_sha),
@@ -81,7 +87,8 @@ def check_identity(report, record, source_sha):
                               "binary_sha256": digest(env["forge"]["sha256"])}
             and env["forge"]["require_ce_assets"] is True, "candidate or driver mismatch")
     require(env["ce"]["revision"] == CE and env["ce"]["image"] == IMAGE and env["ce"]["version"] == "19.6.2"
-            and report["transfer_modes"] == dict.fromkeys(DIRECTIONS, "converted"), "unverified transfer or CE")
+            and report["transfer_modes"] == dict.fromkeys(DIRECTIONS, "direct" if direct else "converted"),
+            "unverified transfer or CE")
     clients = env["clients"]
     require(clients["runner"] == "19.6.0" and clients["registry"] == "v4.43.0-gitlab"
             and clients["qa"]["revision"] == CE and clients["qa"]["mode"] == "upstream_qa"
@@ -308,8 +315,9 @@ def resources(pair, obs, label, window, limits, misses):
             misses.add(f"{prefix}.{key}")
     times = obs["first_ms"]
     require(isinstance(times, dict) and set(times) == signals, "incomplete first saturation evidence")
+    # The observer uses the shared stop timestamp. E7 truncates its own elapsed times.
     for offset in times.values():
-        require(number(offset) <= min(max(elapsed), barrier_ms), "signal outside observation window")
+        require(number(offset) <= barrier_ms, "signal outside observation window")
     if times:
         offset, signal = min((v, k) for k, v in times.items())
         result["first_saturation"] = {"round": label, "window": window, "signal": signal, "offset_ms": offset}
@@ -362,11 +370,12 @@ def recovery(report, record, misses):
             "rollback_ms": number(record["rollback_ms"], minimum=1, integer=True)}
 
 
-def assess(report, record, source_sha):
+def assess(report, record, source_sha, *, direct=False):
     misses, measured, windows = set(), [], []
     try:
-        limits = check_identity(report, record, source_sha)
+        limits = check_identity(report, record, source_sha, direct=direct)
         check_checkpoint(report)
+        labeled = 0
         for label in "AB":
             data = report["rounds"][label]
             budget = report["budgets"][label]
@@ -382,13 +391,22 @@ def assess(report, record, source_sha):
                 for family in PROFILE["operations"].values()
             )
             for window in WINDOWS:
-                result = resources(data["resources"][window], record["rounds"][label][window],
-                                   label, window, limits, misses)
+                observation = record["rounds"][label][window]
+                if "round" in observation or "window" in observation:
+                    require(observation.get("round") == label and observation.get("window") == window,
+                            "incorrect capacity window")
+                    labeled += 1
+                result = resources(data["resources"][window], observation, label, window, limits, misses)
                 # E7 truncates the monotonic pre-barrier interval to whole milliseconds.
                 duration = 60000 if window == "idle" else math.floor(active)
                 for side in SIDES:
                     require(0 < duration <= result[side]["periodic_ms"], "incomplete process window")
                 windows.append(result)
+        # Older and manual records have no labels. Never mix them with a labeled set.
+        if labeled or "windows_sha256" in record:
+            require(labeled == len(windows), "missing capacity window label")
+            require(record.get("windows_sha256") == windows_digest(source_sha, record["rounds"]),
+                    "capacity windows do not match the collected input")
         timing = recovery(report, record, misses)
     except (KeyError, TypeError, AttributeError, OverflowError) as error:
         raise ValueError("incomplete or invalid evidence") from error
@@ -423,19 +441,24 @@ def evaluate(source, observations, evaluator):
             "unrelated evaluator output")
     require(result.returncode in (0, 1) and (result.returncode == 0) == (report["passed"] is True),
             "inconsistent E8 exit status")
+    return assess_input(source_data, report, record, source_sha)
+
+
+def assess_input(source_data, report, record, source_sha, *, direct=False):
     check_queues(source_data, report)
     check_registry(source_data)
-    return assess(report, record, source_sha)
+    return assess(report, record, source_sha, direct=direct)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--template", action="store_true", help="Print blank supplemental observations")
+def main(*, table=None):
+    parser = argparse.ArgumentParser(description=table.__doc__ if table else __doc__)
+    if not table:
+        parser.add_argument("--template", action="store_true", help="Print blank supplemental observations")
     parser.add_argument("--input", type=Path, help="Paired E8 final.json from round B")
     parser.add_argument("--record", type=Path, help="Supplemental observations bound to the exact input bytes")
     parser.add_argument("--evaluator", type=Path, help="Locally built, trusted E8 example executable")
     args = parser.parse_args()
-    if args.template:
+    if not table and args.template:
         print(json.dumps(template(), indent=2))
         return 0
     if not (args.input and args.record and args.evaluator):
@@ -445,7 +468,7 @@ def main():
     except (ValueError, KeyError, TypeError, OSError, OverflowError, subprocess.SubprocessError):
         print("Capacity evidence missing, inconsistent or invalid.", file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2, allow_nan=False))
+    print(table(report) if table else json.dumps(report, indent=2, allow_nan=False))
     return int(report["status"] != "within_profile")
 
 

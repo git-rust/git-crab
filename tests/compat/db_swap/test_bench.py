@@ -73,6 +73,31 @@ class ContractScope(unittest.TestCase):
         self.assertEqual(seed["rest_cases"]["skipped"], 1)
         self.assertGreater(seed["rest_cases"]["missing"], 0)
 
+    def test_matching_substitutes_for_a_replay_response_cannot_pass(self):
+        mapping = scope.read(scope.HERE / "rest-cases.json")
+        for run in self.runs.values():
+            run.update(started=True, errors=[])
+            run["cases"] = {case: self.response() if case in mapping else {"kind": "check", "ok": True}
+                            for case in self.data["expected"][run["phase"]]}
+        for name in ("B", "C"):
+            self.runs[name]["cases"]["issues.next"] = self.response(201)
+        incomplete = self.response(201)
+        del incomplete["headers"]
+        with tempfile.TemporaryDirectory() as work:
+            self.assertTrue(bench.save(self.data, Path(work))["passed"])
+            for substitute in ({"kind": "check", "ok": True}, {"kind": "git", "ok": True},
+                               incomplete, incomplete | {"headers": []}):
+                with self.subTest(substitute=substitute):
+                    for name in ("B", "C"):
+                        self.runs[name]["cases"]["issues.next"] = substitute
+                    result = bench.save(self.data, Path(work))
+                    self.assertFalse(result["passed"])
+                    stored = scope.read(Path(work) / "results.json")
+                    self.assertEqual(stored, self.data)
+                    index = scope.assess(stored)
+                    self.assertEqual(index["workload_counts"]["replay"]["failed"], 1)
+                    self.assertEqual(index["phases"]["replay"]["rest_cases"]["incomplete"], 1)
+
     def test_replay_does_not_imply_seed_coverage(self):
         mapping = scope.read(scope.HERE / "rest-cases.json")
         case = next(name for name in self.data["expected"]["replay"] if name in mapping)

@@ -98,13 +98,15 @@ def observe(base, token, scope, row, reviewer_id, *, reviewer):
     listing = api(base, token, versions)
     require([v["id"] for v in listing] == row["inline_diff_ids"][::-1])
     paths = [path, versions]
-    for version in row["inline_diffs"]:
+    for version, summary in zip(row["inline_diffs"], reversed(listing), strict=True):
         paths.append(versions + f"/{version['id']}")
         actual = api(base, token, paths[-1])
-        require(actual["merge_request_id"] == review["id"] and actual["diffs"] == version["files"]
+        require({k: v for k, v in actual.items() if k not in ("diffs", "commits")} == summary
+                and actual["merge_request_id"] == review["id"] and actual["diffs"] == version["files"]
                 and [item["id"] for item in actual["commits"]] == version["commits"]
                 and datetime.fromisoformat(actual["created_at"]) == datetime.fromisoformat(version["created_at"]))
-        for key in ("base_commit_sha", "start_commit_sha", "head_commit_sha", "patch_id_sha"):
+        for key in ("id", "state", "real_size", "base_commit_sha", "start_commit_sha",
+                    "head_commit_sha", "patch_id_sha"):
             require(actual[key] == version[key])
     address = row["notes"][0]["discussion_id"]
     paths.append(path + "/discussions/" + address)
