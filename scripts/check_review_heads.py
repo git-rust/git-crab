@@ -69,10 +69,10 @@ def unreachable(repo, checks):
     info = subprocess.run([*git, "rev-parse", "--is-bare-repository", "--is-shallow-repository",
                            "--show-object-format"], env=env, capture_output=True, check=True)
     require(info.stdout.splitlines() == [b"true", b"false", b"sha1"])
-    # Scan the graph once. Keep only requested SHAs in memory, including repeated roles.
+    # Read actual commits once. A stale commit-graph can list missing objects.
     missing = {check["sha"].encode() for check in checks}
-    with subprocess.Popen([*git, "rev-list", "--branches", "--tags", "--"], env=env,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+    with subprocess.Popen([*git, "-c", "core.commitGraph=false", "rev-list", "--branches", "--tags", "--"],
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         for sha in process.stdout:
             missing.discard(sha.rstrip())
         require(process.wait() == 0)

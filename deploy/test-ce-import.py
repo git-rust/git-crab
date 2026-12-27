@@ -951,6 +951,12 @@ class ReviewSource(unittest.TestCase):
                            {"diff_type": True}, {"stored_externally": True}):
                 with self.subTest(fields=fields):
                     check(row | {"inline_diffs": [versions[0] | fields, versions[1]]}, 2)
+            # A stale commit-graph can still list a missing parent through its descendant.
+            git("commit-graph", "write", "--reachable")
+            obj = repo / "objects" / first[:2] / first[2:]
+            saved = obj.rename(root / "omitted-commit")
+            check(row, 2)
+            saved.rename(obj)
             (repo / "shallow").write_text(base + "\n")
             check(row, 2)
 
