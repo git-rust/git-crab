@@ -189,8 +189,10 @@ class Gate(unittest.TestCase):
                 baseline.assert_not_called()
                 image.assert_not_called()
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
-        with patch.object(lab, "run", return_value=summary), patch("builtins.print"):
+        with patch.object(lab, "run", return_value=summary) as run, patch("builtins.print"):
             lab.baseline()
+        self.assertEqual(run.call_args.args[:8], (
+            "cargo", "test", "--offline", "--locked", "--package", "forge-server", "--test", "server"))
         for bad in ("", summary * 2, summary.replace("1 passed", "0 passed"), summary.replace("0 ignored", "1 ignored")):
             with patch.object(lab, "run", return_value=bad), self.assertRaises(ValueError):
                 lab.baseline()

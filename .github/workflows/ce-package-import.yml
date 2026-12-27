@@ -25,7 +25,7 @@ jobs:
           python3 -B scripts/test_prepare_migration_files.py
           python3 -B deploy/test-ce-package-import.py
       - name: Prepare the locked candidate and native file regressions
-        run: cargo test --locked --test server --no-run
+        run: cargo test --locked --package forge-server --test server --no-run
       - name: Capture, import and restore six private CE files
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
