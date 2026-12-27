@@ -109,6 +109,8 @@ def client_input(report):
         rows[:0] = [{"op": op, "bytes": size, "ms": 10} for i in range(count)
                     for op, size in (("registry.generic.publish", 65536), ("registry.generic.download", 65536),
                                      ("registry.oci.push", 66600 + i), ("registry.oci.pull", 66600 + i))]
+        for i, row in enumerate(rows[:4 * count]):
+            row["start_us"] = 1_800_000_000_000_000 + i * 10_000
     return source
 
 
@@ -703,9 +705,12 @@ class Capacity(unittest.TestCase):
             source = client_input(report)
             for side in c.SIDES:
                 rows = source["rounds"][label]["raw"][side]["load"]
+                start = 1_800_000_000_000_000
                 for i, row in enumerate(r for r in rows if r["op"].startswith("registry.")):
                     late = bool((i // 4) % 2) != (alternate and side == "forge")
                     row["ms"] = slow if late else 50
+                    row["start_us"] = start
+                    start += (slow if alternate else row["ms"]) * 1000
                 for op in c.PROFILE["operations"]["registry"]:
                     metric = report["rounds"][label]["load"][side][op]
                     active = 50 * (slow + 50)
@@ -730,6 +735,48 @@ class Capacity(unittest.TestCase):
                 rows[0]["ms"] = invalid
             with self.subTest(stage=stage, invalid=invalid), self.assertRaises(ValueError):
                 c.assess_input(data, self.report, self.record, "e" * 64)
+
+    def test_registry_clients_wait_for_both_previous_finishes(self):
+        for label, stage, side in product("AB", ("warm", "load"), c.SIDES):
+            data = client_input(self.report)
+            rows = data["rounds"][label]["raw"][side][stage]
+            # This client's first request is shorter. Its download would fit
+            # its own timeline but starts one microsecond before the peer finishes.
+            rows[0]["ms"] = 9.999
+            rows[1]["start_us"] -= 1
+            with self.subTest(label=label, stage=stage, side=side), self.assertRaisesRegex(ValueError, "overlap"):
+                c.check_registry(data)
+            rows[1]["start_us"] += 1
+            c.check_registry(data)
+
+    def test_registry_timestamps_use_whole_microseconds(self):
+        data = client_input(self.report)
+        row = data["rounds"]["A"]["raw"]["ce"]["warm"][0]
+        for key, bad in (("start_us", 0), ("start_us", True), ("start_us", None),
+                         ("start_us", float(row["start_us"])), ("ms", 0), ("ms", 0.0001)):
+            with self.subTest(key=key, bad=bad), patch.dict(row, {key: bad}), self.assertRaises(ValueError):
+                c.check_registry(data)
+
+    def test_registry_span_uses_the_earliest_start_and_latest_finish(self):
+        data = client_input(self.report)
+        raw = data["rounds"]["A"]["raw"]
+        raw["ce"]["load"][0]["start_us"] -= 1
+        last = next(row for row in reversed(raw["forge"]["load"]) if row["op"].startswith("registry."))
+        last["start_us"] += 1
+        self.assertEqual(c.check_registry(data), {"A": 4000.002, "B": 4000})
+
+    def test_registry_waits_count_toward_the_load_window_only(self):
+        data = client_input(self.report)
+        for stage in ("warm", "load"):
+            for side in c.SIDES:
+                rows = data["rounds"]["B"]["raw"][side][stage]
+                last = next(row for row in reversed(rows) if row["op"].startswith("registry."))
+                last["start_us"] += 60_000_000
+            if stage == "warm":
+                c.assess_input(data, self.report, self.record, "e" * 64)
+            else:
+                with self.assertRaisesRegex(ValueError, "incomplete process window"):
+                    c.assess_input(data, self.report, self.record, "e" * 64)
 
     def test_signals_are_ordered_by_measurement_and_require_offsets(self):
         obs = self.record["rounds"]["A"]["load"]

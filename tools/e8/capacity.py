@@ -146,13 +146,14 @@ def check_identity(report, record, source_sha, *, direct=False):
     return limits
 
 
-def queue_series(raw, metrics, expected):
-    # ci.sh rounds each queued_duration and the sum to whole microseconds.
-    def micros(value):
-        us = round(number(value) * 1000)
-        require(us / 1000 == value, "invalid CI timing precision")
-        return us
+def micros(value):
+    # ci.sh and registry.sh both report milliseconds to whole microseconds.
+    us = round(number(value) * 1000)
+    require(us / 1000 == value, "invalid timing precision")
+    return us
 
+
+def queue_series(raw, metrics, expected):
     require(isinstance(raw, list) and all(isinstance(row, dict) for row in raw), "invalid client data")
     totals, active = [], 0
     for row in raw:
@@ -196,6 +197,18 @@ def check_registry_traffic(services, prefix, image_bytes):
                 f"{prefix} proxy {key} below combined package and OCI traffic")
 
 
+def registry_span_ms(timings):
+    # Both clients read the same host clock. Each barrier releases only
+    # after both clients have recorded the preceding operation.
+    start = min(rows[0][0] for rows in timings)
+    end = start
+    for pair in zip(*timings, strict=True):
+        require(all(begin >= end and elapsed > 0 for begin, elapsed in pair),
+                "invalid or overlapping registry samples")
+        end = max(begin + elapsed for begin, elapsed in pair)
+    return (end - start) / 1000
+
+
 def check_registry(source):
     size = PROFILE["fixture"]["generic_package_bytes"]
     generic = ("registry.generic.publish", "registry.generic.download")
@@ -224,15 +237,15 @@ def check_registry(source):
                 steps = [row for row in rows if row.get("op") in sequence]
                 require([row["op"] for row in steps] == sequence * expected[ops[0]],
                         f"{label}.{stage}.{side} registry operations out of order")
-                timings.append([number(row.get("ms")) for row in steps])
+                timings.append([(number(row.get("start_us"), minimum=1, integer=True), micros(row.get("ms")))
+                                for row in steps])
             require(images["ce"] == images["forge"], f"{label}.{stage} different OCI image sizes")
+            elapsed = registry_span_ms(timings)
             if stage == "load":
-                # registry.sh waits for both clients before each operation.
-                # The slower client can change even within a single release.
                 for side in SIDES:
                     services = source["rounds"][label]["resources"]["load"][side]["services"]
                     check_registry_traffic(services, f"{label}.load.{side}", sum(images[side]))
-                registry_ms[label] = math.fsum(max(pair) for pair in zip(*timings, strict=True))
+                registry_ms[label] = elapsed
     return registry_ms
 
 
