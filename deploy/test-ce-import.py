@@ -20,15 +20,15 @@ class ImportEvidence(unittest.TestCase):
             reviews.check_remaining_refs([{}], [], "private-target", "private-base", retained=["a", "b"])
 
         for action, expected in (
-            (fail, r"ce_review_history.py:[1-9][0-9]* -> ce_review_control.py:[1-9][0-9]*"),
-            (lambda: trial.evidence("private value"), r"ce_import.py:[1-9][0-9]*"),
+            (fail, r"ce_review_history\.py:[1-9][0-9]* -> ce_review_control\.py:[1-9][0-9]*"),
+            (lambda: trial.evidence("private value"), r"ce_import\.py:[1-9][0-9]*"),
             (lambda: int("private value"), ""),
         ):
             with self.subTest(expected=expected):
                 try:
                     action()
                 except ValueError as error:
-                    self.assertRegex(trial.failure_sites(error), "^" + expected + "$")
+                    self.assertRegex(trial.failure_sites(error), r"\A" + expected + r"\Z")
                 else:
                     self.fail("negative control did not fail")
 
