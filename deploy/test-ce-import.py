@@ -17,12 +17,14 @@ class ImportEvidence(unittest.TestCase):
     def test_exact_test_and_all_restore_markers_required(self):
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
         marks = "".join(f"CE_IMPORT {marker}\n" for marker in trial.MARKERS)
-        self.assertEqual(trial.evidence(marks + summary)["confirmed"], len(trial.MARKERS))
+        self.assertEqual(trial.evidence(marks + summary),
+                         {"confirmed": 10, "expected": 10, "skipped": 0, "active_restored": True})
         self.assertEqual(trial.MARKERS[1:4], ("active", "active-restored", "blocked"))
         for marker in trial.MARKERS:
             with self.assertRaises(ValueError):
                 trial.evidence(marks.replace(f"CE_IMPORT {marker}\n", "") + summary)
         for bad in (summary, marks, marks + summary * 2, marks * 2 + summary,
+                    summary + marks, marks + "CE_IMPORT\n" + summary,
                     marks + summary.replace("1 passed", "0 passed"),
                     marks + summary.replace("0 ignored", "1 ignored"),
                     marks.replace(trial.MARKERS[0], "PRIVATE-MESSAGE") + summary):
@@ -293,7 +295,18 @@ class ImportEvidence(unittest.TestCase):
                 self.assertNotIn("FORGE_TEST_CE_URL", env)
                 self.assertEqual(env["FORGE_BIN"], str(trial.BINARY))
 
-    def test_candidate_runs_after_source_cleanup_without_any_endpoint(self):
+    @staticmethod
+    def complete_report():
+        return {
+            "confirmed": 10, "expected": 10, "skipped": 0, "active_restored": True,
+            "tagged_control": {
+                "projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
+                "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
+                "manual_closure_events": 1, "missing_version_rejected": True,
+            },
+        }
+
+    def exercise_report(self, result, denied=25):
         order = []
 
         @contextmanager
@@ -303,22 +316,65 @@ class ImportEvidence(unittest.TestCase):
             yield {"QA_TOKEN": "fixture"}, "c" * 64
             order.append("cleanup")
 
+        def capture(*args):
+            order.append("capture")
+            return denied
+
         def verify(path, private):
             self.assertEqual(order, ["source", "capture", "cleanup"])
             self.assertFalse(path.resolve().is_relative_to(trial.ROOT))
             self.assertEqual(path.stat().st_mode & 0o777, 0o700)
             order.append("verify")
-            return {"confirmed": len(trial.MARKERS)}
+            return result
 
         with patch.dict(trial.os.environ, GITHUB_REF="refs/heads/main", GITHUB_SHA="a" * 40,
                         GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_WORKSPACE=str(trial.ROOT)), \
                 patch.object(trial, "run", side_effect=["a" * 40, "", "a" * 40, ""]), \
                 patch.object(trial, "digest", return_value="b" * 64), patch.object(trial, "disposable", lab), \
-                patch.object(trial, "capture", side_effect=lambda *args: order.append("capture")), \
+                patch.object(trial, "capture", capture), \
                 patch.object(trial, "target", verify), patch("builtins.print") as emitted:
-            trial.exercise()
+            try:
+                trial.exercise()
+            except ValueError:
+                emitted.assert_not_called()
+                raise
         self.assertEqual(order[-1], "verify")
         self.assertNotIn("fixture", repr(emitted.call_args_list))
+        emitted.assert_called_once()
+        return json.loads(emitted.call_args.args[0])
+
+    def test_candidate_runs_after_source_cleanup_without_any_endpoint(self):
+        result = self.complete_report()
+        report = self.exercise_report(result)
+        self.assertEqual(report.get("ce_outsider_denied_reads"), 25)
+        self.assertIs(report["active_restored"], True)
+        self.assertEqual(report["tagged_control"], result["tagged_control"])
+
+    def test_incomplete_source_or_target_cannot_emit_a_success_report(self):
+        result = self.complete_report()
+        for denied in (None, 24, 26, 25.0):
+            with self.subTest(denied=denied), self.assertRaises(ValueError):
+                self.exercise_report(result, denied)
+
+        def corrupt(fields):
+            yield "extra", fields | {"unexpected": "extra"}
+            for field, value in fields.items():
+                yield field + " missing", {k: v for k, v in fields.items() if k != field}
+                if type(value) is int:
+                    wrong, other_type = value + 1, float(value)
+                elif type(value) is bool:
+                    wrong, other_type = not value, int(value)
+                else:
+                    wrong, other_type = {}, []
+                yield field + " wrong", fields | {field: wrong}
+                yield field + " type", fields | {field: other_type}
+
+        for case, broken in corrupt(result):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                self.exercise_report(broken)
+        for case, broken in corrupt(result["tagged_control"]):
+            with self.subTest(tagged_case=case), self.assertRaises(ValueError):
+                self.exercise_report(result | {"tagged_control": broken})
 
     def test_disallow_dirty_checkout_or_unapproved_ref(self):
         for ref, dirty in (("topic", ""), ("main", "secret")):

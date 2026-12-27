@@ -1050,13 +1050,16 @@ checks include label name and color, milestone IID, state and dates, and
 the current assignments on the issue. The test matches the private identity map
 to the REST IDs and checks authors, closure origin, dates, outsider denial
 and package bytes by numeric project ID and renamed project path. Source
-and target issue database IDs can differ. The report exposes counts, revisions and a
-binary digest. The runner retains no raw fixture or credential artifacts.
+and target issue database IDs can differ. The final report includes
+`active_restored` for the author check and `ce_outsider_denied_reads` for
+the 25 source denials. It requires all ten checkpoints and the complete
+`tagged_control` result before printing the revisions and binary digest.
+The runner retains no raw fixture or credential artifacts.
 
 Run `python3 -B deploy/test-ce-import.py` for offline guard tests. These
 controls alone provide no CE evidence. This scenario does not cover past
-label or milestone changes, group metadata, fork reviews, commit-triggered
-closure, SSH rotation, upload and secure-file extraction, npm, or an
+label or milestone changes, group metadata, import of fork reviews, SSH
+rotation, upload and secure-file extraction, npm, or an
 installation-wide access matrix.
 
 ### Tag pipeline and archived output
