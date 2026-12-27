@@ -1454,6 +1454,104 @@ fn merge_request_note_reactions_are_separate_from_parent_reactions() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_closed_by_lists_only_visible_closing_merge_requests() {
+    with_project(|owner, reader, project| {
+        let issues = format!("{project}/issues");
+        let target = owner.post(&issues, json!({"title":"Reference target"}));
+        let other = owner.post(&issues, json!({"title":"Mention only"}));
+        let path = format!("{issues}/{}/closed_by", target["iid"]);
+        let mention = format!("{issues}/{}/closed_by", other["iid"]);
+        reader.expect("GET", &path, None, 404);
+        owner.expect("GET", &format!("{issues}/0/closed_by"), None, 404);
+        assert_eq!(owner.get(&path), json!([]));
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let list = format!("{project}/merge_requests");
+        let create = |branch: &str| {
+            owner.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":branch,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":"work","content":branch}]
+                }),
+            );
+            owner.post(
+                &list,
+                json!({
+                    "title":"Related work","source_branch":branch,"target_branch":"main",
+                    "description":format!("Closes #{}\n\nSee #{}",target["iid"],other["iid"])
+                }),
+            )
+        };
+        let first = create("topic-a");
+        let second = create("topic-b");
+        assert_eq!(reader.get(&mention), json!([]));
+        let rows = reader.get(&path);
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        for (row, mr) in [(0, &second), (1, &first)] {
+            for field in [
+                "id",
+                "iid",
+                "project_id",
+                "title",
+                "source_branch",
+                "target_branch",
+                "state",
+                "web_url",
+            ] {
+                assert!(rows[row].get(field).is_some());
+                assert_eq!(rows[row][field], mr[field]);
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let (status, headers, body) = super::request_with_headers(
+            reader.base,
+            &format!("{path}?per_page=1&page=1"),
+            &["--header", &reader.user.private],
+            &temp.path().join("page-headers"),
+        );
+        assert_eq!(status, 200);
+        for (field, expected) in [
+            ("x-total", "2"),
+            ("x-total-pages", "2"),
+            ("x-page", "1"),
+            ("x-next-page", "2"),
+        ] {
+            assert_eq!(super::header_value(&headers, field), Some(expected));
+        }
+        let page: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(page.as_array().unwrap().len(), 1);
+        assert_eq!(page[0]["id"], second["id"]);
+        assert_eq!(
+            reader.get(&format!("{path}?per_page=1&page=2"))[0]["id"],
+            first["id"]
+        );
+        assert_eq!(reader.get(&format!("{path}?per_page=1&page=3")), json!([]));
+        let newer = format!("{list}/{}", second["iid"]);
+        for (event, state) in [("close", "closed"), ("reopen", "opened")] {
+            owner.put(&newer, json!({"state_event":event}));
+            let rows = reader.get(&path);
+            assert_eq!(rows[0]["id"], second["id"]);
+            assert_eq!(rows[0]["state"], state);
+        }
+        owner.put(
+            &newer,
+            json!({"description":format!("See #{}",target["iid"])}),
+        );
+        let remaining = reader.get(&path);
+        assert_eq!(remaining.as_array().unwrap().len(), 1);
+        assert_eq!(remaining[0]["id"], first["id"]);
+        owner.put(project, json!({"merge_requests_access_level":"disabled"}));
+        assert_eq!(reader.get(&path), json!([]));
+        owner.put(project, json!({"merge_requests_access_level":"enabled"}));
+        assert_eq!(reader.get(&path)[0]["id"], first["id"]);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_mentions_link_issues_both_ways_and_follow_edits() {
     with_project(|api, other, project| {
         let issue = issue(api, project);

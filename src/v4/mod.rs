@@ -459,6 +459,10 @@ pub fn routes(app: App) -> Router<App> {
             discussions::routes(),
         )
         .route(
+            "/projects/{id}/issues/{iid}/closed_by",
+            get(merge_requests::closed_by),
+        )
+        .route(
             "/projects/{id}/issues/{iid}/related_merge_requests",
             get(merge_requests::related),
         )
