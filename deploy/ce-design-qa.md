@@ -12,6 +12,10 @@ ChromeDriver. The CE container has an internal network with no published
 ports. The driver accepts no endpoint, account or token input. Fixture
 accounts are disposable and live only for this run.
 
+The [browser cleanup check](native-qa.md#check-browser-session-cleanup)
+runs before either server starts. A failed reset leaves the job red while
+the upload and annotation checks still collect their own results.
+
 For a local check of the evidence parser and the document loader syntax,
 run these commands without starting either server.
 

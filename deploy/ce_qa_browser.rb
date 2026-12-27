@@ -1,0 +1,25 @@
+# frozen_string_literal: true
+
+# Load the pinned browser configuration without running RSpec or its account hooks.
+require File.expand_path('qa.rb')
+QA::Runtime::Scenario.define(:gitlab_address, 'about:blank')
+QA::Runtime::Browser.configure!
+
+marker = File.join(ENV.fetch('TMPDIR'), 'reset-status')
+session = Capybara::Session.new(:chrome)
+begin
+  # Capybara skips reset for an untouched session. Visit a blank page first.
+  session.visit('about:blank')
+  raise unless session.current_url == 'about:blank'
+
+  begin
+    session.reset!
+  rescue Selenium::WebDriver::Error::InvalidArgumentError
+    File.write(marker, 'invalid-argument')
+    exit 42
+  end
+ensure
+  session.driver.quit
+end
+
+File.write(marker, 'passed')

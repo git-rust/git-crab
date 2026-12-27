@@ -88,6 +88,43 @@ def prepare(work, profile, *, ruby="3.4.10", bundler="4.0.19", installed=None):
     return subprocess.run(["/bin/bash", script, profile], env=env, capture_output=True, text=True)
 
 
+class BrowserReset(unittest.TestCase):
+    def test_probe_is_private_and_requires_a_completed_reset(self):
+        probe = Path(__file__).resolve().with_name("check-ce-qa-browser.sh")
+        for profile in ("native", "design"):
+            for status, marker, expected in (
+                (0, "passed", "passed"), (0, "", "failed"), (0, "unexpected", "failed"),
+                (42, "invalid-argument", "invalid-argument"), (42, "", "failed"),
+                (124, "", "timeout"), (1, "passed", "failed"),
+            ):
+                with self.subTest(profile=profile, status=status, marker=marker), tempfile.TemporaryDirectory() as work:
+                    root = Path(work, "paired-" + profile)
+                    qa = root / "source/qa"
+                    qa.mkdir(parents=True)
+                    bundle = root / "ruby/bin/bundle"
+                    bundle.parent.mkdir(parents=True)
+                    bundle.write_text(f"""#!/bin/bash
+set -eu
+[[ $PWD == "{qa}" && $BUNDLE_GEMFILE == "$PWD/Gemfile" && $BUNDLE_PATH == "{root}/gems" ]]
+[[ $BUNDLE_FROZEN == true && $SE_OFFLINE == true && $SE_AVOID_STATS == true && $WEBDRIVER_HEADLESS == true ]]
+[[ $HOME == "$TMPDIR" && -d $HOME && -z ${{QA_TOKEN:-}}${{QA_REMOTE_GRID:-}}${{CI:-}} ]]
+[[ $1 == exec && $2 == ruby && $3 == "{probe.with_name('ce_qa_browser.rb')}" && -f $3 ]]
+echo never-export
+echo never-export >&2
+echo "$HOME" > "{root}/scratch"
+if [[ -n "{marker}" ]]; then echo "{marker}" > "$TMPDIR/reset-status"; fi
+exit {status}
+""")
+                    bundle.chmod(0o700)
+                    env = dict(PATH=os.environ["PATH"], RUNNER_TEMP=work, QA_TOKEN="never-export",
+                               QA_REMOTE_GRID="never-export", CI="true")
+                    result = subprocess.run(["bash", probe, profile], env=env, capture_output=True, text=True)
+                    self.assertEqual(result.stdout, f"Capybara reset: {expected}\n")
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(result.returncode, int(expected != "passed"))
+                    self.assertFalse(Path((root / "scratch").read_text().strip()).exists())
+
+
 class NativeReplay(unittest.TestCase):
     def test_pinned_dependencies_reject_version_drift_and_bad_download_offline(self):
         for ruby, bundler, fetch in (("3.4.10", "4.0.19", True), ("3.4.9", "4.0.19", False),
