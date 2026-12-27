@@ -12,7 +12,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
-from ce_lab import disposable, require
+from ce_lab import disposable, qa_browser, require
 from ce_profiles import candidate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -174,6 +174,8 @@ def measure(target, root, source, env, report, group, base=None):
     fingerprints = {}
     for suite, ids in report["qa_plan"]["suites"].items():
         observed = paired.read_json(root / target / f"native-{suite}" / "report.json")
+        if observed:
+            require(observed.get("browser") == report["candidate"]["browser"] == env["QA_BROWSER"])
         checksum = observed.get("rspec_json_sha256")
         if not isinstance(checksum, str) or not re.fullmatch("[a-f0-9]{64}", checksum):
             require(all(qa[key] == "setup_error" for key in ids))
@@ -216,7 +218,8 @@ def summarize(report, qa, schemas):
     require(re.fullmatch("[0-9]{1,24}a[0-9]{1,12}", report["candidate"]["run_id"]))
     joined = qa_report.join(declarations, plan, qa, schemas)
     outcomes = {key: joined["qa"][key] for key in sorted(selected)}
-    candidate = {key: report["candidate"][key] for key in ("run_id", "revision", "binary_sha256", "ce_revision")}
+    require(report["candidate"]["browser"] in ("chrome", "firefox"))
+    candidate = {key: report["candidate"][key] for key in ("run_id", "revision", "binary_sha256", "ce_revision", "browser")}
     dry_run = {key: declarations[key]["lab_dry_run"] for key in sorted(selected)}
     require(set(dry_run.values()) <= {"selected", "pending", "excluded"})
     result = {"candidate": candidate, "round": report["round"], "dry_run": dry_run,
@@ -271,13 +274,14 @@ def exercise():
     require(bundle.is_absolute() and not bundle.resolve().is_relative_to(ROOT))
     ce_revision = git(bundle / "source", "rev-parse", "HEAD")
     require(ce_revision == PIN)
-    report = {"candidate": {"revision": revision, "binary_sha256": digest(binary), "ce_revision": ce_revision,
+    selected = qa_browser(bundle)
+    report = {"candidate": {"browser": selected["QA_BROWSER"], "revision": revision, "binary_sha256": digest(binary), "ce_revision": ce_revision,
                             "run_id": run_id}, "round": "A", "results": []}
     print("Checking the native QA and schema inputs", flush=True)
     qa, schemas = {}, {}
     with tempfile.TemporaryDirectory(prefix="native-contracts-") as directory:
         root = Path(directory)
-        common = environment(root, bundle, binary)
+        common = environment(root, bundle, binary) | selected
         with isolated(common):
             sources = {side: source_tree(bundle, root / side, common) for side in qa_report.TARGETS}
         with disposable(peer=True) as private:

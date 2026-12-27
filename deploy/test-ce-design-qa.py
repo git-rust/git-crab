@@ -11,6 +11,7 @@ from unittest.mock import call, patch
 
 import ce_design_qa as qa
 
+BROWSER = {"QA_BROWSER": "firefox", "SE_GECKODRIVER": "/fixture/geckodriver"}
 LOCAL = "http://127.0.0.1:18765"
 SANDBOX = {"id": 10, "path": "design-qa-fixture", "visibility": "public"}
 PROJECT = {"id": 4, "path_with_namespace": "design-qa-fixture/design-management-01abcdef/project",
@@ -130,7 +131,7 @@ class DesignChecks(unittest.TestCase):
             self.assertEqual((row["failure_step"], row["failure_kind"]), ("unknown", "unknown"))
             with patch.object(qa, "replay", side_effect=[1, 2]), patch("builtins.print") as output, \
                     patch.object(qa, "browser", return_value=({}, row)), patch.object(qa, "annotated") as annotated:
-                self.assertFalse(qa.measure("forge", None, {"list": ""}, b"", (LOCAL, "x", "x", "x", "x")))
+                self.assertFalse(qa.measure("forge", None, {"list": ""}, b"", (LOCAL, "x", "x", "x", "x"), BROWSER))
                 annotated.assert_not_called()
                 public = output.call_args.args[0]
                 self.assertNotIn("secret", public)
@@ -189,12 +190,15 @@ class DesignChecks(unittest.TestCase):
             (root / "rspec.json").write_bytes(b"{}")
             (root / "primary.json").write_bytes(b"private")
             start.return_value.__enter__.return_value.communicate.return_value = (b"", None)
-            group, _ = qa.browser(root, root, LOCAL, "user", "password", "token")
+            group, _ = qa.browser(root, root, LOCAL, "user", "password", "token", BROWSER)
             self.assertEqual(group, SANDBOX)
             post.assert_called_once_with(LOCAL, "token", "/api/v4/groups", {
                 "name": SANDBOX["path"], "path": SANDBOX["path"], "visibility": "public"}, created=True)
             self.assertEqual(start.call_args.kwargs["env"]["GITLAB_SANDBOX_NAME"], SANDBOX["path"])
             self.assertNotIn("QA_GROUP_VISIBILITY", start.call_args.kwargs["env"])
+            self.assertEqual(start.call_args.kwargs["env"]["QA_BROWSER"], "firefox")
+            self.assertEqual(start.call_args.kwargs["env"]["SE_GECKODRIVER"], "/fixture/geckodriver")
+            self.assertNotIn("SE_CHROMEDRIVER", start.call_args.kwargs["env"])
             self.assertEqual(start.call_args.args[0][-7:], ["--require", qa.ROOT / "deploy/ce_design_failures.rb",
                              "--format", "GitCrabDesignFailures", "--out", root / "primary.json", qa.EXAMPLE])
             self.assertEqual(verify.call_args.args[0], b"{}")
@@ -202,7 +206,7 @@ class DesignChecks(unittest.TestCase):
             for change in ({"visibility": "private"}, {"path": "other"}):
                 post.return_value = SANDBOX | change
                 with self.assertRaises(ValueError):
-                    qa.browser(root, root, LOCAL, "user", "password", "token")
+                    qa.browser(root, root, LOCAL, "user", "password", "token", BROWSER)
             start.assert_called_once()
 
     def test_annotation_readback_must_belong_to_pinned_subgroup_in_new_sandbox(self):
@@ -268,7 +272,8 @@ class DesignChecks(unittest.TestCase):
             with patch.object(qa, "replay", side_effect=items), patch("builtins.print") as output, \
                     patch.object(qa, "browser", return_value=({}, {"status": status})), \
                     patch.object(qa, "annotated", side_effect=fault):
-                passed = qa.measure("forge", None, {"list": ""}, b"", target)
+                passed = qa.measure("forge", None, {"list": ""}, b"", target, BROWSER)
+                self.assertEqual(json.loads(output.call_args.args[0])["browser"], "firefox")
                 self.assertEqual(passed, items == (1, 2) and status == "passed" and fault is None)
                 self.assertNotIn("secret", output.call_args.args[0])
 
@@ -281,9 +286,9 @@ class DesignChecks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     qa.request(base, "private", "/api/graphql")
                 with self.assertRaises(ValueError):
-                    qa.measure("ce", None, {}, b"", (base, "owner", "user", "password", "token"))
+                    qa.measure("ce", None, {}, b"", (base, "owner", "user", "password", "token"), BROWSER)
                 with self.assertRaises(ValueError):
-                    qa.browser(None, None, base, "user", "password", "token")
+                    qa.browser(None, None, base, "user", "password", "token", BROWSER)
             client.assert_not_called()
             replay.assert_not_called()
             run.assert_not_called()

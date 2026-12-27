@@ -276,6 +276,12 @@ python3 tests/compat/qa_catalog.py --upstream "$CE_CHECKOUT" --declarations "$QA
 
 Append `--native-report ce PATH` or `--native-report forge PATH` to the catalog command for each report from `tools/ce/qa/run-gitlab-qa` or `native.py`. Check the declaration count and digests against the [pinned QA data](../fixtures/ce-19.6.2/ce-qa-19.6.2.json).
 
+Keep separate catalogs for Chrome and Firefox. The UI report's `browser`
+field records the requested configuration. It cannot verify the browser or
+driver that ran an example. Reports without this field can be imported
+together as unspecified. Mixing them with a named browser is rejected.
+API-only reports do not select the UI browser.
+
 ### Collect one paired candidate round
 
 Use the dry-run directory above and a fresh output directory for each round.

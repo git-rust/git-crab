@@ -6,7 +6,11 @@ The [native CE QA workflow](../.github/workflows/native-ce.yml) runs only on man
 gh workflow run native-ce.yml --repo git-rust/git-crab --ref main
 ```
 
-Check the job's commit ID before using the results. The workflow builds `forge-server` from the checked-out revision. It uses a fresh GitHub-hosted Ubuntu 24.04 runner with PostgreSQL 16, Docker Compose, Git, Chrome and a matching ChromeDriver. It accepts no address, account or credential inputs.
+Check the job's commit ID before using the results. The workflow builds `forge-server` from the checked-out revision. It uses a fresh GitHub-hosted Ubuntu 24.04 runner with PostgreSQL 16, Docker Compose and Git. It accepts no address, account or credential inputs.
+
+The optional `browser` input defaults to `chrome`. For an independent Firefox run, use the same command with `-f browser=firefox`. Both jobs pass the same [browser selection](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/qa/qa/runtime/env.rb#L250-252) to the headless reset check and to QA on both servers. The runner must already have Chrome with ChromeDriver or Firefox with geckodriver. Preparation reports their versions and fails if the selected pair is unavailable. Chrome keeps Selenium Manager in offline mode with ChromeDriver on `PATH`. Firefox uses an explicit path to the local geckodriver. Both profiles set `SE_OFFLINE=true` and never switch browsers on failure.
+
+Keep the results for each browser separate. The native summary, `qa.candidate` log entry and design results record `browser`. A successful Firefox run gives no evidence for Chrome.
 
 The [preparation script](prepare-ce-qa.sh) fetches the pinned FOSS revision and the checked-in CE helper submodule. It checks Ruby 3.4.10 against the upstream version file and Bundler 4.0.19 against the QA lockfile before downloading Ruby. It verifies the official Ruby archive against a pinned SHA-256 digest and freezes QA dependencies. REST validation uses `json_schemer` 2.4.0. All client downloads finish before the [isolated lab](ce_lab.py) starts. The separate `design` preparation mode creates `$RUNNER_TEMP/paired-design` with that source tree, Ruby, gems and GraphQL.js 16.11.0. The [design job](ce-design-qa.md) uses that Ruby installation on its own runner. Each job has a separate CE instance.
 
@@ -43,10 +47,12 @@ bash -n deploy/check-ce-qa-browser.sh
 ## Check browser session cleanup
 
 Before creating any accounts or starting either server, both jobs
-[open a disposable Chrome session](ce_qa_browser.rb) using the pinned QA
+[open a disposable browser session](ce_qa_browser.rb) using the pinned QA
 browser configuration. Visiting `about:blank` makes the session active
-so that Capybara actually runs `reset!`. The [launcher](check-ce-qa-browser.sh)
-uses a temporary home, offline driver discovery and a 90-second timeout.
+so that Capybara actually runs `reset!`. The probe checks the selected
+driver and the browser name returned by the WebDriver session before reset.
+The [launcher](check-ce-qa-browser.sh)
+uses a temporary home, the selected local driver and a 90-second timeout.
 It discards the child process output.
 
 The fixed result is `passed`, `invalid-argument`, `timeout` or `failed`.

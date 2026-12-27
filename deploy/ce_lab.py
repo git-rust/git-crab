@@ -25,6 +25,17 @@ def require(ok):
         raise ValueError("isolated rehearsal check failed")
 
 
+def qa_browser(bundle):
+    name = os.environ.get("QA_BROWSER", "chrome")
+    require(name in ("chrome", "firefox"))
+    driver = "chromedriver" if name == "chrome" else "geckodriver"
+    path = bundle / driver
+    require(path.is_absolute() and path.is_file() and os.access(path, os.X_OK))
+    if name == "chrome":
+        return {"QA_BROWSER": name}  # Keep offline Selenium Manager discovery on PATH.
+    return {"QA_BROWSER": name, "SE_GECKODRIVER": str(path)}
+
+
 def run(*args, data=None, env=None, timeout=120):
     result = subprocess.run(args, input=data, capture_output=True, timeout=timeout, env=env)
     require(result.returncode == 0)

@@ -2,6 +2,13 @@ name: Isolated native CE QA and REST schemas
 
 on:
   workflow_dispatch:
+    inputs:
+      browser:
+        description: Browser for both QA profiles
+        type: choice
+        required: false
+        default: chrome
+        options: [chrome, firefox]
 
 permissions:
   contents: read
@@ -17,6 +24,7 @@ jobs:
         profile: [native, design]
     env:
       PROFILE: ${{ matrix.profile }}
+      QA_BROWSER: ${{ inputs.browser }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0

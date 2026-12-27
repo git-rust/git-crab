@@ -7,8 +7,10 @@ in the independent `design` job. Dispatch it against a reviewed commit on
 
 The job builds the candidate from the checkout. Before starting either
 server it runs `bash deploy/prepare-ce-qa.sh design`, prepares the pinned
-CE image and selects the matching Ruby, Bundler, GraphQL.js, Chrome and
-ChromeDriver. The CE container has an internal network with no published
+CE image and selects the matching Ruby, Bundler and GraphQL.js. The same
+`browser` input controls both jobs. Each side reports the chosen browser,
+either Chrome by default or Firefox on explicit request.
+The CE container has an internal network with no published
 ports. The driver accepts no endpoint, account or token input. Fixture
 accounts are disposable and live only for this run.
 
