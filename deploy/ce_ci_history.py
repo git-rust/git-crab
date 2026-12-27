@@ -242,7 +242,8 @@ proof:
     try:
         stage("ce.runner-created", 1)
         # Only the coordinator protocol runs. Never execute the returned script.
-        claimed = claim_job(base, runner["token"], "s_" + secrets.token_hex(6), retry_conflict=True)
+        claimed = claim_job(base, runner["token"], "s_" + secrets.token_hex(6),
+                            retry_conflict=True, upload_multiple_artifacts=with_junit)
         require(claimed["id"] == job["id"] and claimed["git_info"]["sha"] == commit)
         stage("ce.job-claimed", 1)
         endpoint = f"/api/v4/jobs/{job['id']}"
