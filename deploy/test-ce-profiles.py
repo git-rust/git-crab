@@ -415,10 +415,13 @@ class Paired(unittest.TestCase):
         artifact = cases[2]["probes"][0]
         artifact.update(ce_failed=["headers"], different=["headers"], different_headers=["etag"],
                         private="PRIVATE_TOKEN", passed=False)
+        cases[3]["probes"][0].update(forge_failed=["headers"], different=["headers"],
+                                    different_headers=["encoding", "execute-filemode"], passed=False)
         rows = profiles.route_probes(cases)
         self.assertEqual(len(rows), 5)
         self.assertFalse(rows[3]["passed"])
         self.assertEqual(rows[3]["different_headers"], ["etag"])
+        self.assertEqual(rows[4]["different_headers"], ["encoding", "execute-filemode"])
         self.assertNotIn("PRIVATE_TOKEN", json.dumps(rows))
         for field in ("ce_failed", "forge_failed", "different", "different_headers"):
             with patch.dict(artifact, {field: ["PRIVATE_TOKEN"]}), self.assertRaises(ValueError):

@@ -166,18 +166,27 @@ class RouteObservations(unittest.TestCase):
         # git hash-object --stdin for the exact route-probe fixture, including the newline.
         blob = "b4430e5dc75d5cd75fd4ff2b2c34730741c29bfb"
         commit = "c" * 40
-        saved = {"blob_id": blob, "encoding": "base64", "content": "cm91dGUtcHJvYmUK"}
-        for change, failed in (({}, []), ({"content": saved["content"] + "\n"}, []),
-                               ({"blob_id": "0" * 40}, ["headers", "persisted"]),
-                               ({"content": "UNCHANGED-WRONG-FILE"}, ["persisted"]),
-                               ({"encoding": "text"}, ["persisted"])):
+        saved = {"blob_id": blob, "encoding": "base64", "content": "cm91dGUtcHJvYmUK", "execute_filemode": False}
+        for change, override, denied, failed in (
+            ({}, {}, {}, []),
+            ({"content": saved["content"] + "\n"}, {}, {}, []),
+            ({"blob_id": "0" * 40}, {}, {}, ["headers", "persisted"]),
+            ({"content": "UNCHANGED-WRONG-FILE"}, {}, {}, ["persisted"]),
+            ({"encoding": "text"}, {}, {}, ["persisted"]),
+            ({"execute_filemode": True}, {}, {}, ["persisted"]),
+            ({}, {"encoding": "text"}, {}, ["headers"]),
+            ({}, {"execute-filemode": "true"}, {}, ["headers"]),
+            ({}, {}, {"X-Gitlab-encoding": "base64"}, ["denial_redacted"]),
+            ({}, {}, {"X-Gitlab-execute-filemode": "false"}, ["denial_redacted"]),
+        ):
             row = saved | change
             fields = {"file-path": client.FILE, "file-name": "value.txt", "size": "12", "ref": client.BRANCH,
                       "blob-id": row["blob_id"], "commit-id": commit, "last-commit-id": commit,
-                      "content-sha256": hashlib.sha256(client.CONTENT).hexdigest()}
+                      "encoding": "base64", "execute-filemode": "false",
+                      "content-sha256": hashlib.sha256(client.CONTENT).hexdigest()} | override
             headers = {"X-Gitlab-" + key: value for key, value in fields.items()}
             with patch.object(client, "api", return_value=(200, row)), \
-                    patch.object(client, "registry_request", side_effect=[(200, headers, b""), (404, {}, b"")]):
+                    patch.object(client, "registry_request", side_effect=[(200, headers, b""), (404, denied, b"")]):
                 result = client.file_head("http://127.0.0.1:1", "FIXTURE", "/projects/5", commit)
             candidate = cases()
             candidate[client.HEAD] = result

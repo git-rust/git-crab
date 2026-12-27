@@ -25,7 +25,7 @@ ROUTE_STEPS = set("startup identity group_create project_create commit runner pi
                   "completion runner_cleanup cleanup compare report project unknown_slug group artifact file_head".split())
 ROUTE_FIELDS = {"status", "response", "headers", "denied", "denial_redacted", "persisted"}
 ROUTE_HEADERS = {"type", "etag", "file-name", "file-path", "size", "ref", "commit-id",
-                 "last-commit-id", "blob-id", "content-sha256"}
+                 "last-commit-id", "blob-id", "content-sha256", "encoding", "execute-filemode"}
 ARTIFACT_TYPES = {"application/octet-stream": "binary", "text/plain": "plain_text", "absent": "absent"}
 DIFF = ("diff.ready", "diff.blobs")
 QUERY_FAILURES = {"wrong_missing_field_response", "wrong_denial", "unexpected_graphql_errors", "missing_data",

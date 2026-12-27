@@ -168,9 +168,11 @@ def file_head(base, token, scope, commit):
     # Git object ID independently from the bytes committed by setup_job.
     blob = hashlib.sha1(f"blob {len(CONTENT)}\0".encode() + CONTENT, usedforsecurity=False).hexdigest()
     unchanged = (isinstance(before, dict) and before == after and before.get("blob_id") == blob
+                 and before.get("execute_filemode") is False and after.get("execute_filemode") is False
                  and before.get("encoding") == "base64" and isinstance(before.get("content"), str)
                  and before["content"].rstrip("\r\n") == b64encode(CONTENT).decode("ascii"))
     expected = {"file-path": FILE, "file-name": FILE.split("/")[-1], "size": str(len(CONTENT)),
+                "encoding": "base64", "execute-filemode": "false",
                 "commit-id": commit, "last-commit-id": commit, "blob-id": blob,
                 "content-sha256": hashlib.sha256(CONTENT).hexdigest(), "ref": BRANCH}
     return {"status": status, "response": {"empty": not body}, "denied": denied,
