@@ -1026,23 +1026,40 @@ fn checks_review_version_inventory_before_opening_the_target() {
             .iter()
             .map(|id| json!({"id":id,"merge_request_id":61,"project_id":43}))
             .collect();
-        json!({"id":61,"target_project_id":43,"inline_diff_ids":ids,"inline_diffs":diffs})
+        json!({"id":61,"target_project_id":43,"source_project_id":43,"state":"closed",
+               "latest_merge_request_diff_id":ids.last(),"inline_diff_ids":ids,"inline_diffs":diffs})
     };
     let both = || Some(relation(&["61:84", "61:101"]));
     check(Some(review(&[84, 101])), both(), None);
     check(Some(review(&[101])), None, None);
     check(None, Some(relation(&[])), None);
+    let empty = || Some(relation(&[]));
+    check(Some(json!({"id":61,"target_project_id":43})), empty(), None);
+    for target in [json!(0), json!(99), Value::Null] {
+        let mut outside = review(&[84, 101]);
+        outside["target_project_id"] = target;
+        check(Some(outside), empty(), None);
+    }
+    check(Some(json!({"id":61})), empty(), None);
+    let mut invalid = review(&[84, 101]);
+    invalid["inline_diff_ids"] = Value::Null;
+    check(Some(invalid), both(), Some("invalid merge request diff"));
+    let mut none = review(&[]);
+    none["latest_merge_request_diff_id"] = json!(101);
+    check(Some(none), empty(), Some("invalid merge request diff"));
+    let mut legacy = review(&[101]);
+    legacy.as_object_mut().unwrap().remove("inline_diff_ids");
+    let single = || Some(relation(&["61:101"]));
+    check(Some(legacy.clone()), single(), Some("invalid merge request diff"));
+    legacy["state"] = json!("opened");
+    check(Some(legacy), single(), None);
     let mut wrong_empty = relation(&["61:84"]);
     wrong_empty["records"] = json!(0);
     check(None, Some(wrong_empty), Some("version identities"));
     check(None, both(), Some("merge_requests.ndjson"));
     check(Some(review(&[101])), both(), Some("version count"));
     check(Some(review(&[85, 101])), both(), Some("version identities"));
-    check(
-        Some(review(&[84, 84])),
-        both(),
-        Some("invalid merge request diff"),
-    );
+    check(Some(review(&[84, 84])), both(), Some("inline diff IDs"));
     check(
         Some(review(&[101])),
         Some(relation(&[])),

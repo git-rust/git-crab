@@ -196,13 +196,25 @@ impl Source {
     /// Check the independent inventory before importing even the first account.
     /// A truncated export can still have consistent inline_diffs and inline_diff_ids.
     fn check_review_versions(&self, project: &Project, expected: &Relation) -> Result<()> {
+        // An absent array is different from an explicit null in CE exports.
+        fn array<'de, D, T>(d: D) -> Result<Option<Vec<T>>, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+            T: Deserialize<'de>,
+        {
+            Vec::deserialize(d).map(Some)
+        }
+
         #[derive(Deserialize)]
         struct Review {
             id: i64,
-            target_project_id: i64,
+            source_project_id: Option<i64>,
+            state: Option<String>,
+            latest_merge_request_diff_id: Option<i64>,
+            #[serde(default, deserialize_with = "array")]
             inline_diff_ids: Option<Vec<i64>>,
-            #[serde(default)]
-            inline_diffs: Vec<Diff>,
+            #[serde(default, deserialize_with = "array")]
+            inline_diffs: Option<Vec<Diff>>,
         }
         #[derive(Deserialize)]
         struct Diff {
@@ -226,19 +238,37 @@ impl Source {
             let file = self.file(&path)?;
             let mut seen = BTreeSet::new();
             crate::import_export::read_rows(&file.path, |line, _| {
+                // The importer accounts for other projects as skipped before reading diffs.
+                let scope: crate::import_reviews::Scope = serde_json::from_slice(line)?;
+                if scope.target_project_id != Some(id) {
+                    return Ok(());
+                }
                 let row: Review = serde_json::from_slice(line)
                     .map_err(|_| anyhow::anyhow!("invalid merge request diff inventory"))?;
-                ensure!(
-                    row.target_project_id == id && row.id > 0,
-                    "invalid merge request scope for project {id}"
-                );
-                if let Some(ids) = row.inline_diff_ids {
+                let Some(diffs) = row.inline_diffs else {
                     ensure!(
-                        ids.into_iter().eq(row.inline_diffs.iter().map(|v| v.id)),
-                        "inline diff IDs differ from the exported versions for project {id}"
+                        row.inline_diff_ids.is_none() && row.latest_merge_request_diff_id.is_none(),
+                        "missing inline diff history for project {id}"
                     );
-                }
-                for version in row.inline_diffs {
+                    return Ok(());
+                };
+                let latest = row
+                    .latest_merge_request_diff_id
+                    .context("missing latest diff ID")?;
+                ensure!(
+                    row.id > 0
+                        && row.source_project_id == Some(id)
+                        && diffs.last().is_some_and(|v| v.id == latest)
+                        && (row.inline_diff_ids.is_some() || row.state.as_deref() == Some("opened")),
+                    "invalid merge request diff inventory for project {id}"
+                );
+                let ids = row.inline_diff_ids.unwrap_or_else(|| vec![latest]);
+                ensure!(
+                    ids.into_iter().eq(diffs.iter().map(|v| v.id))
+                        && diffs.windows(2).all(|pair| pair[0].id < pair[1].id),
+                    "inline diff IDs differ from the exported versions for project {id}"
+                );
+                for version in diffs {
                     ensure!(
                         version.project_id == id
                             && version.merge_request_id == row.id
