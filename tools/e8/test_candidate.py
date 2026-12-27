@@ -16,6 +16,7 @@ from unittest.mock import patch
 import candidate
 import registry_checkpoint as registry
 import test_capacity
+import test_capacity_sample
 
 
 def access_evidence(bound):
@@ -55,7 +56,7 @@ class Evidence(unittest.TestCase):
                                 "conversion_and_restart_ms": 1}, round_b="completed")
         self.raw = {
             "exchange": exchange, "error": "",
-            "run_id": "e7aa55",
+            "run_id": "e7aa55bb66",
             "environment": {"ce": {"revision": candidate.CE},
                             "forge": {"revision": "a" * 40, "sha256": "b" * 64},
                             "clients": {"runner": "19.6.0"}},
@@ -71,7 +72,7 @@ class Evidence(unittest.TestCase):
         self.receipt = {"candidate": self.bound, "input_sha256": candidate.digest(self.raw),
                         "effective_access": access_evidence(self.bound),
                         "started": 1, "finished": 2, "expires": 4, "recovery": self.recovery}
-        self.report = {"run_id": "e7aa55", "failures": [], "passed": True,
+        self.report = {"run_id": self.raw["run_id"], "failures": [], "passed": True,
                        "error": "", "environment": deepcopy(self.raw["environment"]), "exchange": deepcopy(exchange),
                        "transfer_modes": {"ce_to_forge": "direct", "forge_to_ce": "direct"},
                        "budgets": {key: {"passed": True, "misses": []} for key in "AB"},
@@ -281,8 +282,11 @@ class Evidence(unittest.TestCase):
                     self.assertEqual(result["verdict"], "NO-GO")
                     self.assertEqual(result["e8"]["budgets"][label], "skipped" if "skipped" in change else "failed")
 
+    def input_bytes(self):
+        return (json.dumps(self.raw, indent=2) + "\n").encode()
+
     def bind_input(self):
-        data = (json.dumps(self.raw, indent=2) + "\n").encode()
+        data = self.input_bytes()
         self.receipt["input_sha256"] = candidate.digest(self.raw)
         self.receipt["capacity"]["input_sha256"] = hashlib.sha256(data).hexdigest()
 
@@ -305,6 +309,24 @@ class Evidence(unittest.TestCase):
         self.receipt["capacity"] = observations
         self.bind_input()
         return observations
+
+    def test_candidate_rechecks_collected_windows(self):
+        # Share the sampler's four synthetic windows. Only the E8 evaluator is mocked.
+        with tempfile.TemporaryDirectory() as directory:
+            windows = test_capacity_sample.Sampling()
+            windows.root = Path(directory)
+            windows.record = self.attach_capacity()
+            windows.report = self.raw
+            manual = windows.root / "manual.json"
+            manual.write_text(json.dumps(windows.write_windows()))
+            (windows.root / "b/results/final.json").write_bytes(self.input_bytes())
+            sampler = Path(__file__).with_name("capacity_sample.py")
+            output = subprocess.check_output([sys.executable, "-B", sampler, "--collect", windows.root,
+                                              "--record", manual])
+        record = self.receipt["capacity"] = json.loads(output)
+        self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        record["rounds"]["B"] = record["rounds"]["A"]
+        self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
 
     def test_clean_budget_flags_cannot_replace_supplemental_observations(self):
         self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
@@ -382,7 +404,7 @@ class Evidence(unittest.TestCase):
     def evaluate_receipt(self, times=(3, 3), access_log=None):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "final.json"
-            source.write_text(json.dumps(self.raw, indent=2) + "\n")
+            source.write_bytes(self.input_bytes())
             receipt = Path(tmp) / "receipt.json"
             receipt.write_text(json.dumps(self.receipt))
 
@@ -578,7 +600,7 @@ class Evidence(unittest.TestCase):
         # the CLI's fail-closed output with the same unexpired receipt.
         with tempfile.TemporaryDirectory() as work:
             source, receipt = (Path(work) / name for name in ("source", "receipt"))
-            source.write_text(json.dumps(self.raw, indent=2) + "\n")
+            source.write_bytes(self.input_bytes())
             receipt.write_text(json.dumps(self.receipt))
             cli = Path(__file__).with_name("contract-report.py")
             args = [str(cli), "--candidate", str(receipt), "--evaluator", __file__, str(source)]
