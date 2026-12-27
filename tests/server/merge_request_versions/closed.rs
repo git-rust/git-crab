@@ -315,6 +315,51 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
             json!({"absent":{"no_import_receipt":1}})
         );
     }
+    // A branches-only bundle retains both target tips but neither proposal commit.
+    let branches = dir.join("branches");
+    let bare = branches.join(repo.file_name().unwrap());
+    git(dir, &["bundle", "create", "branches.bundle", "--branches"]);
+    git(
+        dir,
+        &[
+            "clone",
+            "--bare",
+            "-b",
+            "main",
+            "branches.bundle",
+            bare.to_str().unwrap(),
+        ],
+    );
+    let objects = git(
+        &bare,
+        &[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objectname)",
+        ],
+    );
+    for version in row["inline_diffs"].as_array().unwrap() {
+        assert!(objects.contains(version["start_commit_sha"].as_str().unwrap()));
+        assert!(!objects.contains(version["head_commit_sha"].as_str().unwrap()));
+    }
+    let refused = import(&db, &branches, &row).output().unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains(
+        "closed review diff version 84 is not reachable through project branches or tags"
+    ));
+    let failed = reconcile_versions(&db, dir, &row, Some(&inventory));
+    assert_eq!(failed["passed"], false);
+    for relation in ["merge_requests", "merge_request_state_events"] {
+        assert_eq!(failed["relations"][relation], report["relations"][relation]);
+    }
+    let mut absent = expected(&inventory);
+    absent["source"] = json!("present");
+    absent["outcomes"] = json!({"absent":{"no_import_receipt":2}});
+    assert_eq!(failed["relations"]["merge_request_diff_versions"], absent);
+    assert!(failed["problems"].as_array().unwrap().contains(&json!({
+        "relation":"merge_request_diff_versions","problem":"unexplained_outcome",
+        "action":"absent","reason":"no_import_receipt","expected":0,"actual":2
+    })));
     let counts = checked(Command::new("psql").args([
         "-XAtq",
         "-v",
