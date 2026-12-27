@@ -305,6 +305,23 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         None,
         Some(("merge_requests", "diff_version_content_differs")),
     );
+    // The first hunk replaces old line 1 with new line 1. A range covering
+    // both diff lines cannot explain the imported single-line note.
+    for key in ["position", "original_position"] {
+        let mut ranged = row.clone();
+        let note = &mut ranged["notes"][0];
+        assert_eq!(note["id"], 91);
+        assert_eq!(note[key], position);
+        note[key]["line_range"] = json!({
+            "start": {"type": "old", "old_line": 1},
+            "end": {"type": "new", "new_line": 1}
+        });
+        audit(
+            &ranged,
+            None,
+            Some(("merge_request_notes", "unexpected_import_receipt")),
+        );
+    }
     let mut moved = row.clone();
     moved["notes"][0]["position"]["new_line"] = json!(2);
     audit(

@@ -5,7 +5,7 @@ import json
 
 import native
 import qa_catalog
-from run import HERE, PIN, REST_SCHEMAS
+from run import HERE, PIN, REST_SCHEMAS, valid_run_id
 
 
 FIXTURES = HERE.parent / "fixtures/ce-19.6.2"
@@ -86,9 +86,18 @@ def native_cases(report, target, suite, declarations, ids, command_exit):
         return invalid
 
 
-def schema_cases(report, target, candidate, command_exit):
+def matches_run(report, candidate, round_name):
+    return (candidate.get("ce_revision") == PIN and valid_run_id(candidate.get("run_id"))
+            and report.get("run_id") == candidate["run_id"]
+            and round_name in ("A", "B") and report.get("round") == round_name)
+
+
+def schema_cases(report, target, candidate, round_name, command_exit):
     invalid = dict.fromkeys(REST_SCHEMAS, "setup_error")
-    if target not in TARGETS or report.get("target") != target or report.get("gitlab_ce") != PIN:
+    if (target not in TARGETS or report.get("target") != target or type(command_exit) is not int
+            or report.get("gitlab_ce") != PIN or not matches_run(report, candidate, round_name)):
+        return invalid
+    if target == "ce" and any(key in report for key in ("forge", "binary_sha256", "source_dirty")):
         return invalid
     if target == "forge" and (report.get("forge") != candidate["revision"]
                               or report.get("binary_sha256") != candidate["binary_sha256"]

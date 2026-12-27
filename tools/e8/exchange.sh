@@ -25,13 +25,32 @@ e8_check_ui_clients() {
     fi
 }
 
+# Record the clients used for timed API, package and Git requests.
+e8_transport_clients() {
+    local http ssh
+    http=$(curl -q --version) || return 1
+    ssh=$(ssh -V 2>&1) || return 1
+    jq -ne --arg http "$http" --arg ssh "$ssh" \
+        '($http | capture("^curl (?<curl>[^[:space:]]+)")) + ($ssh | capture("^(?<ssh>OpenSSH_[^,[:space:]]+)"))'
+}
+
+e8_check_transport_clients() {
+    local observed
+    if ! observed=$(e8_transport_clients) || ! jq -es --argjson observed "$observed" \
+        'length==1 and (.[0].environment.clients | {curl,ssh})==$observed' "$1" >/dev/null; then
+        echo 'Round B requires the curl and OpenSSH versions recorded in round A.' >&2
+        return 1
+    fi
+}
+
 e8_prepare() {
     : "${E8_DISPOSABLE_CE_ID:?full ID of the disposable CE container}" "${E8_EXE:?}" "${E8_FORGE_SHA:?}"
     [[ $E8_DISPOSABLE_CE_ID =~ ^[0-9a-f]{64}$ && $E8_FORGE_SHA =~ ^[0-9a-f]{40}$ && -x $E8_EXE ]]
     [[ -f tools/e8/fence.sh && -x $CHROMIUM ]]
     [[ $(docker inspect -f '{{.Id}}' "$E7_CE_CONTAINER") == "$E8_DISPOSABLE_CE_ID" ]]
     [[ $(docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.CpuQuota}} {{.HostConfig.Memory}} {{.HostConfig.CpusetCpus}}' "$E8_DISPOSABLE_CE_ID") == '0 0 0 ' ]]
-    local qa_versions ui_clients
+    local qa_versions ui_clients transport
+    transport=$(e8_transport_clients)
     ui_clients=$(e8_ui_clients)
     qa_versions=$(bash tools/e8/qa.sh --versions)
     export E7_CE_CONTAINER=$E8_DISPOSABLE_CE_ID FORGE_REQUIRE_CE_ASSETS=true
@@ -49,13 +68,15 @@ e8_prepare() {
     e8_results=$E7_RUN/results
     jq -n --arg image "$(docker inspect -f '{{.Image}}' "$E7_CE_CONTAINER")" --arg driver "$(git rev-parse HEAD)" \
         --arg sha "$E8_FORGE_SHA" --arg digest "$(sha256sum < "$FORGE_BIN" | cut -d' ' -f1)" \
+        --argjson transport "$transport" \
         --argjson qa "$qa_versions" --arg git "$(git --version)" --arg lfs "$(git lfs version)" --arg node "$(node --version)" --arg chromium "$("$CHROMIUM" --version)" \
         --arg playwright "$(node -p "require('playwright/package.json').version")" \
         --arg postgres "$(postgres --version)" --arg cpu "$(<"${limits[0]}")" \
         --arg memory "$(<"${limits[1]}")" --arg cpus "$(<"${limits[2]}")" --argjson ui_clients "$ui_clients" \
         '{driver_revision:$driver,ce:{revision:"1d622aeef067af01274e9569ac3760c8c15c7e1d",image:$image,version:"19.6.2"},
           forge:{revision:$sha,sha256:$digest,postgres:$postgres,require_ce_assets:true},
-          clients:{qa:$qa,git:$git,lfs:$lfs,node:$node,chromium:$chromium,playwright:$playwright,runner:"19.6.0",registry:"v4.43.0-gitlab"},
+          clients:($transport + {qa:$qa,git:$git,lfs:$lfs,node:$node,chromium:$chromium,playwright:$playwright,
+            runner:"19.6.0",registry:"v4.43.0-gitlab"}),
           limits:{cpu_max:$cpu,memory_max:$memory,cpus:$cpus,shared:true},
           profile:{warmups:{api:8,other:2}, repetitions:{api:80,registry:100,other:20},
             ui_clients:$ui_clients,

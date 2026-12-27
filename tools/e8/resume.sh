@@ -8,6 +8,7 @@ source tools/e8/exchange.sh
 source tools/e8/replay.sh
 : "${E7_RUN:?fresh private directory}" "${E8_A:?original results/input.json}" "${E8_OUTPUT:?restored Forge}" "${FBASE:?restored CE}"
 e8_check_ui_clients "$E8_A"
+e8_check_transport_clients "$E8_A"
 : "${FORGE_BIN:?}" "${E7_EXE:?}" "${E8_EXE:?}" "${E8_FORGE_SHA:?}" "${GITLAB_RUNNER:?}" "${CHROMIUM:?}"
 [[ $E7_RUN =~ ^/[a-zA-Z0-9._/-]+$ && ! -e $E7_RUN && ! -L $E7_RUN && $(realpath -m "$E7_RUN")/ != "$PWD/"* ]]
 [[ $E8_FORGE_SHA =~ ^[0-9a-f]{40}$ && -x $FORGE_BIN && -x $E7_EXE && -x $E8_EXE ]]
