@@ -22,7 +22,7 @@ count=${#tests[@]}
 (( count > 0 ))
 echo "Running $count of $index local server tests"
 report="$RUNNER_TEMP/server-tests.log"
-if ! "$binary" --ignored --exact "${tests[@]}" 2>&1 | tee "$report"; then
+if ! "$binary" --ignored --exact "${tests[@]}" > "$report" 2>&1; then
     # Keep names and source locations in the PR annotation without copying fixture data.
     awk '
       /^test [[:alnum:]_:]+ \.\.\. FAILED$/ { failures = failures $2 "%0A" }
@@ -34,4 +34,7 @@ if ! "$binary" --ignored --exact "${tests[@]}" 2>&1 | tee "$report"; then
     ' "$report"
     exit 1
 fi
-grep -Fq "test result: ok. $count passed; 0 failed; 0 ignored;" "$report"
+grep -F "test result: ok. $count passed; 0 failed; 0 ignored;" "$report"
+if [[ -n ${LLVM_PROFILE_FILE:-} ]]; then
+    printf '%s\n' "${tests[@]}" > "$(dirname "$LLVM_PROFILE_FILE")/passed"
+fi
