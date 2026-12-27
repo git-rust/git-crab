@@ -657,3 +657,55 @@ async fn preview_waits_for_an_import_of_the_same_project() {
         "1|t\n1|t"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+async fn review_versions_wait_for_the_parent_tables_in_previews_and_imports() {
+    use sha2::{Digest, Sha256};
+
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Fixture::create(root.path());
+    let mut row = fixture.review(3, 91, &fixture.old);
+    row["latest_merge_request_diff_id"] = json!(87);
+    rows(&fixture.path("reviews.ndjson"), &[row]);
+    let manifest = fixture.path("versions.ndjson");
+    let patch = "@@ -0,0 +1 @@\n+proposal\n";
+    fs::write(fixture.path("diff.bin"), patch).unwrap();
+    rows(
+        &manifest,
+        &[json!({
+            "source_project":91, "source_review":3, "version_id":87, "created_at":TIME,
+            "base_commit_sha":fixture.old, "start_commit_sha":fixture.old, "head_commit_sha":fixture.head,
+            "blob":"diff.bin", "sha256":format!("{:x}",Sha256::digest(patch)), "size":patch.len(),
+            "metadata":{"state":"collected","real_size":"1","commits":[{"id":fixture.head}],
+                "files":[{"offset":0,"size":patch.len(),"binary":false,"old_path":"change","new_path":"change",
+                "a_mode":"0","b_mode":"100644","new_file":true,"renamed_file":false,"deleted_file":false,
+                "collapsed":false,"too_large":false}]}
+        })],
+    );
+
+    let mut writer = PgConnection::connect(fixture.db.dsn.as_str())
+        .await
+        .unwrap();
+    for preview in [true, false] {
+        let mut tx = writer.begin().await.unwrap();
+        // Another project has started creating a review and still needs its version.
+        sqlx::query("LOCK TABLE reviews IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let mut command = fixture.import_reviews();
+        command.arg("--external-diffs").arg(&manifest);
+        if preview {
+            command.arg("--dry-run");
+        }
+        let child = start(command);
+        wait_for_blocked(&fixture.db, 1);
+        let version = sqlx::query("LOCK TABLE review_diff_versions IN ROW EXCLUSIVE MODE NOWAIT")
+            .execute(&mut *tx)
+            .await;
+        tx.commit().await.unwrap();
+        finishes(child, "1 merge requests imported");
+        version.unwrap();
+    }
+}

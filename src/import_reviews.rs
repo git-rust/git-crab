@@ -747,9 +747,6 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
     let archive_repo =
         crate::repository::Repo::for_import(project, repo.clone(), options.export.owner.clone())
             .staged_in(forks.as_ref().and_then(forks::ForkImports::scratch));
-    if let Some(manifest) = &diffs {
-        manifest.lock_versions(&mut tx).await?;
-    }
     if options.dry_run {
         // An import locks the project and its counter before it inserts, so keep that order.
         crate::preview::isolate_sequences(&mut tx, REVIEW_TABLES).await?;
@@ -758,6 +755,8 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
             crate::preview::isolate_sequences(&mut tx, &["resource_events"]).await?;
         }
         crate::preview::isolate_sequences(&mut tx, NOTE_TABLES).await?;
+    } else if let Some(manifest) = &diffs {
+        manifest.lock_versions(&mut tx).await?;
     }
     for (source_id, r) in batch.rows {
         let foreign_repo = match (&forks, r.source_project) {
