@@ -346,6 +346,7 @@ class Evidence(unittest.TestCase):
             (record["rounds"]["A"]["idle"]["cgroup"], {"lost_samples": 1}),
             (record["rounds"]["B"]["load"]["cgroup"], {"oom_kill": 1}),
             (record["rounds"]["B"]["load"]["database"]["forge"], {"lost_samples": 1}),
+            (record["rounds"]["B"]["load"]["database"]["forge"], {"max_connections": 41}),
             (record["rounds"], {"B": None}),
             (self.report["transfer_modes"], {"ce_to_forge": "converted", "forge_to_ce": "converted"}),
         ]:

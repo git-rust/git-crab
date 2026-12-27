@@ -317,6 +317,7 @@ def collect(lab, record):
             for prefix in ('capacity', *c.SIDES):
                 c.require(not (results / f'{prefix}-{name}.partial.json').exists(), 'partial capacity window')
             blank['rounds'][label][name] = observation
+        c.check_database_limits(blank['rounds'][label])
     c.check_host_clock(data['rounds'])
     source_sha = hashlib.sha256(raw).hexdigest()
     return dict(record, rounds=blank['rounds'], input_sha256=source_sha,
