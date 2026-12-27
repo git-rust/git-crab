@@ -58,7 +58,7 @@ for REMOVE in true false; do
         rm -f -- "$root/stored" "$root/review-map" "$root/estimate-actions"
         bash "$root/reviews.sh"
         jq -e --argjson r "$REMOVE" --argjson s "$SQUASH" \
-            '.force_remove_source_branch==$r and .squash==$s' "$root/stored" >/dev/null
+            '.force_remove_source_branch==$r and .squash==$s and .description==""' "$root/stored" >/dev/null
         bash "$root/reviews.sh"
         bash "$root/reviews.sh" verify
         [[ $(<"$root/estimate-actions") == $'import\nimport' ]]
@@ -70,7 +70,8 @@ for REMOVE in true false; do
         done
     done
 done
-for fault in '.id=124' '.project_id=42' 'del(.force_remove_source_branch)' '.squash=null'; do
+for fault in '.id=124' '.project_id=42' 'del(.force_remove_source_branch)' '.squash=null' \
+    'del(.description)' '.description=false' '.description=null' '.description="changed"'; do
     jq "$fault" "$root/good" > "$root/stored"
     reject_change
 done
