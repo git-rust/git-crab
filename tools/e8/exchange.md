@@ -41,7 +41,9 @@ lab=$(mktemp -d "$HOME/forge-e8.XXXXXXXX")
 export E7_RUN=$lab/run E8_CHECKPOINT=$lab/checkpoint
 ```
 
-Record the commit that built the server in `E8_FORGE_SHA` if you use a previously built candidate. Put the measured databases and repositories on disk. A separate private tmpfs can hold `E8_CHECKPOINT` if it fits both dumps, the storage archives and the restored PostgreSQL clusters.
+Record the commit that built the server in `E8_FORGE_SHA` if you use a previously built candidate. Both rounds must use the same server revision and executable digest. The driver checkout may differ from the server revision. Keep the driver at the same commit across rounds. The evaluator checks both identities before admitting writes and again when reading the final report.
+
+Put the measured databases and repositories on disk. A separate private tmpfs can hold `E8_CHECKPOINT` if it fits both dumps, the storage archives and the restored PostgreSQL clusters.
 
 For `--access-log`, select the exact server tested by the isolated access job
 before starting round A. That job builds a debug executable. Keep the release
@@ -138,10 +140,21 @@ Keep credentials, requests, logs, dumps, screenshots, service configurations and
 6. **Converted interchange.** After the schema probes, restore the frozen databases again on private sockets. [Convert CE to Forge](forward.md) and [convert Forge to CE](reverse/README.md) in parallel. Both conversions start with clean targets and separate credentials. Record both original SQL digests. Keep the first subset diagnostic separate from the converted results. The paired driver rejects a partial proof, a different database size or live trace recovery from another checkpoint.
 7. **Round B.** [Start new client connections](resume.sh) and require two opposite markers, both conversion reports, the original role denials and the inherited object reads. Only then issue keys and enroll runners. Update a marker and delete a snippet created by the other stack. Work on fresh branches and package versions, keep the inherited histories, and check that the issue timeline grows from 44 to 88 transitions. After restarting both applications, verify the changes, old and new deletions and exactly one new webhook response.
 
-For a direct swap, the evaluator compares the four project IDs, work item IID,
-marker ID and IID, and the deleted issue IID with the opposite source in A.
-A change invalidates the round B measurements. A converter can remap global
-IDs using its own verified links.
+Before enrolling runners or issuing keys for a direct swap, compare the
+restored API's four project IDs and the marker's ID, IID and project ID
+with the opposite source in A. The evaluator checks the IDs again after
+the writes along with the work item IID and deleted issue IID.
+Each side also records the personal namespace shared by the four projects
+and the original group pending deletion under `namespace_ids`. Read both
+IDs from the restored API into `proof.namespace_ids` before any writes,
+then verify them again after replay. The group created during B has a
+different name and ID. Missing or changed namespace IDs block direct
+interchange. Conversions can remap global IDs using their verified links.
+
+Preflight requires a distinct SQL dump for each origin. A successful
+restore cannot override a blocked startup, an incompatible schema or an
+error from the direct probe. A verified conversion may reuse the restored
+dump after a failed direct probe.
 
 For a separate two-version merge request rehearsal with a target branch update and a post-restore push, follow [the history check](review-history.md). It uses fresh copies so the measured Git workloads keep their original refs.
 

@@ -74,12 +74,14 @@ cleanup_b() {
 trap cleanup_b EXIT
 
 read_target() {
-    local src=$1 dst=$2 plan=$3 key ok client=false origin=
+    local src=$1 dst=$2 plan=$3 key ok client=false origin= namespaces=null ids=null
     target "$dst"
     jq -e --arg src "$src" '.rounds.A.state[$src]' "$E8_A" > "$E7_ROOT/baseline"
     if e8_replay_read "$E7_ROOT/baseline"; then
         client=true
         origin=$(<"$E7_ROOT/inherited")
+        ids=$(e8_restored_ids) || ids=null
+        namespaces=$(e8_namespace_ids) || namespaces=null
     fi
     : > "$E7_ROOT/reads"
     for key in delivery projects issues wiki snippets boards merge_request release membership protected_ref environment ci_schedules lfs ci_settings notifications integration; do
@@ -87,10 +89,13 @@ read_target() {
         if bash tools/e8/inherited.sh "$key"; then ok=true; else echo "Failed read $dst/$key" >&2; fi
         jq -nc --arg key "$key" --argjson ok "$ok" '{($key):$ok}' >> "$E7_ROOT/reads"
     done
-    jq -s --argjson client "$client" --arg origin "$origin" --slurpfile proof "$plan" --slurpfile a "$E7_ROOT/baseline" '
+    jq -s --argjson client "$client" --argjson namespaces "$namespaces" --argjson ids "$ids" --arg origin "$origin" \
+      --slurpfile proof "$plan" --slurpfile a "$E7_ROOT/baseline" '
       $proof[0] as $p | {converted:($p|{version,source_sha256,origin,checks,complete,
         single_checkpoint:(if has("single_checkpoint") then .single_checkpoint else .complete end),passed:.reconciled}),
-      proof:{expected:$a[0].origin,observed:$origin,restarted:$p.restarted,original_isolated:$p.original_isolated,
+      proof:{expected:$a[0].origin,observed:$origin,namespace_ids:$namespaces,
+        projects:$ids.projects,marker:$ids.marker,
+        restarted:$p.restarted,original_isolated:$p.original_isolated,
         reads:add,client_verified:$client,manifest_equal:($p.reconciled and $client and (add|all(.==true)))}}' \
         "$E7_ROOT/reads" > "$E7_ROOT/evidence"
 }
