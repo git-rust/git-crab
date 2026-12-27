@@ -39,10 +39,18 @@ struct SourceInstance {
 }
 
 #[derive(Clone, Deserialize)]
+pub(super) struct Relation {
+    records: usize,
+    identities_sha256: String,
+}
+
+#[derive(Clone, Deserialize)]
 pub(crate) struct Project {
     pub source_project: i64,
     pub path: String,
     pub records: BTreeMap<String, u64>,
+    #[serde(default)]
+    relations: BTreeMap<String, Relation>,
     pub target_path: String,
     pub namespace_id: i64,
     pub forked_from: Option<i64>,
@@ -50,6 +58,10 @@ pub(crate) struct Project {
 }
 
 impl Project {
+    pub(super) fn version_inventory(&self) -> Option<&Relation> {
+        self.relations.get("merge_request_diff_versions")
+    }
+
     /// Namespace and name on the target.
     pub fn route(&self) -> Result<(&str, &str)> {
         self.target_path
@@ -160,6 +172,11 @@ impl Source {
                 .map(|file| (file.path.clone(), file.clone()))
                 .collect(),
         };
+        for project in source.projects.values() {
+            if let Some(expected) = project.version_inventory() {
+                source.check_review_versions(project, expected)?;
+            }
+        }
         crate::migration_plan::files::check(
             &source.root,
             &source.instance,
@@ -174,6 +191,76 @@ impl Source {
             .verify_repositories(&document.stores, &document.repositories)
             .await?;
         Ok(source)
+    }
+
+    /// Check the independent inventory before importing even the first account.
+    /// A truncated export can still have consistent inline_diffs and inline_diff_ids.
+    fn check_review_versions(&self, project: &Project, expected: &Relation) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Review {
+            id: i64,
+            target_project_id: i64,
+            inline_diff_ids: Option<Vec<i64>>,
+            #[serde(default)]
+            inline_diffs: Vec<Diff>,
+        }
+        #[derive(Deserialize)]
+        struct Diff {
+            id: i64,
+            merge_request_id: i64,
+            project_id: i64,
+        }
+
+        let id = project.source_project;
+        let path = super::steps::relation(id, super::steps::Stage::MergeRequests);
+        let mut identities = Vec::new();
+        let needs_reviews = project
+            .relations
+            .get("merge_requests")
+            .is_some_and(|reviews| reviews.records > 0);
+        if expected.records != 0
+            || needs_reviews
+            || self.has(&path)
+            || self.root.join(&path).try_exists()?
+        {
+            let file = self.file(&path)?;
+            let mut seen = BTreeSet::new();
+            crate::import_export::read_rows(&file.path, |line, _| {
+                let row: Review = serde_json::from_slice(line)
+                    .map_err(|_| anyhow::anyhow!("invalid merge request diff inventory"))?;
+                ensure!(
+                    row.target_project_id == id && row.id > 0,
+                    "invalid merge request scope for project {id}"
+                );
+                if let Some(ids) = row.inline_diff_ids {
+                    ensure!(
+                        ids.into_iter().eq(row.inline_diffs.iter().map(|v| v.id)),
+                        "inline diff IDs differ from the exported versions for project {id}"
+                    );
+                }
+                for version in row.inline_diffs {
+                    ensure!(
+                        version.project_id == id
+                            && version.merge_request_id == row.id
+                            && (1..i64::MAX).contains(&version.id)
+                            && seen.insert(version.id),
+                        "invalid merge request diff in project {id}"
+                    );
+                    identities.push(format!("{}:{}", row.id, version.id));
+                }
+                Ok(())
+            })?;
+        }
+        ensure!(
+            identities.len() == expected.records,
+            "merge request diff version count differs from the approved manifest for project {id}"
+        );
+        let ids = identities.iter().map(String::as_str).collect();
+        ensure!(
+            crate::import_outcomes::identities_sha256(ids) == expected.identities_sha256,
+            "merge request diff version identities differ from the approved manifest for project {id}"
+        );
+        Ok(())
     }
 
     /// Recompute the graph even for a newly approved digest. This must precede schema setup.

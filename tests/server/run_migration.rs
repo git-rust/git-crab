@@ -973,6 +973,91 @@ fn namespace_plan(source: &Source) -> Command {
 
 #[test]
 #[ignore = "requires Git"]
+fn checks_review_version_inventory_before_opening_the_target() {
+    // Each snapshot is approved with its own file digests. Only the separate
+    // inventory can detect an earlier omission from both arrays.
+    let check = |review: Option<Value>, versions: Option<Value>, reason: Option<&str>| {
+        let root = tempfile::tempdir().unwrap();
+        let source = Source::create_with(
+            root.path(),
+            |snapshot| {
+                if let Some(row) = &review {
+                    let path = snapshot.join("projects/43/tree/merge_requests.ndjson");
+                    Source::rows(path, std::slice::from_ref(row));
+                }
+            },
+            |inventory| {
+                let relations = &mut inventory[5]["relations"];
+                if review.is_some() {
+                    relations["merge_requests"] = relation(&["61"]);
+                }
+                if let Some(expected) = versions {
+                    relations["merge_request_diff_versions"] = expected;
+                }
+            },
+        );
+        let command = || {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_forge-server"));
+            cmd.env_remove("DATABASE_URL")
+                .args(["run-migration", "--manifest"])
+                .arg(&source.manifest)
+                .args(["--approved-sha256", &source.approved, "--snapshot"])
+                .arg(&source.snapshot);
+            cmd
+        };
+        let mut plan = command();
+        plan.arg("--plan");
+        if let Some(reason) = reason {
+            let report = root.path().join("report.json");
+            let mut run = command();
+            run.arg("--report").arg(&report);
+            for mut cmd in [plan, run] {
+                let output = cmd.output().unwrap();
+                let error = String::from_utf8_lossy(&output.stderr);
+                assert!(!output.status.success() && error.contains(reason), "{error}");
+            }
+            assert!(!report.exists());
+        } else {
+            checked(&mut plan);
+        }
+    };
+    let review = |ids: &[i64]| {
+        let diffs: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"id":id,"merge_request_id":61,"project_id":43}))
+            .collect();
+        json!({"id":61,"target_project_id":43,"inline_diff_ids":ids,"inline_diffs":diffs})
+    };
+    let both = || Some(relation(&["61:84", "61:101"]));
+    check(Some(review(&[84, 101])), both(), None);
+    check(Some(review(&[101])), None, None);
+    check(None, Some(relation(&[])), None);
+    let mut wrong_empty = relation(&["61:84"]);
+    wrong_empty["records"] = json!(0);
+    check(None, Some(wrong_empty), Some("version identities"));
+    check(None, both(), Some("merge_requests.ndjson"));
+    check(Some(review(&[101])), both(), Some("version count"));
+    check(Some(review(&[85, 101])), both(), Some("version identities"));
+    check(
+        Some(review(&[84, 84])),
+        both(),
+        Some("invalid merge request diff"),
+    );
+    check(
+        Some(review(&[101])),
+        Some(relation(&[])),
+        Some("version count"),
+    );
+    let mut wrong = review(&[84, 101]);
+    wrong["inline_diffs"][0]["merge_request_id"] = json!(62);
+    check(Some(wrong), both(), Some("invalid merge request diff"));
+    let mut missing = review(&[84, 101]);
+    missing["inline_diffs"].as_array_mut().unwrap().remove(0);
+    check(Some(missing), both(), Some("inline diff IDs"));
+}
+
+#[test]
+#[ignore = "requires Git"]
 fn reports_fresh_namespace_id_collisions_offline() {
     let root = tempfile::tempdir().unwrap();
     let source = Source::create_with(

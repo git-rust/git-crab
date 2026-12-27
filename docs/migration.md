@@ -633,6 +633,8 @@ Create full SHA-1 bundles from the frozen source, with any object pools availabl
 
 A capture with only storage archives can still produce an inventory plan. Before running the coordinator, repeat `plan-migration` with the actual project bundles and approve the new digest. Every `run-migration` invocation, including `--plan`, verifies those files and recomputes the repository graph before opening the target database. Older manifests without this graph require a new plan.
 
+If a project declares `merge_request_diff_versions`, the coordinator also checks the count and digest of the inline version IDs in `tree/merge_requests.ndjson` before opening the database. An empty inventory still needs the SHA-256 of empty input. Use the separate import and audit commands with `--external-diffs` for external versions.
+
 Use the formats described in the individual importer sections. If the manifest declares a supported type but lacks the required export, inspect `remaining` in the report. A missing companion file, an unexpected byte change or a conflicting target stops the run. Prepare a corrected snapshot and a new approved manifest on a clean target when the inputs must change.
 
 ```sh
