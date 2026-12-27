@@ -228,6 +228,41 @@ struct GroupConnection {
     count: i64,
 }
 
+// CE Issuables::RootArguments inspects top-level filters, including false.
+// Connection pagination and archive visibility do not count as filters.
+fn has_issuable_filter(ctx: &Context<'_>) -> Result<bool> {
+    let field = ctx.field();
+    let arguments = field
+        .arguments()
+        .map_err(|error| Error::new(error.message))?;
+    let found = arguments.iter().any(|(name, value)| {
+        let key = name.as_str();
+        if matches!(
+            key,
+            "sort" | "includeArchived" | "before" | "after" | "first" | "last"
+        ) {
+            return false;
+        }
+        match value {
+            Value::Null => false,
+            Value::String(text) => {
+                // A scalar supplied for a list argument is a one-element list.
+                !text.trim().is_empty()
+                    || matches!(key, "approvedBy" | "assigneeUsernames" | "labelName")
+                    || (key == "milestoneTitle" && field.name() == "issues")
+            }
+            Value::List(items) => !items.is_empty(),
+            Value::Object(input) => !input.is_empty(),
+            _ => true,
+        }
+    });
+    if !found {
+        let error = Error::new("You must provide at least one filter argument for this query");
+        ctx.add_error(ctx.set_error_path(error.into_server_error(ctx.item.pos)));
+    }
+    Ok(found)
+}
+
 struct Query;
 
 #[Object]
@@ -398,8 +433,11 @@ impl Query {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<boards::label_lists::cards::IssueConnection> {
+    ) -> Result<Option<boards::label_lists::cards::IssueConnection>> {
         use boards::label_lists::cards::{self, IssuePage};
+        if !has_issuable_filter(ctx)? {
+            return Ok(None);
+        }
         let mut filters = work_items::CountInput {
             search,
             state,
@@ -438,7 +476,7 @@ impl Query {
             filters.assignees.push(name.unwrap_or_default());
         }
         if state == Some(work_items::IssuableState::Locked) {
-            return Ok(cards::empty_issues());
+            return Ok(Some(cards::empty_issues()));
         }
         cards::issues(
             ctx,
@@ -453,6 +491,7 @@ impl Query {
             },
         )
         .await
+        .map(Some)
     }
 
     async fn work_item_description_template_content(
