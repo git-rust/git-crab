@@ -129,6 +129,18 @@ class ImportEvidence(unittest.TestCase):
         other = {"id": "b" * 40, "individual_note": True, "notes": [note | {"id": 92, "system": True}]}
         path = "/projects/11/issues/1/discussions"
         endpoint = path + "/" + entry["id"]
+        detail = "/projects/11/issues/1/notes/91"
+
+        def direct(owner=note, peer=note):
+            return trial.read_note(detail, note, {detail: owner}.__getitem__, {detail: peer}.__getitem__)
+
+        self.assertEqual(direct(), note)
+        for change in ({"id": 92}, {"project_id": 12}, {"noteable_id": 32}, {"noteable_iid": 2},
+                       {"author": {"id": 7}}, {"internal": False}, {"body": "changed"}, {"system": True}):
+            for role in ("owner", "peer"):
+                with self.assertRaises(ValueError) as error:
+                    direct(**{role: note | change})
+                self.assertNotIn(note["body"], str(error.exception))
 
         def check(items, owner=entry, peer=entry):
             return trial.read_discussion(path, note, {path: items, endpoint: owner}.__getitem__,

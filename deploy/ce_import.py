@@ -134,6 +134,21 @@ def check_history(row, issue, note, events):
             require(milliseconds(saved[key]) == milliseconds(observed[key]))
 
 
+def check_note(item, note):
+    require(item["author"]["id"] == note["author"]["id"])
+    for key in ("id", "project_id", "noteable_id", "noteable_type", "noteable_iid", "body",
+                "internal", "system", "created_at", "updated_at"):
+        require(item[key] == note[key])
+
+
+def read_note(path, created, owner, peer):
+    note = owner(path)
+    require(created["internal"] is True and created["system"] is False)
+    check_note(note, created)
+    check_note(peer(path), note)
+    return note
+
+
 def read_discussion(path, note, owner, peer):
     # A plain note's REST representation omits the discussion ID. Find it
     # independently of the SQL snapshot and ignore unrelated system activity.
@@ -144,10 +159,7 @@ def read_discussion(path, note, owner, peer):
     for discussion in (entry, owner(endpoint), peer(endpoint)):
         require(discussion["id"] == address and discussion["individual_note"] is True)
         item, = discussion["notes"]
-        require(item["author"]["id"] == note["author"]["id"])
-        for key in ("id", "project_id", "noteable_id", "noteable_type", "noteable_iid", "body",
-                    "internal", "system", "created_at", "updated_at"):
-            require(item[key] == note[key])
+        check_note(item, note)
     return address
 
 
@@ -235,11 +247,12 @@ def capture(directory, private, cid):
             saved, events = owner(path), owner(path + "/resource_state_events")
         else:
             saved, events, closing_commit = close_by_commit(owner, issue, admin, wait_for)
-        internal = owner(path + f"/notes/{note['id']}")
-        require(saved["id"] == issue["id"] and internal["id"] == note["id"] and internal["body"] == note["body"])
+        detail = path + f"/notes/{note['id']}"
+        internal = read_note(detail, note, owner, peer)
+        require(saved["id"] == issue["id"])
         require(saved["milestone"]["id"] == milestone["id"])
         address = read_discussion(path + "/discussions", internal, owner, peer)
-        for endpoint in (path, f"{path}/discussions/{address}"):
+        for endpoint in (path, detail, f"{path}/discussions/{address}"):
             require(smoke.api(base, "/api/v4" + endpoint)[0] in (401, 403, 404))
             private_paths.append(endpoint)
         controls.append((address, saved, internal, events, tag))
