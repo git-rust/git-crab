@@ -254,3 +254,86 @@ fn directory_created_order_uses_public_ids_across_page_boundaries() {
         400
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn directory_without_projects_filters_members_before_paging_for_admins_only() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "operator");
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    let owner = auth_for(&db, "owner");
+    let reporter = auth_for(&db, "dirreporter");
+    let guest = auth_for(&db, "dirguest");
+    let outside = auth_for(&db, "dirz");
+    let _other = auth_for(&db, "dira");
+    // Make the remaining names tie, in reverse username order.
+    checked(Command::new("psql").args([
+        "-Xq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        "UPDATE accounts SET display_name='Same' WHERE username IN ('dirz','dira')",
+    ]));
+    let (_app, base) = serve(db.forge(), root.path());
+    let get = |path: &str, user| api(&base, path, user, "GET", None, 200);
+    let create = |path: &str, body| api(&base, path, &owner, "POST", Some(body), 201);
+    assert_eq!(get("/api/v4/user", &admin)["is_admin"], true);
+    let group = create("/api/v4/groups", json!({"name":"Team", "path":"team"}));
+    let project = create(
+        "/api/v4/projects",
+        json!({"name":"sample", "namespace_id":group["id"]}),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    for (scope, account, level) in [
+        (path.clone(), &reporter, 20),
+        (format!("/api/v4/groups/{}", group["id"]), &guest, 10),
+    ] {
+        let id = get("/api/v4/user", account)["id"].as_i64().unwrap();
+        create(
+            &format!("{scope}/members"),
+            json!({"user_id":id, "access_level":level}),
+        );
+        let member = get(&format!("{path}/members/all/{id}"), &owner);
+        assert_eq!(member["access_level"], level);
+    }
+    let public = create(
+        "/api/v4/projects",
+        json!({"name":"open", "visibility":"public"}),
+    );
+    get(&format!("/api/v4/projects/{}", public["id"]), &outside);
+
+    let list = |actor: &tempfile::NamedTempFile, query: &str, total: &str| {
+        let (status, headers, body) = super::request_with_headers(
+            &base,
+            &format!("/api/v4/users?{query}"),
+            &["--header", &format!("@{}", actor.path().display())],
+            &root.path().join("directory.headers"),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(super::header_value(&headers, "x-total"), Some(total));
+        serde_json::from_str::<Vec<Value>>(&body).unwrap()
+    };
+    let reporter_query = "username=dirreporter&without_projects=true";
+    let regular = list(&reporter, "username=dirreporter", "1");
+    assert_eq!(regular[0]["state"], "active");
+    assert_eq!(list(&reporter, reporter_query, "1"), regular);
+    let all = list(&admin, "search=dir&order_by=id&sort=asc", "4");
+    assert_eq!(
+        list(
+            &admin,
+            "search=dir&order_by=id&sort=asc&without_projects=false",
+            "4"
+        ),
+        all
+    );
+    assert!(list(&admin, reporter_query, "0").is_empty());
+    assert!(list(&admin, "username=dirguest&without_projects=true", "0").is_empty());
+    let query = "search=dir&without_projects=true&order_by=name&sort=asc&per_page=1";
+    for (page, username) in [(1, "dirz"), (2, "dira")] {
+        let users = list(&admin, &format!("{query}&page={page}"), "2");
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0]["username"], username);
+    }
+}
