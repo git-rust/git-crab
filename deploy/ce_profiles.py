@@ -174,6 +174,11 @@ def candidate(needs_test):
     return binary, executable
 
 
+def binary_digest(binary):
+    with binary.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
 def environment(private, side):
     # The candidate gets neither the relay address nor any CE fixture secrets.
     env = {key: value for key, value in private.items() if key in {
@@ -522,8 +527,7 @@ def exercise(profile):
     require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch")
     require(Path(os.environ["GITHUB_WORKSPACE"]).resolve() == ROOT)
     binary, executable = candidate(profile in RUST)
-    with binary.open("rb") as file:
-        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    digest = binary_digest(binary)
     results = []
     if profile == LFS:
         stage("git-lfs", "both", 1)
@@ -568,6 +572,9 @@ def exercise(profile):
         results.append(compare(root, control, digest))
         results.append(schemas(root, control))
     expected = {ROUTES: 2, "graphql": 5, LFS: 1}.get(profile, len(PROFILES[profile]) * 2)
+    current, _ = candidate(needs_test=False)
+    require(current == binary and binary_digest(current) == digest
+            and run("git", "rev-parse", "HEAD").strip() == revision)
     print(json.dumps({"profile": profile, "candidate": revision, "binary_sha256": digest,
                       "ce": VERSION[0], "revision": VERSION[1], "completed_stages": sum(results),
                       "expected_stages": expected, "skipped": expected - len(results)}))
