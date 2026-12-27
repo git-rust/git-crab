@@ -999,12 +999,35 @@ class ReviewSource(unittest.TestCase):
             git("push", "origin", "--delete", reviews.SOURCE)
             export = Path(work) / "export"
             export.mkdir()
-            reviews.tagged_bundle(export, run_git, remote.as_uri(), base, heads)
+            versions = [dict(id=i, project_id=11, merge_request_id=41, diff_type=1, stored_externally=False,
+                             start_commit_sha=base, head_commit_sha=head) for i, head in enumerate(heads, 80)]
+            row = dict(id=41, iid=1, target_project_id=11, source_project_id=11,
+                       latest_merge_request_diff_id=81, inline_diff_ids=[80, 81], inline_diffs=versions)
+            listing = control.inventory(["41:80", "41:81"])
+
+            def bundle(directory, review=row, inventory=listing):
+                reviews.tagged_bundle(directory, run_git, remote.as_uri(), base, heads, project=11,
+                                      review_line=json.dumps(review), inventory=json.dumps(inventory))
+
+            bundle(export)
             restored = export / "restored.git"
             git("clone", "--bare", export / "review.bundle", restored)
             run_git(restored, "fsck", "--strict", "--full")
             self.assertCountEqual(run_git(restored, "show-ref").splitlines(),
                                   [f"{base} refs/heads/main", f"{first} {tags[0]}", f"{last} {tags[1]}"])
+
+            # Keep the refs intact and change only the independent CE evidence.
+            cases = [(row, control.inventory(["41:79", "41:81"])), (row | {"source_project_id": 12}, listing)]
+            for index in (0, 1):
+                for field in ("start_commit_sha", "head_commit_sha"):
+                    changed = deepcopy(row)
+                    changed["inline_diffs"][index][field] = "f" * 40
+                    cases.append((changed, listing))
+            for index, (review, inventory) in enumerate(cases):
+                with self.subTest(case=index), tempfile.TemporaryDirectory(dir=work) as temp:
+                    with self.assertRaises(ValueError):
+                        bundle(Path(temp), review, inventory)
+                    self.assertEqual(list(Path(temp).iterdir()), [])
 
             # The author still has both objects. Neither a missing nor a moved tag may pass.
             for index, tag in enumerate(tags):
@@ -1014,7 +1037,7 @@ class ReviewSource(unittest.TestCase):
                         git("push", "origin", f"{wrong}:{tag}")
                     with self.subTest(tag=tag, moved=bool(wrong)), tempfile.TemporaryDirectory(dir=work) as temp:
                         with self.assertRaises(ValueError if wrong else subprocess.CalledProcessError):
-                            reviews.tagged_bundle(Path(temp), run_git, remote.as_uri(), base, heads)
+                            bundle(Path(temp))
                         self.assertFalse((Path(temp) / "review.bundle").exists())
                     git("push", "origin", f"+{heads[index]}:{tag}")
 
