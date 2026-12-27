@@ -240,6 +240,10 @@ def target(directory, env, binary):
             if not passed:
                 require(report["relations"]["merge_requests"]["outcomes"]["changed"].get(rejected) == 1)
                 if rejected == "diff_version_set_differs":
+                    # save_versions stores the CE pairs oldest first. Only the newer version remains.
+                    remaining = inventory([next(reversed(versions))])
+                    require(same_payload(report["relations"].get(VERSIONS), remaining | {
+                        "source": "present", "outcomes": {"changed": {rejected: 1}}}))
                     require({"relation": VERSIONS, "problem": "record_count_differs",
                              "expected": 2, "actual": 1} in report["problems"])
                 return []
@@ -249,6 +253,7 @@ def target(directory, env, binary):
 
     expected = None
     backup = directory / "review-backup"
+    omitted = row | {"inline_diffs": row["inline_diffs"][1:]}
     for phase in ("converted", "restored"):
         root = directory / ("review-" + phase)
         root.mkdir()
@@ -269,11 +274,10 @@ def target(directory, env, binary):
                     api(base, owner, scope + "/members", "POST", {"user_id": readers[1], "access_level": 30}, 201)
                 cli(*load, "--dry-run")
                 cli(*load)
-                omitted = row | {"inline_diffs": row["inline_diffs"][1:]}
                 audit(omitted, "invalid_inline_diff_history")
-                audit(omitted | {"inline_diff_ids": row["inline_diff_ids"][1:]}, "diff_version_set_differs")
             else:
                 cli("restore", "--source", backup, "--repos", repos)
+            audit(omitted | {"inline_diff_ids": row["inline_diff_ids"][1:]}, "diff_version_set_differs")
             for replay in (False, True):
                 if replay:
                     cli(*load)
