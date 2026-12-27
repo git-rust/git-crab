@@ -366,6 +366,10 @@ class Capture(unittest.TestCase):
                 ("POST", False, "/play"): "play",
             }
             key = method, auth is None, path.removeprefix("/api/v4/projects/8/jobs/10")
+            if method == "GET" and path == "/api/v4/projects/8/pipelines/11/jobs":
+                actor = "anonymous" if auth is None else "outsider"
+                if fault == ("job_list", actor, self.events[-1], self.events.count("matched")):
+                    return 200, b"[]"
             if deleted and method == "GET" and path.endswith("/trace"):
                 actor = "anonymous" if auth is None else "outsider"
                 if fault == (actor, self.events.count("trace-retained")):
@@ -401,6 +405,14 @@ class Capture(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 self.exercise_target(fault)
             self.assertIn("delete", self.events)
+
+    def test_pipeline_job_list_is_private_at_each_checkpoint(self):
+        checkpoints = (("read-imported", 0), ("read-matched", 1), ("read-restored", 1),
+                       ("read-matched", 2), ("trace-retained", 2), ("trace-retained", 3))
+        for actor in ("outsider", "anonymous"):
+            for event, replays in checkpoints:
+                with self.subTest(actor=actor, event=event, replays=replays), self.assertRaises(ValueError):
+                    self.exercise_target(("job_list", actor, event, replays))
 
     def test_retained_trace_is_private_after_artifact_deletion_and_replay(self):
         for actor in ("outsider", "anonymous"):
