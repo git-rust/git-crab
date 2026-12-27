@@ -259,6 +259,24 @@ echo '{"fixture":true}'
         final.write_text(json.dumps(self.report))
         return self.record | {key: c.template()[key] for key in ('candidate', 'input_sha256', 'rounds')}
 
+    def test_collection_rejects_reassigned_browser_cpus(self):
+        clients = {'affinity': 'per_client', 'cpus': [0, 1], 'nice_adjustment': 10}
+        self.report['environment']['profile']['ui_clients'] = clients
+        manual = self.write_windows()
+        sample.collect(self.root, manual)
+        window = self.root / 'a/results/capacity-idle.json'
+        previous = window.read_bytes()
+        data = json.loads(previous)
+        del data['ui_clients_sha256']
+        window.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'incorrect capacity window'):
+            sample.collect(self.root, manual)
+        window.write_bytes(previous)
+        clients['cpus'].reverse()
+        (self.root / 'b/results/final.json').write_text(json.dumps(self.report))
+        with self.assertRaisesRegex(ValueError, 'incorrect capacity window'):
+            sample.collect(self.root, manual)
+
     def test_same_window_from_a_different_run_cannot_hide_an_oom(self):
         clean = sample.collect(self.root, self.write_windows())
         self.report['run_id'] = 'e7bb123456'

@@ -50,11 +50,12 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def valid_cpuset(value):
+def valid_cpuset(value, required=()):
     # Linux prints cpuset.cpus.effective as maximal, ascending runs of set bits.
     if not isinstance(value, str):
         return False
     minimum = 0
+    missing = set(required)
     for part in value.split(","):
         span = re.fullmatch(r"(0|[1-9][0-9]*)(?:-([1-9][0-9]*))?", part)
         if not span:
@@ -64,7 +65,23 @@ def valid_cpuset(value):
         if first < minimum or (span[2] and last <= first):
             return False
         minimum = last + 2
-    return True
+        missing = {cpu for cpu in missing if not first <= cpu <= last}
+    return not missing
+
+
+def browser_clients(env):
+    """Accept only the scheduling choices recorded by the E8 driver."""
+    error = "invalid browser scheduling"
+    require(isinstance(env["profile"], dict), error)
+    ui = env["profile"].get("ui_clients")
+    require(isinstance(ui, dict) and type(ui.get("nice_adjustment")) is int, error)
+    if ui == {"affinity": "inherited", "nice_adjustment": 0}:
+        return ui
+    cpus = ui.get("cpus")
+    require(ui == {"affinity": "per_client", "cpus": cpus, "nice_adjustment": 10}
+            and isinstance(cpus, list) and len(cpus) == 2 and all(type(cpu) is int for cpu in cpus)
+            and cpus[0] != cpus[1] and valid_cpuset(env["limits"]["cpus"], cpus), error)
+    return ui
 
 
 def number(value, *, minimum=0, integer=False):
@@ -406,6 +423,7 @@ def assess(report, record, source_sha, *, direct=False):
     misses, measured, windows = set(), [], []
     try:
         limits = check_identity(report, record, source_sha, direct=direct)
+        ui = browser_clients(report["environment"])
         check_checkpoint(report)
         labeled = 0
         for label in "AB":
@@ -443,7 +461,7 @@ def assess(report, record, source_sha, *, direct=False):
     except (KeyError, TypeError, AttributeError, OverflowError) as error:
         raise ValueError("incomplete or invalid evidence") from error
     return {"profile": PROFILE["name"], "profile_sha256": PROFILE_SHA, "input_sha256": source_sha,
-            "candidate": record["candidate"], "e8_passed": report["passed"], "limits": limits,
+            "candidate": record["candidate"], "e8_passed": report["passed"], "limits": limits, "ui_clients": ui,
             "status": "failed" if misses else "open" if timing["downtime"] == "open" else "within_profile",
             "misses": sorted(misses), "concurrency_per_side": PROFILE["environment"]["concurrency"],
             "first_saturation": next((w["first_saturation"] for w in windows if "first_saturation" in w), None),
@@ -477,6 +495,9 @@ def evaluate(source, observations, evaluator):
 
 
 def assess_input(source_data, report, record, source_sha, *, direct=False):
+    # Dict equality alone can equate JSON booleans with integer CPU IDs.
+    require(browser_clients(source_data["environment"]) == report["environment"]["profile"]["ui_clients"],
+            "different browser scheduling")
     check_queues(source_data, report)
     check_registry(source_data)
     return assess(report, record, source_sha, direct=direct)
