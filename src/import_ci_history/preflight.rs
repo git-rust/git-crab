@@ -28,6 +28,16 @@ struct ArtifactDimensions {
     size: Option<u64>,
 }
 
+// Only open a staged log when all four identities agree with the enclosing row.
+struct TraceSource<'a> {
+    project_id: Option<i64>,
+    partition_id: Option<i64>,
+    pipeline_id: Option<i64>,
+    job_id: Option<i64>,
+    kind: Option<&'a str>,
+    archived: bool,
+}
+
 #[derive(Default, Serialize)]
 struct Check {
     counts: BTreeMap<&'static str, usize>,
@@ -159,13 +169,38 @@ impl Check {
             }
             return;
         };
+        self.unarchived_trace(
+            TraceSource {
+                project_id: Some(pipeline.project_id),
+                partition_id: Some(pipeline.partition_id),
+                pipeline_id: Some(pipeline.id),
+                job_id: id,
+                kind: Some(&job.kind),
+                archived,
+            },
+            Some(trace),
+            directory,
+        );
+    }
+
+    fn unarchived_trace(
+        &mut self,
+        source: TraceSource<'_>,
+        trace: Option<&UnarchivedTrace>,
+        directory: Option<&File>,
+    ) {
+        let id = source.job_id;
         self.count("unarchived_traces");
-        if archived || job.kind != "Ci::Build" {
+        let Some(trace) = trace else {
+            self.block("invalid_unarchived_trace_record", id);
+            return;
+        };
+        if source.archived || source.kind != Some("Ci::Build") {
             self.block("unexpected_unarchived_trace", id);
-        } else if trace.project_id != pipeline.project_id
-            || trace.partition_id != pipeline.partition_id
-            || trace.pipeline_id != pipeline.id
-            || trace.job_id != job.id
+        } else if source.project_id != Some(trace.project_id)
+            || source.partition_id != Some(trace.partition_id)
+            || source.pipeline_id != Some(trace.pipeline_id)
+            || id != Some(trace.job_id)
             || !lower_hex(&trace.sha256, 64)
         {
             self.block("unarchived_trace_mismatch", id);
@@ -307,7 +342,23 @@ impl Check {
             if !job["status"].as_str().is_some_and(terminal) || job["finished_at"].is_null() {
                 self.block("unsupported_job_state", job["id"].as_i64());
             }
-            for file in job["artifacts"].as_array().into_iter().flatten() {
+            let files = job["artifacts"].as_array().into_iter().flatten();
+            if !job["unarchived_trace"].is_null() {
+                let trace = UnarchivedTrace::deserialize(&job["unarchived_trace"]).ok();
+                self.unarchived_trace(
+                    TraceSource {
+                        project_id: raw["project_id"].as_i64(),
+                        partition_id: raw["partition_id"].as_i64(),
+                        pipeline_id: id,
+                        job_id: job["id"].as_i64(),
+                        kind: job["type"].as_str(),
+                        archived: files.clone().any(|file| file["type"] == 3),
+                    },
+                    trace.as_ref(),
+                    directory,
+                );
+            }
+            for file in files {
                 if let Ok(artifact) = serde_json::from_value(file.clone()) {
                     self.artifact(&artifact, directory);
                 } else {
@@ -916,6 +967,50 @@ fn incomplete_pipelines_keep_job_kind_and_relationship_blockers() {
         );
     }
     assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+}
+
+#[test]
+fn incomplete_pipelines_keep_unarchived_trace_blockers() {
+    let stamp = "2026-01-02T03:04:05Z";
+    let mut row = json!({
+        "project_id":93,"partition_id":100,"id":9,"iid":19,"source":5,"user_id":1,
+        "status":"success","sha":"a".repeat(40),"ref":"main","tag":false,"protected":false,
+        "created_at":stamp,"updated_at":stamp,"finished_at":stamp,
+        "jobs":[{"id":10,"ref":"main","tag":false,"name":"private job","type":"Ci::Build",
+            "when":"on_success","stage":"test","stage_index":2,"status":"success",
+            "retried":false,"user_id":1,"allow_failure":false,"created_at":stamp,
+            "finished_at":stamp,"artifacts":[],"unarchived_trace":{
+                "project_id":93,"partition_id":100,"pipeline_id":9,"job_id":10,
+                "size":TRACE_LIMIT+1,"sha256":"b".repeat(64)}}]
+    });
+    assert!(serde_json::from_value::<Pipeline>(row.clone()).is_ok());
+    // A missing LEFT JOIN to p_ci_stages must not hide independent trace blockers.
+    row["jobs"][0]["stage"] = Value::Null;
+    let inspect = |row: &Value, reason: &str| {
+        assert!(serde_json::from_value::<Pipeline>(row.clone()).is_err());
+        let mut check = Check::default();
+        check.malformed(&serde_json::to_vec(row).unwrap(), None);
+        assert_eq!(check.counts["jobs"], 1);
+        assert_eq!(check.counts.get("unarchived_traces"), Some(&1));
+        assert_eq!(check.blockers["invalid_pipeline_record"], 1);
+        assert_eq!(check.blockers.get(reason), Some(&1));
+        assert_eq!(check.blockers.len(), 2);
+        assert!(
+            check
+                .examples
+                .iter()
+                .any(|item| item["reason"] == reason && item["source_id"] == 10)
+        );
+        let report = serde_json::to_string(&check).unwrap();
+        assert!(!report.contains("private") && !report.contains(&"b".repeat(64)));
+    };
+    inspect(&row, "unarchived_trace_too_large");
+    row["jobs"][0]["unarchived_trace"]["size"] = json!(10);
+    inspect(&row, "missing_unarchived_trace");
+    row["jobs"][0]["unarchived_trace"]["job_id"] = json!(11);
+    inspect(&row, "unarchived_trace_mismatch");
+    row["jobs"][0]["unarchived_trace"]["job_id"] = json!("private id");
+    inspect(&row, "invalid_unarchived_trace_record");
 }
 
 #[test]
