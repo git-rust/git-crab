@@ -447,6 +447,62 @@ fn project_merge_request_iids_filter_before_pagination() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_requests_exclude_reviewer_by_integer_id() {
+    fixture(|api, peer, _, project| {
+        let list = format!("{project}/merge_requests");
+        let filtered = format!("{list}?not%5Breviewer_id%5D");
+        let owner = api.get("/api/v4/user")["id"].clone();
+        let reviewer = peer.get("/api/v4/user")["id"].clone();
+        peer.expect("GET", &format!("{filtered}={owner}"), None, 404);
+        api.post(
+            &format!("{project}/members"),
+            json!({"username":"outsider","access_level":20}),
+        );
+        let create = |branch: &str| {
+            api.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":branch, "start_branch":"main", "commit_message":branch,
+                    "actions":[{"action":"create","file_path":"topic.txt","content":branch}]
+                }),
+            );
+            api.post(
+                &list,
+                json!({"title":branch,"source_branch":branch,"target_branch":"main"}),
+            )
+        };
+        let unassigned = create("unassigned");
+        let assigned = create("assigned");
+        api.put(
+            &format!("{list}/{}", assigned["iid"]),
+            json!({"reviewer_ids":[reviewer]}),
+        );
+        let current = api.get(&format!("{list}?reviewer_id=Any"));
+        assert_eq!(current.as_array().unwrap().len(), 1);
+        assert_eq!(current[0]["id"], assigned["id"]);
+        assert_eq!(current[0]["reviewers"][0]["id"], reviewer);
+
+        for invalid in ["Any", "None"] {
+            let body = api.expect("GET", &format!("{filtered}={invalid}"), None, 400);
+            assert_eq!(
+                serde_json::from_str::<Value>(&body).unwrap(),
+                json!({"error":"not[reviewer_id] is invalid"})
+            );
+        }
+        let other = api.get(&format!("{filtered}={owner}"));
+        assert_eq!(other.as_array().unwrap().len(), 2);
+        let (headers, body) = read(api, &format!("{filtered}={reviewer}&per_page=1"), 200);
+        assert_eq!(header_value(&headers, "x-total"), Some("1"));
+        let page: Vec<Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0]["id"], unassigned["id"]);
+        assert_eq!(page[0]["reviewers"], json!([]));
+        assert_eq!(api.get(&format!("{filtered}=99999999")), json!([]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_simple_view_is_scoped_to_the_three_collections() {
     fixture(|api, outsider, group, project| {
         let commit = api.post(
