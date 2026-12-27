@@ -38,11 +38,19 @@ struct TraceSource<'a> {
     archived: bool,
 }
 
+// Project, parent partition, parent pipeline and bridge job. Keep only numeric
+// links from incomplete rows, separate from the importable batch and report.
+type BridgeLink = (i64, i64, i64, i64);
+
 #[derive(Default, Serialize)]
 struct Check {
     counts: BTreeMap<&'static str, usize>,
     blockers: BTreeMap<&'static str, usize>,
     examples: Vec<Value>,
+    #[serde(skip)]
+    incomplete_bridges: BTreeSet<BridgeLink>,
+    #[serde(skip)]
+    incomplete_children: BTreeSet<BridgeLink>,
 }
 
 impl Check {
@@ -321,6 +329,14 @@ impl Check {
         };
         let id = raw["id"].as_i64();
         self.block("invalid_pipeline_record", id);
+        let project = raw["project_id"].as_i64();
+        let partition = raw["partition_id"].as_i64();
+        if raw["source"] == 12
+            && let (Some(project), Ok(link)) = (project, SourceParent::deserialize(&raw["parent"]))
+        {
+            self.incomplete_children
+                .insert((project, link.partition_id, link.id, link.bridge_id));
+        }
         self.origin(
             id,
             raw["source"].as_i64(),
@@ -338,6 +354,17 @@ impl Check {
             self.count("jobs");
             if let Some(kind) = job["type"].as_str() {
                 self.job_kind(job["id"].as_i64(), kind, !job["trigger"].is_null());
+                if kind == "Ci::Bridge"
+                    && let (Some(project), Some(partition), Some(parent), Some(bridge)) =
+                        (project, partition, id, job["id"].as_i64())
+                    && [project, partition, parent, bridge]
+                        .into_iter()
+                        .all(|n| n > 0)
+                    && SourceTrigger::deserialize(&job["trigger"]).is_ok()
+                {
+                    self.incomplete_bridges
+                        .insert((project, partition, parent, bridge));
+                }
             }
             if !job["status"].as_str().is_some_and(terminal) || job["finished_at"].is_null() {
                 self.block("unsupported_job_state", job["id"].as_i64());
@@ -347,8 +374,8 @@ impl Check {
                 let trace = UnarchivedTrace::deserialize(&job["unarchived_trace"]).ok();
                 self.unarchived_trace(
                     TraceSource {
-                        project_id: raw["project_id"].as_i64(),
-                        partition_id: raw["partition_id"].as_i64(),
+                        project_id: project,
+                        partition_id: partition,
                         pipeline_id: id,
                         job_id: job["id"].as_i64(),
                         kind: job["type"].as_str(),
@@ -428,8 +455,12 @@ impl Check {
 
     fn relationships(&mut self, batch: &mut Batch) {
         let mut linked = BTreeMap::new();
+        let mut incomplete = std::mem::take(&mut self.incomplete_bridges);
         for child in batch.pipelines.values() {
             let Some(link) = &child.parent else { continue };
+            if child.source == 12 {
+                incomplete.remove(&(child.project_id, link.partition_id, link.id, link.bridge_id));
+            }
             let Some(root) = batch
                 .identities
                 .get(&(link.partition_id, link.id))
@@ -464,6 +495,12 @@ impl Check {
                 bridge_id: link.bridge_id,
                 child_iid: child.iid,
             });
+        }
+        // A child may precede its bridge. Diagnostic links never create import edges.
+        for key in incomplete {
+            if !self.incomplete_children.contains(&key) {
+                self.block("missing_child_pipeline", Some(key.3));
+            }
         }
         let mut jobs = BTreeSet::new();
         let mut files = BTreeSet::new();
@@ -967,6 +1004,91 @@ fn incomplete_pipelines_keep_job_kind_and_relationship_blockers() {
         );
     }
     assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+}
+
+#[test]
+fn incomplete_bridges_report_only_absent_children() {
+    fn inspect(rows: &[&Value], edges: usize) -> Check {
+        let mut check = Check::default();
+        let mut batch = Batch::default();
+        for row in rows {
+            let line = serde_json::to_vec(row).unwrap();
+            let Ok(pipeline) = serde_json::from_slice::<Pipeline>(&line) else {
+                check.malformed(&line, None);
+                continue;
+            };
+            check.pipeline(&pipeline, 93);
+            check.jobs(&pipeline, &mut batch, false);
+            batch
+                .identities
+                .insert((pipeline.partition_id, pipeline.id), pipeline.iid);
+            batch.pipelines.insert(pipeline.iid, pipeline);
+        }
+        check.relationships(&mut batch);
+        assert_eq!(batch.edges.len(), edges);
+        assert_eq!(check.counts["bridges"], 1);
+        let report = serde_json::to_value(&check).unwrap();
+        assert_eq!(report.as_object().unwrap().len(), 3);
+        assert!(!report.to_string().contains("private"));
+        check
+    }
+
+    let stamp = "2026-01-02T03:04:05Z";
+    let parent = json!({
+        "project_id":93,"partition_id":100,"id":10,"iid":20,"source":5,"user_id":1,
+        "status":"success","sha":"a".repeat(40),"ref":"main","tag":false,"protected":false,
+        "created_at":stamp,"updated_at":stamp,"finished_at":stamp,
+        "jobs":[{"id":18,"ref":"main","tag":false,"name":"private job","type":"Ci::Bridge",
+            "when":"on_success","stage":"test","stage_index":2,"status":"success",
+            "retried":false,"user_id":1,"allow_failure":false,"created_at":stamp,
+            "finished_at":stamp,"artifacts":[],"trigger":{"include":{"local":"private-child.yml"}}}]
+    });
+    let mut child = parent.clone();
+    child["id"] = json!(11);
+    child["iid"] = json!(21);
+    child["source"] = json!(12);
+    child["parent"] = json!({"partition_id":100,"id":10,"bridge_id":18});
+    child["jobs"][0]["id"] = json!(19);
+    child["jobs"][0]["type"] = json!("Ci::Build");
+    child["jobs"][0]["status"] = json!("skipped");
+    child["jobs"][0]["trigger"] = Value::Null;
+    let mut incomplete = parent.clone();
+    incomplete["finished_at"] = Value::Null;
+    let mut partial_child = child.clone();
+    partial_child["jobs"][0]["stage"] = Value::Null;
+
+    let missing = "missing_child_pipeline";
+    let invalid = "invalid_pipeline_record";
+    let alone = inspect(&[&incomplete], 0);
+    assert_eq!(alone.blockers.get(missing), Some(&1));
+    assert_eq!(alone.blockers[invalid], 1);
+    assert!(
+        alone
+            .examples
+            .iter()
+            .any(|e| e["reason"] == missing && e["source_id"] == 18)
+    );
+    for rows in [[&parent, &child], [&child, &parent]] {
+        assert!(inspect(&rows, 1).blockers.is_empty());
+    }
+    for rows in [[&incomplete, &child], [&child, &incomplete]] {
+        let check = inspect(&rows, 0);
+        assert_eq!(check.blockers[invalid], 1);
+        assert_eq!(check.blockers["missing_parent_pipeline"], 1);
+        assert!(!check.blockers.contains_key(missing));
+    }
+    for rows in [[&incomplete, &partial_child], [&partial_child, &incomplete]] {
+        assert_eq!(inspect(&rows, 0).blockers, BTreeMap::from([(invalid, 2)]));
+    }
+    // An incomplete child cannot satisfy a fully decoded parent's import requirements.
+    assert_eq!(inspect(&[&parent, &partial_child], 0).blockers[missing], 1);
+    for field in ["partition_id", "id", "bridge_id"] {
+        let mut other = partial_child.clone();
+        other["parent"][field] = json!(99);
+        assert_eq!(inspect(&[&other, &incomplete], 0).blockers[missing], 1);
+    }
+    child["project_id"] = json!(94);
+    assert_eq!(inspect(&[&incomplete, &child], 0).blockers[missing], 1);
 }
 
 #[test]
