@@ -179,9 +179,18 @@ impl Thread {
 
     // Identifiers come exclusively from the static route definitions above.
     pub(super) fn from(self, show_internal: bool) -> String {
+        self.discussion_source(show_internal, false)
+    }
+
+    pub(super) fn discussion_source(self, show_internal: bool, show_reviews: bool) -> String {
+        let source = if self == ISSUE_ACTIVITY && show_reviews {
+            "issue_activity_with_reviews"
+        } else {
+            self.table()
+        };
         format!(
             "FROM {} n JOIN {} p ON p.id=n.{} JOIN accounts a ON a.username=n.author WHERE p.project_id=$1 AND p.iid=$2{}",
-            self.table(),
+            source,
             self.parent(),
             self.foreign_key(),
             self.visibility_filter(show_internal)

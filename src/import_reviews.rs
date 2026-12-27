@@ -36,6 +36,7 @@ const NUMBERED_TABLES: &[&str] = &[
     "review_diff_versions",
     "wiki_notes",
     "issue_edit_events",
+    "issue_review_mentions",
     "issue_notes",
 ];
 

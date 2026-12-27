@@ -618,6 +618,14 @@ async fn insert_record(
             )
             .await?;
     }
+    crate::issue_closures::record_mentions(
+        conn,
+        &repo.actor,
+        review.id,
+        ("", ""),
+        (&review.title, &review.description),
+    )
+    .await?;
     crate::v4::notifications::created(
         conn,
         repo.id,
@@ -2013,17 +2021,20 @@ impl ReviewEdit {
             .bind(review.id).bind(&title).bind(&self.description).bind(self.remove_source_branch).bind(self.squash).bind(&repo.actor)
             .bind(self.description_is_null)
             .execute(&mut *conn).await.map_err(internal)?;
+        let before = (review.title.as_str(), review.description.as_str());
+        let after = (
+            title.as_deref().unwrap_or(before.0),
+            self.description.as_deref().unwrap_or(before.1),
+        );
+        crate::issue_closures::record_mentions(conn, &repo.actor, review.id, before, after).await?;
         crate::v4::notifications::edited(
             conn,
             repo.id,
             crate::v4::metadata::Kind::Review,
             review.iid,
             &repo.actor,
-            (&review.title, &review.description),
-            (
-                title.as_deref().unwrap_or(&review.title),
-                self.description.as_deref().unwrap_or(&review.description),
-            ),
+            before,
+            after,
         )
         .await?;
         if !rotate_generation(repo, review.id, require_open).await? {
