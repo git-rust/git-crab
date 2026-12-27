@@ -73,6 +73,135 @@ fn initial_commit_hint_tracks_default_branch_protection() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn contributed_and_starred_projects_sort_by_path_in_both_directions() {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let peer = auth_for(&db, "peer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let post = |actor, path: &str, body: Value| api(&base, path, actor, "POST", Some(body), 201);
+    let group = post(
+        &owner,
+        "/api/v4/groups",
+        json!({"name":"Team", "path":"team", "visibility":"private"}),
+    );
+    let contribute = |actor, id| {
+        post(actor, &format!("/api/v4/projects/{id}/star"), json!({}));
+        post(
+            actor,
+            &format!("/api/v4/projects/{id}/issues"),
+            json!({"title":"Project sort control"}),
+        );
+    };
+    let mut ids = Vec::new();
+    for (name, path) in [
+        ("April", "path-b"),
+        ("June", "path-c"),
+        ("March", "path-a"),
+        ("May", "path-b"),
+    ] {
+        let mut input =
+            json!({"name":name, "path":path, "visibility":"private", "default_branch":"main"});
+        if name == "May" {
+            input["namespace_id"] = group["id"].clone();
+        }
+        let project = post(&owner, "/api/v4/projects", input);
+        let id = project["id"].as_i64().unwrap();
+        ids.push(id);
+        contribute(&owner, id);
+    }
+    let query = "query Lists($sort: ProjectSort, $contributed: String, $starred: String) {
+        currentUser {
+            contributedProjects(sort: $sort, includePersonal: true, first: 2, after: $contributed) {
+                nodes { fullPath } pageInfo { endCursor hasNextPage }
+            }
+            starredProjects(sort: $sort, first: 2, after: $starred) {
+                nodes { fullPath } pageInfo { endCursor hasNextPage }
+            }
+        }
+    }";
+    let page = |actor, variables: Value| {
+        let reply = api(
+            &base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({"query":query,"variables":variables})),
+            200,
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        reply["data"]["currentUser"].clone()
+    };
+    let fields = ["contributedProjects", "starredProjects"];
+    // CE uses descending ID to break equal paths in either direction.
+    // The two path-b projects straddle the page boundary.
+    let [a, b, c, other_b] = [
+        "owner/path-a",
+        "owner/path-b",
+        "owner/path-c",
+        "team/path-b",
+    ];
+    for (sort, [one, two, three, four]) in [
+        ("NAME_ASC", [b, c, a, other_b]),
+        ("ID_DESC", [other_b, a, c, b]),
+        ("PATH_ASC", [a, other_b, b, c]),
+        ("PATH_DESC", [c, other_b, b, a]),
+    ] {
+        let first = page(&owner, json!({"sort":sort}));
+        let next = page(
+            &owner,
+            json!({
+                "sort":sort,
+                "contributed":first[fields[0]]["pageInfo"]["endCursor"],
+                "starred":first[fields[1]]["pageInfo"]["endCursor"]
+            }),
+        );
+        for field in fields {
+            for (result, left, right, more) in
+                [(&first, one, two, true), (&next, three, four, false)]
+            {
+                assert_eq!(
+                    result[field]["nodes"],
+                    json!([{"fullPath":left},{"fullPath":right}]),
+                    "{field} {sort}"
+                );
+                assert_eq!(result[field]["pageInfo"]["hasNextPage"], more);
+            }
+        }
+    }
+
+    // Existing stars and contributions must not grant access after removal.
+    let peer_id = api(&base, "/api/v4/user", &peer, "GET", None, 200)["id"]
+        .as_i64()
+        .unwrap();
+    let members = format!("/api/v4/projects/{}/members", ids[0]);
+    post(
+        &owner,
+        &members,
+        json!({"user_id":peer_id,"access_level":30}),
+    );
+    contribute(&peer, ids[0]);
+    let visible = page(&peer, json!({"sort":"PATH_ASC"}));
+    api(
+        &base,
+        &format!("{members}/{peer_id}"),
+        &owner,
+        "DELETE",
+        None,
+        204,
+    );
+    let revoked = page(&peer, json!({"sort":"PATH_DESC"}));
+    for field in fields {
+        assert_eq!(visible[field]["nodes"], json!([{"fullPath":b}]));
+        assert_eq!(revoked[field]["nodes"], json!([]));
+        assert_eq!(revoked[field]["pageInfo"]["endCursor"], Value::Null);
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_cursors_counts_and_mutations_recheck_access() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
