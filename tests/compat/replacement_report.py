@@ -124,9 +124,9 @@ def target_checks(args, target, env, report, secrets):
     contracts = root / "contracts"
     contract_file = contracts / "report.json"
     contract_log = contracts / "command.log"
+    identity = ["--run-id", report["candidate"]["run_id"], "--round", report["round"]]
     code = execute([sys.executable, HERE / "run.py", ROOT, upstream, "--label", target,
-                    "--run-id", report["candidate"]["run_id"], "--round", report["round"],
-                    "--output", contracts, *remote], contract_log, env, secrets)
+                    *identity, "--output", contracts, *remote], contract_log, env, secrets)
     schemas = qa_report.schema_cases(read_json(contract_file), target, report["candidate"], report["round"], code)
     record(args, results, "schemas", target, schemas, contract_file, contract_log, code)
     examples = {}
@@ -137,13 +137,14 @@ def target_checks(args, target, env, report, secrets):
             with qa_target(args, ce, env) as (base, qa_env, qa_secrets):
                 code = execute([sys.executable, HERE / "native.py", upstream, "--base", base, "--label", target,
                                 "--group", args.ce_qa_group, "--group-visibility", args.ce_qa_group_visibility,
-                                "--suite", suite, "--output", directory],
+                                *identity, "--suite", suite, "--output", directory],
                                native_log, qa_env | {"QA_BROWSER": browser}, [*secrets, *qa_secrets])
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             code = 1
             write_log(native_log, f"QA setup failed ({type(error).__name__})\n", secrets)
         observed = read_json(native_file)
-        if observed.get("browser") != browser:
+        if (observed.get("browser") != browser
+                or not qa_report.matches_run(observed, report["candidate"], report["round"])):
             observed = {}
         cases = qa_report.native_cases(observed, target, suite,
                                        report["qa_plan"]["declarations"], ids, code)

@@ -251,6 +251,8 @@ class Evidence(unittest.TestCase):
             directory = Path(command[command.index("--output") + 1])
             directory.mkdir(parents=True)
             log.write_text("synthetic log")
+            identity = {"run_id": command[command.index("--run-id") + 1],
+                        "round": command[command.index("--round") + 1]}
             if "--suite" in command:
                 suite = command[command.index("--suite") + 1]
                 commands[label].append((suite, env.get("QA_BROWSER")))
@@ -260,11 +262,10 @@ class Evidence(unittest.TestCase):
                         return 0
                     data.update(observed)
                 else:
-                    data["browser"] = browser
+                    data.update(identity, browser=browser)
             else:
                 checks = [{"schema": key, "http": 200, "errors": []} for key in REST_SCHEMAS]
-                data = {"target": label, "gitlab_ce": PIN, "checks": checks,
-                        "run_id": command[command.index("--run-id") + 1], "round": command[command.index("--round") + 1]}
+                data = {"target": label, "gitlab_ce": PIN, "checks": checks, **identity}
                 if label == "forge":
                     data.update(forge=candidate["revision"], binary_sha256=candidate["binary_sha256"], source_dirty=False)
             (directory / "report.json").write_text(json.dumps(data))
@@ -283,16 +284,23 @@ class Evidence(unittest.TestCase):
         self.assertEqual(sum(r["covered"] for r in joined["schemas"].values()), 14)
         return joined["qa"], report["results"], commands["ce"]
 
-    def test_paired_commands_require_the_same_browser_and_preserve_other_suites(self):
+    def test_paired_commands_require_matching_browser_run_and_round(self):
+        run = {"run_id": "123a1", "round": "B"}
         for browser in ("chrome", "firefox"):
-            for observed in (None, {}, {"browser": "chrome"}, {"browser": "firefox"}, {"browser": "other"}):
+            expected = run | {"browser": browser}
+            for observed in (None, run, run | {"browser": "chrome"}, run | {"browser": "firefox"},
+                             run | {"browser": "other"}, expected | {"run_id": "123a2"}, expected | {"round": "A"},
+                             {"browser": browser, "round": "B"}, {"browser": browser, "run_id": "123a1"}):
                 with self.subTest(browser=browser, observed=observed):
                     cases, results, commands = self.paired_browser(browser, observed)
-                    accepted = observed == {"browser": browser}
+                    accepted = observed == expected
                     self.assertEqual(sum(r["covered"] for r in cases.values()), 9 if accepted else 8)
                     self.assertEqual(cases[self.plan["browser"][0]]["forge"], "passed" if accepted else "setup_error")
                     self.assertEqual(sum(r["status"] == "failed" for r in results), int(not accepted))
                     self.assertEqual(commands, [(suite, browser) for suite in self.plan])
+        for run_id, round_name in (("123", None), (None, "A"), ("?", "A")):
+            with self.assertRaises(SystemExit):
+                native.main(SimpleNamespace(run_id=run_id, round=round_name, label="ce", base="synthetic"))
 
     def test_unknown_or_unselected_evidence_cannot_extend_the_plan(self):
         for key in ("unknown", next(k for k in self.rows if k not in sum(self.plan.values(), []))):

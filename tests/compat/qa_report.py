@@ -86,12 +86,16 @@ def native_cases(report, target, suite, declarations, ids, command_exit):
         return invalid
 
 
+def matches_run(report, candidate, round_name):
+    return (candidate.get("ce_revision") == PIN and valid_run_id(candidate.get("run_id"))
+            and report.get("run_id") == candidate["run_id"]
+            and round_name in ("A", "B") and report.get("round") == round_name)
+
+
 def schema_cases(report, target, candidate, round_name, command_exit):
     invalid = dict.fromkeys(REST_SCHEMAS, "setup_error")
     if (target not in TARGETS or report.get("target") != target or type(command_exit) is not int
-            or report.get("gitlab_ce") != PIN or candidate.get("ce_revision") != PIN
-            or not valid_run_id(candidate.get("run_id")) or report.get("run_id") != candidate["run_id"]
-            or round_name not in ("A", "B") or report.get("round") != round_name):
+            or report.get("gitlab_ce") != PIN or not matches_run(report, candidate, round_name)):
         return invalid
     if target == "ce" and any(key in report for key in ("forge", "binary_sha256", "source_dirty")):
         return invalid
