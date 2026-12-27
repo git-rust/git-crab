@@ -51,6 +51,8 @@ struct Check {
     incomplete_bridges: BTreeSet<BridgeLink>,
     #[serde(skip)]
     incomplete_children: BTreeSet<BridgeLink>,
+    #[serde(skip)]
+    incomplete_files: BTreeSet<i64>,
 }
 
 impl Check {
@@ -385,11 +387,12 @@ impl Check {
             if !job["unarchived_trace"].is_null() {
                 let trace = UnarchivedTrace::deserialize(&job["unarchived_trace"]).ok();
                 self.unarchived_trace(source, trace.as_ref(), directory);
+            } else if source.archived {
+                self.count("archived_traces");
             } else if let Some(status) = job["status"].as_str()
-                && (source.archived
-                    || (terminal(status)
-                        && job["artifacts"].is_array()
-                        && files.clone().all(|file| file["type"].is_i64())))
+                && terminal(status)
+                && job["artifacts"].is_array()
+                && files.clone().all(|file| file["type"].is_i64())
             {
                 // An unreadable list cannot prove an archived trace is missing.
                 self.trace_without_live_log(
@@ -400,12 +403,18 @@ impl Check {
             }
             let mut types = BTreeSet::new();
             for file in files {
-                self.artifact_identity(&mut types, file["id"].as_i64(), file["type"].as_i64());
+                let id = file["id"].as_i64();
+                if let Some(id) = id
+                    && id > 0
+                    && !self.incomplete_files.insert(id)
+                {
+                    self.block("duplicate_staged_artifact", Some(id));
+                }
+                self.artifact_identity(&mut types, id, file["type"].as_i64());
                 if let Ok(artifact) = serde_json::from_value(file.clone()) {
                     self.artifact(&artifact, directory);
                 } else {
                     self.count("artifacts");
-                    let id = file["id"].as_i64();
                     let first = self.examples.len();
                     self.block("invalid_artifact_record", id);
                     self.artifact_dimensions(
@@ -518,7 +527,7 @@ impl Check {
             }
         }
         let mut jobs = BTreeSet::new();
-        let mut files = BTreeSet::new();
+        let mut files = std::mem::take(&mut self.incomplete_files);
         let mut logs = BTreeSet::new();
         for pipeline in batch.pipelines.values() {
             for job in &pipeline.jobs {
@@ -1032,7 +1041,8 @@ fn incomplete_pipelines_keep_sibling_artifact_diagnostics() {
         assert!(serde_json::from_value::<Pipeline>(row.clone()).is_err());
         let mut partial = Check::default();
         partial.malformed(&serde_json::to_vec(&row).unwrap(), Some(&folder));
-        assert_eq!(partial.blockers.get("invalid_pipeline_record"), Some(&1));
+        assert_eq!(partial.blockers.remove("invalid_pipeline_record"), Some(1));
+        assert_eq!(partial.blockers, full.blockers);
         if let Some((reason, id)) = blocker {
             for check in [&full, &partial] {
                 assert_eq!(check.blockers.get(reason), Some(&1), "{reason}");
@@ -1073,6 +1083,13 @@ fn incomplete_pipelines_only_report_missing_traces_for_known_artifact_lists() {
         assert!(!unknown.blockers.contains_key("missing_job_trace"));
         assert!(!unknown.counts.contains_key("archived_traces"));
     }
+    let mut check = Check::default();
+    let partial = json!({"jobs":[{"id":9,"status":null,"artifacts":[{"id":5,"type":3}]},
+                                  {"id":10,"status":"success","artifacts":[{"id":5,"type":3}]}]});
+    check.malformed(&serde_json::to_vec(&partial).unwrap(), None);
+    assert_eq!(check.counts.get("archived_traces"), Some(&2));
+    assert_eq!(check.blockers.get("duplicate_staged_artifact"), Some(&1));
+    assert!(!check.blockers.contains_key("invalid_or_duplicate_artifact"));
     let active = inspect("running", Some(14), json!([]));
     assert!(!active.blockers.contains_key("missing_job_trace"));
 }
