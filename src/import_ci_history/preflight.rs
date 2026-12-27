@@ -442,16 +442,29 @@ impl Check {
             self.block("invalid_or_insecure_variable_file", None);
             return;
         };
+        let mut seen = BTreeSet::new();
         for row in rows {
             self.count("variable_snapshots");
-            let variables::Entry::Parsed(snapshot) = row else {
-                self.block("invalid_variable_snapshot", None);
-                continue;
+            let (identity, project, sha) = match &row {
+                variables::Entry::Parsed(s) => (
+                    (s.partition_id, s.pipeline_id),
+                    Some(s.project_id),
+                    Some(&s.sha),
+                ),
+                variables::Entry::Incomplete {
+                    partition_id,
+                    pipeline_id,
+                    project_id,
+                    sha,
+                } => ((*partition_id, *pipeline_id), *project_id, sha.as_ref()),
+                variables::Entry::Invalid(_) => {
+                    self.block("invalid_variable_snapshot", None);
+                    continue;
+                }
             };
-            let identity = (snapshot.partition_id, snapshot.pipeline_id);
-            let id = Some(snapshot.pipeline_id);
-            if !snapshot.valid() {
-                self.block("invalid_or_duplicate_variable", id);
+            let id = Some(identity.1);
+            if !seen.insert(identity) {
+                self.block("duplicate_variable_snapshot", id);
             }
             match batch
                 .identities
@@ -459,18 +472,22 @@ impl Check {
                 .and_then(|iid| batch.pipelines.get(iid))
             {
                 None => self.block("variable_pipeline_missing", id),
-                Some(p) if p.sha != snapshot.sha || p.project_id != snapshot.project_id => {
+                Some(p)
+                    if project.is_some_and(|v| v != p.project_id)
+                        || sha.is_some_and(|v| v != &p.sha) =>
+                {
                     self.block("variable_pipeline_mismatch", id)
                 }
                 _ => (),
             }
-            if batch
-                .variable_snapshots
-                .insert(identity, snapshot)
-                .is_some()
-            {
-                self.block("duplicate_variable_snapshot", id);
+            let variables::Entry::Parsed(snapshot) = row else {
+                self.block("invalid_variable_snapshot", id);
+                continue;
+            };
+            if !snapshot.valid() {
+                self.block("invalid_or_duplicate_variable", id);
             }
+            batch.variable_snapshots.insert(identity, snapshot);
         }
     }
 }
@@ -898,5 +915,50 @@ fn incomplete_pipelines_keep_job_kind_and_relationship_blockers() {
                 .any(|item| item["reason"] == code && item["source_id"] == id)
         );
     }
+    assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+}
+
+#[test]
+fn incomplete_variable_snapshots_keep_pipeline_blockers_without_values() {
+    let mut batch = Batch::default();
+    let stamp = "2026-01-02T03:04:05Z";
+    let sha = "a".repeat(40);
+    let pipeline: Pipeline = serde_json::from_value(json!({
+        "project_id":93, "partition_id":100, "id":8, "iid":1, "source":1, "user_id":2,
+        "status":"success", "sha":sha, "ref":"main", "tag":false, "protected":false,
+        "created_at":stamp, "updated_at":stamp, "finished_at":stamp, "jobs":[]
+    }))
+    .unwrap();
+    batch.identities.insert((100, 8), 1);
+    batch.pipelines.insert(1, pipeline);
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let rows = json!([
+        {"project_id":93,"partition_id":100,"pipeline_id":8,"sha":sha,"variables":[]},
+        {"project_id":93,"partition_id":100,"pipeline_id":8,"sha":"b".repeat(40),
+         "variables":[{"key":"private_key","value":"private value","variable_type":"env_var"}]},
+        {"project_id":93,"partition_id":101,"pipeline_id":8,"sha":sha,"variables":null},
+        {"pipeline_id":9}
+    ]);
+    std::fs::write(file.path(), rows.to_string()).unwrap();
+    let mut check = Check::default();
+    check.variables(file.path(), &mut batch);
+    assert_eq!(check.counts["variable_snapshots"], 4);
+    assert_eq!(check.blockers["invalid_variable_snapshot"], 3);
+    for reason in [
+        "variable_pipeline_missing",
+        "variable_pipeline_mismatch",
+        "duplicate_variable_snapshot",
+    ] {
+        assert_eq!(check.blockers.get(reason), Some(&1), "{reason}");
+        assert!(
+            check
+                .examples
+                .iter()
+                .any(|e| e["reason"] == reason && e["source_id"] == 8)
+        );
+    }
+    assert_eq!(batch.variable_snapshots.len(), 1);
+    assert_eq!(batch.variable_snapshots[&(100, 8)].sha, sha);
     assert!(!serde_json::to_string(&check).unwrap().contains("private"));
 }
