@@ -42,6 +42,10 @@ struct TraceSource<'a> {
 // links from incomplete rows, separate from the importable batch and report.
 type BridgeLink = (i64, i64, i64, i64);
 
+// An IID collision can displace a pipeline before variable snapshots are read.
+// Keep its source project and commit for comparison. A repeated source key is ambiguous.
+type DisplacedSources = BTreeMap<(i64, i64), Option<(i64, String)>>;
+
 #[derive(Default, Serialize)]
 struct Check {
     counts: BTreeMap<&'static str, usize>,
@@ -52,9 +56,9 @@ struct Check {
     #[serde(skip)]
     incomplete_children: BTreeSet<BridgeLink>,
     #[serde(skip)]
-    incomplete_files: BTreeSet<i64>,
+    staged_files: BTreeSet<i64>,
     #[serde(skip)]
-    incomplete_jobs: BTreeSet<(i64, i64)>,
+    partition_jobs: BTreeSet<(i64, i64)>,
     #[serde(skip)]
     staged_logs: BTreeSet<i64>,
 }
@@ -131,7 +135,24 @@ impl Check {
         supported
     }
 
+    // These identities do not need a usable pipeline graph or reserve destination IDs.
+    fn job_identity(&mut self, partition: Option<i64>, job: Option<i64>) {
+        if let (Some(partition), Some(job)) = (partition, job)
+            && partition > 0
+            && job > 0
+            && !self.partition_jobs.insert((partition, job))
+        {
+            self.block("duplicate_partition_job", Some(job));
+        }
+    }
+
     fn artifact_identity(&mut self, types: &mut BTreeSet<i64>, id: Option<i64>, kind: Option<i64>) {
+        if let Some(id) = id
+            && id > 0
+            && !self.staged_files.insert(id)
+        {
+            self.block("duplicate_staged_artifact", Some(id));
+        }
         if id.is_some_and(|n| n <= 0) || kind.is_some_and(|n| !types.insert(n)) {
             self.block("invalid_or_duplicate_artifact", id);
         }
@@ -285,6 +306,7 @@ impl Check {
         for job in &pipeline.jobs {
             self.count("jobs");
             let id = Some(job.id);
+            self.job_identity(Some(pipeline.partition_id), id);
             if job.id <= 0
                 || !job_ids.insert(job.id)
                 || !names.insert(&job.name)
@@ -393,13 +415,7 @@ impl Check {
         for job in raw["jobs"].as_array().into_iter().flatten() {
             self.count("jobs");
             let job_id = job["id"].as_i64();
-            if let (Some(partition), Some(job_id)) = (partition, job_id)
-                && partition > 0
-                && job_id > 0
-                && !self.incomplete_jobs.insert((partition, job_id))
-            {
-                self.block("duplicate_partition_job", Some(job_id));
-            }
+            self.job_identity(partition, job_id);
             if let Some(kind) = job["type"].as_str() {
                 self.job_kind(job_id, kind, !job["trigger"].is_null());
                 if kind == "Ci::Bridge"
@@ -460,12 +476,6 @@ impl Check {
             let mut types = BTreeSet::new();
             for file in files {
                 let id = file["id"].as_i64();
-                if let Some(id) = id
-                    && id > 0
-                    && !self.incomplete_files.insert(id)
-                {
-                    self.block("duplicate_staged_artifact", Some(id));
-                }
                 self.artifact_identity(&mut types, id, file["type"].as_i64());
                 if let Ok(artifact) = serde_json::from_value(file.clone()) {
                     self.artifact(&artifact, directory);
@@ -582,26 +592,16 @@ impl Check {
                 self.block("missing_child_pipeline", Some(key.3));
             }
         }
-        let mut jobs = std::mem::take(&mut self.incomplete_jobs);
-        let mut files = std::mem::take(&mut self.incomplete_files);
         for pipeline in batch.pipelines.values() {
             for job in &pipeline.jobs {
-                if !jobs.insert((pipeline.partition_id, job.id)) {
-                    self.block("duplicate_partition_job", Some(job.id));
-                }
                 if job.trigger.is_some() && linked.get(&pipeline.iid) != Some(&job.id) {
                     self.block("missing_child_pipeline", Some(job.id));
-                }
-                for file in &job.artifacts {
-                    if !files.insert(file.id) {
-                        self.block("duplicate_staged_artifact", Some(file.id));
-                    }
                 }
             }
         }
     }
 
-    fn variables(&mut self, path: &Path, batch: &mut Batch) {
+    fn variables(&mut self, path: &Path, batch: &mut Batch, displaced: &DisplacedSources) {
         let Ok(rows) = variables::read(path) else {
             self.block("invalid_or_insecure_variable_file", None);
             return;
@@ -630,15 +630,21 @@ impl Check {
             if !seen.insert(identity) {
                 self.block("duplicate_variable_snapshot", id);
             }
-            match batch
-                .identities
-                .get(&identity)
-                .and_then(|iid| batch.pipelines.get(iid))
-            {
-                None => self.block("variable_pipeline_missing", id),
-                Some(p)
-                    if project.is_some_and(|v| v != p.project_id)
-                        || sha.is_some_and(|v| v != &p.sha) =>
+            let source = match displaced.get(&identity) {
+                Some(Some((project, sha))) => Some((*project, sha)),
+                Some(None) => None,
+                None => batch
+                    .identities
+                    .get(&identity)
+                    .and_then(|iid| batch.pipelines.get(iid))
+                    .map(|p| (p.project_id, &p.sha)),
+            };
+            match source {
+                None if !batch.identities.contains_key(&identity) => {
+                    self.block("variable_pipeline_missing", id)
+                }
+                Some((owner, commit))
+                    if project.is_some_and(|v| v != owner) || sha.is_some_and(|v| v != commit) =>
                 {
                     self.block("variable_pipeline_mismatch", id)
                 }
@@ -878,6 +884,7 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
     if batch.directory.is_none() {
         check.block("missing_artifact_directory", None);
     }
+    let mut displaced = DisplacedSources::new();
     import_export::read_rows(&options.target.source, |line, _| {
         check.count("pipelines");
         let Ok(pipeline) = serde_json::from_slice::<Pipeline>(line) else {
@@ -890,12 +897,14 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
         if options.preserve_source_ids && (id == i64::MAX || !batch.pipeline_ids.insert(id)) {
             check.block("duplicate_or_exhausted_pipeline_id", Some(id));
         }
-        if batch
-            .identities
-            .insert((pipeline.partition_id, id), pipeline.iid)
-            .is_some()
-            || batch.pipelines.insert(pipeline.iid, pipeline).is_some()
-        {
+        let identity = (pipeline.partition_id, id);
+        if batch.identities.insert(identity, pipeline.iid).is_some() {
+            displaced.insert(identity, None);
+            check.block("duplicate_pipeline_or_iid", Some(id));
+        } else if let Some(previous) = batch.pipelines.insert(pipeline.iid, pipeline) {
+            displaced
+                .entry((previous.partition_id, previous.id))
+                .or_insert(Some((previous.project_id, previous.sha)));
             check.block("duplicate_pipeline_or_iid", Some(id));
         }
         Ok(())
@@ -909,7 +918,7 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
         check.retention(&mut batch);
     }
     if let Some(path) = &options.variables_snapshot {
-        check.variables(path, &mut batch);
+        check.variables(path, &mut batch, &displaced);
     }
     batch.skipped_metadata = check
         .counts
@@ -1557,7 +1566,7 @@ fn incomplete_variable_snapshots_keep_pipeline_blockers_without_values() {
     ]);
     std::fs::write(file.path(), rows.to_string()).unwrap();
     let mut check = Check::default();
-    check.variables(file.path(), &mut batch);
+    check.variables(file.path(), &mut batch, &DisplacedSources::new());
     assert_eq!(check.counts["variable_snapshots"], 4);
     assert_eq!(check.blockers["invalid_variable_snapshot"], 3);
     for reason in [

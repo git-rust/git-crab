@@ -345,6 +345,34 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     }
     refused(&mut import(&blocked));
     assert_eq!(before_import(), untouched);
+    // A duplicate IID prevents graph traversal. Job and file IDs remain unambiguous.
+    let mut collision = scheduled.clone();
+    collision["iid"] = pipeline["iid"].clone();
+    let mut other = push.clone();
+    other["jobs"][0]["id"] = pipeline["jobs"][0]["id"].clone();
+    other["jobs"][0]["artifacts"][0]["id"] = pipeline["jobs"][0]["artifacts"][0]["id"].clone();
+    for partial in [false, true] {
+        if partial {
+            other["jobs"][0]["stage"] = Value::Null;
+        }
+        fs::write(&blocked, format!("{pipeline}\n{other}\n{collision}\n")).unwrap();
+        let report = preview(&mut import(&blocked), false);
+        assert_eq!(report["counts"]["pipelines"], 3);
+        assert_eq!(report["counts"]["jobs"], 3);
+        assert_eq!(report["counts"]["artifacts"], 6);
+        for code in [
+            "duplicate_pipeline_or_iid",
+            "duplicate_partition_job",
+            "duplicate_staged_artifact",
+        ] {
+            assert_eq!(report["blockers"][code], 1, "{code}");
+        }
+        assert_eq!(
+            report["blockers"]["invalid_pipeline_record"].as_u64(),
+            partial.then_some(1)
+        );
+        assert_eq!(before_import(), untouched);
+    }
     // A null digest from CE must not hide the other reasons an archive cannot migrate.
     broken["jobs"][0]["artifacts"][0]["sha256"] = Value::Null;
     fs::write(&blocked, format!("{broken}\n")).unwrap();
@@ -359,6 +387,41 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         assert_eq!(partial["blockers"][code], 1, "{code}");
     }
     refused(&mut import(&blocked));
+    assert_eq!(before_import(), untouched);
+    // A repeated IID must not attach a snapshot to the other pipeline's commit.
+    let variables = tempfile::NamedTempFile::new_in(root).unwrap();
+    for (id, iid, revision, mismatch) in [
+        (8, 17, sha, false),
+        (8, 17, before, true),
+        (5, 18, sha, false),
+        (5, 17, sha, false),
+    ] {
+        let mut other = push.clone();
+        other["id"] = json!(id);
+        other["iid"] = json!(iid);
+        other["sha"] = json!(before);
+        let snapshots = json!([
+            {"project_id":93,"partition_id":100,"pipeline_id":5,"sha":revision,"variables":[]},
+            {"project_id":93,"partition_id":100,"pipeline_id":99,"sha":sha,"variables":[]}
+        ]);
+        fs::write(variables.path(), snapshots.to_string()).unwrap();
+        for (first, last) in [(&pipeline, &other), (&other, &pipeline)] {
+            fs::write(&blocked, format!("{first}\n{last}\n")).unwrap();
+            let report = preview(
+                import(&blocked)
+                    .arg("--variables-snapshot")
+                    .arg(variables.path()),
+                false,
+            );
+            assert_eq!(report["counts"]["variable_snapshots"], 2);
+            assert_eq!(report["blockers"]["duplicate_pipeline_or_iid"], 1);
+            assert_eq!(report["blockers"]["variable_pipeline_missing"], 1);
+            assert_eq!(
+                report["blockers"]["variable_pipeline_mismatch"].as_u64(),
+                mismatch.then_some(1)
+            );
+        }
+    }
     assert_eq!(before_import(), untouched);
     let mut modified = archive.clone();
     modified[0] ^= 1;
