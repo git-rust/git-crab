@@ -511,6 +511,8 @@ gitcrab import-merge-requests \
   --external-diffs ./external-diffs/external-diffs.ndjson
 ```
 
+For each review in the external manifest, the highest supplied version ID must match `latest_merge_request_diff_id` in the review export when present. Both preview and import check this before writing. Use the independent inventory and strict audit to detect missing older versions or a review omitted from the manifest.
+
 Changed content or a conflicting version ID stops the import. Repeat with the same manifest and verify zero new versions. The versions API lists local pushes first, then imported versions by descending GitLab version ID. Compare commits, diffs and permissions at `/api/v4/projects/:id/merge_requests/:iid/versions/:version_id` using the mapped project ID.
 
 For an open or closed same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import reviews with external versions in a separate batch. If a single review has both inline and external versions, keep it out of the migration until all versions can be reconciled together. Splitting one review across batches cannot establish complete history.
@@ -578,6 +580,13 @@ once per use. The report also lists incoming fork reviews separately under
 Only the target project is inspected. Exit 2 means the check could not
 complete. Discard any partial report, verify the input and retry with a
 new report path. Use the external diff procedure for mixed storage.
+
+The private report lists each affected MR once under `blocked_history`,
+including all version IDs that must stay together. For the SQL export it
+counts the MR's `DiffNote` records and distinct discussion IDs. If the
+`notes` field is absent, both counts are unknown (`null`). An explicit
+SQL null means no matching notes. The counts describe the supplied snapshot.
+Check thread contents, resolution and permissions separately against CE.
 
 Exit 0 confirms this reachability check only. The identity digest covers
 version IDs. Still compare the SHA triples with CE and run strict audit
@@ -657,7 +666,7 @@ For an absent merge request, `no_import_receipt` means the audit found no record
 | --- | --- |
 | `invalid_inline_diff_history` | Compare the ordered `inline_diff_ids` with `inline_diffs`, the latest ID and the final commit SHAs. |
 | `missing_diff_manifest` | Supply the declared versions. For external diffs, pass the same `--external-diffs` manifest to the audit and the importer. |
-| `diff_version_set_differs` | Check that the latest declared diff ID matches the last version in the export. |
+| `diff_version_set_differs` | Compare the highest supplied version ID for that review with the declared latest ID. Check the entire set against the stored versions. |
 | `missing_or_invalid_external_diff_blob` | Check that the file is readable next to the manifest and matches its byte count and SHA-256 digest. |
 
 If you pass an unreadable manifest file to `--external-diffs`, the audit stops before it can report per-review outcomes. After import, a mismatch with the stored versions counts as `changed`. A deleted review stays `locally_deleted`.
@@ -778,6 +787,8 @@ gitcrab import-ci-history \
 ```
 
 Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
+
+For a missing or invalid staged artifact, match the example's `source_id` to the artifact in the export. Check `artifact_type`, `store`, `access` and `size` (bytes) before restaging it. A malformed record can have null values. Use the blocker counts for totals even when the report reaches its 100-example limit.
 
 Only local storage with default artifact access is supported. Preserve restricted access by treating other access levels as blockers. A completed build needs its archived trace (artifact type 3) or an independently verified pending trace. Bridges and unstarted skipped or canceled jobs without an assigned runner need no trace.
 
