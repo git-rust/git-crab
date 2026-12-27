@@ -920,7 +920,7 @@ class ReviewSource(unittest.TestCase):
                         self.assertNotIn(value, result.stdout + result.stderr)
                     if expected == 2:
                         self.assertFalse(report.exists())
-                        return
+                        return None
                     self.assertEqual(report.stat().st_mode & 0o777, 0o600)
                     output = json.loads(report.read_text())
                     self.assertEqual(json.loads(result.stdout), output["counts"])
