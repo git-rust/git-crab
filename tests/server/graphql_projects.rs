@@ -5,6 +5,52 @@ use std::io::Write;
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn namespace_path_returns_the_leaf_for_nested_groups_projects_and_users() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "pathowner");
+    let (_app, base) = serve(db.forge(), root.path());
+    let create = |route: &str, body: Value| api(&base, route, &owner, "POST", Some(body), 201);
+    let parent = create(
+        "/api/v4/groups",
+        json!({"name":"Parent Team","path":"path-parent","visibility":"private"}),
+    );
+    let child = create(
+        "/api/v4/groups",
+        json!({"name":"Nested Team","path":"path-child","parent_id":parent["id"],"visibility":"private"}),
+    );
+    create(
+        "/api/v4/projects",
+        json!({"name":"Sample App","path":"path-app","namespace_id":child["id"],"visibility":"private"}),
+    );
+    let response = api(
+        &base,
+        "/api/graphql",
+        &owner,
+        "POST",
+        Some(json!({"query": r#"query NamespacePaths {
+            parent: namespace(fullPath: "path-parent") { path fullPath }
+            child: namespace(fullPath: "path-parent/path-child") { name path fullPath }
+            project: namespace(fullPath: "path-parent/path-child/path-app") { name path fullPath }
+            user: namespace(fullPath: "pathowner") { path fullPath }
+        }"#})),
+        200,
+    );
+    assert!(response.get("errors").is_none());
+    assert_eq!(
+        response["data"],
+        json!({
+            "parent": {"path":"path-parent","fullPath":"path-parent"},
+            "child": {"name":"Nested Team","path":"path-child","fullPath":"path-parent/path-child"},
+            "project": {"name":"Sample App","path":"path-app","fullPath":"path-parent/path-child/path-app"},
+            "user": {"path":"pathowner","fullPath":"pathowner"}
+        })
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn contributed_projects_exclude_personal_by_default_before_pagination() {
     use super::deploy_keys::{api, auth_for};
     let root = tempfile::tempdir().unwrap();
