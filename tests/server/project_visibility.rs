@@ -59,6 +59,88 @@ fn full_project_exposes_the_object_format_before_the_first_push() {
 }
 
 #[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn project_title_template_is_exposed_only_in_full_authenticated_responses() {
+    use super::{deploy_keys::api, paired::with_project};
+
+    const FIELD: &str = "mr_default_title_template";
+    for visibility in ["private", "public"] {
+        with_project(
+            json!({"visibility":visibility,"initialize_with_readme":false,"default_branch":"main"}),
+            |base, owner, peer, project| {
+                let id = project["id"].as_i64().unwrap();
+                let path = format!("/api/v4/projects/{id}");
+                let list = format!(
+                    "/api/v4/projects?search={}",
+                    project["path"].as_str().unwrap()
+                );
+                assert_eq!(project["visibility"], visibility);
+                assert_eq!(project.get(FIELD), Some(&Value::Null), "create");
+                let check_list = |rows: &Value, full: bool| {
+                    let row = rows
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|row| row["id"] == id)
+                        .unwrap();
+                    assert_eq!(row.get(FIELD), full.then_some(&Value::Null), "list");
+                };
+                if visibility == "private" {
+                    let user = api(base, "/api/v4/user", peer, "GET", None, 200);
+                    let grant = api(
+                        base,
+                        &format!("{path}/members"),
+                        owner,
+                        "POST",
+                        Some(json!({"user_id":user["id"],"access_level":10})),
+                        201,
+                    );
+                    assert_eq!(grant["access_level"], 10);
+                    assert_eq!(grant["id"], user["id"].as_i64().unwrap());
+
+                    // CE refreshes project authorizations asynchronously. Poll visibility only.
+                    let probe = format!("{list}&simple=true&per_page=2");
+                    let start = std::time::Instant::now();
+                    loop {
+                        assert!(
+                            start.elapsed() < std::time::Duration::from_secs(5),
+                            "Guest project visibility did not converge"
+                        );
+                        let page = api(base, &probe, peer, "GET", None, 200);
+                        let rows = page.as_array().unwrap();
+                        if !rows.is_empty() {
+                            assert_eq!(rows.len(), 1);
+                            assert_eq!(rows[0]["id"], id);
+                            assert_eq!(rows[0]["visibility"], "private");
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                } else {
+                    let (status, body) = request(base, &path, &[]);
+                    assert_eq!(status, 200);
+                    let anonymous: Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(anonymous["id"], id);
+                    assert!(anonymous.get(FIELD).is_none());
+                    let (status, body) = request(base, &list, &[]);
+                    assert_eq!(status, 200);
+                    check_list(&serde_json::from_str(&body).unwrap(), false);
+                }
+                for actor in [owner, peer] {
+                    let detail = api(base, &path, actor, "GET", None, 200);
+                    assert_eq!(detail["id"], id);
+                    assert_eq!(detail.get(FIELD), Some(&Value::Null), "detail");
+                    for simple in [false, true] {
+                        let query = format!("{list}&simple={simple}");
+                        check_list(&api(base, &query, actor, "GET", None, 200), !simple);
+                    }
+                }
+            },
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn repository_object_format_matches_storage_for_projects_and_forks() {
     use super::deploy_keys::{api, auth_for};
