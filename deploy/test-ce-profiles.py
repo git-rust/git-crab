@@ -195,6 +195,22 @@ class Paired(unittest.TestCase):
             self.assertEqual(valid["matched"], 134)
             self.assertEqual(valid["known_ce_missing_field"], 2)
             self.assertEqual(len(valid["outcomes"]), 136)
+            notes = next(r for r in rows if r["name"] == "workItemNotesByIid" and r["role"] == "owner")
+            page = {"nodes": 3, "startCursor": False, "endCursor": False,
+                    "hasPreviousPage": False, "hasNextPage": False}
+            with patch.dict(notes, status="different", ce={"pagination": [page | {"nodes": 4}]},
+                            forge={"pagination": [page], "error": None, "raw": "PRIVATE_TOKEN"}):
+                result = profiles.comparison(report | {"differences": 1}, env, "a" * 64)
+                self.assertEqual(result["differences"], 1)
+                self.assertEqual(result["outcomes"][rows.index(notes)]["pages"],
+                                 {"ce": page | {"nodes": 4}, "forge": page})
+                self.assertNotIn("PRIVATE_TOKEN", json.dumps(result))
+                for bad in ({"nodes": True}, {"nodes": -1}, {"nodes": 16}, {"raw": "PRIVATE_TOKEN"},
+                            {"endCursor": "PRIVATE_TOKEN"}, {"hasNextPage": 0}):
+                    with patch.dict(notes["forge"], pagination=[page | bad]):
+                        result = profiles.comparison(report | {"differences": 1}, env, "a" * 64)
+                        self.assertEqual(result["outcomes"][rows.index(notes)]["pages"]["forge"], "unconfirmed")
+                        self.assertNotIn("PRIVATE_TOKEN", json.dumps(result))
             with patch.dict(rows[4], status="different", variables={"private": "PRIVATE_TOKEN"},
                             forge={"failure": "unexpected_graphql_errors", "raw": "PRIVATE_TOKEN"}):
                 result = profiles.comparison(report | {"differences": 1}, env, "a" * 64)
@@ -259,6 +275,7 @@ class Paired(unittest.TestCase):
             binary = Path(work) / "forge-server"
             binary.write_bytes(b"candidate")
             executable = Path(work) / "server-test"
+            (Path(work) / "paired-graphql").mkdir()
             fake = {"QA_USERNAME": "owner", "QA_TOKEN": "fixture", "QA_PEER_USERNAME": "peer",
                     "QA_PEER_TOKEN": "peer", "QA_PEER_PASSWORD": "fake", "FORGE_BIN": "/outside",
                     "FORGE_TEST_CE_URL": "http://127.0.0.1:8080"}
@@ -266,7 +283,7 @@ class Paired(unittest.TestCase):
                               GITHUB_WORKSPACE=str(profiles.ROOT), RUNNER_TEMP=work)
             with patch.object(profiles, "run", return_value="a" * 40), \
                     patch.object(profiles, "candidate", return_value=(binary, executable)), \
-                    patch.object(profiles, "graphql_control", return_value={}), \
+                    patch.object(profiles, "graphql_control", return_value={"FORGE_TEST_GRAPHQL_RUN": "first"}), \
                     patch.object(profiles, "compare", return_value=True) as compare, \
                     patch.object(profiles, "schemas", return_value=True) as schemas, \
                     patch.object(profiles, "disposable") as lab_context, \
@@ -274,13 +291,24 @@ class Paired(unittest.TestCase):
                 lab_context.return_value.__enter__.return_value = fake
                 for name in ("readme", "rebase", "diff", "graphql"):
                     profiles.exercise(name)
-                self.assertEqual(len(calls.call_args_list), 10)
-                calls.side_effect = [False, True]
-                with self.assertRaises(ValueError):
-                    profiles.exercise("graphql")
-                self.assertEqual(compare.call_count, 2)
-                self.assertEqual(schemas.call_count, 2)
-                for call in calls.call_args_list[-2:]:
+                self.assertEqual(len(calls.call_args_list), 11)
+                pair = calls.call_args_list[-3:]
+                self.assertEqual([call.args[1] for call in pair], ["forge", "ce", "ce"])
+                forge, cold, warm = (call.args[2] for call in pair)
+                self.assertEqual(cold["FORGE_TEST_CE_URL"], warm["FORGE_TEST_CE_URL"])
+                self.assertTrue(pair[-1].kwargs["repeat"])
+                self.assertFalse(Path(warm["FORGE_TEST_GRAPHQL_SCHEMA"]).parent.exists())
+                self.assertEqual(forge["FORGE_TEST_GRAPHQL_RUN"], cold["FORGE_TEST_GRAPHQL_RUN"])
+                self.assertNotEqual(cold["FORGE_TEST_GRAPHQL_RUN"], warm["FORGE_TEST_GRAPHQL_RUN"])
+                for key in ("FORGE_TEST_GRAPHQL_EVIDENCE", "FORGE_TEST_GRAPHQL_SCHEMA"):
+                    self.assertEqual(len({env[key] for env in (forge, cold, warm)}), 3)
+                for failed in range(3):
+                    calls.side_effect = [i != failed for i in range(3)]
+                    with self.assertRaises(ValueError):
+                        profiles.exercise("graphql")
+                self.assertEqual(compare.call_count, 4)
+                self.assertEqual(schemas.call_count, 4)
+                for call in pair:
                     _, side, env, _ = call.args
                     self.assertEqual(Path(env["FORGE_TEST_GRAPHQL_SCHEMA"]).name, side + "-schema.json")
                 for call in calls.call_args_list:
@@ -319,6 +347,15 @@ class Paired(unittest.TestCase):
             self.assertNotIn("PRIVATE_TOKEN", json.dumps(summary))
             self.assertEqual(summary["roots"]["subscription"]["missing"], 44)
             self.assertEqual(summary["documents_validated_per_side"], 67)
+            auto = next(i for i, op in enumerate(docs) if op["name"] == "workspaceAutocompleteUsersSearch")
+            reason = "autocomplete_identity_nullability"
+            with patch.dict(docs[auto], ce="invalid", forge="valid", ce_reason=reason):
+                diagnosed = profiles.schema_evidence(report, root)
+                self.assertEqual(diagnosed["outcomes"][auto]["ce_reason"], reason)
+                self.assertFalse(diagnosed["documents_valid"])
+                for bad in ({"ce_reason": "PRIVATE_TOKEN"}, {"ce": "valid"}, {"forge": "invalid"}):
+                    with patch.dict(docs[auto], bad), self.assertRaises(ValueError):
+                        profiles.schema_evidence(report, root)
             for change in ({"ce_sha256": "wrong"}, {"forge_sha256": "wrong"}, {"bundle_sha256": "wrong"},
                            {"operations": docs[:-1]}, {"operations": docs[1:] + docs[:1]}, {"requests_executed": 136}):
                 with self.assertRaises(ValueError):
@@ -403,10 +440,13 @@ class Paired(unittest.TestCase):
         artifact = cases[2]["probes"][0]
         artifact.update(ce_failed=["headers"], different=["headers"], different_headers=["etag"],
                         private="PRIVATE_TOKEN", passed=False)
+        cases[3]["probes"][0].update(forge_failed=["headers"], different=["headers"],
+                                    different_headers=["encoding", "execute-filemode"], passed=False)
         rows = profiles.route_probes(cases)
         self.assertEqual(len(rows), 5)
         self.assertFalse(rows[3]["passed"])
         self.assertEqual(rows[3]["different_headers"], ["etag"])
+        self.assertEqual(rows[4]["different_headers"], ["encoding", "execute-filemode"])
         self.assertNotIn("PRIVATE_TOKEN", json.dumps(rows))
         for field in ("ce_failed", "forge_failed", "different", "different_headers"):
             with patch.dict(artifact, {field: ["PRIVATE_TOKEN"]}), self.assertRaises(ValueError):

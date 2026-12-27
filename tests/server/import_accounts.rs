@@ -20,14 +20,16 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
     let setup="
         CREATE TEMP TABLE users(id bigint PRIMARY KEY, username text, name text, state text,
             user_type smallint, external boolean, confirmed_at timestamp, email text,
-            preferred_language text, private_profile boolean);
+            preferred_language text, private_profile boolean, layout integer);
         CREATE TEMP TABLE user_details(user_id bigint, bio text, location text,
             website_url text, company text, job_title text, pronouns text, pronunciation text,
             linkedin text, twitter text, discord text, bluesky text, mastodon text, github text, orcid text);
         CREATE TEMP TABLE user_preferences(user_id bigint PRIMARY KEY, text_editor_type smallint NOT NULL,
             achievements_enabled boolean DEFAULT true NOT NULL);
-        INSERT INTO users (id,username,name,state,user_type,external,preferred_language,private_profile)
-            SELECT n,'editor-'||n,'Editor '||n,'active',0,false,'en',false FROM generate_series(1,5) n;
+        INSERT INTO users (id,username,name,state,user_type,external,preferred_language,private_profile,layout)
+            SELECT n,'editor-'||n,'Editor '||n,'active',0,false,'en',false,
+                   CASE n WHEN 1 THEN 0 WHEN 2 THEN 1 WHEN 4 THEN 99 END
+            FROM generate_series(1,5) n;
         UPDATE users SET email=username||'@example.invalid' WHERE id IN (2,3);
         UPDATE users SET confirmed_at='2026-01-01' WHERE id=2;
         INSERT INTO user_preferences VALUES (3,2,true),(1,0,false),(2,1,true),(5,99,false);";
@@ -38,6 +40,17 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
         .unwrap();
     let expected = ["not_set", "plain_text_editor", "rich_text_editor"];
     assert_eq!(snapshots.len(), 5);
+    assert_eq!(
+        snapshots[0]["profile"]["appearance"],
+        json!({"layout":"fixed"})
+    );
+    assert_eq!(
+        snapshots[1]["profile"]["appearance"],
+        json!({"layout":"fluid"})
+    );
+    for row in &snapshots[2..] {
+        assert!(row["profile"].get("appearance").is_none());
+    }
     for (row, editor) in snapshots.iter().zip(expected) {
         assert_eq!(row["profile"]["text_editor"], editor);
     }
@@ -111,6 +124,14 @@ fn account_export_preserves_the_saved_text_editor_across_import_and_replay() {
             serde_json::from_slice::<Value>(&flags).unwrap(),
             json!([false, true, true, null, false])
         );
+        let values = checked(psql().args([
+            "-c",
+            "SELECT json_agg(profile_details #>> '{appearance,layout}' ORDER BY username) FROM accounts WHERE username IN ('editor-1','editor-2','editor-3','editor-4','editor-5')",
+        ]));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&values).unwrap(),
+            json!(["fixed", "fluid", null, null, null])
+        );
     }
 }
 
@@ -128,7 +149,7 @@ fn account_export_preserves_populated_profile_fields_on_import_and_replay() {
     let setup = "
         CREATE TEMP TABLE users(id bigint, username text, name text, state text,
             user_type smallint, external boolean, confirmed_at timestamp, email text,
-            preferred_language text, private_profile boolean);
+            preferred_language text, private_profile boolean, layout integer);
         CREATE TEMP TABLE user_details(user_id bigint, bio text, location text,
             website_url text, company text, job_title text, pronouns text, pronunciation text,
             linkedin text, twitter text, discord text, bluesky text, mastodon text, github text, orcid text);
@@ -136,8 +157,8 @@ fn account_export_preserves_populated_profile_fields_on_import_and_replay() {
             achievements_enabled boolean DEFAULT true NOT NULL);
         INSERT INTO user_preferences VALUES (41,2,false);
         INSERT INTO users VALUES
-            (41,'profile-a','Example A','active',0,false,NULL,NULL,'en',false),
-            (42,'profile-b','Example B','active',0,false,NULL,NULL,'en',false);
+            (41,'profile-a','Example A','active',0,false,NULL,NULL,'en',false,NULL),
+            (42,'profile-b','Example B','active',0,false,NULL,NULL,'en',false,1);
         INSERT INTO user_details VALUES
             (41,'Example bio','','','','',NULL,'Example pronunciation',
              'https://www.linkedin.com/in/synthetic-qa-fixture','@fixture','123456789012345678',
@@ -154,6 +175,8 @@ fn account_export_preserves_populated_profile_fields_on_import_and_replay() {
     assert_eq!(users[1]["profile"].get("pronouns"), Some(&Value::Null));
     assert_eq!(users[0]["profile"]["achievements_enabled"], json!(false));
     assert!(users[1]["profile"].get("achievements_enabled").is_none());
+    assert!(users[0]["profile"].get("appearance").is_none());
+    assert_eq!(users[1]["profile"]["appearance"]["layout"], "fluid");
     let fields = [
         ("pronunciation", "Example pronunciation"),
         (
@@ -185,6 +208,8 @@ fn account_export_preserves_populated_profile_fields_on_import_and_replay() {
         assert_eq!(stored[0]["bio"], "Example bio");
         assert_eq!(stored[0]["achievements_enabled"], json!(false));
         assert!(stored[1]["achievements_enabled"].is_null());
+        assert!(stored[0].get("appearance").is_none());
+        assert_eq!(stored[1]["appearance"]["layout"], "fluid");
         for (field, expected) in fields {
             assert_eq!(stored[0][field], expected, "{field}");
             assert!(stored[1][field].is_null(), "{field}");

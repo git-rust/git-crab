@@ -32,6 +32,7 @@ const SUPPORTED: &[&str] = &[
     "merge_request_approvals",
     "merge_request_links",
     "merge_request_notes",
+    "merge_request_state_events",
     "merge_requests",
     "milestones",
     "npm_packages",

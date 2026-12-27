@@ -1,5 +1,5 @@
-"""Source-only checks for the disposable CE merge request with a rewritten branch."""
-from datetime import datetime
+"""Compare rewritten same-project and fork merge requests on disposable CE."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -8,11 +8,13 @@ import tempfile
 from urllib.parse import quote
 
 from ce_lab import require, run
+import ce_review_control as control
 
 VERSIONS = Path(__file__).resolve().parents[1] / "tools/e8/forward-reviews.sql"
 SOURCE = "review-source"
 FILE = "review.txt"
 MESSAGES = ("First change", "Rewritten change")
+COMMENTS = ("Check the rewritten line", "Checked the rewritten line")
 CLOSURE = b"""
 SELECT json_build_object(
     'id',e.id,'merge_request_id',e.merge_request_id,'issue_id',e.issue_id,'user_id',e.user_id,
@@ -26,21 +28,41 @@ FROM resource_state_events e
 LEFT JOIN merge_request_metrics m ON m.merge_request_id=e.merge_request_id
 WHERE e.merge_request_id=:'review_id'::bigint ORDER BY e.id;
 """
+APPROVAL = b"""
+SELECT json_build_object(
+    'project_id',a.project_id,'merge_request_id',a.merge_request_id,'user_id',a.user_id,
+    'created_at',a.created_at::timestamptz,'patch_id_sha',encode(a.patch_id_sha,'hex'))
+FROM approvals a WHERE a.merge_request_id=:'review_id'::bigint;
+"""
 
 
-def milliseconds(value):
+def milliseconds(value, *, sql_utc=False):
     require(isinstance(value, str))
     date = datetime.fromisoformat(value)
+    if sql_utc and date.tzinfo is None:
+        date = date.replace(tzinfo=timezone.utc)
     require(date.tzinfo is not None)
     # Match CE REST precision while retaining the SQL timestamps for import.
     return date.replace(microsecond=date.microsecond // 1000 * 1000)
 
 
 def check_denied(paths, status):
-    # MR, event list, version list and two distinct detail endpoints.
-    require(len(set(paths)) == len(paths) == 5)
+    # MR, events, versions, both version details, thread and optional approval.
+    require(len(set(paths)) == len(paths) and (len(paths) == 6 or
+            (len(paths) == 7 and paths[-1] == paths[0] + "/approvals")))
     for path in paths:
         require(status(path) in (401, 403, 404))
+
+
+def check_approval(row, vote, status, admin, reviewer):
+    latest = row["inline_diffs"][-1]
+    approved, = status["approved_by"]
+    require(vote["project_id"] == row["target_project_id"] and vote["merge_request_id"] == row["id"]
+            and vote["user_id"] == approved["user"]["id"] == admin
+            and vote["patch_id_sha"] and vote["patch_id_sha"] == latest["patch_id_sha"]
+            and status["approved"] is True and status["user_has_approved"] is reviewer)
+    require(milliseconds(latest["created_at"]) <= milliseconds(vote["created_at"])
+            == milliseconds(approved["approved_at"]))
 
 
 def push(git, checkout, base, index, previous=""):
@@ -55,9 +77,13 @@ def push(git, checkout, base, index, previous=""):
     return head
 
 
-def check_remaining_refs(branches, tags, target, base):
-    """The disposable fixture has only its unchanged default branch after deletion."""
-    require(isinstance(branches, list) and len(branches) == 1 and tags == [])
+def check_remaining_refs(branches, tags, target, base, *, retained=None):
+    """Only the separate positive control may have tags after branch deletion."""
+    require(isinstance(branches, list) and len(branches) == 1)
+    if retained is None:
+        require(tags == [])
+    else:
+        control.check_tags(tags, retained)
     require(branches[0]["name"] == target and branches[0]["commit"]["id"] == base)
 
 
@@ -94,12 +120,13 @@ def check_versions(row, versions, details, base, heads, author):
     require(versions[0]["patch_id_sha"] != versions[1]["patch_id_sha"])
 
 
-def check_closure(row, review, created, events, saved_events, project, actor, admin):
+def check_closure(row, review, created, events, saved_events, project, actor, admin, *, source=None):
     """The E8 export describes open MRs only. Verify a manual close separately."""
     for key in ("id", "iid", "source_project_id", "target_project_id", "source_branch", "target_branch", "title"):
         require(row[key] == review[key] == created[key])
     require(created["state"] == "opened" and review["state"] == "closed" and row["state_id"] == 2
-            and review["project_id"] == row["source_project_id"] == row["target_project_id"] == project
+            and created["project_id"] == review["project_id"] == row["target_project_id"] == project
+            and row["source_project_id"] == (project if source is None else source)
             and row["source_branch"] == SOURCE and row["source_branch"] != row["target_branch"]
             and created["author"]["id"] == review["author"]["id"] == row["author_id"] == actor
             and actor != admin and review["closed_by"]["id"] == admin)
@@ -128,22 +155,106 @@ def check_closure(row, review, created, events, saved_events, project, actor, ad
         require(saved[key] is None and event[key] is None)
 
 
-def capture(directory, private, owner, peer, sql, project, actor, admin):
+def line_position(base, head):
+    return dict(base_sha=base, start_sha=base, head_sha=head, position_type="text",
+                old_path=FILE, new_path=FILE, new_line=1)
+
+
+def resolve_line(owner, peer, path, base, head):
+    proposal = {"body": COMMENTS[0], "position": line_position(base, head)}
+    discussion = owner(path + "/discussions", "POST", proposal, 201)
+    require(re.fullmatch("[a-f0-9]{40}", discussion["id"]) and discussion["resolved"] is False)
+    first, = discussion["notes"]
+    endpoint = path + "/discussions/" + discussion["id"]
+    reply = peer(endpoint + "/notes", "POST", {"body": COMMENTS[1]}, 201)
+    require(0 < first["id"] < reply["id"])
+    resolved = owner(endpoint, "PUT", {"resolved": True})
+    require(resolved["id"] == discussion["id"] and resolved["resolved"] is True)
+    return endpoint, [first["id"], reply["id"]]
+
+
+def check_thread(row, thread, created, actor, admin):
+    """Match the two CE readers against the original thread and the SQL version."""
+    endpoint, ids = created
+    require(thread["id"] == endpoint.rsplit("/", 1)[1] and thread["individual_note"] is False
+            and thread["resolvable"] is True and thread["resolved"] is True)
+    latest = row["inline_diffs"][-1]
+    expected = line_position(latest["base_commit_sha"], latest["head_commit_sha"])
+    require(latest["start_commit_sha"] == expected["start_sha"])
+    previous = milliseconds(latest["created_at"])
+    for saved, note, number, author, body in zip(row["notes"], thread["notes"], ids,
+                                                 (admin, actor), COMMENTS, strict=True):
+        require(saved["id"] == note["id"] == number and saved["discussion_id"] == thread["id"]
+                and saved["project_id"] == note["project_id"] == row["target_project_id"]
+                and saved["noteable_id"] == note["noteable_id"] == row["id"] and note["noteable_iid"] == row["iid"]
+                and saved["noteable_type"] == note["noteable_type"] == "MergeRequest"
+                and saved["type"] == note["type"] == "DiffNote" and saved["system"] is note["system"] is False
+                and saved["author_id"] == note["author"]["id"] == author and saved["note"] == note["body"] == body
+                and note["resolvable"] is True and note["resolved"] is True
+                and saved["resolved_by_id"] == note["resolved_by"]["id"] == admin)
+        # CE leaves these two SQL flags nullable on ordinary, manually resolved notes.
+        require(saved["resolved_by_push"] is None or saved["resolved_by_push"] is False)
+        require((saved["confidential"] is None or saved["confidential"] is False)
+                and saved["internal"] is note["internal"] is note["confidential"] is False)
+        # Compare opaque CE position columns without loading Ruby YAML. REST
+        # supplies the structured coordinates checked against the rewritten diff.
+        position = saved.get("position")
+        require(isinstance(position, str) and position.strip() and position == saved.get("original_position"))
+        require(all(note["position"].get(key) == value for key, value in expected.items())
+                and note["position"].get("old_line") is None)
+        require(previous <= milliseconds(saved["created_at"]) == milliseconds(note["created_at"]))
+        previous = milliseconds(saved["created_at"])
+        # to_jsonb preserves the zone-less resolution timestamp. The SQL snapshot runs in UTC.
+        require(previous <= milliseconds(saved["resolved_at"], sql_utc=True) == milliseconds(note["resolved_at"])
+                <= milliseconds(saved["updated_at"]) == milliseconds(note["updated_at"]))
+
+
+def fork_source(peer, parent, base, wait_for):
+    """Fork only once. Wait for CE to copy the default branch before cloning it."""
+    created = peer(f"/projects/{parent['id']}/fork", "POST", {"visibility": "private"}, 201)
+    require(type(created["id"]) is int and created["id"] > 0 and created["id"] != parent["id"])
+    scope = f"/projects/{created['id']}"
+
+    def ready():
+        project = peer(scope)
+        require(project["id"] == created["id"] and project["visibility"] == "private"
+                and project["path_with_namespace"] == "rollbackpeer/source-second")
+        if project["import_status"] in ("scheduled", "started", "created", "deferred"):
+            return None
+        require(project["import_status"] in ("finished", "none"))
+        if project["empty_repo"]:
+            return None
+        require(project["forked_from_project"]["id"] == parent["id"]
+                and project["default_branch"] == parent["default_branch"])
+        branch = peer(scope + "/repository/branches/" + quote(project["default_branch"], safe=""))
+        require(branch["commit"]["id"] == base)
+        return project
+
+    return wait_for(ready, "private fork of the second project")
+
+
+def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork=False, retained=False):
     from ci_migration_drain import smoke, wait_for
 
     origin = private["FORGE_TEST_CE_URL"]
     require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", origin))
     scope = f"/projects/{project}"
+    require(not (fork and retained))
+    name = control.PROJECT if retained else ("source-second" if fork else "source-first")
     project_info = owner(scope)
     require(project_info["id"] == project and project_info["visibility"] == "private"
-            and project_info["path_with_namespace"] == "root/source-first")
+            and project_info["path_with_namespace"] == "root/" + name)
     target = project_info["default_branch"]
+    require(not retained or target == "main")
     branches = scope + "/repository/branches/"
     base = owner(branches + quote(target, safe=""))["commit"]["id"]
     require(re.fullmatch("[a-f0-9]{40}", base) and owner(scope + f"/members/{actor}")["access_level"] == 30)
     user = peer("/user")
     require(user["id"] == actor and user["username"] == "rollbackpeer")
     author = user["name"]
+    source = fork_source(peer, project_info, base, wait_for) if fork else project_info
+    source_path = f"/projects/{source['id']}"
+    source_branch = source_path + "/repository/branches/" + SOURCE
 
     with tempfile.TemporaryDirectory(dir=directory) as work:
         checkout = Path(work) / "clone"
@@ -153,16 +264,20 @@ def capture(directory, private, owner, peer, sql, project, actor, admin):
                    GIT_COMMITTER_EMAIL="rollbackpeer@example.invalid")
 
         def git(*args):
-            auth = smoke.auth("rollbackpeer", private["QA_PEER_TOKEN"]) if args[0] in ("clone", "push") else None
+            remote = args[0] in ("clone", "push", "fetch")
+            auth = smoke.auth("rollbackpeer", private["QA_PEER_TOKEN"]) if remote else None
             return smoke.git(env, "-c", "http.followRedirects=false", *args, credentials=auth,
                              cwd=checkout if args[0] != "clone" else work).stdout.decode().strip()
 
-        git("clone", origin + "/" + project_info["path_with_namespace"] + ".git", checkout)
+        git("clone", origin + "/" + source["path_with_namespace"] + ".git", checkout)
         require(git("rev-parse", "HEAD") == base)
         first = push(git, checkout, base, 0)
-        created = peer(scope + "/merge_requests", "POST", {
-            "title": "Rewritten proposal", "source_branch": SOURCE, "target_branch": target,
-        }, 201)
+        proposal = {"title": "Rewritten proposal", "source_branch": SOURCE, "target_branch": target}
+        if fork:
+            proposal["target_project_id"] = project
+        created = peer(source_path + "/merge_requests", "POST", proposal, 201)
+        require(created["source_project_id"] == source["id"] and created["target_project_id"] == project
+                and created["project_id"] == project)
         path = scope + f"/merge_requests/{created['iid']}"
         versions = path + "/versions"
 
@@ -176,10 +291,21 @@ def capture(directory, private, owner, peer, sql, project, actor, admin):
 
         initial, = wait_for(lambda: collected(1, first), "first CE version")
         initial_detail = owner(versions + f"/{initial['id']}")
+        if retained:
+            owner(scope + "/repository/tags", "POST", {"tag_name": control.TAGS[0], "ref": first}, 201)
         last = push(git, checkout, base, 1, first)
         listing = wait_for(lambda: collected(2, last), "rewritten CE version")
-        require(listing[1] == initial and owner(branches + SOURCE)["commit"]["id"] == last)
+        require(listing[1] == initial and peer(source_branch)["commit"]["id"] == last)
         heads = [first, last]
+        if retained:
+            owner(scope + "/repository/tags", "POST", {"tag_name": control.TAGS[1], "ref": last}, 201)
+            git("fetch", "origin", "--tags")
+            bundle = directory / "review.bundle"
+            refs = {"refs/heads/" + target: base}
+            refs.update({"refs/tags/" + tag: sha for tag, sha in zip(control.TAGS, heads, strict=True)})
+            git("bundle", "create", bundle, *refs)
+            bundled = git("bundle", "list-heads", bundle).splitlines()
+            require(sorted(bundled) == sorted(f"{sha} {ref}" for ref, sha in refs.items()))
         details = [owner(versions + f"/{item['id']}") for item in listing]
         require(details[1] == initial_detail)
         for head, version in zip(heads, reversed(details), strict=True):
@@ -188,22 +314,42 @@ def capture(directory, private, owner, peer, sql, project, actor, admin):
             require(parent == base and milliseconds(commit["authored_date"]) == milliseconds(authored)
                     and milliseconds(commit["committed_date"]) == milliseconds(committed))
 
+    thread = resolve_line(owner, peer, path, base, last)
+    if retained:
+        owner(path + "/approve", "POST", {"sha": last}, 201)
     require(owner(path, "PUT", {"state_event": "close"})["state"] == "closed")
-    owner(branches + SOURCE, "DELETE", expected=204)
-    owner(branches + SOURCE, expected=404, raw=True)
+    remove = peer if fork else owner
+    remove(source_branch, "DELETE", expected=204)
+    remove(source_branch, expected=404, raw=True)
+    if fork:
+        check_remaining_refs(peer(source_path + "/repository/branches?per_page=100"),
+                             peer(source_path + "/repository/tags?per_page=100"), target, base)
     require(owner(branches + quote(target, safe=""))["commit"]["id"] == base)
     check_remaining_refs(owner(scope + "/repository/branches?per_page=100"),
-                         owner(scope + "/repository/tags?per_page=100"), target, base)
+                         owner(scope + "/repository/tags?per_page=100"), target, base,
+                         retained=heads if retained else None)
     events = path + "/resource_state_events"
     wait_for(lambda: owner(events), "manual CE review closure")
     snapshot = run(*sql, "-v", f"project_id={project}", "-v", f"review_id={created['id']}",
                    data=b"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL TIME ZONE 'UTC';\n"
-                        + VERSIONS.read_bytes() + b"\n" + CLOSURE + b"COMMIT;\n")
-    row, event = map(json.loads, snapshot.splitlines())
-    require(row["target_branch"] == target)
+                        + VERSIONS.read_bytes() + b"\n" + CLOSURE + (APPROVAL if retained else b"") + b"COMMIT;\n")
+    row, event, *approvals = map(json.loads, snapshot.splitlines())
+    require(row["target_branch"] == target and len(approvals) == int(retained))
     endpoints = [versions + f"/{item['id']}" for item in listing]
+    paths = [path, events, versions, *endpoints, thread[0]]
+    if retained:
+        paths.append(path + "/approvals")
+        require(milliseconds(approvals[0]["created_at"]) <= milliseconds(event["latest_closed_at"]))
     for api in (owner, peer):
-        check_closure(row, api(path), created, api(events), [event], project, actor, admin)
+        check_closure(row, api(path), created, api(events), [event], project, actor, admin, source=source["id"])
+        discussion = api(thread[0])
+        check_thread(row, discussion, thread, actor, admin)
+        if retained:
+            check_approval(row, approvals[0], api(paths[-1]), admin, api is owner)
         require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
     check_versions(row, listing, details, base, heads, author)
-    return [path, events, versions, *endpoints]
+    if retained:
+        record = control.prepare(row, event, discussion)
+        record["approvals"] = approvals
+        (directory / "review.ndjson").write_text(json.dumps(record) + "\n")
+    return row["id"], row["iid"], paths

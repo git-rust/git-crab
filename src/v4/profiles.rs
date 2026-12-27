@@ -287,6 +287,22 @@ pub(super) async fn list(
     page.response(&app.origin, &uri, users, total as u64)
 }
 
+fn work_information(user: &Value, language: Option<&str>) -> Value {
+    let present = |field: &str| user[field].as_str().filter(|v| !v.trim().is_empty());
+    match (present("job_title"), present("organization")) {
+        (Some(title), Some(company)) => {
+            let joiner = if language == Some("ru") {
+                " в "
+            } else {
+                " at "
+            };
+            Value::String(format!("{title}{joiner}{company}"))
+        }
+        (Some(text), None) | (None, Some(text)) => Value::String(text.to_owned()),
+        (None, None) => Value::Null,
+    }
+}
+
 fn local_time(timezone: Option<&str>, now: DateTime<Utc>) -> Option<String> {
     let name = timezone.filter(|name| !name.trim().is_empty())?;
     let zone = super::pipeline_schedules::parse_timezone(name).unwrap_or(chrono_tz::UTC);
@@ -438,13 +454,16 @@ pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebRe
     user["local_time"] = json!(local_time(profile.timezone.as_deref(), Utc::now()));
     profile.fill_entity(&mut user, true);
     user["theme_id"] = json!(profile.appearance.unwrap_or_default().theme_id());
-    Ok(profile_response(user))
+    Ok(profile_response(
+        user,
+        profile.preferred_language.as_deref(),
+    ))
 }
 
 // CE user_details defaults these fields to empty strings. A missing profile
 // omits keys and a partial profile can set them to null. Only full reads
 // apply the defaults, leaving stored data, directory entries and writes alone.
-fn profile_response(mut user: Value) -> Json<Value> {
+fn profile_response(mut user: Value, viewer_language: Option<&str>) -> Json<Value> {
     for field in [
         "github",
         "linkedin",
@@ -460,6 +479,7 @@ fn profile_response(mut user: Value) -> Json<Value> {
             user[field] = json!("");
         }
     }
+    user["work_information"] = work_information(&user, viewer_language);
     Json(user)
 }
 
@@ -480,6 +500,7 @@ struct VisibleAccount {
 
 #[derive(FromRow)]
 struct ProfileRead {
+    viewer_language: Option<String>,
     #[sqlx(flatten)]
     account: VisibleAccount,
     created_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -492,7 +513,8 @@ pub(super) async fn get(
 ) -> WebResult<Json<Value>> {
     let viewer = identify_v4(&app.db, &headers).await?;
     let profile: ProfileRead = sqlx::query_as(&format!(
-        "SELECT u.username,coalesce(u.display_name,u.username) AS name,
+        "SELECT me.profile_details->>'preferred_language' AS viewer_language,
+         u.username,coalesce(u.display_name,u.username) AS name,
          CASE WHEN me.instance_admin OR me.api_id=u.api_id OR (
              u.primary_email IS NOT NULL AND u.primary_email_verified_at IS NOT NULL
              AND NOT u.blocked AND NOT coalesce((u.profile_details->>'private_profile')::boolean,false)
@@ -513,7 +535,7 @@ pub(super) async fn get(
         user["created_at"] =
             Value::String(created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     }
-    Ok(profile_response(user))
+    Ok(profile_response(user, profile.viewer_language.as_deref()))
 }
 
 pub(super) async fn admin_account(

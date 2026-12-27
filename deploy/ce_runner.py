@@ -20,6 +20,7 @@ from ce_lab import VERSION, disposable, require, run
 from ce_package_import import api, request
 import ce_ci_history as history
 import runner_gate as gate
+import runner_receiver
 
 TAG = gate.TAG
 STATUSES = {"producer": "success", "consumer": "success", "untagged": "canceled"}
@@ -57,15 +58,35 @@ class Hook:
     origin: str
     token: str = field(repr=False)
     deliveries: int = 0
+    observed: tuple[int, str] | None = field(default=None, repr=False)
+
+    def observe(self, base, owner, project, hook_id, before, sha):
+        from ci_migration_drain import wait_for
+
+        # CE persists the event asynchronously. Read the unfiltered journal
+        # so a failed attempt cannot disappear behind a successful response.
+        require(type(hook_id) is int and hook_id > 0)
+        path = f"/api/v4/projects/{project}/hooks/{hook_id}/events"
+        rows = wait_for(lambda: api(base, owner, path), "push event", timeout=30)
+        require(isinstance(rows, list) and len(rows) == 1)
+        event = rows[0]
+        require(type(event["id"]) is int and event["id"] > 0 and event["response_status"] == "200"
+                and event["url"] == self.origin + "/hooks" and event["trigger"] == "push_hooks"
+                and runner_receiver.matching_push(event["request_data"], project, before, sha)
+                and isinstance(event["request_headers"], dict))
+        key = runner_receiver.delivery_digest(event["request_headers"])
+        require(key is not None and self.observed in (None, (event["id"], key)))
+        self.observed = (event["id"], key)
+        return event["id"]
 
     def finish(self, response):
         results = json.loads(response)
-        require(isinstance(results, list) and len(results) == 1 and results[0] is True)
+        require(self.observed is not None and results == [self.observed[1]])
         self.deliveries = len(results)
 
 
 @contextmanager
-def receiver(project, sha, identity, ce=None):
+def receiver(project, before, sha, identity, ce=None):
     token = secrets.token_hex(24)
     if ce:
         require(re.fullmatch("[a-f0-9]{64}", ce))
@@ -80,7 +101,7 @@ def receiver(project, sha, identity, ce=None):
         with subprocess.Popen(command, env=None if ce else {"PATH": os.environ["PATH"]},
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
             try:
-                child.stdin.write(json.dumps([project, sha, token]).encode() + b"\n")
+                child.stdin.write(json.dumps([project, before, sha, token]).encode() + b"\n")
                 child.stdin.flush()
                 require(select([child.stdout], [], [], 30)[0])
                 port = int(child.stdout.readline(10))
@@ -130,7 +151,8 @@ def register(base, owner, project, tag=TAG):
         "tag_list": [tag], "run_untagged": False}, 201)
     route = f"/api/v4/runners/{runner['id']}"
     details = api(base, owner, route)
-    require(details["runner_type"] == "project_type" and details["access_level"] == "ref_protected"
+    require(details["id"] == runner["id"] and details["paused"] is False
+            and details["runner_type"] == "project_type" and details["access_level"] == "ref_protected"
             and details["run_untagged"] is False and details["tag_list"] == [tag])
     listed = api(base, owner, f"/api/v4/projects/{project}/runners")
     require(sum(row["id"] == runner["id"] for row in listed) == 1)
@@ -154,11 +176,27 @@ def verify_credential(base, runner, expected=200):
     require(status == expected and (status != 200 or json.loads(data)["id"] == runner["id"]))
 
 
-def idle(base, runner):
+def idle(base, runner, *, ce_owner=None):
     body = {"token": runner["token"], "system_id": "s_abcdef123456",
             "info": {"name": "gitlab-runner", "version": "19.6.0", "executor": "shell",
                      "platform": "linux", "architecture": "amd64"}}
-    require(coordinator(base, gate.ASSIGN, body)[0] == 204)
+
+    def check():
+        status = coordinator(base, gate.ASSIGN, body)[0]
+        if status == 409 and ce_owner:
+            return False
+        require(status == 204)
+        return True
+
+    if not check():
+        from ci_migration_drain import wait_for
+
+        # CE can report a queue conflict without assigning a job. A paused
+        # runner also gets 204, so recheck its state after the successful poll.
+        wait_for(check, "idle CE runner", timeout=30)
+        details = api(base, ce_owner, f"/api/v4/runners/{runner['id']}")
+        require(details["id"] == runner["id"] and details["paused"] is False
+                and details["job_execution_status"] == "idle")
 
 
 def queued(rows):
@@ -174,7 +212,7 @@ def queued(rows):
     return jobs
 
 
-def evidence(base, owner, peer, state):
+def evidence(base, owner, peer, state, *, converted):
     scope, sha, pipeline, jobs, runner, old, mask, archive, traces = state
     verify_credential(base, old, 403)
     row, = api(base, owner, scope + "/pipelines?sha=" + sha)
@@ -196,7 +234,13 @@ def evidence(base, owner, peer, state):
 
     for row in rows:
         check_job(row, row["name"])
+    # A missing or expired credential cannot establish a non-member's access.
+    status, profile = request(base, peer, "/api/v4/user")
+    require(status == 200 and json.loads(profile)["username"] == ("reader" if converted else "rollbackpeer"))
     require(request(base, peer, path)[0] == 404)
+    canceled = scope + f"/jobs/{jobs['untagged']}"
+    check_job(api(base, owner, canceled), "untagged")
+    require(request(base, peer, canceled)[0] == 404)
     result = {"pipeline_id": pipeline, "job_ids": jobs, "statuses": statuses}
     for job, marker in (("producer", "produced-"), ("consumer", "consumed-")):
         path = scope + f"/jobs/{jobs[job]}"
@@ -248,7 +292,8 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
         {"key": "LAB_MASK", "value": mask, "masked": True, "raw": True, "protected": True}, 201)
     old_route, old = register(base, owner, project)
     verify_credential(base, old)
-    idle(base, old)
+    ce_owner = owner if phase == "ce" else None
+    idle(base, old, ce_owner=ce_owner)
     require(api(base, owner, old_route, "PUT", {"paused": True})["paused"] is True)
     smoke.git(env, "-c", "http.followRedirects=false", "push", base + gate.REPO, "HEAD:refs/heads/main",
               cwd=directory / "proof", credentials=smoke.auth("root", owner))
@@ -263,10 +308,10 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
     verify_credential(base, old, 403)
     other = api(base, owner, "/api/v4/projects", "POST", {"name": "unrelated", "visibility": "private"}, 201)
     unrelated, wrong = register(base, owner, other["id"])
-    idle(base, wrong)
+    idle(base, wrong, ce_owner=ce_owner)
     api(base, owner, unrelated, "DELETE", expected=204)
     mismatch, wrong_tag = register(base, owner, project, tag="other-tag")
-    idle(base, wrong_tag)
+    idle(base, wrong_tag, ce_owner=ce_owner)
     api(base, owner, mismatch, "DELETE", expected=204)
     route, runner = register(base, owner, project)
     require(runner["id"] != old["id"])
@@ -286,13 +331,13 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
         require(policy.artifact)
         pending = scope + f"/jobs/{jobs['untagged']}"
         wait_for(lambda: api(base, owner, pending)["status"] == "pending", "untagged job")
-        idle(base, runner)
+        idle(base, runner, ce_owner=ce_owner)
         api(base, owner, pending + "/cancel", "POST", expected=201)
         wait_for(lambda: api(base, owner, pending)["status"] == "canceled", "canceled job")
         wait_for(lambda: api(base, owner, scope + f"/pipelines/{pipeline['id']}")["status"] == "canceled",
                  "canceled pipeline")
         state = scope, sha, pipeline["id"], jobs, runner, old, mask, policy.artifact, traces
-        return state, evidence(base, owner, peer, state), route, recovered
+        return state, evidence(base, owner, peer, state, converted=phase == "converted"), route, recovered
     except Exception:
         api(base, owner, route, "DELETE", expected=204)
         raise
@@ -328,9 +373,11 @@ def archive_evidence(base, owner, peer, source, archive, *, converted, live=None
     return result
 
 
-def inventory(env, *, pushed):
+def inventory(env, *, hook_id=None):
     # This database has one imported project and one unrelated empty runner scope.
     # Inspect the queues while the server is stopped, before changing subscriptions.
+    # Equal counts can hide a replaced push or webhook delivery. Keep their IDs
+    # private and bind the persisted event to the pipeline's actual push receipt.
     sql = """SELECT json_build_object(
         'imported', (SELECT count(*) FROM ci_pipelines WHERE imported_history),
         'live', (SELECT count(*) FROM ci_pipelines WHERE NOT imported_history),
@@ -340,18 +387,33 @@ def inventory(env, *, pushed):
         'accepted', (SELECT count(*) FROM project_webhook_events
             WHERE response_status='200' AND request_data->>'object_kind'='push'
               AND request_data->>'after'=(SELECT sha FROM ci_pipelines WHERE NOT imported_history)),
+        'records', (SELECT json_build_array(p.id,h.id,e.id)
+            FROM push_events p JOIN ci_pipelines c ON c.push_receipt=p.receipt AND c.project_id=p.project_id
+            JOIN project_webhooks h ON h.project_id=p.project_id
+            JOIN project_webhook_events e ON e.hook_id=h.id
+            WHERE NOT c.imported_history AND p.branch='main' AND c.branch=p.branch
+              AND p.old_oid=c.before_sha AND p.new_oid=c.sha
+              AND e.request_data->>'before'=p.old_oid AND e.request_data->>'after'=p.new_oid
+              AND e.request_data->>'ref'='refs/heads/main'),
         'queued', (SELECT count(*) FROM pipeline_webhook_deliveries) +
                   (SELECT count(*) FROM system_webhook_deliveries) +
                   (SELECT count(*) FROM integration_deliveries)
     )"""
     totals = json.loads(run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1", "-c", sql, env=env))
-    count = int(pushed)
+    records = totals.pop("records")
+    count = int(hook_id is not None)
     require(totals == {"imported": 1, "live": count, "jobs": 1 + count * len(STATUSES),
-                       "pushes": count, "events": count, "accepted": count, "queued": 0})
-    return totals
+                       "pushes": count, "events": count, "accepted": count, "queued": 0}
+            and all(type(value) is int for value in totals.values()))
+    if hook_id is None:
+        require(records is None)
+    else:
+        require(type(hook_id) is int and isinstance(records, list) and len(records) == 3 and records[1] == hook_id
+                and all(type(value) is int and value > 0 for value in records))
+    return totals, records
 
 
-def converted(directory, env, identity, source, archive, sha, archived, old_ce_runner):
+def converted(directory, env, identity, source, archive, sha, archived, ce_runners):
     from run import smoke
 
     project = source["project_id"]
@@ -361,7 +423,7 @@ def converted(directory, env, identity, source, archive, sha, archived, old_ce_r
     def cli(*args):
         return smoke.run(BINARY, *args, env=env).stdout
 
-    with smoke.cluster(root, env) as dsn, receiver(project, sha, identity) as hook:
+    with smoke.cluster(root, env) as dsn, receiver(project, source["sha"], sha, identity) as hook:
         env.update(DATABASE_URL=dsn, FORGE_WEBHOOK_LOCAL_ORIGINS=hook.origin)
         owner, peer = [cli("create-user", name).decode().strip() for name in ("root", "reader")]
         mapping = directory / "runner.tsv"
@@ -378,28 +440,33 @@ def converted(directory, env, identity, source, archive, sha, archived, old_ce_r
         with smoke.application(root, env, binary=BINARY) as base:
             hook_id = subscribe(base, owner, project, hook, include_history=True)
         history.receipt(source, json.loads(cli(*command)), "imported")
-        inventory(env, pushed=False)
+        inventory(env)
         stage("converted.history", 1)
         with smoke.application(root, env, binary=BINARY) as base:
-            verify_credential(base, old_ce_runner, 403)
+            for runner in ce_runners:
+                verify_credential(base, runner, 403)
             require(archive_evidence(base, owner, peer, source, archive, converted=True) == archived)
             subscribe(base, owner, project, hook, include_history=False, existing=hook_id)
             state, before, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "converted")
+            event_id = hook.observe(base, owner, project, hook_id, source["sha"], sha)
             subscribe(base, owner, project, hook, include_history=True, existing=hook_id)
             require(archive_evidence(base, owner, peer, source, archive, converted=True, live=before) == archived)
-        totals = inventory(env, pushed=True)
+        snapshot = inventory(env, hook_id=hook_id)
+        require(snapshot[1][2] == event_id)
         history.receipt(source, json.loads(cli(*command)), "matched")
-        require(inventory(env, pushed=True) == totals)
+        require(inventory(env, hook_id=hook_id) == snapshot)
         stage("converted.history-replay", 1)
         with smoke.application(root, env, binary=BINARY) as base:
-            verify_credential(base, old_ce_runner, 403)
-            require(evidence(base, owner, peer, state) == before)
+            for runner in ce_runners:
+                verify_credential(base, runner, 403)
+            require(evidence(base, owner, peer, state, converted=True) == before)
             require(archive_evidence(base, owner, peer, source, archive, converted=True, live=before) == archived)
             idle(base, state[4])
             api(base, owner, route, "DELETE", expected=204)
+            hook.observe(base, owner, project, hook_id, source["sha"], sha)
             stage("restarted.verified-jobs", len(state[3]))
-        require(inventory(env, pushed=True) == totals)
-    return before | {"deliveries": hook.deliveries, "trace_recovered": recovered}, totals
+        require(inventory(env, hook_id=hook_id) == snapshot)
+    return before | {"deliveries": hook.deliveries, "trace_recovered": recovered}, snapshot[0]
 
 
 def live_totals(ce, target):
@@ -475,19 +542,28 @@ def paired(directory, identity):
         peer = private["QA_PEER_TOKEN"]
         source, archive_id, archive = history.capture(directory, private, cid, env)
         (directory / "files" / f"{archive_id}.bin").write_bytes(archive)
+        stage("ce.history-captured", 1)
         project = source["project_id"]
         archived = archive_evidence(base, owner, peer, source, archive, converted=False)
+        stage("ce.archive-verified", 1)
         sha = seed(directory, env, base, owner, source)
-        with receiver(project, sha, identity, cid) as hook:
+        stage("ce.commit-prepared", 1)
+        with receiver(project, source["sha"], sha, identity, cid) as hook:
+            stage("ce.receiver-listening", 1)
             allow_receiver(cid, hook.origin)
-            subscribe(base, owner, project, hook, include_history=False)
+            stage("ce.receiver-allowed", 1)
+            hook_id = subscribe(base, owner, project, hook, include_history=False)
+            stage("ce.push-subscribed", 1)
             state, ce, route, recovered = push(directory, env, base, owner, peer, identity, project, sha, "ce")
-            old_ce_runner = state[5]
+            # Check the worker that ran both jobs as well as the drained registration.
+            worker, drained = state[4:6]
             require(archive_evidence(base, owner, peer, source, archive, converted=False, live=ce) == archived)
             api(base, owner, route, "DELETE", expected=204)
+            verify_credential(base, worker, 403)
+            hook.observe(base, owner, project, hook_id, source["sha"], sha)
     ce.update(deliveries=hook.deliveries, trace_recovered=recovered)
     stage("ce.delivery", ce["deliveries"])
-    target, totals = converted(directory, env, identity, source, archive, sha, archived, old_ce_runner)
+    target, totals = converted(directory, env, identity, source, archive, sha, archived, (worker, drained))
     stage("converted.delivery", target["deliveries"])
     return ce, target, sha, archived, totals
 
