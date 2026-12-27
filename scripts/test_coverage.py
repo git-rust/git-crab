@@ -1,3 +1,4 @@
+import json
 import tempfile
 import tomllib
 import unittest
@@ -89,6 +90,32 @@ class CoverageTest(unittest.TestCase):
                     coverage.child_hits(files | {path: {min(files[path]): 0, min(files[path]) + 1: 1}})
                 with self.assertRaisesRegex(ValueError, path):
                     coverage.child_hits({k: v for k, v in files.items() if k != path})
+
+    def test_merge_requires_profiles_and_exact_test_inventory(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(coverage, "finish") as finish:
+            root = Path(work)
+            (root / "objects.json").write_text(json.dumps({
+                "expected": ["a", "b"], "summary": [], "start": 0,
+                "production": ["0"], "tests": ["1"],
+            }))
+            for index in range(2):
+                folder = root / "profiles" / f"postgres-{index}"
+                folder.mkdir(parents=True)
+                (folder / "passed").write_text("a\n")
+                # LLVM can generate the same filename on separate runners.
+                (folder / "shared.profraw").write_bytes(b"test")
+
+            with self.assertRaisesRegex(ValueError, "exactly once"):
+                coverage.merge_shards(root, root / "report", 2)
+            (folder / "passed").write_text("b\n")
+            (folder / "shared.profraw").write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "shard 1"):
+                coverage.merge_shards(root, root / "report", 2)
+            finish.assert_not_called()
+            (folder / "shared.profraw").write_bytes(b"test")
+            coverage.merge_shards(root, root / "report", 2)
+            finish.assert_called_once_with(root, root / "report", {str(root / "0")}, {str(root / "1")},
+                                           ["- PostgreSQL passed 2 across 2 shards"], 0)
 
     def test_no_production_files(self):
         with self.assertRaises(ValueError):
