@@ -722,7 +722,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(filtered[0]["iid"], 21);
     assert_eq!(filtered[0]["sha"], sha);
     let variable_api = format!("{project}/pipelines/{child_id}/variables");
-    assert_eq!(json_get(base, &variable_api, &owner), variables);
+    assert!(json_get(base, &variable_api, &owner) == variables);
     assert_eq!(request(base, &variable_api, &["-H", &reporter_auth]).0, 403);
     assert_eq!(request(base, &variable_api, &["-H", &outsider]).0, 404);
     let bridge_api = format!("{project}/pipelines/{root_id}/bridges");
@@ -1089,7 +1089,11 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         assert!(downloaded == live_trace);
         download(base, &url, &outsider, 404);
         let path = format!("{project}/pipelines/81");
-        assert!(json_get(base, &format!("{path}/variables"), &owner) == variables);
+        let historical = format!("{path}/variables");
+        assert!(json_get(base, &historical, &owner) == variables);
+        assert_eq!(request(base, &historical, &["-H", &reporter_auth]).0, 403);
+        assert_eq!(request(base, &historical, &["-H", &outsider]).0, 404);
+        assert!(json_get(base, &schedule_api, &owner)["active"] == false);
         let run = json_get(base, &path, &reporter_auth);
         assert_eq!(run["iid"], 41);
         assert_eq!(run["tag"], true);
@@ -1125,14 +1129,27 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             assert_eq!(request(base, &url, &["-H", &owner, "-X", "POST"]).0, 403);
         }
     };
-    let count = "SELECT (SELECT count(*) FROM ci_jobs WHERE pipeline_id=81),
-        (SELECT count(*) FROM pipeline_webhook_deliveries),
-        (SELECT count(*) FROM integration_deliveries)";
-    assert_eq!(sql(count), "1|0|0");
+    let idle = |db: &Postgres| {
+        // The API, push, schedule, parent and tag remain. The child was deleted.
+        // Scope the count to the imported project, excluding the external status fixture.
+        let statement = "SELECT count(DISTINCT p.id),count(j.id),
+            bool_and(p.imported_history AND p.status='success' AND j.id IS NOT NULL AND j.status='success'),
+            (SELECT count(*) FROM pipeline_webhook_deliveries),
+            (SELECT count(*) FROM integration_deliveries),
+            (SELECT count(*) FROM system_webhook_deliveries),
+            (SELECT count(*) FROM delivery_effects)
+            FROM ci_pipelines p JOIN projects r ON r.id=p.project_id
+            LEFT JOIN ci_jobs j ON j.pipeline_id=p.id WHERE r.api_id=93";
+        assert_eq!(
+            checked(Command::new("psql").args(["-XAt", "-d", db.dsn.as_str(), "-c", statement])),
+            b"5|5|t|0|0|0|0\n"
+        );
+    };
+    idle(&db);
     let (app, base) = serve_with_hooks();
     observe(&base, &db);
     drop(app);
-    assert_eq!(sql(count), "1|0|0");
+    idle(&db);
     let snapshot = root.join("backup");
     checked(
         db.forge()
@@ -1152,8 +1169,28 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             .arg("--repos")
             .arg(fresh.join("repos")),
     );
-    let (_app, base) = serve(restored.forge(), &fresh);
+    idle(&restored);
+    let (app, base) = serve(restored.forge(), &fresh);
     observe(&base, &restored);
+
+    let runner = post(
+        &base,
+        "/api/v4/user/runners",
+        json!({"runner_type":"project_type","project_id":93,"run_untagged":true}),
+    );
+    // Inspect the coordinator response without executing the job or logging its credentials.
+    let mut input = tempfile::NamedTempFile::new().unwrap();
+    serde_json::to_writer(
+        &mut input,
+        &json!({"token":runner["token"],"system_id":"s_abcdef123456","info":{
+            "name":"gitlab-runner","version":"19.6.0","platform":"linux","architecture":"amd64"
+        }}),
+    )
+    .unwrap();
+    let body_file = format!("@{}", input.path().display());
+    let claim = || request(&base, "/api/v4/jobs/request", &["--json", &body_file]);
+    assert_eq!(claim().0, 204);
+    idle(&restored);
 
     // Only now request new work in the same project, at the same commit as the tag.
     let pipeline = post(
@@ -1170,23 +1207,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     );
     assert_eq!(jobs.as_array().unwrap().len(), 1);
     assert_eq!(jobs[0]["name"], "fresh");
-    let runner = post(
-        &base,
-        "/api/v4/user/runners",
-        json!({"runner_type":"project_type","project_id":93,"run_untagged":true}),
-    );
-    // Inspect the coordinator response without executing the job or logging its credentials.
-    let mut input = tempfile::NamedTempFile::new().unwrap();
-    serde_json::to_writer(
-        &mut input,
-        &json!({"token":runner["token"],"system_id":"s_abcdef123456","info":{
-            "name":"gitlab-runner","version":"19.6.0","platform":"linux","architecture":"amd64"
-        }}),
-    )
-    .unwrap();
-    let body_file = format!("@{}", input.path().display());
     let job: Value = wait_for(10, "a new CI job", || {
-        let (status, body) = request(&base, "/api/v4/jobs/request", &["--json", &body_file]);
+        let (status, body) = claim();
         if status == 204 {
             return None;
         }
@@ -1194,6 +1216,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         Some(serde_json::from_str(&body).unwrap())
     });
     assert_eq!(job["id"], jobs[0]["id"]);
+    assert_eq!(job["job_info"]["pipeline_id"], pipeline["id"]);
+    assert_eq!(job["git_info"]["sha"], before);
     let vars = job["variables"].as_array().unwrap();
     assert!(
         vars.iter()
@@ -1204,4 +1228,33 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             .iter()
             .any(|v| v["key"] == "HISTORY_TEST" || v["value"] == value)
     );
+    let check_history_absent = |text: &str| {
+        assert!(!text.contains("HISTORY_TEST") && !text.contains(value));
+    };
+    check_history_absent(&job.to_string());
+
+    // Write one synthetic line via the runner protocol. No script runs.
+    let id = job["id"].as_i64().unwrap();
+    let mut auth = tempfile::NamedTempFile::new().unwrap();
+    writeln!(auth, "JOB-TOKEN: {}", job["token"].as_str().unwrap()).unwrap();
+    let (code, _) = request(
+        &base,
+        &format!("/api/v4/jobs/{id}/trace"),
+        &[
+            "-X",
+            "PATCH",
+            "-H",
+            &header(&auth),
+            "-H",
+            "Content-Range: 0-4",
+            "--data-binary",
+            "fresh",
+        ],
+    );
+    assert_eq!(code, 202);
+    let trace = format!("{project}/jobs/{id}/trace");
+    assert!(download(&base, &trace, &reporter_auth, 200) == b"fresh");
+    download(&base, &trace, &outsider, 404);
+    drop(app);
+    check_history_absent(&fs::read_to_string(fresh.join("app.log")).unwrap());
 }
