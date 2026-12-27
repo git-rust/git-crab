@@ -61,23 +61,39 @@ class Access(unittest.TestCase):
                 with self.subTest(phase=phase, actor=actor), self.assertRaises(ValueError):
                     self.observe_clients(changed_user=(phase, actor))
 
-    def test_lost_grant_needs_project_denial_instead_of_failed_authentication(self):
-        cases = (("reporter", "transferred_project"), ("guest", "expired_grant"))
+    def test_active_rest_credentials_need_denial_instead_of_failed_authentication(self):
+        cases = (
+            ("reporter", "transferred_project"), ("guest", "expired_grant"),
+            ("developer", "removed_write"), ("developer", "membership_replay"), ("developer", "scoped_write"),
+            ("outsider", "project"), ("outsider", "confidential_issue"), ("outsider", "internal_note"),
+            ("guest", "confidential_issue"), ("guest", "internal_note"),
+        )
         for phase, (actor, action) in product(lab.PHASES, cases):
             docs = examples()
             row, = [r for r in docs[phase]["observations"]
-                    if r["actor"] == actor and r["action"] == action]
+                    if r["transport"] == "rest" and r["actor"] == actor and r["action"] == action]
             for status in (403, 404):
                 row["status"] = status
                 self.assertTrue(lab.review(docs)["candidate_passed"])
             row["status"] = 401
-            with self.subTest(phase=phase, actor=actor):
+            with self.subTest(phase=phase, actor=actor, action=action):
                 self.assertEqual(lab.CONTRACT["compare"](docs)["blockers"],
                                  [[phase, actor, "rest", action, "inconclusive_response"]])
-            row.update(status=200, actual="allow", effect="visible", representation="object")
+            write = action in lab.CONTRACT["WRITES"]
+            row.update(status=201 if write else 200, actual="allow", effect="persisted" if write else "visible",
+                       representation="object")
             with self.assertRaises(lab.AccessMismatch) as error:
                 lab.review(docs)
             self.assertEqual(error.exception.args[0]["extra_permissions"], 1)
+
+    def test_anonymous_blocked_and_revoked_rest_credentials_can_return_401(self):
+        docs = examples()
+        for doc in docs.values():
+            for row in doc["observations"]:
+                if row["transport"] == "rest" and (row["actor"] in ("anonymous", "blocked")
+                                                    or row["action"] == "revoked_token"):
+                    row["status"] = 401
+        self.assertTrue(lab.review(docs)["candidate_passed"])
 
     def observe_clients(self, returned_grant=None, changed_user=None):
         actors = {name: name for name in lab.ACTORS[1:]} | {"anonymous": None}

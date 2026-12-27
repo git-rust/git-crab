@@ -98,12 +98,13 @@ def checked_row(row, phase, case, allow):
         # The recorder checks the protection message before reporting a 400 denial.
         valid = ((status, form) == (201, "object") if allow
                  else status in (400, 403) and form == "denied")
-    elif action in ("transferred_project", "expired_grant") and not allow:
-        # A 401 cannot establish that an authenticated user lost a grant.
-        valid = status in (403, 404) and form == "denied"
     elif allow:
         valid = ((status == 200 and form == VISIBLE_FORM[transport]) or
                  (action in WRITES and (status, form) in ((201, "object"), (204, "empty"))))
+    elif transport == "rest":
+        # A 401 cannot prove a permission denial for an active credential.
+        may_fail_authentication = actor in ("anonymous", "blocked") or action == "revoked_token"
+        valid = form == "denied" and (status in (403, 404) or (status == 401 and may_fail_authentication))
     else:
         valid = ((status in (401, 403, 404) and form == "denied") or
                  (transport == "graphql" and status == 200 and form == "masked") or
