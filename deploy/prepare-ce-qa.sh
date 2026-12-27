@@ -75,17 +75,20 @@ if [[ $installed_bundler != "$bundler" ]]; then
     exit 1
 fi
 [[ -z $(git status --porcelain --untracked-files=no) ]]
-# Bind the selected preinstalled driver to this profile. An explicit service
-# path keeps Selenium Manager out of discovery and prevents driver downloads.
+# Record the verified driver for this profile. Only Firefox sets a service path.
 path=$(type -P "$driver" || true)
 if [[ -z $path && $directory == /* ]]; then path=$directory/$driver; fi
 [[ $path == /* && -f $path && -x $path ]]
 ln -s "$path" "$root/$driver"
 if [[ $browser == chrome ]]; then
+    # Keep ChromeDriver on PATH for Selenium Manager in offline mode.
+    if ! command -v chromedriver >/dev/null; then
+        ln -s "$path" "$root/ruby/bin/chromedriver"
+    fi
     info=$(google-chrome --version 2>/dev/null)
     [[ $info =~ ^Google\ Chrome\ ([0-9]+(\.[0-9]+){3})[[:space:]]*$ ]]
     chrome=${BASH_REMATCH[1]}
-    info=$("$root/$driver" --version 2>/dev/null)
+    info=$(chromedriver --version 2>/dev/null)
     [[ $info =~ ^ChromeDriver\ ([0-9]+(\.[0-9]+){3})([[:space:]]|$) ]]
     version=${BASH_REMATCH[1]}
     [[ ${chrome%%.*} == "${version%%.*}" ]]

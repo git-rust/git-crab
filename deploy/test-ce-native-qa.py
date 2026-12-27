@@ -43,7 +43,7 @@ def results(state=None):
 
 
 def prepare(work, profile, *, ruby="3.4.10", bundler="4.0.19", installed=None,
-            browser=None, missing=None, override=None):
+            browser=None, missing=None, override=None, chrome_fallback=False):
     root = Path(work)
     for command in ("dirname", "mkdir", "awk", "grep", "cut", "ln"):
         (root / command).symlink_to(shutil.which(command))
@@ -63,7 +63,7 @@ def prepare(work, profile, *, ruby="3.4.10", bundler="4.0.19", installed=None,
         # Simulate the build and clients. The bad archive case uses the real checksum tool.
         commands.update({
             "sha256sum": 'if [[ $1 == --check ]]; then read -r digest file; else [[ $1 == Gemfile.lock ]]; fi',
-            "npm": "true", "ruby": "echo 3.4.10", "make": "true", "gem": "true",
+            "npm": "true", "ruby": "echo 3.4.10", "make": "mkdir -p ../ruby/bin", "gem": "true",
             "bundle": """case "$*" in
                 "_4.0.19_ install --jobs 3 --retry 2") [[ $BUNDLE_FROZEN == true ]] ;;
                 check) echo checked > "$RUNNER_TEMP/checked" ;;
@@ -94,6 +94,11 @@ def prepare(work, profile, *, ruby="3.4.10", bundler="4.0.19", installed=None,
            "GITHUB_EVENT_NAME": "workflow_dispatch", "RUBY": ruby, "BUNDLER": bundler}
     if browser is not None:
         env["QA_BROWSER"] = browser
+    if chrome_fallback:
+        directory = root / "drivers"
+        directory.mkdir()
+        (root / "chromedriver").rename(directory / "chromedriver")
+        env["CHROMEWEBDRIVER"] = str(directory)
     env["ACTUAL_BUNDLER"] = installed or ""
     return subprocess.run(["/bin/bash", script, profile], env=env, capture_output=True, text=True)
 
@@ -117,8 +122,12 @@ class BrowserReset(unittest.TestCase):
                     bundle.parent.mkdir(parents=True)
                     bundle.write_text(f"""#!/bin/bash
 set -eu
-key=SE_{driver.upper()}
-[[ $QA_BROWSER == "{browser}" && ${{!key}} == "{root}/{driver}" ]]
+[[ $QA_BROWSER == "{browser}" && ! -v SE_CHROMEDRIVER && ! -v SE_MANAGER_PATH ]]
+if [[ $QA_BROWSER == firefox ]]; then
+    [[ $SE_GECKODRIVER == "{root}/geckodriver" ]]
+else
+    [[ ! -v SE_GECKODRIVER ]]
+fi
 [[ $PWD == "{qa}" && $BUNDLE_GEMFILE == "$PWD/Gemfile" && $BUNDLE_PATH == "{root}/gems" ]]
 [[ $BUNDLE_FROZEN == true && $SE_OFFLINE == true && $SE_AVOID_STATS == true && $WEBDRIVER_HEADLESS == true ]]
 [[ $HOME == "$TMPDIR" && -d $HOME && -z ${{QA_TOKEN:-}}${{QA_REMOTE_GRID:-}}${{CI:-}} ]]
@@ -131,12 +140,27 @@ exit {status}
 """)
                     bundle.chmod(0o700)
                     env = dict(PATH=os.environ["PATH"], RUNNER_TEMP=work, QA_TOKEN="never-export",
-                               QA_BROWSER=browser, QA_REMOTE_GRID="never-export", CI="true")
+                               QA_BROWSER=browser, QA_REMOTE_GRID="never-export", CI="true",
+                               SE_CHROMEDRIVER="never-export", SE_GECKODRIVER="never-export", SE_MANAGER_PATH="never-export")
                     result = subprocess.run(["bash", probe, profile], env=env, capture_output=True, text=True)
                     self.assertEqual(result.stdout, f"Checking Capybara reset with {browser}\nCapybara reset: {expected}\n")
                     self.assertEqual(result.stderr, "")
                     self.assertEqual(result.returncode, int(expected != "passed"))
                     self.assertFalse(Path((root / "scratch").read_text().strip()).exists())
+
+    def test_chrome_keeps_offline_discovery_for_both_driver_locations(self):
+        for profile, fallback in product(("native", "design"), (False, True)):
+            with self.subTest(profile=profile, fallback=fallback), tempfile.TemporaryDirectory() as work:
+                result = prepare(work, profile, installed="4.0.19", chrome_fallback=fallback)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                bundle = Path(work, "paired-" + profile)
+                local = bundle / "ruby/bin/chromedriver"
+                self.assertEqual(local.is_symlink(), fallback)
+                if fallback:
+                    self.assertTrue(local.samefile(Path(work, "drivers/chromedriver")))
+                for env in ({}, {"QA_BROWSER": "chrome"}):
+                    with patch.dict(os.environ, env, clear=True):
+                        self.assertEqual(replay.qa_browser(bundle), {"QA_BROWSER": "chrome"})
 
     def test_only_the_requested_local_driver_is_accepted(self):
         for profile in ("native", "design"):

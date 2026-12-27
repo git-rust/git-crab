@@ -31,7 +31,9 @@ def qa_browser(bundle):
     driver = "chromedriver" if name == "chrome" else "geckodriver"
     path = bundle / driver
     require(path.is_absolute() and path.is_file() and os.access(path, os.X_OK))
-    return {"QA_BROWSER": name, "SE_" + driver.upper(): str(path)}
+    if name == "chrome":
+        return {"QA_BROWSER": name}  # Keep offline Selenium Manager discovery on PATH.
+    return {"QA_BROWSER": name, "SE_GECKODRIVER": str(path)}
 
 
 def run(*args, data=None, env=None, timeout=120):
