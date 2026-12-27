@@ -1183,6 +1183,10 @@ of each accepted trace against the raw job log, including after restart.
 Each isolated loopback receiver must see one authenticated push to
 protected `main`, from the archived SHA to the new SHA. The checkout SHA
 and the only commit in the payload must both match the new SHA.
+Before creating the CE hook, the lab verifies the saved restriction to
+the receiver's exact address and port. It waits one configured application
+settings cache interval plus one second for Puma and Sidekiq to expire
+their process-local copies. The lab accepts intervals of 1 to 120 seconds.
 After creating or updating a hook, the driver reads it back and checks
 the receiver URL, ID and event flags. The `hook.create` marker reports
 only the HTTP status. Creation runs once per side. An unconfirmed

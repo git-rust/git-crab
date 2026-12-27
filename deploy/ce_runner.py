@@ -13,6 +13,7 @@ from select import select
 import subprocess
 import sys
 import tempfile
+import time
 from zipfile import ZipFile
 
 from ce_import import ROOT, BINARY, digest, stage
@@ -563,8 +564,8 @@ def allow_receiver(cid, origin):
     require(re.fullmatch("[a-f0-9]{64}", cid))
     match = re.fullmatch(r"http://(127[.]0[.]0[.]1:([1-9][0-9]{0,4}))", origin)
     require(match and int(match[2]) <= 65535)
-    run("docker", "exec", "-i", "-e", "LAB_RECEIVER=" + match[1], cid,
-        "gitlab-rails", "runner", "-", timeout=240, data=b"""
+    result = run("docker", "exec", "-i", "-e", "LAB_RECEIVER=" + match[1], cid,
+                 "gitlab-rails", "runner", "-", timeout=240, data=b"""
 abort unless Gitlab::VERSION == '19.6.2' && !Gitlab.ee?
 settings = ApplicationSetting.current
 settings.with_lock do
@@ -572,7 +573,17 @@ settings.with_lock do
   settings.update!(outbound_local_requests_whitelist: [ENV.fetch('LAB_RECEIVER')])
 end
 Gitlab::CurrentSettings.expire_current_application_settings
+abort unless settings.reload.outbound_local_requests_whitelist == [ENV.fetch('LAB_RECEIVER')]
+abort if settings.allow_local_requests_from_web_hooks_and_services
+puts "LAB_CACHE_SECONDS=#{Gitlab.config.gitlab['application_settings_cache_seconds'] || 60}"
 """)
+    # CE 19.6.2 uses a process-local ApplicationSetting cache. Expiring it in
+    # rails runner cannot invalidate the copies in Puma and Sidekiq.
+    intervals = re.findall(r"^LAB_CACHE_SECONDS=(.*)$", result, re.M)
+    require(len(intervals) == 1 and re.fullmatch(r"[1-9][0-9]{0,2}", intervals[0]))
+    seconds = int(intervals[0])
+    require(seconds <= 120)
+    time.sleep(seconds + 1)
 
 
 def paired(directory, identity):
