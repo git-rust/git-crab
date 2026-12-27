@@ -54,6 +54,55 @@ fn project_issues_omit_previous_link_beyond_the_last_page() {
 
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
+fn project_issues_filter_iids_before_pagination() {
+    super::paired::with_project(
+        json!({"visibility":"private"}),
+        |base, owner, outsider, project| {
+            let path = format!("/api/v4/projects/{}/issues", project["id"]);
+            let [first, second, third] = ["first", "second", "third"].map(|title| {
+                api(
+                    base,
+                    &path,
+                    owner,
+                    "POST",
+                    Some(json!({"title":title})),
+                    201,
+                )["iid"]
+                    .as_i64()
+                    .unwrap()
+            });
+            let one = format!("iids%5B%5D={second}");
+            api(base, &format!("{path}?{one}"), outsider, "GET", None, 404);
+            let several = format!("iids%5B%5D={third}&{one}&{one}");
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let check = |query: &str, page: u32, total: &str, expected: &[i64]| {
+                let (status, headers, body) = request_with_headers(
+                    base,
+                    &format!("{path}?order_by=created_at&sort=asc&per_page=1&page={page}{query}"),
+                    &["-H", &format!("@{}", owner.path().display())],
+                    file.path(),
+                );
+                assert_eq!(status, 200);
+                assert_eq!(header_value(&headers, "X-Total"), Some(total));
+                let rows: Vec<Value> = serde_json::from_str(&body).unwrap();
+                let iids: Vec<_> = rows
+                    .iter()
+                    .map(|row| row["iid"].as_i64().unwrap())
+                    .collect();
+                assert_eq!(iids, expected);
+            };
+            check(&format!("&{one}"), 1, "1", &[second]);
+            check("&iids%5B%5D=0", 1, "0", &[]);
+            check(&format!("&{several}"), 1, "2", &[second]);
+            check(&format!("&{several}"), 2, "2", &[third]);
+            check(&format!("&iids={third},{second}"), 2, "2", &[third]);
+            check("", 1, "3", &[first]);
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
 fn sidebar_issue_without_iid_uses_the_most_recent_visible_issue() {
     super::paired::with_project(
         json!({"visibility":"public","issues_access_level":"enabled"}),
