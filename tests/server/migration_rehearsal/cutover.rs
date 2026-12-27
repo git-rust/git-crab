@@ -304,16 +304,31 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         ]);
         command
     };
-    expect_failure(&mut resume("owner", ORIGIN), "source isolation");
-    expect_failure(
+    let reject_resume = |command: &mut Command, reason: &str| {
+        expect_failure(command, reason);
+        // PostgreSQL may still hold this command's lease after the CLI exits.
+        // Observe its release before issuing the next exclusive command.
+        wait_for(10, "the rejected resume to release its lease", || {
+            let phase = worker_phase(&target);
+            assert_eq!(phase["checkpoint"], id);
+            assert_eq!(phase["workers_paused"], true);
+            if phase["phase"] == "resume" {
+                return None;
+            }
+            assert_eq!(phase["phase"], "frozen");
+            Some(())
+        });
+    };
+    reject_resume(&mut resume("owner", ORIGIN), "source isolation");
+    reject_resume(
         resume("outsider", ORIGIN).arg("--source-isolated"),
         "active instance administrator",
     );
-    expect_failure(
+    reject_resume(
         resume("owner", ORIGIN).arg("--source-isolated"),
         "require --receipts",
     );
-    expect_failure(
+    reject_resume(
         resume("owner", "https://different.example.invalid").arg("--source-isolated"),
         "public origin differs",
     );
