@@ -131,6 +131,7 @@ impl Row {
         if self.native_opened && !self.historical {
             body["imported"] = json!(false);
             body["imported_from"] = json!("none");
+            body["merge_after"] = Value::Null;
         }
         body
     }

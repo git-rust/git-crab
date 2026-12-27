@@ -1815,3 +1815,50 @@ fn issue_and_merge_request_progress_tracks_description_tasks() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn unscheduled_native_mr_has_explicit_null_merge_after_except_in_simple_view() {
+    with_project(|owner, reader, project| {
+        let commit = owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Review guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let detail = reader.get(&path);
+        let closed = owner.put(&path, json!({"state_event":"close"}));
+        let reopened = owner.put(&path, json!({"state_event":"reopen"}));
+        let again = owner.get(&path);
+        assert!(again["prepared_at"].is_string());
+        assert_eq!(again["diff_refs"]["head_sha"], commit["id"]);
+
+        let rows = reader.get(&list);
+        let simple = reader.get(&format!("{list}?view=simple"));
+        assert_eq!(simple[0]["id"], mr["id"]);
+        assert!(simple[0].get("merge_after").is_none());
+        for (stage, row) in [
+            ("create", &mr),
+            ("reporter", &detail),
+            ("close", &closed),
+            ("reopen", &reopened),
+            ("reload", &again),
+            ("list", &rows[0]),
+        ] {
+            assert_eq!(row["id"], mr["id"], "{stage}");
+            assert_eq!(row.get("merge_after"), Some(&Value::Null), "{stage}");
+        }
+    });
+}
