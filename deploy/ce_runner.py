@@ -384,6 +384,13 @@ def archive_evidence(base, owner, peer, source, archive, *, converted, live=None
     saved_job, = api(base, owner, route + "/jobs?include_retried=true")
     require(saved_job["id"] == job["id"] and saved_job["status"] == saved["status"] == "success"
             and saved["id"] == source["id"] and saved["ref"] == history.TAG and saved["sha"] == source["sha"])
+    # A direct download can still work after the archive disappears from the job listing.
+    original, = (file for file in job["artifacts"] if file["type"] == 1)
+    files = saved_job.get("artifacts")
+    require(isinstance(files, list) and all(isinstance(file, dict) for file in files))
+    listed, = (file for file in files if file.get("file_type") == "archive")
+    require(listed.get("file_format") == "zip" and listed.get("filename") == original["filename"]
+            and type(listed.get("size")) is int and listed["size"] == len(archive))
     if converted:
         history.check_history(source, saved, saved_job)
         for url in (route, link):

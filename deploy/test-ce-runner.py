@@ -442,12 +442,14 @@ class Gate(unittest.TestCase):
         job = {"id": 10, "name": "proof", "ref": lab.history.TAG, "tag": True, "status": "success",
                "stage": "test", "created_at": saved["created_at"], "started_at": None,
                "finished_at": saved["finished_at"], "artifacts_expire_at": None}
-        source = saved | {"jobs": [job]}
+        source = saved | {"jobs": [job | {"artifacts": [{"type": 1, "filename": "artifacts.zip"}]}]}
         live = {"pipeline_id": 11, "job_ids": {"producer": 13, "consumer": 14, "untagged": 15}}
         scope = "/api/v4/projects/8"
-        rows = {"/pipelines": [saved], "/jobs": [job], "/pipelines/9": saved,
-                "/pipelines/9/jobs?include_retried=true": [job | {"pipeline": saved}]}
         archive = b"private synthetic archive"
+        metadata = {"file_type": "archive", "file_format": "zip", "filename": "artifacts.zip", "size": len(archive)}
+        returned = job | {"pipeline": saved, "artifacts": [{"file_type": "trace"}, metadata]}
+        rows = {"/pipelines": [saved], "/jobs": [job], "/pipelines/9": saved,
+                "/pipelines/9/jobs?include_retried=true": [returned]}
         payloads = {"/jobs/10/trace": lab.history.TRACE, "/jobs/10/artifacts": archive}
 
         def request(base, token, path, method="GET"):
@@ -470,6 +472,13 @@ class Gate(unittest.TestCase):
             rows["/pipelines"].append({"id": 11})
             rows["/jobs"] += [{"id": number} for number in live["job_ids"].values()]
             self.assertEqual(inspect(), source_result)
+            for target in (False, True):
+                for bad in (None, [], [None], [metadata, metadata], [metadata | {"file_format": "raw"}],
+                            [metadata | {"filename": "other.zip"}], [metadata | {"size": len(archive) - 1}],
+                            [metadata | {"size": float(len(archive))}]):
+                    with self.subTest(target=target, bad=bad), patch.dict(returned, artifacts=bad):
+                        with self.assertRaises(ValueError):
+                            inspect(target=target)
             for path in ("/pipelines", "/jobs", "/pipelines/9/jobs?include_retried=true"):
                 rows[path].append(rows[path][0])
                 with self.assertRaises(ValueError):
