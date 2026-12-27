@@ -130,10 +130,10 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     });
     let users = dir.join("users.tsv");
     fs::write(&users, "1\towner\n2\treviewer\n").unwrap();
-    let import = |source: &Value| {
+    let import_to = |target: &Postgres, repositories: &std::path::Path, source: &Value| {
         let input = dir.join("reviews.ndjson");
         fs::write(&input, format!("{source}\n")).unwrap();
-        let mut cmd = db.forge();
+        let mut cmd = target.forge();
         cmd.args([
             "import-merge-requests",
             "--owner",
@@ -148,9 +148,10 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         .arg("--source")
         .arg(input)
         .arg("--repos")
-        .arg(&repos);
+        .arg(repositories);
         cmd
     };
+    let import = |source: &Value| import_to(&db, &repos, source);
     let reject = |bad: &Value| {
         let result = import(bad).arg("--inline-diffs").output().unwrap();
         assert!(!result.status.success(), "unexpectedly accepted {bad}");
@@ -730,6 +731,18 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         json!({"verified":{"matched":1},"absent":{"no_import_receipt":1}})
     );
     Api::new(&base, &owner).expect("DELETE", &review, None, 204);
+    client.expect("GET", &votes, None, 404);
+    assert_eq!(outcomes(), json!({"absent":{"parent_review_deleted":2}}));
+    let replay = import_to(&restored, &fresh.join("repos"), &row)
+        .arg("--inline-diffs")
+        .output()
+        .unwrap();
+    assert!(!replay.status.success());
+    assert!(
+        String::from_utf8_lossy(&replay.stderr)
+            .contains("diff belongs to a merge request deleted after import")
+    );
+    client.expect("GET", &review, None, 404);
     client.expect("GET", &votes, None, 404);
     assert_eq!(outcomes(), json!({"absent":{"parent_review_deleted":2}}));
 }
