@@ -18,7 +18,8 @@ class ImportEvidence(unittest.TestCase):
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out\n"
         marks = "".join(f"CE_IMPORT {marker}\n" for marker in trial.MARKERS)
         self.assertEqual(trial.evidence(marks + summary)["confirmed"], len(trial.MARKERS))
-        for marker in ("restored", "issue-planning", "issue-discussions", "commit-closure", "restored-replay"):
+        self.assertEqual(trial.MARKERS[1:4], ("active", "active-restored", "blocked"))
+        for marker in trial.MARKERS:
             with self.assertRaises(ValueError):
                 trial.evidence(marks.replace(f"CE_IMPORT {marker}\n", "") + summary)
         for bad in (summary, marks, marks + summary * 2, marks * 2 + summary,

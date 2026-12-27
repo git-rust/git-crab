@@ -15,8 +15,8 @@ import ce_review_control as control
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/debug/forge-server"
 CASE = "import_accounts::imports_account_snapshot_membership_and_restored_git_access"
-MARKERS = ("package-negative", "active", "blocked", "stale-replay", "restored", "issue-planning",
-           "issue-discussions", "commit-closure", "restored-replay")
+MARKERS = ("package-negative", "active", "active-restored", "blocked", "stale-replay", "restored",
+           "issue-planning", "issue-discussions", "commit-closure", "restored-replay")
 ACCOUNT_PASS = {
     "PASS: CE profile import, collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
     "PASS: Account import, username and email collision rollback, concurrent replay, explicit identity claim, membership and restored Git",
