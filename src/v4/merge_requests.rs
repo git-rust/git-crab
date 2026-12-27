@@ -1724,11 +1724,30 @@ async fn list_across(
     for (project, repo) in &repos {
         if let Some(project_rows) = grouped.remove(&project.id) {
             let bodies = list_items(app, project, repo, &project_rows, &states, group).await?;
+            // Only hydrate native closures on this page, in one Git batch per repository.
+            let mut closed = HashMap::new();
+            if !simple {
+                let mut markers = String::new();
+                for row in &project_rows {
+                    if row.native_opened
+                        && !row.historical
+                        && states.get(&row.id).copied() == Some("closed")
+                    {
+                        markers.push_str(&format!("refs/forge/closed/{}\n", row.id));
+                    }
+                }
+                read_closure_markers(repo, markers.as_bytes(), &mut closed).await?;
+            }
             items.extend(
                 project_rows
                     .into_iter()
                     .zip(bodies)
-                    .map(|(row, value)| (row.id, value)),
+                    .map(|(row, mut value)| {
+                        if let Some(time) = closed.get(&row.id) {
+                            value["closed_at"] = json!(time);
+                        }
+                        (row.id, value)
+                    }),
             );
         }
     }
@@ -1766,6 +1785,14 @@ async fn closure_times(repo: &Repo, times: &mut HashMap<Uuid, DateTime<Utc>>) ->
             LIST_LIMIT,
         )
         .await?;
+    read_closure_markers(repo, &refs, times).await
+}
+
+async fn read_closure_markers(
+    repo: &Repo,
+    refs: &[u8],
+    times: &mut HashMap<Uuid, DateTime<Utc>>,
+) -> WebResult<()> {
     if refs.is_empty() {
         return Ok(());
     }
@@ -1774,14 +1801,14 @@ async fn closure_times(repo: &Repo, times: &mut HashMap<Uuid, DateTime<Utc>>) ->
             crate::projects::git(),
             &["cat-file", "--batch=%(objecttype) %(objectsize)"],
             LIST_LIMIT,
-            super::refs::write::input(&refs)?,
+            super::refs::write::input(refs)?,
         )
         .await?;
     if !status.success() {
         return Err(internal("Cannot read merge request closure dates"));
     }
     let mut rest = data.as_slice();
-    for reference in std::str::from_utf8(&refs).map_err(internal)?.lines() {
+    for reference in std::str::from_utf8(refs).map_err(internal)?.lines() {
         let Some(end) = rest.iter().position(|&b| b == b'\n') else {
             return Err(internal("Missing closure marker header"));
         };

@@ -796,6 +796,31 @@ fn merge_request(api: Api, project: &str, description: &str) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn closed_merge_request_list_matches_the_saved_close_time() {
+    with_project(|owner, reader, project| {
+        let path = merge_request(owner, project, "");
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        owner.put(&path, json!({"state_event":"close"}));
+        let saved = reader.get(&path);
+        assert_eq!(saved["state"], "closed");
+        assert!(saved["closed_at"].is_string());
+        let list = format!("{project}/merge_requests?state=closed&order_by=updated_at");
+        for viewer in [owner, reader] {
+            let rows = viewer.get(&list);
+            assert_eq!(rows[0]["id"], saved["id"]);
+            assert_eq!(rows[0]["closed_at"], saved["closed_at"]);
+        }
+        let simple = reader.get(&format!("{list}&view=simple"));
+        assert_eq!(simple[0]["id"], saved["id"]);
+        assert!(simple[0].get("closed_at").is_none());
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_detail_replaces_the_closer_after_reopening() {
     with_project(|owner, author, project| {
         let listing = format!("{project}/merge_requests");
