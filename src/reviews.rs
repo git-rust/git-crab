@@ -1899,6 +1899,10 @@ pub(crate) struct ReviewEdit {
     description: Option<String>,
 }
 impl ReviewEdit {
+    pub(crate) fn take_remove_source_branch(&mut self) -> Option<bool> {
+        self.remove_source_branch.take()
+    }
+
     pub(crate) fn requested(&self) -> bool {
         self.title.is_some()
             || self.description.is_some()
@@ -2056,6 +2060,8 @@ pub enum StateEvent {
 #[derive(Deserialize)]
 pub struct Edit {
     pub(crate) state_event: StateEvent,
+    #[serde(skip)]
+    pub(crate) close_preference: Option<(bool, [u8; 32])>,
 }
 
 pub async fn edit(
@@ -2100,6 +2106,12 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
             "Only the author or owner can change the review state",
         ));
     }
+    if input.close_preference.is_some() && review.foreign_source {
+        return Err(WebError(
+            StatusCode::BAD_REQUEST,
+            "Cannot change a fork preference when closing",
+        ));
+    }
     if review.detached {
         return match input.state_event {
             StateEvent::Close => Ok(StatusCode::NO_CONTENT),
@@ -2115,17 +2127,51 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
         return Err(WebError(StatusCode::CONFLICT, "Review already merged"));
     }
     let marker = object(repo, &closed).await?;
+    if marker.is_some()
+        && input
+            .close_preference
+            .is_some_and(|(remove, _)| remove != review.remove_source_branch)
+    {
+        return Err(WebError(StatusCode::CONFLICT, "Review is already closed"));
+    }
     let mut reservation;
     let edit = match (input.state_event, marker) {
         (StateEvent::Close, None) => {
             let mut tx = db.begin().await.map_err(internal)?;
+            if let Some((_, digest)) = input.close_preference {
+                let role = crate::push_access::lock_membership(
+                    &mut tx,
+                    repo.id,
+                    &repo.actor,
+                    repo.permission,
+                )
+                .await?;
+                if role < repo.permission || role < Permission::Write {
+                    return Err(WebError(StatusCode::FORBIDDEN, "Write access required"));
+                }
+                crate::access::lock_token(&mut tx, &repo.actor, &digest).await?;
+            }
             let locked = lock_review(&mut tx, repo.id, id).await?;
+            if input.close_preference.is_some() {
+                if locked.foreign_source || !may_edit(repo, &locked) {
+                    return Err(WebError(StatusCode::FORBIDDEN, "Cannot edit this review"));
+                }
+                guard_edit(&mut tx, id).await?;
+            }
             let tips = live(repo, &locked.source_ref(), &locked.target_branch).await?;
             save_diff_snapshot(&mut tx, repo, id, tips.as_ref()).await?;
             reservation = (tx, None);
             let timestamp = format!("{CLOSED_AT_PREFIX}{}", Utc::now().to_rfc3339());
             let marker = write_marker(repo, timestamp.as_bytes()).await?;
-            format!("create {closed} {marker}\n")
+            let mut edit = format!("create {closed} {marker}\n");
+            if input.close_preference.is_some() {
+                // Invalidate a merge prepared with the previous preference even after reopening.
+                let generation = write_marker(repo, Uuid::new_v4().as_bytes()).await?;
+                edit.push_str(&format!(
+                    "update refs/forge/merge-generations/{id} {generation}\n"
+                ));
+            }
+            edit
         }
         (StateEvent::Reopen, Some(marker)) => {
             let source_ref = if let Some(source) = review_sources::lookup(db, id).await? {
@@ -2172,11 +2218,15 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
     };
     let (mut tx, _source_guard) = reservation;
     let previous = webhook::before(app, &mut tx, repo, id).await?;
-    sqlx::query("UPDATE reviews SET updated_at=greatest(updated_at,clock_timestamp()) WHERE id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
+    sqlx::query(
+        "UPDATE reviews SET updated_at=greatest(updated_at,clock_timestamp()),
+            remove_source_branch=coalesce($2,remove_source_branch) WHERE id=$1",
+    )
+    .bind(id)
+    .bind(input.close_preference.map(|(remove, _)| remove))
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
     let state = match input.state_event {
         StateEvent::Close => "closed",
         StateEvent::Reopen => "reopened",

@@ -1581,6 +1581,49 @@ fn native_unmerged_mr_has_no_merge_time_branch_removal_choice() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn close_updates_the_source_branch_preference_without_deleting_the_branch() {
+    with_project(|owner, reader, project| {
+        let path = merge_request(owner, project, "");
+        let branch = format!("{project}/repository/branches/topic");
+        let head = owner.get(&branch)["commit"]["id"].clone();
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let check = |row: &Value, state: &str, remove: bool| {
+            assert_eq!(row["state"], state);
+            assert_eq!(row["force_remove_source_branch"], remove);
+            assert_eq!(row.get("should_remove_source_branch"), Some(&Value::Null));
+        };
+        check(
+            &owner.put(&path, json!({"remove_source_branch":true})),
+            "opened",
+            true,
+        );
+        for remove in [false, true] {
+            let update = json!({"state_event":"close","remove_source_branch":remove});
+            check(&owner.put(&path, update), "closed", remove);
+            check(&owner.get(&path), "closed", remove);
+            check(&reader.get(&path), "closed", remove);
+            assert_eq!(owner.get(&branch)["commit"]["id"], head);
+            check(
+                &owner.put(&path, json!({"state_event":"reopen"})),
+                "opened",
+                remove,
+            );
+        }
+        reader.expect(
+            "PUT",
+            &path,
+            Some(json!({"state_event":"close","remove_source_branch":false})),
+            403,
+        );
+        check(&owner.get(&path), "opened", true);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn rejected_auto_merge_keeps_the_merge_request_unscheduled() {
     with_project(|api, other, project| {
         api.post(
