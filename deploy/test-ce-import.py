@@ -505,6 +505,7 @@ class ReviewSource(unittest.TestCase):
                 check(data=thread | {key: value})
         for index in (0, 1):
             for key, value in (("noteable_iid", 2), ("position", position | {"head_sha": "f" * 40}),
+                               ("position", position | {"new_line": True}), ("position", position | {"new_line": 1.0}),
                                ("position", position | {"new_line": 2}), ("resolved_by", {"id": 6}),
                                ("internal", True), ("confidential", True),
                                ("resolved", False), ("resolved_at", opened), ("author", {"id": 8})):
@@ -765,19 +766,24 @@ class ReviewSource(unittest.TestCase):
         fields = [dict(id=i, state="collected", real_size="1", created_at=stamp, patch_id_sha=str(i) * 64,
                        base_commit_sha=base, head_commit_sha=sha, start_commit_sha=base)
                   for i, sha in [(1, "c" * 40), (2, head)]]
-        versions = [item | dict(files=[{"diff": "+" + str(item["id"])}], commits=[item["head_commit_sha"]])
+        versions = [item | dict(files=[{"diff": "+" + str(item["id"]), "new_file": True}],
+                                commits=[item["head_commit_sha"]])
                     for item in fields]
-        notes = [times | dict(discussion_id=address, note=text, position=reviews.line_position(base, head),
-                              resolved_at=stamp)
+        position = reviews.line_position(base, head) | {"old_line": None}
+        notes = [times | dict(discussion_id=address, note=text, position=position, resolved_at=stamp)
                  for text in reviews.COMMENTS]
-        source = times | dict(title="Review", iid=7, merge_request_diff={"head_commit_sha": head},
+        source = times | dict(id=41, source_project_id=11, target_project_id=11,
+                              title="Review", iid=7, merge_request_diff={"head_commit_sha": head},
                               metrics={"latest_closed_at": stamp}, inline_diff_ids=[1, 2], inline_diffs=versions,
                               notes=notes, approvals=[{"created_at": stamp}],
                               resource_state_events=[{"id": 19, "created_at": stamp}])
-        mr = times | dict(id=14, title="Review", iid=7, author={"id": 16, "username": "rollbackpeer"}, sha=head,
+        mr = times | dict(id=14, project_id=42, source_project_id=42, target_project_id=42,
+                          title="Review", iid=7, author={"id": 16, "username": "rollbackpeer"}, sha=head,
                           state="closed", closed_at=stamp, closed_by={"id": 15}, has_imported_approvals=True)
         thread = dict(id=address, individual_note=False, resolvable=True, resolved=True, notes=[
             times | dict(id=i + 10, author={"id": i + 15, "username": username}, body=notes[i]["note"],
+                         project_id=42, noteable_id=14, noteable_iid=7, noteable_type="MergeRequest",
+                         type="DiffNote", system=False, internal=False, confidential=False, resolvable=True,
                          position=notes[i]["position"], resolved=True, resolved_at=stamp,
                          resolved_by={"id": 15, "username": "owner"})
             for i, username in enumerate(("owner", "rollbackpeer"))])
@@ -793,12 +799,16 @@ class ReviewSource(unittest.TestCase):
                      resource_type="MergeRequest", source_commit=None, source_merge_request_id=None)
         replies = [mr, summaries[::-1], *details, thread, [thread], votes, status, [event], event]
 
-        def check(data):
+        def check(data, *, reviewer=True):
             with patch("ce_package_import.api", side_effect=data):
-                return control.observe("unused", "fixture", "/projects/42", source, (15, 16, 17), commits, reviewer=True)
+                return control.observe("unused", "fixture", "/projects/42", source, (15, 16, 17), commits,
+                                       reviewer=reviewer)
 
         found, paths = check(replies)
         self.assertEqual(found, (14, [10, 11], 51))
+        peer = deepcopy(replies)
+        peer[7]["user_has_approved"] = False
+        self.assertEqual(check(peer, reviewer=False), (found, paths))
         path = "/projects/42/merge_requests/7"
         self.assertEqual(paths[-6:], [path + "/discussions/" + address, path + "/discussions",
                                      path + "/imported_approvals", path + "/approvals",
@@ -860,6 +870,30 @@ class ReviewSource(unittest.TestCase):
             actor["id"] = True if actor["id"] == 1 else float(actor["id"])
             with self.subTest(non_integer_id=path), self.assertRaises(ValueError):
                 check(changed)
+        for key in ("project_id", "source_project_id", "target_project_id"):
+            changed = deepcopy(replies)
+            changed[0][key] = source["target_project_id"]
+            with self.subTest(project=key), self.assertRaises(ValueError):
+                check(changed)
+        for index in (2, 3):
+            changed = deepcopy(replies)
+            changed[index]["diffs"][0]["new_file"] = 1
+            with self.subTest(version=index), self.assertRaises(ValueError):
+                check(changed)
+        # Change both list and detail together. The mapped parent and the source
+        # position still have to match for the opening comment and the reply.
+        for index in (0, 1):
+            for key, value in (("project_id", source["target_project_id"]), ("noteable_id", source["id"]),
+                               ("noteable_iid", mr["id"]), ("noteable_type", "Issue"), ("type", "DiscussionNote"),
+                               ("internal", True), ("confidential", True), ("system", True), ("resolvable", False),
+                               ("position", position | {"new_line": True}), ("position", position | {"new_line": 1.0}),
+                               ("position", position | {"head_sha": fields[0]["head_commit_sha"]}),
+                               ("position", position | {"new_path": "other.txt"})):
+                changed = deepcopy(replies)
+                changed[4]["notes"][index][key] = value
+                self.assertEqual(changed[5], [changed[4]])
+                with self.subTest(index=index, field=key, value=value), self.assertRaises(ValueError):
+                    check(changed)
         for key, value in [("position", {}), ("id", 10), ("resolved_by", {"id": 15, "username": "rollbackpeer"}),
                            ("resolved_at", "2026-03-01T08:30:00Z")]:
             changed = deepcopy(replies)
@@ -945,6 +979,7 @@ class ReviewSource(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(versions=items)
         for change in ({"commits": [details[1]["commits"][0] | {"author_name": "Other"}]},
+                       {"diffs": [saved[0]["files"][0] | {"new_file": 1}]},
                        {"commits": details[0]["commits"]}, {"diffs": details[0]["diffs"]}):
             with self.assertRaises(ValueError):
                 check(records=[details[0], details[1] | change])
