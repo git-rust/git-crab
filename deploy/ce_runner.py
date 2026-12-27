@@ -149,14 +149,21 @@ def register(base, owner, project, tag=TAG):
     runner = api(base, owner, "/api/v4/user/runners", "POST", {
         "runner_type": "project_type", "project_id": project, "access_level": "ref_protected",
         "tag_list": [tag], "run_untagged": False}, 201)
+    route = check_registration(base, owner, f"/api/v4/projects/{project}", runner, tag)
+    return route, runner
+
+
+def check_registration(base, owner, scope, runner, tag):
+    require(type(runner["id"]) is int and runner["id"] > 0)
     route = f"/api/v4/runners/{runner['id']}"
     details = api(base, owner, route)
-    require(details["id"] == runner["id"] and details["paused"] is False
+    require(type(details["id"]) is int and details["id"] == runner["id"] and details["paused"] is False
             and details["runner_type"] == "project_type" and details["access_level"] == "ref_protected"
             and details["run_untagged"] is False and details["tag_list"] == [tag])
-    listed = api(base, owner, f"/api/v4/projects/{project}/runners")
-    require(sum(row["id"] == runner["id"] for row in listed) == 1)
-    return route, runner
+    listed = api(base, owner, scope + "/runners")
+    require(isinstance(listed, list) and all(type(row["id"]) is int for row in listed)
+            and sum(row["id"] == runner["id"] for row in listed) == 1)
+    return route
 
 
 def coordinator(base, path, body):
@@ -173,7 +180,10 @@ def coordinator(base, path, body):
 def verify_credential(base, runner, expected=200):
     body = {"token": runner["token"], "system_id": "s_abcdef123456"}
     status, data = coordinator(base, gate.VERIFY, body)
-    require(status == expected and (status != 200 or json.loads(data)["id"] == runner["id"]))
+    require(status == expected)
+    if status == 200:
+        identity = json.loads(data)["id"]
+        require(type(identity) is int and identity == runner["id"])
 
 
 def idle(base, runner, *, ce_owner=None):
@@ -213,8 +223,16 @@ def queued(rows):
 
 
 def evidence(base, owner, peer, state, *, converted):
-    scope, sha, pipeline, jobs, runner, old, mask, archive, traces = state
+    scope, sha, pipeline, jobs, runner, old, mask, archive, traces, other = state
+    # Historical job metadata alone cannot prove the replacement still has
+    # the same access after import replay and restart.
     verify_credential(base, old, 403)
+    verify_credential(base, runner)
+    check_registration(base, owner, scope, runner, TAG)
+    unrelated = api(base, owner, f"/api/v4/projects/{other}/runners")
+    require(isinstance(unrelated, list)
+            and all(type(row["id"]) is int and row["id"] != runner["id"] for row in unrelated))
+    require(api(base, owner, scope + "/repository/branches/main")["protected"] is True)
     row, = api(base, owner, scope + "/pipelines?sha=" + sha)
     require(row["id"] == pipeline and row["source"] == "push" and row["sha"] == sha
             and row["ref"] == "main" and row["status"] == "canceled")
@@ -286,7 +304,7 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
     if not api(base, owner, branch)["protected"]:
         api(base, owner, scope + "/protected_branches", "POST",
             {"name": "main", "push_access_level": 40, "merge_access_level": 40}, 201)
-    require(api(base, owner, branch)["protected"])
+    require(api(base, owner, branch)["protected"] is True)
     mask = secrets.token_hex(16)
     api(base, owner, scope + "/variables", "POST",
         {"key": "LAB_MASK", "value": mask, "masked": True, "raw": True, "protected": True}, 201)
@@ -336,7 +354,7 @@ def push(directory, env, base, owner, peer, identity, project, sha, phase):
         wait_for(lambda: api(base, owner, pending)["status"] == "canceled", "canceled job")
         wait_for(lambda: api(base, owner, scope + f"/pipelines/{pipeline['id']}")["status"] == "canceled",
                  "canceled pipeline")
-        state = scope, sha, pipeline["id"], jobs, runner, old, mask, policy.artifact, traces
+        state = scope, sha, pipeline["id"], jobs, runner, old, mask, policy.artifact, traces, other["id"]
         return state, evidence(base, owner, peer, state, converted=phase == "converted"), route, recovered
     except Exception:
         api(base, owner, route, "DELETE", expected=204)

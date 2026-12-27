@@ -323,11 +323,19 @@ class Gate(unittest.TestCase):
                   "consumer": ("consumed-" + SHA + "\n").encode()}
         report = {name: sha256(trace).hexdigest() for name, trace in traces.items()}
         state = ("/api/v4/projects/8", SHA, 11, jobs, {"id": 9, "token": "test-runner"},
-                 {"token": "removed"}, "test-mask", archive.getvalue(), report)
+                 {"token": "removed"}, "test-mask", archive.getvalue(), report, 22)
+        policy = {"id": 9, "runner_type": "project_type", "access_level": "ref_protected",
+                  "run_untagged": False, "tag_list": [lab.TAG], "paused": False}
+        registration = {"/api/v4/runners/9": policy, "/api/v4/projects/8/runners": [{"id": 9}],
+                        "/api/v4/projects/22/runners": [],
+                        "/api/v4/projects/8/repository/branches/main": {"protected": True}}
+        credentials = {"removed": (403, b""), "test-runner": (200, b'{"id":9}')}
 
         live = {"id": 11, "source": "push", "sha": SHA, "ref": "main", "status": "canceled"}
 
         def api(base, token, path):
+            if path in registration:
+                return registration[path]
             if "/pipelines?" in path:
                 return [live]
             if "/pipelines/11/jobs" in path:
@@ -349,7 +357,11 @@ class Gate(unittest.TestCase):
         def inspect(*, converted=True):
             return lab.evidence(BASE, "owner", "outsider", state, converted=converted)
 
-        with patch.object(lab, "verify_credential"), patch.object(lab, "api", side_effect=api), \
+        def verify(base, path, body):
+            self.assertEqual(path, gate.VERIFY)
+            return credentials[body["token"]]
+
+        with patch.object(lab, "coordinator", side_effect=verify), patch.object(lab, "api", side_effect=api), \
                 patch.object(lab, "request", side_effect=request):
             result = inspect()
             self.assertEqual(result["job_ids"], jobs)
@@ -367,6 +379,15 @@ class Gate(unittest.TestCase):
                     inspect()
             canceled_access = 404
             for row, field, changed in (
+                    (credentials, "removed", (200, b'{"id":7}')), (credentials, "test-runner", (403, b"")),
+                    (credentials, "test-runner", (200, b'{"id":7}')),
+                    (registration, "/api/v4/projects/8/runners", []),
+                    (registration, "/api/v4/projects/22/runners", [{"id": 9}]),
+                    (registration, "/api/v4/projects/22/runners", [{"id": "9"}]),
+                    (registration, "/api/v4/projects/8/repository/branches/main", {"protected": False}),
+                    (registration, "/api/v4/projects/8/repository/branches/main", {"protected": 1}),
+                    (policy, "run_untagged", True), (policy, "paused", True), (policy, "tag_list", ["other"]),
+                    (policy, "access_level", "not_protected"), (policy, "runner_type", "instance_type"),
                     (profile, "username", "root"), (profile, "username", "rollbackpeer"),
                     (details["15"], "status", "running"), (details["15"], "id", 13),
                     (details["15"], "runner", {"id": 9}), (details["15"], "runner_manager", {"id": 1}),
