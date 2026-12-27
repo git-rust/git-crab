@@ -62,6 +62,16 @@ class Paired(unittest.TestCase):
             self.assertFalse(profiles.evidence("rebase", "ce", bad, 0)["passed"])
         self.assertFalse(profiles.evidence("rebase", "ce", complete, 1)["passed"])
 
+    def test_conflict_progress_reports_only_fixed_stages_and_never_awards_a_pass(self):
+        prefix = markers("rebase").split("CE_CASE rebase.conflict\n")[0]
+        for marker in ("submit", "queued", "already-idle", "idle", "refs", "PRIVATE_TOKEN"):
+            output = prefix + f"CE_CONFLICT {marker}\nCE_PROJECT_DELETE 202\n" + SUMMARY
+            row = profiles.evidence("rebase", "ce", output, 0)
+            self.assertFalse(row["passed"])
+            self.assertEqual((row["confirmed"], row["failed_at"]), (3, "rebase.conflict"))
+            self.assertEqual(row.get("conflict_step"), None if marker == "PRIVATE_TOKEN" else marker)
+            self.assertNotIn("PRIVATE_TOKEN", json.dumps(row))
+
     def test_old_rebase_report_cannot_qualify_the_new_ci_case(self):
         old = ("CE_CASE rebase.clean-denied\nCE_CASE rebase.clean\nCE_PROJECT_DELETE 202\n"
                "CE_CASE rebase.conflict-denied\nCE_CASE rebase.conflict\nCE_PROJECT_DELETE 202\n")
