@@ -69,7 +69,9 @@ On a shared host, set `E8_BROWSER_CPUS=0,1` to pin the two UI workload clients
 and their browsers to distinct available logical CPUs (CE first, Forge second).
 This adds 10 to each client's nice value with `taskset` and `nice` throughout
 warmup and measurement in both rounds. Without this setting they inherit the
-driver's scheduling. The environment report records the choice. Application
+driver's scheduling. The environment report records the choice. Keep the
+same setting and CPU order when resuming from a checkpoint. The driver
+checks them before conversion and again before round B starts. Application
 servers, supplemental checks and timeouts are unchanged.
 
 The timed work item navigation includes Chromium's network idle wait after
