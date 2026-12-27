@@ -198,6 +198,40 @@ def close_by_commit(owner, issue, admin, wait_for):
     return wait_for(recorded, "CE commit closure event")
 
 
+def check_outsider(base, owner, admin, actor, paths):
+    """Use a separate read-only identity after the account snapshots are complete."""
+    from ce_package_import import api, request
+
+    require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base))
+    # Three endpoints per issue, six per unretained MR and seven on the tagged control.
+    require(len(paths) == len(set(paths)) == 25 and all(p.startswith("/projects/") for p in paths))
+    name = "reviewoutside"
+    user = api(base, owner, "/api/v4/users", "POST", {
+        "username": name, "name": "Review outsider", "email": name + "@example.invalid",
+        "skip_confirmation": True, "force_random_password": True,
+    }, 201)
+    uid = user["id"]
+    require(type(uid) is int and uid > 0 and uid not in (admin, actor)
+            and user["username"] == name and user["is_admin"] is False)
+    issued = api(base, owner, f"/api/v4/users/{uid}/personal_access_tokens", "POST", {
+        "name": "Private review checks", "scopes": ["read_api"],
+    }, 201)
+    require(issued["user_id"] == uid and issued["scopes"] == ["read_api"] and issued["active"] is True)
+    token = issued["token"]
+    require(isinstance(token, str) and token)
+
+    def verify():
+        current = api(base, token, "/api/v4/user")
+        require(current["id"] == uid and current["username"] == name and current["state"] == "active")
+        require(api(base, token, "/api/v4/projects?membership=true&per_page=1") == [])
+
+    verify()
+    for path in paths:
+        require(request(base, token, "/api/v4" + path)[0] in (403, 404))
+    verify()
+    return len(paths)
+
+
 def capture(directory, private, cid):
     sys.path.insert(0, str(ROOT / "tests/compat"))
     from ci_migration_drain import PACKAGE, PAYLOAD, capture_package, smoke, wait_for, wire
@@ -306,6 +340,9 @@ def capture(directory, private, cid):
         (directory / (name + ".ndjson")).write_text(json.dumps(row) + "\n")
     (directory / "owner.tsv").write_text(f"{admin}\towner\n")
     stage("ce.blocked", 2 + len(private_paths))
+    denied = check_outsider(base, private["QA_TOKEN"], admin, actor,
+                            [*private_paths, *local_paths, *fork_paths, *tagged_paths])
+    stage("ce.outsider", denied)
 
 
 def evidence(output):

@@ -878,6 +878,14 @@ must stay absent. The `tagged_control`
 result covers only this same-project case. It does not establish that
 fork or unreferenced revisions can be migrated.
 
+After both account snapshots, CE creates a separate active user with
+a read-only API token. The check verifies the identity and empty project
+membership list before and after the private reads. The `ce.outsider`
+stage requires 403 or 404 for six issue endpoints and nineteen MR
+endpoints, including the tagged approval. A 401 fails the check. This
+user stays on the disposable CE instance and outside the exported
+account inventory.
+
 The job runs `tests/import_accounts.py --ce-snapshot` before the exact
 `import_accounts::imports_account_snapshot_membership_and_restored_git_access`
 test. The [additional checks](../tests/server/import_accounts/ce.rs) run
