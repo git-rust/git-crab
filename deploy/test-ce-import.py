@@ -508,6 +508,8 @@ class ReviewSource(unittest.TestCase):
             for key, value in (("noteable_iid", 2), ("position", position | {"head_sha": "f" * 40}),
                                ("position", position | {"new_line": True}), ("position", position | {"new_line": 1.0}),
                                ("position", position | {"new_line": 2}), ("resolved_by", {"id": 6}),
+                               ("position", position | {"line_range": {"start": {}, "end": {}}}),
+                               ("position", position | {"line_range": {}}),
                                ("internal", True), ("confidential", True),
                                ("resolved", False), ("resolved_at", opened), ("author", {"id": 8})):
                 changed = deepcopy(thread)
@@ -596,6 +598,10 @@ class ReviewSource(unittest.TestCase):
         self.assertEqual(result["notes"][0]["resolved_at"], "2026-03-01T08:30:01.123456+00:00")
         self.assertEqual(result["notes"][0]["original_position"]["head_sha"], heads[1])
         self.assertEqual(row["notes"][0]["position"], "same")
+        ranged = deepcopy(discussion)
+        ranged["notes"][0]["position"]["line_range"] = {}
+        with self.assertRaises(ValueError):
+            control.prepare(row, event, ranged)
         for change in ({"source_project_id": 6}, {"state_id": 1}, {"inline_diffs": [latest]},
                        {"inline_diff_ids": [45]}, {"notes": notes[::-1]},
                        {"notes": [notes[0] | {"original_position": "moved"}, notes[1]]}):
@@ -1046,8 +1052,10 @@ class ReviewSource(unittest.TestCase):
             listing = control.inventory(["41:80", "41:81"])
 
             def bundle(directory, review=row, inventory=listing):
-                reviews.tagged_bundle(directory, run_git, remote.as_uri(), base, heads, project=11,
-                                      review_line=json.dumps(review), inventory=json.dumps(inventory))
+                project = dict(id=11, default_branch="main", path_with_namespace="origin")
+                reviews.verify_target(directory, run_git, Path(work).as_uri(), project, base, heads,
+                                      source=11, retained=True, review_line=json.dumps(review),
+                                      inventory=json.dumps(inventory))
 
             bundle(export)
             restored = export / "restored.git"
@@ -1068,6 +1076,32 @@ class ReviewSource(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         bundle(Path(temp), review, inventory)
                     self.assertEqual(list(Path(temp).iterdir()), [])
+
+            # The two source-only cases have a target with just the original default branch.
+            upstream = Path(work) / "upstream.git"
+            git("init", "--bare", str(upstream))
+            git("push", str(upstream), "main")
+            target = dict(id=11, default_branch="main", path_with_namespace="upstream")
+
+            def unretained(review=row, inventory=listing, source=11, project=target):
+                with tempfile.TemporaryDirectory(dir=work) as temp:
+                    reviews.verify_target(Path(temp), run_git, Path(work).as_uri(), project, base, heads,
+                                          source=source, retained=False, review_line=json.dumps(review),
+                                          inventory=json.dumps(inventory))
+                    self.assertEqual(list(Path(temp).iterdir()), [])
+
+            unretained()
+            unretained(row | {"source_project_id": 12}, source=12)
+            for index, (review, inventory) in enumerate(cases):
+                with self.subTest(source_only=index), self.assertRaises(ValueError):
+                    unretained(review, inventory)
+            with self.assertRaises(ValueError):
+                unretained(project=target | {"path_with_namespace": "origin"})
+            with self.assertRaises(ValueError):
+                unretained(row | {"source_project_id": 12}, source=12,
+                           project=target | {"path_with_namespace": "origin"})
+            with self.assertRaises(ValueError):
+                unretained(row | {"source_project_id": 12}, source=13)
 
             # The author still has both objects. Neither a missing nor a moved tag may pass.
             for index, tag in enumerate(tags):

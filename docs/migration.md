@@ -1038,6 +1038,12 @@ The check uses CE REST to compare the line and SHA triple with the
 rewritten version. Anonymous and blocked readers must lose access to
 all six endpoints per MR.
 
+After branch deletion the check fetches each target project's branches
+and tags into an empty bare repository. It checks the two SQL version
+IDs against the independent inventory. Both start commits must remain
+reachable and both proposal heads must be unreachable in each target.
+The check discards these copies without creating a bundle.
+
 The `ce.review_source_only` record lists both histories, both resolved
 threads and all four notes under `not_imported`. No branch or tag
 retains the rewritten commits. The GitCrab import and restore counts
