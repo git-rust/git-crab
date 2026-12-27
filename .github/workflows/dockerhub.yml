@@ -92,12 +92,7 @@ jobs:
           docker build --target native --provenance=false --tag "$GITCRAB_IMAGE" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$VERSION" .
-      - name: Verify HTTP and SSH remotes, host keys, container replacement and restore
-        run: bash deploy/test-image.sh
-      - name: Rehearse upgrade from alpha.1 and recovery on independent volumes
-        timeout-minutes: 10
-        run: bash deploy/test-upgrade.sh
-      - name: Package twice and test the standalone installation
+      - name: Package twice and check reproducibility and corruption detection
         run: |
           bash deploy/package-linux.sh "$GITCRAB_IMAGE" "$VERSION" "$ARCH" assets
           bash deploy/package-linux.sh "$GITCRAB_IMAGE" "$VERSION" "$ARCH" repeat
@@ -106,7 +101,18 @@ jobs:
           sha256sum "repeat/$file" > sums
           printf '!' | dd of="repeat/$file" bs=1 count=1 conv=notrunc
           if sha256sum --check sums; then exit 1; fi
-          bash deploy/test-archive.sh "assets/$file" "$VERSION" "$ARCH"
+      - name: Verify HTTP, SSH, replacement and restore on the image and standalone archive
+        run: |
+          # Each suite creates its own Compose projects, ports and volumes.
+          bash deploy/test-image.sh &
+          image_pid=$!
+          status=0
+          bash deploy/test-archive.sh "assets/gitcrab-v$VERSION-linux-$ARCH.tar.gz" "$VERSION" "$ARCH" || status=$?
+          wait "$image_pid" || status=$?
+          exit "$status"
+      - name: Rehearse upgrade from alpha.1 and recovery on independent volumes
+        timeout-minutes: 10
+        run: bash deploy/test-upgrade.sh
       - name: Inventory the image and archive
         run: bash deploy/sbom.sh "$GITCRAB_IMAGE" "$VERSION" "$ARCH" assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -26,6 +26,7 @@ jobs:
           git lfs version
           test -s deploy/ce_lab.py
           test -s deploy/ce_import.py
+      - uses: ./.github/actions/server-cache
       - name: Build the locked candidate and native access regressions
         run: cargo test --locked --package forge-server --test server --no-run
       - name: Check synthetic project visibility in Chromium before creating any accounts

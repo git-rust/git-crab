@@ -4,7 +4,24 @@
 
 ## Scope for the next run
 
-Start with GitCrab [eda33c9](https://github.com/git-rust/git-crab/commit/eda33c9f21818e3fee254a71198eeadeddec878e) on Linux x86_64 and [GitLab FOSS CE 19.6.2](upstream.md) at `1d622aeef067af01274e9569ac3760c8c15c7e1d`. Record the server binary digest, client versions, enabled features and fixture manifest before starting. The candidate binary digest and deployment capacity target remain unmeasured. Pin a fresh candidate and repeat both rounds if the build changes.
+**The two-way run is blocked.** The original GitCrab candidate
+[eda33c9](https://github.com/git-rust/git-crab/commit/eda33c9f21818e3fee254a71198eeadeddec878e)
+included [migration 339](https://github.com/git-rust/git-crab/blob/eda33c9f21818e3fee254a71198eeadeddec878e/migrations/0339_badges.sql).
+Its [reverse converter](https://github.com/git-rust/git-crab/blob/eda33c9f21818e3fee254a71198eeadeddec878e/tools/e8/reverse/schema.sh#L4-L9)
+stops at 301. The [preflight on `6e9a2127`](https://github.com/git-rust/git-crab/blob/6e9a2127f0b79fab8bbcc6f40ce2c1a4493878a9/tools/e8/reverse/schema.sh#L2-L20)
+rejects both the original candidate and `6e9a2127` itself (migration 382).
+
+Before round A, verify that the reverse converter supports the candidate's
+migration history and populated tables. Pin one eligible GitCrab build on
+Linux x86_64 and [GitLab FOSS CE 19.6.2](upstream.md) at `1d622aeef067af01274e9569ac3760c8c15c7e1d`.
+Record the binary digest, client versions, enabled services, host limits and
+fixture manifest. Repeat both rounds if the build changes.
+
+The [scenario plan](../tools/e8/exchange.md#scenario-assignments-on-27-december-2026)
+assigns 601 of 4,001 required IDs. The other 3,400 IDs lack a scenario.
+The 21 capability gaps are separate. [Workload v1](../tools/e8/capacity-v1.json)
+specifies 15 operations, 42 warm-up samples and 740 timed samples per side
+in each round. These are planned counts. Matched capacity remains unmeasured.
 
 - Use the four synthetic projects per side in the [two-way exchange](../tools/e8/exchange.md). Keep independent PostgreSQL clusters, Git storage, LFS, uploads, CI artifacts, package storage, registry data and encryption keys. Record project, ref, object and file counts and byte totals at the same frozen checkpoint. Production data and production credentials are excluded.
 - Run Git over HTTPS and SSH, REST, GraphQL, upstream QA, Chromium, Runner, artifact and package clients, private Registry reads and writes, and the isolated callback receiver. Keep the [full inventory](../tests/fixtures/ce-19.6.2/) in scope, including contracts without a client. No narrower pilot is approved.

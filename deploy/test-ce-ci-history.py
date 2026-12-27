@@ -16,10 +16,15 @@ import ce_ci_history as history
 
 
 def fixture():
-    archive = {"id": 14, "type": 1, "store": 1, "size": 6, "sha256": sha256(b"sample").hexdigest()}
+    archive = {"id": 14, "type": 1, "store": 1, "accessibility": 0, "size": 6,
+               "sha256": sha256(b"sample").hexdigest()}
     job = {"id": 10, "status": "success", "tag": True, "ref": history.TAG, "artifacts": [archive]}
     return {"project_id": 8, "partition_id": 100, "id": 11, "iid": 2, "tag": True, "sha": "a" * 40,
             "ref": history.TAG, "status": "success", "jobs": [job]}
+
+
+def missing_archive_example():
+    return {"reason": "missing_artifact", "source_id": 14, "artifact_type": 1, "store": 1, "access": 0, "size": 6}
 
 
 def junit_fixture():
@@ -202,16 +207,27 @@ class Capture(unittest.TestCase):
                 self.assertIn(b'filename="' + name + b'"\r\nContent-Type: ' + mime + b'\r\n\r\n' + payload,
                               request.data)
 
+    def test_missing_archive_control_requires_only_the_expected_numeric_fields(self):
+        for fault in ("extra_field", "non_integer"):
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                self.exercise_target(fault)
+
     def test_missing_or_different_blocker_is_not_a_valid_control(self):
         expected = {"jobs": 1, "pipelines": 1, "artifacts": 2, "new_pipelines": 1,
                     "unarchived_traces": 1, "locked_artifacts": 2}
         failed = {"passed": False, "counts": expected,
-                  "blockers": {"missing_artifact": 1}, "examples": [{"reason": "missing_artifact", "source_id": 14}]}
-        history.check_preflight(failed, 1, 14, expected)
+                  "blockers": {"missing_artifact": 1}, "examples": [missing_archive_example()]}
+        archive, = fixture()["jobs"][0]["artifacts"]
+        history.check_preflight(failed, 1, archive, expected)
+        for key in ("source_id", "artifact_type", "store", "access", "size"):
+            for value in (None, 42, False):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    report = failed | {"examples": [missing_archive_example() | {key: value}]}
+                    history.check_preflight(report, 1, archive, expected)
         for key, value in (("passed", True), ("examples", []), ("blockers", {"wrong_source_project": 1}),
                            ("blockers", {"missing_artifact": True}), ("counts", {"jobs": 0})):
             with self.assertRaises(ValueError):
-                history.check_preflight(failed | {key: value}, 1, 14, expected)
+                history.check_preflight(failed | {key: value}, 1, archive, expected)
         accepted = failed | {"passed": True, "blockers": {}, "examples": []}
         history.check_preflight(accepted, 0, None, expected)
         with self.assertRaises(ValueError):
@@ -315,7 +331,11 @@ class Capture(unittest.TestCase):
                 counts = {"jobs": 1, "pipelines": 1, "new_pipelines": 1, "artifacts": 2,
                           "unarchived_traces": 1, "locked_artifacts": 2}
                 report = {"passed": ready, "counts": counts, "blockers": {} if ready else {"missing_artifact": 1},
-                          "examples": [] if ready else [{"reason": "missing_artifact", "source_id": 14}]}
+                          "examples": [] if ready else [missing_archive_example()]}
+                if not ready and fault == "extra_field":
+                    report["examples"][0]["filename"] = "unused"
+                if not ready and fault == "non_integer":
+                    report["examples"][0]["source_id"] = 14.0
                 return SimpleNamespace(stdout=json.dumps(report), returncode=0 if ready else 1)
             elif args[0] == "import-ci-history":
                 phase = "matched" if phase else "imported"
