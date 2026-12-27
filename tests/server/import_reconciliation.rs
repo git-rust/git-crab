@@ -1084,6 +1084,56 @@ fn strict_audit_checks_the_source_project_of_a_fork_merge_request() {
         export.write("merge_requests", std::slice::from_ref(&request));
     };
     check_history("unsupported");
+    // A verified manual close must not obscure the fork history blocker.
+    let mut closed = request.clone();
+    closed["state"] = json!("closed");
+    closed["metrics"] = json!({"latest_closed_by_id":1,"latest_closed_at":TIME});
+    closed["resource_state_events"] = json!([{
+        "id":93,"merge_request_id":87,"issue_id":null,"user_id":1,"created_at":TIME,"state":"closed",
+        "source_commit":null,"source_merge_request_id":null,
+        "close_after_error_tracking_resolve":false,"close_auto_resolve_prometheus_alert":false
+    }]);
+    closed["latest_merge_request_diff_id"] = json!(87);
+    closed["inline_diff_ids"] = json!([84, 87]);
+    let mut manifest = export.manifest();
+    manifest["projects"][0]["relations"]["merge_request_state_events"] = expected(&["93"]);
+    let inspect = |record: &Value| {
+        export.write("merge_requests", std::slice::from_ref(record));
+        let result = export.audit(Some(&manifest), &["--projects", projects]);
+        assert!(!result.status.success());
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        report["reconciliation"]["relations"].clone()
+    };
+    let mut invalid = closed.clone();
+    invalid["resource_state_events"][0]["merge_request_id"] = json!(88);
+    assert_eq!(
+        inspect(&invalid)["merge_request_state_events"]["source"],
+        "unreadable"
+    );
+    let mut unmapped = closed.clone();
+    unmapped["metrics"]["latest_closed_by_id"] = json!(77);
+    unmapped["resource_state_events"][0]["user_id"] = json!(77);
+    assert_eq!(
+        inspect(&unmapped)["merge_request_state_events"]["source"],
+        "unreadable"
+    );
+    let relations = inspect(&closed);
+    for kind in ["merge_requests", "merge_request_state_events"] {
+        let relation = &relations[kind];
+        assert_eq!(relation["source"], "present");
+        assert_eq!(relation["records"], 1);
+        assert_eq!(
+            relation["outcomes"]["unsupported"]["unsupported_fork_inline_history"],
+            1
+        );
+    }
+    let refused = import().output().unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("unsupported inline diff history for a fork")
+    );
+    export.write("merge_requests", std::slice::from_ref(&request));
     checked(&mut import());
     check_history("changed");
 

@@ -41,6 +41,7 @@ pub(super) fn read(
     row: &Exported,
     status: &Status,
     project: i64,
+    inline_audit: bool,
     users: &BTreeMap<i64, String>,
     ids: &mut BTreeSet<i64>,
     skips: &mut Skips,
@@ -80,9 +81,10 @@ pub(super) fn read(
         .context("missing manual closure timestamp")?;
     let created_at: DateTime<Utc> = serde_json::from_value(event["created_at"].clone())
         .context("invalid manual closure event time")?;
+    let fork = status.source_project_id != Some(project);
     ensure!(
         status.state == "closed"
-            && status.source_project_id == Some(project)
+            && (!fork || inline_audit)
             && metrics.merged_at.is_none()
             && row.merge_commit_sha.is_none()
             && row.squash_commit_sha.is_none()
@@ -107,9 +109,20 @@ pub(super) fn read(
         id > 0 && ids.insert(id),
         "invalid or duplicate manual closure event ID"
     );
+    let author = records::actor(users, actor)?;
+    if fork {
+        // Only a strict audit can reach this point. Account for the valid event
+        // without dropping the other records or staging a closure for import.
+        skips.unsupported(
+            Object::MergeRequestStateEvents,
+            Some(id.to_string()),
+            super::FORK_HISTORY,
+        );
+        return Ok(None);
+    }
     Ok(Some(Closure {
         id,
-        author: records::actor(users, actor)?,
+        author,
         created_at,
         closed_at,
     }))

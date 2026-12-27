@@ -507,6 +507,11 @@ Changed content or a conflicting version ID stops the import. Repeat with the sa
 
 For an open or closed same-project review, GitCrab checks supplied `inline_diff_ids` and `inline_diffs` against Git before import. Add `--inline-diffs` to require that history on every row. Import external versions in a separate batch. For strict reconciliation, pass the same `--external-diffs` manifest to `audit-project-export` outside the project NDJSON directory. The audit checks the imported version set, timestamps, SHA triples, commit order, metadata and patch bytes. Later local pushes cannot replace a missing source version. A missing manifest for a declared version and an incomplete archive both stop reconciliation.
 
+For a mapped fork with inline versions, strict audit reports
+`unsupported_fork_inline_history`. A valid manual closure on that review
+gets the same reason. A conflicting event still makes the source unreadable.
+Keep the history in the export and stop the migration for that review.
+
 For a closed, unmerged review, supply the full ordered `inline_diff_ids`,
 `metrics.latest_closed_at` and the final `merge_request_diff` with its base,
 start and head commit SHAs. The final version must match that triple and
