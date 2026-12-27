@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Run a disjoint slice of the same ignored tests as the local integration command.
+set -euo pipefail
+
+binary=target/debug/server-tests
+# This single replay needs a separate CE instance and its operator token.
+paired=migration_rehearsal::rollback::replay_confirmed_writes_after_a_crash
+list="$RUNNER_TEMP/server-tests.list"
+"$binary" --ignored --list --format terse > "$list"
+grep -Fxq "$paired: test" "$list"
+
+tests=()
+index=0
+while IFS= read -r line; do
+    [[ $line == "$paired: test" ]] && continue
+    [[ $line == *': test' ]] || { echo 'Unexpected libtest output'; exit 1; }
+    if (( index % SHARDS == SHARD )); then
+        tests+=("${line%: test}")
+    fi
+    index=$((index + 1))
+done < "$list"
+
+count=${#tests[@]}
+(( count > 0 ))
+echo "Running $count of $index local server tests"
+report="$RUNNER_TEMP/server-tests.log"
+if ! "$binary" --ignored --exact "${tests[@]}" 2>&1 | tee "$report"; then
+    # Keep names and source locations in the PR annotation without copying fixture data.
+    awk '
+      /^test [[:alnum:]_:]+ \.\.\. FAILED$/ { failures = failures $2 "%0A" }
+      /^thread / && /panicked at (tests|src)\/[[:alnum:]_\/.]+\.rs:[0-9]+:[0-9]+:/ {
+        if (match($0, /(tests|src)\/[[:alnum:]_\/.]+\.rs:[0-9]+:[0-9]+/))
+          locations = locations substr($0, RSTART, RLENGTH) "%0A"
+      }
+      END { print "::error::Server tests failed%0A" failures locations }
+    ' "$report"
+    exit 1
+fi
+grep -Fq "test result: ok. $count passed; 0 failed; 0 ignored;" "$report"
