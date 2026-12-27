@@ -335,6 +335,51 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
 }
 
 #[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn user_syntax_highlighting_survives_an_unrelated_account_edit() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "operator");
+    let owner = auth_for(&db, "owner");
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    let me = "/api/v4/user";
+    {
+        let (_app, base) = serve(db.forge(), root.path());
+        let current = || api(&base, me, &owner, "GET", None, 200);
+        let initial = current();
+        let path = format!("{USERS}/{}", initial["id"]);
+        let change = |data, status| api(&base, &path, &admin, "PUT", Some(data), status);
+        assert_eq!(initial["color_scheme_id"], 1);
+        for scheme in [7, 1, 5] {
+            let saved = change(json!({"color_scheme_id":scheme}), 200);
+            assert_eq!(saved["id"], initial["id"]);
+            assert_eq!(saved["color_scheme_id"], scheme);
+            assert_eq!(current()["color_scheme_id"], scheme);
+        }
+        let renamed = change(json!({"name":"Example User"}), 200);
+        assert_eq!(renamed["color_scheme_id"], 5);
+        assert_eq!(current()["color_scheme_id"], 5);
+        change(json!({"name":"Discard", "color_scheme_id":50}), 400);
+        let after = current();
+        assert_eq!(after["color_scheme_id"], 5);
+        assert_eq!(after["theme_id"], initial["theme_id"]);
+        assert_eq!(after["name"], "Example User");
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT count(*) FROM instance_admin_events WHERE action='updated' AND fields=ARRAY['color_scheme_id']"
+            ),
+            "3"
+        );
+    }
+    let (_app, base) = serve(db.forge(), root.path());
+    assert_eq!(
+        api(&base, me, &owner, "GET", None, 200)["color_scheme_id"],
+        5
+    );
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn browser_admin_forms_require_same_origin_session_and_a_current_instance_grant() {
     let scratch = tempfile::tempdir().unwrap();
@@ -390,6 +435,14 @@ fn browser_admin_forms_require_same_origin_session_and_a_current_instance_grant(
             &[("authenticity_token", csrf), ("user[projects_limit]", "4")]
         ),
         302
+    );
+    assert_eq!(
+        submit(
+            path,
+            &base,
+            &[("authenticity_token", csrf), ("user[color_scheme_id]", "3")]
+        ),
+        400
     );
     let action = |verb: &str| {
         submit(
