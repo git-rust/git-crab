@@ -291,13 +291,25 @@ def subscribe(base, owner, project, hook, *, include_history, existing=None):
     """Observe job and pipeline events during imports. The one live push gets only a push subscription."""
     path = f"/api/v4/projects/{project}/hooks"
     settings = {"push_events": True, "pipeline_events": include_history, "job_events": include_history}
+    url = hook.origin + "/hooks"
+
+    def check(row):
+        require(isinstance(row, dict) and type(row.get("id")) is int and row["id"] > 0 and row.get("url") == url
+                and all(row.get(key) is expected for key, expected in settings.items()))
+        return row["id"]
+
     if existing is None:
-        row = api(base, owner, path, "POST", settings | {"url": hook.origin + "/hooks", "token": hook.token}, 201)
+        payload = json.dumps(settings | {"url": url, "token": hook.token}).encode()
+        status, data = request(base, owner, path, "POST", payload)
+        # Never retry creation or log an error body that can contain the receiver URL or token.
+        print(json.dumps({"stage": "hook.create", "status": status}), flush=True)
+        require(status == 201)
+        existing = check(json.loads(data))
     else:
-        row = api(base, owner, path + f"/{existing}", "PUT", settings)
-        require(row["id"] == existing)
-    require(all(row[key] is expected for key, expected in settings.items()))
-    return row["id"]
+        require(check(api(base, owner, path + f"/{existing}", "PUT", settings)) == existing)
+    # Acknowledging a write alone does not confirm what the next push will use.
+    require(check(api(base, owner, path + f"/{existing}")) == existing)
+    return existing
 
 
 def push(directory, env, base, owner, peer, identity, project, sha, phase):

@@ -39,6 +39,39 @@ def fixture(job="producer"):
 
 
 class Gate(unittest.TestCase):
+    def test_subscription_must_survive_readback_before_a_push(self):
+        hook = lab.Hook(BASE, "synthetic")
+        path = "/api/v4/projects/8/hooks"
+        row = {"id": 7, "url": BASE + "/hooks", "push_events": True, "job_events": False, "pipeline_events": False}
+        for existing in (None, 7):
+            for change in ({}, {"id": 8}, {"id": True}, {"url": BASE + "/other"}, {"push_events": 1},
+                           {"job_events": True}, {"pipeline_events": True}):
+                with self.subTest(existing=existing, change=change), \
+                        patch.object(lab, "request", return_value=(201, json.dumps(row).encode())) as post, \
+                        patch.object(lab, "api", side_effect=[row, row | change] if existing else [row | change]) as api, \
+                        patch("builtins.print"):
+                    def subscribe():
+                        return lab.subscribe(BASE, "owner", 8, hook, include_history=False, existing=existing)
+
+                    if change:
+                        with self.assertRaises(ValueError):
+                            subscribe()
+                    else:
+                        self.assertEqual(subscribe(), 7)
+                    self.assertEqual(post.call_count, int(existing is None))
+                    self.assertEqual(api.call_args, call(BASE, "owner", path + "/7"))
+
+    def test_failed_subscription_reports_only_http_status_without_retry(self):
+        hook = lab.Hook(BASE, "synthetic")
+        for code in (400, 422, 503):
+            with self.subTest(code=code), patch.object(lab, "request", return_value=(code, b"private")) as post, \
+                    patch.object(lab, "api") as api, patch("builtins.print") as write:
+                with self.assertRaises(ValueError):
+                    lab.subscribe(BASE, "owner", 8, hook, include_history=False)
+                post.assert_called_once()
+                api.assert_not_called()
+                write.assert_called_once_with(json.dumps({"stage": "hook.create", "status": code}), flush=True)
+
     def test_idle_control_cannot_start_with_an_already_paused_registration(self):
         created = {"id": 8, "token": "fixture"}
         active = {"id": 8, "runner_type": "project_type", "access_level": "ref_protected",
@@ -586,17 +619,22 @@ class Gate(unittest.TestCase):
 
     def test_import_hook_subscription_must_cover_both_job_and_pipeline_events(self):
         hook = lab.Hook(BASE, "synthetic")
-        row = {"id": 3, "push_events": True, "job_events": True, "pipeline_events": True}
-        with patch.object(lab, "api", return_value=row) as api:
+        row = {"id": 3, "url": BASE + "/hooks", "push_events": True, "job_events": True, "pipeline_events": True}
+        with patch.object(lab, "api", return_value=row) as api, \
+                patch.object(lab, "request", return_value=(201, json.dumps(row).encode())) as post, \
+                patch("builtins.print") as write:
             self.assertEqual(lab.subscribe(BASE, "owner", 8, hook, include_history=True), 3)
-            self.assertEqual(api.call_args.args[3], "POST")
+            write.assert_called_once_with(json.dumps({"stage": "hook.create", "status": 201}), flush=True)
+            self.assertEqual(post.call_args.args[3], "POST")
+            self.assertEqual(json.loads(post.call_args.args[4]), {k: v for k, v in row.items() if k != "id"}
+                             | {"token": hook.token})
             for change in ({"pipeline_events": False}, {"job_events": False}, {"push_events": False}, {"id": 4}):
                 api.return_value = row | change
                 with self.assertRaises(ValueError):
                     lab.subscribe(BASE, "owner", 8, hook, include_history=True, existing=3)
             api.return_value = row | {"pipeline_events": False, "job_events": False}
             lab.subscribe(BASE, "owner", 8, hook, include_history=False, existing=3)
-            self.assertEqual(api.call_args.args[3], "PUT")
+            self.assertEqual(api.call_args_list[-2].args[3], "PUT")
 
     def test_only_exact_scripts_and_scopes(self):
         fixture().assignment(assignment())

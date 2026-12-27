@@ -1087,6 +1087,10 @@ of each accepted trace against the raw job log, including after restart.
 Each isolated loopback receiver must see one authenticated push to
 protected `main`, from the archived SHA to the new SHA. The checkout SHA
 and the only commit in the payload must both match the new SHA.
+After creating or updating a hook, the driver reads it back and checks
+the receiver URL, ID and event flags. The `hook.create` marker reports
+only the HTTP status. Creation runs once per side. An unconfirmed
+subscription stops the rehearsal before the push.
 
 On GitCrab a hook subscribes to job and pipeline events for the initial
 history import and the replay after the live push. It subscribes only to
