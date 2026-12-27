@@ -92,6 +92,11 @@ collection. Inspect `failed_at`, incomplete fields and `lost_samples` in
 private diagnostics. An interrupted workload retains partial observations
 even when the probes themselves succeeded.
 
+The collector refuses a window if any `capacity`, `ce` or `forge` file for
+that window still has the `.partial.json` suffix, even if a previous attempt
+left a complete file beside it. Preserve the interrupted attempt separately.
+Collect only from a complete run with its original files.
+
 After filling the host and recovery sections of `capacity-manual.json`,
 assemble the record from all four windows. Keep its candidate, input digest
 and round fields blank for the collector. It checks each window against the

@@ -293,6 +293,28 @@ echo '{"fixture":true}'
             with self.assertRaisesRegex(ValueError, 'capacity window'):
                 c.assess(self.report, record, sha)
 
+    def test_partial_files_prevent_reusing_previous_complete_windows(self):
+        manual = self.write_windows()
+        previous = sample.collect(self.root, manual)
+        for label in 'ab':
+            results = self.root / label / 'results'
+            for window in c.WINDOWS:
+                for prefix in ('capacity', *c.SIDES):
+                    complete = results / f'{prefix}-{window}.json'
+                    partial = results / f'{prefix}-{window}.partial.json'
+                    saved = complete.read_bytes()
+                    # A failed startup can leave an empty file. A failed client can
+                    # leave complete counters that the shell never promoted.
+                    for data in (b'', saved):
+                        partial.write_bytes(data)
+                        with self.subTest(file=partial.name, label=label, size=len(data)):
+                            with self.assertRaisesRegex(ValueError, 'partial'):
+                                sample.collect(self.root, manual)
+                            self.assertEqual(partial.read_bytes(), data)
+                            self.assertEqual(complete.read_bytes(), saved)
+                    partial.unlink()
+        self.assertEqual(sample.collect(self.root, manual), previous)
+
     def test_assemble_both_rounds_only_from_bound_complete_windows(self):
         manual = self.write_windows()
         results = self.root / 'b/results'

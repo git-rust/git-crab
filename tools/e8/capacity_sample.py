@@ -313,6 +313,9 @@ def collect(lab, record):
                 c.require(hashlib.sha256(source).hexdigest() == item['e7_sha256'][side]
                           and read_json(source) == pair[side],
                           'mismatched E7 resource samples')
+            # finish_window renames all three files only after the workload succeeds.
+            for prefix in ('capacity', *c.SIDES):
+                c.require(not (results / f'{prefix}-{name}.partial.json').exists(), 'partial capacity window')
             blank['rounds'][label][name] = observation
     source_sha = hashlib.sha256(raw).hexdigest()
     return dict(record, rounds=blank['rounds'], input_sha256=source_sha,
