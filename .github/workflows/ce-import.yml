@@ -21,6 +21,7 @@ jobs:
           persist-credentials: false
       - name: Check fixture and evidence guards offline
         run: python3 -B deploy/test-ce-import.py
+      - uses: ./.github/actions/server-cache
       - name: Prepare the locked candidate and integration tests
         run: cargo test --locked --package forge-server --test server --no-run
       - name: Import disposable CE history after isolated source cleanup
