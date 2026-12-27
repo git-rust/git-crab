@@ -349,6 +349,10 @@ impl Manifest {
 
     pub(super) async fn lock_versions(&self, db: &mut PgConnection) -> Result<()> {
         if self.highest > 0 {
+            // Take the normal insert locks in preview order before excluding version writers.
+            sqlx::query("LOCK TABLE reviews, review_comments IN ROW EXCLUSIVE MODE")
+                .execute(&mut *db)
+                .await?;
             // Version creation obtains its table lock before taking an identity value.
             sqlx::query("LOCK TABLE review_diff_versions IN SHARE ROW EXCLUSIVE MODE")
                 .execute(db)

@@ -544,6 +544,82 @@ fn finishes(child: Child, report: &str) {
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+async fn closure_preview_respects_issue_assignment_and_edit_order() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Fixture::create(root.path());
+    let mut row = fixture.review(3, 91, &fixture.old);
+    row["state"] = json!("closed");
+    row["metrics"] = json!({"latest_closed_at":TIME,"latest_closed_by_id":1});
+    row["resource_state_events"] = json!([{
+        "id":93,"merge_request_id":3,"issue_id":null,"user_id":1,"created_at":TIME,"state":"closed",
+        "source_commit":null,"source_merge_request_id":null,
+        "close_after_error_tracking_resolve":false,"close_auto_resolve_prometheus_alert":false
+    }]);
+    rows(&fixture.path("reviews.ndjson"), &[row]);
+
+    let mut writer = PgConnection::connect(fixture.db.dsn.as_str())
+        .await
+        .unwrap();
+    let mut tx = writer.begin().await.unwrap();
+    sqlx::query("LOCK TABLE resource_events IN ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let mut preview = fixture.import_reviews();
+    preview.arg("--dry-run");
+    let preview = start(preview);
+    wait_for_blocked(&fixture.db, 1);
+    // The writer must still be able to finish the edit while the preview waits.
+    let edit = sqlx::query("LOCK TABLE issue_edit_events IN ROW EXCLUSIVE MODE NOWAIT")
+        .execute(&mut *tx)
+        .await;
+    tx.commit().await.unwrap();
+    finishes(preview, "dry run: 1 merge requests imported");
+    edit.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+async fn review_preview_locks_note_writers_before_copying_the_shared_sequence() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Fixture::create(root.path());
+    rows(
+        &fixture.path("reviews.ndjson"),
+        &[fixture.review(3, 91, &fixture.old)],
+    );
+    let mut writer = PgConnection::connect(fixture.db.dsn.as_str())
+        .await
+        .unwrap();
+    let mut tx = writer.begin().await.unwrap();
+    sqlx::query("LOCK TABLE issue_design_notes IN ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let mut preview = fixture.import_reviews();
+    preview.arg("--dry-run");
+    let mut preview = start(preview);
+    // An issue import may write both kinds of note in one transaction. The
+    // preview must first exclude ordinary writers and only then wait for designs.
+    let ordered = wait_for(30, "the design writer", || {
+        if preview.try_wait().unwrap().is_some() {
+            return Some(false);
+        }
+        let locks = sql(
+            &fixture.db,
+            "SELECT EXISTS(SELECT FROM pg_locks WHERE pid=p.pid AND granted
+                 AND relation='issue_notes'::regclass AND mode='ShareRowExclusiveLock')
+               AND NOT EXISTS(SELECT FROM pg_locks WHERE pid=p.pid AND relation='issue_notes_id_seq'::regclass)
+             FROM pg_locks p WHERE NOT granted AND relation='issue_design_notes'::regclass",
+        );
+        (!locks.is_empty()).then_some(locks == "t")
+    });
+    tx.commit().await.unwrap();
+    finishes(preview, "dry run: 1 merge requests imported");
+    assert!(ordered);
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 async fn preview_waits_for_an_import_of_the_same_project() {
     let root = tempfile::tempdir().unwrap();
     let fixture = Fixture::create(root.path());
@@ -580,4 +656,56 @@ async fn preview_waits_for_an_import_of_the_same_project() {
         ),
         "1|t\n1|t"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+async fn review_versions_wait_for_the_parent_tables_in_previews_and_imports() {
+    use sha2::{Digest, Sha256};
+
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Fixture::create(root.path());
+    let mut row = fixture.review(3, 91, &fixture.old);
+    row["latest_merge_request_diff_id"] = json!(87);
+    rows(&fixture.path("reviews.ndjson"), &[row]);
+    let manifest = fixture.path("versions.ndjson");
+    let patch = "@@ -0,0 +1 @@\n+proposal\n";
+    fs::write(fixture.path("diff.bin"), patch).unwrap();
+    rows(
+        &manifest,
+        &[json!({
+            "source_project":91, "source_review":3, "version_id":87, "created_at":TIME,
+            "base_commit_sha":fixture.old, "start_commit_sha":fixture.old, "head_commit_sha":fixture.head,
+            "blob":"diff.bin", "sha256":format!("{:x}",Sha256::digest(patch)), "size":patch.len(),
+            "metadata":{"state":"collected","real_size":"1","commits":[{"id":fixture.head}],
+                "files":[{"offset":0,"size":patch.len(),"binary":false,"old_path":"change","new_path":"change",
+                "a_mode":"0","b_mode":"100644","new_file":true,"renamed_file":false,"deleted_file":false,
+                "collapsed":false,"too_large":false}]}
+        })],
+    );
+
+    let mut writer = PgConnection::connect(fixture.db.dsn.as_str())
+        .await
+        .unwrap();
+    for preview in [true, false] {
+        let mut tx = writer.begin().await.unwrap();
+        // Another project has started creating a review and still needs its version.
+        sqlx::query("LOCK TABLE reviews IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let mut command = fixture.import_reviews();
+        command.arg("--external-diffs").arg(&manifest);
+        if preview {
+            command.arg("--dry-run");
+        }
+        let child = start(command);
+        wait_for_blocked(&fixture.db, 1);
+        let version = sqlx::query("LOCK TABLE review_diff_versions IN ROW EXCLUSIVE MODE NOWAIT")
+            .execute(&mut *tx)
+            .await;
+        tx.commit().await.unwrap();
+        finishes(child, "1 merge requests imported");
+        version.unwrap();
+    }
 }

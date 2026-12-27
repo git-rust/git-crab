@@ -30,14 +30,16 @@ use uuid::Uuid;
 const FORK_HISTORY: &str = "unsupported_fork_inline_history";
 
 /// Lock every consumer of the shared note sequence before isolating its owner.
-const NUMBERED_TABLES: &[&str] = &[
-    "reviews",
-    "review_comments",
-    "review_diff_versions",
+/// A closure preview takes the resource event lock between these two groups.
+const REVIEW_TABLES: &[&str] = &["reviews", "review_comments", "review_diff_versions"];
+
+/// Lock the remaining note writers before isolating the shared sequence.
+const NOTE_TABLES: &[&str] = &[
     "wiki_notes",
     "issue_edit_events",
     "issue_review_mentions",
     "issue_notes",
+    "issue_design_notes",
 ];
 
 #[derive(clap::Args)]
@@ -745,15 +747,16 @@ pub async fn run(db: &PgPool, options: ReviewOptions) -> Result<()> {
     let archive_repo =
         crate::repository::Repo::for_import(project, repo.clone(), options.export.owner.clone())
             .staged_in(forks.as_ref().and_then(forks::ForkImports::scratch));
-    if let Some(manifest) = &diffs {
-        manifest.lock_versions(&mut tx).await?;
-    }
     if options.dry_run {
         // An import locks the project and its counter before it inserts, so keep that order.
-        crate::preview::isolate_sequences(&mut tx, NUMBERED_TABLES).await?;
+        crate::preview::isolate_sequences(&mut tx, REVIEW_TABLES).await?;
         if batch.rows.values().any(|review| review.closure.is_some()) {
+            // A combined label and title edit records resource events before issue notes.
             crate::preview::isolate_sequences(&mut tx, &["resource_events"]).await?;
         }
+        crate::preview::isolate_sequences(&mut tx, NOTE_TABLES).await?;
+    } else if let Some(manifest) = &diffs {
+        manifest.lock_versions(&mut tx).await?;
     }
     for (source_id, r) in batch.rows {
         let foreign_repo = match (&forks, r.source_project) {
