@@ -744,8 +744,8 @@ NATIVE_TESTS = (
 def baseline(run):
     for case, ignored in NATIVE_TESTS:
         args = ["--ignored"] if ignored else []
-        output = run("cargo", "test", "--offline", "--locked", "--test", "server", "--", *args,
-                     "--exact", case, timeout=600)
+        output = run("cargo", "test", "--offline", "--locked", "--package", "forge-server", "--test", "server",
+                     "--", *args, "--exact", case, timeout=600)
         summaries = re.findall(r"^test result: .*", output, re.M)
         require(len(summaries) == 1 and summaries[0].startswith(
             "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))

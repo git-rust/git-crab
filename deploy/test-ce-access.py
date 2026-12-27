@@ -42,6 +42,9 @@ class Access(unittest.TestCase):
             lab.baseline(run)
             self.assertEqual(run.call_count, 4)
             self.assertEqual(len({call.args[-1] for call in run.call_args_list}), 4)
+        for call in run.call_args_list:
+            self.assertEqual(call.args[:8], (
+                "cargo", "test", "--offline", "--locked", "--package", "forge-server", "--test", "server"))
         for bad in ("", summary * 2, summary.replace("1 passed", "0 passed"), summary.replace("0 ignored", "1 ignored")):
             with self.assertRaises(ValueError):
                 lab.baseline(lambda *args, **kwargs: bad)
