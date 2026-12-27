@@ -101,12 +101,19 @@ def reader_ids(base, owner, peer, outsider):
     return tuple(ids)
 
 
-def observe(base, token, scope, row, reviewer_id, *, reviewer):
+def version_commit(version):
+    commit, = version["commits"]
+    return {key: commit[key] for key in ("id", "title", "author_name", "authored_date", "committed_date")}
+
+
+def observe(base, token, scope, row, readers, commits, *, reviewer):
     from ce_package_import import api
 
+    reviewer_id, author_id, _ = readers
     path = scope + f"/merge_requests/{row['iid']}"
     review = api(base, token, path)
     require(review["state"] == "closed" and review["author"]["username"] == "rollbackpeer"
+            and review["author"]["id"] == author_id
             and review["title"] == row["title"] and review["iid"] == row["iid"]
             and review["sha"] == row["merge_request_diff"]["head_commit_sha"]
             and datetime.fromisoformat(review["closed_at"])
@@ -117,7 +124,7 @@ def observe(base, token, scope, row, reviewer_id, *, reviewer):
     listing = api(base, token, versions)
     require([v["id"] for v in listing] == row["inline_diff_ids"][::-1])
     paths = [path, versions]
-    for version, summary in zip(row["inline_diffs"], reversed(listing), strict=True):
+    for version, summary, expected in zip(row["inline_diffs"], reversed(listing), commits, strict=True):
         paths.append(versions + f"/{version['id']}")
         actual = api(base, token, paths[-1])
         require({k: v for k, v in actual.items() if k not in ("diffs", "commits")} == summary
@@ -127,6 +134,11 @@ def observe(base, token, scope, row, reviewer_id, *, reviewer):
         for key in ("id", "state", "real_size", "base_commit_sha", "start_commit_sha",
                     "head_commit_sha", "patch_id_sha"):
             require(actual[key] == version[key])
+        commit = version_commit(actual)
+        for key in ("id", "title", "author_name"):
+            require(commit[key] == expected[key])
+        for key in ("authored_date", "committed_date"):
+            require(datetime.fromisoformat(commit[key]) == datetime.fromisoformat(expected[key]))
     address = row["notes"][0]["discussion_id"]
     paths.append(path + "/discussions/" + address)
     thread = api(base, token, paths[-1])
@@ -134,11 +146,13 @@ def observe(base, token, scope, row, reviewer_id, *, reviewer):
             and thread["resolvable"] is True and thread["resolved"] is True)
     paths.append(path + "/discussions")
     require(api(base, token, paths[-1]) == [thread])
-    for note, saved, author in zip(thread["notes"], row["notes"], ("owner", "rollbackpeer"), strict=True):
-        require(note["author"]["username"] == author and note["body"] == saved["note"]
-                and note["resolved"] is True and note["resolved_by"]["username"] == "owner")
+    authors = (("owner", reviewer_id), ("rollbackpeer", author_id))
+    for note, saved, (name, identity) in zip(thread["notes"], row["notes"], authors, strict=True):
+        require(note["author"]["username"] == name and note["author"]["id"] == identity
+                and note["body"] == saved["note"] and note["resolved"] is True
+                and note["resolved_by"]["username"] == "owner" and note["resolved_by"]["id"] == reviewer_id)
         require(note["position"] == saved["position"])
-        for key in ("created_at", "updated_at"):
+        for key in ("created_at", "updated_at", "resolved_at"):
             require(datetime.fromisoformat(note[key]) == datetime.fromisoformat(saved[key]))
     ids = [note["id"] for note in thread["notes"]]
     require(len(set(ids)) == 2)
@@ -172,6 +186,7 @@ def target(directory, env, binary):
     env = env.copy()
     source = directory / "review.ndjson"
     row = json.loads(source.read_text())
+    commits = json.loads((directory / "review-commits.json").read_text())
     project = row["target_project_id"]
     users = directory / "review-users.tsv"
     users.write_text(f"{row['author_id']}\trollbackpeer\n{row['notes'][0]['author_id']}\towner\n")
@@ -245,7 +260,7 @@ def target(directory, env, binary):
                 with smoke.application(root, env, binary=binary) as base:
                     require(reader_ids(base, owner, peer, outsider) == readers)
                     for token in (owner, peer):
-                        ids, paths = observe(base, token, scope, row, readers[0], reviewer=token == owner)
+                        ids, paths = observe(base, token, scope, row, readers, commits, reviewer=token == owner)
                         check_receipts(row, ids, receipts, versions)
                         if expected is None:
                             expected = ids
