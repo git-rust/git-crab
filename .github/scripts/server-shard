@@ -3,16 +3,14 @@
 set -euo pipefail
 
 binary=target/debug/server-tests
-# This single replay needs a separate CE instance and its operator token.
+# Both crash replays require a separate CE instance and its operator token.
 paired=migration_rehearsal::rollback::replay_confirmed_writes_after_a_crash
 list="$RUNNER_TEMP/server-tests.list"
-"$binary" --ignored --list --format terse > "$list"
-grep -Fxq "$paired: test" "$list"
+"$binary" --ignored --skip "$paired" --list --format terse > "$list"
 
 tests=()
 index=0
 while IFS= read -r line; do
-    [[ $line == "$paired: test" ]] && continue
     [[ $line == *': test' ]] || { echo 'Unexpected libtest output'; exit 1; }
     if (( index % SHARDS == SHARD )); then
         tests+=("${line%: test}")

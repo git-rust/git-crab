@@ -159,12 +159,8 @@ jobs:
         if: env.RUN_RUST_CHECKS == 'true'
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/server-cache
         if: env.RUN_RUST_CHECKS == 'true' && matrix.package == 'forge-server'
-        with:
-          shared-key: server-package
-          save-if: ${{ github.event_name == 'push' }}
-          cache-bin: false
       - run: ./scripts/check-rust "$PACKAGE"
         if: env.RUN_RUST_CHECKS == 'true'
         env:
@@ -187,12 +183,10 @@ jobs:
         if: env.RUN_RUST_CHECKS == 'true'
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/server-cache
         if: env.RUN_RUST_CHECKS == 'true'
         with:
-          shared-key: server-integration
-          save-if: ${{ github.event_name == 'push' }}
-          cache-bin: false
+          graph: integration
       - name: Build server and integration tests once with workspace defaults
         if: env.RUN_RUST_CHECKS == 'true'
         shell: bash
@@ -236,10 +230,7 @@ jobs:
       - name: Prepare disposable PostgreSQL clusters on tmpfs
         run: |
           tar -xf "$RUNNER_TEMP/server.tar.zst"
-          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
-          db_tmp=$(mktemp -d)
-          sudo mount -t tmpfs -o "size=3G,mode=700,uid=$(id -u),nodev,nosuid" tmpfs "$db_tmp"
-          echo "TMPDIR=$db_tmp" >> "$GITHUB_ENV"
+          bash .github/scripts/postgres-tmpfs
       - name: Run server integration tests
         env:
           SHARD: ${{ strategy.job-index }}

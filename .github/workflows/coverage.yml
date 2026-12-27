@@ -27,11 +27,17 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: rustup component add llvm-tools-preview
+      - uses: ./.github/actions/server-cache
       - name: Test report generation
         run: python3 scripts/test_coverage.py
+      - name: Prepare disposable PostgreSQL clusters on tmpfs
+        run: bash .github/scripts/postgres-tmpfs
       - name: Collect unit, CLI, PostgreSQL, smoke and adapter coverage
+        env:
+          # Reuse dependency builds on disk. Keep instrumented executables and
+          # profiles in the coverage script's private temporary directory.
+          CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/target
         run: |
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
           python3 scripts/coverage.py "$RUNNER_TEMP/coverage"
           cat "$RUNNER_TEMP/coverage/summary.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
