@@ -4,6 +4,8 @@
 set -euo pipefail
 umask 077
 source tools/e8/exchange.sh
+source tools/e8/reverse/schema.sh
+check_candidate_schema "${E8_FORGE_SHA:?}"
 bash tools/e8/require-ce.sh
 : "${E8_LAB:?fresh private directory outside the repository}" "${E7_CE_CONTAINER:?}" "${E8_DISPOSABLE_CE_ID:?}"
 : "${E7_CE_CREDS:?four confirmed fixture users}" "${E8_CI_EXE:?}" "${E8_EXE:?}"
