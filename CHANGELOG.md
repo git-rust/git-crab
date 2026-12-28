@@ -2,6 +2,25 @@
 
 Entries describe candidates until they appear in [GitHub Releases](https://github.com/git-rust/git-crab/releases).
 
+## 0.1.0-alpha.4
+
+This alpha adds opt-in Git over SSH for Compose installations, design discussions and more checks for imported history. Use an isolated GitCrab instance for migration rehearsals. **Keep GitLab CE on its existing server.** Full compatibility, recovery under load and a two-way migration still need verification.
+
+**Upgrading from alpha.3 applies 39 database migrations at startup.** The new migrations span 0323 through 0383 with gaps. They include changes to existing note IDs used by GraphQL, account history and project data. Stop writers and [verify an offline backup](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.4/docs/operations.md#backup-and-restore) before upgrading. Keep the matching repositories, keys and any external registry data. For rollback, restore the pre-upgrade snapshot to fresh volumes with alpha.3. Changing the image alone cannot reverse these migrations.
+
+### What changed
+
+- **Git over SSH.** Compose installations can publish a separate Git SSH listener. Follow the [SSH guide](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.4/deploy/git-ssh.md) to check port mappings and host keys. The release tests exercise HTTP and SSH access after container replacement and recovery. [#289](https://github.com/git-rust/git-crab/pull/289) · [#302](https://github.com/git-rust/git-crab/pull/302)
+- **Projects and design reviews.** Manage project feature flags, reactions and badges. Upload design versions, annotate images and keep their discussions when exporting and importing a project. [#264](https://github.com/git-rust/git-crab/pull/264) · [#276](https://github.com/git-rust/git-crab/pull/276) · [#312](https://github.com/git-rust/git-crab/pull/312) · [#315](https://github.com/git-rust/git-crab/pull/315)
+- **Imports.** Strict offline account imports can preserve source user IDs. Issue and merge request imports preserve individual discussion URLs. CI history checks report unsupported jobs and retain runner tags for completed historical builds. See the [migration guide](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.4/docs/migration.md) for scope and limits. [#491](https://github.com/git-rust/git-crab/pull/491) · [#495](https://github.com/git-rust/git-crab/pull/495) · [#538](https://github.com/git-rust/git-crab/pull/538) · [#546](https://github.com/git-rust/git-crab/pull/546) · [#832](https://github.com/git-rust/git-crab/pull/832)
+- **Operations.** Administrators can check worker lag and fence writes during a rehearsal. The recovery tools check the frozen copy and queued work before writes resume. [Operations guide](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.4/docs/operations.md) · [#314](https://github.com/git-rust/git-crab/pull/314) · [#327](https://github.com/git-rust/git-crab/pull/327)
+
+### Thanks
+
+Thanks to [@Favisya](https://github.com/Favisya) for keeping the wiki table of contents visible when pages load out of order, fixing to-do filters and adding Markdown tables, task lists and strikethrough. [#221](https://github.com/git-rust/git-crab/pull/221) · [#243](https://github.com/git-rust/git-crab/pull/243) · [#244](https://github.com/git-rust/git-crab/pull/244)
+
+[Verify downloads](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.4/docs/releasing.md#verify-a-download) · [Linux](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.4/docs/linux.md) · [Docker Compose](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.4/deploy/dockerhub.md#choose-a-published-alpha) · [Compatibility](https://github.com/git-rust/git-crab/blob/v0.1.0-alpha.4/docs/compatibility.md) · [Full diff](https://github.com/git-rust/git-crab/compare/v0.1.0-alpha.3...v0.1.0-alpha.4)
+
 ## 0.1.0-alpha.3
 
 This release fixes GitLab CE compatibility issues in code review, project sharing, CI/CD and wiki navigation. GitLab FOSS CE 19.6.2 remains the comparison target. Full paired browser, API and Runner comparisons are still pending. Keep existing GitLab CE traffic on its current server.
