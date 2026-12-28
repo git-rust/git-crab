@@ -1,12 +1,22 @@
-use super::{Api, GitAccount, Postgres, serve};
+use super::{Api, GitAccount, Postgres, TestProcess, checked, serve};
 use serde_json::{Value, json};
+use std::{path::Path, process::Command};
 
 const GATE: &str = "gate:\n  script: echo example\n  when: manual\n  allow_failure: false\n";
 
 fn project(config: &str, check: impl FnOnce(Api<'_>, Api<'_>, &str)) {
+    project_with_server(config, |owner, member, path, _, _, _app| {
+        check(owner, member, path)
+    });
+}
+
+fn project_with_server(
+    config: &str,
+    check: impl FnOnce(Api<'_>, Api<'_>, &str, &Postgres, &Path, TestProcess),
+) {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
-    let (_app, base) = serve(db.forge(), root.path());
+    let (app, base) = serve(db.forge(), root.path());
     let owner = GitAccount::create(&db, root.path(), &base, "owner");
     let member = GitAccount::create(&db, root.path(), &base, "member");
     let owner = Api::new(&base, &owner);
@@ -23,7 +33,7 @@ fn project(config: &str, check: impl FnOnce(Api<'_>, Api<'_>, &str)) {
     if !config.is_empty() {
         commit_config(owner, &path, config);
     }
-    check(owner, member, &path);
+    check(owner, member, &path, &db, root.path(), app);
 }
 
 fn commit_config(owner: Api<'_>, project: &str, config: &str) -> Value {
@@ -63,7 +73,7 @@ fn deleting_a_pipeline_removes_attempts_and_filtered_results() {
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn trigger_last_used_tracks_the_latest_surviving_pipeline() {
-    project(GATE, |owner, reader, p| {
+    project_with_server(GATE, |owner, reader, p, db, root, app| {
         let collection = format!("{p}/triggers");
         let target = owner.post(&collection, json!({"description":"target"}));
         let control = owner.post(&collection, json!({"description":"control"}));
@@ -83,9 +93,10 @@ fn trigger_last_used_tracks_the_latest_surviving_pipeline() {
             )
             .expect("RFC 3339 pipeline timestamp")
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            (format!("{p}/pipelines/{}", row["id"]), json!(created))
+            let id = row["id"].as_i64().expect("pipeline ID");
+            (id, format!("{p}/pipelines/{id}"), json!(created))
         };
-        let check = |trigger: &Value, expected: &Value| {
+        let check = |owner: Api<'_>, trigger: &Value, expected: &Value| {
             let url = format!("{collection}/{}", trigger["id"]);
             let detail = owner.get(&url);
             let rows = owner.get(&collection);
@@ -98,19 +109,51 @@ fn trigger_last_used_tracks_the_latest_surviving_pipeline() {
             assert_eq!(detail.get("last_used"), Some(expected));
             assert_eq!(listed.get("last_used"), Some(expected));
         };
-        check(&target, &Value::Null);
-        let (first, earlier) = launch(&target);
-        check(&target, &earlier);
-        let (second, latest) = launch(&target);
+        check(owner, &target, &Value::Null);
+        check(owner, &control, &Value::Null);
+        let (first_id, first, earlier) = launch(&target);
+        check(owner, &target, &earlier);
+        let (second_id, second, latest) = launch(&target);
+        assert!(first_id < second_id);
         assert_ne!(earlier, latest);
-        let (independent, other) = launch(&control);
+        let (_, independent, other) = launch(&control);
+        let check_both = |owner: Api<'_>, expected: &Value| {
+            check(owner, &target, expected);
+            check(owner, &control, &other);
+        };
+        check_both(owner, &latest);
         reader.expect("DELETE", &second, None, 403);
-        check(&target, &latest);
+        check_both(owner, &latest);
+
+        // The larger ID must win even if the earlier pipeline has a later timestamp.
+        let first_time = "2026-02-02T00:00:00.000Z";
+        let second_time = "2026-02-01T00:00:00.000Z";
+        let reverse_times = format!(
+            "UPDATE ci_pipelines SET created_at=CASE id
+                WHEN {first_id} THEN TIMESTAMPTZ '{first_time}'
+                ELSE TIMESTAMPTZ '{second_time}' END
+             WHERE id IN ({first_id},{second_id})"
+        );
+        checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            &reverse_times,
+        ]));
+        check_both(owner, &json!(second_time));
         owner.expect("DELETE", &second, None, 204);
-        check(&target, &earlier);
+        owner.expect("GET", &second, None, 404);
+        check_both(owner, &json!(first_time));
         owner.expect("DELETE", &first, None, 204);
-        check(&target, &Value::Null);
-        check(&control, &other);
+        owner.expect("GET", &first, None, 404);
+        check_both(owner, &Value::Null);
+
+        drop(app);
+        let (_app, base) = serve(db.forge(), root);
+        let owner = Api::new(&base, owner.user);
+        check_both(owner, &Value::Null);
         let url = format!("{collection}/{}", control["id"]);
         owner.expect("DELETE", &url, None, 204);
         owner.expect("GET", &url, None, 404);
