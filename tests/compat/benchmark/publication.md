@@ -30,7 +30,7 @@ Exit 2 means invalid inputs, an existing write destination or an inconsistent
 export. Never interpret these process codes as release approval. A boot
 refusal needs explicit blocked observations for both sides as applicable.
 
-The HTTP-only output contains five deterministic files. Keep it private
+The HTTP-only output contains seven deterministic files. Keep it private
 until disclosure review. Verification rejects missing, extra or altered files.
 
 * `summary.json` includes pins, lock and receipt, per-direction and per-domain
@@ -40,6 +40,8 @@ until disclosure review. Verification rejects missing, extra or altered files.
 * `cases.csv` lists every behavioral key and the status per planned leg.
 * `bindings.csv` maps each behavioral key to its driver case aliases.
 * `blockers.csv` lists failed steps, missing gates and review blockers.
+* `differences.csv` traces first failures and incomplete attempts to both artifacts.
+* `details.html` groups those diagnostics by outcome for offline review.
 
 Resolve an evidence key locally using `publication.alias(value)` with the
 original case ID, step, inventory kind or behavioral key. Free text and
@@ -115,3 +117,25 @@ With historical flags, exit 0 also requires a nonempty unchanged scope with
 only still_matching or resolved transitions. Scope changes require review
 even when every current check passes. This comparison covers HTTP behavior.
 Serial performance needs its own pinned alternating before-and-after trials.
+
+## Inspect a failed HTTP attempt
+
+Open `details.html` offline or read `differences.csv`. The current verified ledger supplies both
+views. A failed comparison contributes the first step reported by the same oracle used for scoring.
+A blocked attempt can have multiple rows for missing sides or steps. Mixed attempts have a separate
+aggregate marker. A bad reference remains an invalid oracle. An empty table cannot certify coverage.
+Global scope and release blockers stay in `blockers.csv`. Counts in these files may overlap.
+
+Join the outcome and case keys to `bindings.csv`. For a private rerun, use the locked profile and
+match the case and step with `publication.alias(case_id)` and `publication.alias(step_id)`.
+The selector is the same alias function applied to
+`[profile_sha256, case_id, leg, attempt, step_id]` with JSON null for absent parts.
+The ordinal attempt and direction must match. Compare the reference and candidate SHA-256 values
+to their separate `artifact_sha256` entries in the sealed ledger, removing the literal `sha256-`
+prefix. Each digest includes the run and event identity. Comparing the digests directly cannot
+establish equality of responses. A missing artifact is explicitly unavailable.
+
+Only fixed vocabulary is shown for roles, owners, clients, reasons and field families.
+Nested field names remain masked. The path key identifies the sanitized oracle path.
+No arbitrary driver strings, URLs or response values are included. These diagnostics locate a
+failed check. They do not assign a root cause or issue number without independent evidence.
