@@ -5,6 +5,16 @@ set -euo pipefail
 umask 077
 source tools/e8/exchange.sh
 source tools/e8/reverse/schema.sh
+if [[ ${1:-} == --check-candidate ]]; then
+    [[ $# == 1 ]] || exit 2
+    check_candidate_schema "${E8_FORGE_SHA:?}" --require-local
+    ci_help=$("${FORGE_BIN:?}" import-ci-history --help) || exit 1
+    grep -Eq '^[[:space:]]*--preflight([[:space:]]|$)' <<<"$ci_help" || {
+        echo 'Paired conversion requires import-ci-history --preflight' >&2
+        exit 1
+    }
+    exit 0
+fi
 check_candidate_schema "${E8_FORGE_SHA:?}"
 bash tools/e8/require-ce.sh
 : "${E8_LAB:?fresh private directory outside the repository}" "${E7_CE_CONTAINER:?}" "${E8_DISPOSABLE_CE_ID:?}"

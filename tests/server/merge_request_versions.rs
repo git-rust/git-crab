@@ -678,6 +678,9 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             .any(|d| d["new_path"] == "next.txt")
     );
     let comments = format!("{review}/discussions/{thread}");
+    let note_list = format!("{comments}/notes");
+    let note_id = discussion["notes"][0]["id"].as_i64().unwrap();
+    let note_url = format!("{note_list}/{note_id}");
     let verify = |base: &str| {
         for actor in [&owner, &reviewer] {
             let api = Api::new(base, actor);
@@ -728,10 +731,14 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
                 assert_eq!(ids(&restored), ids(expected));
             }
             let notes = api.get(&comments);
+            assert_eq!(notes["id"], thread);
+            assert_eq!(notes["notes"].as_array().unwrap().len(), 1);
             assert_eq!(notes["resolvable"], true);
             assert_eq!(notes["resolved"], true);
             let note = &notes["notes"][0];
-            assert_eq!(note["id"], discussion["notes"][0]["id"]);
+            assert_eq!(api.get(&note_list), notes["notes"]);
+            assert_eq!(&api.get(&note_url), note);
+            assert_eq!(note["id"], note_id);
             assert_eq!(note["author"]["username"], "reviewer");
             assert_eq!(note["created_at"], opened);
             assert_eq!(note["body"], "First patch");
@@ -748,6 +755,8 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
         for path in [
             &review,
             &comments,
+            &note_list,
+            &note_url,
             &votes,
             &current_votes,
             &versions,
@@ -801,11 +810,25 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     client.expect("POST", &withdraw, Some(json!({"sha":advanced})), 409);
     assert_eq!(client.get(&current_votes), fresh_vote);
     check_graphql(client, true);
+
+    // Replaying the CE export must preserve a local approval and its later withdrawal.
+    let replay_original = || {
+        checked(import_to(&restored, &fresh.join("repos"), &row).arg("--inline-diffs"));
+    };
+    replay_original();
+    assert_eq!(client.get(&current_votes), fresh_vote);
+    assert_eq!(client.get(&votes), approval);
+    check_graphql(Api::new(&base, &owner), true);
+
     let withdrawn = client.post(&withdraw, json!({"sha":rewritten}));
     assert_eq!(withdrawn["approved"], false);
     assert_eq!(withdrawn["approved_by"], json!([]));
     check_graphql(client, false);
     assert_eq!(client.get(&votes), approval);
+
+    replay_original();
+    assert_eq!(client.get(&current_votes), withdrawn);
+    verify(&base);
 
     // The parent receipt excludes approvals. After deletion it cannot tell the
     // imported vote from one supplied for the first time in a later export.

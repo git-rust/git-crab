@@ -6,6 +6,11 @@ Run this on an isolated Linux test machine. Use only a **disposable, entirely sy
 
 ## Set up the lab
 
+For a new paired exchange, select the final server build and [check its
+migrations](#check-the-server-before-changing-the-lab) before creating users,
+issuing tokens or stopping clients. The direct probes alone do not require
+reverse conversion.
+
 Fetch the [CE helpers](../../tests/compat/README.md#set-up-the-ce-helpers) with `git submodule update --init tools/ce` before stopping any services.
 
 Export `CE_CHECKOUT` and point `E8_GRAPHQL_MODULE` at the directory containing GraphQL.js 16.11.0. The default is `$CE_CHECKOUT/node_modules/graphql`. Both rounds run the [pinned server queries](project-queries.json) with the project owner and an outsider. The client expands fragments from the CE git objects and drops client-only selections through the same loader as the schema inventory. It checks each document digest, compares selected private data with the fixture or REST response, then verifies the exact outsider response. Only statuses, verdicts and document digests enter the report. A missing client or a changed document fails its checks.
@@ -43,15 +48,6 @@ export E7_RUN=$lab/run E8_CHECKPOINT=$lab/checkpoint
 
 Record the commit that built the server in `E8_FORGE_SHA` if you use a previously built candidate. Both rounds must use the same server revision and executable digest. The driver checkout may differ from the server revision. Keep the driver at the same commit across rounds. The evaluator checks both identities before admitting writes and again when reading the final report.
 
-Before starting or resuming a paired run, the driver checks the highest SQLx
-migration in the local `E8_FORGE_SHA` tree. The [reverse converter](reverse/README.md)
-accepts versions 284 through 301. A server at migration 382 cannot complete this
-exchange. If the candidate history is unavailable locally, the driver warns and
-defers the check. The restored checkpoint must always pass the full migration
-checksum and data inventory checks.
-Run `bash tools/e8/test-paired-schema.sh` to check both startup paths with
-synthetic migration histories before preparing any instances.
-
 Put the measured databases and repositories on disk. A separate private tmpfs can hold `E8_CHECKPOINT` if it fits both dumps, the storage archives and the restored PostgreSQL clusters.
 
 For `--access-log`, select the exact server tested by the isolated access job
@@ -73,6 +69,37 @@ server="$PWD/target/debug/forge-server"
 [[ $(sha256sum < "$server" | cut -d' ' -f1) == "${APPROVED_BINARY_SHA256:?}" ]]
 export FORGE_BIN="$server" E8_FORGE_SHA="$APPROVED_REVISION"
 ```
+
+## Check the server before changing the lab
+
+Use the commit that built the selected server, including any `--access-log`
+override. The [reverse converter](reverse/README.md) accepts SQLx migrations
+284 through 311. From 302 onward, both migration state tables must exist
+and be empty. Versions 303–311 also require the empty tables described in
+the converter guide. A build at migration 383 cannot complete the exchange.
+
+Point `FORGE_BIN` at the trusted executable and `E8_FORGE_SHA` at its exact
+build revision. Verify the binary digest against the build record. Repeat
+this step if either value changes. Fetch the server revision in the driver
+checkout if needed. Keep the driver at its own commit.
+
+The check reads the migration tree and runs the server's
+`import-ci-history --help` without contacting CE. It cannot confirm that
+the executable came from the supplied commit.
+Stop on any error. Older releases may pass the schema check but lack the
+`--preflight` option required by [forward conversion](forward-ci.sh).
+
+```bash
+bash tools/e8/paired.sh --check-candidate
+```
+
+The driver repeats the version check at startup and on `--from-checkpoint`.
+If its checkout lacks the build revision, it warns and defers the check.
+The restored checkpoint must always pass the full migration checksum and
+data inventory checks. Run `bash tools/e8/test-paired-schema.sh` to exercise
+both startup paths with synthetic migration histories.
+
+## Configure the workload
 
 On a shared host, set `E8_BROWSER_CPUS=0,1` to pin the two UI workload clients
 and their browsers to distinct available logical CPUs (CE first, Forge second).
@@ -99,7 +126,7 @@ Run `node --test tools/e7/ui-sample.test.cjs` to check those rules.
 
 You can keep the earlier checkpoints on a disposable Omnibus host. Give each run a new `E8_LAB_SLOT`. Keep that value through setup, both rounds and restoration. Only use this procedure after restoring the previous lab. Check that the old databases are parked with connections disabled and that there is room for two more databases and their repositories.
 
-Stop the external clients and proxies. Use the same private paths and container ID from setup. Save the original database IDs, storage checksums and Redis snapshot before creating any users.
+[Check the selected server](#check-the-server-before-changing-the-lab) before stopping the external clients and proxies. Once the check passes, stop them. Use the same private paths and container ID from setup. Save the original database IDs, storage checksums and Redis snapshot before creating any users.
 
 ```bash
 export CE_REVERSE_CONTAINER=$E8_DISPOSABLE_CE_ID CE_REVERSE_URL=http://127.0.0.1:3457
@@ -108,9 +135,10 @@ export E7_LABEL=$E8_LAB_SLOT CHECKPOINT=$E8_CHECKPOINT
 export FBASE=$lab/seed
 mkdir -m 700 "$FBASE"
 export E7_CE_CREDS=$FBASE/creds.json
-bash tools/e8/fence.sh --stop-synthetic "$lab/fence-original"
-bash tools/e8/reverse/fixture.sh --fresh-synthetic
-bash tools/e8/reverse/identities.sh --seed-pair
+bash tools/e8/paired.sh --check-candidate &&
+  bash tools/e8/fence.sh --stop-synthetic "$lab/fence-original" &&
+  bash tools/e8/reverse/fixture.sh --fresh-synthetic &&
+  bash tools/e8/reverse/identities.sh --seed-pair
 ```
 
 The slot holds the original stores until you run `fixture.sh --restore-synthetic` with the converted CE fenced. The benchmark assigns a separate random run ID. Never reuse the seed directory for a conversion. Keep its credentials private.
