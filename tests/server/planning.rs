@@ -37,7 +37,7 @@ fn read(api: Api<'_>, path: &str, status: u16) -> (String, String) {
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn group_issue_references_use_the_requested_namespace() {
     fixture(|api, outsider, parent, project| {
-        api.post(&format!("{project}/issues"), json!({"title":"Other"}));
+        let other = api.post(&format!("{project}/issues"), json!({"title":"Other"}));
         let child = api.post(
             "/api/v4/groups",
             json!({"name":"Delivery","path":"delivery","parent_id":api.get(parent)["id"],"visibility":"private"}),
@@ -48,8 +48,12 @@ fn group_issue_references_use_the_requested_namespace() {
         );
         let issues = format!("/api/v4/projects/{}/issues", nested["id"]);
         let issue = api.post(&issues, json!({"title":"Shipment"}));
+        assert_ne!(other["id"], issue["id"]);
+        assert_eq!(other["iid"], issue["iid"]);
         let short = format!("#{}", issue["iid"]);
         let full = format!("almanac/delivery/parcel{short}");
+        let item = api.get(&format!("{issues}/{}", issue["iid"]));
+        assert_eq!(item["references"]["relative"], short);
         let direct = format!("/api/v4/groups/{}", child["id"]);
         for (group, relative) in [
             (direct.as_str(), format!("parcel{short}")),
@@ -59,14 +63,25 @@ fn group_issue_references_use_the_requested_namespace() {
             outsider.expect("GET", &path, None, 404);
             let rows = api.get(&path);
             assert_eq!(rows[0]["id"], issue["id"]);
+            assert_eq!(rows[0]["_links"], item["_links"], "{path}");
             assert_eq!(
                 rows[0]["references"],
                 json!({"short":short, "relative":relative, "full":full}),
                 "{path}"
             );
         }
-        let item = api.get(&format!("{issues}/{}", issue["iid"]));
-        assert_eq!(item["references"]["relative"], short);
+
+        let page = api.get(&format!("{parent}/issues?per_page=2"));
+        let rows = page.as_array().expect("group issues must be an array");
+        assert_eq!(rows.len(), 2);
+        for (expected, relative) in [(&other, format!("leaf{short}")), (&item, full)] {
+            let row = rows
+                .iter()
+                .find(|row| row["id"] == expected["id"])
+                .expect("both the direct and nested issues must be listed");
+            assert_eq!(row["references"]["relative"], relative);
+            assert_eq!(row["_links"], expected["_links"]);
+        }
     });
 }
 
