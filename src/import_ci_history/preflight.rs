@@ -28,6 +28,17 @@ struct ArtifactDimensions {
     size: Option<u64>,
 }
 
+impl From<&Artifact> for ArtifactDimensions {
+    fn from(file: &Artifact) -> Self {
+        Self {
+            kind: Some(file.kind),
+            store: Some(file.store),
+            access: Some(file.accessibility),
+            size: Some(file.size as u64),
+        }
+    }
+}
+
 impl ArtifactDimensions {
     fn annotate(self, examples: &mut [Value]) {
         for entry in examples {
@@ -86,6 +97,15 @@ fn supported_job_state(
         && erased_at.is_none()
         && failure_reason.is_none()
         && when.is_none_or(|value| matches!(value, "on_success" | "on_failure" | "always"))
+}
+
+fn supported_artifact_format(kind: i64, format: Option<i64>, expires: bool) -> bool {
+    match kind {
+        1 => format == Some(2),
+        2 | 4 => format == Some(3),
+        3 => matches!(format, None | Some(1)) && !expires,
+        _ => true,
+    }
 }
 
 impl Check {
@@ -168,21 +188,11 @@ impl Check {
         if !valid {
             self.block("invalid_artifact_metadata", id);
         }
-        let format = match file.kind {
-            1 => file.format == Some(2),
-            2 | 4 => file.format == Some(3),
-            3 => matches!(file.format, None | Some(1)) && file.expires_at.is_none(),
-            _ => true,
-        };
+        let format = supported_artifact_format(file.kind, file.format, file.expires_at.is_some());
         if !format {
             self.block("unsupported_artifact_format_or_expiry", id);
         }
-        let fields = ArtifactDimensions {
-            kind: Some(file.kind),
-            store: Some(file.store),
-            access: Some(file.accessibility),
-            size: Some(file.size as u64),
-        };
+        let fields = ArtifactDimensions::from(file);
         let supported = self.artifact_dimensions(id, &fields);
         if file.kind == 2 {
             self.count("skipped_metadata");
@@ -567,6 +577,17 @@ impl Check {
                     };
                     self.artifact_identity(&mut types, id, fields.kind);
                     self.block("invalid_artifact_record", id);
+                    if let Some(kind) = fields.kind {
+                        let format = file["format"].as_i64();
+                        // A trace cannot expire even when CE omits its format.
+                        let expires =
+                            kind == 3 && DateTime::<Utc>::deserialize(&file["expires_at"]).is_ok();
+                        if (format.is_some() || expires)
+                            && !supported_artifact_format(kind, format, expires)
+                        {
+                            self.block("unsupported_artifact_format_or_expiry", id);
+                        }
+                    }
                     self.artifact_dimensions(id, &fields);
                     fields.annotate(&mut self.examples[first..]);
                 }
@@ -1247,6 +1268,55 @@ fn missing_invalid_and_duplicate_junit_files_keep_numeric_context() {
         );
         let report = serde_json::to_string(&check).unwrap();
         assert!(!report.contains("private") && !report.contains(&digest));
+    }
+
+    let mut row = row;
+    row["jobs"][0]["artifacts"] = json!([partial]);
+    let reason = "unsupported_artifact_format_or_expiry";
+    let expires = Some("2026-01-03T03:04:05Z");
+    for (kind, format, expiry, blocked) in [
+        (json!(4), Some(json!(2)), None, true),
+        (json!(1), Some(json!(3)), None, true),
+        (json!(2), Some(json!(1)), None, true),
+        (json!(3), Some(json!(1)), expires, true),
+        (json!(3), Some(Value::Null), expires, true),
+        (json!(3), Some(Value::Null), None, false),
+        (json!(3), Some(json!("1")), None, false),
+        (json!(3), Some(json!(1)), Some("private"), false),
+        (json!(3), Some(json!(2)), Some("private"), true),
+        (json!(3), Some(json!(2)), expires, true),
+        (json!(4), Some(json!(3)), None, false),
+        (json!("4"), Some(json!(2)), None, false),
+        (json!(4), Some(json!("2")), None, false),
+        (json!(4), Some(Value::Null), None, false),
+        (json!(4), None, None, false),
+        (json!(99), Some(json!(2)), None, false),
+    ] {
+        let file = &mut row["jobs"][0]["artifacts"][0];
+        file["type"] = kind.clone();
+        file["expires_at"] = json!(expiry);
+        if let Some(format) = format {
+            file["format"] = format;
+        } else {
+            file.as_object_mut().unwrap().remove("format");
+        }
+        let mut check = Check::default();
+        check.malformed(&serde_json::to_vec(&row).unwrap(), None, 93);
+        assert_eq!(check.blockers["invalid_artifact_record"], 1);
+        assert_eq!(
+            check.blockers.get(reason).copied(),
+            blocked.then_some(1),
+            "artifact type {kind}"
+        );
+        assert_eq!(
+            check.examples.contains(&json!({
+                "reason":reason,"source_id":51,"artifact_type":kind,
+                "store":1,"access":0,"size":data.len()
+            })),
+            blocked
+        );
+        assert!(!check.blockers.contains_key("missing_artifact"));
+        assert!(!serde_json::to_string(&check).unwrap().contains("private"));
     }
 }
 
