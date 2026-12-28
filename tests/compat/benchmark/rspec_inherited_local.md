@@ -46,6 +46,12 @@ commit IDs against Git, absence of rejected branches and an unchanged main.
 After replacing the process at the same port, it rechecks the memberships,
 branch map and file contents.
 
+The verdict checks both identifiers and both readbacks on every example.
+A complete 404 on an expected denial remains a difference. Missing evidence
+in a later example blocks the run even if an earlier response differed.
+HTTP statuses must be integers and observations must be booleans. A denial
+flag cannot turn a recorded short error message into the required text.
+
 Exit 0 means `local_match`, 1 means `difference` and 2 means `blocked` for a
 fixture or execution failure. Only response classifications and checks are
 recorded. This single-product experiment does not execute the Ruby client,

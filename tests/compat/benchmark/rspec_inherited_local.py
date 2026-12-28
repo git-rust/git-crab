@@ -20,6 +20,8 @@ NAMES = {"owner": local.OWNER, "parent": "parent-dev", "subgroup": "subgroup-dev
 GROUPS = {"parent": "fixture", "subgroup": "fixture/nested"}
 FORBIDDEN = "403 Forbidden"
 DENIAL = FORBIDDEN + " - You are not allowed to push into this branch"
+REASONS = {FORBIDDEN: "forbidden", DENIAL: "branch_denied", "Forbidden": "short_forbidden",
+           "Not found": "not_found", "404 Project Not Found": "unknown_project"}
 
 
 def target(membership):
@@ -58,9 +60,7 @@ def reason(answer):
         return "created"
     body = answer["body"]
     message = body.get("message") if isinstance(body, dict) else None
-    labels = {FORBIDDEN: "forbidden", DENIAL: "branch_denied", "Forbidden": "short_forbidden",
-              "Not found": "not_found", "404 Project Not Found": "unknown_project"}
-    return labels.get(message, "other") if isinstance(message, str) else "unavailable"
+    return REASONS.get(message, "other") if isinstance(message, str) else "unavailable"
 
 
 def actors(origin, tokens):
@@ -235,21 +235,49 @@ def run(report, binary):
     report.update(stage="done", outcome=verdict(report))
 
 
+def flags(record, *keys):
+    values = [record[key] for key in keys]
+    ledger.require(all(type(value) is bool for value in values), "invalid observation flag")
+    return all(values)
+
+
+def http_status(value):
+    ledger.require(type(value) is int and 100 <= value <= 599, "invalid observation status")
+    return value
+
+
+def check_reads(reads):
+    ledger.fields(reads, ("id", "path"))
+    matched = True
+    for control in reads.values():
+        matched &= http_status(control["project_status"]) == 200
+        matched &= http_status(control["branch_status"]) == 200
+        matched &= flags(control, "public", "main")
+    return matched
+
+
 def verdict(report):
     ledger.require(report["cases"].keys() == upstream.MAPPING.keys(), "incomplete T01 observations")
+    matched = flags(report, "main_unchanged", "stable_refs")
     for key, (line, membership, operation) in upstream.MAPPING.items():
         row = report["cases"][key]
-        for label in ("id", "path"):
-            control = row["reads"][label]
-            if (control["project_status"] != 200 or control["branch_status"] != 200
-                    or control["public"] is not True or control["main"] is not True):
-                return "difference"
         expected = 201 if membership == "parent" else 403
-        if (row["line"], row["membership"], row["operation"], row["status"]) != (line, membership, operation, expected):
-            return "difference"
-        if any(row[field] is not True for field in ("expectation", "initial", "restart")):
-            return "difference"
-    return "local_match" if report["main_unchanged"] is True and report["stable_refs"] is True else "difference"
+        status = http_status(row["status"])
+        ledger.require(http_status(row["expected"]) == expected, "changed write expectation")
+        label = row["reason"]
+        ledger.require(type(row["line"]) is int and label in (*REASONS.values(), "other", "unavailable", "created")
+                       and (label == "created") == (status == 201),
+                       "inconsistent write observation")
+        if membership == "subgroup" and row["expectation"] is True:
+            # A longer message may pass the upstream substring check but lack an exact label.
+            ledger.require(status == 403 and (label in ("branch_denied", "other")
+                           or (operation == "file" and label == "forbidden")), "inconsistent denial")
+        matched &= check_reads(row["reads"])
+        matched &= (row["line"], row["membership"], row["operation"], status) == (
+            line, membership, operation, expected
+        )
+        matched &= flags(row, "expectation", "initial", "restart")
+    return "local_match" if matched else "difference"
 
 
 def main():
