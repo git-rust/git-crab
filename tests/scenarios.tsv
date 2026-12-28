@@ -323,6 +323,8 @@ compat.benchmark.serial_trends	tests/compat/benchmark/serial_trends.py	manual	1	
 compat.benchmark.test_serial_trends	tests/compat/benchmark/test_serial_trends.py	pr	15	benchmark-budgets	fixture	python	-	-
 compat.benchmark.capacity_profile	tests/compat/benchmark/capacity_profile.py	manual	1	benchmark-budgets	files	python	-	--input <input.json> --report <e8-report.json> --report-sha256 <digest> --observations <capacity.json> --observations-sha256 <digest> --mode <converted-or-direct> --out <new-file>
 compat.benchmark.test_capacity_profile	tests/compat/benchmark/test_capacity_profile.py	pr	15	benchmark-budgets	fixture	python	-	-
+compat.benchmark.timed_lfs	tests/compat/benchmark/timed_lfs.py	manual	1	benchmark-budgets	temp	local,git,git-lfs,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --out <new-file>
+compat.benchmark.test_timed_lfs	tests/compat/benchmark/test_timed_lfs.py	pr	14	benchmark-budgets	fixture	python	-	-
 compat.db_swap.bench	tests/compat/db_swap/bench.py	manual	1	database-exchange	external	ce,docker,git,ssh,local	-	--out <new-directory>
 compat.db_swap.client	tests/compat/db_swap/client.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.benchmark.direct_c	tests/compat/benchmark/direct_c.py	manual	1	database-exchange	files	python	-	<results.json> --sha256 <digest> --candidate <sha>
