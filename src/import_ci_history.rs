@@ -107,6 +107,9 @@ struct Job {
     erased_at: Option<DateTime<Utc>>,
     artifacts_expire_at: Option<DateTime<Utc>>,
     artifacts: Vec<Artifact>,
+    // Omit an empty list to preserve the receipts of earlier untagged snapshots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tag_list: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trigger: Option<SourceTrigger>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -205,6 +208,33 @@ fn lower_hex(input: &str, len: usize) -> bool {
 
 fn terminal(status: &str) -> bool {
     matches!(status, "success" | "failed" | "canceled" | "skipped")
+}
+
+// CE joins the stored list with commas and parses it again. Keep the first
+// occurrence of each name. Refuse quoted fragments instead of guessing how
+// commas within quotes should be grouped. Never re-expand stored variables.
+fn runner_tags(kind: Option<&str>, raw: &[String]) -> Option<Vec<String>> {
+    if raw.len() > 50 || (!raw.is_empty() && kind != Some("Ci::Build")) {
+        return None;
+    }
+    let mut tags = Vec::new();
+    let mut seen = BTreeSet::new();
+    for part in raw.iter().flat_map(|s| s.split(',')) {
+        let tag = part.trim_matches(|c| matches!(c, ' ' | '\t'..='\r'));
+        if tag.trim().is_empty() {
+            continue;
+        }
+        if !label(tag) || tag.starts_with(['"', '\'']) {
+            return None;
+        }
+        if seen.insert(tag) {
+            if tags.len() == 50 {
+                return None;
+            }
+            tags.push(tag.to_owned());
+        }
+    }
+    Some(tags)
 }
 
 fn label(input: &str) -> bool {
@@ -372,12 +402,13 @@ async fn insert_job(
             .transpose()?
             .unwrap_or_default()
     };
+    let tags = runner_tags(Some(&job.kind), &job.tag_list).context("invalid runner tags")?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO ci_jobs
          (id,pipeline_id,name,stage,stage_index,script,after_script,tags,status,created_at,
           pending_at,started_at,finished_at,allow_failure,trace,artifacts_expire_at,bridge_includes)
          OVERRIDING SYSTEM VALUE
-         VALUES(coalesce($14,nextval('ci_jobs_id_seq')),$1,$2,$3,$4,'{}','{}','{}',
+         VALUES(coalesce($14,nextval('ci_jobs_id_seq')),$1,$2,$3,$4,'{}','{}',$15,
                 $5,$6,$7,$8,$9,$10,$11,$12,$13)
          RETURNING id",
     )
@@ -395,6 +426,7 @@ async fn insert_job(
     .bind(job.artifacts_expire_at)
     .bind(bridge.map(sqlx::types::Json))
     .bind(preserve_source_ids.then_some(job.id))
+    .bind(&tags)
     .fetch_one(&mut *db)
     .await
     .map_err(|error| conflicting_id(error, "ci_jobs_pkey", "job", job.id))?;
