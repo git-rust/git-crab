@@ -121,6 +121,7 @@ cp "$root/good-notes" "$root/notes"
 bash "$root/reviews.sh" verify
 for fault in '.[0].body="Changed"' '.[0].author.username="developer"' '.[0].id=458' \
     '.[0].project_id=78' '.[0].noteable_type="Issue"' '.[0].noteable_id=124' '.[0].noteable_iid=2' \
+    '. + [.[0] | del(.system)]' '. + [.[0] | .system=null]' '. + [.[0] | .system="false"]' \
     'del(.[0])' '. + [.[0]]'; do
     jq "$fault" "$root/good-notes" > "$root/notes"
     if bash "$root/reviews.sh" verify >/dev/null 2>&1; then
@@ -155,6 +156,16 @@ if BROKEN_GET='GET projects/77/merge_requests/1/notes' bash "$root/reviews.sh" i
     exit 1
 fi
 [[ ! -e $root/review-note-map && $(<"$root/writes") == 'POST projects/77/merge_requests/1/notes' ]]
+# A successful GET must identify every row before a retry can infer that the note is absent.
+for fault in 'del(.[0].system)' '.[0].system=null' '.[0].system="false"'; do
+    body=$(jq -c "$fault" "$root/notes")
+    if BROKEN_GET='GET projects/77/merge_requests/1/notes' GET_STATUS=0 GET_BODY="$body" \
+        bash "$root/reviews.sh" import >/dev/null 2>&1; then
+        echo "Accepted an unclassified note after a lost POST response ($fault)" >&2
+        exit 1
+    fi
+    [[ ! -e $root/review-note-map && $(<"$root/writes") == 'POST projects/77/merge_requests/1/notes' ]]
+done
 bash "$root/reviews.sh" import
 bash "$root/reviews.sh" verify
 cmp "$root/note-mapping" "$root/review-note-map"

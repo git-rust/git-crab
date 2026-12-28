@@ -48,10 +48,16 @@ else
     mv review-map.new review-map
 fi
 notes=$path/$iid/notes
+ordinary_notes() {
+    api "$role" GET "$notes" | jq -cse '
+        select(length==1) | .[0] | arrays
+        | select(all(.[]; type=="object" and (.system|type)=="boolean"))
+        | map(select(.system==false))'
+}
 if [[ $mode == import ]]; then
     bash "$base/estimates.sh" import
     if [[ ! -e review-note-map ]]; then
-        count=$(api "$role" GET "$notes" | jq -se 'select(length==1)|.[0]|arrays|map(select(.system==false))|length')
+        count=$(ordinary_notes | jq -e length)
         if [[ $count == 0 ]]; then
             by=$(role_of "$(jq -er .by <<<"$review")")
             jq '{body:.note}' <<<"$review" | api "$by" POST "$notes" --json @- >/dev/null
@@ -59,8 +65,8 @@ if [[ $mode == import ]]; then
     fi
 fi
 # A retry or restart must find the original note under the same merge request.
-note=$(api "$role" GET "$notes" | jq -cse --argjson r "$review" --argjson mr "$mapping" '
-    select(length==1) | .[0] | arrays | map(select(.system==false)) | select(length==1) | .[0]
+note=$(ordinary_notes | jq -ce --argjson r "$review" --argjson mr "$mapping" '
+    select(length==1) | .[0]
     | select(.author.username==$r.by and .body==$r.note and .project_id==$mr.project_id and
         .noteable_type=="MergeRequest" and .noteable_id==$mr.target and .noteable_iid==$mr.iid and
         (.id|type)=="number" and .id>0 and (.id|floor)==.id)
