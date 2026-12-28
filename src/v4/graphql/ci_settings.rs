@@ -30,9 +30,25 @@ pub(super) async fn application(ctx: &Context<'_>) -> Result<CiApplicationSettin
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "ProjectCiCdSetting")]
 pub(super) struct ProjectCiCdSettings {
     keep_latest_artifact: bool,
     pipeline_variables_minimum_override_role: String,
+    skip_branch_pipelines_for_mrs: Option<bool>,
+}
+
+impl ProjectCiCdSettings {
+    fn from_summary(data: &Value) -> Result<Self> {
+        Ok(Self {
+            keep_latest_artifact: data["keep_latest_artifact"] == true,
+            pipeline_variables_minimum_override_role:
+                data["ci_pipeline_variables_minimum_override_role"]
+                    .as_str()
+                    .ok_or_else(|| graphql_error(missing()))?
+                    .to_owned(),
+            skip_branch_pipelines_for_mrs: data["ci_skip_branch_pipelines_for_mrs"].as_bool(),
+        })
+    }
 }
 
 pub(super) async fn settings(
@@ -46,14 +62,7 @@ pub(super) async fn settings(
     let data = project_summary::full(&request.app, &request.actor, project)
         .await
         .map_err(graphql_error)?;
-    Ok(Some(ProjectCiCdSettings {
-        keep_latest_artifact: data["keep_latest_artifact"] == true,
-        pipeline_variables_minimum_override_role:
-            data["ci_pipeline_variables_minimum_override_role"]
-                .as_str()
-                .ok_or_else(|| graphql_error(missing()))?
-                .to_owned(),
-    }))
+    ProjectCiCdSettings::from_summary(&data).map(Some)
 }
 
 #[derive(InputObject)]
@@ -61,11 +70,13 @@ pub(super) struct ProjectCiCdSettingsUpdateInput {
     full_path: ID,
     keep_latest_artifact: Option<bool>,
     pipeline_variables_minimum_override_role: Option<String>,
+    skip_branch_pipelines_for_mrs: Option<bool>,
     client_mutation_id: Option<String>,
 }
 
 #[derive(SimpleObject)]
 pub(super) struct ProjectCiCdSettingsUpdatePayload {
+    ci_cd_settings: ProjectCiCdSettings,
     errors: Vec<String>,
     client_mutation_id: Option<String>,
 }
@@ -88,20 +99,43 @@ pub(super) async fn update(
     if let Some(role) = input.pipeline_variables_minimum_override_role {
         changes["ci_pipeline_variables_minimum_override_role"] = json!(role);
     }
-    let result = project_settings::change(
-        request.app.clone(),
-        request.headers.clone(),
-        &project,
-        changes,
-    )
-    .await;
+    if let Some(skip) = input.skip_branch_pipelines_for_mrs {
+        changes["ci_skip_branch_pipelines_for_mrs"] = json!(skip);
+    }
+    let update = if changes.as_object().is_some_and(|fields| fields.is_empty()) {
+        None
+    } else {
+        Some(
+            project_settings::change(
+                request.app.clone(),
+                request.headers.clone(),
+                &project,
+                changes,
+            )
+            .await,
+        )
+    };
+    let mut errors = Vec::new();
+    let ci_cd_settings = match update {
+        Some(Ok(data)) => ProjectCiCdSettings::from_summary(&data)?,
+        other => {
+            let current = if other.is_some() {
+                errors.push("The project CI/CD settings could not be updated.".into());
+                v4::find(&request.app, &request.actor, &project.api_id.to_string())
+                    .await
+                    .map_err(graphql_error)?
+            } else {
+                project
+            };
+            settings(ctx, &current)
+                .await?
+                .ok_or_else(|| graphql_error(missing()))?
+        }
+    };
     Ok(ProjectCiCdSettingsUpdatePayload {
+        ci_cd_settings,
         client_mutation_id: input.client_mutation_id,
-        errors: if result.is_err() {
-            vec!["The project CI/CD settings could not be updated.".into()]
-        } else {
-            Vec::new()
-        },
+        errors,
     })
 }
 
