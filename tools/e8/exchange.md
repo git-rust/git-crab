@@ -433,6 +433,8 @@ The [evaluator](../../examples/e8.rs) checks full sample counts, successful resp
 
 Each side must record at least 60 seconds. E8 also checks for a process observation in every full second before the final barrier. If an older capture lacks `periodic_offsets_ms`, collect a new pair. The final snapshot cannot fill a missing interval.
 
+Under load, both samplers must cover the timed work before the barrier. E8 sums the slower side’s active time for each workload family and truncates the total to whole milliseconds. The [capacity check](capacity.md) also includes the waits between paired Registry operations.
+
 Coverage credits only the explicitly mapped operations. The inventory counts form a lower bound. Passing a single wiki transaction, for example, leaves the rest of the wiki surface untested. The `missing` list names areas where full coverage still needs work. An omitted test, an observed incompatibility and a skipped round have distinct outcomes. Never approve a switch on a partial report.
 
 ## Teardown

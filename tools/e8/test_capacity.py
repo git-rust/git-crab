@@ -810,6 +810,20 @@ class Capacity(unittest.TestCase):
                 self.evaluate()
             op["active_ms"] = active
 
+    def test_load_window_truncates_only_after_all_families(self):
+        data = self.report["rounds"]["B"]
+        # CE finishes Git last and Forge finishes UI last. The two waits
+        # add 1.5 ms to the fixture's 7360 ms before truncating to whole ms.
+        data["load"]["ce"]["git.https.clone"]["active_ms"] += 0.75
+        data["load"]["forge"]["ui.issue.open"]["active_ms"] += 0.75
+        for row in data["resources"]["load"].values():
+            row.update(periodic_ms=7361, periodic_offsets_ms=list(range(0, 8000, 1000)), samples=9)
+        self.assertEqual(self.evaluate()["status"], "within_profile")
+        for side in c.SIDES:
+            with self.subTest(side=side), patch.dict(data["resources"]["load"][side], periodic_ms=7360):
+                with self.assertRaisesRegex(ValueError, "incomplete process window"):
+                    self.evaluate()
+
     def test_periodic_slots_include_setup_and_exclude_the_final_barrier(self):
         resources = self.report["rounds"]["B"]["resources"]
         for window in c.WINDOWS:
