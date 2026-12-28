@@ -312,8 +312,10 @@ def service_totals(row, side):
             lower = (value * divisor + scale - 1) // scale
             upper = ((value + 1) * divisor - 1) // scale
             if key == "mean_pss_bytes":
-                # The peak is one of the samples in this sum.
-                lower = max(lower, service["peak_pss_bytes"] // scale)
+                # At least one sample reaches the peak and none can exceed it.
+                peak = service["peak_pss_bytes"] // scale
+                lower = max(lower, peak)
+                upper = min(upper, samples * peak)
             require(lower <= upper, f"invalid {key} granularity")
             return lower, upper
 
@@ -354,8 +356,10 @@ def resources(pair, obs, label, window, limits, misses):
     if cg["oom"] or cg["oom_kill"]:
         misses.add(f"{prefix}.oom")
     signals = {k for k in ("cpu_throttled", "memory_high", "io_full_us") if cg[k]}
+    automated = "round" in obs
     observer = obs["database_includes_observer"]
     require(type(observer) is bool, "missing database sampling mode")
+    require(not automated or observer, "missing automated observer")
     result = {"round": label, "window": window, "elapsed_ms": barrier_ms, "samples": samples, "cgroup": cg,
               "database_includes_observer": observer}
     for side in SIDES:
@@ -380,8 +384,12 @@ def resources(pair, obs, label, window, limits, misses):
     times = obs["first_ms"]
     require(isinstance(times, dict) and set(times) == signals, "incomplete first saturation evidence")
     # The observer uses the shared stop timestamp. E7 truncates its own elapsed times.
-    for offset in times.values():
-        require(number(offset) <= barrier_ms, "signal outside observation window")
+    for signal, offset in times.items():
+        require(number(offset, integer=automated) <= barrier_ms, "signal outside observation window")
+        if automated:
+            # Only a full database can be observed at the baseline. Deltas need a later poll.
+            require(offset >= 1000 or (offset == 0 and signal.endswith(".db_full")),
+                    "signal before the first periodic sample")
     if times:
         offset, signal = min((v, k) for k, v in times.items())
         result["first_saturation"] = {"round": label, "window": window, "signal": signal, "offset_ms": offset}
@@ -416,10 +424,16 @@ def check_checkpoint(report):
     require(proof["verified_manifest_sql_sha256"] == manifests, "different source checkpoints")
     require(manifests["ce_to_forge"] != manifests["forge_to_ce"], "same SQL dump for both origins")
     start = number(fence["fence_start_ms"], minimum=1, integer=True)
+    # The four sequential phases finish before both targets pass the read checks.
+    # The observed interval also includes waits, so the sum is only a lower bound.
+    phases = number(resume["conversion_and_restart_ms"], minimum=1, integer=True)
+    for key in ("freeze_and_storage_ms", "dump_and_direct_ms", "conversion_ms"):
+        phases += number(fence[key], minimum=1, integer=True)
     for operation in ("reads", "writes"):
         verified = number(resume[f"{operation}_verified_ms"], minimum=1, integer=True)
         require(proof["interval"][f"fence_to_{operation}_ms"] == verified - start,
                 "recovery interval differs from observed timestamps")
+    require(phases <= proof["interval"]["fence_to_reads_ms"], "recovery shorter than transfer phases")
 
 
 def recovery_trial(report, record, misses):
@@ -466,6 +480,27 @@ def recovery(report, record, misses):
     return timing
 
 
+def check_lfs(data, run_id, label):
+    # lfs.sh feeds OpenSSL a Bash here-string, including its trailing newline.
+    seed = f"{run_id}-lfs{'-b' if label == 'B' else ''}\n".encode()
+    payload = hashlib.shake_256(seed).digest(PROFILE["fixture"]["lfs_new_bytes_per_round"])
+    expected = hashlib.sha256(payload).hexdigest()
+    for side in SIDES:
+        try:
+            receipt = data["state"][side]["supplemental"]["lfs"]
+            require(receipt["passed"] is True and receipt["content_sha256"] == expected,
+                    f"{label}.{side} wrong LFS payload")
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"{label}.{side} missing LFS evidence") from error
+
+
+def round_skipped(budget):
+    # E8 omits the flag for measured rounds.
+    skipped = budget.get("skipped", False)
+    require(type(skipped) is bool, "invalid round skip flag")
+    return skipped
+
+
 def assess(report, record, source_sha, *, direct=False, registry_ms=None):
     misses, measured, windows = set(), [], []
     try:
@@ -476,9 +511,10 @@ def assess(report, record, source_sha, *, direct=False, registry_ms=None):
         for label in "AB":
             data = report["rounds"][label]
             budget = report["budgets"][label]
-            require(data and budget.get("skipped") is not True, "missing round")
+            require(data and not round_skipped(budget), "missing round")
             if budget["passed"] is not True or budget["misses"] != []:
                 misses.add(f"{label}.e8_budget")
+            check_lfs(data, report["run_id"], label)
             measured.extend(operations(data, label, misses))
             # E7 waits for both sides after each family. API active_ms is
             # the wall time of the entire group at one concurrency level.
@@ -546,12 +582,27 @@ def evaluate(source, observations, evaluator):
     return assess_input(source_data, report, record, source_sha)
 
 
+def resource_json(row):
+    # E8 adds total.cpu_seconds. Compare all measured fields, retaining JSON types.
+    total = {**row["total"]}
+    total.pop("cpu_seconds", None)
+    return json.dumps({**row, "total": total}, sort_keys=True, allow_nan=False)
+
+
 def assess_input(source_data, report, record, source_sha, *, direct=False):
     # Dict equality alone can equate JSON booleans with integer CPU IDs.
     require(browser_clients(source_data["environment"]) == report["environment"]["profile"]["ui_clients"],
             "different browser scheduling")
     check_queues(source_data, report)
     registry_ms = check_registry(source_data)
+    for label in "AB":
+        check_lfs(source_data["rounds"][label], report["run_id"], label)
+        for window in WINDOWS:
+            raw = source_data["rounds"][label]["resources"][window]
+            measured = report["rounds"][label]["resources"][window]
+            for side in SIDES:
+                require(resource_json(raw[side]) == resource_json(measured[side]),
+                        f"{label}.{window}.{side} mismatched E8 resource samples")
     return assess(report, record, source_sha, direct=direct, registry_ms=registry_ms)
 
 

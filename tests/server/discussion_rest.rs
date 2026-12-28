@@ -39,6 +39,10 @@ fn merged_at_is_explicit_and_survives_repeated_reads() {
         for (event, state) in [("close", "closed"), ("reopen", "opened")] {
             unmerged(&owner.put(&path, json!({"state_event":event})), state);
             unmerged(&owner.get(&path), state);
+            let rows = reader.get(&list);
+            assert_eq!(rows[0]["id"], mr["id"]);
+            assert_eq!(rows[0]["state"], state);
+            assert_eq!(rows[0].get("merged_at"), Some(&Value::Null), "{state}");
         }
         let merged = owner.put(&format!("{path}/merge"), json!({"sha":commit["id"]}));
         assert_eq!(merged["state"], "merged");
@@ -98,6 +102,9 @@ fn native_merge_user_is_the_actor_who_accepted_the_request() {
         for (event, state) in [("close", "closed"), ("reopen", "opened")] {
             pending(&owner.put(&path, json!({"state_event":event})), state);
             pending(&developer.get(&path), state);
+            let rows = developer.get(&list);
+            assert_eq!(rows[0]["id"], mr["id"]);
+            pending(&rows[0], state);
         }
         let merged = owner.put(&format!("{path}/merge"), json!({"sha":commit["id"]}));
         for row in [
@@ -124,6 +131,10 @@ fn native_merge_user_is_the_actor_who_accepted_the_request() {
 }
 
 fn with_project(run: impl FnOnce(Api, Api, &str)) {
+    with_project_db(|api, other, project, _| run(api, other, project));
+}
+
+fn with_project_db(run: impl FnOnce(Api, Api, &str, &Postgres)) {
     let dir = tempfile::tempdir().unwrap();
     let db = Postgres::start(dir.path());
     let (_server, base) = serve(db.forge(), dir.path());
@@ -137,6 +148,7 @@ fn with_project(run: impl FnOnce(Api, Api, &str)) {
         api,
         Api::new(&base, &other),
         &format!("/api/v4/projects/{}", project["id"]),
+        &db,
     );
 }
 
@@ -753,7 +765,10 @@ fn project_merge_request_simple_view_has_only_the_ce_fields() {
         let simple = format!("{list}?view=simple");
         outsider.expect("GET", &simple, None, 404);
         let full = api.get(&list);
-        assert_eq!(full[0]["id"], api.get(&mr)["id"]);
+        let detail = api.get(&mr);
+        assert_eq!(full[0]["id"], detail["id"]);
+        assert_eq!(detail.get("discussion_locked"), Some(&Value::Null));
+        assert_eq!(full[0].get("discussion_locked"), Some(&Value::Null));
         assert!(full[0].get("author").is_some());
         let keys = [
             "id",
@@ -1041,6 +1056,62 @@ fn local_issue_and_merge_request_notes_report_their_origin() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_diff_reply_keeps_the_line_position() {
+    with_project(|owner, peer, project| {
+        let mr = merge_request(owner, project, "");
+        let refs = owner.get(&mr)["diff_refs"].clone();
+        let position = json!({
+            "position_type":"text", "old_path":"guide", "new_path":"guide",
+            "base_sha":refs["base_sha"], "start_sha":refs["start_sha"],
+            "head_sha":refs["head_sha"], "old_line":null, "new_line":1
+        });
+        let discussions = format!("{mr}/discussions");
+        let thread = super::wait_for(8, "the repository to accept a line note", || {
+            let note = json!({"body":"Review this line","position":position});
+            let (status, body) = owner.send("POST", &discussions, Some(note));
+            if status == 409 && body.contains("Repository is busy") {
+                return None;
+            }
+            assert_eq!(status, 201);
+            Some(serde_json::from_str::<Value>(&body).unwrap())
+        });
+        let root = &thread["notes"][0];
+        assert_eq!(root["type"], "DiffNote");
+        assert_eq!(root["position"], position);
+        let path = format!("{discussions}/{}", thread["id"].as_str().unwrap());
+        let notes = format!("{path}/notes");
+        let user = peer.get("/api/v4/user");
+        let body = json!({"body":"Follow-up"});
+        peer.expect("POST", &notes, Some(body.clone()), 404);
+        peer.expect("GET", &notes, None, 404);
+        assert_eq!(owner.get(&path), thread);
+
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":user["id"],"access_level":30}),
+        );
+        let reply = peer.post(&notes, body);
+        assert_eq!(reply["type"], "DiffNote");
+        assert_eq!(reply["position"], position);
+        assert_eq!(reply["author"]["id"], user["id"]);
+        assert_ne!(reply["id"], root["id"]);
+        let direct = format!("{notes}/{}", reply["id"]);
+        assert_eq!(owner.get(&direct), reply);
+        assert_eq!(peer.get(&notes), json!([root, reply]));
+        for resolved in [true, false] {
+            let updated = owner.put(&path, json!({"resolved":resolved}));
+            let saved = peer.get(&direct);
+            assert_eq!(saved["resolved"], resolved);
+            assert_eq!(saved["type"], "DiffNote");
+            assert_eq!(saved["position"], position);
+            assert_eq!(updated["notes"][1], saved);
+            assert_eq!(peer.get(&notes), updated["notes"]);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_discussion_resolution_follows_replies() {
     with_project(|api, _, project| {
         let mr = merge_request(api, project, "");
@@ -1058,6 +1129,8 @@ fn merge_request_discussion_resolution_follows_replies() {
             let changed = api.put(&url, json!({"resolved":resolved}));
             assert_eq!(changed["resolved"], resolved);
             let reply = api.post(&format!("{url}/notes"), json!({"body":"Reply"}));
+            assert_eq!(reply["type"], "DiscussionNote");
+            assert!(reply.get("position").is_none());
             assert_eq!(reply["resolved"], resolved);
             let current = api.get(&url);
             assert_eq!(current["resolvable"], true);
@@ -1837,6 +1910,53 @@ fn issue_and_merge_request_progress_tracks_description_tasks() {
                 assert_eq!(rows[0]["id"], changed["id"]);
                 assert_eq!(rows[0]["task_completion_status"], expected);
             }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn unscheduled_native_mr_has_explicit_null_merge_after_except_in_simple_view() {
+    with_project(|owner, reader, project| {
+        let commit = owner.post(
+            &format!("{project}/repository/commits"),
+            json!({
+                "branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+            }),
+        );
+        let list = format!("{project}/merge_requests");
+        let mr = owner.post(
+            &list,
+            json!({"title":"Review guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{list}/{}", mr["iid"]);
+        reader.expect("GET", &path, None, 404);
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let detail = reader.get(&path);
+        let closed = owner.put(&path, json!({"state_event":"close"}));
+        let reopened = owner.put(&path, json!({"state_event":"reopen"}));
+        let again = owner.get(&path);
+        assert!(again["prepared_at"].is_string());
+        assert_eq!(again["diff_refs"]["head_sha"], commit["id"]);
+
+        let rows = reader.get(&list);
+        let simple = reader.get(&format!("{list}?view=simple"));
+        assert_eq!(simple[0]["id"], mr["id"]);
+        assert!(simple[0].get("merge_after").is_none());
+        for (stage, row) in [
+            ("create", &mr),
+            ("reporter", &detail),
+            ("close", &closed),
+            ("reopen", &reopened),
+            ("reload", &again),
+            ("list", &rows[0]),
+        ] {
+            assert_eq!(row["id"], mr["id"], "{stage}");
+            assert_eq!(row.get("merge_after"), Some(&Value::Null), "{stage}");
         }
     });
 }

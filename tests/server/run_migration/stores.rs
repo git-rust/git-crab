@@ -141,6 +141,7 @@ fn files_with_ci(
                 "allow_failure":false
             });
             if let Some(outputs) = outputs {
+                job["tag_list"] = json!(["zulu", "alpha"]);
                 let artifacts = job["artifacts"].as_array_mut().unwrap();
                 for (id, kind, format, name, bytes) in [
                     (71, 1, 2, "resume.zip", &outputs.archive),
@@ -329,16 +330,16 @@ fn verifies_policy_files_and_ci_before_allowing_a_rehearsal() {
         FROM project_upload_chunks, generic_package_files, ci_jobs, ci_secure_files";
     assert_eq!(sql(&resumed.db, bytes), sql(&target.db, bytes));
 
-    // Changing only the bytes must fail verification even if the cached digest survives.
-    for kind in ["archive", "junit"] {
+    // Detect changed bytes with a stale digest and a changed ETag with intact bytes.
+    for (kind, field) in [("archive", "data"), ("junit", "data"), ("junit", "digest")] {
         let flip = format!(
-            "UPDATE ci_job_artifacts SET data=set_byte(data,0,get_byte(data,0) # 1)
+            "UPDATE ci_job_artifacts SET {field}=set_byte({field},0,get_byte({field},0) # 1)
              WHERE job_id=7 AND file_type='{kind}' RETURNING job_id"
         );
         assert_eq!(sql(&resumed.db, &flip), "7");
         history::attempt(
             &resumed,
-            &format!("changed-{kind}.json"),
+            &format!("changed-{kind}-{field}.json"),
             true,
             None,
             Some("project:42 pipelines changed since import"),
@@ -347,6 +348,18 @@ fn verifies_policy_files_and_ci_before_allowing_a_rehearsal() {
         outputs.verify(&resumed.db);
     }
 
+    // Reordering stored tags changes the job even though REST sorts both lists.
+    let swap_tags = "UPDATE ci_jobs SET tags=ARRAY[tags[2],tags[1]]
+        WHERE id=7 AND cardinality(tags)=2 RETURNING tags";
+    assert_eq!(sql(&resumed.db, swap_tags), "{alpha,zulu}");
+    history::attempt(
+        &resumed,
+        "changed-job-tags.json",
+        true,
+        None,
+        Some("project:42 pipelines changed since import"),
+    );
+    assert_eq!(sql(&resumed.db, swap_tags), "{zulu,alpha}");
     history::attempt(&resumed, "clean-again.json", true, None, None);
     let backup = root.path().join("ci-backup");
     checked(

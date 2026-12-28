@@ -257,7 +257,7 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
         sha: Value,
         issue_id: i64,
         note_id: i64,
-        event_ids: [i64; 3],
+        event_ids: [i64; 5],
     }
     let mut fixtures = Vec::new();
     for (name, project) in [("alpha", 41), ("beta", 42)] {
@@ -287,9 +287,10 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 "type":"DiscussionNote","discussion_id":"a".repeat(40),"resolved_at":date,"resolved_by_id":1,
                 "system":false,"internal":true,"created_at":date,"updated_at":date,"note":format!("{name} internal")}],
             "resource_state_events":[event(3,2,"closed",sha.clone()),event(1,1,"closed",Value::Null),
-                event(2,2,"reopened",Value::Null),event(5,2,"closed",json!("ambiguous"))]
+                event(2,2,"reopened",Value::Null),event(5,2,"closed",json!("ambiguous")),
+                event(6,1,"reopened",Value::Null),event(7,2,"closed",Value::Null)]
         });
-        // Upgrade the manual-only receipt without duplicating either earlier event.
+        // The commit closure belongs between two manual transitions, but is inserted last.
         let mut manual = data.clone();
         manual["resource_state_events"]
             .as_array_mut()
@@ -308,8 +309,9 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
             .as_i64()
             .unwrap();
         let events = api.get(&format!("{issue}/resource_state_events"));
-        assert_eq!(events.as_array().unwrap().len(), 3);
-        let event_ids = [0usize, 1, 2].map(|i| events[i]["id"].as_i64().unwrap());
+        assert_eq!(events.as_array().unwrap().len(), 5);
+        let event_ids = [0usize, 1, 2, 3, 4].map(|i| events[i]["id"].as_i64().unwrap());
+        assert!(event_ids[2] > event_ids[4]);
         fixtures.push(Fixture {
             name,
             source_project: project,
@@ -355,10 +357,12 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 assert_eq!(notes[0]["resolved"], true);
                 assert_eq!(notes[0]["resolved_by"]["username"], "owner");
                 let history = api.get(&events);
-                assert_eq!(history.as_array().unwrap().len(), 3);
+                assert_eq!(history.as_array().unwrap().len(), 5);
                 for (i, (user, state)) in [
                     ("owner", "closed"),
                     ("reviewer", "reopened"),
+                    ("reviewer", "closed"),
+                    ("owner", "reopened"),
                     ("reviewer", "closed"),
                 ]
                 .into_iter()
@@ -382,6 +386,37 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 }
             }
         }
+        // One event per page isolates CE's (created_at, id) ordering at the cursor.
+        let query = r#"query($sort: WorkItemDiscussionsSort!, $after: String) {
+            namespace(fullPath: "owner/alpha") { workItem(iid: "7") { features { notes {
+                discussions(first: 1, after: $after, sort: $sort, filter: ONLY_ACTIVITY) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { notes { nodes { body author { username } } } }
+                }
+            } } } }
+        }"#;
+        for (sort, users) in [
+            ("CREATED_ASC", ["owner", "reviewer", "reviewer"]),
+            ("CREATED_DESC", ["reviewer", "owner", "reviewer"]),
+        ] {
+            let mut after = Value::Null;
+            for (user, state) in users.into_iter().zip(["closed", "reopened", "closed"]) {
+                let vars = json!({"sort":sort,"after":after});
+                let payload = Some(json!({"query":query,"variables":vars}));
+                let body = Api::new(base, &owner).expect("POST", "/api/graphql", payload, 200);
+                let result: Value = serde_json::from_str(&body).unwrap();
+                assert!(result.get("errors").is_none());
+                let item = &result["data"]["namespace"]["workItem"];
+                let page = &item["features"]["notes"]["discussions"];
+                assert_eq!(page["nodes"].as_array().unwrap().len(), 1);
+                let note = &page["nodes"][0]["notes"]["nodes"][0];
+                assert_eq!(note["author"]["username"], user);
+                assert!(note["body"].as_str().unwrap().starts_with(state));
+                assert_eq!(page["pageInfo"]["hasNextPage"], true);
+                after = page["pageInfo"]["endCursor"].clone();
+                assert!(after.is_string());
+            }
+        }
     };
     verify(&base, false);
     drop(app);
@@ -399,6 +434,28 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
     );
     verify(&base, true);
     drop(restarted);
+    let (restored, fresh) = restore_copy(&db, dir);
+    let (_app, base) = serve(restored.forge(), &fresh);
+    verify(&base, true);
+    for fixture in &fixtures {
+        import(
+            &restored,
+            fixture.name,
+            fixture.source_project,
+            &fixture.data,
+        );
+    }
+    verify(&base, true);
+    let api = Api::new(&base, &owner);
+    let notes = format!("{}/notes", alpha.issue);
+    let note = format!("{notes}/{}", alpha.note_id);
+    api.expect("DELETE", &note, None, 204);
+    import(&restored, alpha.name, alpha.source_project, &alpha.data);
+    assert_eq!(api.get(&notes), json!([]));
+    api.expect("GET", &note, None, 404);
+}
+
+fn restore_copy(db: &Postgres, dir: &std::path::Path) -> (Postgres, std::path::PathBuf) {
     let backup = dir.join("backup");
     checked(
         db.forge()
@@ -418,22 +475,157 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
             .arg("--repos")
             .arg(fresh.join("repos")),
     );
-    let (_app, base) = serve(restored.forge(), &fresh);
-    verify(&base, true);
-    for fixture in &fixtures {
-        import(
-            &restored,
-            fixture.name,
-            fixture.source_project,
-            &fixture.data,
-        );
-    }
-    verify(&base, true);
+    (restored, fresh)
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn guest_author_sees_only_ordinary_notes_after_backfill_and_restore() {
+    use super::{Api, GitAccount};
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let db = Postgres::start(dir);
+    let (app, base) = serve(db.forge(), dir);
+    let owner = GitAccount::create(&db, dir, &base, "owner");
+    let guest = GitAccount::create(&db, dir, &base, "guest");
     let api = Api::new(&base, &owner);
-    let notes = format!("{}/notes", alpha.issue);
-    let note = format!("{notes}/{}", alpha.note_id);
-    api.expect("DELETE", &note, None, 204);
-    import(&restored, alpha.name, alpha.source_project, &alpha.data);
-    assert_eq!(api.get(&notes), json!([]));
-    api.expect("GET", &note, None, 404);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"history","visibility":"private","initialize_with_readme":true}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let guest_id = Api::new(&base, &guest).get("/api/v4/user")["id"].clone();
+    api.post(
+        &format!("{scope}/members"),
+        json!({"user_id":guest_id,"access_level":10}),
+    );
+    let issue = format!("{scope}/issues/7");
+    let users = dir.join("users.tsv");
+    fs::write(&users, "1\towner\n2\tguest\n").unwrap();
+    let source = dir.join("issues.ndjson");
+    let date = "2026-01-01T04:05:06Z";
+    let note = |id: i64, internal: bool, address: &str, body: &str| {
+        json!({"project_id":8,"noteable_type":"Issue","noteable_id":70,"id":id,"author_id":1,
+               "created_at":date,"updated_at":date,"system":false,"internal":internal,
+               "discussion_id":address,"note":body})
+    };
+    // Notes and state events have separate ID sequences in CE.
+    let event = |id: i64, state: &str| {
+        json!({"id":id,"issue_id":70,"user_id":1,"state":state,"created_at":date,
+               "source_commit":null,"source_merge_request_id":null,
+               "close_after_error_tracking_resolve":false,
+               "close_auto_resolve_prometheus_alert":false})
+    };
+    let ordinary = "a".repeat(40);
+    let internal = "b".repeat(40);
+    let mut row = json!({
+        "id":70,"iid":7,"project_id":8,"title":"Guest report","author_id":2,"state":"opened",
+        "confidential":true,"created_at":date,"updated_at":date,
+        "resource_state_events":[event(71, "closed"),event(73, "reopened")],
+        "notes":[note(71, false, &ordinary, "Ordinary")]
+    });
+    let import = |db: &Postgres, row: &Value| {
+        fs::write(&source, format!("{row}\n")).unwrap();
+        checked(
+            db.forge()
+                .args(["import-issues", "--owner", "owner", "--name", "history"])
+                .args(["--source-project", "8", "--include-confidential", "--users"])
+                .arg(&users)
+                .arg("--source")
+                .arg(&source),
+        );
+    };
+    import(&db, &row);
+    assert_eq!(api.get(&issue)["user_notes_count"], 1);
+    row["notes"]
+        .as_array_mut()
+        .unwrap()
+        .push(note(72, true, &internal, "Internal"));
+    import(&db, &row);
+
+    let notes = format!("{issue}/notes");
+    let discussions = format!("{issue}/discussions");
+    let thread = format!("{discussions}/{internal}");
+    let id = api.get(&thread)["notes"][0]["id"].as_i64().unwrap();
+    let mixed_pages = |reader: Api<'_>, can_read_internal: bool, sort: &str| {
+        let query = r#"query($after: String, $sort: WorkItemDiscussionsSort!) {
+            namespace(fullPath: "owner/history") { workItem(iid: "7") { features { notes {
+                discussions(first: 2, after: $after, sort: $sort, filter: ALL_NOTES) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { notes { nodes { body internal system } } }
+                }
+            } } } }
+        }"#;
+        // Both records numbered 71 share a page in either order.
+        let tied = [("Ordinary", false, false), ("closed", false, true)];
+        let mut later = vec![("reopened", false, true)];
+        if can_read_internal {
+            later.push(("Internal", true, false));
+        }
+        let mut pages = [tied.as_slice(), later.as_slice()];
+        if sort == "CREATED_DESC" {
+            pages.reverse();
+        }
+        let mut after = Value::Null;
+        for expected in pages {
+            let payload = Some(json!({"query":query,"variables":{"after":after,"sort":sort}}));
+            let body = reader.expect("POST", "/api/graphql", payload, 200);
+            let result: Value = serde_json::from_str(&body).unwrap();
+            assert!(result.get("errors").is_none());
+            let item = &result["data"]["namespace"]["workItem"];
+            let page = &item["features"]["notes"]["discussions"];
+            let nodes = page["nodes"].as_array().unwrap();
+            assert_eq!(nodes.len(), expected.len());
+            for &(body, internal, system) in expected {
+                let note = json!([{"body":body,"internal":internal,"system":system}]);
+                assert!(nodes.iter().any(|row| row["notes"]["nodes"] == note));
+            }
+            let more = after.is_null();
+            assert_eq!(page["pageInfo"]["hasNextPage"], more);
+            after = page["pageInfo"]["endCursor"].clone();
+            assert_eq!(after.is_string(), more);
+        }
+    };
+    let detail = format!("{notes}/{id}");
+    let verify = |base: &str| {
+        let owner = Api::new(base, &owner);
+        assert_eq!(owner.get(&issue)["user_notes_count"], 2);
+        assert_eq!(owner.get(&detail)["internal"], true);
+        let hidden = owner.get(&thread);
+        assert_eq!(hidden["notes"][0]["id"], id);
+        assert_eq!(hidden["notes"][0]["body"], "Internal");
+
+        mixed_pages(owner, true, "CREATED_ASC");
+        mixed_pages(owner, true, "CREATED_DESC");
+
+        // The Guest can read their own confidential issue, but not the internal thread.
+        let author = Api::new(base, &guest);
+        mixed_pages(author, false, "CREATED_ASC");
+        let saved = author.get(&issue);
+        assert_eq!(saved["author"]["id"], guest_id);
+        assert_eq!(saved["confidential"], true);
+        assert_eq!(saved["user_notes_count"], 1);
+        let visible = author.get(&notes);
+        assert_eq!(visible.as_array().unwrap().len(), 1);
+        assert_eq!(visible[0]["body"], "Ordinary");
+        assert_eq!(visible[0]["internal"], false);
+        let threads = author.get(&discussions);
+        assert_eq!(threads.as_array().unwrap().len(), 1);
+        assert_eq!(threads[0]["id"], ordinary);
+        let notes = threads[0]["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["id"], visible[0]["id"]);
+        assert_eq!(notes[0]["body"], "Ordinary");
+        assert_eq!(notes[0]["internal"], false);
+        author.expect("GET", &detail, None, 404);
+        author.expect("GET", &thread, None, 404);
+    };
+    verify(&base);
+    drop(app);
+    let (restored, fresh) = restore_copy(&db, dir);
+    let (_app, base) = serve(restored.forge(), &fresh);
+    verify(&base);
+    import(&restored, &row);
+    verify(&base);
 }

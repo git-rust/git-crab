@@ -9,7 +9,14 @@ cd "$root"
 cat > env.sh <<'STUB'
 set -euo pipefail
 FBASE=$PWD MAP=$PWD/map.json E7_LABEL=e712345678
-source_sql() { if [[ $# == 0 ]]; then cat fixture.source; else echo sha; fi; }
+source_sql() {
+    if [[ $# == 0 ]]; then
+        cat fixture.source
+    else
+        echo sha
+        return "${REVIEW_HEAD_STATUS:-0}"
+    fi
+}
 target_sql() { cat fixture.target; }
 STUB
 
@@ -73,6 +80,8 @@ reject() {
         if [[ $stage == first ]]; then [[ ! -e relations.json ]]; else cmp original relations.json; fi
     done
 }
+# A printed SHA is insufficient when the query fails. Keep any previous receipt.
+REVIEW_HEAD_STATUS=3 reject 'review head after a failed SQL read'
 for change in 'git.map .git.namespace=1' 'ui.project .id=42' 'ci.project .namespace.id=45' \
               'registry.project .path_with_namespace="owner/stale"' 'map.json .projects.git.api_id=999' \
               'fixture.source .projects[0].api_id=999' 'fixture.target .projects["42"].path="owner/stale"'; do
