@@ -1,0 +1,130 @@
+"""Rebuild independent HTTP, serial and direct-transfer reports for a requested build."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+import ledger
+import publication
+import swap_report
+
+
+def transfers(swap):
+    headers = ("leg", "evidence", "receiver_gate", "first_failure", "observed", "blocked", "other",
+               "time_to_verified_read_ns", "time_to_verified_write_ns", "downtime_ns")
+    rows = []
+    for leg in ("B", "C"):
+        direction = swap["directions"][leg]
+        counts = direction["counts"]
+        observed, blocked = counts.get("observed", 0), counts.get("blocked", 0)
+        rows.append([leg, swap["status"], direction["receiver_gate"], direction["first_failed_requirement"],
+                     observed, blocked, sum(counts.values()) - observed - blocked,
+                     "unverified", "unverified", "unverified"])
+    return publication.table(headers, rows)
+
+
+def markdown(summary):
+    http, swap = summary["http"], summary["swap"]
+    full = http["full"]
+    budget = summary["serial_budget_met"]
+    performance = "not evaluated" if budget is None else ("met" if budget else "not met")
+    lines = ["# GitLab FOSS 19.6.2 benchmark evidence", "",
+             "GitCrab revision `" + http["gitcrab_sha"] + "`",
+             "Binary SHA-256 `" + http["binary_sha256"] + "`",
+             "CE revision `" + http["ce_sha"] + "`", "",
+             "## HTTP contract profile", "",
+             "Run `" + http["provenance"]["run_id"] + "` · " + http["claim"] + ".",
+             f"Required {full['N']}, matched {full['P']}, different {full['D']}, unresolved {full['unresolved']}.",
+             "Coverage " + full["coverage"]["percent"] + ", agreement among resolved outcomes "
+             + full["agreement"]["percent"] + ", confirmed " + full["compatibility"]["percent"] + ".",
+             "See [domains and provenance](http/compat_report.md), [cases](http/cases.csv),",
+             "[differences](http/differences.csv) and [attempts](http/details.html).", "",
+             "Serial budget — " + performance + "."]
+    if budget is not None:
+        lines.append("See [per-leg resource deltas](http/performance.csv).")
+    if "history" in http:
+        lines.append("See [historical comparisons](http/history.csv).")
+    lines.extend(["", "## Direct transfers", "",
+                  "DB Swap input — " + swap["status"] + ".",
+                  "These diagnostic selectors have no weight in the HTTP scores.",
+                  "See [B and C separately](transfer.csv), [receiver diagnostics](swap/compat_report.md)",
+                  "and [object retention](swap/objects.csv).", "",
+                  "## Outstanding evidence", "",
+                  "Implementation audit, conversion, full transfer integrity, rollback, time to verified reads",
+                  "and writes, downtime, capacity and release readiness remain unverified.", ""])
+    return "\n".join(lines).encode()
+
+
+def rebuild(args):
+    groups = {"http": publication.from_args(args)}
+    http = ledger.decode(groups["http"]["summary.json"])
+    ledger.require((http["gitcrab_sha"], http["binary_sha256"]) == (args.source, args.binary),
+                   "requested HTTP build differs")
+    raw = ledger.read_file(args.swap.parent, args.swap.name)
+    ledger.require(ledger.digest(raw) == args.swap_receipt, "wrong swap receipt")
+    data = ledger.decode(raw)
+    groups["swap"] = swap_report.render(raw, args.swap_receipt, data["gitcrab"], data["binary_sha256"],
+                                        args.source, args.binary)
+    swap = ledger.decode(groups["swap"]["summary.json"])
+    ledger.require(swap["ce"] == http["ce_sha"] == ledger.CE, "wrong CE revision")
+    budget = http["performance"]["serial_budget_met"] if args.serial else None
+    trend = http.get("history", {}).get("unchanged_scope_pass")
+    complete = (http["decisions"]["compatibility"] and budget is True and trend is not False
+                and swap["supported_subset_current"])
+    artifacts = {folder + "/" + name: ledger.digest(body)
+                 for folder, files in groups.items() for name, body in files.items()}
+    table = transfers(swap)
+    artifacts["transfer.csv"] = ledger.digest(table)
+    summary = dict(version=1, http=http, swap=swap, artifacts=artifacts, serial_budget_met=budget,
+                   supported_subset_current=complete, direct_verified=False, release=False,
+                   pending=["implementation_audit", "conversion", "transfer_integrity", "rollback",
+                            "verified_reads", "verified_writes", "downtime", "capacity", "release"])
+    root = {"compat_report.md": markdown(summary), "transfer.csv": table,
+            "summary.json": ledger.encode(summary)}
+    return root, groups, complete
+
+
+def write(folder, files):
+    folder.mkdir(mode=0o700)
+    for name, content in files.items():
+        with (folder / name).open("xb") as stream:
+            stream.write(content)
+
+
+def verify(directory, root, groups):
+    ledger.require(not directory.is_symlink() and {p.name for p in directory.iterdir()} == root.keys() | groups.keys()
+                   and all(ledger.read_file(directory, name) == data for name, data in root.items()),
+                   "report does not reproduce")
+    for folder, files in groups.items():
+        publication.check(directory / folder, files)
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    publication.arguments(cli)
+    cli.add_argument("--source", required=True)
+    cli.add_argument("--binary", required=True)
+    cli.add_argument("--swap", required=True, type=Path)
+    cli.add_argument("--swap-receipt", required=True)
+    args = cli.parse_args(argv)
+    try:
+        root, groups, complete = rebuild(args)
+        if args.mode == "write":
+            protected = (ledger.ROOT, args.ledger, args.scope, args.previous_ledger, args.previous_scope)
+            ledger.require(not any(args.out.resolve().is_relative_to(p.resolve()) for p in protected if p),
+                           "private output")
+            write(args.out, root)
+            for folder, files in groups.items():
+                write(args.out / folder, files)
+        verify(args.out, root, groups)
+        print(json.dumps(dict(verified=True, complete=complete, release=False)))
+        return 0 if complete else 1
+    except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError):
+        print(json.dumps(dict(verified=False, complete=False, release=False)))
+        return 2
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(main())

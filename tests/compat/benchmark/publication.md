@@ -232,3 +232,5 @@ The run ID, runtime, clock and fixture seed use `publication.alias` to keep
 private labels out of both views. Look them up using the original input
 values. Rebuild previous exports with the updated publisher before comparing
 file receipts. A shared environment digest alone gives no compatibility credit.
+
+See the [combined HTTP and direct DB Swap checks](joined_report.md) for a build-specific review.

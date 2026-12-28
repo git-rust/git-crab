@@ -154,8 +154,7 @@ def check(directory, files):
                    "report does not reproduce")
 
 
-def main(argv=None):
-    cli = argparse.ArgumentParser(description=__doc__)
+def arguments(cli):
     cli.add_argument("mode", choices=("write", "verify"))
     for name in ("ledger", "scope", "rules", "out"):
         cli.add_argument("--" + name, type=Path, required=True)
@@ -166,17 +165,26 @@ def main(argv=None):
     cli.add_argument("--serial-receipt")
     for name in ("ledger", "scope", "rules", "receipt", "lock"):
         cli.add_argument("--previous-" + name, type=str if name in ("receipt","lock") else Path)
+
+
+def from_args(args):
+    prior = (args.previous_ledger, args.previous_receipt, args.previous_scope, args.previous_rules,
+             args.previous_lock)
+    previous = None
+    if any(value is not None for value in prior):
+        ledger.require(all(prior), "incomplete previous evidence")
+        previous = (*prior[:3], ingest.read(args.previous_rules), args.previous_lock)
+    return rebuild(args.ledger, args.receipt, args.scope, ingest.read(args.rules), args.lock,
+                    serial=args.serial, serial_lock=args.serial_lock, serial_receipt=args.serial_receipt,
+                    previous=previous)
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    arguments(cli)
     args = cli.parse_args(argv)
     try:
-        prior = (args.previous_ledger, args.previous_receipt, args.previous_scope, args.previous_rules,
-                 args.previous_lock)
-        previous = None
-        if any(value is not None for value in prior):
-            ledger.require(all(prior), "incomplete previous evidence")
-            previous = (*prior[:3], ingest.read(args.previous_rules), args.previous_lock)
-        files = rebuild(args.ledger, args.receipt, args.scope, ingest.read(args.rules), args.lock,
-                        serial=args.serial, serial_lock=args.serial_lock, serial_receipt=args.serial_receipt,
-                        previous=previous)
+        files = from_args(args)
         if args.mode == "write":
             args.out.mkdir(mode=0o700)
             for name, content in files.items():
