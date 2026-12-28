@@ -5,6 +5,16 @@ e8_clock_ms() {
     LC_ALL=C awk 'NR==1 && $1 ~ /^[0-9]+[.][0-9]+$/ {printf "%.0f\n",$1*1000; ok=1} END{exit !ok}' /proc/uptime
 }
 
+# The driver can be newer than the server, but must match across rounds.
+e8_check_driver_revision() {
+    local driver
+    if ! driver=$(git rev-parse --verify 'HEAD^{commit}') || [[ ! $driver =~ ^[0-9a-f]{40}$ ]] ||
+        ! jq -es --arg driver "$driver" 'length==1 and .[0].environment.driver_revision==$driver' "$1" >/dev/null; then
+        echo 'Round B requires the driver revision recorded in round A.' >&2
+        return 1
+    fi
+}
+
 # Match tools/e7/ui.sh. CPU order selects the CE and Forge clients respectively.
 e8_ui_clients() {
     local cpus=${E8_BROWSER_CPUS:-}

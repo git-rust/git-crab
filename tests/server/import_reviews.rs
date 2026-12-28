@@ -715,6 +715,14 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     let address = "a".repeat(40);
     let nested = "b".repeat(40);
     let explicit = "c".repeat(40);
+    let position = json!({
+        "position_type":"file","old_path":"guide","new_path":"guide",
+        "base_sha":main["id"],"start_sha":main["id"],"head_sha":head["id"]
+    });
+    let mut anchor = note(70, Some("DiffNote"), Some(&nested));
+    anchor["author_id"] = json!(1);
+    anchor["position"] = position.clone();
+    anchor["original_position"] = position.clone();
     let load = |(db, root): (&Postgres, &Path),
                 first: &str,
                 dry_run: bool,
@@ -723,7 +731,7 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
             "source_project_id":8,"target_project_id":8,"author_id":1,"id":87,"iid":15,
             "state":"opened","title":"Review","source_branch":"topic","source_branch_sha":head["id"],
             "target_branch":"main","target_branch_sha":main["id"],"created_at":stamp,"updated_at":stamp,
-            "notes":[note(71,None,Some(first)),note(72,Some("DiscussionNote"),Some(&nested)),
+            "notes":[anchor,note(71,None,Some(first)),note(72,Some("DiscussionNote"),Some(&nested)),
                   note(73,Some("Note"),Some(&explicit)),note(74,None,None)]
         });
         fs::write(&source, format!("{row}\n")).unwrap();
@@ -839,6 +847,59 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     };
     replay();
     assert_eq!(api.get(&discussions), before);
+
+    // The importer stores plain notes before diff notes. Equal creation times
+    // must keep the source order, even if the local IDs run backwards.
+    let tied = format!("{discussions}/{nested}/notes");
+    let notes = peer.get(&tied);
+    assert_eq!(notes[0]["created_at"], notes[1]["created_at"]);
+    assert_eq!(notes[0]["body"], "Message 70");
+    assert_eq!(notes[1]["body"], "Message 72");
+    assert!(notes[0]["id"].as_i64().unwrap() > notes[1]["id"].as_i64().unwrap());
+
+    // The chronology inside a thread does not change the local page keys.
+    let page = api.get(&format!("{discussions}?per_page=1&page=2"));
+    assert_eq!(page[0]["id"], nested);
+    assert_eq!(page[0]["notes"], notes);
+    if std::env::var_os("FORGE_STOCK_ASSETS_DIR").is_some() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        let after = |note: &Value| {
+            let key = json!([stamp, note["id"]]);
+            let cursor = URL_SAFE_NO_PAD.encode(key.to_string());
+            api.get(&format!(
+                "/owner/thread-links/-/merge_requests/15/discussions.json?cursor={cursor}"
+            ))
+        };
+        let second = after(&first["notes"][0]);
+        assert_eq!(second[0]["id"], nested);
+        assert_eq!(second[0]["diff_discussion"], true);
+        // Previously issued cursors identify the least local ID at this timestamp.
+        let rest = after(&notes[1]);
+        assert_eq!(rest.as_array().unwrap().len(), 2);
+        assert_eq!(rest[0]["id"], explicit);
+        assert_eq!(rest[1]["id"], fallback["id"]);
+    }
+    let mutation = "mutation($input: DiscussionToggleResolveInput!) {
+        discussionToggleResolve(input: $input) { errors discussion { notes { nodes { body } } } }
+    }";
+    let result: Value = serde_json::from_str(&api.expect(
+        "POST",
+        "/api/graphql",
+        Some(json!({"query":mutation,"variables":{"input":{
+            "id":format!("gid://gitlab/Discussion/{nested}"),"resolve":false
+        }}})),
+        200,
+    ))
+    .unwrap();
+    let payload = &result["data"]["discussionToggleResolve"];
+    assert_eq!(payload["errors"], json!([]));
+    let nodes = &payload["discussion"]["notes"]["nodes"];
+    assert_eq!(nodes[0]["body"], notes[0]["body"]);
+    assert_eq!(nodes[1]["body"], notes[1]["body"]);
+    let reply = api.post(&tied, json!({"body":"Reply to file"}));
+    assert_eq!(reply["type"], "DiffNote");
+    assert_eq!(reply["position"], position);
+
     api.post(&format!("{url}/notes"), json!({"body":"Reply"}));
     let after = peer.get(&url);
     assert_eq!(after["id"], address);
@@ -847,6 +908,7 @@ fn individual_review_note_keeps_its_discussion_address_through_reply_and_replay(
     assert_eq!(after["notes"][0]["id"], first["notes"][0]["id"]);
     assert_eq!(after["notes"][1]["body"], "Reply");
     replay();
+    assert_eq!(peer.get(&tied), json!([notes[0], notes[1], reply]));
     assert_eq!(peer.get(&url), after);
     drop(server);
     let (_server, restarted) = serve(fresh_db.forge(), &fresh);

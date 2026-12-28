@@ -7,6 +7,7 @@ source tools/e8/bridge.sh
 source tools/e8/exchange.sh
 source tools/e8/replay.sh
 : "${E7_RUN:?fresh private directory}" "${E8_A:?original results/input.json}" "${E8_OUTPUT:?restored Forge}" "${FBASE:?restored CE}"
+e8_check_driver_revision "$E8_A"
 e8_check_ui_clients "$E8_A"
 e8_check_transport_clients "$E8_A"
 : "${FORGE_BIN:?}" "${E7_EXE:?}" "${E8_EXE:?}" "${E8_FORGE_SHA:?}" "${GITLAB_RUNNER:?}" "${CHROMIUM:?}"

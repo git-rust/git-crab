@@ -60,12 +60,15 @@ pub(super) async fn editor(
     let unchanged: bool = sqlx::query_scalar(
         "SELECT EXISTS(
             SELECT FROM forge_readable_projects($1) p WHERE p.id=$2 AND p.role=$3
+            AND greatest(p.direct_level,p.group_level) IS NOT DISTINCT FROM $4
             AND forge_repository_code_readable(p.id,$1)
         )",
     )
     .bind(&actor)
     .bind(project.id)
     .bind(&project.role)
+    // A public reader and a project reporter can have the same role.
+    .bind(project.direct_level.max(project.group_level))
     .fetch_one(&mut *tx)
     .await
     .map_err(internal)?;
@@ -105,6 +108,15 @@ const SELECT: &str = "SELECT c.discussion_id,c.thread_id IS NULL AS individual,c
     a.api_id AS author_id,r.api_id AS parent_id FROM review_comment_details c
     JOIN reviews r ON r.id=c.review_id JOIN accounts a ON a.username=c.author WHERE c.review_id=$1";
 
+// Only sort notes inside a thread. Discussion cursors and flat note pages use
+// local IDs. The importer can insert replies before their CE anchor.
+pub(super) const THREAD_NOTE_ORDER: &str = "c.created_at NULLS FIRST,
+    (SELECT min(i.source_note) FROM gitlab_review_note_imports i
+     JOIN gitlab_review_imports m USING (target_project,source_project,source_review)
+     WHERE i.target_project=(SELECT project_id FROM reviews WHERE id=$1)
+       AND i.comment_id=c.id AND m.review_id=$1 AND c.created_at IS NOT NULL
+     HAVING count(*)=1) NULLS LAST,c.id";
+
 #[derive(sqlx::FromRow)]
 struct Entry {
     discussion_id: String,
@@ -129,7 +141,7 @@ async fn groups(
     iid: i64,
 ) -> WebResult<Vec<Discussion>> {
     let select = format!(
-        "{SELECT} AND c.discussion_id=ANY($2) ORDER BY array_position($2,c.discussion_id),c.created_at NULLS FIRST,c.id"
+        "{SELECT} AND c.discussion_id=ANY($2) ORDER BY array_position($2,c.discussion_id),{THREAD_NOTE_ORDER}"
     );
     let mut rows = sqlx::query_as::<_, Entry>(&select)
         .bind(review)
@@ -581,11 +593,12 @@ async fn lock_thread(
     review: Uuid,
     thread: &str,
     promote: bool,
-) -> WebResult<()> {
-    let (first, existing): (i64, Option<String>) = sqlx::query_as(
+) -> WebResult<i64> {
+    let (first, existing): (i64, Option<String>) = sqlx::query_as(&format!(
         "SELECT c.id,c.thread_id FROM review_comments c JOIN review_comment_details d ON d.id=c.id
-        WHERE c.review_id=$1 AND d.discussion_id=$2 ORDER BY c.id LIMIT 1 FOR UPDATE OF c",
-    )
+        WHERE c.review_id=$1 AND d.discussion_id=$2
+        ORDER BY {THREAD_NOTE_ORDER} LIMIT 1 FOR UPDATE OF c"
+    ))
     .bind(review)
     .bind(thread)
     .fetch_optional(&mut *db)
@@ -609,7 +622,7 @@ async fn lock_thread(
             .await
             .map_err(internal)?;
     }
-    Ok(())
+    Ok(first)
 }
 async fn note(
     db: &mut PgConnection,
@@ -626,6 +639,35 @@ async fn note(
         .map_err(internal)?
         .ok_or_else(missing)
 }
+
+pub(super) async fn publish_reply(
+    app: &App,
+    db: &mut PgConnection,
+    ctx: &Context,
+    review: Uuid,
+    iid: i64,
+    thread: &str,
+    body: &str,
+) -> WebResult<i64> {
+    let first = lock_thread(db, review, thread, true).await?;
+    // A reply inherits both positions of the first note, even after a later push.
+    let id = sqlx::query_scalar(
+        "INSERT INTO review_comments(review_id,thread_id,author,body,position,original_position)
+         SELECT review_id,thread_id,$4,$5,position,original_position FROM review_comments
+         WHERE review_id=$1 AND thread_id=$2 AND id=$3 RETURNING review_comments.id",
+    )
+    .bind(review)
+    .bind(thread)
+    .bind(first)
+    .bind(&ctx.actor)
+    .bind(body)
+    .fetch_one(&mut *db)
+    .await
+    .map_err(internal)?;
+    notes::webhook::review(app, db, ctx.project.id, iid, id, None).await?;
+    Ok(id)
+}
+
 async fn reply(
     State(app): State<App>,
     headers: HeaderMap,
@@ -636,15 +678,15 @@ async fn reply(
     let path = app.repos.join(format!("{}.git", ctx.project.id));
     let _policy = crate::discussion_policy::guard(&path, false).await?;
     issues::validate_text(&input.body, 4096, true)?;
-    let mut tx = app.db.begin().await.map_err(internal)?;
-    let review = parent(&mut tx, &ctx, iid).await?.id;
-    lock_thread(&mut tx, review, &thread, true).await?;
-    let nid = insert(&mut tx, review, &thread, &ctx.actor, &input.body, None).await?;
+    let mut conn = app.db.acquire().await.map_err(internal)?;
+    let review = parent(&mut conn, &ctx, iid).await?.id;
+    drop(conn);
+    let mut tx = editor(&app, &headers, &ctx.project, &ctx.actor, review).await?;
+    let nid = publish_reply(&app, &mut tx, &ctx, review, iid, &thread, &input.body).await?;
     let value =
         note(&mut tx, review, &thread, nid)
             .await?
             .json(notes::REVIEW, ctx.project.api_id, iid);
-    notes::webhook::review(&app, &mut tx, ctx.project.id, iid, nid, None).await?;
     tx.commit().await.map_err(internal)?;
     Ok((StatusCode::CREATED, Json(value)))
 }

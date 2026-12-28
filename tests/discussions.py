@@ -98,8 +98,12 @@ def exercise(root, browser):
                 results = list(pool.map(lambda i: api("/"+individual.id+"/notes", "POST", {"body": f"Reply {i}"}, "reader")[0], range(2)))
             assert results == [201, 201], results
             assert not mr.discussions.get(individual.id).individual_note
-            assert len(individual.notes.list(iterator=False, per_page=1, page=2)) == 1
-            assert len(individual.notes.list(get_all=True)) == 3
+            # CE applies page and per_page to the discussion list only.
+            notes = individual.notes.list(get_all=True)
+            assert len(notes) == 3
+            assert {n.body for n in notes} == {"Ordinary note", "Reply 0", "Reply 1"}
+            page = individual.notes.list(iterator=False, per_page=1, page=2)
+            assert [n.id for n in page] == [n.id for n in notes]
             thread = mr.discussions.create({"body": "Thread"})
             note = thread.notes.create({"body": "Follow up"})
             assert note.author["username"] == "owner"
@@ -119,7 +123,8 @@ def exercise(root, browser):
             assert not thread.notes.get(note.id).resolved and mr.notes.get(note.id).body == "Updated"
             for method, body in (("GET", None), ("DELETE", None), ("PUT", {"body": "wrong thread"})):
                 assert api(f"/{anchored.id}/notes/{note.id}", method, body)[0] == 404
-            other = project.mergerequests.create({"source_branch": "feature", "target_branch": "main", "title": "Another review"})
+            git("push", "origin", "HEAD:refs/heads/other-review")
+            other = project.mergerequests.create({"source_branch": "other-review", "target_branch": "main", "title": "Another review"})
             assert smoke.api(base, prefix.replace(f"/{mr.iid}/", f"/{other.iid}/")+"/"+anchored.id, owner)[0] == 404
             assert {d.id for d in mr.discussions.list(iterator=True, per_page=2)} == {
                 anchored.id, removed.id, context.id, thread.id, individual.id, file_thread["id"]}
@@ -167,7 +172,7 @@ def exercise(root, browser):
                     element.get_by_role("button",name="Reopen discussion").click()
                     element.get_by_role("button",name="Resolve discussion").wait_for()
                     chromium.close()
-    print("PASS: GitLab MR discussions, rename and hunk anchors, stale and busy refs, concurrent replies, paginated notes, permissions and thread resolution"+(", Chromium" if browser else ""))
+    print("PASS: GitLab MR discussions, rename and hunk anchors, stale and busy refs, concurrent replies, discussion pagination, permissions and thread resolution"+(", Chromium" if browser else ""))
 
 
 if __name__ == "__main__":
