@@ -124,3 +124,5 @@ runtime and asset pins, restoration after swaps and conversions, and verified
 [F02 records](ledger.md) remain pending. A missing script on the three `--local`
 routes is flagged even if fallback HTML happens to contain the expected text.
 The diagnostics alone cannot authenticate packaged versus external assets.
+
+See [T04 binding review](ui_bindings.md) to replay both private captures and propose F01 cases and source links.
