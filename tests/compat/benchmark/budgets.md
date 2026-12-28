@@ -68,3 +68,5 @@ Only the four serial HTTP operations and web process PSS are covered.
 `capacity_verified` is always false. A real decision on #53 needs the
 complete capacity and recovery evidence, including queue, CPU, service
 boundaries, authoritative saturation observations and approved profiles.
+
+Use [serial trends](serial_trends.md) to compare two builds across A, B and C.
