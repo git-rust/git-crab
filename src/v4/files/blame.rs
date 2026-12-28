@@ -31,6 +31,11 @@ impl Options {
         let (first, last) = match (self.start, self.end) {
             (None, None) => (1, total),
             (Some(a), Some(b)) if a > 0 && b >= a => (a, b.min(total)),
+            (Some(a), Some(b)) if b > 0 && a > b => {
+                return Err(v4::bad_request(
+                    "range[start] must be less than or equal to range[end]",
+                ));
+            }
             _ => {
                 return Err(v4::bad_request(
                     "Provide an inclusive range starting at line 1 or later",
