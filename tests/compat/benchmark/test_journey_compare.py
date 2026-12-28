@@ -92,10 +92,37 @@ class JourneyComparison(unittest.TestCase):
 
     def test_failure_retains_the_original_owner_and_no_votes(self):
         with patch.object(compare, "experiment", side_effect=c.Handoff("W04", "issue")):
-            result = compare.execute(SimpleNamespace(fault="wrong-issue"))
+            result = compare.execute(SimpleNamespace(fault="none"))
         self.assertEqual(result["failure"], {"owner": "W04", "step": "issue"})
         self.assertEqual(result["outcome"], "difference")
         self.assertEqual((result["behavioral_passes"], result["component_votes"]), (0, 0))
+
+    def test_unrelated_failure_cannot_satisfy_an_injected_fault(self):
+        with patch.object(compare, "experiment", side_effect=c.Handoff("W04", "issue")):
+            result = compare.execute(SimpleNamespace(fault="wrong-issue"))
+        self.assertFalse(result["control_matched"])
+        self.assertEqual(result["outcome"], "blocked")
+
+    def test_only_one_specific_fault_in_a_complete_timeline_counts(self):
+        rows = [dict(selector=selector, differences=[], status=200)
+                for selector in compare.gql.q.selectors()]
+        self.assertFalse(compare.checked_control(rows))
+        target = next(row for row in rows if row["selector"] == "reloaded.developer.R00Project")
+        target["differences"] = ["W04.issue"]
+        self.assertTrue(compare.checked_control(rows))
+        rows[0]["differences"] = ["W04.issue"]
+        self.assertFalse(compare.checked_control(rows))
+        with self.assertRaises(ValueError):
+            compare.checked_control(rows[1:])
+
+    def test_matching_partial_timelines_do_not_pass(self):
+        def partial(_args, report, **_kwargs):
+            report.update(pair()[0])
+            report["steps"][0]["route"] = "GET /user"
+        with patch.object(compare.lab, "run", partial), patch.object(compare.publish, "anchors"), \
+                patch.object(compare.gql.q, "documents", return_value=({}, {})):
+            result = compare.execute(SimpleNamespace(fault="none", scope=None, ce_source=None))
+        self.assertEqual(result["failure"]["step"], "incomplete_http")
 
     def test_lab_errors_do_not_publish_exception_messages(self):
         with patch.object(compare, "experiment", side_effect=ValueError("private sample")):

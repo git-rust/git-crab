@@ -45,6 +45,15 @@ def compose(*observers):
     return visit
 
 
+def checked_control(rows):
+    """Only the requested fault at the requested checkpoint counts as detected."""
+    gql.q.complete([row["selector"] for row in rows])
+    found = [(row["selector"], row["differences"]) for row in rows if row["differences"]]
+    return all(row["status"] == 200 for row in rows) and found == [
+        ("reloaded.developer.R00Project", ["W04.issue"])
+    ]
+
+
 def experiment(args, report):
     baseline, extended = (c.start("none") for _ in range(2))
     report.update(focused=baseline, composed=extended, stage="focused")
@@ -56,12 +65,17 @@ def experiment(args, report):
     extended["graphql"] = docs
     lab.run(args, extended, observer=compose(publish.Observer("none"), gql.observer(queries, docs)))
     report["stage"] = "compare"
+    # Equal, truncated observations are still insufficient on either side.
+    for trace in (baseline, extended):
+        c.finish(dict(trace))
     publish.complete(extended["publication"])
     validate_shared(baseline, extended)
     gql.finish(extended)
+    if args.fault == "wrong-issue":
+        report["control_matched"] = checked_control(docs["steps"])
+        ledger.require(report["control_matched"], "requested fault was not isolated")
     if extended["outcome"] == "difference":
         raise c.Handoff(extended["failure"]["owner"], extended["failure"]["step"])
-    c.check(args.fault == "none", "R00", "missed_control")
     extended["remaining"].remove("release")
     extended["remaining"].remove("packages")
     extended["remaining"].extend(["other_package_formats", "release_policy", "restored_publication"])
@@ -80,6 +94,8 @@ def execute(args):
         report.update(outcome="difference", failure=dict(owner="W03", step=str(exc)))
     except (Exception, KeyboardInterrupt) as exc:
         report["lab_error"] = type(exc).__name__
+    if args.fault == "wrong-issue" and not report.get("control_matched"):
+        report.update(outcome="blocked", control_matched=False)
     for key in ("focused", "composed"):
         side = report.get(key, {})
         for trace in (side, side.get("publication")):
