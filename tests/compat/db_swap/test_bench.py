@@ -13,6 +13,7 @@ import exchange
 import lab
 import scope
 import upstream
+from test_compare import copy_witness
 
 
 class ContractScope(unittest.TestCase):
@@ -20,6 +21,8 @@ class ContractScope(unittest.TestCase):
         plan = scope.read(scope.HERE / "cases.json")
         self.runs = {name: {"phase": phase, "started": phase == "seed", "cases": {}}
                      for phase, targets in compare.PAIRS.items() for name in targets}
+        for label in compare.PAIRS["replay"]:
+            self.runs[label]["witness"] = copy_witness(label)
         self.runs["C"]["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
         self.data = {"ce": lab.PIN, "image": lab.IMAGE, "version": "19.6.2", "source_dirty": False, "schemas": "offline",
                      "gitcrab": "a" * 40, "binary_sha256": "b" * 64, "expected": plan, "runs": self.runs}
