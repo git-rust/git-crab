@@ -31,7 +31,7 @@ class Catalog(unittest.TestCase):
     def test_pinned_ids(self):
         names = rs.pinned()
         self.assertEqual(len(names), 368)
-        self.assertTrue(users.MAPPING.keys() <= names)
+        self.assertLessEqual(users.MAPPING.keys(), names)
         self.assertEqual(sum("/browser_ui/" in name for name in names), 275)
 
     def test_shared_definition_and_filtered_context(self):

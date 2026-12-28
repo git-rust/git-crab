@@ -14,7 +14,6 @@ import tarfile
 import tempfile
 
 import ledger
-from ledger import require
 import rspec_users as users
 
 
@@ -38,7 +37,7 @@ GEMS = "3703431370af81f39061f31222a4093259b5e6b4019cb8c7d2bd835d7974e78b"
 def pinned():
     ids = ledger.decode((FIXTURES / "ce-19.6.2-contract-ids.json").read_bytes())["qa"]
     lock = ledger.decode((FIXTURES / "ce-qa-19.6.2.json").read_bytes())
-    require(
+    ledger.require(
         len(ids) == len(set(ids)) == lock["counts"]["declared"] == 368
         and ledger.digest(("\n".join(sorted(ids)) + "\n").encode())
         == lock["declaration_ids_sha256"],
@@ -49,7 +48,7 @@ def pinned():
 
 def read_plan(directory):
     scope = ledger.decode(ledger.read_file(directory, "scope.lock.json"))
-    require(
+    ledger.require(
         scope["ce_sha"] == ledger.CE
         and scope["ce_version"] == "19.6.2"
         and type(scope["format_version"]) is int
@@ -69,7 +68,7 @@ def read_plan(directory):
             if row["kind"] != "qa":
                 continue
             key = row["id"]
-            require(
+            ledger.require(
                 key not in qa
                 and row["disposition"] == "required"
                 and row["exclusion"] is None
@@ -77,7 +76,7 @@ def read_plan(directory):
                 "unexpected QA disposition",
             )
             qa[key] = row
-    require(
+    ledger.require(
         checksum.hexdigest() == scope["plan_sha256"]
         and dict(counts) == scope["counts"]
         and qa.keys() == pinned(),
@@ -87,8 +86,8 @@ def read_plan(directory):
 
 
 def resolve(rows, expected):
-    require(rows, "zero examples collected or selected")
-    require(
+    ledger.require(rows, "zero examples collected or selected")
+    ledger.require(
         len(rows) == len(expected) and {r["id"] for r in rows} == expected,
         "missing, duplicate or unrecognized example",
     )
@@ -96,7 +95,7 @@ def resolve(rows, expected):
     for row in sorted(rows, key=lambda item: item["id"]):
         name = row["id"]
         family = name.split("/")[4]
-        require(
+        ledger.require(
             family in FAMILIES
             and re.fullmatch(SPEC, row["file"])
             and type(row["line"]) is int
@@ -121,13 +120,13 @@ def resolve(rows, expected):
             translated_case=None,
         )
         if name in users.MAPPING:
-            require(
+            ledger.require(
                 row["file"] == users.SOURCE and row["line"] == users.MAPPING[name][1],
                 "Users API source drift",
             )
             entry["translated_case"] = users.case(name)["case_id"]
         resolved.append(entry)
-    require(
+    ledger.require(
         any(entry["selection"] == "ready" for entry in resolved), "zero runnable examples selected"
     )
     return resolved
@@ -169,12 +168,12 @@ def discover(source, plan, tag=None):
     def git(*args):
         return command(["git", "--no-lazy-fetch", *args], source, None, "pinned Git source")
 
-    require(git("rev-parse", "HEAD").decode().strip() == ledger.CE, "unexpected CE revision")
+    ledger.require(git("rev-parse", "HEAD").decode().strip() == ledger.CE, "unexpected CE revision")
     entries = {
         line.split("\t")[1]: line.split()[2]
         for line in git("ls-tree", "-r", ledger.CE, "qa/qa/specs/features/").decode().splitlines()
     }
-    require(
+    ledger.require(
         all(entries.get(row["ce_source"].split("#")[0]) == row["ce_blob"] for row in plan.values()),
         "QA source changed",
     )
@@ -184,7 +183,7 @@ def discover(source, plan, tag=None):
         with tarfile.open(fileobj=io.BytesIO(source_data), mode="r:") as archive:
             archive.extractall(root, filter="data")
         qa = root / "qa"
-        require(
+        ledger.require(
             (root / "VERSION").read_text().strip() == "19.6.2"
             and (root / ".ruby-version").read_text().strip() == RUBY
             and ledger.digest((qa / "Gemfile.lock").read_bytes()) == GEMS,
@@ -204,11 +203,11 @@ def discover(source, plan, tag=None):
             BUNDLE_DISABLE_VERSION_CHECK="true",
             QA_RSPEC_DRY_RUN="true",
         )
-        require(
+        ledger.require(
             command(["ruby", "-e", "print RUBY_VERSION"], qa, env, "ruby").decode() == RUBY,
             "Ruby drift",
         )
-        require(
+        ledger.require(
             command(["bundle", "--version"], qa, env, "bundle")
             .decode()
             .strip()
@@ -233,7 +232,7 @@ def discover(source, plan, tag=None):
             str(out),
         ]
         if tag is not None:
-            require(re.fullmatch(r"[a-z][a-z0-9_]*", tag), "invalid tag")
+            ledger.require(re.fullmatch(r"[a-z][a-z0-9_]*", tag), "invalid tag")
             args.extend(["--tag", tag])
         command(
             [*args, *("qa/specs/features/" + family for family in FAMILIES)],
@@ -245,7 +244,7 @@ def discover(source, plan, tag=None):
         for row in rows:
             upstream = plan[row["id"]]
             definition, line = row["definition"].split("#L")
-            require(
+            ledger.require(
                 definition in entries
                 and int(line) <= len((root / definition).read_bytes().splitlines()),
                 "missing RSpec source",
@@ -267,7 +266,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--tag")
     args = parser.parse_args()
-    require(not args.out.resolve().is_relative_to(ledger.ROOT), "keep evidence outside checkout")
+    ledger.require(not args.out.resolve().is_relative_to(ledger.ROOT), "keep evidence outside checkout")
     scope, plan = read_plan(args.scope)
     report = dict(
         version=1,
