@@ -114,7 +114,10 @@ outside these objects. The fixture labels `outsider` and `maintainer`
 identify accounts across the run. Only the second applicant should obtain
 level 40 after approval. No grants are reapplied at restart.
 
-For both resources the owner tries to decline and approve absent requests
+Both applicants must read the same public source by ID. The checks bind
+ID, path and visibility before a queue denial counts, including on fresh
+reads after restart. An inaccessible or private source blocks the public
+contract. For both resources the owner tries to decline and approve absent requests
 before either user applies. The owner checks the requester's identity,
 state and nonempty request timestamp against the single pending row and
 the pagination headers. A duplicate request should return 400. The owner
@@ -124,7 +127,7 @@ can be deleted in this phase. Repeat reads on both processes check the
 final empty queue, direct memberships and access to public and private
 queues. The report omits timestamps, user identifiers and raw responses.
 
-The 21 additional source anchors use
+The 23 additional source anchors use
 `spec/requests/api/access_requests_spec.rb` in the same pinned CE tree.
 For POST the expectation follows line 115 (201). The endpoint description
 in `lib/api/access_requests.rb` advertises 200. A live CE comparison remains

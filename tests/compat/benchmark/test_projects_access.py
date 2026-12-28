@@ -53,6 +53,16 @@ class Access(unittest.TestCase):
                 self.assertEqual(method, "GET")
                 return reply([]) if actor == "owner" else missing
             self.assertEqual(parts[4], "22")
+            if len(parts) == 5:
+                self.assertEqual(method, "GET")
+                self.assertIn(actor, ("outsider", "maintainer"))
+                return reply(
+                    dict(
+                        id=22,
+                        path="w02-public-" + kind,
+                        visibility="private" if fault == "hidden" else "public",
+                    )
+                )
             if parts[5] == "members":
                 self.assertEqual((actor, method), ("owner", "GET"))
                 member = grants.get(kind)
@@ -194,6 +204,23 @@ class Access(unittest.TestCase):
         self.assertEqual(
             driver.drift(rows),
             ["requests.groups.direct.maintainer", "requests.groups.second"],
+        )
+
+    def test_source_visibility_precedes_queue_status(self):
+        self.simulate("hidden")
+        for kind in access.PRIVATE:
+            prefix = "requests." + kind
+            read = self.rows[prefix + ".source.outsider"]
+            self.assertIn("visibility", read["differences"])
+            self.assertFalse(read["public_source"])
+            self.assertEqual(self.rows[prefix + ".outsider"]["status"], "blocked")
+            self.assertEqual(self.rows[prefix + ".first.submit"]["status"], "blocked")
+        self.simulate("unsupported")
+        self.assertTrue(self.rows["requests.groups.source.outsider"]["public_source"])
+        self.assertTrue(
+            self.rows["restart.verify.requests.projects.source.maintainer"][
+                "public_source"
+            ]
         )
 
     def test_invalid_object_binding_blocks_public_calls(self):
