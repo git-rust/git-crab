@@ -255,6 +255,24 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
     assert_eq!(ordered[0]["message"], "");
     assert_eq!(ordered[1]["message"], "Release");
 
+    for (query, expected) in [
+        (
+            "refs%5B%5D=main&refs%5B%5D=missing",
+            "Could not find ref: missing",
+        ),
+        (
+            "refs%5B%5D=first-missing&refs%5B%5D=main&refs%5B%5D=second-missing",
+            "Could not find refs: first-missing, second-missing",
+        ),
+    ] {
+        let path = format!("{repo}/merge_base?{query}");
+        let (status, body) = request(&base, &path, &reader_auth);
+        assert_eq!(status, 400);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["message"],
+            expected
+        );
+    }
     for reference in ["main", "v1", "qa/topic", &head] {
         let query = form_urlencoded::Serializer::new(String::new())
             .append_pair("ref", reference)
