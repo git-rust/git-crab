@@ -13,7 +13,7 @@ class Inventory(unittest.TestCase):
         self.assertEqual(len(manifest["graphql_operations"]), 991)
         self.assertEqual(len(manifest["graphql_roots"]), 953)
         self.assertIn("getPageInfo", manifest["graphql_operations"])
-        self.assertTrue(gi.REGRESSION.keys() <= manifest["graphql_roots"])
+        self.assertLessEqual(gi.REGRESSION.keys(), manifest["graphql_roots"])
         self.assertEqual(
             {i for items in gi.REGRESSION.values() for i in items},
             {728, 729, 730, 769, 772, 792, 825},

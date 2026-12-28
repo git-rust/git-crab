@@ -13,7 +13,6 @@ import tempfile
 
 import ce_sources as ce
 import ledger
-from ledger import require
 
 FIXTURES = ledger.ROOT / "tests/fixtures/ce-19.6.2"
 CONTROL = ledger.decode((FIXTURES / "ce-graphql-19.6.2.json").read_bytes())
@@ -36,32 +35,32 @@ def identities():
     result = {}
     for family, size in (("graphql_operations", 991), ("graphql_roots", 953)):
         values = source[family]
-        require(len(values) == len(set(values)) == size, "fixture size drift")
+        ledger.require(len(values) == len(set(values)) == size, "fixture size drift")
         result[family] = set(values)
     return result
 
 
 def require_ids(names, family):
-    require(
+    ledger.require(
         len(names) == len(set(names)) and set(names) == identities()[family],
         "incomplete GraphQL inventory",
     )
 
 
 def reference(raw):
-    require(ledger.digest(raw) == CE_SOURCE, "unexpected source introspection")
+    ledger.require(ledger.digest(raw) == CE_SOURCE, "unexpected source introspection")
     return ledger.decode(raw)
 
 
 def check_root(key, line):
-    require(
+    ledger.require(
         line == '              "name": "' + key.split(".", 1)[1] + '",', "wrong schema source line"
     )
 
 
 def read_plan(directory, repo):
     scope = ledger.decode(ledger.read_file(directory, "scope.lock.json"))
-    require(
+    ledger.require(
         scope["ce_sha"] == ce.PIN
         and scope["ce_version"] == ce.VERSION
         and type(scope["format_version"]) is int
@@ -107,7 +106,7 @@ def read_plan(directory, repo):
             key = row["id"]
             path, location = row["ce_source"].rsplit("#L", 1)
             line = int(location)
-            require(
+            ledger.require(
                 key not in families[family]
                 and row["disposition"] == "required"
                 and row["exclusion"] is None
@@ -125,7 +124,7 @@ def read_plan(directory, repo):
                 required_legs=row["required_legs"],
             )
             if family == "graphql_roots":
-                require(
+                ledger.require(
                     path == ce.SCHEMA and parents.get(line) == key.split(".")[0],
                     "wrong root binding",
                 )
@@ -134,7 +133,7 @@ def read_plan(directory, repo):
             else:
                 item["document_mentions_client"] = row["document_mentions_client"]
             families[family][key] = item
-    require(
+    ledger.require(
         checksum.hexdigest() == scope["plan_sha256"] and dict(counts) == scope["counts"],
         "F01 drift",
     )
@@ -154,7 +153,7 @@ def read_plan(directory, repo):
 
 def check_origin(report, candidate, run, binary):
     ledger.hexadecimal(binary)
-    require(
+    ledger.require(
         report["candidate"] == candidate
         and report["upstream"] == ce.PIN
         and report["run"] == run
@@ -165,12 +164,12 @@ def check_origin(report, candidate, run, binary):
 
 
 def observe(status, response, role, owner):
-    require(role in ("owner", "anonymous"), "invalid role")
+    ledger.require(role in ("owner", "anonymous"), "invalid role")
     data = response.get("data")
     found = isinstance(data, dict) and set(data) == {"currentUser"}
     value = data["currentUser"] if found else None
     errors = response.get("errors", [])
-    require(isinstance(errors, list), "invalid errors")
+    ledger.require(isinstance(errors, list), "invalid errors")
     paths = []
     for error in errors:
         path = error.get("path") if isinstance(error, dict) else None
@@ -236,17 +235,17 @@ def local_probe(repo, module):
             env=dict(os.environ, GIT_NO_LAZY_FETCH="1"),
         )
         docs = ledger.decode(bundle.read_bytes())
-        require(
+        ledger.require(
             len(docs) == len(CONTROL["browser"]["observed_operations"]) + 1, "two-document fallback"
         )
         operation = next(doc for doc in docs if doc["name"] == "currentUser")
-        require(
+        ledger.require(
             operation["variables"] == {} and "@client" not in operation["query"], "unexpected probe"
         )
     with Path(smoke.BINARY).open("rb") as stream:
         binary = hashlib.file_digest(stream, "sha256").hexdigest()
     with disposable_server(None, prefix="graphql-") as (_, _, base, owner, token):
-        require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base), "nonlocal fixture")
+        ledger.require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base), "nonlocal fixture")
 
         def post(query, role):
             auth = "Bearer " + token if role == "owner" else None
@@ -256,7 +255,7 @@ def local_probe(repo, module):
             return status, ledger.decode(raw)
 
         status, schema = post((import_path / "graphql_introspection.graphql").read_text(), "owner")
-        require(
+        ledger.require(
             status == 200 and not schema.get("errors") and schema["data"]["__schema"]["types"],
             "candidate introspection failed",
         )
@@ -304,12 +303,12 @@ def compile_report(args):
     require_ids([key for key, row in result["roots"].items() if row["ce"]], "graphql_roots")
     for key, entry in roots.items():
         result["roots"][key].update(entry)
-    require(
+    ledger.require(
         sum(entry["document_mentions_client"] for entry in result["operations"].values()) == 115,
         "source @client count changed",
     )
     if probe:
-        require(
+        ledger.require(
             probe["query_sha256"] == result["operations"]["currentUser"]["projected_sha256"],
             "probe document drift",
         )
@@ -359,7 +358,7 @@ def main():
         "--pair", nargs=4, metavar=("CE_JSON", "FORGE_JSON", "RUN_ID", "BINARY_SHA256")
     )
     args = parser.parse_args()
-    require(
+    ledger.require(
         not args.out.exists() and not args.out.resolve().is_relative_to(ledger.ROOT),
         "choose new external output",
     )
