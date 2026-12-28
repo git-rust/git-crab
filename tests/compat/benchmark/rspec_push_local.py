@@ -2,6 +2,7 @@
 import argparse
 import base64
 from contextlib import chdir
+import http.client
 import os
 from pathlib import Path
 import secrets
@@ -18,6 +19,8 @@ import rspec_inherited_local as fixture
 import rspec_push as upstream
 
 DENIAL = b"You are not allowed to push code to this project"
+WIRE_BODY = DENIAL + b"."
+DISCOVERY = "/" + fixture.GROUPS["parent"] + "/sample.git/info/refs?service=git-receive-pack"
 PROJECT_NAMES = {"parent": "parent-group-project-to-test-user-access",
                  "subgroup": "sub-groupd-project-to-test-user-access"}
 MESSAGE = "Add test.txt"
@@ -27,19 +30,48 @@ def content(group):
     return ("# This is a test project named " + PROJECT_NAMES[group]).encode()
 
 
-def classify(result):
+def classify(result, remote=None):
     if result.returncode == 0:
         return "accepted"
     if result.returncode not in (1, 128):
         return "unknown"
     if DENIAL in result.stderr:
         return "denied"
+    if result.returncode == 128 and remote is not None:
+        # Git can render HTTP 404 as "repository '...' not found". Bind this
+        # spelling to the exact fixture origin and corroborate it separately.
+        lines = result.stderr.splitlines()
+        if lines and lines[-1] in (f"fatal: repository '{remote}{suffix}' not found".encode()
+                                   for suffix in ("", "/")):
+            return "missing_repository"
     for status in (401, 403, 404):
         if f"returned error: {status}".encode() in result.stderr:
             return f"http_{status}"
     if b"[remote rejected]" in result.stderr:
         return "remote_rejected"
     return "unknown"
+
+
+def receive_read(origin, token):
+    """Observe the public parent's receive-pack advertisement as the subgroup Developer."""
+    port = client.endpoint(origin)
+    auth = local.git_ops._auth(fixture.NAMES["subgroup"], token)
+    header, value = auth["GIT_CONFIG_VALUE_0"].split(": ", 1)
+    ledger.require(header == "Authorization" and value.startswith("Basic "), "wrong transport")
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=12)
+    try:
+        conn.request("GET", DISCOVERY, headers={header: value, "Accept": "*/*", "User-Agent": "git/2"})
+        response = conn.getresponse()
+        mime = (response.getheader("Content-Type") or "").partition(";")[0].strip().lower()
+        body = response.read(4097)
+        media = {"text/plain", "application/json", "application/x-git-receive-pack-advertisement"}
+        labels = {WIRE_BODY: "ce_exact", DENIAL: "missing_period", b"Not found": "not_found",
+                  b"Insufficient project permissions": "permission", b"Forbidden": "forbidden"}
+        return dict(status=response.status, media=mime if mime in media else "other", body=labels.get(body, "other"))
+    except http.client.HTTPException:
+        raise OSError("incomplete Git advertisement") from None
+    finally:
+        conn.close()
 
 
 def git_env(root, actor, token):
@@ -77,7 +109,7 @@ def push(root, origin, tokens, actor, base):
     ledger.require(git(repo, env, "rev-parse", "HEAD^").strip() == base.encode() and tip != base, "wrong parent")
     client.endpoint(origin)
     result = local.git_ops._git(repo, authenticated, "push", remote, branch + ":" + branch)
-    return dict(branch=branch, base=base, tip=tip), dict(exit=result.returncode, decision=classify(result))
+    return dict(branch=branch, base=base, tip=tip), dict(exit=result.returncode, decision=classify(result, remote))
 
 
 def check_reads(reads):
@@ -94,6 +126,8 @@ def perform(root, origin, tokens, project_ids, before, report):
         entry = report["cases"][key] = dict(line=line, membership=actor, operation="push")
         entry["reads"] = fixture.reads(origin, tokens[actor], group, project_ids[group], base)
         ledger.require(check_reads(entry["reads"]), "cannot establish project visibility")
+        if actor == "subgroup":
+            entry["receive_get"] = {"before": receive_read(origin, tokens[actor])}
         proposals[key], entry["push"] = push(root, origin, tokens, actor, base)
     return proposals
 
@@ -137,6 +171,8 @@ def readback(root, origin, tokens, project_ids, proposals, report, stage):
             observation["api_content"] = file_matches(answer, branch, tip, group)
         else:
             observation["no_new_branch"] = branch not in heads[group] and branch not in branches
+            if stage == "restart":
+                report["cases"][key]["receive_get"]["restart"] = receive_read(origin, tokens[actor])
     return heads
 
 
@@ -146,8 +182,16 @@ def verdict(report):
     for key, (line, actor) in upstream.MAPPING.items():
         row = report["cases"][key]
         result = row["push"]
-        ledger.require(type(result["exit"]) is int and result["decision"] in
-                       ("accepted", "denied", "http_401", "http_403", "http_404", "remote_rejected"),
+        known = ("accepted", "denied", "http_401", "http_403", "http_404", "remote_rejected")
+        if actor == "subgroup":
+            readings = row["receive_get"]
+            ledger.require(readings.keys() == {"before", "restart"} and all(
+                type(item["status"]) is int and item["status"] in (200, 403, 404) for item in readings.values()),
+                "incomplete Git discovery")
+            matched &= all(item == dict(status=403, media="text/plain", body="ce_exact") for item in readings.values())
+            if result["exit"] == 128 and all(item["status"] == 404 for item in readings.values()):
+                known += ("missing_repository",)
+        ledger.require(type(result["exit"]) is int and result["decision"] in known,
                        "unknown transport outcome")
         expected = (result["exit"] == 0 and result["decision"] == "accepted" if actor == "parent"
                     else result["exit"] in (1, 128) and result["decision"] == "denied")

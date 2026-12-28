@@ -19,6 +19,9 @@ def observation():
         parent = actor == "parent"
         push = dict(exit=0, decision="accepted") if parent else dict(exit=128, decision="denied")
         row = dict(line=line, membership=actor, operation="push", reads=reads(), push=push)
+        if not parent:
+            row["receive_get"] = {key: dict(status=403, media="text/plain", body="ce_exact")
+                                  for key in ("before", "restart")}
         for stage in ("initial", "restart"):
             state = dict(git_content=True, api_content=True) if parent else dict(no_new_branch=True)
             row[stage] = dict(state, reads=reads(), owner_heads=True, actor_heads=True)
@@ -50,6 +53,66 @@ class PushLocal(unittest.TestCase):
                         runner.verdict(self.report)
                 else:
                     self.assertEqual(runner.verdict(self.report), "local_match" if expected == "denied" else "difference")
+
+    def test_receive_discovery_requires_exact_wire_contract(self):
+        origin = runner.local.Local("http://127.0.0.1:10101", SimpleNamespace(poll=lambda: None))
+        for status, media, body, expected in (
+            (403, "text/plain; charset=utf-8", runner.WIRE_BODY, "local_match"),
+            (403, "application/json", runner.WIRE_BODY, "difference"),
+            (403, "text/plain", runner.DENIAL, "difference"),
+            (403, "text/plain", runner.WIRE_BODY + b"\n", "difference"),
+            (404, "text/plain", runner.WIRE_BODY, "difference"),
+            (404, "text/plain", b"Not found", "difference"),
+            (403, "text/plain", b"private fixture payload", "difference"),
+        ):
+            with self.subTest(status=status, media=media), patch.object(runner.http.client, "HTTPConnection") as start:
+                conn = start.return_value
+                response = conn.getresponse.return_value
+                response.status = status
+                response.getheader.return_value = media
+                response.read.return_value = body
+                result = runner.receive_read(origin, "synthetic-only")
+                start.assert_called_once_with("127.0.0.1", 10101, timeout=12)
+                self.assertEqual(conn.request.call_args.args,
+                                 ("GET", "/fixture/sample.git/info/refs?service=git-receive-pack"))
+                conn.close.assert_called_once_with()
+                response.read.assert_called_once_with(4097)
+                self.assertNotIn("private fixture", repr(result))
+                self.assertNotIn("synthetic-only", repr(result))
+                self.subgroup["receive_get"]["restart"] = result
+                self.assertEqual(runner.verdict(self.report), expected)
+
+    def test_git_missing_repository_needs_exact_origin_and_repeated_http_404(self):
+        url = "http://127.0.0.1:10101/fixture/sample.git"
+        result = SimpleNamespace(returncode=128, stderr=f"remote: Not found\nfatal: repository '{url}/' not found\n".encode())
+        self.assertEqual(runner.classify(result, url + "-other"), "unknown")
+        self.assertEqual(runner.classify(result, url), "missing_repository")
+        self.subgroup["push"] = dict(exit=128, decision="missing_repository")
+        self.subgroup["receive_get"]["before"] = dict(status=404, media="text/plain", body="not_found")
+        with self.assertRaisesRegex(ValueError, "unknown transport"):
+            runner.verdict(self.report)
+        self.subgroup["receive_get"]["restart"] = dict(status=404, media="text/plain", body="not_found")
+        self.assertEqual(runner.verdict(self.report), "difference")
+        self.subgroup["push"]["decision"] = "unknown"
+        with self.assertRaisesRegex(ValueError, "unknown transport"):
+            runner.verdict(self.report)
+
+    def test_missing_or_unavailable_discovery_blocks_a_match(self):
+        for status in (401, 403.0, 429, 500, 503):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "incomplete Git discovery"):
+                self.subgroup["receive_get"]["before"]["status"] = status
+                runner.verdict(self.report)
+        del self.subgroup["receive_get"]["before"]
+        with self.assertRaisesRegex(ValueError, "incomplete Git discovery"):
+            runner.verdict(self.report)
+
+    def test_discovery_refuses_external_and_stale_origins(self):
+        for base, dead in (("http://fixture.invalid", None), ("http://127.0.0.1:10101", 0)):
+            origin = runner.local.Local(base, SimpleNamespace(poll=lambda: dead))
+            with patch.object(runner.http.client, "HTTPConnection") as conn:
+                with self.assertRaises(ValueError):
+                    runner.receive_read(origin, "synthetic-only")
+                conn.assert_not_called()
 
     def test_both_actors_and_two_complete_observations_are_required(self):
         self.assertEqual(runner.verdict(self.report), "local_match")
@@ -135,7 +198,9 @@ class PushLocal(unittest.TestCase):
             return execute(cwd, config | {"GIT_ALLOW_PROTOCOL": "file"}, *args)
 
         report = {"cases": {}}
-        with patch.object(git, "_git", file_only), patch.object(runner.fixture, "reads", return_value=reads()):
+        reply = dict(status=403, media="text/plain", body="ce_exact")
+        with (patch.object(git, "_git", file_only), patch.object(runner.fixture, "reads", return_value=reads()),
+              patch.object(runner, "receive_read", return_value=reply) as discover):
             before = runner.fixture.refs(root, origin, tokens)
             proposals = runner.perform(root, origin, tokens, ids, before, report)
             push = next(iter(proposals.values()))
@@ -146,6 +211,9 @@ class PushLocal(unittest.TestCase):
                 args = (root, origin, tokens, ids, proposals, report)
                 first = runner.readback(*args, "initial")
                 report["stable_refs"] = runner.readback(*args, "restart") == first
+        self.assertEqual(discover.call_count, 2)
+        for call in discover.call_args_list:
+            self.assertEqual(call.args, (origin, tokens["subgroup"]))
         self.assertEqual(count, {"push": 2, "clone": 6})
         self.assertEqual(runner.verdict(report), "local_match")
 

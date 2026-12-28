@@ -26,7 +26,22 @@ the project, creates a new branch and pushes the upstream test file and
 commit message. Only a nonzero Git result with the original QA rejection text
 satisfies the negative example. An HTTP denial without that text is a
 contract difference. An unknown transport failure blocks the observation.
-The output retains only classifications, exit codes and assertions.
+The output retains only fixed classifications, exit codes and assertions.
+
+The authenticated subgroup Developer also requests the public parent
+project's `info/refs?service=git-receive-pack` before the push and again
+after restart. Both GETs must return HTTP 403 with a `text/plain` media
+type and exactly `You are not allowed to push code to this project.`
+The final period is required on the wire. The CLI example only checks a
+substring. Some versions of Git render HTTP 404 as a missing repository.
+This spelling counts as a difference only for the exact local URL, exit
+128 and both HTTP checks returning 404. Other unknown errors stay blocked.
+
+The reference is the [authenticated public project outside the team](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/requests/git_http_spec.rb#L567-574).
+Its [upload helper](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/support/helpers/git_http_helpers.rb#L34-42)
+covers GET and POST. This diagnostic observes the GET response directly
+and lets Git handle the rest of the push. It grants no separate POST
+result because Git may stop after discovery.
 
 After both pushes and again after a same-port process restart, the driver
 checks the owner's heads and both Developers' independent fresh clones.
