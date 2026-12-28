@@ -5,6 +5,8 @@ import projects as p
 
 SPEC = "spec/requests/api/access_requests_spec.rb"
 RULES = {
+    "project_queue_contract": (SPEC, 282, "access_requests', 'project'"),
+    "group_queue_contract": (SPEC, 286, "access_requests', 'group'"),
     "public_project": (SPEC, 12, "create(:project, :public"),
     "public_group": (SPEC, 20, "create(:group, :public)"),
     "private_queue": (SPEC, 29, "a 404 response when source is private"),
@@ -86,8 +88,23 @@ class Requests:
             self.j.rows[-1]["differences"].append("id")
         elif body.get("request_access_enabled") is False:
             self.j.rows[-1]["differences"].append("request_access_enabled")
-        else:
+        elif self.readable(kind, prefix, key):
             self.keys[kind] = key
+
+    def readable(self, kind, prefix, key):
+        results = []
+        for role in (REJECT, APPROVE):
+            source = self.j.send(
+                prefix + ".source." + role,
+                f"GET /{kind}/:id",
+                key,
+                role=role,
+                fields=dict(id=key, path="w02-public-" + kind, visibility="public"),
+            )
+            if key is not None:
+                self.j.rows[-1]["public_source"] = bool(source)
+            results.append(bool(source))
+        return all(results)
 
     def actor(self, role):
         return dict(id=self.j.ids[role], username=self.names[role], state="active")
@@ -205,15 +222,24 @@ class Requests:
             prefix = stage + ".requests." + kind
             key = self.keys.get(kind)
             granted = self.granted[kind]
+            readable = self.readable(kind, prefix, key)
             get = "GET " + queue(kind)
             self.j.send(prefix + ".owner", get, key, fields=[])
-            self.j.send(prefix + ".rejected", get, key, role=REJECT, status=403)
+            self.j.send(
+                prefix + ".rejected",
+                get,
+                key,
+                role=REJECT,
+                status=403,
+                blocked=not readable,
+            )
             self.j.send(
                 prefix + ".second",
                 get,
                 key,
                 role=APPROVE,
                 status=200 if granted else 403,
+                blocked=not readable,
                 fields=[] if granted else {},
             )
             self.member(kind, prefix + ".direct", REJECT)
