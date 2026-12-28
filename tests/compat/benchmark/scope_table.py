@@ -118,7 +118,7 @@ def count(row, cases, selected, groups, missing, exclusions, metadata, ce_source
     missing.writerow((domain, kind, alias, implementation, "needs_disposition" if state == "needs_review" else reason))
 
 
-def collect(path, lock, cases, ce_source):
+def collect(path, lock, cases, ce_source, links):
     groups, exclusions, metadata, selected = defaultdict(Counter), [], [], set()
     stream = io.StringIO(newline="")
     missing = csv.writer(stream, lineterminator="\n")
@@ -144,6 +144,9 @@ def collect(path, lock, cases, ce_source):
                     assigned[kind] += 1
                 if state == "required":
                     required.add(inventory.key(row))
+                    if links is not None and row["scenario_ids"]:
+                        links[publication.alias(list(inventory.key(row)))] = [
+                            publication.alias(name) for name in row["scenario_ids"]]
                     if kind == "graphql_operations":
                         operations[row["ce_source"].partition("#")[0]].append(row)
                 if state == "linked":
@@ -293,7 +296,7 @@ def render(summary, groups, missing, exclusions, metadata):
     }
 
 
-def rebuild(scope, scope_receipt, profile, profile_receipt, *, ce_source=None):
+def rebuild(scope, scope_receipt, profile, profile_receipt, *, ce_source=None, links=None):
     """Return sanitized files without writing to disk or trusting a cached score."""
     path = scope/"inventory.jsonl"
     ledger.require(not scope.is_symlink() and path.is_file() and not path.is_symlink(), "invalid inventory")
@@ -306,7 +309,7 @@ def rebuild(scope, scope_receipt, profile, profile_receipt, *, ce_source=None):
     ledger.hexadecimal(lock["gitcrab_sha"], 40)
     steps = sum(1 for _ in ledger.plan_steps(definitions))
     cases = {case["case_id"]: case for case in definitions}
-    groups, missing, exclusions, metadata, review, blockers = collect(path, lock, cases, ce_source)
+    groups, missing, exclusions, metadata, review, blockers = collect(path, lock, cases, ce_source, links)
     summary = summarize(groups, lock, review)
     summary.update(version=1, ce_sha=ledger.CE, ce_version=ce_sources.VERSION, gitcrab_sha=lock["gitcrab_sha"],
                    scope_receipt=scope_receipt, profile_receipt=profile_receipt, plan_sha256=lock["plan_sha256"],

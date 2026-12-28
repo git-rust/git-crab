@@ -58,3 +58,41 @@ review, inventory coverage and the other drivers require their own evidence.
 ```bash
 python3 -B scripts/compat.py run compat.benchmark.test_joined_report --timeout 90
 ```
+
+## Reconcile a complete source inventory
+
+Add `--inventory` to both commands to require [F01 source tables](scope_table.md)
+against the sealed HTTP profile. The run must contain the pinned family counts,
+source plan, full six-leg bindings and a verified implementation disposition for
+a non-provisional result. Use the same frozen scope and ledger receipts. The
+publisher checks the inventory and case list again. A missing family, another
+revision or a changed profile is an error. The current HTTP scorer rejects
+exclusions. A separate inventory review cannot waive that gate.
+
+The `inventory/` directory answers which source IDs a domain owns and which
+outcomes provide evidence for them.
+
+* `inventory.csv` groups by domain and kind. `coverage.csv` groups by domain.
+  `coverage.json` contains both the overall and per-domain counts, the original
+  plan and profile digests, the ledger receipt and the provisional flag.
+* `outcomes.csv` maps each completely bound ID to outcome keys in
+  `http/cases.csv`. Use `http/bindings.csv` to look up all contributing cases
+  and `http/details.html` to inspect failed attempts. Two IDs can point to
+  the same outcome. Only the HTTP table scores it.
+* `untested.csv` distinguishes pending dispositions, missing mappings and
+  unresolved outcomes. A difference takes precedence over an unresolved
+  sibling under the existing scoring rule. Inspect individual legs before
+  diagnosing the cause. A match requires every bound outcome to match.
+* `nonvoting.csv` lists support and linked IDs. `exclusions.csv` retains the
+  exclusion columns even when there are no rows. The independent scope
+  publisher provides source review for excluded inputs.
+
+For each group, applicable equals matched plus different plus untested.
+A source ID and a behavioral outcome have different denominators. Only
+the HTTP profile reports agreement and compatibility. Missing C transaction
+probes in that ledger remain unresolved even if both probes succeeded in
+the separate DB Swap archive. A common binary cannot prove a common run.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_inventory_evidence --timeout 90
+```

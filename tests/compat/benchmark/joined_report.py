@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 
+import inventory_evidence
 import ledger
 import publication
 import swap_report
@@ -45,6 +46,15 @@ def markdown(summary):
         lines.append("See [per-leg resource deltas](http/performance.csv).")
     if "history" in http:
         lines.append("See [historical comparisons](http/history.csv).")
+    if "inventory" in summary:
+        totals = summary["inventory"]["totals"]
+        lines.extend(["", "## Source inventory", "",
+                      f"Applicable {totals['applicable']}, implementation reviewed {totals['reviewed']},",
+                      f"matched {totals['match']}, different {totals['difference']}, untested {totals['untested']}.",
+                      "These counts trace source IDs to existing outcomes and add no behavioral votes.",
+                      "See [domains](inventory/coverage.csv), [source mappings](inventory/inventory.csv),",
+                      "[outcomes](inventory/outcomes.csv), [unresolved IDs](inventory/untested.csv),",
+                      "[nonvoting IDs](inventory/nonvoting.csv) and [exclusions](inventory/exclusions.csv)."])
     lines.extend(["", "## Direct transfers", "",
                   "DB Swap input — " + swap["status"] + ".",
                   "These diagnostic selectors have no weight in the HTTP scores.",
@@ -72,6 +82,8 @@ def rebuild(args):
     trend = http.get("history", {}).get("unchanged_scope_pass")
     complete = (http["decisions"]["compatibility"] and budget is True and trend is not False
                 and swap["supported_subset_current"])
+    if args.inventory:
+        groups["inventory"] = inventory_evidence.rebuild(args.scope, args.ledger, groups["http"])
     artifacts = {folder + "/" + name: ledger.digest(body)
                  for folder, files in groups.items() for name, body in files.items()}
     table = transfers(swap)
@@ -80,6 +92,8 @@ def rebuild(args):
                    supported_subset_current=complete, direct_verified=False, release=False,
                    pending=["implementation_audit", "conversion", "transfer_integrity", "rollback",
                             "verified_reads", "verified_writes", "downtime", "capacity", "release"])
+    if args.inventory:
+        summary["inventory"] = ledger.decode(groups["inventory"]["coverage.json"])
     root = {"compat_report.md": markdown(summary), "transfer.csv": table,
             "summary.json": ledger.encode(summary)}
     return root, groups, complete
@@ -103,6 +117,7 @@ def verify(directory, root, groups):
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     publication.arguments(cli)
+    cli.add_argument("--inventory", action="store_true", help="require the complete frozen F01 source inventory")
     cli.add_argument("--source", required=True)
     cli.add_argument("--binary", required=True)
     cli.add_argument("--swap", required=True, type=Path)
