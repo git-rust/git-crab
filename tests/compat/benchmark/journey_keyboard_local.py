@@ -60,14 +60,22 @@ def observer(binary, report):
             path=dict(issue=base + f"work_items/{iid}", mr=base + f"merge_requests/{mr}"),
             decoy=base + "work_items/" + str(j.decoy["iid"]),
         )
-        child = subprocess.run(
-            [sys.executable, "-B", PROBE],
-            env=env,
-            input=ledger.encode(cfg),
-            capture_output=True,
-            timeout=320,
-            check=True,
-        )
+        try:
+            child = subprocess.run(
+                [sys.executable, "-B", PROBE],
+                env=env,
+                input=ledger.encode(cfg),
+                capture_output=True,
+                timeout=200,
+                check=True,
+            )
+        finally:
+            trace = root / "navigation.log"
+            if trace.exists():
+                steps = ledger.read_file(root, trace.name).decode("ascii").splitlines()
+                for step in steps:
+                    ledger.token(step)
+                report["progress"] = steps
         data = ledger.decode(child.stdout)
         report["steps"].extend(data["steps"])
         if "failure" in data:

@@ -1,6 +1,7 @@
 """One loopback-only Chromium checkpoint. Credentials are confined to stdin."""
 
 import re
+from pathlib import Path
 import sys
 import journey_browser_probe as web
 import journey_keyboard as nav
@@ -11,6 +12,13 @@ ui = web.ui
 
 class NavigationError(Exception):
     """Fixed labels only. Never return HTML, raw URLs, credentials or tracebacks."""
+
+
+def progress(label):
+    # The observer creates this private directory for one lab only.
+    ledger.token(label)
+    with Path("navigation.log").open("a", encoding="ascii") as output:
+        print(label, file=output)
 
 
 def focus_state(link):
@@ -40,6 +48,7 @@ def navigate(page, link, row, cfg):
         raise NavigationError("lost_focus")
     # Capture the actual final document instead of requesting the expected URL.
     try:
+        progress("enter.press")
         with page.expect_response(
             lambda response: (
                 response.request.is_navigation_request()
@@ -72,11 +81,15 @@ def actual(ctx, page, cfg):
 
 
 def history(ctx, page, cfg, link, start, errors):
+    progress("back.index")
     before = page.evaluate("navigation.currentEntry.index")
+    progress("back.navigate")
     response = page.go_back(wait_until="load", timeout=45000)
+    progress("back.ready")
     target = cfg["base"] + cfg["path"]["mr"]
     if page.url == target:
         page.get_by_test_id("description-content").first.wait_for()
+    progress("back.read")
     info = page.evaluate(
         """([mr,issue])=>({
           index:navigation.currentEntry.index,
@@ -87,7 +100,9 @@ def history(ctx, page, cfg, link, start, errors):
        })""",
         [target, cfg["base"] + cfg["path"]["issue"]],
     )
+    progress("back.api")
     status, identity = web.api(ctx, cfg, "mr", True)
+    progress("back.dom")
     content = page.locator("main").inner_text() if page.locator("main").count() else ""
     visible = link.count() == 1 and link.is_visible()
     title = web.q.title_link(info["anchors"], target, cfg["title"])
@@ -114,6 +129,7 @@ def history(ctx, page, cfg, link, start, errors):
 
 def inspect(ctx, cfg, actor, size, rows):
     base = cfg["base"]
+    progress(cfg["step"] + "." + actor + "." + size)
     ui.capture.authenticate(ctx, dict(base=base, **cfg["credentials"][actor]))
     user = ctx.request.get(base + "/api/v4/user", max_redirects=0)
     ledger.require(user.status == 200 and user.json()["id"] == cfg["actors"][actor], "wrong actor")
@@ -123,6 +139,7 @@ def inspect(ctx, cfg, actor, size, rows):
     page.on("pageerror", lambda _error: errors.append(1))
 
     def observe(response, action):
+        progress(action + ".read")
         key = "mr" if action == "mr" else "issue"
         if response is None:
             raise NavigationError("missing_document_response")
@@ -134,19 +151,23 @@ def inspect(ctx, cfg, actor, size, rows):
         return row
 
     try:
+        progress("mr.navigate")
         response = page.goto(base + cfg["path"]["mr"], wait_until="load", timeout=45000)
         first = observe(response, "mr")
         link = page.get_by_test_id("description-content").get_by_role(
             "link", name=cfg["ref"], exact=True
         )
         start = page.evaluate("navigation.currentEntry.index")
+        progress("mr.keyboard")
         response = navigate(page, link, first, cfg)
         rows.extend([first, observe(response, "enter")])
+        progress("issue.reload")
         rows.append(observe(page.reload(wait_until="load", timeout=45000), "reload"))
         back = history(ctx, page, cfg, link, start, errors)
         back.update(selector=f"{cfg['step']}.{actor}.back", role=actor, viewport=size)
         errors.clear()
         rows.append(back)
+        progress("back.complete")
         if cfg["step"] == "reloaded" and actor == "developer":
             # A separate, genuine work item returns HTTP 200 on both channels.
             wrong = observe(
@@ -156,6 +177,7 @@ def inspect(ctx, cfg, actor, size, rows):
             return wrong
         return None
     finally:
+        progress("close")
         page.close()
 
 
@@ -165,6 +187,7 @@ def run(cfg):
     rows = []
     blocked = set()
     control = None
+    progress("launch")
     with ui.sync_playwright() as pw:
         browser = ui.capture.launch(pw, origin, True)
         version = browser.version
@@ -182,6 +205,7 @@ def run(cfg):
                     ctx.close()
         finally:
             browser.close()
+    progress("finish")
     ledger.require(not blocked, "unexpected origin")
     return dict(chromium=version, steps=rows, control=control)
 
