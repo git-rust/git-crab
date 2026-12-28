@@ -6,6 +6,7 @@ root=$(mktemp -d "${TMPDIR:-/tmp}/e8-review.XXXXXXXX")
 trap 'rm -rf -- "$root"' EXIT
 cp tools/e8/reverse/reviews.sh "$root/reviews.sh"
 echo 'echo "$1" >> estimate-actions' > "$root/estimates.sh"
+echo '{"id":77}' > "$root/git.project"
 cat > "$root/env.sh" <<'STUB'
 set -euo pipefail
 FBASE=$(dirname "$0")
@@ -16,7 +17,7 @@ source_sql() {
             if [[ ${FAIL_COUNT:-} == "${2##* }" ]]; then return 3; fi ;;
         *'FROM reviews r JOIN review_comments n'*)
             jq -cn --argjson remove "$REMOVE" --argjson squash "$SQUASH" --arg sql "$2" '
-              {uuid:"synthetic",author:"developer",id:"synthetic",iid:1,
+              {uuid:"synthetic",author:(env.E8_TEST_MR_AUTHOR // "developer"),id:"synthetic",iid:1,
                source_branch:"topic",target_branch:"main",title:"Test",description:"",
                note:"Review",by:"owner",note_id:1}
               + (if $sql|contains("r.remove_source_branch") then {remove_source_branch:$remove} else {} end)
@@ -38,16 +39,19 @@ api() {
         'POST projects/77/merge_requests')
             [[ ! -e stored ]]
             # CE uses the source project's default only when the preference is omitted.
-            jq -ce '. + {id:123,iid:1,state:"opened",project_id:77,author:{username:"developer"},
+            jq -ce --arg author "$1" '. + {id:123,iid:1,state:"opened",project_id:77,author:{username:$author},
               force_remove_source_branch:(if .remove_source_branch==null then true else .remove_source_branch end),
               squash:(if .squash==null then false else .squash end)}' | tee stored ;;
         'GET projects/77/merge_requests/1')
+            [[ $1 == "${E8_TEST_MR_AUTHOR:-developer}" ]] || return 1
             cat stored ;;
         'GET projects/77/merge_requests/1/notes')
+            [[ $1 == developer || $1 == "${E8_TEST_MR_AUTHOR:-}" ]] || return 1
+            echo "$1" >> note-readers
             if [[ -f notes ]]; then cat notes; else echo '[]'; fi ;;
         'POST projects/77/merge_requests/1/notes')
             [[ $1 == owner && ! -e notes ]]
-            jq -ce 'select(.body=="Review") | [. + {id:456,system:false,author:{username:"owner"},
+            jq -ce 'select(.body=="Review") | [. + {id:456,system:false,type:null,internal:false,author:{username:"owner"},
                 project_id:77,noteable_type:"MergeRequest",noteable_id:123,noteable_iid:1}]' > notes
             if [[ ${INTERRUPT_AFTER_NOTE:-0} == 1 ]]; then return 75; fi ;;
         *) exit 1 ;;
@@ -81,6 +85,12 @@ for fault in '18 []' '0 null' '0 {}'; do
     fi
     [[ ! -s $root/writes && ! -e $root/review-map && ! -e $root/estimate-actions ]]
 done
+# An Owner opening the MR still needs an independent Developer read after restart.
+for mode in import verify; do
+    E8_TEST_MR_AUTHOR=owner REMOVE=false SQUASH=false bash "$root/reviews.sh" "$mode"
+done
+[[ $(<"$root/note-readers") == $'owner\nowner\ndeveloper' ]]
+
 for REMOVE in true false; do
     for SQUASH in true false; do
         export REMOVE SQUASH
@@ -119,10 +129,20 @@ jq '. + [{id:457,system:true}]' "$root/notes" > "$root/good-notes"
 cp "$root/good-notes" "$root/notes"
 : > "$root/writes"
 bash "$root/reviews.sh" verify
+echo '{"id":78}' > "$root/git.project"
+if bash "$root/reviews.sh" verify >/dev/null 2>&1; then exit 1; fi
+echo '{"id":77}' > "$root/git.project"
+for fault in 'empty' '[], .' '{"note":.[0]}'; do
+    jq "$fault" "$root/good-notes" > "$root/notes"
+    if bash "$root/reviews.sh" verify >/dev/null 2>&1; then
+        echo "Accepted an invalid review note response ($fault)" >&2
+        exit 1
+    fi
+done
 for fault in '.[0].body="Changed"' '.[0].author.username="developer"' '.[0].id=458' \
     '.[0].project_id=78' '.[0].noteable_type="Issue"' '.[0].noteable_id=124' '.[0].noteable_iid=2' \
     '. + [.[0] | del(.system)]' '. + [.[0] | .system=null]' '. + [.[0] | .system="false"]' \
-    'del(.[0])' '. + [.[0]]'; do
+    '.[0].type="DiscussionNote"' '.[0].internal=true' 'del(.[0])' '. + [.[0]]'; do
     jq "$fault" "$root/good-notes" > "$root/notes"
     if bash "$root/reviews.sh" verify >/dev/null 2>&1; then
         echo "Accepted a changed review note during verification ($fault)" >&2
@@ -167,12 +187,13 @@ if BROKEN_GET='GET projects/77/merge_requests/1/notes' bash "$root/reviews.sh" i
     exit 1
 fi
 [[ ! -e $root/review-note-map && $(<"$root/writes") == 'POST projects/77/merge_requests/1/notes' ]]
-# A successful GET must identify every row before a retry can infer that the note is absent.
-for fault in 'del(.[0].system)' '.[0].system=null' '.[0].system="false"'; do
+# A different kind of note with the same text must neither be adopted nor trigger another POST.
+for fault in 'del(.[0].system)' '.[0].system=null' '.[0].system="false"' \
+    '.[0].type="DiscussionNote"' '.[0].type="DiffNote"' '.[0].internal=true'; do
     body=$(jq -c "$fault" "$root/notes")
     if BROKEN_GET='GET projects/77/merge_requests/1/notes' GET_STATUS=0 GET_BODY="$body" \
         bash "$root/reviews.sh" import >/dev/null 2>&1; then
-        echo "Accepted an unclassified note after a lost POST response ($fault)" >&2
+        echo "Accepted an unexpected note after a lost POST response ($fault)" >&2
         exit 1
     fi
     [[ ! -e $root/review-note-map && $(<"$root/writes") == 'POST projects/77/merge_requests/1/notes' ]]

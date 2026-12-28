@@ -48,6 +48,12 @@ else
     printf '%s\n' "$mapping" > review-map.new
     mv review-map.new review-map
 fi
+# The restart proof reads the note as Developer on the recovered Git project.
+if [[ $mode == verify ]]; then
+    git_id=$(jq -ser 'select(length==1) | .[0].id' git.project)
+    [[ $git_id == "$pid" ]]
+    role=developer
+fi
 notes=$path/$iid/notes
 ordinary_notes() {
     api "$role" GET "$notes" | jq -cse '
@@ -68,7 +74,8 @@ fi
 # A retry or restart must find the original note under the same merge request.
 note=$(ordinary_notes | jq -ce --argjson r "$review" --argjson mr "$mapping" '
     select(length==1) | .[0]
-    | select(.author.username==$r.by and .body==$r.note and .project_id==$mr.project_id and
+    | select(.type==null and .internal==false and
+        .author.username==$r.by and .body==$r.note and .project_id==$mr.project_id and
         .noteable_type=="MergeRequest" and .noteable_id==$mr.target and .noteable_iid==$mr.iid and
         (.id|type)=="number" and .id>0 and (.id|floor)==.id)
     | {source:$r.note_id,target:.id}')
