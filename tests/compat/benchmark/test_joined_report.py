@@ -53,6 +53,7 @@ class JoinedReport(unittest.TestCase):
             summary = json.loads((self.out / "summary.json").read_bytes())
             self.assertEqual(result["complete"], summary["supported_subset_current"])
             return summary
+        return None
 
     def test_scoped_success_has_two_independent_populations(self):
         self.prepare(history=True)
