@@ -354,8 +354,10 @@ def resources(pair, obs, label, window, limits, misses):
     if cg["oom"] or cg["oom_kill"]:
         misses.add(f"{prefix}.oom")
     signals = {k for k in ("cpu_throttled", "memory_high", "io_full_us") if cg[k]}
+    automated = "round" in obs
     observer = obs["database_includes_observer"]
     require(type(observer) is bool, "missing database sampling mode")
+    require(not automated or observer, "missing automated observer")
     result = {"round": label, "window": window, "elapsed_ms": barrier_ms, "samples": samples, "cgroup": cg,
               "database_includes_observer": observer}
     for side in SIDES:
@@ -380,7 +382,6 @@ def resources(pair, obs, label, window, limits, misses):
     times = obs["first_ms"]
     require(isinstance(times, dict) and set(times) == signals, "incomplete first saturation evidence")
     # The observer uses the shared stop timestamp. E7 truncates its own elapsed times.
-    automated = "round" in obs
     for signal, offset in times.items():
         require(number(offset, integer=automated) <= barrier_ms, "signal outside observation window")
         if automated:
