@@ -17,6 +17,7 @@ A separate process starts for each coordinator step and rechecks the binary.
 ```sh
 python3 -B scripts/compat.py run compat.benchmark.test_migration --timeout 90
 python3 -B scripts/compat.py run compat.benchmark.test_migration_boundaries --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_migration_verify --timeout 90
 python3 -B tests/compat/benchmark/migration.py \
   --binary "$FORGE_BIN" --binary-sha256 "$APPROVED_BINARY_SHA256" --native
 ```
@@ -88,3 +89,46 @@ timestamps and native identifiers stay in memory during the audit. Earlier
 summary-only reports lack these observations and require a new run. These
 checks cover committed database state at the observed boundaries. They do
 not measure effects created and removed between reads.
+
+## Verify an incomplete migration
+
+The native driver also checks the [verification contract](../../../docs/migration.md#run-the-project-imports-together)
+after each of the 12 importer writes. Before invoking `--verify-only`, it
+sets the fixture's stop count to -1. This allows an accidental checkpoint
+insert to succeed and become visible to the test. The next normal import
+re-arms the fault one stage later.
+
+Each verification must exit unsuccessfully and identify the first missing
+checkpoint by object and stage. Its private report must say `incomplete`,
+keep `ready_for_rehearsal` false and leave all projects unverified. All
+steps in this invocation remain pending because the coordinator checks for
+missing checkpoints before marking earlier steps resumed. For example, the
+last verification must report `missing checkpoint for project:42 merge_requests`
+while the database already contains the merge request and 11 checkpoints.
+
+At that last interruption the driver makes ten more attempts. Each of the
+following changes is tested once with `--verify-only` and once with a normal
+resume, following the [coordinator regression](../../server/run_migration.rs#L669-L694).
+
+| Changed input | Required rejection |
+| --- | --- |
+| Existing account mapping | Modified file since approval |
+| Label title with the same byte length | Modified file since approval |
+| Additional releases file | File absent from the approved manifest |
+| Another existing, empty repository directory | Different storage, no report and directory stays empty |
+| Incorrect approval digest | Manifest digest mismatch before report creation |
+
+Each source change uses a separate copy. After every refusal the driver
+compares the logical PostgreSQL dump, the manifest and the directory entries
+and file bytes under the original snapshot and repository root. At each
+boundary it also rereads all SQL receipts and checkpoint identities before
+allowing the next import. The normal resume, retry and final successful
+verification still use the original inputs.
+
+Inspect `boundaries.interrupted_verification` in the native or allocation
+result. It records the 12 missing checkpoints and the last entry also lists
+the ten rejection cases and modes. The digest of each available JSON report
+uses canonical serialization. The comparison excludes filesystem timestamps
+and permissions. The [offline controls](test_migration_verify.py) include
+a changed database with a plausible refusal report and an unexpected file
+in the alternate storage. Both must fail.
