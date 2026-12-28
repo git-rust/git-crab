@@ -102,9 +102,17 @@ def reader_ids(base, owner, peer, outsider):
     return tuple(ids)
 
 
-def version_commit(version):
-    commit, = version["commits"]
-    return {key: commit[key] for key in ("id", "title", "author_name", "authored_date", "committed_date")}
+def version_commits(version):
+    keys = ("id", "parent_ids", "title", "author_name", "authored_date", "committed_date")
+    return [{key: commit[key] for key in keys} for commit in version["commits"]]
+
+
+def check_commits(version, expected):
+    for commit, saved in zip(version_commits(version), expected, strict=True):
+        for key in ("id", "parent_ids", "title", "author_name"):
+            require(commit[key] == saved[key])
+        for key in ("authored_date", "committed_date"):
+            require(datetime.fromisoformat(commit[key]) == datetime.fromisoformat(saved[key]))
 
 
 def matches_id(value, expected):
@@ -163,11 +171,7 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
         for key in ("id", "state", "real_size", "base_commit_sha", "start_commit_sha",
                     "head_commit_sha", "patch_id_sha"):
             require(actual[key] == version[key])
-        commit = version_commit(actual)
-        for key in ("id", "title", "author_name"):
-            require(commit[key] == expected[key])
-        for key in ("authored_date", "committed_date"):
-            require(datetime.fromisoformat(commit[key]) == datetime.fromisoformat(expected[key]))
+        check_commits(actual, expected)
     address = row["notes"][0]["discussion_id"]
     endpoint = path + "/discussions/" + address
     paths.append(endpoint)
