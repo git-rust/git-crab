@@ -811,6 +811,35 @@ fn merge_request(api: Api, project: &str, description: &str) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn missing_mr_discussion_fields_reject_writes_without_changing_the_thread() {
+    with_project(|owner, _, project| {
+        let mr = merge_request(owner, project, "Review me");
+        let list = format!("{mr}/discussions");
+        let thread = discussion(owner, &mr);
+        let before = owner.get(&list);
+        for (method, path, field) in [
+            ("POST", list.clone(), "body"),
+            ("POST", format!("{thread}/notes"), "body"),
+            ("PUT", thread.clone(), "resolved"),
+        ] {
+            for payload in [None, Some(json!({}))] {
+                let body = owner.expect(method, &path, payload, 400);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&body).unwrap(),
+                    json!({"error":format!("{field} is missing")})
+                );
+                assert_eq!(owner.get(&list), before);
+            }
+        }
+        owner.expect("POST", &list, Some(json!({"body": 1})), 422);
+        owner.post(&format!("{thread}/notes"), json!({"body":"Reply"}));
+        owner.put(&thread, json!({"resolved":true}));
+        assert_eq!(owner.get(&thread)["notes"][0]["resolved"], true);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_detail_replaces_the_closer_after_reopening() {
     with_project(|owner, author, project| {
         let listing = format!("{project}/merge_requests");
