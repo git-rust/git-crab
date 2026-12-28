@@ -373,6 +373,11 @@ class Evidence(unittest.TestCase):
                                               "--record", manual])
         record = self.receipt["capacity"] = json.loads(output)
         self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        # The checksum binds the window but cannot make an automated poll omit its own connection.
+        with patch.dict(record["rounds"]["A"]["load"], database_includes_observer=False):
+            sha = candidate.capacity.windows_digest(record["input_sha256"], record["rounds"])
+            with patch.dict(record, windows_sha256=sha):
+                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
         record["rounds"]["B"] = record["rounds"]["A"]
         self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
 
@@ -406,7 +411,7 @@ class Evidence(unittest.TestCase):
         rounds = record["rounds"]
         for label, windows in rounds.items():
             for name, window in windows.items():
-                window.update(round=label, window=name)
+                window.update(round=label, window=name, database_includes_observer=True)
         record["windows_sha256"] = candidate.capacity.windows_digest(record["input_sha256"], rounds)
         self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
         clean = deepcopy(rounds["B"]["load"])

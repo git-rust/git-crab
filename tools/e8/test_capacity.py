@@ -265,6 +265,29 @@ class Capacity(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "generic package"):
                 c.evaluate(source, observations, executable)
 
+    def test_evaluator_resources_must_match_the_input_window(self):
+        data = json.loads(json.dumps(client_input(self.report), sort_keys=True))
+        row = self.report["rounds"]["B"]["resources"]["load"]["forge"]
+        # E8 adds this derived field to the original counters.
+        row["total"]["cpu_seconds"] = row["total"]["cpu_ms"] / 1000
+        self.assertEqual(c.assess_input(data, self.report, self.record, "e" * 64)["status"], "within_profile")
+
+        for value in (False, 0.0):
+            data["rounds"]["A"]["resources"]["idle"]["ce"]["periodic_offsets_ms"][0] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "A.idle.ce"):
+                c.assess_input(data, self.report, self.record, "e" * 64)
+        data["rounds"]["A"]["resources"]["idle"]["ce"]["periodic_offsets_ms"][0] = 0
+
+        # Reusing A's counters in B would conceal the post-transfer CPU regression.
+        actual = data["rounds"]["B"]["resources"]["load"]["forge"]
+        actual["services"]["forge"]["cpu_ms"] += 10
+        actual["total"]["cpu_ms"] += 10
+        with self.assertRaisesRegex(ValueError, "B.load.forge"):
+            c.assess_input(data, self.report, self.record, "e" * 64)
+        self.report["rounds"]["B"]["resources"]["load"]["forge"] = actual
+        result = c.assess_input(data, self.report, self.record, "e" * 64)
+        self.assertEqual(result["misses"], ["B.load.cpu_ms"])
+
     def test_recovery_must_match_the_completed_checkpoint_and_resume(self):
         exchange = self.report["exchange"]
         resume = exchange["resume"]
