@@ -248,7 +248,7 @@ fn imports_live_reviews_for_exact_branch_history_with_lock_retries_and_restore()
             "missing {needle:?} in stderr: {stderr}"
         );
     };
-    let sql = |query: &str| -> String {
+    let query_db = |postgres: &Postgres, query: &str| -> String {
         String::from_utf8(checked(Command::new("psql").args([
             "-XAtq",
             postgres.dsn.as_str(),
@@ -259,6 +259,7 @@ fn imports_live_reviews_for_exact_branch_history_with_lock_retries_and_restore()
         .trim()
         .to_owned()
     };
+    let sql = |query: &str| query_db(&postgres, query);
     let label = root.join("labels.ndjson");
     fs::write(
         &label,
@@ -619,12 +620,28 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     let (_app, base2) = serve(fresh_db.forge(), &fresh);
     let restored = GitAccount::with_token(&fresh, &base2, "alice", &alice_token);
     let restored_api = Api::new(&base2, &restored);
+    // Check the source IDs on the live MR before a retry could mask lost receipts.
+    let check_links = |mr: &Value| {
+        assert_eq!(mr["labels"], json!(["fix"]));
+        assert_eq!(mr["milestone"]["iid"], json!(3));
+        let links = format!(
+            "SELECT i.source_review,l.source_label,m.source_milestone
+             FROM gitlab_review_imports i
+             JOIN reviews r ON r.id=i.review_id AND r.project_id=i.target_project
+             JOIN review_labels a ON a.project_id=r.project_id AND a.review_iid=r.iid
+             LEFT JOIN gitlab_label_imports l ON l.label_id=a.label_id
+                AND l.target_project=i.target_project AND l.source_project=i.source_project
+             JOIN gitlab_milestone_imports m ON m.milestone_id=r.milestone_id
+                AND m.target_project=i.target_project AND m.source_project=i.source_project
+             WHERE i.target_project='{uuid}' AND i.source_project=8 AND r.iid=15"
+        );
+        assert_eq!(query_db(&fresh_db, &links), "87|44|33");
+    };
     let mr = restored_api.get(&format!("{scope}/merge_requests/15"));
     assert_eq!(mr["description"], "");
     assert_eq!(mr["title"], json!("Ready"));
     assert!(mr.get("head_pipeline").is_none());
-    assert_eq!(mr["labels"], json!(["fix"]));
-    assert_eq!(mr["milestone"]["iid"], json!(3));
+    check_links(&mr);
     assert!(mr.get("merge_user").is_none());
     assert!(mr.get("merged_by").is_none());
     assert!(
@@ -658,6 +675,7 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_import();";
     // Only a successful local acceptance supplies an actor for the imported review.
     let path = format!("{scope}/merge_requests/15");
     let current = restored_api.get(&path);
+    check_links(&current);
     assert!(current.get("merge_user").is_none());
     assert!(current.get("merged_by").is_none());
     let actor = restored_api.get("/api/v4/user");
