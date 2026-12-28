@@ -377,6 +377,8 @@ compat.benchmark.conversion_readiness	tests/compat/benchmark/conversion_readines
 compat.benchmark.test_conversion_readiness	tests/compat/benchmark/test_conversion_readiness.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_stages	tests/compat/benchmark/conversion_stages.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.test_conversion_stages	tests/compat/benchmark/test_conversion_stages.py	pr	17	database-exchange	fixture	python	-	-
+compat.benchmark.conversion_copies	tests/compat/benchmark/conversion_copies.py	manual	1	database-exchange	files	python	-	--help
+compat.benchmark.test_conversion_copies	tests/compat/benchmark/test_conversion_copies.py	pr	16	database-exchange	fixture	python	-	-
 compat.benchmark.schema	tests/compat/benchmark/schema.py	manual	1	database-exchange	fixture	ce-source,git,local,python	-	--ce-source <checkout> --candidate <sha> --binary <binary> --binary-sha256 <digest> --out <new-directory>
 compat.benchmark.test_schema	tests/compat/benchmark/test_schema.py	pr	6	database-exchange	fixture	python	-	-
 compat.benchmark.test_schema_pg	tests/compat/benchmark/test_schema_pg.py	manual	4	database-exchange	fixture	git,postgres,python	-	-

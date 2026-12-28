@@ -86,10 +86,9 @@ def replay(raw, stages):
     return "origins_observed"
 
 
-def review(source, binary, swap, e8):
+def read_e8(source, binary, e8):
     ledger.hexadecimal(source, 40)
     ledger.hexadecimal(binary)
-    stages = direct_rows(swap, source, binary)
     ledger.require(ledger.digest(e8[0]) == e8[1], "wrong E8 receipt")
     raw = ledger.decode(e8[0])
     env, exchange = raw["environment"], raw["exchange"]
@@ -99,23 +98,31 @@ def review(source, binary, swap, e8):
                    "different release or candidate")
     ledger.hexadecimal(env["driver_revision"], 40)
     ledger.hexadecimal(exchange["checkpoint"]["attempt"], 32)
-    copies = {}
-    stages["migration_only"] = {}
-    for direction, name in (("ce_to_forge", "converted_forward"), ("forge_to_ce", "converted_reverse")):
+    copies, migrations = {}, {}
+    for direction in ("ce_to_forge", "forge_to_ce"):
         side = direction.split("_")[0]
         record = raw["rounds"]["A"]["state"][side]
         origin = raw["run_id"] + "-" + side
         item = exchange[direction]
         ledger.require(record["origin"] == origin and type(record["events"]) is int and record["events"] == 44,
                        "different source fixture")
-        stages["migration_only"][direction] = migration(item["direct"], origin)
+        migrations[direction] = migration(item["direct"], origin)
         copies[direction] = item["direct"]["source_sha256"]
-        stages[name] = converter(item, origin)
     ledger.require(len(set(copies.values())) == 2, "shared SQL dump")
+    return raw, copies, migrations
+
+
+def review(source, binary, swap, e8):
+    raw, copies, migrations = read_e8(source, binary, e8)
+    stages = direct_rows(swap, source, binary)
+    stages["migration_only"] = migrations
+    for direction, name in (("ce_to_forge", "converted_forward"), ("forge_to_ce", "converted_reverse")):
+        origin = raw["run_id"] + "-" + direction.split("_")[0]
+        stages[name] = converter(raw["exchange"][direction], origin)
     stages["converted_round_b"] = dict(status=replay(raw, stages))
     ledger.fields(stages, conversion.PHASES)
     return dict(version=1, ce=ledger.CE, source=source, binary=binary, swap_receipt=swap[1], e8_receipt=e8[1],
-                driver=env["driver_revision"], copies=copies, stages=stages, conversion_verified=False,
+                driver=raw["environment"]["driver_revision"], copies=copies, stages=stages, conversion_verified=False,
                 behavioral_passes=0, release=False)
 
 

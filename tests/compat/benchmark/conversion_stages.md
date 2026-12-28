@@ -52,3 +52,33 @@ The existing [paired launcher](../../../tools/e8/paired.sh) still requires
 specific historical migration refusals. This reader is independent of that
 launch precondition. Do not edit captured failures or startup records to
 make the launcher proceed.
+
+## Check a private round A clone before conversion
+
+Retain the attempt ID and driver commit independently at capture, alongside
+the original digest of round A. With the writer fence held, use a disposable
+private copy on local Linux storage. Keep it outside the checkout. Run this
+read-only check before passing any inputs to a converter.
+
+```bash
+python3 -B tests/compat/benchmark/conversion_copies.py \
+  --source "$SOURCE_SHA" --binary "$BINARY_SHA256" --driver "$DRIVER_SHA" \
+  --attempt "$ATTEMPT_ID" --e8 "$ROUND_A_INPUT" "$ROUND_A_SHA256" \
+  --checkpoint "$CHECKPOINT_COPY"
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_copies --timeout 90
+```
+
+Exit 0 requires the two distinct SQL dumps and both local checksum lists
+to agree with the original E8 input. The verifier streams the three storage
+archives and checks the two fence files and CE exports, including protected
+branches for the four projects in the repository index. An optional artifact
+lock export must agree with the original inventory. Either native migration
+outcome is allowed. A changed byte, swapped SQL dumps, a missing export, a
+resumed input or a different attempt returns 2. Rebuilding a local checksum
+list cannot replace the original receipt.
+
+The check never unpacks a tar, loads a dump, starts a converter or changes the
+paired launcher. It checks bytes at read time only. Keep the source fenced
+and the checked copy isolated from other writers. A match cannot establish
+that the capture was trustworthy, that the copy is an independent installation,
+or that any converted object survived replay.
