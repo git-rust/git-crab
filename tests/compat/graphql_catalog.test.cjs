@@ -461,9 +461,26 @@ test('live schema validation separates root signatures, 67 documents and zero br
   const users = 'users { compositeIdentityEnforced ...UserIdentity }';
   auto.query = `query { first: project { ${users} } second: project { ${users} } }
     fragment UserIdentity on User { compositeIdentityEnforced }`;
-  const inspect = () => pairedSchemas(gql, docs, ce, forge).operations.find((op) => op.name === auto.name);
-  assert.deepEqual(inspect(), { name: auto.name, ce: 'invalid', forge: 'valid',
+  const report = pairedSchemas(gql, docs, ce, forge);
+  assert.deepEqual(report.operations.find((op) => op.name === auto.name), { name: auto.name, ce: 'invalid', forge: 'valid',
     ce_reason: 'autocomplete_identity_nullability' });
+  const selected = docs.map(({ name }) => name);
+  const fixture = require('../fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json');
+  const inventory = fixture.graphql_operations;
+  assert.deepEqual(report.operations.map(({ name }) => name), selected);
+  assert.deepEqual(report.documents_validated, { ce: 67, forge: 67 });
+  assert.equal(report.requests_executed, 0);
+  assert.equal(report.unselected_operations.length, 924);
+  assert.deepEqual(report.unselected_operations, inventory.filter((name) => !selected.includes(name)));
+  // A substitution outside the bundle preserves both selection and catalog size.
+  try {
+    fixture.graphql_operations = inventory.map((name) =>
+      name === report.unselected_operations[0] ? 'substitutedOperation' : name);
+    assert.throws(() => pairedSchemas(gql, docs, ce, forge), /operation inventory/);
+  } finally {
+    fixture.graphql_operations = inventory;
+  }
+  const inspect = () => pairedSchemas(gql, docs, ce, forge).operations.find((op) => op.name === auto.name);
   auto.query = auto.query.replace('second: project', 'PRIVATE_UNKNOWN_FIELD second: project');
   assert.deepEqual(inspect(), { name: auto.name, ce: 'invalid', forge: 'invalid' });
   auto.query = `query { project { ${users} } } fragment UserIdentity on User { compositeIdentityEnforced }`;
