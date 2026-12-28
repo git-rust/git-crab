@@ -32,6 +32,12 @@ class PairedPreflight(unittest.TestCase):
     def test_candidate_before_lab_setup(self):
         self.check_script("test-paired-schema.sh")
 
+    def test_round_a_exit_status(self):
+        self.check_script("test-exchange-exit.sh")
+
+    def test_round_b_exit_status(self):
+        self.check_script("test-resume-exit.sh")
+
     def test_forward_source_queries(self):
         self.check_script("test-forward-source.sh")
 

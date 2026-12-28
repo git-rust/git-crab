@@ -2113,6 +2113,30 @@ mod tests {
     }
 
     #[test]
+    fn absent_qa_suite_in_round_b_skips_every_assigned_example() {
+        let mut input = fixture();
+        for side in SIDES {
+            let state = &mut input["rounds"]["B"]["state"][side];
+            assert!(state.as_object_mut().unwrap().remove("qa").is_some());
+        }
+        let report = evaluate(&input);
+        assert!(report["rounds"]["B"].is_object());
+        let suite = &input["rounds"]["A"]["state"]["ce"]["qa"];
+        let ids = suite.as_object().unwrap();
+        assert!(!ids.is_empty());
+        let qa = &report["coverage"]["inventory"]["qa"];
+        assert_eq!(qa["A"]["covered"], ids.len());
+        assert_eq!(qa["B"]["skipped"], ids.len());
+        assert_eq!(qa["B"]["covered"], 0);
+        assert_eq!(qa["B"]["missing"], qa["A"]["missing"]);
+        let failures = report["failures"].as_array().unwrap();
+        for id in ids.keys() {
+            assert!(failures.contains(&json!(format!("B: skipped QA {id}"))));
+        }
+        assert_eq!(report["passed"], false);
+    }
+
+    #[test]
     fn revoked_credentials_cannot_mutate_refs_even_when_http_statuses_match() {
         for (field, invalid) in [
             ("sshReadDenied", json!(false)),

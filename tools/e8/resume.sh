@@ -53,28 +53,7 @@ launch() {
     running=1
     cp "$E8_OUTPUT/server.pid" "$E7_RUN/forge/forge.pid"
 }
-cleanup_b() {
-    local rc=$? pid stack
-    trap - EXIT
-    set +e
-    for pid in "${monitors[@]}"; do kill -TERM "$pid" 2>/dev/null; done
-    for stack in "${active[@]}"; do target "$stack"; e8_replay_stop || rc=1; done
-    if (( running )); then forward replay-stop || rc=1; fi
-    e8_bridge_stop || rc=1
-    if [[ -s $e8_results/input.json ]]; then
-        e8_collect > "$e8_results/b.json" || exit 1
-        jq --arg step "$step" --slurpfile b "$e8_results/b.json" \
-          --argjson reads "$reads_verified" --argjson writes "$writes_verified" '
-          .error=$step | .rounds.B=$b[0] |
-          .exchange.resume += {attempt:env.E8_PAIR_ID,reads_verified_ms:$reads,writes_verified_ms:$writes} |
-          .exchange.round_b=(if $step=="" then "completed" else "interrupted" end)' \
-          "$e8_results/input.json" > "$e8_results/final.json" || exit 1
-        "$E8_EXE" "$e8_results/final.json" > "$e8_results/report.json" || rc=1
-    fi
-    if [[ -n $step ]]; then echo "Stopped at $step" >&2; fi
-    exit "$rc"
-}
-trap cleanup_b EXIT
+trap e8_resume_exit EXIT
 
 read_target() {
     local src=$1 dst=$2 plan=$3 key ok client=false origin= namespaces=null ids=null
