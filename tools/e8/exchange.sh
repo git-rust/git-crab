@@ -530,9 +530,12 @@ e8_exit() {
         # The local Forge is disposable. Keep its stopped source storage closed after the dump.
         active=(ce)
     fi
-    cleanup
     if (( code )); then e8_step='CE recovery failed'; fi
     if (( status )) && [[ -z $e8_step ]]; then e8_step='driver failed'; fi
+    if ! e7_cleanup; then
+        code=1
+        if [[ -z $e8_step ]]; then e8_step='round A cleanup'; fi
+    fi
     e8_collect > "$e8_results/a.json" || exit 1
     [[ -s $e8_results/exchange.json ]] || echo '{}' > "$e8_results/exchange.json"
     jq -n --arg error "$e8_step" --arg id "$E7_LABEL" --slurpfile environment "$e8_results/environment.json" \
@@ -541,4 +544,27 @@ e8_exit() {
     "$E8_EXE" "$e8_results/input.json" > "$e8_results/report.json" || code=1
     echo "Exchange report: $e8_results/report.json"
     exit "$code"
+}
+
+e8_resume_exit() {
+    local rc=$? pid stack
+    trap - EXIT
+    set +e
+    for pid in "${monitors[@]}"; do kill -TERM "$pid" 2>/dev/null; done
+    for stack in "${active[@]}"; do target "$stack"; e8_replay_stop || rc=1; done
+    if (( running )); then forward replay-stop || rc=1; fi
+    e8_bridge_stop || rc=1
+    if (( rc )) && [[ -z $step ]]; then step='round B cleanup'; fi
+    if [[ -s $e8_results/input.json ]]; then
+        e8_collect > "$e8_results/b.json" || exit 1
+        jq --arg step "$step" --slurpfile b "$e8_results/b.json" \
+          --argjson reads "$reads_verified" --argjson writes "$writes_verified" '
+          .error=$step | .rounds.B=$b[0] |
+          .exchange.resume += {attempt:env.E8_PAIR_ID,reads_verified_ms:$reads,writes_verified_ms:$writes} |
+          .exchange.round_b=(if $step=="" then "completed" else "interrupted" end)' \
+          "$e8_results/input.json" > "$e8_results/final.json" || exit 1
+        "$E8_EXE" "$e8_results/final.json" > "$e8_results/report.json" || rc=1
+    fi
+    if [[ -n $step ]]; then echo "Stopped at $step" >&2; fi
+    exit "$rc"
 }
