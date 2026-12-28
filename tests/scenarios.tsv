@@ -67,6 +67,9 @@ compat.benchmark.test_reviews	tests/compat/benchmark/test_reviews.py	pr	14	bench
 compat.benchmark.test_ledger	tests/compat/benchmark/test_ledger.py	pr	8	benchmark-evidence	fixture	python	-	-
 compat.benchmark.shards	tests/compat/benchmark/shards.py	helper	0	benchmark-shards	fixture	python	compat.benchmark.test_shards	-
 compat.benchmark.test_shards	tests/compat/benchmark/test_shards.py	pr	10	benchmark-shards	fixture	python	-	-
+compat.benchmark.releases_contracts	tests/compat/benchmark/releases_contracts.py	helper	0	benchmark-releases	fixture	python	compat.benchmark.test_releases	-
+compat.benchmark.releases_local	tests/compat/benchmark/releases_local.py	manual	1	benchmark-releases	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
+compat.benchmark.test_releases	tests/compat/benchmark/test_releases.py	pr	14	benchmark-releases	fixture	python	-	-
 compat.ce_web_migrate_repository	tests/compat/ce_web_migrate_repository.py	manual	1	ce-web-migrate-repository	external	local	-	--gateway <gateway> --ce <ce> --fixture <fixture> --output <output> --revision <revision>
 compat.ce_web_performance	tests/compat/ce_web_performance.py	manual	1	ce-web-performance	external	python	-	--binary <binary> --ce <ce> --fixture <fixture> --assets <assets> --asset <asset> --output <output>
 compat.ci_allow_failure_exit_codes	tests/compat/ci_allow_failure_exit_codes.py	manual	1	ci/allow-failure-exit-codes	runner	ce-source,local,runner	-	--runner <runner> --upstream <upstream> --output <output>
