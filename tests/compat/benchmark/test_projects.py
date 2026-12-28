@@ -158,3 +158,107 @@ class Contracts(unittest.TestCase):
             run = p.Journey(lambda *_: reply({"message": {key: ["cannot override"]}}, 400), {})
             run.send("strict.deny", "PUT /projects/:id", 5, data={p.SWITCH: True}, status=400)
             self.assertEqual(bool(run.rows[0]["differences"]), key != p.SWITCH)
+
+
+class Lifecycle(unittest.TestCase):
+    def run_fixture(self, fault=None):
+        grants = {"groups": None, "projects": None}
+
+        def http(actor, method, path, data):
+            missing = reply(dict(message="not found"), 404)
+            parent, direct = grants["groups"], grants["projects"]
+            if actor == "maintainer":
+                self.assertEqual(method, "GET")
+                self.assertIn(path, ("/api/v4/projects/13", "/api/v4/projects/w02-root%2Fchild%2Fsample"))
+                if not (parent or direct):
+                    return missing
+                return reply(dict(id=13, visibility="private", path_with_namespace=p.NESTED))
+            self.assertEqual(actor, "owner")
+            _, _, _, kind, key, members, *tail = path.split("/")
+            self.assertEqual(members, "members")
+            if method == "POST":
+                self.assertEqual(data["user_id"], 7)
+                self.assertEqual(tail, [])
+            else:
+                self.assertEqual(tail[-1], "7")
+            if method == "DELETE":
+                if fault != "lost_delete":
+                    grants[kind] = None
+                return reply(None, 204, None) | dict(empty=True)
+            if method in ("POST", "PUT"):
+                if data["access_level"] == 13:
+                    if fault == "invalid_applied":
+                        grants[kind] = 30
+                    return reply(dict(message="invalid"), 400)
+                grants[kind] = data["access_level"]
+                return reply(dict(id=7, username="labmaint", access_level=grants[kind]),
+                             201 if method == "POST" else 200)
+            self.assertEqual(method, "GET")
+            if kind == "groups":
+                level = parent if key == "11" or tail[0] == "all" else None
+            else:
+                level = direct or parent if tail[0] == "all" else direct
+                if fault == "direct_leak" and not direct:
+                    level = parent
+                if fault == "stale_effective" and not direct and parent == 30 and tail[0] == "all":
+                    level = 40
+            return reply(dict(id=7, username="labmaint", access_level=level)) if level else missing
+
+        journey = p.Journey(http, {"maintainer": 7, "reporter": 6})
+        journey.objects = {p.ROOT: 11, p.CHILD: 12, p.NESTED: 13}
+        lifecycle = p.Membership(journey, "labmaint")
+        lifecycle.seed()
+        lifecycle.verify("initial.verify")
+        if fault == "resurrected":
+            grants["groups"] = 20
+        lifecycle.verify("restart.verify")
+        return journey.rows
+
+    def test_all_new_routes_and_effective_fallback(self):
+        rows = self.run_fixture()
+        self.assertEqual(local.summarize(rows), {"observed": 77})
+        self.assertLessEqual(p.MEMBER_ROUTES, {r["route"] for r in rows})
+        by_id = {r["selector"]: r for r in rows}
+        self.assertEqual(by_id["lower.membership.project.direct"]["actual_level"], 30)
+        self.assertEqual(by_id["fallback.membership.project.direct"]["status"], 404)
+        self.assertEqual(by_id["fallback.membership.project.all"]["actual_level"], 30)
+        self.assertEqual(by_id["revoked.membership.access.path"]["status"], 404)
+        self.assertEqual(local.drift(rows), [])
+
+    def test_successful_mutations_can_leave_incorrect_effective_grants(self):
+        for fault, step in (("lost_delete", "fallback.membership.project.direct"),
+                            ("invalid_applied", "invalid.membership.project.all"),
+                            ("direct_leak", "reporter.membership.project.direct"),
+                            ("stale_effective", "fallback.membership.project.all")):
+            with self.subTest(fault=fault):
+                rows = self.run_fixture(fault)
+                failures = {r["selector"] for r in rows if r["differences"]}
+                self.assertIn(step, failures)
+                self.assertFalse(any(name.startswith("membership.") for name in failures))
+
+    def test_restart_detects_restored_membership(self):
+        rows = self.run_fixture("resurrected")
+        self.assertIn("membership.access.path", local.drift(rows))
+        self.assertIn("membership.child.all", local.drift(rows))
+
+    def test_delete_is_bodyless_and_limited_to_the_fixture_user(self):
+        self.assertEqual(p.compare(reply(None, 204, None) | dict(empty=True), 204, {}), [])
+        for body in (None, {}, "ignored"):
+            self.assertIn("nonempty", p.compare(reply(body, 204) | dict(empty=False), 204, {}))
+        send = local.exchange(None, {"owner": "local", "reporter": "local"}, member_id=7)
+        for actor, path, body in (("owner", "groups/1/members/8", None),
+                                  ("owner", "projects/2/members/all/7", None),
+                                  ("owner", "groups/1/members/7", {}),
+                                  ("reporter", "groups/1/members/7", None),
+                                  ("owner", "projects/2", None)):
+            with self.assertRaises(ValueError):
+                send(actor, "DELETE", "/api/v4/"+path, body)
+
+    def test_actor_collision_and_missing_hierarchy_do_not_issue_writes(self):
+        journey = p.Journey(lambda *_: self.fail("unexpected request"), {"maintainer": 5, "owner": 5})
+        with self.assertRaises(ValueError):
+            p.Membership(journey, "labmaint")
+        journey.ids["maintainer"] = 6
+        lifecycle = p.Membership(journey, "labmaint")
+        lifecycle.seed()
+        self.assertEqual(local.summarize(journey.rows), {"blocked": 63})

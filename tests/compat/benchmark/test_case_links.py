@@ -111,5 +111,157 @@ class BindingTests(unittest.TestCase):
                 links.collect(report, raw, Path(tmp), SOURCE, BINARY)
 
 
+class DirectTests(unittest.TestCase):
+    def setUp(self):
+        self.route = "POST /projects/:id/(ref/:ref/)trigger/pipeline"
+        self.jobs = "GET /projects/:id/pipelines/:pipeline_id/jobs"
+        self.plan = [
+            ["fire.A", "anonymous", self.route, 201],
+            ["before.jobs", "reporter", self.jobs, 200],
+            ["restart.verify", "owner", ROUTE, 200],
+        ]
+        self.steps = [dict(selector=s, role=r, route=k, expected_status=status)
+                      for s, r, k, status in self.plan]
+        self.rows = [(n, dict(selector=s, id=k, step="http", state="called", current=True))
+                     for n, (s, _, k, _) in enumerate(self.plan, 10)]
+        test_plan = ("W07", "before-runner", "private-ci", ledger.digest(ledger.encode(self.plan)))
+        patcher = patch.dict(links.DIRECT, pipelines=test_plan)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def convert(self):
+        return links.direct("pipelines", {"steps": self.steps}, self.rows)
+
+    def test_namespace_credential_and_supplemental_route(self):
+        profile, calls = self.convert()
+        self.assertEqual(len(list(ledger.plan_steps(profile))), 2 * len(ledger.LEGS))
+        self.assertEqual([x["case_id"] for x in profile], ["w07.fire.A", "w07.restart.verify"])
+        self.assertEqual(profile[0]["role"], "trigger-token")
+        self.assertEqual([x["steps"][0]["kind"] for x in profile], ["write", "readback"])
+        self.assertEqual([lines for _, _, lines in links.complete(profile, calls)], [[10], [12]])
+        self.assertEqual(self.rows[0][1]["selector"], "fire.A")
+
+    def test_changed_request_or_missing_supplemental_step(self):
+        first = self.steps[0]
+        for key in ("selector", "role", "route", "expected_status"):
+            self.steps[0] = dict(first, **{key: "changed"})
+            with self.assertRaisesRegex(ValueError, "changed direct plan"):
+                self.convert()
+        self.steps[0] = first
+        self.steps.pop(1)
+        with self.assertRaisesRegex(ValueError, "changed direct plan"):
+            self.convert()
+
+    def test_substituted_route_or_missing_observation(self):
+        self.rows[0][1]["id"] = self.jobs
+        with self.assertRaisesRegex(ValueError, "changed direct binding"):
+            self.convert()
+        self.rows.pop()
+        with self.assertRaisesRegex(ValueError, "incomplete direct index"):
+            self.convert()
+
+    def test_local_result_does_not_change_the_plan(self):
+        self.steps[0].update(status=500, differences=["status"])
+        self.rows[0][1]["state"] = "blocked"
+        profile, calls = self.convert()
+        self.assertEqual([route for route, _, _ in links.complete(profile, calls)], [ROUTE])
+
+
+class RunnerTests(unittest.TestCase):
+    def test_protocol_actors_are_not_guest_reads(self):
+        for route in ("POST /jobs/request", "POST /runners/verify"):
+            self.assertEqual(links.runner_actor("anonymous", route), "runner-token")
+        for route in ("GET /jobs/:id/artifacts", "POST /jobs/:id/artifacts",
+                      "PATCH /jobs/:id/trace", "PUT /jobs/:id"):
+            self.assertEqual(links.runner_actor("anonymous", route), "job-token")
+        for role in ("owner", "reporter", "outsider"):
+            self.assertEqual(links.runner_actor(role, "GET /projects/:id/jobs/:job_id/artifacts"), role)
+
+    def test_unknown_credential_cannot_be_inferred(self):
+        with self.assertRaisesRegex(ValueError, "unknown runner actor"):
+            links.runner_actor("anonymous", "GET /unreviewed")
+        with self.assertRaisesRegex(ValueError, "conflicting runner actor"):
+            links.runner_actor("owner", "POST /jobs/request")
+
+    def test_pipeline_is_owned_by_w07_and_claims_are_writes(self):
+        plan = [["queued", "owner", "GET /projects/:id/pipelines/:pipeline_id", 200],
+                ["busy", "anonymous", "POST /jobs/request", 204]]
+        data = dict(steps=[dict(selector=s, role=r, route=k, expected_status=c) for s, r, k, c in plan])
+        calls = [(n, dict(selector=s, id=k, step="http")) for n, (s, _, k, _) in enumerate(plan, 1)]
+        pin = (*links.DIRECT["runner"][:3], ledger.digest(ledger.encode(plan)))
+        with patch.dict(links.DIRECT, runner=pin):
+            profile, rows = links.direct("runner", data, calls)
+        self.assertEqual(len(profile), 1)
+        self.assertEqual(rows[0][0], 2)
+        self.assertEqual(profile[0]["role"], "runner-token")
+        self.assertEqual(profile[0]["steps"], [dict(id="http", kind="write")])
+
+
+class SnapshotTests(unittest.TestCase):
+    def settings(self):
+        plan = [[f"initial.get.application.settings.{n}", "GET /application/settings"]
+                for n in (1, 7, 13, 48)] + [["initial.post.users.id.block.44", "POST /users/:id/block"]]
+        data = dict(driver_sha=links.ADMIN_REV,
+                    steps=[dict(selector=s, route=k, status=200) for s, k in plan])
+        calls = [(n, dict(selector=s, id=k, step="http")) for n, (s, k) in enumerate(plan, 1)]
+        return data, calls, ledger.digest(ledger.encode(plan))
+
+    def test_operator_role_comes_from_script_not_http_status(self):
+        data, calls, digest = self.settings()
+        with patch.object(links, "ADMIN_PLAN", digest):
+            profile, _ = links.admin_profile(data, calls)
+        self.assertEqual([x["role"] for x in profile],
+                         ["operator-before-grant", "member", "instance-admin",
+                          "operator-after-revocation", "instance-admin"])
+        self.assertEqual([x["domain"] for x in profile], ["W11"]*4 + ["W01"])
+
+    def test_settings_shape_revision_and_index_are_independent(self):
+        for change in ("plan", "revision", "index"):
+            data, calls, digest = self.settings()
+            if change == "index":
+                calls[1][1]["step"] = "restart"
+            elif change == "revision":
+                data["driver_sha"] = SOURCE
+            else:
+                data["steps"].reverse()
+            with patch.object(links, "ADMIN_PLAN", digest), self.assertRaises(ValueError):
+                links.admin_profile(data, calls)
+
+    def wiki(self):
+        data = dict(implementation_sha256=links.adapters.WIKI_SHA)
+        rows = [dict(selector=selector, step=phase, id=route, state="called", current=True)
+                for route, fields in links.adapters.WIKI.items() for selector in fields
+                for phase in ("initial", "revised", "restart")]
+        return data, list(enumerate(rows, 1))
+
+    def test_wiki_roles_persist_across_all_three_phases(self):
+        profile, indexed = links.wiki_profile(*self.wiki())
+        self.assertEqual(len(list(links.complete(profile, indexed))), 9)
+        self.assertEqual({case["role"] for case in profile}, {"reporter", "outsider", "anonymous"})
+        self.assertEqual(sum(case["steps"][0]["kind"] == "write" for case in profile), 3)
+
+    def test_wiki_unobserved_denial_never_counts_as_called(self):
+        data, rows = self.wiki()
+        rows[0][1].update(state="blocked")
+        profile, indexed = links.wiki_profile(data, rows)
+        observed = list(links.complete(profile, indexed))
+        self.assertEqual(len(observed), 8)
+        self.assertNotIn(profile[0]["case_id"], {case["case_id"] for _, case, _ in observed})
+
+    def test_wiki_skipped_substitution_and_driver_change(self):
+        for change in ("unknown", "omitted", "substituted", "duplicate"):
+            data, calls = self.wiki()
+            if change == "unknown":
+                data["implementation_sha256"] = BINARY
+            elif change == "omitted":
+                calls.pop()
+            elif change == "substituted":
+                calls[0][1]["id"] = ROUTE
+            else:
+                calls.append(calls[-1])
+            with self.assertRaises(ValueError):
+                links.wiki_profile(data, calls)
+
+
 if __name__ == "__main__":
     unittest.main()

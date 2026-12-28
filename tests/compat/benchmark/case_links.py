@@ -10,10 +10,74 @@ import coverage_audit as audit
 import inventory
 import ledger
 import publication
+import selector_inventory_formats as adapters
 import users
 
 
 TYPED = {"users", "content", "packages", "releases", "reviews"}
+
+
+# Pinned ordered plans, independent of HTTP results. See case_links.md.
+DIRECT = {
+    "projects": ("W02", "nested-and-personal", "private-hierarchy",
+                 "3f6b9fc86da8ecb705fed1e2b708e3e265747b1e19b7dfa5e9ce5f207b9040cd"),
+    "planning": ("W04", "two-projects", "private-planning",
+                 "3f7d8edd19817e17d182b6d9c4d9aecb370508abcb05d6ee138c3f4a509ca76e"),
+    "pipelines": ("W07", "before-runner", "private-ci",
+                  "fc3ffffe31f534d0d89d7d33e8ba516f90114edab7bbd2439ddc85178f2f58d4"),
+    "runner": ("W07R", "inert-protocol", "private-two-jobs",
+               "bb57364b51c61190c68283a9a53e29019e33e0dde5a5d385d4363a7e709b86f7"),
+    "effects": ("W10", "loopback-receiver", "private-hooks",
+                "0292d9e5a07ad8caf439aeea0717360b7fb98828cc7796c57dfc1e661bba2ea5"),
+}
+SUPPLEMENTAL = {
+    "runner": {"GET /projects/:id/pipelines/:pipeline_id"},
+    "pipelines": {"GET /projects/:id/pipelines/:pipeline_id/jobs"},
+    "effects": {"POST /projects/:id/issues", "GET /projects/:id/issues/:issue_iid"},
+}
+
+
+def runner_actor(role, route):
+    """The HTTP transport skips the user PAT on both Runner and job requests."""
+    if route in {"POST /jobs/request", "POST /runners/verify"}:
+        actor = "runner-token"
+    elif route in {"GET /jobs/:id/artifacts", "POST /jobs/:id/artifacts",
+                   "PATCH /jobs/:id/trace", "PUT /jobs/:id"}:
+        actor = "job-token"
+    else:
+        ledger.require(role in ("owner", "reporter", "outsider"), "unknown runner actor")
+        return role
+    ledger.require(role == "anonymous", "conflicting runner actor")
+    return actor
+
+
+def direct(module, data, calls):
+    """Match the whole ordered driver plan before deriving single-HTTP case IDs."""
+    domain, config, state, expected = DIRECT[module]
+    plan = [[row["selector"], row["role"], row["route"], row.get("expected_status")]
+            for row in data["steps"] if row["route"] is not None]
+    ledger.require(ledger.digest(ledger.encode(plan)) == expected, "changed direct plan")
+    ledger.require(len(calls) == len(plan), "incomplete direct index")
+    profile, indexed = [], []
+    for (selector, role, route, _), (line, row) in zip(plan, calls, strict=True):
+        ledger.require((row["selector"], row["id"], row["step"]) == (selector, route, "http"),
+                       "changed direct binding")
+        if route in SUPPLEMENTAL.get(module, ()):
+            continue
+        if module == "runner":
+            role = runner_actor(role, route)
+        if module == "pipelines" and selector.startswith("fire."):
+            # No PAT, but the client sends the trigger token as a form field.
+            role = "trigger-token"
+        kind = "write"
+        if route.startswith("GET ") or route in ("POST /projects/:id/ci/lint", "POST /runners/verify"):
+            kind = "readback" if selector.startswith("restart.") else "read"
+        name = f"{domain.lower()}.{selector}"
+        profile.append(dict(case_id=name, domain=domain, config=config, data_state=state,
+                            client="rest-v4", role=role, driver="contract", legs=list(ledger.LEGS),
+                            steps=[dict(id="http", kind=kind)]))
+        indexed.append((line, dict(row, selector=name)))
+    return profile, indexed
 
 
 def complete(profile, calls):
@@ -59,7 +123,69 @@ def propose(row, cases):
     return dict(kind="rest", id=row["id"], **patch), None
 
 
-def collect(summary, raw, snapshot, source, binary):
+# The legacy application report records ordered selectors but omits the actor.
+# These positions follow exercise(), overview() and denied() in admin_local.py.
+ADMIN_REV = "7218955fcd9bfd8d7ecafff7d7fd8ae36e3f8152"
+ADMIN_PLAN = "9a60566bb984704f3d53b86b8a646326fda3fa92f82ac04663b20dc1b6f656e5"
+INSTANCE = {"GET /application/settings", "PUT /application/settings",
+            "GET /application/statistics", "GET /version", "GET /metadata"}
+ACCOUNT = {"PUT /users/:id", "POST /users/:id/block", "POST /users/:id/unblock"}
+
+
+def admin_profile(data, calls):
+    plan = [[row["selector"], row["route"]] for row in data["steps"] if row["route"]]
+    ledger.require(data["driver_sha"] == ADMIN_REV and ledger.digest(ledger.encode(plan)) == ADMIN_PLAN,
+                   "unreviewed settings driver")
+    profile, indexed = [], []
+    for (selector, route), (line, row) in zip(plan, calls, strict=True):
+        ledger.require((row["selector"], row["id"], row["step"]) == (selector, route, "http"),
+                       "changed settings binding")
+        if route not in INSTANCE | ACCOUNT:
+            continue
+        position = int(selector.rsplit(".", 1)[1])
+        if position in (1, 49):
+            role = "operator-before-grant"
+        elif position in (48, 79):
+            role = "operator-after-revocation"
+        elif position in (4, 5, 7, 8, 11, 52, 53, 55, 56, 59):
+            role = "member"
+        else:
+            role = "instance-admin"
+        domain = "W11" if route in INSTANCE else "W01"
+        name = f"w11.{selector}"
+        kind = "read" if route.startswith("GET ") else "write"
+        if kind == "read" and selector.startswith("restart."):
+            kind = "readback"
+        profile.append(dict(case_id=name, domain=domain, config="instance-grants",
+                            data_state="operator-lifecycle", client="rest-v4", role=role,
+                            driver="contract", legs=list(ledger.LEGS), steps=[dict(id="http", kind=kind)]))
+        indexed.append((line, dict(row, selector=name)))
+    return profile, indexed
+
+
+def wiki_profile(data, calls):
+    ledger.require(data["implementation_sha256"] == adapters.WIKI_SHA, "unknown wiki client")
+    roles = {"anonymous_get": "anonymous", "private_outsider_get": "outsider", "reporter_post": "reporter"}
+    phases = ("initial", "revised", "restart")
+    expected = {(key, phase) for key in roles for phase in phases}
+    profile, indexed = [], []
+    for line, row in calls:
+        key, phase = row["selector"], row["step"]
+        ledger.require((key, phase) in expected and key in adapters.WIKI.get(row["id"], ()),
+                       "changed wiki observation")
+        expected.remove((key, phase))
+        name = f"w06.{key}.{phase}"
+        kind = "write" if key == "reporter_post" else "readback" if phase == "restart" else "read"
+        profile.append(dict(case_id=name, domain="W06", config="private-wiki",
+                            data_state="wiki-revision", client="rest-v4", role=roles[key],
+                            driver="contract", legs=list(ledger.LEGS), steps=[dict(id=phase, kind=kind)]))
+        indexed.append((line, dict(row, selector=name)))
+    ledger.require(not expected, "incomplete wiki phases")
+    return profile, indexed
+
+
+def collect(summary, raw, snapshot, source, binary, include_direct=False, include_runner=False,
+            include_legacy=False):
     ledger.require((source, binary) == (summary["current_source_sha"], summary["current_binary_sha256"]),
                    "different index build")
     indexed = defaultdict(list)
@@ -68,13 +194,23 @@ def collect(summary, raw, snapshot, source, binary):
         indexed[row["name"]].append((line, row))
     cases, seen = defaultdict(list), set()
     for item in summary["reports"]:
-        if item["module"] not in TYPED or item["current"] is not True:
+        module = item["module"]
+        enabled = include_runner if module == "runner" else include_direct and module in DIRECT
+        legacy = include_legacy and module in ("admin", "wiki")
+        if item["current"] is not True or not (module in TYPED or enabled or legacy):
             continue
         ledger.require(item["source_sha_declared"] == source and item["binary_sha256"] == binary,
                        "different profile build")
         data = ledger.decode(ledger.read_file(snapshot, item["name"]))
-        profile = users.profile() if item["module"] == "users" else data["profile"]
-        for key, spec, lines in complete(profile, indexed[item["name"]]):
+        calls = indexed[item["name"]]
+        if legacy:
+            profile, calls = (admin_profile if module == "admin" else wiki_profile)(data, calls)
+        elif module in DIRECT:
+            ledger.require(item["plan_sha256"] == summary["scope_sha256"], "different direct scope")
+            profile, calls = direct(module, data, calls)
+        else:
+            profile = users.profile() if module == "users" else data["profile"]
+        for key, spec, lines in complete(profile, calls):
             name = spec["case_id"]
             ledger.require(name not in seen, "case belongs to more than one profile")
             seen.add(name)
@@ -126,7 +262,8 @@ def run(args):
         temp = Path(name)
         summary, clients, raw = audit.reproduce(args, temp, lock)
         index = audit.selectors(summary, clients, raw, args.source_sha, args.binary_sha256)
-        grouped = collect(summary, raw, temp / "snapshot", args.source_sha, args.binary_sha256)
+        grouped = collect(summary, raw, temp / "snapshot", args.source_sha, args.binary_sha256,
+                          args.include_direct, args.include_runner, args.include_legacy)
         files = render(args, lock, grouped, index["live"])
     if args.mode == "write":
         args.out.mkdir(mode=0o700)
@@ -144,6 +281,9 @@ def main(argv=None):
         cli.add_argument("--" + name, type=Path, required=True)
     for name in ("scope-receipt", "selector-receipt", "source-sha", "binary-sha256"):
         cli.add_argument("--" + name, required=True)
+    cli.add_argument("--include-direct", action="store_true")
+    cli.add_argument("--include-runner", action="store_true")
+    cli.add_argument("--include-legacy", action="store_true")
     args = cli.parse_args(argv)
     try:
         summary = run(args)

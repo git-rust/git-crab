@@ -63,3 +63,41 @@ the locally asserted slice. The single-engine probe never awards paired
 passes. Opposite-origin writes, swaps, conversions, rollback, Runner
 eligibility, UI, transfers, imports, deletion and restoration remain
 pending. Unexercised W02 assignments remain in the register for later work.
+
+## Membership lifecycle
+
+Append `--membership` to the command above to extend the same private
+hierarchy with a second member. Keep a single combined W02 report for
+the route inventory. The original reporter and the project owner provide
+independent readback controls. The actor named `labmaint` starts with
+no access. The fixture alias `maintainer` identifies this account throughout
+the journey, even while its actual role changes.
+
+| Owner action | Effective project level | Direct project level |
+| --- | ---: | ---: |
+| No grant | absent | absent |
+| Add group Reporter | 20 | absent |
+| Promote to group Developer | 30 | absent |
+| Add direct project Maintainer | 40 | 40 |
+| Reject invalid project level 13 | 40 | 40 |
+| Lower direct grant to Developer | 30 | 30 |
+| Remove direct grant | 30 | absent |
+| Remove group grant | absent | absent |
+
+For every state read the direct parent, direct child, inherited child,
+direct project and effective project membership by user ID. Recheck
+project visibility as the changed user by numeric ID and encoded path.
+A successful deletion requires HTTP 204 with zero response bytes.
+All writes use the fixture owner's session. The driver accepts DELETE
+only for the selected fixture account on a numeric group or project
+member endpoint. No writes follow the final removal.
+
+The 77 added observations include a final read on each server process
+without reapplying grants. The `membership` summary separates those
+observations from the complete W02 result. For a dependency failure,
+consult the blocked steps and the stage at which a difference occurred.
+Thirteen extra anchors bind the scenario to the pinned CE membership API
+and its RSpec examples, including update status and level, nested member
+lookup, invalid level rejection and delete effects. The original group
+and project records are checked via REST. A direct database swap, CE HTTP
+comparison, token expiry and performance remain outside this diagnostic.
