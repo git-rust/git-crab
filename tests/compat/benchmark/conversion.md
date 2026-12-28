@@ -65,3 +65,5 @@ boundary tests before updating their digests. Standalone forward conversion
 can require separate investigation even when the paired gate refuses the
 candidate. Data reconciliation and converted replay need verified clones
 and distinct evidence for each direction.
+
+Use the [reverse inventory](reverse_inventory.md) to trace every reviewed migration beyond the E8 limit to its native D02 catalog keys.
