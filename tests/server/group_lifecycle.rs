@@ -48,13 +48,28 @@ fn shared_runner_settings_follow_group_ancestry() {
         }),
     );
     peer.expect("PUT", &top, Some(json!({(FIELD): STRICT})), 403);
-    for invalid in [
-        json!("unknown"),
-        json!({"disabled_and_unoverridable": null}),
+    let invalid_value = "shared_runners_setting does not have a valid value";
+    let invalid_type = "shared_runners_setting is invalid";
+    for (invalid, expected) in [
+        (json!("unknown"), invalid_value),
+        (json!("Enabled"), invalid_value),
+        (json!("enabled "), invalid_value),
+        (json!(true), invalid_type),
+        (json!([ENABLED]), invalid_type),
+        (json!({"disabled_and_unoverridable": null}), invalid_type),
     ] {
-        api.expect("PUT", &top, Some(json!({(FIELD): invalid})), 400);
+        let error = api.expect(
+            "PUT",
+            &top,
+            Some(json!({(FIELD): invalid, "name": "unapplied"})),
+            400,
+        );
+        let body: Value = serde_json::from_str(&error).expect("group parameter error");
+        assert_eq!(body["error"], expected);
     }
-    assert_eq!(api.get(&top)[FIELD], ENABLED);
+    let unchanged = api.get(&top);
+    assert_eq!(unchanged[FIELD], ENABLED);
+    assert_eq!(unchanged["name"], "runner-parent");
 
     set(&sub, OVERRIDABLE);
     set(&top, OVERRIDABLE);

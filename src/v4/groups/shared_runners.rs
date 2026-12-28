@@ -4,11 +4,11 @@ use crate::{
     v4::{input::WriteResult, parameter_error},
 };
 use axum::{Json, http::StatusCode};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Setting {
     Enabled,
@@ -84,11 +84,17 @@ pub(super) async fn edit(
     group: &Namespace,
     raw: Value,
 ) -> WriteResult<()> {
-    if !raw.is_string() {
-        return Err(parameter_error("shared_runners_setting is invalid").into());
-    }
-    let setting: Setting = serde_json::from_value(raw)
-        .map_err(|_| parameter_error("shared_runners_setting does not have a valid value"))?;
+    let setting = match raw.as_str() {
+        Some("enabled") => Setting::Enabled,
+        Some("disabled_and_overridable") => Setting::DisabledAndOverridable,
+        Some("disabled_and_unoverridable") => Setting::DisabledAndUnoverridable,
+        Some(_) => {
+            return Err(
+                parameter_error("shared_runners_setting does not have a valid value").into(),
+            );
+        }
+        None => return Err(parameter_error("shared_runners_setting is invalid").into()),
+    };
     if group.archived || group.pending_deletion {
         return Err((
             StatusCode::BAD_REQUEST,
