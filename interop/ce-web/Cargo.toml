@@ -5,6 +5,9 @@ edition = "2024"
 publish = false
 default-run = "forge-ce-web"
 
+[lints]
+workspace = true
+
 [features]
 profile-store = ["dep:sqlx"]
 
