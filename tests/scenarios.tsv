@@ -47,6 +47,7 @@ compat.benchmark.test_ui	tests/compat/benchmark/test_ui.py	pr	13	benchmark-ui	fi
 compat.benchmark.test_scoring	tests/compat/benchmark/test_scoring.py	pr	17	benchmark-scoring	fixture	python	-	-
 compat.benchmark.reproduce	tests/compat/benchmark/reproduce.py	manual	1	benchmark-reproduction	files	python	-	--help
 compat.benchmark.test_reproduce	tests/compat/benchmark/test_reproduce.py	pr	18	benchmark-reproduction	fixture	python	-	-
+compat.benchmark.test_reproduce_details	tests/compat/benchmark/test_reproduce_details.py	pr	3	benchmark-reproduction	fixture	python	-	-
 compat.cancel_jobs	tests/compat/cancel_jobs.py	manual	1	cancel-jobs	runner	local,runner	-	-
 compat.benchmark.ingest	tests/compat/benchmark/ingest.py	manual	1	benchmark-evidence	files	python	-	--scope <lock-directory> --run <run.json> --profile <profile.json> --out <new-directory> <shard.json>
 compat.benchmark.ledger	tests/compat/benchmark/ledger.py	manual	1	benchmark-evidence	files	python	-	<bundle> --receipt <sha256>
