@@ -1,0 +1,13 @@
+{
+  "profile": "cold-app-v1",
+  "operation": "startup.first_user",
+  "role": "owner",
+  "request": "GET /api/v4/user",
+  "expect": "time from fresh application process launch through first 200 for swapowner",
+  "fixture": {"username": "swapowner", "app_processes_before": 0, "prior_http_requests": 0},
+  "cache": "cold application process, warm database and host page cache",
+  "clients": 1, "warmup": 0, "timed": 1,
+  "tools": ["python"],
+  "sources": ["tests/compat/benchmark/samples.py", "tests/compat/db_swap/bench.py"],
+  "missing_adapter": "paired process restarts with a non-HTTP readiness barrier and launch timestamps"
+}

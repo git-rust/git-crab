@@ -1,0 +1,13 @@
+{
+  "profile": "lfs-fetch-v1",
+  "operation": "lfs.fetch",
+  "role": "reporter",
+  "request": "git lfs fetch --include=assets/Selected Model.bin origin main",
+  "expect": "success and a fresh object with the expected SHA-256 OID and size",
+  "fixture": {"path": "assets/Selected Model.bin", "seed": "p02-v1", "repeats": 1200, "remote_objects": 2},
+  "cache": "warm remote, new local LFS store for every request",
+  "clients": 1, "warmup": 2, "timed": 20,
+  "tools": ["git", "git-lfs"],
+  "sources": ["tests/compat/paired_lfs.py"],
+  "missing_adapter": "timed fetches with fresh store checks and payload readback"
+}
