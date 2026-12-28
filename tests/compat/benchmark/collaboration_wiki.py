@@ -6,6 +6,7 @@ import hashlib
 from html.parser import HTMLParser
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -80,16 +81,21 @@ def rendering(base, rendered, iid, target):
     home = Markup(rendered["Home"])
     guide = Markup(rendered[target])
     reference = Markup(rendered[REFERENCE])
-    issue = base + PROJECT + "/-/issues/" + str(iid)
+    addresses = {base + PROJECT + "/-/" + route + "/" + str(iid): route
+                 for route in ("issues", "work_items")}
     label = "#"+str(iid)
     relative = [urlsplit(urljoin(base+WIKI+"Home", href)) for href, text in home.links if text == "Руководство"]
     links = [urljoin(base+WIKI+REFERENCE, href) for href, text in reference.links if text == label]
+    route = addresses.get(links[0]) if len(links) == 1 else None
+    # Keep the CE request spec's serialized anchor check separate from the target.
+    anchor = re.search(rf'<a href="[^"]*{iid}"[^>]*>#{iid}</a>', rendered[REFERENCE])
     local = urlsplit(base)
     resolves = len(relative) == 1 and relative[0].scheme == local.scheme and relative[0].netloc == local.netloc \
         and relative[0].path == WIKI+target and relative[0].fragment in ("install", "user-content-install") \
         and (relative[0].fragment in guide.ids or "user-content-"+relative[0].fragment in guide.ids)
     return dict(relative_link=resolves, table="table" in home.tags, code_block={"pre", "code"} <= guide.tags,
-                issue_link=links == [issue], issue_anchor_count=len(links),
+                issue_link=route is not None, issue_route=route, issue_markup=bool(anchor),
+                issue_anchor_count=len(links),
                 literal_reference=rendered[REFERENCE].strip() == "<p>"+label+"</p>")
 
 
@@ -226,7 +232,8 @@ def inspect(origin, people, root, case, previous):
 
     elapsed = measure_search(origin, people["reporter"], fixture[1], revised)
     markup = rendering(origin.base, rendered, iid, target)
-    differences = [key for key in ("issue_link", "relative_link", "table", "code_block") if not markup[key]]
+    differences = [key for key in ("issue_link", "issue_markup", "relative_link", "table", "code_block")
+                   if not markup[key]]
     folder, head = clone(origin, people["reporter"], root, expected)
     if previous:
         rest_local.git_ops._local(folder, rest_local.git_ops._environment(root),
