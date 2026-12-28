@@ -561,25 +561,34 @@ and tags. Verify its identity, refs and integrity first. Set `CHECKOUT` to the
 absolute path of the GitCrab checkout. Use a read-only CE database role and
 keep the SQL output and report in a fresh private directory outside the checkout.
 
+Run the check separately for each target project. The subshell stops with
+status 2 if either SQL export fails, before Python can read partial output.
+
 ```sh
-umask 077
-psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
-  -f "$CHECKOUT/scripts/export-review-versions.sql" > versions.json
-psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
-  -f "$CHECKOUT/tools/e8/forward-reviews.sql" > reviews.ndjson
-python3 -B "$CHECKOUT/scripts/check_review_heads.py" --project 42 \
-  --repository project.git --source reviews.ndjson --inventory versions.json \
-  --report private-review-check.json
+(
+  umask 077 || exit 2
+  psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
+    -f "$CHECKOUT/scripts/export-review-versions.sql" > versions.json || exit 2
+  psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
+    -f "$CHECKOUT/tools/e8/forward-reviews.sql" > reviews.ndjson || exit 2
+  python3 -B "$CHECKOUT/scripts/check_review_heads.py" --project 42 \
+    --repository project.git --source reviews.ndjson --inventory versions.json \
+    --report private-review-check.json
+)
 ```
 
-Run the check separately for each target project. It walks only local
-branch and tag history. Exit 1 means a start or head is unreachable or
-the project has an incoming fork review. The private report lists each
-missing field under `unreachable` with its MR ID, IID, version ID and SHA.
-It lists incoming fork reviews under `unsupported_fork_inline_history`.
-Exit 2 means the check could not
-complete. Discard any partial report, verify the input and retry with a
-new report path. Use the external diff procedure for mixed storage.
+Exit 0 or 1 means the check completed and wrote the private report.
+Exit 1 blocks the affected reviews. The report lists missing start and head
+fields under `unreachable` with the MR ID, IID, version ID and SHA. It lists
+incoming forks under `unsupported_fork_inline_history`. The check walks only
+the target project's local branches and tags. A commit available only in the
+fork is unreachable here.
+
+Exit 2 means the project check is incomplete. For example, a deleted source
+branch can leave a valid fork ID, but a null or missing `source_project_id`
+stops the whole check. Do not count earlier rows as verified. Discard partial
+output and retry in a fresh directory after checking the snapshot. Use the
+external diff procedure for mixed storage.
 
 The console reports the number of missing start and head fields as `unreachable`.
 The private `version_reachability` summary counts each version once under
@@ -792,7 +801,7 @@ gitcrab import-ci-history \
   --source ci-history.ndjson --files ./ci-history-files
 ```
 
-Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
+Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. One incomplete record can explain several blockers. For example, a missing stage and an unsupported bridge on the same job each count once. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
 
 For a missing or invalid staged artifact, match the example's `source_id` to the artifact in the export. Check `artifact_type`, `store`, `access` and `size` (bytes) before restaging it. A malformed record can have null values. Use the blocker counts for totals even when the report reaches its 100-example limit.
 
@@ -806,7 +815,9 @@ Compare source and target IDs and IIDs, trigger type, owner, SHA, job results, p
 
 For historical variables, take `GET /api/v4/projects/:id/pipelines/:pipeline_id/variables` from the same snapshot. Create a mode `0600` JSON array of `project_id`, `partition_id`, `pipeline_id`, `sha` and `variables`. Each variable contains `key`, `value`, `variable_type` and `raw`. Pass the file via `--variables-snapshot` together with the original NDJSON. Include only pipelines in that batch.
 
-GitCrab encrypts values and import records with the CI key. Back up that key and test rotation and restore. Confirm that an unchanged replay succeeds and a changed snapshot fails. Test REST read permissions. Historical values must stay out of Runner jobs and scheduler inputs.
+Record `"variables": []` only when an authorized request returns `200 OK` with `[]`. Preflight checks only the snapshots you supply. A missing snapshot or a `404` response leaves the source variables unverified. Reconcile pipeline IDs and response statuses against the export without logging keys or values.
+
+GitCrab encrypts variable values and the snapshot fingerprint with the CI key. Back up that key and test rotation and restore. Confirm that an unchanged replay succeeds and a changed snapshot fails. Test REST read permissions. Historical values must stay out of Runner jobs and scheduler inputs.
 
 After restore, compare schedule owner, ref, time zone, inputs, variables and history. Confirm that disabled schedules enqueue nothing. Enable one controlled test schedule, let it become due and verify one new pipeline on the expected SHA, the next IID and the expected job output. Check again for duplicates on the following scheduler pass.
 

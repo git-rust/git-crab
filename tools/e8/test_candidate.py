@@ -21,13 +21,23 @@ import test_capacity_sample
 
 
 class PairedPreflight(unittest.TestCase):
-    def test_candidate_before_lab_setup(self):
+    def check_script(self, script):
         run = subprocess.run(
-            ["bash", "tools/e8/test-paired-schema.sh"], cwd=Path(__file__).resolve().parents[2],
+            ["bash", "tools/e8/" + script], cwd=Path(__file__).resolve().parents[2],
             env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_candidate_before_lab_setup(self):
+        self.check_script("test-paired-schema.sh")
+
+    def test_forward_source_queries(self):
+        self.check_script("test-forward-source.sh")
+
+    def test_reverse_review_receipts(self):
+        self.check_script("test-review-options.sh")
+        self.check_script("test-reverse-project-maps.sh")
 
 
 def access_evidence(bound):

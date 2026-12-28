@@ -2,7 +2,8 @@
 
 [Initialize the CE helpers](../../../tests/compat/README.md#set-up-the-ce-helpers) before preparing the destination. Use this converter only for the synthetic [E8 exchange](../exchange.md).
 Version 1 accepts the round A shape in [shape.v1](shape.v1), SQLx migration
-284 through 311, the private E7 projects and the loopback integration. It requires the
+284 through 311 or 315 through 320, the private E7 projects and the loopback
+integration. Supply the
 Forge SQL dump and matching archive from the same fenced run. It reads no
 request log. Production data and other source shapes remain unsupported.
 
@@ -27,8 +28,19 @@ onward. Account imports, commit comments, issue and snippet notes, review
 note awards, resource events, review context commits, label subscriptions
 and release milestone links must have empty tables. A missing table blocks
 conversion. The full schema test checks all nine boundaries.
-Versions 312–314 have no migration files. Version 315 adds pipeline names
-that this exchange cannot preserve.
+
+Versions 312–314 have no migration files. Starting at 315, pipeline names
+must be null. Starting at 316, job erasure timestamps must be null too.
+From 317 onward the converter also requires an empty `ci_resource_groups` table and null
+`ci_jobs.resource_group_id` values. The CI replay cannot preserve these fields.
+
+From 318 onward the converter requires an empty `wiki_notes` table.
+From 319 onward it checks that the sole live `Guide.md` edit belongs to the
+Git project and matches the wiki's `main` commit. Both the Git blob and the
+Markdown row must contain the exact round A text before replay. The Reporter must read the same
+`Guide` slug on CE. At 320, reject any project stars, including those
+without a known date. Migration 321 adds daily fetch counts and remains
+unsupported.
 
 Only complete migration histories are supported. Upgrade snapshots missing
 296–299 before recording a new checkpoint. The converter rejects issue start
