@@ -32,6 +32,9 @@ compat.benchmark.ce_sources	tests/compat/benchmark/ce_sources.py	helper	0	benchm
 compat.benchmark.inventory	tests/compat/benchmark/inventory.py	manual	1	benchmark-inventory	files	ce-source,git,python	-	--ce-source <checkout> --e8 <plan.tsv> --out <new-directory>
 compat.benchmark.owners	tests/compat/benchmark/owners.py	helper	0	benchmark-inventory	fixture	python	compat.benchmark.inventory	-
 compat.benchmark.scoring	tests/compat/benchmark/scoring.py	helper	0	benchmark-scoring	fixture	python	compat.benchmark.test_scoring	-
+compat.benchmark.rspec	tests/compat/benchmark/rspec.py	manual	1	benchmark-rspec	files	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
+compat.benchmark.rspec_users	tests/compat/benchmark/rspec_users.py	helper	0	benchmark-rspec	fixture	python	compat.benchmark.rspec	-
+compat.benchmark.test_rspec	tests/compat/benchmark/test_rspec.py	pr	13	benchmark-rspec	fixture	python	-	-
 compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	18	benchmark-inventory	fixture	python	-	-
 compat.benchmark.test_scoring	tests/compat/benchmark/test_scoring.py	pr	17	benchmark-scoring	fixture	python	-	-
 compat.cancel_jobs	tests/compat/cancel_jobs.py	manual	1	cancel-jobs	runner	local,runner	-	-
