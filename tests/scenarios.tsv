@@ -217,6 +217,8 @@ compat.benchmark.memory_trace	tests/compat/benchmark/memory_trace.py	manual	1	be
 compat.benchmark.test_memory_trace	tests/compat/benchmark/test_memory_trace.py	pr	13	benchmark-samples	fixture	python	-	-
 compat.benchmark.samples_local	tests/compat/benchmark/samples_local.py	manual	1	benchmark-samples	temp	local,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --out <new-file>
 compat.benchmark.test_samples_local	tests/compat/benchmark/test_samples_local.py	pr	8	benchmark-samples	fixture	python	-	-
+compat.benchmark.serial_inputs	tests/compat/benchmark/serial_inputs.py	manual	1	benchmark-budgets	files	python	-	--baseline <before> <receipt> <source> <binary> --candidate <after> <receipt> <source> <binary> --out <new-file>
+compat.benchmark.test_serial_inputs	tests/compat/benchmark/test_serial_inputs.py	pr	8	benchmark-budgets	fixture	python	-	-
 compat.benchmark.budgets	tests/compat/benchmark/budgets.py	helper	0	benchmark-budgets	fixture	python	compat.benchmark.test_budgets	-
 compat.benchmark.test_budgets	tests/compat/benchmark/test_budgets.py	pr	11	benchmark-budgets	fixture	python	-	-
 compat.benchmark.capacity_profile	tests/compat/benchmark/capacity_profile.py	manual	1	benchmark-budgets	files	python	-	--input <input.json> --report <e8-report.json> --report-sha256 <digest> --observations <capacity.json> --observations-sha256 <digest> --mode <converted-or-direct> --out <new-file>
