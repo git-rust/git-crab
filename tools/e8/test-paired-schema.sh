@@ -44,6 +44,16 @@ sparse=$(git write-tree)
 touch migrations/0315_pipeline_names.sql
 git add migrations
 older=$(git write-tree)
+# The count and highest version can match despite a missing migration.
+mv migrations/0094_*.sql migrations/0095_unexpected.sql
+git add migrations
+substituted=$(git write-tree)
+if check_candidate_schema "$substituted" --require-local 2>error; then
+    echo 'Accepted a tree with migration 95 in place of 94' >&2
+    exit 1
+fi
+grep -Fxq 'Expected SQLx migration 94, found 95.' error
+git restore --source="$older" --staged --worktree -- migrations
 touch migrations/0321_later.sql
 git add migrations
 newer=$(git write-tree)

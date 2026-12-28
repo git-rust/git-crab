@@ -43,7 +43,20 @@ check_sqlx_prefix() {
     local prefix=$((version < 311 ? version : 311))
     local later_end=$((version < 320 ? version : 320))
     awk -v count="$((258 + prefix - 284))" -v prefix="$prefix" -v end="$later_end" '
-        $1<=311 {n++}
+        BEGIN {
+            # These numbers never had SQL files in the supported prefix.
+            split("95 103 147 149 150 152 155 156 157 160 162 166 167 168 171 172 173 175 177 180 181 182 227 278 282 283", gaps)
+            for (i in gaps) absent[gaps[i]]=1
+        }
+        $1<=311 {
+            n++
+            expected++
+            while (expected in absent) expected++
+            if ($1!=expected && !mismatch) {
+                printf "Expected SQLx migration %d, found %d.\n", expected, $1
+                mismatch=1
+            }
+        }
         $1>311 && $1<=320 {
             if ($1 != 315 + later++) {
                 printf "Expected SQLx migration %d, found %d.\n", 314+later, $1
@@ -55,7 +68,7 @@ check_sqlx_prefix() {
                 printf "Expected %d migrations through %d, found %d.\n", count, prefix, n
                 exit 1
             }
-            if (end>=315 && 314+later!=end) exit 1
+            if (mismatch || (end>=315 && 314+later!=end)) exit 1
         }' >&2
 }
 

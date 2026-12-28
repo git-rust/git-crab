@@ -7,8 +7,10 @@ integration. Supply the
 Forge SQL dump and matching archive from the same fenced run. It reads no
 request log. Production data and other source shapes remain unsupported.
 
-Before replay, the converter compares each SQLx checksum with the corresponding
-file in this checkout. Matching version numbers alone cannot identify a schema.
+The candidate check verifies the ordered migration numbers, including gaps in
+the original sequence. Before replay, the converter compares each SQLx checksum
+with the corresponding file in this checkout. Matching version numbers alone
+cannot identify a schema.
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
 against a build of this revision. It creates an isolated database, checks all
 332 SQLx rows through 383, rejects conversion and exercises a missing 363.
