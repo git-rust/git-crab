@@ -121,7 +121,10 @@ def submit(env, stream, number):
 
 
 def accepted(path):
-    events = [ledger.decode(row) for row in path.read_bytes().splitlines()]
+    return accepted_events([ledger.decode(row) for row in path.read_bytes().splitlines()])
+
+
+def accepted_events(events):
     snapshot.require(len(events) == 2*len(IDS)+1, "incomplete ledger")
     result = []
     for index, n in enumerate(IDS):
@@ -214,7 +217,15 @@ def apply_delta(env, home, base, delta, data):
                              COMMIT""", data=data)
 
 
-def exercise():
+def exercise(timeline=None):
+    if timeline is None:
+        timeline = {}
+
+    def mark(name):
+        timeline[name] = time.monotonic_ns()
+        return timeline[name]
+
+    mark("started")
     with tempfile.TemporaryDirectory(prefix="d07-") as raw:
         home = Path(raw)
         snapshot.require(shutil.disk_usage(home).free >= 630*1024**2, "insufficient scratch")
@@ -224,14 +235,17 @@ def exercise():
         base = original["witness"]["sql"]["relation"][1]
         systems = {original["system"]}
         client = home/"client.ndjson"
+        mark("checkpoint")
         with receiver(checkpoint, receipt, systems) as env:
             tag = snapshot.git(env, "rev-parse", "refs/tags/v1").strip().decode()
+            mark("receiver")
             with client.open("xb") as stream:
                 for number in IDS:
                     submit(env, stream, number)
-                start = time.monotonic_ns()
+                    mark(f"write-{number}")
+                start = mark("interrupted")
                 snapshot.fence(env)
-                frozen = time.monotonic_ns()
+                frozen = mark("frozen")
                 rows, ancestry = readback(env, checkpoint.marker, base, tag)
                 ambiguous = [row for row in rows if row["operation"] == "write-5"]
                 snapshot.require(len(ambiguous) == 1, "unsettled write")
@@ -239,25 +253,41 @@ def exercise():
             entries = accepted(client)
             recovered = reconcile(entries, rows, ancestry, "recovered")
             delta, data = export_delta(env, home, base)
+            mark("recovered")
+        mark("stopped")
         # The receiver has stopped before another writer can exist.
         with receiver(checkpoint, receipt, systems) as env:
+            mark("restored")
             apply_delta(env, home, base, delta, data)
+            mark("applied")
             rows, ancestry = readback(env, checkpoint.marker, base, tag)
             rolled = reconcile(entries, rows, ancestry, "rolled_back")
-            read = time.monotonic_ns()
-            snapshot.require(snapshot.sql(env, "UPDATE projects SET marker=marker WHERE id=5 RETURNING id",
-                                          writer=True).strip() == b"5", "writer unavailable")
-            complete = time.monotonic_ns()
+            visible = snapshot.sql(env, "SELECT marker,head FROM projects WHERE id>2 ORDER BY id", writer=True)
+            snapshot.require(visible.decode().splitlines() == [e["operation"]+"|"+e["head"] for e in entries],
+                             "reader unavailable")
+            read = mark("read")
+            # A fresh connection must see the row version returned by the writer.
+            xid = snapshot.sql(env, "UPDATE projects SET marker=marker WHERE id=5 RETURNING xmin", writer=True).strip()
+            visible_xid = snapshot.sql(env, "SELECT xmin FROM projects WHERE id=5", writer=True).strip()
+            snapshot.require(xid.isdigit() and visible_xid == xid, "writer unavailable")
+            complete = mark("write")
+            rows, ancestry = readback(env, checkpoint.marker, base, tag)
+            post_write = reconcile(entries, rows, ancestry, "rolled_back")
+            verified = mark("verified")
             snapshot.fence(env)
+            mark("refenced")
+        mark("finished")
         events = [ledger.decode(row) for row in client.read_bytes().splitlines()]
         return dict(profile="synthetic-pg-bare-git", live_ce="not_run", execution=dict.fromkeys(PHASES, "not_run"),
                     accepted=compare(entries, entries, "accepted"), recovered=recovered, rolled_back=rolled,
+                    post_write=post_write, write_probe=dict(returned_xmin=xid.decode(), observed_xmin=visible_xid.decode()),
                     client_sha256=ledger.digest(client.read_bytes()), client_events=events,
                     implementation_sha256=ledger.digest(Path(__file__).read_bytes()), delta=delta,
                     postgres=original["witness"]["sql"]["version"], checkpoint=receipt,
                     explicit_acknowledgements=2, confirmed_by_read=1, independent_clusters=len(systems),
                     measured_ns=dict(receiver_fence=frozen-start, rollback_to_read=read-start,
-                                     rollback_to_write=complete-start, initial_copy=original["copy_ns"]),
+                                     rollback_to_write=complete-start, rollback_verified=verified-start,
+                                     source_freeze=original["freeze_ns"], initial_copy=original["copy_ns"]),
                     rpo_target="unset", rto_target="unset", readiness="unresolved")
 
 
