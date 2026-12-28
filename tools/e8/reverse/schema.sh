@@ -3,7 +3,14 @@ check_schema_version() {
     local version=$1
     case $version in
         28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320) ;;
-        *) echo "Unsupported SQLx migration $version" >&2; return 1 ;;
+        *)
+            if [[ $version =~ ^[0-9]+$ ]]; then
+                echo "Unsupported SQLx migration $version" >&2
+            else
+                echo 'No valid SQLx migration version found.' >&2
+            fi
+            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320.' >&2
+            return 1 ;;
     esac
 }
 
@@ -14,7 +21,7 @@ check_candidate_schema() {
     [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid E8_FORGE_SHA' >&2; return 1; }
     if ! files=$(GIT_NO_LAZY_FETCH=1 git ls-tree --name-only "$revision:migrations" 2>/dev/null); then
         if [[ ${2:-} == --require-local ]]; then
-            echo 'Fetch the server revision in the driver checkout before preparing the lab.' >&2
+            echo 'Candidate migrations unavailable locally. Fetch the server revision in the driver checkout before preparing the lab.' >&2
             return 1
         fi
         echo 'Candidate migrations unavailable locally. Schema check deferred to the restored checkpoint.' >&2
@@ -24,7 +31,7 @@ check_candidate_schema() {
     version=$(awk '$1>v {v=$1} END {print v}' <<<"$versions") || return 1
     check_schema_version "$version" || return 1
     check_sqlx_prefix "$version" <<<"$versions" || {
-        echo 'SQLx migration history does not match the supported GitCrab schema' >&2
+        echo "SQLx migration history does not match the supported GitCrab schema through $version." >&2
         return 1
     }
 }
@@ -35,10 +42,21 @@ check_sqlx_prefix() {
     # 312–314 have no SQL files. Require each file from 315 through 320 in order.
     local prefix=$((version < 311 ? version : 311))
     local later_end=$((version < 320 ? version : 320))
-    awk -v count="$((258 + prefix - 284))" -v end="$later_end" '
+    awk -v count="$((258 + prefix - 284))" -v prefix="$prefix" -v end="$later_end" '
         $1<=311 {n++}
-        $1>311 && $1<=320 {if ($1 != 315 + later++) exit 1}
-        END {if (n!=count || (end>=315 && 314+later!=end)) exit 1}'
+        $1>311 && $1<=320 {
+            if ($1 != 315 + later++) {
+                printf "Expected SQLx migration %d, found %d.\n", 314+later, $1
+                exit 1
+            }
+        }
+        END {
+            if (n!=count) {
+                printf "Expected %d migrations through %d, found %d.\n", count, prefix, n
+                exit 1
+            }
+            if (end>=315 && 314+later!=end) exit 1
+        }' >&2
 }
 
 # SQLx stores a SHA-384 digest of the SQL bytes. Check the entire applied
@@ -114,7 +132,7 @@ check_sqlx_history() {
     actual=$(source_sql -F ' ' -c "SELECT version,CASE WHEN success THEN encode(checksum,'hex') END
         FROM _sqlx_migrations ORDER BY version") || return 1
     if [[ -z $expected || $actual != "$expected" ]] || ! check_sqlx_prefix "$version" <<<"$expected"; then
-        echo 'SQLx migration history does not match the supported GitCrab schema' >&2
+        echo "SQLx migration history does not match the supported GitCrab schema through $version." >&2
         return 1
     fi
     wc -l <<<"$expected"
