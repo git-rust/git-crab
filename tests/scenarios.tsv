@@ -319,6 +319,8 @@ compat.benchmark.conversion_checkpoint	tests/compat/benchmark/conversion_checkpo
 compat.benchmark.test_conversion_checkpoint	tests/compat/benchmark/test_conversion_checkpoint.py	pr	9	database-exchange	fixture	python	-	-
 compat.benchmark.reverse_inventory	tests/compat/benchmark/reverse_inventory.py	manual	1	database-exchange	files	ce-source,git,python	-	--ce-source <checkout> --candidate <sha> --binary-sha256 <digest> --d02 <reports> --receipt <digest>
 compat.benchmark.test_reverse_inventory	tests/compat/benchmark/test_reverse_inventory.py	pr	12	database-exchange	fixture	python	-	-
+compat.benchmark.conversion_readiness	tests/compat/benchmark/conversion_readiness.py	manual	1	database-exchange	files	ce-source,git,python	-	--ce-source <checkout> --candidate <sha> --binary-sha256 <digest> --d02 <reports> --receipt <digest> --preflight <report> --preflight-sha256 <digest> --controls <report> --controls-sha256 <digest>
+compat.benchmark.test_conversion_readiness	tests/compat/benchmark/test_conversion_readiness.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.schema	tests/compat/benchmark/schema.py	manual	1	database-exchange	fixture	ce-source,git,local,python	-	--ce-source <checkout> --candidate <sha> --binary <binary> --binary-sha256 <digest> --out <new-directory>
 compat.benchmark.test_schema	tests/compat/benchmark/test_schema.py	pr	6	database-exchange	fixture	python	-	-
 compat.benchmark.test_schema_pg	tests/compat/benchmark/test_schema_pg.py	manual	4	database-exchange	fixture	git,postgres,python	-	-

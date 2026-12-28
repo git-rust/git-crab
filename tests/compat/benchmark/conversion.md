@@ -67,3 +67,6 @@ candidate. Data reconciliation and converted replay need verified clones
 and distinct evidence for each direction.
 
 Use the [reverse inventory](reverse_inventory.md) to trace every reviewed migration beyond the E8 limit to its native D02 catalog keys.
+
+[Reconcile both directions](conversion_readiness.md) offline with the retained
+native preflight, synthetic controls and D02 receipts before preparing a clone.
