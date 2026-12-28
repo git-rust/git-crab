@@ -96,6 +96,60 @@ They do not demonstrate live parity.
 * [Pagination headers](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/pagination/offset_header_builder.rb#L20-73)
 * [Schema root](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/fixtures/api/schemas/public_api/v4/branches.json)
 
-Live lab wiring, the remaining route fixtures, keyset and omitted totals,
-write verification, multipart, binary and conditional requests, restart,
+## Focused HTTP client
+
+[rest_client.pair](rest_client.py) supplies the GET callback for the lab.
+Inside the owning F03 supervisor, pass dictionaries keyed by `reference` and
+`candidate`. An origin has an immutable F04-style lease with `base`, `owner`,
+`database` and `repositories`, and an independent `verify()` method checking
+the running process or container and resources. Credentials stay in memory
+under `reporter`, `outsider` and `anonymous` (empty). A trusted
+`observe(side, role)` returns a boolean fixture check and the cumulative
+effects list. Never replace the observer with a constant on a live run.
+
+```python
+get = rest_client.pair(origins, credentials, observe)
+receipt = rest.capture(reviewed_directory, run, get, bundle_directory)
+```
+
+The transport rechecks the lease before each request. It uses direct HTTP
+on a checked IPv4 loopback port and accepts only the planned role targets.
+The supervisor still owns boot, provisioning, observation and teardown.
+
+## GitCrab only
+
+The [local diagnostic](rest_local.py) creates a temporary PostgreSQL 17
+cluster over a Unix socket and starts a loopback GitCrab twice. It uses
+synthetic accounts and a private repository. It pushes both branches over
+Git HTTP and checks their exact heads and membership before and after each
+read batch. A restart reuses the same PostgreSQL, repository and port. The
+second run opens fresh connections. It compares all 11 status, selected
+header and parsed body observations with the first batch. No capture is
+promoted to a CE control.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_rest_client
+python3 -B tests/compat/benchmark/rest_local.py --ce-source "$ce" \
+    --binary "$bin" --binary-sha256 "$known_sha256" --source-sha "$build_commit" \
+    --out "$work/gitcrab-only.json"
+```
+
+Supply the digest and source revision from the build record. The binary
+digest is checked, the source association is a declaration. Keep the output
+outside both source trees. Put PostgreSQL 17 utilities and Git on PATH.
+Choose a private TMPDIR with a short pathname for the socket. Unset
+BASE_URL, DATABASE_URL and FORGE_REPOS. Exit 0 indicates local agreement
+with the assertions and stable reads. Exit 1 indicates a local discrepancy.
+Exit 2 indicates unavailable prerequisites or a blocked run.
+
+Two additional controls use the numeric ID that the CE request spec uses
+by default. A Maintainer also checks malformed per_page by escaped path.
+The [disabled flag cases](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/requests/api/branches_spec.rb#L280-302)
+retain the error for nonnumeric per_page. The page-zero assertion is specific
+to the enabled flag. The
+[offset helper](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/pagination/offset_pagination.rb#L113-118)
+requires at least one page even for zero results.
+
+Live paired execution, the remaining route fixtures, keyset and omitted
+totals, write verification, multipart, binary and conditional requests,
 retries, transfer witnesses and performance checks remain separate work.

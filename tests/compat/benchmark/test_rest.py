@@ -46,11 +46,12 @@ def fetch(side, role, target):
         status, body = 200, [page(side, name) for name in names[index-1:index]]
         following = index + 1 if index < len(names) else ""
         previous = index - 1 if index > 1 else ""
-        pages = dict(prev=previous, next=following, first=1, last=len(names))
+        total_pages = len(names) or 1
+        pages = dict(prev=previous, next=following, first=1, last=total_pages)
         base = ORIGINS[side] + url.path + "?sort=name_asc&per_page=1"
         if search:
             base += "&search=" + search
-        headers.update({"X-Total": str(len(names)), "X-Total-Pages": str(len(names)), "X-Per-Page": "1",
+        headers.update({"X-Total": str(len(names)), "X-Total-Pages": str(total_pages), "X-Per-Page": "1",
                         "X-Page": str(index), "X-Prev-Page": str(previous), "X-Next-Page": str(following),
                         "Link": ", ".join(f'<{base}&page={n}>; rel="{rel}"' for rel, n in pages.items() if n != "")})
     return dict(status=status, headers=headers, body=body, transport=True, fixture_ok=True, effects=[])

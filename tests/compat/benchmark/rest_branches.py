@@ -120,11 +120,13 @@ def links(raw, origin):
 
 
 def page_headers(page, total, search):
+    # OffsetPagination#total_pages keeps page one even when the filter finds nothing.
+    last = max(1, total)
     previous = page - 1 if page > 1 else None
     following = page + 1 if page < total else None
-    pages = dict(prev=previous, next=following, first=1, last=total)
+    pages = dict(prev=previous, next=following, first=1, last=last)
     return {"x-page": str(page), "x-per-page": "1", "x-prev-page": str(previous or ""),
-            "x-next-page": str(following or ""), "x-total": str(total), "x-total-pages": str(total),
+            "x-next-page": str(following or ""), "x-total": str(total), "x-total-pages": str(last),
             "link": {rel: query(number, search) for rel, number in pages.items() if number is not None}}
 
 
