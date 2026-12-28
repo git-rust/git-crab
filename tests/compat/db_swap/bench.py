@@ -150,7 +150,7 @@ def evidence(out):
                                          "migrations", "Cargo.toml", "Cargo.lock", "build.rs"]))
     with open(smoke.BINARY, "rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
-    runs = {name: record(phase) for phase, names in compare.PAIRS.items() for name in names}
+    runs = {name: dict(record(phase), target=name) for phase, names in compare.PAIRS.items() for name in names}
     data = dict(gitcrab=sha, ce=lab.PIN, version="19.6.2", runs=runs,
                 expected=json.loads(Path(__file__).with_name("cases.json").read_text()))
     data.update(source_dirty=dirty, binary_sha256=digest, image=lab.IMAGE,
