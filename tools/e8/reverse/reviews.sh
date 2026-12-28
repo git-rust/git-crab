@@ -22,9 +22,13 @@ pid=$(project_id "$(jq -er .uuid <<<"$review")")
 iid=$(jq -er .iid <<<"$review")
 role=$(role_of "$(jq -er .author <<<"$review")")
 path=projects/$pid/merge_requests
-if [[ $mode == import && ! -e review-map && $(api "$role" GET "$path" |jq length) == 0 ]]; then
-    jq '{title,description,source_branch,target_branch,remove_source_branch,squash}' <<<"$review" |api "$role" POST "$path" --json @- |
-        jq -ce '{kind:"merge_requests",target:.id,project_id,iid}' >> estimate-created
+if [[ $mode == import && ! -e review-map ]]; then
+    # Keep the request status even when a failed transfer prints an empty array.
+    count=$(api "$role" GET "$path" | jq -se 'select(length==1) | .[0] | arrays | length')
+    if [[ $count == 0 ]]; then
+        jq '{title,description,source_branch,target_branch,remove_source_branch,squash}' <<<"$review" |api "$role" POST "$path" --json @- |
+            jq -ce '{kind:"merge_requests",target:.id,project_id,iid}' >> estimate-created
+    fi
 fi
 # These checkpoints store MR descriptions as text and POST sends even an empty string.
 mapping=$(api "$role" GET "$path/$iid" | jq -cse --argjson r "$review" --argjson pid "$pid" \

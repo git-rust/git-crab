@@ -28,6 +28,10 @@ role_of() { echo "$1"; }
 project_id() { echo 77; }
 api() {
     if [[ $2 != GET ]]; then echo "$2 $3" >> writes; fi
+    if [[ ${BROKEN_GET:-} == "$2 $3" ]]; then
+        echo "${GET_BODY:-[]}"
+        return "${GET_STATUS:-18}"
+    fi
     case "$2 $3" in
         'GET projects/77/merge_requests')
             if [[ -f stored ]]; then echo '[{}]'; else echo '[]'; fi ;;
@@ -66,6 +70,16 @@ for table in reviews review_comments; do
         exit 1
     fi
     [[ ! -e $root/stored && ! -e $root/review-map && ! -e $root/estimate-actions ]]
+done
+# A partial transfer can print a valid empty array before curl fails.
+# Neither that response nor a successful non-list means the MR is absent.
+for fault in '18 []' '0 null' '0 {}'; do
+    if BROKEN_GET='GET projects/77/merge_requests' GET_STATUS=${fault%% *} GET_BODY=${fault#* } \
+        REMOVE=false SQUASH=false bash "$root/reviews.sh" import >/dev/null 2>&1; then
+        echo "Accepted an invalid merge request list ($fault)" >&2
+        exit 1
+    fi
+    [[ ! -s $root/writes && ! -e $root/review-map && ! -e $root/estimate-actions ]]
 done
 for REMOVE in true false; do
     for SQUASH in true false; do
@@ -134,6 +148,13 @@ rm -f -- "$root/notes" "$root/review-note-map"
 status=0
 INTERRUPT_AFTER_NOTE=1 bash "$root/reviews.sh" import || status=$?
 [[ $status == 75 && -s $root/notes && ! -e $root/review-note-map ]]
+# Verification cannot repair the missing map, and a failed list cannot permit another POST.
+if bash "$root/reviews.sh" verify >/dev/null 2>&1; then exit 1; fi
+if BROKEN_GET='GET projects/77/merge_requests/1/notes' bash "$root/reviews.sh" import >/dev/null 2>&1; then
+    echo 'Accepted a failed note lookup after a lost POST response' >&2
+    exit 1
+fi
+[[ ! -e $root/review-note-map && $(<"$root/writes") == 'POST projects/77/merge_requests/1/notes' ]]
 bash "$root/reviews.sh" import
 bash "$root/reviews.sh" verify
 cmp "$root/note-mapping" "$root/review-note-map"
