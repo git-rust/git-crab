@@ -2,7 +2,7 @@
 check_schema_version() {
     local version=$1
     case $version in
-        28[4-9]|29[0-9]|30[0-9]|31[01]) ;;
+        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320) ;;
         *) echo "Unsupported SQLx migration $version" >&2; return 1 ;;
     esac
 }
@@ -10,7 +10,7 @@ check_schema_version() {
 # The server embeds migrations from its own revision. A separate driver
 # checkout can be newer, or lack a previously built candidate's history.
 check_candidate_schema() {
-    local revision=$1 files version
+    local revision=$1 files version versions
     [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid E8_FORGE_SHA' >&2; return 1; }
     if ! files=$(GIT_NO_LAZY_FETCH=1 git ls-tree --name-only "$revision:migrations" 2>/dev/null); then
         if [[ ${2:-} == --require-local ]]; then
@@ -20,8 +20,25 @@ check_candidate_schema() {
         echo 'Candidate migrations unavailable locally. Schema check deferred to the restored checkpoint.' >&2
         return 0
     fi
-    version=$(awk -F_ '/^[0-9]+_.*[.]sql$/ && $1+0 > v {v=$1+0} END {print v}' <<<"$files")
-    check_schema_version "$version"
+    versions=$(awk -F_ '/^[0-9]+_.*[.]sql$/ {print $1+0}' <<<"$files") || return 1
+    version=$(awk '$1>v {v=$1} END {print v}' <<<"$versions") || return 1
+    check_schema_version "$version" || return 1
+    check_sqlx_prefix "$version" <<<"$versions" || {
+        echo 'SQLx migration history does not match the supported GitCrab schema' >&2
+        return 1
+    }
+}
+
+check_sqlx_prefix() {
+    local version=$1
+    # Pin the complete historical prefix even if both copies omit a file.
+    # 312–314 have no SQL files. Require each file from 315 through 320 in order.
+    local prefix=$((version < 311 ? version : 311))
+    local later_end=$((version < 320 ? version : 320))
+    awk -v count="$((258 + prefix - 284))" -v end="$later_end" '
+        $1<=311 {n++}
+        $1>311 && $1<=320 {if ($1 != 315 + later++) exit 1}
+        END {if (n!=count || (end>=315 && 314+later!=end)) exit 1}'
 }
 
 # SQLx stores a SHA-384 digest of the SQL bytes. Check the entire applied
@@ -50,13 +67,38 @@ check_schema() {
             [309]='SELECT FROM public.review_context_commits'
             [310]='SELECT FROM public.label_subscriptions'
             [311]='SELECT FROM public.release_milestones'
+            [315]='SELECT FROM public.ci_pipelines WHERE name IS NOT NULL'
+            [316]='SELECT FROM public.ci_jobs WHERE erased_at IS NOT NULL'
+            [317]='SELECT 1 FROM public.ci_resource_groups
+                   UNION ALL SELECT 1 FROM public.ci_jobs WHERE resource_group_id IS NOT NULL'
+            [318]='SELECT last_edited_by FROM public.wiki_notes'
+            [320]='SELECT starred_since FROM public.project_stars'
         )
         local i query='SELECT true'
-        for ((i=303; i<=version; i++)); do
+        for i in "${!unmapped[@]}"; do
+            (( i <= version )) || continue
             query+=" AND NOT EXISTS (${unmapped[i]})"
         done
         empty=$(source_sql -c "$query") || return 1
         [[ $empty == t ]] || { echo 'Cannot replay additional project data on CE' >&2; return 1; }
+    fi
+    if (( version >= 319 )); then
+        # Migration 319 repairs slugs in place, leaving the table counts unchanged.
+        local page
+        [[ -n ${3:-} ]] || { echo 'Missing Git project ID for wiki verification' >&2; return 1; }
+        [[ ${4:-} =~ ^[0-9a-f]{40}$ ]] || { echo 'Missing wiki commit for verification' >&2; return 1; }
+        page=$(source_sql -v project="$3" -v head="$4" <<'SQL'
+SELECT (SELECT count(*) FROM public.wiki_commits)=1
+   AND (SELECT count(*) FROM public.wiki_edits)=1
+   AND EXISTS (
+       SELECT FROM public.wiki_edits e JOIN public.wiki_commits c USING (seq,project_id)
+       WHERE e.project_id=:'project'::uuid AND c.sha=:'head' AND e.file_path='Guide.md'
+           AND e.slug='Guide' AND e.title='Guide' AND NOT e.removed
+           AND e.format='markdown' AND e.content='Review steps' AND e.front_matter='{}'::jsonb
+   );
+SQL
+        ) || return 1
+        [[ $page == t ]] || { echo 'Cannot replay unexpected wiki page on CE' >&2; return 1; }
     fi
     echo "$count"
 }
@@ -71,11 +113,7 @@ check_sqlx_history() {
             END {if (last!=end) exit 1}') || return 1
     actual=$(source_sql -F ' ' -c "SELECT version,CASE WHEN success THEN encode(checksum,'hex') END
         FROM _sqlx_migrations ORDER BY version") || return 1
-    # Pin the complete historical prefix even if both copies omit a file.
-    # Later versions have gaps, so count the verified files for the inventory.
-    local prefix=$((version < 311 ? version : 311))
-    if [[ -z $expected || $actual != "$expected" ]] ||
-        [[ $(awk '$1<=311 {n++} END {print n+0}' <<<"$expected") != "$((258 + prefix - 284))" ]]; then
+    if [[ -z $expected || $actual != "$expected" ]] || ! check_sqlx_prefix "$version" <<<"$expected"; then
         echo 'SQLx migration history does not match the supported GitCrab schema' >&2
         return 1
     fi
