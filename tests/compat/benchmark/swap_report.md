@@ -22,6 +22,11 @@ byte. Choose a new output directory outside the checkout for each write.
   signatures. Signatures can be deduplicated and carry no log chronology.
 * `summary.json` records SHA pins, coverage counts, stage checks and the
   remaining requirements. The SQLx boolean indicates table presence only.
+  For C, `explicit_targets` indicates whether both producer labels exist.
+  Check `seed_identity` and `receiver_identity` for their consistency with
+  the phase. Archives without either C label remain readable. Verifying a
+  report written before these fields were added requires the old verifier
+  or regeneration from the original trusted receipt in a new directory.
 * `seeds.csv` lists both sets of 130 producer selectors. The origin of B is
   CE and the origin of C is GitCrab.
 * `replay.csv` retains all 120 selectors in each direction, including those

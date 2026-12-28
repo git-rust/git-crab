@@ -162,7 +162,12 @@ def extract(raw, receipt, candidate):
     ledger.require(isinstance(seed, dict) and isinstance(receiver, dict), "invalid run")
     seed_cases, cases = seed.get("cases", {}), receiver.get("cases", {})
     ledger.require(isinstance(seed_cases, dict) and isinstance(cases, dict), "invalid cases")
-    seed_ok = (seed.get("phase") == "seed" and seed.get("started") is True
+    # Older captures omitted both target names. bench.evidence now emits a
+    # pair, so an explicit mismatch or a half-labelled transfer is ambiguous.
+    legacy = "target" not in seed and "target" not in receiver
+    seed_identity = seed.get("phase") == "seed" and (legacy or seed.get("target") == "rust")
+    receiver_identity = receiver.get("phase") == "replay" and (legacy or receiver.get("target") == "C")
+    seed_ok = (seed_identity and seed.get("started") is True
                and all(selector(name, seed_cases.get(name)) == "observed"
                        for name in EXPECTED["seed"] if name != "perf.success"))
     seed_complete = (seed_ok and seed.get("errors") == [] and set(seed_cases) == set(EXPECTED["seed"])
@@ -179,14 +184,15 @@ def extract(raw, receipt, candidate):
     statuses = {name: selector(name, cases.get(name)) for name in EXPECTED["replay"]}
     if statuses["perf.success"] == "observed" and not sampled(receiver):
         statuses["perf.success"] = "invalid"
-    if not ready or not copy_ok:
+    if not seed_ok or not copy_ok or not receiver_identity or not ready:
         statuses = {name: "blocked" for name in statuses}
     fields = readback(cases, statuses)
     errors = receiver.get("errors")
     # bench.run_c performs both rollback probes before restart_ce. The producer's
     # deduplicated Rails signatures have no reliable ordering within a stage.
     stages = {
-        "rust_seed_workload": seed_ok, "copy": copy_ok,
+        "seed_identity": seed_identity, "rust_seed_workload": seed_ok, "copy": copy_ok,
+        "receiver_identity": receiver_identity,
         "read_probe": read["state"] == "read_completed",
         "write_probe": write["state"] == "update_rolled_back",
         "probe_pair": compare.active_record_confirmed(receiver),
@@ -198,6 +204,7 @@ def extract(raw, receipt, candidate):
     first = next((name for name, ok in stages.items() if not ok), None)
     complete = first is None
     return dict(version=1, input_sha256=receipt, ce=lab.PIN, gitcrab=candidate, binary_sha256=data["binary_sha256"],
+                explicit_targets="target" in seed and "target" in receiver,
                 pinned_image=stages["pinned_image"], stages=stages, first_failed_requirement=first,
                 read_probe=read, write_probe=write, diagnostics=diagnostics(errors),
                 http=code, selectors=statuses, counts=dict(Counter(statuses.values())),

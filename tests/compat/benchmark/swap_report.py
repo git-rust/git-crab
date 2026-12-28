@@ -22,7 +22,8 @@ def directions(raw, receipt, source, binary):
                    and b["gitcrab"] == c["gitcrab"] == objects["source"] == source,
                    "unrelated receipts")
     seed = ledger.decode(raw)["runs"].get("rust", {}).get("cases", {})
-    c["seed_selectors"] = direct_b_objects.trace(seed, "seed")
+    c["seed_selectors"] = (direct_b_objects.trace(seed, "seed") if c["stages"]["seed_identity"]
+                           else dict.fromkeys(direct_c.EXPECTED["seed"], "blocked"))
     c.update(receiver_gate=objects["receiver_gate"], objects=objects["objects"],
              object_states=objects["object_states"], copy_counts=objects["copy_counts"],
              supported_evidence_complete=objects["supported_evidence_complete"])
@@ -58,7 +59,9 @@ def markdown(summary):
     b, c = (summary["directions"][leg] for leg in ("B", "C"))
     for leg in ("B", "C"):
         missing = summary["directions"][leg]["seed_exceptions"]
-        if missing:
+        if summary["directions"][leg]["seed_counts"] == {"blocked": len(direct_c.EXPECTED["seed"])}:
+            lines.extend(["", "No attributable seed selectors for " + leg + "."])
+        elif missing:
             lines.extend(["", "Seed exceptions for " + leg + " — " + ", ".join(sorted(missing))])
     lines.extend(["", "## B · CE → GitCrab", "",
                   "SQLx table present before and after — " + str(b["sqlx"]["before"]) + " / "
@@ -100,7 +103,7 @@ def render(raw, receipt, source, binary, requested_source, requested_binary):
         states[leg]["seed_counts"] = dict(Counter(seed_rows.values()))
         states[leg]["seed_exceptions"] = [s for s, state in seed_rows.items() if state != "observed"]
     states["B"].update(sqlx=reports["B"]["sqlx"], explicit_targets=reports["B"]["explicit_targets"])
-    states["C"].update({key: reports["C"][key] for key in ("read_probe", "write_probe", "http")})
+    states["C"].update({key: reports["C"][key] for key in ("read_probe", "write_probe", "http", "explicit_targets")})
     complete = current and all(r["supported_evidence_complete"] for r in reports.values())
     summary = dict(version=1, ce=ledger.CE, source=source, binary=binary, requested_source=requested_source,
                    requested_binary=requested_binary, receipt=receipt, status=status, directions=states,

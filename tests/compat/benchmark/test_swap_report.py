@@ -74,6 +74,28 @@ class Handoffs(unittest.TestCase):
         self.assertIn(b"rust_started", files["compat_report.md"])
         self.assertFalse(any(b"canary" in content for content in files.values()))
 
+    def test_contradictory_c_origin_blocks_replay_and_objects_only_in_c(self):
+        seed, replay = self.raw["runs"]["rust"], self.raw["runs"]["C"]
+        for source, target, reason in (("ce", "C", "seed_identity"), ("rust", "B", "receiver_identity"),
+                                       ("rust", "converted_reverse", "receiver_identity")):
+            with self.subTest(source=source, target=target):
+                seed["target"], replay["target"] = source, target
+                files = self.produce()
+                info = ledger.decode(files["summary.json"])
+                self.assertIs(info["supported_subset_current"], False)
+                self.assertEqual(info["directions"]["C"]["receiver_gate"], reason)
+                self.assertIn(reason.encode(), files["compat_report.md"])
+                self.assertEqual(info["directions"]["B"]["counts"], {"observed": 120})
+                self.assertEqual(info["directions"]["C"]["counts"], {"blocked": 120})
+                seed_state = "blocked" if reason == "seed_identity" else "observed"
+                self.assertEqual(info["directions"]["C"]["seed_counts"], {seed_state: 130})
+                for name, state, total in (("seeds.csv", seed_state, 130), ("replay.csv", "blocked", 120)):
+                    rows = csv.DictReader(files[name].decode().splitlines())
+                    self.assertEqual([r["state"] for r in rows if r["leg"] == "C"], [state]*total)
+                records = list(csv.DictReader(files["objects.csv"].decode().splitlines()))
+                self.assertEqual([(r["seed"], r["receiver"], r["reason"]) for r in records if r["leg"] == "C"],
+                                 [(seed_state, "blocked", reason)]*8)
+
     def test_missing_direction_never_borrows_a_sibling(self):
         del self.raw["runs"]["B"]
         info = ledger.decode(self.produce()["summary.json"])

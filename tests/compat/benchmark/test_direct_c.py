@@ -97,6 +97,28 @@ class RailsEvidence(unittest.TestCase):
                 self.assertEqual(report["counts"], {"blocked": 120})
                 self.assertIs(report["stages"]["application_readback"], False)
 
+    def test_phase_c_target_pair_includes_legacy_archives_without_labels(self):
+        seed = self.raw["runs"]["rust"]
+        self.assertIs(self.extract()["explicit_targets"], False)
+        seed["target"], self.c["target"] = "rust", "C"
+        result = self.extract()
+        self.assertIs(result["explicit_targets"], True)
+        self.assertIs(result["supported_evidence_complete"], True)
+        self.assertIn("independent_receiver_identity", result["unproven"])
+        for run, valid, gate in ((seed, "rust", "seed_identity"), (self.c, "C", "receiver_identity")):
+            for label in (None, False, [], "ce", "B", "converted_reverse", "private-input"):
+                with self.subTest(valid=valid, label=label):
+                    run["target"] = label
+                    blocked = self.extract()
+                    self.assertIs(blocked["supported_evidence_complete"], False)
+                    self.assertEqual(blocked["first_failed_requirement"], gate)
+                    self.assertEqual(blocked["counts"], {"blocked": 120})
+                    self.assertEqual(blocked["read_probe"]["state"], "read_completed")
+                    self.assertNotIn("private-input", json.dumps(blocked))
+            del run["target"]
+            self.assertEqual(self.extract()["first_failed_requirement"], gate)
+            run["target"] = valid
+
     def test_wrong_origin_rejected_even_with_http_200(self):
         original = self.c["witness"]
         for patch in (dict(project_id_type="bigint"), dict(sqlx_table_before=False),
