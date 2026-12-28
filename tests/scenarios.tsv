@@ -160,6 +160,8 @@ compat.benchmark.snapshot	tests/compat/benchmark/snapshot.py	manual	1	database-e
 compat.benchmark.test_snapshot	tests/compat/benchmark/test_snapshot.py	pr	7	database-exchange	fixture	python	-	-
 compat.benchmark.test_snapshot_pg	tests/compat/benchmark/test_snapshot_pg.py	manual	3	database-exchange	fixture	git,postgres,python	-	-
 compat.benchmark.test_lab_driver	tests/compat/benchmark/test_lab_driver.py	pr	17	database-exchange	fixture	python	-	-
+compat.benchmark.seed	tests/compat/benchmark/seed.py	manual	1	database-exchange	files	python	-	--help
+compat.benchmark.test_seed	tests/compat/benchmark/test_seed.py	pr	6	database-exchange	fixture	python	-	-
 compat.db_swap.lab	tests/compat/db_swap/lab.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.regression	tests/compat/db_swap/regression.py	manual	1	database-exchange	files	python	-	<before> <after>
 compat.db_swap.scope	tests/compat/db_swap/scope.py	manual	1	database-exchange	files	python	-	<results.json>
