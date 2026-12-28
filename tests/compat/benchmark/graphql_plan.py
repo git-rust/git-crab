@@ -8,7 +8,6 @@ import subprocess
 import coverage_audit
 import graphql_inventory as gi
 import ledger
-from ledger import require
 
 ROUTES = {"local_only": "apollo_local", "mixed": "apollo_network",
           "unresolved_ee_import": "review_import", "server": "server"}
@@ -21,20 +20,20 @@ def check_candidate(report):
     for row in report["operations"].values():
         status = row.get("candidate_validation")
         projected = row.get("selection") in ("server", "mixed")
-        require(status in ("valid", "invalid", "missing_root") if projected else status == "not_applicable",
+        ledger.require(status in ("valid", "invalid", "missing_root") if projected else status == "not_applicable",
                 "invalid candidate validation")
         validation[status] += 1
     for row in report["roots"].values():
         status = row["status"]
         if row["ce"] is None:
-            require(status == "additional" and isinstance(row["forge"], dict), "invalid extra candidate root")
+            ledger.require(status == "additional" and isinstance(row["forge"], dict), "invalid extra candidate root")
         elif row["forge"] is None:
-            require(status == "missing" and "differences" not in row, "invalid missing candidate root")
+            ledger.require(status == "missing" and "differences" not in row, "invalid missing candidate root")
         else:
-            require(isinstance(row["forge"], dict) and isinstance(row.get("differences"), list)
+            ledger.require(isinstance(row["forge"], dict) and isinstance(row.get("differences"), list)
                     and status == ("changed" if row["differences"] else "match"), "inconsistent root comparison")
         statuses[status] += 1
-    require(ledger.encode(validation) == ledger.encode(report["candidate_validation"])
+    ledger.require(ledger.encode(validation) == ledger.encode(report["candidate_validation"])
             and ledger.encode(statuses) == ledger.encode(report["root_status"]), "inconsistent candidate totals")
 
 
@@ -58,7 +57,7 @@ def local_attempts(report, binary):
     ledger.hexadecimal(local["schema_sha256"])
     doc = report["operations"]["currentUser"]
     rows = local["results"]
-    require(doc.get("selection") == "server" and doc.get("roots") == ["Query.currentUser"]
+    ledger.require(doc.get("selection") == "server" and doc.get("roots") == ["Query.currentUser"]
             and local == dict(name="currentUser", query_sha256=doc["projected_sha256"], binary_sha256=binary,
                               schema_sha256=local["schema_sha256"], phase="A", client="local.graphql",
                               data_state="fresh_owner", results=rows)
@@ -67,7 +66,7 @@ def local_attempts(report, binary):
         ledger.fields(row, ("role", "http", "present", "status", "shape", "error_paths"))
         shape = row["shape"]
         paths = row["error_paths"]
-        require(row["role"] == role and type(row["http"]) is int and type(row["present"]) is bool
+        ledger.require(row["role"] == role and type(row["http"]) is int and type(row["present"]) is bool
                 and row["status"] in ("observed", "unexpected")
                 and (shape is None or (isinstance(shape, dict) and shape.keys() <= gi.USER_FIELDS
                      and set(shape.values()) <= {"str", "null", "bool", "int", "float", "dict", "list"}))
@@ -77,24 +76,24 @@ def local_attempts(report, binary):
         if row["status"] == "observed":
             valid = (isinstance(shape, dict) and shape.keys() == gi.USER_FIELDS
                      and shape["id"] == shape["username"] == "str" and set(shape.values()) <= {"null", "str"})
-            require(row["http"] == 200 and row["present"] and not paths
+            ledger.require(row["http"] == 200 and row["present"] and not paths
                     and (valid if role == "owner" else shape is None), "invalid currentUser success")
     return {"currentUser": [dict(row, phase="A", client=local["client"], data_state=local["data_state"])
                             for row in rows]}
 
 
 def observations(report, binary):
-    require(ledger.encode(report["behavioral_passes"]) == ledger.encode(0), "unexpected credit")
+    ledger.require(ledger.encode(report["behavioral_passes"]) == ledger.encode(0), "unexpected credit")
     browser = report["browser"]
     if browser is not None:
         # The complete #42 comparison is reproduced from its two inputs in run().
-        require(report["local"] is None and binary is None, "mixed evidence")
+        ledger.require(report["local"] is None and binary is None, "mixed evidence")
         calls = defaultdict(list)
         queries = gi.CONTROL["browser"]["observed_operations"]
         expected_roles = [("mergeRequestSetSubscription", role) for role in ("reporter",) * 3 + ("revoked",)]
         expected_roles.extend((doc["name"], role) for doc in queries for role in ("owner", "revoked"))
         rows = browser["rows"]
-        require([(row["name"], row["role"]) for row in rows] == expected_roles
+        ledger.require([(row["name"], row["role"]) for row in rows] == expected_roles
                 and browser["differences"] == sum(row["status"] == "different" for row in rows),
                 "incomplete browser comparison")
         for row in rows:
@@ -104,9 +103,9 @@ def observations(report, binary):
         calls = local_attempts(report, binary)
         expected = dict(ce=0, forge=2)
     else:
-        require(binary is None, "unexpected local build")
+        ledger.require(binary is None, "unexpected local build")
         calls, expected = {}, dict(ce=0, forge=0)
-    require(ledger.encode(report["requests_executed"]) == ledger.encode(expected), "unbound requests")
+    ledger.require(ledger.encode(report["requests_executed"]) == ledger.encode(expected), "unbound requests")
     return calls
 
 
@@ -129,7 +128,7 @@ def requirements(variables, inputs):
         name = signature.strip("[]!")
         entry = inputs.get(name)
         if entry and entry["kind"] == "INPUT_OBJECT":
-            require(name not in stack, "recursive required input")
+            ledger.require(name not in stack, "recursive required input")
             prefix = path + "[]" * signature.count("[")
             for field in entry["members"]:
                 add(prefix + "." + field["name"], type_name(field["type"]), field["defaultValue"], stack | {name})
@@ -164,7 +163,7 @@ def needs(kind, page=False):
 
 
 def anchor(row):
-    require(row["required_legs"] == list(ledger.LEGS), "missing required legs")
+    ledger.require(row["required_legs"] == list(ledger.LEGS), "missing required legs")
     return {key: row[key] for key in ANCHOR}
 
 
@@ -173,7 +172,7 @@ def schedule(report, calls):
     links = defaultdict(list)
     for name, row in sorted(report["operations"].items()):
         route = ROUTES[row["selection"]]
-        require(bool(row["roots"]) == (route in ("server", "apollo_network")), "unexpected server projection")
+        ledger.require(bool(row["roots"]) == (route in ("server", "apollo_network")), "unexpected server projection")
         tasks = needs(row["kind"], row.get("page_info", False))
         if route == "apollo_local":
             tasks = ["browser_action", "local_resolver", "state_readback"]
@@ -196,7 +195,7 @@ def schedule(report, calls):
         if row["ce"] is None:
             continue
         selected = links[key]
-        require(selected == sorted(row["selected_by"]), "inconsistent operation links")
+        ledger.require(selected == sorted(row["selected_by"]), "inconsistent operation links")
         choices = [name for name in selected if operations[name]["route"] == "server"]
         attempted = [name for name in selected if name in calls]
         kind = key.split(".")[0].lower()
@@ -208,13 +207,13 @@ def schedule(report, calls):
         else:
             doc = documents[key] = probe(key, field)
             name = doc["name"]
-            require(name not in operations, "generated operation collision")
+            ledger.require(name not in operations, "generated operation collision")
             required = requirements(doc["variables"], report["inputs"])
             tasks.append("review_selection")
         roots[key] = dict(anchor(row), schema=row["status"], regressions=row["regressions"],
                           document=name, referenced_by_requests=attempted,
                           required_inputs=required, needs=tasks)
-    require(links.keys() <= roots.keys() and calls.keys() <= operations.keys(), "unknown contract")
+    ledger.require(links.keys() <= roots.keys() and calls.keys() <= operations.keys(), "unknown contract")
     pending = dict(graphql_operations=sorted(operations.keys() - calls.keys()),
                    graphql_roots=sorted((key for key, row in roots.items() if not row["referenced_by_requests"]),
                                         key=lambda key: (not roots[key]["regressions"], key)))
@@ -237,12 +236,12 @@ def validate_documents(args, documents):
 
 
 def run(args):
-    require(not args.out.is_symlink() and (args.mode == "verify" or not args.out.exists())
+    ledger.require(not args.out.is_symlink() and (args.mode == "verify" or not args.out.exists())
             and not any(args.out.resolve().is_relative_to(root.resolve())
                         for root in (ledger.ROOT, args.scope, args.ce_source)), "invalid output")
     scope = coverage_audit.pinned(args.scope, "scope.lock.json", args.scope_receipt)
     report = coverage_audit.pinned(args.inventory.parent, args.inventory.name, args.inventory_receipt)
-    require(report["scope_sha256"] == ledger.digest(ledger.encode(scope))
+    ledger.require(report["scope_sha256"] == ledger.digest(ledger.encode(scope))
             and report["plan_sha256"] == scope["plan_sha256"] and not (args.scope / "inventory.jsonl").is_symlink()
             and bool(args.pair) == (report["browser"] is not None), "wrong scope or missing pair inputs")
     if report["local"] is not None:
@@ -250,7 +249,7 @@ def run(args):
     calls = observations(report, args.binary_sha256)
     rebuilt = gi.compile_report(argparse.Namespace(**(vars(args) | {"local": False})))
     source = source_view(report) if report["local"] is not None else report
-    require(ledger.encode(rebuilt) == ledger.encode(source), "GraphQL source or paired evidence drift")
+    ledger.require(ledger.encode(rebuilt) == ledger.encode(source), "GraphQL source or paired evidence drift")
     queue = schedule(report, calls)
     validate_documents(args, queue["documents"])
     queue.update(ce_sha=ledger.CE, inventory_receipt=args.inventory_receipt, scope_receipt=args.scope_receipt,
@@ -260,7 +259,7 @@ def run(args):
     if args.mode == "write":
         with args.out.open("xb") as target:
             target.write(output)
-    require(ledger.read_file(args.out.parent, args.out.name) == output, "queue does not reproduce")
+    ledger.require(ledger.read_file(args.out.parent, args.out.name) == output, "queue does not reproduce")
     return queue["counts"]
 
 
