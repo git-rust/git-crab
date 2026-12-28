@@ -49,6 +49,60 @@ fn project_release_reads_return_paths_for_readable_code() -> std::io::Result<()>
 }
 
 #[test]
+#[ignore = "requires local PostgreSQL, Git and curl"]
+fn project_release_html_is_requested_per_read() -> std::io::Result<()> {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let (_app, base) = serve(db.forge(), root.path());
+    let post = |path: &str, data: Value| api(&base, path, &owner, "POST", Some(data), 201);
+    let project = post(
+        "/api/v4/projects",
+        json!({"name":"notes","visibility":"private","initialize_with_readme":true}),
+    );
+    let releases = format!("/api/v4/projects/{}/releases", project["id"]);
+    let notes = "Deploy **stable** & test";
+    post(
+        &releases,
+        json!({"tag_name":"v1","ref":project["default_branch"],"description":notes}),
+    );
+    let header = format!("@{}", owner.path().display());
+    for (path, list) in [(releases.clone(), true), (format!("{releases}/v1"), false)] {
+        for (suffix, rendered) in [
+            ("", false),
+            ("?include_html_description=true", true),
+            ("?include_html_description=false", false),
+            ("?include_html_description=1", true),
+            ("?include_html_description=", false),
+            ("", false),
+        ] {
+            let body = api(&base, &format!("{path}{suffix}"), &owner, "GET", None, 200);
+            let release = if list { &body[0] } else { &body };
+            assert_eq!(release["description"], notes);
+            assert_eq!(release["tag_path"], "/owner/notes/-/tags/v1");
+            if rendered {
+                assert_eq!(
+                    release["description_html"].as_str().map(str::trim),
+                    Some("<p>Deploy <strong>stable</strong> &amp; test</p>")
+                );
+            } else {
+                assert!(release.get("description_html").is_none());
+            }
+        }
+        let invalid = format!("{path}?include_html_description=invalid");
+        let (status, body) = request(&base, &invalid, &["-H", &header]);
+        assert_eq!(status, 400);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?,
+            json!({"error":"include_html_description is invalid"})
+        );
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
 fn original_release_mutations_preserve_authorization_and_writes() {
     let root = tempfile::tempdir().unwrap();
