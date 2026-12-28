@@ -295,6 +295,62 @@ class Inventory(unittest.TestCase):
         self.assertEqual(services[ce.CONFIG + "#backup@1"], "D01")
         self.assertEqual(services[ce.CONFIG + "#gitlab_shell@1"], "W03")
 
+    def test_graphql_document_link_checks_the_actual_declaration(self):
+        path = "app/assets/javascripts/wikis/graphql/example.query.graphql"
+        source = ce.source_row("frontend", path, path, 1)
+        source["ce_blob"] = "a" * 40
+        link = inv.review(source, {
+            "disposition": "linked", "target": ["graphql_operations", "wikiQuery"]
+        }, {})
+        target = inv.contract("graphql_operations", "wikiQuery", path + "#L3", source["domain"])
+        target.update(ce_blob=source["ce_blob"], document_mentions_client=False)
+        with tempfile.TemporaryDirectory() as temp:
+            def check(name, *rows):
+                lock = inv.freeze(Path(temp) / name, rows, "b" * 40, {})
+                self.assertFalse(lock["approved"])
+                self.assertEqual(lock["behavioral_passes"], 0)
+                return lock["blockers"]
+
+            self.assertEqual(check("ok", link, target), {"missing_case": 1, "incomplete_fixture": 1})
+            for name, changes in (
+                ("path", {"ce_source": "elsewhere.graphql#L3"}),
+                ("owner", {"domain": "W01"}),
+                ("blob", {"ce_blob": "c" * 40}),
+                ("local", {"document_mentions_client": True}),
+            ):
+                with self.subTest(name):
+                    self.assertEqual(check(name, target | changes, link).get("broken_link"), 1)
+            other = target | {"id": "secondQuery"}
+            self.assertEqual(check("multiple", target, link, other).get("broken_link"), 1)
+
+    def test_pinned_graphql_files_track_distinct_required_operations(self):
+        root = Path(__file__).parent
+        routing = {inv.key(json.loads(line)) for line in
+                   (root / "ce-19.6.2-routing.jsonl").read_bytes().splitlines()}
+        rows = (root / "ce-19.6.2-graphql-links.jsonl").read_bytes().splitlines()
+        operations = set(inv.catalogs({})[0]["graphql_operations"])
+        files, targets = set(), set()
+        for line in rows:
+            item = json.loads(line, object_pairs_hook=inv.unique)
+            kind, path = inv.key(item)
+            self.assertNotIn((kind, path), routing)
+            self.assertEqual(set(item), {"id", "kind", "disposition", "target"})
+            self.assertEqual(item["disposition"], "linked")
+            self.assertTrue(path.endswith(".graphql"))
+            self.assertEqual(kind, "ce_" + ce.family(path))
+            family, name = item["target"]
+            self.assertEqual(family, "graphql_operations")
+            self.assertIn(name, operations)
+            owner, hint = inv.domain(family, name, {name: path})
+            target = inv.contract(family, name, path + "#L1", owner, hint=hint)
+            source = ce.source_row(ce.family(path), path, path, 1)
+            self.assertEqual(source["domain"], target["domain"], path)
+            self.assertEqual(target["disposition"], "required")
+            self.assertEqual(target["required_legs"], inv.LEGS)
+            files.add(path)
+            targets.add(name)
+        self.assertEqual((len(rows), len(files), len(targets)), (446, 446, 446))
+
     def test_link_must_target_an_existing_required_contract(self):
         row = ce.source_row("model", "app/models/project.rb", "app/models/project.rb", 1)
         linked = inv.review(row, {"disposition": "linked", "target": ["rest", probe()["id"]]}, {})
