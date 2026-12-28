@@ -62,6 +62,64 @@ fn deleting_a_pipeline_removes_attempts_and_filtered_results() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn trigger_last_used_tracks_the_latest_surviving_pipeline() {
+    project(GATE, |owner, reader, p| {
+        let collection = format!("{p}/triggers");
+        let target = owner.post(&collection, json!({"description":"target"}));
+        let control = owner.post(&collection, json!({"description":"control"}));
+        let launch = |trigger: &Value| {
+            let mut input = tempfile::NamedTempFile::new().expect("private trigger request");
+            serde_json::to_writer(&mut input, &json!({"ref":"main","token":trigger["token"]}))
+                .expect("write trigger request");
+            let (status, body) = super::request(
+                owner.base,
+                &format!("{p}/trigger/pipeline"),
+                &["--json", &format!("@{}", input.path().display())],
+            );
+            assert_eq!(status, 201);
+            let row: Value = serde_json::from_str(&body).expect("pipeline JSON");
+            let created = chrono::DateTime::parse_from_rfc3339(
+                row["created_at"].as_str().expect("pipeline timestamp"),
+            )
+            .expect("RFC 3339 pipeline timestamp")
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            (format!("{p}/pipelines/{}", row["id"]), json!(created))
+        };
+        let check = |trigger: &Value, expected: &Value| {
+            let url = format!("{collection}/{}", trigger["id"]);
+            let detail = owner.get(&url);
+            let rows = owner.get(&collection);
+            let listed = rows
+                .as_array()
+                .expect("trigger list")
+                .iter()
+                .find(|row| row["id"] == trigger["id"])
+                .expect("listed trigger");
+            assert_eq!(detail.get("last_used"), Some(expected));
+            assert_eq!(listed.get("last_used"), Some(expected));
+        };
+        check(&target, &Value::Null);
+        let (first, earlier) = launch(&target);
+        check(&target, &earlier);
+        let (second, latest) = launch(&target);
+        assert_ne!(earlier, latest);
+        let (independent, other) = launch(&control);
+        reader.expect("DELETE", &second, None, 403);
+        check(&target, &latest);
+        owner.expect("DELETE", &second, None, 204);
+        check(&target, &earlier);
+        owner.expect("DELETE", &first, None, 204);
+        check(&target, &Value::Null);
+        check(&control, &other);
+        let url = format!("{collection}/{}", control["id"]);
+        owner.expect("DELETE", &url, None, 204);
+        owner.expect("GET", &url, None, 404);
+        assert_eq!(owner.get(&independent)["source"], "trigger");
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn metadata_updates_the_same_pipeline_on_list_and_detail() {
     project(GATE, |owner, reader, p| {
         let url = pipeline(owner, p);

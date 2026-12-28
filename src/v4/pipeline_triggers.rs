@@ -24,7 +24,12 @@ use std::{collections::BTreeMap, fs::File};
 use uuid::Uuid;
 
 const PREFIX: &str = "glptt-";
-const STORE: &str = "SELECT t.*, a.api_id AS owner_id FROM ci_pipeline_triggers t JOIN accounts a ON a.username=t.owner";
+const STORE: &str = "SELECT t.id, t.project_id, t.owner, a.api_id AS owner_id, t.description,
+    t.encrypted_token, t.short_token, t.expires_at, t.created_at, t.updated_at,
+    COALESCE((SELECT p.created_at FROM ci_pipelines p
+              WHERE p.project_id=t.project_id AND p.trigger_id=t.id
+              ORDER BY p.id DESC LIMIT 1), t.last_used) AS last_used
+    FROM ci_pipeline_triggers t JOIN accounts a ON a.username=t.owner";
 const NO_STORE: [(header::HeaderName, &str); 1] = [(header::CACHE_CONTROL, "no-store")];
 
 pub(super) fn routes() -> Router<App> {
@@ -582,11 +587,16 @@ async fn start_pipeline(
     };
     pipeline_variables::save(&app.ci_key, &mut tx, project, pipeline, rows).await?;
     if let Some(trigger_id) = trigger_id {
-        sqlx::query("UPDATE ci_pipeline_triggers SET last_used=now() WHERE id=$1")
-            .bind(trigger_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
+        sqlx::query(
+            "UPDATE ci_pipelines SET trigger_id=$1
+             WHERE project_id=$2 AND id=$3 AND trigger_id IS NULL RETURNING id",
+        )
+        .bind(trigger_id)
+        .bind(project)
+        .bind(pipeline)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
     }
     if let Some(job_id) = job_id {
         available_job(&mut *tx, digest.as_slice(), false).await?;

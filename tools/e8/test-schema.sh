@@ -87,10 +87,10 @@ PY
 fi
 DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
 # Test the real embedded SQLx history before simulating earlier prefixes.
-[[ $(source_sql -c 'SELECT max(version) FROM _sqlx_migrations') == 383 ]]
-[[ $(check_sqlx_history migrations 383) == 332 ]]
-if check_schema migrations 383 2>"$root/error"; then exit 1; fi
-grep -q 'Unsupported SQLx migration 383' "$root/error"
+[[ $(source_sql -c 'SELECT max(version) FROM _sqlx_migrations') == 384 ]]
+[[ $(check_sqlx_history migrations 384) == 333 ]]
+if check_schema migrations 384 2>"$root/error"; then exit 1; fi
+grep -q 'Unsupported SQLx migration 384' "$root/error"
 
 # Compare the current source and dump before simulating older prefixes. Keep
 # these projects in a separate database so they cannot affect the wiki tests.
@@ -140,7 +140,7 @@ SQL
     source_inventory >"$root/fetch.counts"
     pg_dump --no-owner --no-acl -d fetch_source | source_sql -d fetch_copy >/dev/null
     export PGDATABASE=fetch_copy
-    [[ $(check_sqlx_history migrations 383) == 332 ]]
+    [[ $(check_sqlx_history migrations 384) == 333 ]]
     source_inventory | cmp - "$root/fetch.counts"
     snapshot -c "$readback" | cmp - "$root/fetches"
 
@@ -167,9 +167,9 @@ SQL
 echo 'Verified GitCrab dump recovery for four project identities and five daily fetch rows.'
 
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'
-if check_sqlx_history migrations 383 2>"$root/error"; then exit 1; fi
+if check_sqlx_history migrations 384 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
-echo 'Verified 332 SQLx rows through 0383 and rejected a missing 0363.'
+echo 'Verified 333 SQLx rows through 0384 and rejected a missing 0363.'
 reject_snapshot() {
     if check_schema migrations "$version" "${git_id:-}" "${wiki_head:-}" 2>"$root/error"; then
         echo "Accepted $version with $1" >&2

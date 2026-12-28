@@ -13,7 +13,7 @@ with the corresponding file in this checkout. Matching version numbers alone
 cannot identify a schema.
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
 against a build of this revision. It creates an isolated database, checks all
-332 SQLx rows through 383, rejects conversion and exercises a missing 363.
+333 SQLx rows through 384, rejects conversion and exercises a missing 363.
 It also restores a synthetic GitCrab dump and compares all four project identities
 and daily fetch counts before simulating earlier histories. This checks dump
 recovery only. CE replay of the counters remains unsupported.
