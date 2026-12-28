@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import sys
 
-from compare import PAIRS, TARGETS, active_record_confirmed
+from compare import PAIRS, TARGETS, active_record_confirmed, copy_error
 
 MEASURES = ("p50_ms", "p95_ms", "p99_ms", "rps", "mean_mib", "peak_mib")
 
@@ -45,7 +45,7 @@ def candidate_passed(report):
             return False
         for target in targets:
             run = report["runs"][target]
-            if (run.get("startup") != "started" or run.get("errors") != []
+            if (not isinstance(run, dict) or run.get("startup") != "started" or run.get("errors") != []
                     or not counts_match(run.get("counts"), counts)):
                 return False
         for case in cases.values():
@@ -67,11 +67,17 @@ def compare_runs(before, after):
         raise ValueError("CE versions, images and schema validation modes must match")
     clean = all(d.get("source_dirty") is False for d in (before, after))
     differences = [d.get("differences") for d in (before, after)]
-    probes_ok = all(active_record_confirmed(d["runs"]["C"]) for d in (before, after))
+    observations = {target: [d["runs"].get(target) for d in (before, after)] for target in TARGETS}
+    replay_ready = {}
+    for target in PAIRS["replay"]:
+        replay_ready[target] = all(isinstance(run, dict) and run.get("startup") == "started"
+                                   and copy_error(target, run.get("witness")) is None
+                                   and (target != "C" or active_record_confirmed(run))
+                                   for run in observations[target])
     evidence = {}
     for phase in PAIRS:
         old, new = (d["pairs"][phase] for d in (before, after))
-        complete = ((phase != "replay" or probes_ok)
+        complete = ((phase != "replay" or all(replay_ready.values()))
                     and all(isinstance(entries, list) for entries in differences)
                     and old.get("ready") is True and new.get("ready") is True and bool(old["cases"])
                     and old["cases"].keys() == new["cases"].keys()
@@ -88,9 +94,9 @@ def compare_runs(before, after):
                                removed=sorted(paths[0]-paths[1]) if complete else [],
                                added=sorted(paths[1]-paths[0]) if complete else [])
     metrics = {}
-    for target in (side for pair in PAIRS.values() for side in pair):
-        a, b = [d["runs"][target].get("metrics") for d in (before, after)]
-        if ((target == "C" and not probes_ok) or not valid_metrics(a) or not valid_metrics(b)
+    for target, runs in observations.items():
+        a, b = [run.get("metrics") if isinstance(run, dict) else None for run in runs]
+        if (not replay_ready.get(target, True) or not valid_metrics(a) or not valid_metrics(b)
                 or a["samples"] != b["samples"] or a["scope"] != b["scope"]):
             metrics[target] = None
             continue

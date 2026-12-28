@@ -305,12 +305,8 @@ class Regression(unittest.TestCase):
                              metrics=dict(samples=100, failures=0, scope="PSS",
                                           **dict.fromkeys(regression.MEASURES, 5)))
                 for target in compare.TARGETS}
-        witness = dict(postgres="180007", projects=2, issues=3, merge_requests=1,
-                       git_contents_equal=True, git_head_files=2)
-        runs["B"]["witness"] = dict(witness, tables=1142, project_id_type="bigint",
-                                    sqlx_table_before=False, sqlx_table_after=False)
-        runs["C"]["witness"] = dict(witness, tables=227, project_id_type="uuid",
-                                    sqlx_table_before=True, source_postgres="170012")
+        for target in compare.PAIRS["replay"]:
+            runs[target]["witness"] = copy_witness(target)
         runs["C"]["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
         if mismatch:
             runs["rust"]["cases"]["a"]["body"] = "changed"
@@ -352,6 +348,33 @@ class Regression(unittest.TestCase):
                 else:
                     row[field] = value
                 self.assertFalse(regression.compare_runs(complete, after)["verified"])
+
+    def test_saved_copy_evidence_is_required_on_both_sides(self):
+        complete = self.summary()
+        for target, peer in (("B", "C"), ("C", "B")):
+            for mode in ("missing", "null", "failed", "incomplete", "null run", "wrong direction"):
+                damaged = copy.deepcopy(complete)
+                run = damaged["runs"][target]
+                if mode == "missing":
+                    del run["witness"]
+                elif mode == "null":
+                    run["witness"] = None
+                elif mode == "failed":
+                    run["witness"]["git_contents_equal"] = False
+                elif mode == "incomplete":
+                    run["witness"]["project_id_type"] = None
+                elif mode == "null run":
+                    damaged["runs"][target] = None
+                else:
+                    run["witness"] = copy_witness(peer)
+                for before, after in ((damaged, complete), (complete, damaged)):
+                    with self.subTest(target=target, mode=mode, baseline=before is damaged):
+                        report = regression.compare_runs(before, after)
+                        self.assertFalse(report["verified"])
+                        self.assertFalse(report["phases"]["replay"]["comparable"])
+                        self.assertIsNone(report["metrics"][target])
+                        self.assertIsNotNone(report["metrics"][peer])
+                        self.assertTrue(report["phases"]["seed"]["comparable"])
 
     def test_require_clean_source_on_both_sides(self):
         complete = self.summary()
