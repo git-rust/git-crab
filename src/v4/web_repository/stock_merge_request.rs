@@ -123,7 +123,7 @@ struct View {
     path: String,
 }
 
-fn description_html(source: &str, tracker: Option<&tracker::Tracker>, editable: bool) -> String {
+fn description_html(source: &str, body: &str, editable: bool) -> String {
     if source.trim().is_empty() {
         return String::new();
     }
@@ -132,7 +132,6 @@ fn description_html(source: &str, tracker: Option<&tracker::Tracker>, editable: 
     } else {
         ""
     };
-    let body = markdown::render_tracked(source, None, tracker);
     let value = escape(source);
     format!(
         r#"<div class="description !gl-mt-4{tasks}" data-testid="description-content">
@@ -700,7 +699,15 @@ impl View {
                 self.row.source_api_id.is_some(),
             );
         let can_award_emoji = writable && !self.repo.actor.is_empty();
-        let description = description_html(&self.row.description, self.tracker.as_ref(), editable);
+        let body = markdown::render_merge_request_description(
+            app,
+            &self.repo.actor,
+            &self.project,
+            &self.row.description,
+            self.tracker.as_ref(),
+        )
+        .await?;
+        let description = description_html(&self.row.description, &body, editable);
         let author = escape(&self.row.author);
         let author_name = escape(&author_name);
         let source_branch = escape(&self.row.source_branch);
@@ -1235,10 +1242,10 @@ mod tests {
 
     #[test]
     fn description_preserves_markdown_and_escapes_the_task_source() {
-        assert!(description_html("  \n", None, true).is_empty());
+        assert!(description_html("  \n", "", true).is_empty());
         let source = r#"**notes** "><i> & </textarea>"#;
         for editable in [false, true] {
-            let html = description_html(source, None, editable);
+            let html = description_html(source, &markdown::render(source), editable);
             assert_eq!(
                 html.matches(r#"data-testid="description-content""#).count(),
                 1

@@ -351,6 +351,23 @@ pub(in crate::v4) fn render_tracked(
     render_from(source, project.map(Uploads::Project), tracker)
 }
 
+pub(super) async fn render_merge_request_description(
+    app: &App,
+    actor: &str,
+    project: &Project,
+    source: &str,
+    tracker: Option<&tracker::Tracker>,
+) -> WebResult<String> {
+    let mut references = References {
+        tracker,
+        ..Default::default()
+    };
+    if tracker.is_none() {
+        references.issues = references::visible_links(app, actor, project, source).await?;
+    }
+    Ok(render_document(source, None, references, None))
+}
+
 fn render_from(
     source: &str,
     uploads: Option<Uploads<'_>>,
