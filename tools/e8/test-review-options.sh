@@ -27,6 +27,7 @@ source_sql() {
 role_of() { echo "$1"; }
 project_id() { echo 77; }
 api() {
+    if [[ $2 != GET ]]; then echo "$2 $3" >> writes; fi
     case "$2 $3" in
         'GET projects/77/merge_requests')
             if [[ -f stored ]]; then echo '[{}]'; else echo '[]'; fi ;;
@@ -39,7 +40,12 @@ api() {
         'GET projects/77/merge_requests/1')
             cat stored ;;
         'GET projects/77/merge_requests/1/notes')
-            echo '[{"id":456,"system":false,"body":"Review","author":{"username":"owner"}}]' ;;
+            if [[ -f notes ]]; then cat notes; else echo '[]'; fi ;;
+        'POST projects/77/merge_requests/1/notes')
+            [[ $1 == owner && ! -e notes ]]
+            jq -ce 'select(.body=="Review") | [. + {id:456,system:false,author:{username:"owner"},
+                project_id:77,noteable_type:"MergeRequest",noteable_id:123,noteable_iid:1}]' > notes
+            if [[ ${INTERRUPT_AFTER_NOTE:-0} == 1 ]]; then return 75; fi ;;
         *) exit 1 ;;
     esac
 }
@@ -65,12 +71,15 @@ for REMOVE in true false; do
     for SQUASH in true false; do
         export REMOVE SQUASH
         rm -f -- "$root/stored" "$root/review-map" "$root/estimate-actions"
+        rm -f -- "$root/notes" "$root/review-note-map" "$root/writes"
         bash "$root/reviews.sh"
         jq -e --argjson r "$REMOVE" --argjson s "$SQUASH" \
             '.force_remove_source_branch==$r and .squash==$s and .description==""' "$root/stored" >/dev/null
         bash "$root/reviews.sh"
         bash "$root/reviews.sh" verify
         [[ $(<"$root/estimate-actions") == $'import\nimport' ]]
+        [[ $(<"$root/writes") == $'POST projects/77/merge_requests\nPOST projects/77/merge_requests/1/notes' ]]
+        jq -e '.=={source:1,target:456}' "$root/review-note-map" >/dev/null
         cp "$root/review-map" "$root/mapping"
         mv "$root/stored" "$root/good"
         for field in force_remove_source_branch squash; do
@@ -88,3 +97,60 @@ rm -f -- "$root/stored"
 reject_change
 [[ ! -e $root/stored ]]
 [[ $(<"$root/estimate-actions") == $'import\nimport' ]]
+
+# After restart the one non-system note must still belong to the mapped review.
+cp "$root/good" "$root/stored"
+cp "$root/review-note-map" "$root/note-mapping"
+jq '. + [{id:457,system:true}]' "$root/notes" > "$root/good-notes"
+cp "$root/good-notes" "$root/notes"
+: > "$root/writes"
+bash "$root/reviews.sh" verify
+for fault in '.[0].body="Changed"' '.[0].author.username="developer"' '.[0].id=458' \
+    '.[0].project_id=78' '.[0].noteable_type="Issue"' '.[0].noteable_id=124' '.[0].noteable_iid=2' \
+    'del(.[0])' '. + [.[0]]'; do
+    jq "$fault" "$root/good-notes" > "$root/notes"
+    if bash "$root/reviews.sh" verify >/dev/null 2>&1; then
+        echo "Accepted a changed review note during verification ($fault)" >&2
+        exit 1
+    fi
+    cmp "$root/note-mapping" "$root/review-note-map"
+done
+cp "$root/good-notes" "$root/notes"
+jq '.source=2' "$root/note-mapping" > "$root/review-note-map"
+if bash "$root/reviews.sh" verify >/dev/null 2>&1; then exit 1; fi
+[[ ! -s $root/writes && $(<"$root/estimate-actions") == $'import\nimport' ]]
+
+# A mapped retry must not replace a missing note or adopt a different target ID.
+cp "$root/note-mapping" "$root/review-note-map"
+for fault in 'del(.[0])' '.[0].id=458'; do
+    jq "$fault" "$root/good-notes" > "$root/notes"
+    if bash "$root/reviews.sh" import >/dev/null 2>&1; then exit 1; fi
+    cmp "$root/note-mapping" "$root/review-note-map"
+    [[ ! -s $root/writes ]]
+done
+
+# The POST committed but its response never reached the importer.
+rm -f -- "$root/notes" "$root/review-note-map"
+status=0
+INTERRUPT_AFTER_NOTE=1 bash "$root/reviews.sh" import || status=$?
+[[ $status == 75 && -s $root/notes && ! -e $root/review-note-map ]]
+bash "$root/reviews.sh" import
+bash "$root/reviews.sh" verify
+cmp "$root/note-mapping" "$root/review-note-map"
+[[ $(<"$root/writes") == 'POST projects/77/merge_requests/1/notes' ]]
+
+# A completed import already bound this ID. A lost map must stop retries
+# before any write, whether the target note still exists or was lost too.
+jq -n --slurpfile mr "$root/review-map" --slurpfile note "$root/review-note-map" \
+    '{version:1,review:$mr[0],note:$note[0]}' > "$root/relations.json"
+rm -f -- "$root/review-note-map"
+: > "$root/writes"
+: > "$root/estimate-actions"
+for state in missing present; do
+    if [[ $state == missing ]]; then rm -f -- "$root/notes"; else cp "$root/good-notes" "$root/notes"; fi
+    if bash "$root/reviews.sh" import >/dev/null 2>&1; then
+        echo "Rebuilt a missing map after completed import ($state note)" >&2
+        exit 1
+    fi
+    [[ ! -e $root/review-note-map && ! -s $root/writes && ! -s $root/estimate-actions ]]
+done
