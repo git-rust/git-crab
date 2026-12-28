@@ -312,7 +312,7 @@ compat.benchmark.test_stack_trace	tests/compat/benchmark/test_stack_trace.py	pr	
 compat.benchmark.samples_local	tests/compat/benchmark/samples_local.py	manual	1	benchmark-samples	temp	local,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --out <new-file>
 compat.benchmark.test_samples_local	tests/compat/benchmark/test_samples_local.py	pr	8	benchmark-samples	fixture	python	-	-
 compat.benchmark.capacity_pairs	tests/compat/benchmark/capacity_pairs.py	manual	1	benchmark-budgets	files	python	-	review --plan <plan.json> --lock <digest> --series <directory> --receipt <digest> --out <new-file>
-compat.benchmark.test_capacity_pairs	tests/compat/benchmark/test_capacity_pairs.py	pr	22	benchmark-budgets	fixture	python	-	-
+compat.benchmark.test_capacity_pairs	tests/compat/benchmark/test_capacity_pairs.py	pr	28	benchmark-budgets	fixture	python	-	-
 compat.benchmark.serial_inputs	tests/compat/benchmark/serial_inputs.py	manual	1	benchmark-budgets	files	python	-	--baseline <before> <receipt> <source> <binary> --candidate <after> <receipt> <source> <binary> --out <new-file>
 compat.benchmark.test_serial_inputs	tests/compat/benchmark/test_serial_inputs.py	pr	8	benchmark-budgets	fixture	python	-	-
 compat.benchmark.workload_profiles	tests/compat/benchmark/workload_profiles.py	manual	1	benchmark-budgets	files	git,python	-	check --profile <id> --candidate <sha> --binary-sha256 <digest> --ce <plan> <digest> --forge <plan> <digest>
@@ -322,7 +322,7 @@ compat.benchmark.test_budgets	tests/compat/benchmark/test_budgets.py	pr	11	bench
 compat.benchmark.serial_trends	tests/compat/benchmark/serial_trends.py	manual	1	benchmark-budgets	files	python	-	--help
 compat.benchmark.test_serial_trends	tests/compat/benchmark/test_serial_trends.py	pr	15	benchmark-budgets	fixture	python	-	-
 compat.benchmark.capacity_profile	tests/compat/benchmark/capacity_profile.py	manual	1	benchmark-budgets	files	python	-	--input <input.json> --report <e8-report.json> --report-sha256 <digest> --observations <capacity.json> --observations-sha256 <digest> --mode <converted-or-direct> --out <new-file>
-compat.benchmark.test_capacity_profile	tests/compat/benchmark/test_capacity_profile.py	pr	15	benchmark-budgets	fixture	python	-	-
+compat.benchmark.test_capacity_profile	tests/compat/benchmark/test_capacity_profile.py	pr	19	benchmark-budgets	fixture	python	-	-
 compat.benchmark.timed_lfs	tests/compat/benchmark/timed_lfs.py	manual	1	benchmark-budgets	temp	local,git,git-lfs,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --out <new-file>
 compat.benchmark.test_timed_lfs	tests/compat/benchmark/test_timed_lfs.py	pr	14	benchmark-budgets	fixture	python	-	-
 compat.db_swap.bench	tests/compat/db_swap/bench.py	manual	1	database-exchange	external	ce,docker,git,ssh,local	-	--out <new-directory>
@@ -361,6 +361,8 @@ compat.benchmark.reverse_inventory	tests/compat/benchmark/reverse_inventory.py	m
 compat.benchmark.test_reverse_inventory	tests/compat/benchmark/test_reverse_inventory.py	pr	12	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_readiness	tests/compat/benchmark/conversion_readiness.py	manual	1	database-exchange	files	ce-source,git,python	-	--ce-source <checkout> --candidate <sha> --binary-sha256 <digest> --d02 <reports> --receipt <digest> --preflight <report> --preflight-sha256 <digest> --controls <report> --controls-sha256 <digest>
 compat.benchmark.test_conversion_readiness	tests/compat/benchmark/test_conversion_readiness.py	pr	13	database-exchange	fixture	python	-	-
+compat.benchmark.conversion_stages	tests/compat/benchmark/conversion_stages.py	manual	1	database-exchange	files	python	-	--help
+compat.benchmark.test_conversion_stages	tests/compat/benchmark/test_conversion_stages.py	pr	17	database-exchange	fixture	python	-	-
 compat.benchmark.schema	tests/compat/benchmark/schema.py	manual	1	database-exchange	fixture	ce-source,git,local,python	-	--ce-source <checkout> --candidate <sha> --binary <binary> --binary-sha256 <digest> --out <new-directory>
 compat.benchmark.test_schema	tests/compat/benchmark/test_schema.py	pr	6	database-exchange	fixture	python	-	-
 compat.benchmark.test_schema_pg	tests/compat/benchmark/test_schema_pg.py	manual	4	database-exchange	fixture	git,postgres,python	-	-
@@ -381,7 +383,9 @@ compat.benchmark.migration_manifest	tests/compat/benchmark/migration_manifest.py
 compat.benchmark.test_migration_manifest	tests/compat/benchmark/test_migration_manifest.py	pr	15	database-exchange	fixture	git,python	-	-
 compat.benchmark.rollback	tests/compat/benchmark/rollback.py	manual	1	database-exchange	fixture	git,postgres,python	-	--synthetic
 compat.benchmark.test_rollback	tests/compat/benchmark/test_rollback.py	pr	8	database-exchange	fixture	python	-	-
-compat.benchmark.test_rollback_pg	tests/compat/benchmark/test_rollback_pg.py	manual	3	database-exchange	fixture	git,postgres,python	-	-
+compat.benchmark.test_rollback_pg	tests/compat/benchmark/test_rollback_pg.py	manual	4	database-exchange	fixture	git,postgres,python	-	-
+compat.benchmark.rollback_budgets	tests/compat/benchmark/rollback_budgets.py	manual	1	database-exchange	fixture	git,postgres,python	-	--synthetic --rpo-ns <loss> --rto-ns <recovery> --downtime-ns <outage>
+compat.benchmark.test_rollback_budgets	tests/compat/benchmark/test_rollback_budgets.py	pr	9	database-exchange	fixture	python	-	-
 compat.benchmark.snapshot	tests/compat/benchmark/snapshot.py	manual	1	database-exchange	fixture	git,postgres,python	-	--synthetic
 compat.benchmark.test_snapshot	tests/compat/benchmark/test_snapshot.py	pr	7	database-exchange	fixture	python	-	-
 compat.benchmark.test_snapshot_pg	tests/compat/benchmark/test_snapshot_pg.py	manual	3	database-exchange	fixture	git,postgres,python	-	-
