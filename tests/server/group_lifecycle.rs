@@ -419,3 +419,149 @@ fn expiry_rechecks_marking_owner_after_restart() {
     assert_eq!(status(&format!("{groups}/{}", child["id"])), 404);
     assert_eq!(status(&format!("/api/v4/projects/{}", project["id"])), 404);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_runner_settings_persist_and_follow_group_policy() {
+    const FIELD: &str = "shared_runners_enabled";
+    const GROUP: &str = "shared_runners_setting";
+    const PROJECTS: &str = "/api/v4/projects";
+    let root = tempfile::tempdir().expect("project runner directory");
+    let db = Postgres::start(root.path());
+    let (app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let developer = GitAccount::create(&db, root.path(), &base, "peer");
+    let api = Api::new(&base, &owner);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Runner", "path":"runner-demo","visibility":"private"}),
+    );
+    let top = format!("/api/v4/groups/{}", group["id"]);
+    let child = api.post(
+        "/api/v4/groups",
+        json!({"name":"Child","path":"child","parent_id":group["id"]}),
+    );
+    let project = api.post(
+        PROJECTS,
+        json!({
+            "name":"sample", "path":"sample","namespace_id":group["id"],"description":"QA fixture",
+            "visibility":"private","default_branch":"main", "initialize_with_readme":false,
+            "auto_devops_enabled":false,"builds_access_level":"disabled"
+        }),
+    );
+    assert_eq!(project[FIELD], true);
+    assert_eq!(project["jobs_enabled"], false);
+    let path = format!("{PROJECTS}/{}", project["id"]);
+    let by_name = format!("{PROJECTS}/runner-demo%2Fsample");
+    let detail = api.get(&by_name);
+    assert_eq!(detail["id"], project["id"]);
+    assert_eq!(detail[FIELD], true);
+    let nested = api.post(
+        PROJECTS,
+        json!({"name":"nested","namespace_id":child["id"],(FIELD):false}),
+    );
+    assert_eq!(nested[FIELD], false);
+    let sub = format!("{PROJECTS}/{}", nested["id"]);
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    let api = Api::new(&base, &owner);
+    assert_eq!(api.get(&by_name)[FIELD], true);
+    assert_eq!(api.get(&sub)[FIELD], false);
+
+    let peer = Api::new(&base, &developer);
+    api.post(
+        &format!("{top}/members"),
+        json!({"user_id":peer.get("/api/v4/user")["id"],"access_level":30}),
+    );
+    peer.expect("PUT", &path, Some(json!({(FIELD):false})), 403);
+    assert_eq!(api.get(&path)[FIELD], true);
+    assert_eq!(api.put(&sub, json!({(FIELD):true}))[FIELD], true);
+    assert_eq!(api.get(&sub)[FIELD], true);
+    let soft = json!({(GROUP):"disabled_and_overridable"});
+    let saved = api.get(&path)["updated_at"].clone();
+    assert!(saved.is_string());
+    api.put(&top, soft.clone());
+    assert_eq!(api.get(&path)["updated_at"], saved);
+    assert_eq!(api.get(&path)[FIELD], false);
+    assert_eq!(api.get(&sub)[FIELD], false);
+    let late = api.post(PROJECTS, json!({"name":"late","namespace_id":group["id"]}));
+    assert_eq!(late[FIELD], false);
+    let explicit = api.post(
+        PROJECTS,
+        json!({"name":"explicit","namespace_id":group["id"],(FIELD):true}),
+    );
+    assert_eq!(explicit[FIELD], true);
+    let explicit_path = format!("{PROJECTS}/{}", explicit["id"]);
+    api.put(&top, soft);
+    assert_eq!(api.get(&explicit_path)[FIELD], true);
+    api.put(&top, json!({(GROUP):"disabled_and_unoverridable"}));
+    assert_eq!(api.get(&explicit_path)[FIELD], false);
+    let denied = json!({"name":"denied","namespace_id":group["id"],(FIELD):true});
+    for error in [
+        api.expect("POST", PROJECTS, Some(denied), 400),
+        api.expect(
+            "PUT",
+            &path,
+            Some(json!({(FIELD):true,"description":"changed"})),
+            400,
+        ),
+    ] {
+        let body: Value = serde_json::from_str(&error).expect("project validation error");
+        assert_eq!(
+            body["message"][FIELD],
+            json!(["cannot be enabled because parent group does not allow it"])
+        );
+    }
+    let unchanged = api.get(&path);
+    assert_eq!(unchanged[FIELD], false);
+    assert_eq!(unchanged["description"], "QA fixture");
+    assert_eq!(
+        api.post(
+            PROJECTS,
+            json!({"name":"denied","namespace_id":group["id"]})
+        )[FIELD],
+        false
+    );
+    api.put(&top, json!({(GROUP):"enabled"}));
+    assert_eq!(api.get(&sub)[FIELD], true);
+    for _ in 0..2 {
+        assert_eq!(api.put(&path, json!({(FIELD):false}))[FIELD], false);
+    }
+    assert_eq!(
+        api.put(&path, json!({"description":"updated"}))[FIELD],
+        false
+    );
+    api.put(&top, json!({(GROUP):"enabled"}));
+    assert_eq!(api.get(&path)[FIELD], true);
+
+    let source = api.post(
+        PROJECTS,
+        json!({
+            "name":"origin","visibility":"public","initialize_with_readme":true,(FIELD):false
+        }),
+    );
+    let origin = format!("{PROJECTS}/{}", source["id"]);
+    let (status, body) = request(&base, &origin, &[]);
+    assert_eq!(status, 200);
+    let public: Value = serde_json::from_str(&body).expect("anonymous project details");
+    assert!(public.get(FIELD).is_none());
+    let fork = peer.post(
+        &format!("{origin}/fork"),
+        json!({"name":"copy","path":"copy"}),
+    );
+    assert_eq!(fork[FIELD], false);
+    assert_eq!(
+        peer.get(&format!("{PROJECTS}/{}", fork["id"]))[FIELD],
+        false
+    );
+
+    let personal = api.post(PROJECTS, json!({"name":"moved", "visibility":"private"}));
+    let moved = format!("{PROJECTS}/{}", personal["id"]);
+    assert_eq!(personal[FIELD], true);
+    api.put(&top, json!({(GROUP):"disabled_and_unoverridable"}));
+    api.put(
+        &format!("{moved}/transfer"),
+        json!({"namespace":"runner-demo"}),
+    );
+    assert_eq!(api.get(&moved)[FIELD], false);
+}

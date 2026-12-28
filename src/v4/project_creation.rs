@@ -2,6 +2,7 @@ use super::{
     bad_request,
     ci_visibility::{self, Level},
     find,
+    groups::shared_runners,
     input::NestedInput,
 };
 use crate::{
@@ -41,6 +42,14 @@ impl From<WebError> for WriteError {
             WebError(StatusCode::BAD_REQUEST, "Namespace is not valid")
         ) {
             return Self::Validation(json!({"message":{"namespace":["is not valid"]}}));
+        }
+        if matches!(
+            error,
+            WebError(StatusCode::BAD_REQUEST, shared_runners::PROJECT_DENIED)
+        ) {
+            return Self::Validation(
+                json!({"message":{"shared_runners_enabled":[shared_runners::PROJECT_DENIED]}}),
+            );
         }
         Self::Setting(error.into())
     }
@@ -143,6 +152,8 @@ pub(super) struct Input {
     snippets_access_level: Option<super::wiki::Level>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     lfs_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    shared_runners_enabled: Option<bool>,
     packages_enabled: Option<bool>,
     #[serde(default, deserialize_with = "super::present")]
     public_jobs: Option<Option<Value>>,
@@ -323,6 +334,7 @@ pub(super) async fn create(
         )
         .unwrap_or_default(),
         lfs_enabled: input.lfs_enabled,
+        shared_runners_enabled: input.shared_runners_enabled,
         packages_enabled: input.packages_enabled.unwrap_or(true),
         package_registry_level,
         path,
@@ -418,6 +430,8 @@ pub(super) struct MergeSettings {
     snippets_access_level: Option<super::wiki::Level>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     lfs_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    shared_runners_enabled: Option<bool>,
     packages_enabled: Option<bool>,
     #[serde(default, deserialize_with = "super::present")]
     public_jobs: Option<Option<Value>>,
@@ -486,6 +500,7 @@ pub(super) async fn change(
         }
         Err(error)
             if (issues_level.is_some()
+                || input.shared_runners_enabled.is_some()
                 || changing_ci_visibility
                 || changing_mr_access
                 || changing_repo_access
@@ -580,6 +595,7 @@ pub(super) async fn change(
         && snippets_level.is_none()
         && input.cicd_catalog_enabled.is_none()
         && input.lfs_enabled.is_none()
+        && input.shared_runners_enabled.is_none()
         && input.packages_enabled.is_none()
         && input.package_registry_access_level.is_none()
         && input.pages_access_level.is_none()
@@ -714,7 +730,8 @@ pub(super) async fn change(
         ci_forward_deployment_enabled=coalesce($24,ci_forward_deployment_enabled),
         ci_forward_deployment_rollback_allowed=coalesce($25,ci_forward_deployment_rollback_allowed),
         description=coalesce($26,description),description_is_null=coalesce($27,description_is_null),pages_access_level=coalesce($28,pages_access_level),
-        issues_access_level=coalesce($29,issues_access_level),lfs_enabled=coalesce($30,lfs_enabled)
+        issues_access_level=coalesce($29,issues_access_level),lfs_enabled=coalesce($30,lfs_enabled),
+        shared_runners_enabled=coalesce($31,shared_runners_enabled)
         WHERE id=$1 AND EXISTS(
         SELECT FROM project_access a WHERE a.id=$1 AND a.actor=$4 AND a.role IN ('owner','maintainer')
         AND ($7 IS NULL OR $7=pipeline_variable_role OR a.role='owner' OR pipeline_variable_role IN ('developer','maintainer'))
@@ -727,11 +744,14 @@ pub(super) async fn change(
         .bind(input.ci_allow_fork_pipelines_to_run_in_parent_project).bind(input.keep_latest_artifact)
         .bind(branch_change.as_ref().map(|(branch, _, _)| branch))
         .bind(input.ci_forward_deployment_enabled).bind(input.ci_forward_deployment_rollback_allowed)
-        .bind(description).bind(description_is_null).bind(input.pages_access_level).bind(issues_level).bind(input.lfs_enabled)
+        .bind(description).bind(description_is_null).bind(input.pages_access_level).bind(issues_level).bind(input.lfs_enabled).bind(input.shared_runners_enabled)
         .fetch_optional(&mut *tx).await.map_err(internal)?;
     let Some((description, repository, builds, merge_requests)) = updated else {
         return Err(super::issues::forbidden().into());
     };
+    if input.shared_runners_enabled == Some(true) {
+        shared_runners::validate_project_enable(&mut tx, project.id).await?;
+    }
     if changing_repo_access || changing_ci_visibility || changing_mr_access {
         // The update locks the row and returns the final levels, including defaults
         // applied by the legacy CI settings path. A conflict rolls back the transaction.

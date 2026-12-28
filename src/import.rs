@@ -620,8 +620,8 @@ async fn execute(db: &PgPool, options: RepositoryOptions) -> Result<Vec<u8>> {
         let mut tx = db.begin().await?;
         check_owner(&mut tx, owner).await?;
         sqlx::query(
-            "INSERT INTO projects (id,owner,name,default_branch,import_digest)
-                     VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner,name) DO NOTHING",
+            "INSERT INTO projects (id,owner,name,default_branch,import_digest,shared_runners_enabled)
+                     VALUES ($1,$2,$3,$4,$5,(SELECT shared_runners_enabled FROM namespaces WHERE full_path=$2)) ON CONFLICT (owner,name) DO NOTHING",
         )
         .bind(Uuid::new_v4())
         .bind(owner)

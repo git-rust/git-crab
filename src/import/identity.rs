@@ -74,8 +74,9 @@ impl Identity {
         } else {
             let target = Uuid::new_v4();
             sqlx::query(
-                "INSERT INTO projects (id,owner,name,default_branch,import_digest,api_id)
-                 OVERRIDING SYSTEM VALUE VALUES ($1,$2,$3,$4,$5,$6)",
+                "INSERT INTO projects (id,owner,name,default_branch,import_digest,api_id,shared_runners_enabled)
+                 OVERRIDING SYSTEM VALUE VALUES ($1,$2,$3,$4,$5,$6,
+                    (SELECT shared_runners_enabled FROM namespaces WHERE full_path=$2))",
             )
             .bind(target)
             .bind(owner)

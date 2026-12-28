@@ -2,7 +2,7 @@ mod archive;
 mod lifecycle;
 pub(crate) mod mfa;
 mod settings;
-mod shared_runners;
+pub(crate) mod shared_runners;
 mod shares;
 mod transfer;
 use super::{Pagination, Project, VISIBLE_PROJECTS, bad_request, issues, project_page_sql};

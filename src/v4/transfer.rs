@@ -265,12 +265,18 @@ pub(super) async fn transfer(
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
-    sqlx::query("UPDATE projects SET owner=$2 WHERE id=$1")
-        .bind(project)
-        .bind(&path)
-        .execute(&mut *tx)
-        .await
-        .map_err(groups::route_error)?;
+    sqlx::query(
+        "UPDATE projects p SET owner=$2,
+            shared_runners_enabled=p.shared_runners_enabled AND
+                (n.shared_runners_enabled OR n.allow_descendants_override_disabled_shared_runners)
+         FROM namespaces n WHERE p.id=$1 AND n.id=$3",
+    )
+    .bind(project)
+    .bind(&path)
+    .bind(destination)
+    .execute(&mut *tx)
+    .await
+    .map_err(groups::route_error)?;
     clear_inaccessible_assignments(&mut tx, project).await?;
     let result: Project = sqlx::query_as(&format!(
         "SELECT {PROJECT_FIELDS} {PROJECT_FROM} WHERE p.id=$1 AND p.actor=$2"

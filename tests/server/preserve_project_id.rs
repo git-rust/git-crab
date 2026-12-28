@@ -123,7 +123,7 @@ fn offline_ce_project_import_preserves_id_and_advances_allocator() {
 
     let earlier_pin = plan(import("earlier", "ce", "40").arg("--dry-run"));
     checked(import("earlier", "ce", "40").args(["--expect-snapshot", &earlier_pin]));
-    let (_app, base) = serve(db.forge(), root.path());
+    let (app, base) = serve(db.forge(), root.path());
     let (status, data) = request(&base, "/api/v4/projects/42", &["--header", &auth]);
     assert_eq!(status, 200, "{data}");
     assert_eq!(
@@ -147,4 +147,63 @@ fn offline_ce_project_import_preserves_id_and_advances_allocator() {
     );
     assert_eq!(status, 201, "{data}");
     assert_eq!(serde_json::from_str::<Value>(&data).unwrap()["id"], 43);
+
+    let (status, _) = request(
+        &base,
+        "/api/v4/groups",
+        &[
+            "--header",
+            &auth,
+            "--json",
+            r#"{"name":"Locked","path":"locked"}"#,
+        ],
+    );
+    assert_eq!(status, 201);
+    let (status, _) = request(
+        &base,
+        "/api/v4/groups/locked",
+        &[
+            "--header",
+            &auth,
+            "-X",
+            "PUT",
+            "--json",
+            r#"{"shared_runners_setting":"disabled_and_unoverridable"}"#,
+        ],
+    );
+    assert_eq!(status, 200);
+    drop(app);
+    for name in ["ordinary", "preserved"] {
+        let group_import = || {
+            let mut command = db.forge();
+            command
+                .args(["import-repository", "--owner", "locked", "--name", name])
+                .arg("--repos")
+                .arg(&repos)
+                .arg("--source")
+                .arg(&bundle);
+            if name == "preserved" {
+                command.args([
+                    "--preserve-source-instance",
+                    "ce",
+                    "--preserve-source-project-id",
+                    "62",
+                ]);
+            }
+            command
+        };
+        let snapshot = plan(group_import().arg("--dry-run"));
+        checked(group_import().args(["--expect-snapshot", &snapshot]));
+    }
+    let (_app, base) = serve(db.forge(), root.path());
+    for name in ["ordinary", "preserved"] {
+        let (status, body) = request(
+            &base,
+            &format!("/api/v4/projects/locked%2F{name}"),
+            &["--header", &auth],
+        );
+        assert_eq!(status, 200);
+        let row: Value = serde_json::from_str(&body).expect("imported project");
+        assert_eq!(row["shared_runners_enabled"], false);
+    }
 }
