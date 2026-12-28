@@ -15,7 +15,7 @@ dbg_macro = "deny"
 [package]
 name = "forge-server"
 default-run = "forge-server"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition = "2024"
 publish = false
 description = "GitCrab, a self-hosted Git server"
