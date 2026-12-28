@@ -214,6 +214,18 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
     let main = get(&base, &format!("{repo}/branches/main"), &reader);
     assert_eq!(main["default"], true);
     assert_eq!(main["merged"], false);
+    let merge_base = format!("{repo}/merge_base?refs%5B%5D=main");
+    assert_eq!(
+        get(&base, &format!("{merge_base}&refs%5B%5D=topic"), &reader)["id"],
+        head
+    );
+    assert_eq!(request(&base, &merge_base, &outsider_auth).0, 404);
+    let (status, body) = request(&base, &merge_base, &reader_auth);
+    assert_eq!(status, 400);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["message"],
+        "Provide at least 2 refs"
+    );
     for (name, target, message) in [
         ("v1", &annotated, json!("Release")),
         ("light", &head, json!("")),
