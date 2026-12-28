@@ -103,6 +103,10 @@ inventory has no unclassified rows. All 2,339 still need a disposition. To
 use additional reviews, merge fields for each key into a single object in a
 private copy.
 
+To combine a verified local REST queue with the repository contracts, follow
+the [T02 review procedure](rest_review.md). It requires an explicit choice
+for each displaced case and leaves the original inventory unchanged.
+
 ## Review a discovery
 
 Pass a private UTF-8 JSON Lines file with `--reviews`. One object may update each key. The following lines illustrate alternatives for different rows. Replace the sample scenario, reason and review reference with verified ones before use.
