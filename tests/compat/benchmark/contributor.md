@@ -68,7 +68,7 @@ Exit 0 requires the complete selected local trace. Exit 1 indicates an
 observed difference. Exit 2 marks a blocked run or a lab failure. Omitting
 `--lfs` leaves attachment coverage open.
 
-## Remaining work
+## Remaining work for the base command
 
 Paired CE, direct and converted exchanges, rollback, UI and GraphQL, CI and
 runner behavior, publication, deployment, release, webhook and mail, the
@@ -76,3 +76,54 @@ namespace-transfer journey, independent workload baselines, performance and
 full key reconciliation remain open. The LFS option tests a local Developer
 upload and owner readback. The isolated T05 role matrix and restored stores
 still require dedicated runs.
+
+## Extend the same graph with a package and a release
+
+[contributor_publish.py](contributor_publish.py) observes the four verified
+checkpoints of the original journey. Run each command below in a fresh lab
+with the same inputs and `args` array as above. The driver creates all records
+through local APIs. A deployment record describes a synthetic result only.
+The driver keeps CI disabled, starts no runner and executes no deployment.
+
+```bash
+publish=tests/compat/benchmark/contributor_publish.py
+python3 -B "$publish" "${args[@]}" --out "$work/publication.json"
+rc=0
+python3 -B "$publish" "${args[@]}" --fault wrong-asset \
+    --out "$work/wrong-asset.json" || rc=$?
+test "$rc" = 1
+python3 -B - "$work/wrong-asset.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as source:
+    report = json.load(source)
+if report.get("failure") != {"owner": "W09", "step": "release_to_package"}:
+    raise SystemExit("unexpected publication failure")
+PY
+```
+
+* W08 publishes two files as the Developer, one recovered from the fresh merge
+  clone and the other from the original base commit. With `--lfs` the first
+  file is the fully materialized attachment. Without it, the driver publishes
+  the merged guide. The owner checks immutable file IDs, sizes, checksums and
+  bytes by package name and file ID.
+* W09 creates a lightweight tag at the merge SHA and a release with a package
+  link. It checks the release, tag and asset through separate API reads. The
+  download target must be one of the two owned URLs. The driver reads the
+  fixed local path corresponding to that URL and compares the bytes. It never
+  follows a server-provided URL or redirect.
+* W09 creates an environment and a manual deployment record referring to that
+  tag and commit. The environment's last deployment must have the same ID,
+  SHA and ref. The record must have no job. Each later clone must contain the
+  tag at the exact merge commit.
+* Immediately after role removal and again after restart the former Developer
+  must be denied a package write and release read. The owner then rechecks both
+  files and the full release graph. The negative control deliberately links
+  the release to the valid baseline file. The API can return success throughout
+  that slice while the handoff still fails.
+
+The publication extension records 50 additional REST operations in
+`publication.steps`, route keys in `publication.requested_routes` and per-slice
+digests in `publication.linked_sha256`. The base evidence stays separate. The
+report references five pinned CE request specs. It grants no additional
+compatibility votes. Other package formats, release policies, actual deployment
+behavior, paired restoration and the remaining base work stay open.
