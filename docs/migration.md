@@ -679,6 +679,8 @@ Add `--projects` with the mapping you used for fork merge requests. Read `reconc
 | `absent` | No import receipt. Check the reason before retrying |
 | `skipped`, `unsupported` | The importer left the record out for the stated reason |
 
+For a `source_unreadable` problem, `unmapped_user` means a required actor in the issue or merge request file has no entry in `users.tsv`. For a manual merge request closure, `missing_manual_closure_event` means the closing actor is present in metrics but the event is missing. `ambiguous_manual_closure` means the history supplied multiple events where one was required. The private `--details` file contains the parser message and the affected user or merge request ID. The audit still fails for the entire unreadable file.
+
 For an absent merge request, `no_import_receipt` means the audit found no record of the import. Check these source problems before retrying.
 
 | Reason | What to check |
