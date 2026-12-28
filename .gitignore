@@ -10,3 +10,4 @@ forge-local-ca.crt
 /docs/quality/
 /test-results/
 /playwright-report/
+/audit_reports/
