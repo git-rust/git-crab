@@ -176,6 +176,13 @@ fn registry_start_skew() -> Result<Value> {
     Ok(percentiles(&mut skew))
 }
 
+pub(super) fn windows_match(ce: &Value, forge: &Value) -> bool {
+    matches!(
+        (ce["elapsed_ms"].as_u64(), forge["elapsed_ms"].as_u64()),
+        (Some(a), Some(b)) if a.min(b) >= 60_000 && a.abs_diff(b) < 100
+    )
+}
+
 pub fn report() -> Result<()> {
     env::set_current_dir(std::path::Path::new(&env::var("E7_RUN")?).join("results"))?;
     let mut state = json!({});
@@ -201,11 +208,7 @@ pub fn report() -> Result<()> {
     for window in ["idle", "load"] {
         let ce = json_file(&format!("ce-{window}"))?;
         let forge = json_file(&format!("forge-{window}"))?;
-        let duration = number(&ce, "elapsed_ms")?;
-        ensure!(
-            duration >= 60000. && (duration - number(&forge, "elapsed_ms")?).abs() < 100.,
-            "mismatched {window} windows"
-        );
+        ensure!(windows_match(&ce, &forge), "mismatched {window} windows");
         for key in ["cpu_ms", "peak_pss_bytes", "mean_pss_bytes"] {
             if number(&forge["total"], key)? > number(&ce["total"], key)? {
                 misses.push(format!("{window}.{key}"))
@@ -223,6 +226,15 @@ pub fn report() -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&report)?);
     ensure!(misses.is_empty(), "budget missed: {misses:?}");
     Ok(())
+}
+
+#[test]
+fn both_process_windows_must_reach_sixty_seconds() {
+    let row = |ms: u64| json!({"elapsed_ms":ms});
+    assert!(windows_match(&row(60_000), &row(60_099)));
+    assert!(!windows_match(&row(60_000), &row(60_100)));
+    assert!(!windows_match(&row(59_999), &row(60_000)));
+    assert!(!windows_match(&row(60_000), &row(59_999)));
 }
 
 #[test]

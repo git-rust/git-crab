@@ -91,16 +91,49 @@ fn registry_skew(raw: &Value) -> Result<Value> {
     Ok(e7::percentiles(&mut skew))
 }
 
+// The last snapshot follows a separate barrier. Only the preceding polls
+// must cover every full second, with an optional poll in the partial second.
+fn check_polls(row: &Value, window: &str, side: &str) -> Result<()> {
+    let periodic = row["periodic_ms"].as_u64().unwrap_or(0);
+    ensure!(
+        periodic > 0 && row["elapsed_ms"].as_u64().is_some_and(|end| periodic < end),
+        "{window}.{side} invalid periodic_ms"
+    );
+    ensure!(
+        window != "idle" || periodic >= 60_000,
+        "{window}.{side} process polling shorter than 60 seconds"
+    );
+    let offsets = row["periodic_offsets_ms"]
+        .as_array()
+        .filter(|items| !items.is_empty())
+        .with_context(|| format!("{window}.{side} missing or invalid periodic_offsets_ms"))?;
+    let polls = offsets.len() as u64;
+    ensure!(
+        row["samples"].as_u64() == Some(polls + 1),
+        "{window}.{side} sample count disagrees with periodic_offsets_ms"
+    );
+    ensure!(
+        polls >= periodic / 1000,
+        "{window}.{side} missing process sampling slots"
+    );
+    for (slot, offset) in offsets.iter().enumerate() {
+        ensure!(
+            offset
+                .as_u64()
+                .is_some_and(|ms| ms <= periodic && ms / 1000 == slot as u64),
+            "{window}.{side} invalid process sampling slot {slot}"
+        );
+    }
+    Ok(())
+}
+
 fn resources(data: &mut Value) -> Result<Vec<String>> {
     ensure!(data.is_object(), "missing resource windows");
     let mut misses = vec![];
     for window in WINDOWS {
         let pair = &mut data[window];
-        let elapsed = e7::number(&pair["ce"], "elapsed_ms")?;
         ensure!(
-            elapsed >= 60_000.
-                && e7::number(&pair["forge"], "elapsed_ms")? >= 60_000.
-                && (elapsed - e7::number(&pair["forge"], "elapsed_ms")?).abs() < 100.,
+            e7::windows_match(&pair["ce"], &pair["forge"]),
             "{window} has inconsistent measurement windows"
         );
         for side in SIDES {
@@ -119,11 +152,11 @@ fn resources(data: &mut Value) -> Result<Vec<String>> {
             } else {
                 &["forge", "postgres", "runner", "proxy", "registry"]
             };
+            check_polls(row, window, side)?;
             ensure!(
-                row["samples"].as_u64().unwrap_or(0) >= 2
-                    && services.iter().all(|&s| RESOURCES
-                        .iter()
-                        .all(|&key| row["services"][s][key].is_u64())),
+                services.iter().all(|&s| RESOURCES
+                    .iter()
+                    .all(|&key| row["services"][s][key].is_u64())),
                 "{window}.{side} incomplete service sampling"
             );
             let total = &mut row["total"];
@@ -1233,6 +1266,7 @@ mod tests {
             serde_json::from_str(include_str!("../tools/e8/coverage.json")).unwrap();
         let mut r = json!({});
         let counters: Value = RESOURCES.into_iter().map(|key| (key, json!(10))).collect();
+        let offsets: Vec<_> = (0..60).map(|slot| slot * 1000).collect();
         for window in WINDOWS {
             for (side, services) in [
                 (
@@ -1253,7 +1287,10 @@ mod tests {
                 ),
             ] {
                 let sample = &mut r["resources"][window][side];
-                *sample = json!({"samples":60,"elapsed_ms":60_000,"total":counters});
+                *sample = json!({
+                    "samples":61,"elapsed_ms":60_100,"periodic_ms":60_000,
+                    "periodic_offsets_ms":offsets,"total":counters
+                });
                 for &name in services {
                     sample["services"][name] = counters.clone();
                 }
@@ -1610,6 +1647,64 @@ mod tests {
                 > 0.
         );
         assert_eq!(result["baseline_delta"]["ce"]["ci.queue"]["p95_ms"], 0.);
+    }
+
+    #[test]
+    fn one_missing_process_poll_invalidates_the_round() {
+        let mut data = fixture()["rounds"]["A"]["resources"].clone();
+        // One sampler observed a partial second. Neither polled during the barrier.
+        for side in SIDES {
+            data["load"][side]["elapsed_ms"] = json!(62_100);
+            data["load"][side]["periodic_ms"] = json!(60_025);
+        }
+        let last = &mut data["load"]["forge"];
+        let offsets = last["periodic_offsets_ms"].as_array_mut().unwrap();
+        offsets.push(json!(60_022));
+        last["samples"] = json!(62);
+        assert!(resources(&mut data).unwrap().is_empty());
+
+        for window in WINDOWS {
+            for side in SIDES {
+                let mut bad = data.clone();
+                let row = &mut bad[window][side];
+                let offsets = row["periodic_offsets_ms"].as_array_mut().unwrap();
+                offsets.remove(10);
+                let count = offsets.len() + 1;
+                row["samples"] = json!(count);
+                assert!(resources(&mut bad).is_err(), "{window}.{side}");
+            }
+        }
+        // A gap at the end has no later entry whose index would reveal it.
+        let mut truncated = data["idle"]["ce"].clone();
+        truncated["periodic_offsets_ms"]
+            .as_array_mut()
+            .unwrap()
+            .pop()
+            .unwrap();
+        truncated["samples"] = json!(60);
+        assert!(check_polls(&truncated, "idle", "ce").is_err());
+
+        let idle = &mut data["idle"]["ce"];
+        idle["periodic_ms"] = json!(59_999);
+        assert!(check_polls(idle, "idle", "ce").is_err());
+        assert!(check_polls(idle, "load", "ce").is_ok());
+        idle["periodic_offsets_ms"] = Value::Null;
+        assert!(check_polls(idle, "load", "ce").is_err());
+    }
+
+    #[test]
+    fn invalid_poll_fails_the_budget_without_a_threshold_miss() {
+        let mut input = fixture();
+        let row = &mut input["rounds"]["B"]["resources"]["idle"]["forge"];
+        row["periodic_offsets_ms"][7] = json!(8_000);
+        let report = evaluate(&input);
+        assert_eq!(report["budgets"]["A"]["passed"], true);
+        assert_eq!(report["budgets"]["B"]["passed"], false);
+        assert_eq!(report["budgets"]["B"]["misses"], json!([]));
+        let failures = report["failures"].as_array().unwrap();
+        assert!(failures.contains(&json!(
+            "B: incomplete measurements: idle.forge invalid process sampling slot 7"
+        )));
     }
 
     #[test]
