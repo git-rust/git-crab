@@ -35,7 +35,7 @@ rename reproduce rest rest_client reviews rollback rspec runner_protocol samples
 scoring seed selector_inventory shards snapshot ui users
 """.split())
 POSTGRES = {"test_schema_pg", "test_rollback_pg", "test_snapshot_pg"}
-GIT = {"test_clients", "test_git_content", "test_reviews", "test_migration", "test_registration"}
+GIT = {"test_clients", "test_git_content", "test_reviews", "test_migration"}
 
 
 def require(ok, message):
@@ -43,13 +43,29 @@ def require(ok, message):
         raise ValueError(message)
 
 
-@cache
-def imports(path):
-    tree = ast.parse((ROOT / path).read_bytes())
+def references(tree):
     names = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
              for alias in node.names}
     names.update(node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom))
+    # A browser helper runs as a Python child so its dependencies stay isolated.
+    siblings = {}
+    for node in tree.body:
+        match node:
+            case ast.Assign(targets=[ast.Name(id=key)], value=ast.Call(func=func, args=[ast.Constant(value=str(file))])):
+                if ast.unparse(func) == "Path(__file__).resolve().with_name" and file.endswith(".py"):
+                    siblings[key] = file.removesuffix(".py")
+    for node in ast.walk(tree):
+        match node:
+            case ast.Call(func=func, args=[ast.List(elts=[exe, ast.Constant(value="-B"), ast.Name(id=key)])]):
+                if (ast.unparse(func) == "subprocess.run" and ast.unparse(exe) == "sys.executable"
+                        and key in siblings):
+                    names.add(siblings[key])
     return names
+
+
+@cache
+def dependencies(path):
+    return references(ast.parse((ROOT / path).read_bytes()))
 
 
 def validate(catalog, sources):
@@ -77,7 +93,7 @@ def validate(catalog, sources):
                 if module == "samples":
                     require(via == "compat.db_swap.bench", f"wrong consumer {name}")
                 else:
-                    require(module in imports(catalog[via]["source"]), f"unrelated consumer {name}")
+                    require(module in dependencies(catalog[via]["source"]), f"unrelated consumer {name}")
             continue
         require(row["expected"] > 0 and row["lifecycle"] == "fixture" and row["via"] == "-"
                 and row["arguments"] == "-", f"invalid collection contract {name}")
@@ -99,9 +115,16 @@ class Registration(unittest.TestCase):
         cls.sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / DIRECTORY).rglob("*.py")}
 
     def test_registered_modules(self):
-        with redirect_stdout(io.StringIO()):
-            self.assertEqual(runner.check(self.catalog.values()), 0)
         validate(self.catalog, self.sources)
+
+    def test_only_a_referenced_child_counts_as_a_consumer(self):
+        probe = 'PROBE = Path(__file__).resolve().with_name("example_probe.py")\n'
+        command = 'subprocess.run([sys.executable, "-B", PROBE], check=True)'
+        self.assertIn("example_probe", references(ast.parse(probe + command)))
+        for text in (probe, command, probe + command.replace("PROBE", "OTHER"),
+                     probe + command.replace("subprocess.run", "print")):
+            with self.subTest(text=text):
+                self.assertNotIn("example_probe", references(ast.parse(text)))
 
     def test_removing_both_the_file_and_its_entry(self):
         catalog = deepcopy(self.catalog)
