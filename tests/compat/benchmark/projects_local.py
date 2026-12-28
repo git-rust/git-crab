@@ -13,7 +13,6 @@ import tempfile
 
 import ce_sources as ce
 import ledger
-from ledger import require
 import projects as p
 import rest
 import rest_client as client
@@ -22,7 +21,7 @@ import rest_local as local
 
 def exchange(origin, tokens):
     def send(role, method, path, data):
-        require(
+        ledger.require(
             role in tokens
             and method in ("GET", "POST", "PUT")
             and path.startswith("/api/v4/")
@@ -31,10 +30,12 @@ def exchange(origin, tokens):
             "unexpected W02 call",
         )
         if method != "PUT":
-            require((method == "GET") == (data is None), "wrong request body")
+            ledger.require((method == "GET") == (data is None), "wrong request body")
             return client.exchange(origin, tokens[role], path, data)
-        require(tokens[role] and data, "missing PUT body or actor")
-        conn = http.client.HTTPConnection("127.0.0.1", client.endpoint(origin), timeout=12)
+        ledger.require(tokens[role] and data, "missing PUT body or actor")
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", client.endpoint(origin), timeout=12
+        )
         try:
             conn.request(
                 "PUT",
@@ -48,7 +49,7 @@ def exchange(origin, tokens):
             )
             response = conn.getresponse()
             raw = response.read(client.BOUND + 1)
-            require(len(raw) <= client.BOUND, "oversized body")
+            ledger.require(len(raw) <= client.BOUND, "oversized body")
             try:
                 body = ledger.decode(raw)
             except ValueError:
@@ -67,7 +68,7 @@ def exchange(origin, tokens):
 
 def register(repo, directory):
     scope = ledger.decode(ledger.read_file(directory, "scope.lock.json"))
-    require(
+    ledger.require(
         scope["ce_sha"] == ce.PIN
         and scope["ce_version"] == ce.VERSION
         and type(scope["format_version"]) is int
@@ -81,16 +82,16 @@ def register(repo, directory):
     rules = {}
     for rule, (path, line, token) in p.RULES.items():
         raw = rest.git_blob(repo, ce.PIN, path)
-        require(token in raw.decode().splitlines()[line - 1], "changed CE spec")
+        ledger.require(token in raw.decode().splitlines()[line - 1], "changed CE spec")
         rules[rule] = dict(path=path, line=line, blob=tree[path])
     capture = (ledger.ROOT / rest.CAPTURE).read_bytes()
-    require(ledger.digest(capture) == rest.CAPTURE_SHA, "changed REST fixture")
+    ledger.require(ledger.digest(capture) == rest.CAPTURE_SHA, "changed REST fixture")
     routes = {" ".join(pair) for pair in ledger.decode(capture)["routes"]}
     ids = {}
     counts = Counter()
     checksum = hashlib.sha256()
     path = directory / "inventory.jsonl"
-    require(path.is_file() and not path.is_symlink(), "missing scope")
+    ledger.require(path.is_file() and not path.is_symlink(), "missing scope")
     with path.open("rb") as stream:
         for raw in stream:
             checksum.update(raw)
@@ -101,9 +102,9 @@ def register(repo, directory):
                 continue
             key = row["id"]
             group = ids.setdefault(kind, {})
-            require(key not in group, "duplicate W02 identity")
+            ledger.require(key not in group, "duplicate W02 identity")
             if kind == "rest":
-                require(
+                ledger.require(
                     key in routes
                     and row["suite"] == "T02"
                     and row["disposition"] == "required"
@@ -111,7 +112,7 @@ def register(repo, directory):
                     "invalid W02 REST binding",
                 )
             group[key] = row["required_legs"]
-    require(
+    ledger.require(
         dict(counts) == scope["counts"]
         and checksum.hexdigest() == scope["plan_sha256"]
         and p.ROUTES <= ids["rest"].keys(),
@@ -132,9 +133,15 @@ def binary_digest(binary):
 
 
 def run(output, binary):
-    env = {k: os.environ[k] for k in ("PATH", "PGSHAREDIR", "LD_LIBRARY_PATH") if k in os.environ}
-    pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
-    require(pg.startswith("17."), "PostgreSQL 17 required")
+    env = {
+        k: os.environ[k]
+        for k in ("PATH", "PGSHAREDIR", "LD_LIBRARY_PATH")
+        if k in os.environ
+    }
+    pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[
+        2
+    ]
+    ledger.require(pg.startswith("17."), "PostgreSQL 17 required")
     output.update(stage="postgres", postgres=pg)
     with tempfile.TemporaryDirectory(prefix="w02-") as work, chdir(work):
         root = Path(work)
@@ -151,7 +158,9 @@ def run(output, binary):
             env["DATABASE_URL"] = db
             output["stage"] = "accounts"
             tokens = {
-                role: local.smoke.run(binary, "create-user", name, env=env).stdout.decode().strip()
+                role: local.smoke.run(binary, "create-user", name, env=env)
+                .stdout.decode()
+                .strip()
                 for role, name in local.NAMES.items()
             }
             tokens["anonymous"] = ""
@@ -162,8 +171,9 @@ def run(output, binary):
                     root, env, with_process=True, binary=binary, port=port
                 ) as (base, child):
                     origin = local.Local(base, child)
-                    require(
-                        binary_digest(f"/proc/{child.pid}/exe") == output["binary_sha256"],
+                    ledger.require(
+                        binary_digest(f"/proc/{child.pid}/exe")
+                        == output["binary_sha256"],
                         "wrong server",
                     )
                     ids = local.check_actors(origin, tokens)
@@ -174,7 +184,7 @@ def run(output, binary):
                         output["steps"] = journey.rows
                         journey.seed()
                     else:
-                        require(
+                        ledger.require(
                             port == client.endpoint(origin)
                             and previous != child.pid
                             and ids == journey.ids,
@@ -182,7 +192,7 @@ def run(output, binary):
                         )
                         journey.http = exchange(origin, tokens)
                     journey.verify(stage + ".verify")
-                require(child.poll() is not None, "child alive")
+                ledger.require(child.poll() is not None, "child alive")
     output.update(
         stage="finished",
         summary=summarize(output["steps"]),
@@ -210,15 +220,19 @@ def drift(rows):
     # Compare the same checks, including stable known differences, on both processes.
     def select(prefix):
         return {
-            r["selector"].removeprefix(prefix): {k: v for k, v in r.items() if k != "selector"}
+            r["selector"].removeprefix(prefix): {
+                k: v for k, v in r.items() if k != "selector"
+            }
             for r in rows
             if r["selector"].startswith(prefix)
         }
 
     before = select("initial.verify.")
     after = select("restart.verify.")
-    require(before and before.keys() == after.keys(), "incomplete restart")
-    return sorted(key for key in before if ledger.encode(before[key]) != ledger.encode(after[key]))
+    ledger.require(before and before.keys() == after.keys(), "incomplete restart")
+    return sorted(
+        key for key in before if ledger.encode(before[key]) != ledger.encode(after[key])
+    )
 
 
 def main():
@@ -251,7 +265,7 @@ def main():
         binary = args.binary.resolve(strict=True)
         ledger.hexadecimal(args.source_sha, 40)
         ledger.hexadecimal(args.binary_sha256)
-        require(binary_digest(binary) == args.binary_sha256, "wrong binary")
+        ledger.require(binary_digest(binary) == args.binary_sha256, "wrong binary")
         driver = subprocess.check_output(
             ["git", "-C", ledger.ROOT, "rev-parse", "HEAD"], text=True
         ).strip()
