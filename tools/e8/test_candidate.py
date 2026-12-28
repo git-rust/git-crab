@@ -288,6 +288,12 @@ class Evidence(unittest.TestCase):
                     self.assertFalse(result["checks"]["recovery"])
                     self.assertEqual(result["recovery"], {"downtime": "unverified"})
 
+    def test_invalid_skip_flag_cannot_credit_recovery(self):
+        for label, flag in product("AB", (0, 1, 0.0, "true", None)):
+            with self.subTest(label=label, flag=flag), patch.dict(self.report["budgets"][label], skipped=flag):
+                with self.assertRaisesRegex(ValueError, "invalid round skip flag"):
+                    self.verdict()
+
     def test_unrecognized_evaluator_data_cannot_enter_the_summary(self):
         for section, change in [(self.report["transfer_modes"], {"ce_to_forge": "private detail"}),
                                 (self.report, {"failures": "private detail"})]:
