@@ -374,6 +374,12 @@ proof:
         files.mkdir()
         (files / "artifact-locks.json").write_text(json.dumps(json.loads(locks)))
         source = snapshot(cid, project["id"], "")
+        if with_junit:
+            # Capture before deleting artifacts. A concurrent trace archival
+            # that changes the inventory must invalidate this checkpoint.
+            inventory = run("docker", "exec", "-i", cid, "gitlab-psql", "-XqAt", "-d", "gitlabhq_production",
+                            "-v", f"project_id={project['id']}", data=(ROOT / "scripts/export-ci-inventory.sql").read_bytes())
+            (directory / "inventory.json").write_text(inventory)
         exported, = source["jobs"]
         require(source["id"] == pipeline["id"] and source["user_id"] == actor
                 and exported.get("tag_list") == [label] and type(runner["id"]) is int and runner["id"] > 0
@@ -510,7 +516,8 @@ def target(directory, env, source, archive_id, archive):
         repos = root / "repos"
         history = ["import-ci-history", *name, "--source-project", project, "--source-instance", "ce-ci",
                    "--source", directory / "ci.ndjson", "--files", files, "--repos", repos, "--preserve-source-ids",
-                   "--variables-snapshot", directory / "variables.json"]
+                   "--variables-snapshot", directory / "variables.json",
+                   "--project-inventory", directory / "inventory.json"]
         with smoke.cluster(root, env) as dsn:
             env["DATABASE_URL"] = dsn
             if phase == "converted":
