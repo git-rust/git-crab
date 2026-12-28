@@ -96,6 +96,8 @@ has this shape. Its position determines the directory. All file digests cover ex
 
 Record positive integer epoch microseconds on the Registry clients' host clock around the whole
 exchange. Slots must be disjoint, strictly ordered and long enough for the observed windows.
+Include the interval from the write fence to verified writes once. The fence
+starts after round A load and writes resume before round B warm-up.
 Both rounds' Registry samples must fall inside the slot and leave time for idle measurement
 between warm-up and load. The fence clock uses host uptime and cannot substitute for epoch time.
 Retain the SHA-256 of the completed index independently of the files.
@@ -116,6 +118,39 @@ rounds, including every exact pair and the indices of all losing pairs. Deltas a
 minus baseline. Relative changes are percentages and stay null if any baseline is zero.
 The [paired sign-test intervals](budgets.md) cover individual median changes at 95% under
 independent representative pairs. They offer no simultaneous guarantee across metrics.
+
+### Capacity and recovery diagnostics
+
+Each completed slot retains the [single-exchange analysis](capacity_profile.md)
+beside its three file receipts. An explicitly failed attempt carries null
+analysis. `pressure_slots` lists the one-based slots with measured pressure.
+Inspect their signals by round, window, scope and first observed offset.
+V1 cannot isolate the cause of an observed slowdown, so `limiting_resource`
+remains null. Missing slots or failed captures cannot establish spare capacity.
+
+For a consistent series `usable_api_concurrency` lists the tested levels
+whose concurrent client work is demonstrated in **every** timed window
+on both sides, across both builds. For example, four configured clients
+with a lower bound of three in one window leave only level 1 eligible.
+Level 3 was never tested. Any blocker makes the list null. Client wall times
+include process startup and network activity. The overlap calculation does
+not identify server worker concurrency or sustainable throughput.
+`maximum_api_concurrency` stays null. No parallel Git, browser or pipeline
+limit follows from this workload.
+
+`recovery_bounds_ms` lists the observed minimum and maximum of each
+duration separately for the before and after builds. Every completed
+measurement is retained, including missed targets and regressions.
+An explicit failed attempt suppresses all ranges, while other slots
+keep their own observations. These ranges describe the supplied captures.
+Recovery sign-off remains with #53 and `recovery_verified` stays false.
+
+For offline controls, `test_capacity_pairs` also exercises a one-microsecond
+queue regression hidden by the median, a dropped client under freshly
+computed receipts, an altered database budget, an exchange too short for
+its recovery and a missing concurrency level. See [serial DB Swap trends](serial_trends.md)
+for separate A, B and C comparisons with their original metrics. Neither
+direct nor converted E8 round B substitutes for two independent DB Swap legs.
 
 Exit 0 means the supplied series is consistent on required measurements. Exit 1 retains a
 regression or inconclusive evidence, including unstable or saturated trials. Exit 2 rejects

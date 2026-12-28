@@ -111,6 +111,12 @@ class Pairs(unittest.TestCase):
         for key in ("performance_approved", "capacity_verified", "client_identity_verified", "release"):
             self.assertIs(report[key], False)
         self.assertEqual(report["behavioral_passes"], 0)
+        self.assertEqual(report["usable_api_concurrency"], [1, 4])
+        self.assertIsNone(report["maximum_api_concurrency"])
+        self.assertIsNone(report["limiting_resource"])
+        self.assertEqual(report["pressure_slots"], [])
+        self.assertEqual(report["recovery_bounds_ms"]["before"]["fence_to_writes"], [1200, 1200])
+        self.assertEqual(report["recovery_bounds_ms"]["after"]["rollback"], [700, 700])
         self.assertEqual(report["sparse"]["api.history.c1"], ["p99"])
         self.assertEqual(report["sparse"]["registry.oci.pull"], [])
         for view in ("ce_before", "ce_after", "before_after"):
@@ -177,6 +183,7 @@ class Pairs(unittest.TestCase):
         self.replace(2, docs)
         report = self.replay()
         self.assertEqual(report["status"], "inconclusive")
+        self.assertIsNone(report["usable_api_concurrency"])
         row = report["comparisons"]["before_after"]["B.api.history.c1.p95_ms"]
         self.assertEqual(row["worse_trials"], [1])
         self.assertTrue(row["unstable"])
@@ -192,6 +199,10 @@ class Pairs(unittest.TestCase):
         self.assertEqual(result["trials"][0]["blockers"], ["timeout"])
         self.assertEqual(len(result["trials"]), 12)
         self.assertEqual(result["comparisons"], {})
+        self.assertIsNone(result["trials"][0]["analysis"])
+        self.assertIsNone(result["usable_api_concurrency"])
+        self.assertIsNone(result["recovery_bounds_ms"])
+        self.assertEqual(result["trials"][1]["analysis"]["recovery"]["rollback_ms"], 700)
         self.assertNotIn(b"private-attempt", ledger.encode(result))
         out = self.home / "blocked"
         with redirect_stdout(io.StringIO()):
@@ -299,6 +310,7 @@ class Pairs(unittest.TestCase):
         self.vary_api("before", "forge", 9, 800)
         report = self.replay()
         self.assertEqual(report["status"], "regressed")
+        self.assertIsNone(report["usable_api_concurrency"])
         self.assertEqual(report["blockers"], ["miss.before_after.A.api.history.c1.p95_ms"])
         row = report["comparisons"]["before_after"]["A.api.history.c1.p95_ms"]
         self.assertEqual(row["worse_trials"], list(range(1, 7)))
@@ -313,7 +325,79 @@ class Pairs(unittest.TestCase):
         result = self.replay()
         self.assertEqual(result["status"], "inconclusive")
         self.assertIn("saturation_observed", result["trials"][0]["blockers"])
+        self.assertEqual(result["pressure_slots"], [1])
+        self.assertIsNone(result["limiting_resource"])
+        self.assertIsNone(result["usable_api_concurrency"])
+        self.assertEqual(result["trials"][0]["analysis"]["pressure"][0]["scope"], "shared")
         self.assertTrue(result["comparisons"]["ce_before"]["A.load.cpu_ms"]["inconclusive"])
+
+    def test_one_unconfirmed_four_client_window_excludes_c4_without_inventing_c3(self):
+        source, report, observations = exchange(2, AFTER)
+        rows = source["rounds"]["B"]["raw"]["forge"]["load"]
+        for row in rows[80:120]:
+            row["ms"] = 5
+        report["rounds"]["B"]["load"]["forge"]["api.history.c4"]["p50_ms"] = 5
+        self.replace(2, (source, report, observations))
+        result = self.replay()
+        self.assertEqual(result["status"], "consistent")
+        lower = result["trials"][1]["analysis"]["api_minimum_overlap"]["B"]["forge"]
+        self.assertEqual(lower["api.history.c4"], 3)
+        self.assertEqual(result["usable_api_concurrency"], [1])
+        self.assertIsNone(result["maximum_api_concurrency"])
+
+    def test_recovery_bounds_keep_outliers_under_their_actual_build(self):
+        source, report, observations = exchange(3, AFTER)
+        observations["rollback_ms"] = 750
+        for doc in (source, report):
+            doc["exchange"]["resume"]["writes_verified_ms"] = 4301
+        report["recovery"]["interval"]["fence_to_writes_ms"] = 1201
+        self.replace(3, (source, report, observations))
+        result = self.replay()
+        self.assertIsNone(result["usable_api_concurrency"])
+        self.assertIn("slot.3.recovery.target_ms", result["blockers"])
+        self.assertEqual(result["recovery_bounds_ms"]["before"]["rollback"], [700, 700])
+        self.assertEqual(result["recovery_bounds_ms"]["after"]["rollback"], [700, 750])
+        self.assertEqual(result["recovery_bounds_ms"]["after"]["fence_to_writes"], [1200, 1201])
+
+    def test_changed_database_budget_in_both_windows_is_still_a_mismatch(self):
+        docs = exchange(1, BEFORE)
+        for window in ("idle", "load"):
+            docs[2]["rounds"]["B"][window]["database"]["forge"]["max_connections"] += 1
+        self.replace(1, docs)
+        with self.assertRaisesRegex(ValueError, "environment"):
+            self.replay()
+
+    def test_dropped_client_rejects_complete_looking_exchange_and_resealed_index(self):
+        docs = exchange(1, BEFORE)
+        del docs[0]["rounds"]["B"]["raw"]["forge"]["load"][80:100]
+        self.replace(1, docs)
+        with self.assertRaisesRegex(ValueError, "incomplete workload"):
+            self.replay()
+
+    def test_locked_slot_must_cover_the_fence_as_well_as_both_rounds(self):
+        source, report, observations = exchange(1, BEFORE)
+        for doc in (source, report):
+            doc["exchange"]["resume"]["writes_verified_ms"] = 503100
+        report["recovery"]["interval"]["fence_to_writes_ms"] = 500000
+        self.replace(1, (source, report, observations))
+        with self.assertRaisesRegex(ValueError, "short exchange"):
+            self.replay()
+
+    def test_queue_regression_of_one_microsecond_survives_equal_median(self):
+        source, report, observations = exchange(2, AFTER)
+        rows = [r for r in source["rounds"]["B"]["raw"]["forge"]["load"] if r["op"] == "ci.pipeline"]
+        for row in rows[-2:]:
+            row.update(queue_ms=2.001, consumer_queue_ms=1.002)
+        report["rounds"]["B"]["load"]["forge"]["ci.pipeline"]["queue_ms"].update(
+            p95_ms=2.001, p99_ms=2.001)
+        self.replace(2, (source, report, observations))
+        result = self.replay()
+        self.assertIn("slot.2.B.ci.queue.p95_ms", result["blockers"])
+        self.assertIn("miss.before_after.B.ci.queue.p95_ms", result["blockers"])
+        metric = result["comparisons"]["before_after"]["B.ci.queue.p95_ms"]
+        self.assertEqual(metric["pairs"][0], ["2", "2001/1000"])
+        self.assertEqual(metric["delta"], "0")
+        self.assertIsNone(result["usable_api_concurrency"])
 
     def test_zero_baseline_and_strict_throughput(self):
         row = pairs.metric([(Fraction(0), Fraction(1))] * 6, 0, rate=False)

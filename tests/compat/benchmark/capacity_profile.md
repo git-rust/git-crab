@@ -46,6 +46,40 @@ offline and starts no evaluator, service, client or load.
   Use the [serial evaluator's](budgets.md) per-percentile sample floors to flag
   sparse tails. The API has only 80 timed observations per operation.
 
+## Read the resource and recovery evidence
+
+The `analysis` object records the shared cgroup limits and per-round,
+per-side lower bounds on timed API client overlap. Only the API has the
+per-group wall clock required for this calculation. A single exchange
+cannot establish repeatability. The [series reader](capacity_pairs.md)
+intersects demonstrated levels across both builds and all slots.
+
+`pressure` retains all measured signals in window order. Within a window
+the list preserves equal first offsets, then places untimed events last.
+The offset is relative to that window. Shared `cpu_throttled`, `memory_high`,
+`oom` and `oom_kill` values are event counts. `io_full_us` is cumulative
+full-stall time in microseconds. A database entry identifies the measured
+side. `db_full` gives the peak active count at the connection limit and
+whether it includes the observer. Deadlocks and out-of-memory events
+have no first timestamp in v1.
+
+The original `first_saturation` field keeps the E8 tie-breaking rule.
+Compare all simultaneous observations before drawing conclusions. A shared
+cgroup event cannot identify the application responsible. Even a database
+at its connection limit may have other constraints. The causal
+`limiting_resource` remains null. An empty list means no recorded signal.
+
+`recovery` keeps the standalone initial copy and rollback times, the four
+sequential checkpoint and restart durations, their sum as a lower bound,
+and the observed fence-to-read and fence-to-write intervals. These two
+intervals overlap. `reads_to_writes_ms` is their difference.
+`target_margin_ms` subtracts fence-to-write time from the supplied target.
+Zero meets the target. A negative margin misses it. A missing target leaves
+the margin null and blocks the decision even alongside another failure.
+Verified acknowledgment counts cover each transfer direction. The client
+omits the underlying acknowledgment digests. Both the recovery intervals
+and counts must pass [E8 validation](../../../tools/e8/capacity.md).
+
 Exit 0 means these limited checks are consistent with a passing supplied report.
 Exit 1 retains failures, regressions, observed saturation or an unset recovery target. Exit 2 rejects incomplete,
 changed or mismatched evidence. No result grants capacity or performance approval.

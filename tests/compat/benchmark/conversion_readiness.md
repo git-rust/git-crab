@@ -46,3 +46,5 @@ permission to convert. The executable digest binds the retained runs only.
 Keep trusted build and capture records for provenance. Direct B/C, migration
 diagnostics, both conversions and replay remain unexecuted and earn no
 behavioral passes.
+
+Use the [stage report](conversion_stages.md) to review DB Swap and E8 observations separately.
