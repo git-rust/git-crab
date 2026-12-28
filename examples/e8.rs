@@ -199,8 +199,8 @@ fn manifest(s: &Value) -> bool {
     let p = &s["pipelines"];
     // Two warm-ups and 20 timed pipelines use increasing global IDs. Gaps are valid.
     let full_series = p["first"]
-        .as_u64()
-        .zip(p["last"].as_u64())
+        .as_i64()
+        .zip(p["last"].as_i64())
         .is_some_and(|(first, last)| first > 0 && last.saturating_sub(first) >= 21);
     let distinct = |ids: &[&Value]| {
         let unique = ids
@@ -762,8 +762,8 @@ fn transfer(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
     ensure!(
         a[src]["ci"]["sha"] == b[dst]["ci"]["sha"]
             && a[src]["pipelines"]["last"]
-                .as_u64()
-                .zip(b[dst]["pipelines"]["first"].as_u64())
+                .as_i64()
+                .zip(b[dst]["pipelines"]["first"].as_i64())
                 .is_some_and(|(last, first)| first > last),
         "round B did not continue the inherited CI history"
     );
@@ -1916,6 +1916,27 @@ mod tests {
             state["pipelines"]["first"] = json!(first);
             state["pipelines"]["last"] = json!(last);
             assert!(!manifest(state), "{first}..{last}");
+        }
+    }
+
+    #[test]
+    fn ci_pipeline_ids_must_fit_postgres_bigint() {
+        let mut input = fixture();
+        input["exchange"]["forge_to_ce"]["direct"]["passed"] = json!(false);
+        input["exchange"]["forge_to_ce"]["converted"]["passed"] = json!(true);
+        let max = i64::MAX as u64;
+        for (src, dst) in TRANSFERS {
+            for (last, valid) in [(max, true), (max + 1, false)] {
+                let state = &mut input["rounds"]["B"]["state"][dst];
+                state["pipelines"]["first"] = json!(max - 21);
+                state["pipelines"]["last"] = json!(last);
+                assert_eq!(manifest(state), valid, "{dst} last={last}");
+                assert_eq!(
+                    transfer(&input, src, dst).is_ok(),
+                    valid,
+                    "{dst} last={last}"
+                );
+            }
         }
     }
 
