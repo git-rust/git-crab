@@ -369,7 +369,9 @@ fn rendered_wiki_links_visible_issues_without_rewriting_raw_markdown() {
     let detail = format!("{pages}/{}", page["slug"].as_str().unwrap());
     let rendered = developer.get(&format!("{detail}?render_html=true"));
     let html = rendered["content"].as_str().unwrap();
-    assert!(html.contains("/owner/manual/-/work_items/1\">#1</a>"));
+    let href = between(html, r#"<a href=""#, "\"");
+    assert!(href.ends_with("/owner/manual/-/work_items/1"));
+    assert!(html.contains(">#1</a>"));
     assert_eq!(html.matches("<a ").count(), 1);
     assert!(html.contains("<code>#1</code>"));
     assert!(html.contains("#999"));
