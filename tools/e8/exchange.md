@@ -78,7 +78,7 @@ override. The [reverse converter](reverse/README.md) accepts SQLx migrations
 tables must exist and be empty. The converter guide lists additional
 empty tables from 303, CI fields that must stay null from 315 and the
 wiki and star checks for 318–320.
-Builds at migrations 383 through 386 cannot complete the exchange.
+Builds at migrations 383 through 387 cannot complete the exchange.
 
 The [original migration 320 build](https://github.com/git-rust/git-crab/commit/a71ff5052bbda0a63fd10941b22b51a9fdffa3ce)
 also fails the history check. It lacks migrations 311 and 315 through 319.

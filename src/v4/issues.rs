@@ -249,8 +249,28 @@ impl Issue {
         }
         // Query only the visible page, preserving its order even after pagination.
         let ids: Vec<_> = issues.iter().map(|issue| issue.id).collect();
-        let stats: Vec<super::graphql::time_tracking::Stats> = sqlx::query_as(
-            "SELECT i.time_estimate, spent.total_time_spent, spent.count
+        #[derive(sqlx::FromRow)]
+        struct PageStats {
+            #[sqlx(flatten)]
+            time: super::graphql::time_tracking::Stats,
+            merge_requests_count: i64,
+        }
+        let stats: Vec<PageStats> = sqlx::query_as(
+            "SELECT i.time_estimate, spent.total_time_spent, spent.count,
+               (SELECT count(*) FROM (
+                    SELECT l.review_id FROM merge_closing_links l WHERE l.issue_id=i.id
+                    UNION
+                    SELECT c.review_id FROM review_closing_candidates c
+                    WHERE c.issue_id=i.id AND forge_repository_code_readable(i.project_id,$2)
+                      AND NOT EXISTS (SELECT FROM review_activity a
+                                      WHERE a.review_id=c.review_id AND a.action='accepted')
+                ) links JOIN reviews r ON r.id=links.review_id
+                WHERE r.project_id=i.project_id
+                  AND forge_merge_requests_available(r.project_id,$2)
+                  AND ($2<>'' OR EXISTS (
+                      SELECT FROM projects p WHERE p.id=r.project_id AND p.ready
+                        AND p.visibility='public' AND p.merge_requests_access_level='enabled'
+                  ))) AS merge_requests_count
              FROM unnest($1::bigint[]) WITH ORDINALITY AS page(id, pos)
              JOIN issues i ON i.id=page.id
              CROSS JOIN LATERAL (
@@ -259,6 +279,7 @@ impl Issue {
              ) spent ORDER BY page.pos",
         )
         .bind(&ids)
+        .bind(&ctx.actor)
         .fetch_all(db)
         .await
         .map_err(internal)?;
@@ -270,7 +291,8 @@ impl Issue {
             .zip(stats)
             .map(|(issue, stats)| {
                 let mut body = issue.project_json(app, ctx);
-                body["time_stats"] = stats.json().0;
+                body["time_stats"] = stats.time.json().0;
+                body["merge_requests_count"] = stats.merge_requests_count.into();
                 body
             })
             .collect())
@@ -459,13 +481,29 @@ async fn list_for(
     let (assigned, assignee) = q.metadata.assignee()?;
     let (requested_milestone, milestone_name) = q.milestone.values()?;
     let milestone = fixed.or(requested_milestone);
+    let mut iids = Vec::new();
+    if fixed.is_none() {
+        // Query<IssueQuery> cannot preserve repeated iids[] as a list.
+        for (key, values) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        {
+            if matches!(key.as_ref(), "iids" | "iids[]") {
+                iids.extend(
+                    values
+                        .trim_end_matches(',')
+                        .split_terminator(',')
+                        .map(|s| s.trim().parse::<i64>().unwrap_or_default()),
+                );
+            }
+        }
+    }
     let filter = "WHERE project_id=$1 AND ($2::boolean IS NULL OR is_closed=$2)
         AND ($3='' OR strpos(lower(title),lower($3))>0 OR strpos(lower(description),lower($3))>0)
         AND ($4::boolean IS NULL OR (cardinality(labels)>0)=$4) AND labels @> $5::text[]
         AND ($6::boolean IS NULL OR (assignee_id IS NOT NULL)=$6)
         AND ($7::bigint IS NULL OR assignee_id=$7) AND ($8::text IS NULL OR assignee_name=$8)
         AND ($9::bigint IS NULL OR ($9=-1 AND milestone_id IS NOT NULL) OR coalesce(milestone_id,0)=$9)
-        AND ($10::text IS NULL OR milestone_title=$10) AND ($12::boolean IS NULL OR confidential=$12)";
+        AND ($10::text IS NULL OR milestone_title=$10) AND ($12::boolean IS NULL OR confidential=$12)
+        AND (cardinality($13::bigint[])=0 OR iid=ANY($13))";
     let mut tx = snapshot(&app.db).await?;
     if let Some(num) = fixed {
         super::milestones::data(&mut tx, ctx.project.id, num).await?;
@@ -485,11 +523,12 @@ async fn list_for(
     .bind(milestone_name)
     .bind(&ctx.actor)
     .bind(q.confidential)
+    .bind(&iids)
     .fetch_one(&mut *tx)
     .await
     .map_err(internal)?;
     let rows: Vec<Issue> = sqlx::query_as(&format!(
-        "SELECT * FROM forge_readable_issues($11,$1) {filter} ORDER BY {order} {dir}, iid {dir} LIMIT $13 OFFSET $14"
+        "SELECT * FROM forge_readable_issues($11,$1) {filter} ORDER BY {order} {dir}, iid {dir} LIMIT $14 OFFSET $15"
     ))
     .bind(ctx.project.id)
     .bind(closed)
@@ -499,6 +538,7 @@ async fn list_for(
     .bind(assigned)
     .bind(assignee)
     .bind(q.metadata.assignee_username.as_deref()).bind(milestone).bind(milestone_name).bind(&ctx.actor).bind(q.confidential)
+    .bind(&iids)
     .bind(i64::from(page.size))
     .bind(page.offset() as i64)
     .fetch_all(&mut *tx)
@@ -542,6 +582,77 @@ pub(super) async fn detail(
         .await?
     );
     Ok(Json(body))
+}
+
+// CE considers assignees, then notes and system activity, then the author.
+// Check each participant's current access before counting or slicing the list.
+// The caller's ability to see an internal note is a separate condition.
+const PARTICIPANTS: &str = "FROM issue_details i
+    JOIN LATERAL (
+        SELECT DISTINCT ON (username) username, priority, ordinal FROM (
+            SELECT i.assignee_name AS username, 0 AS priority, 0::bigint AS ordinal
+            UNION ALL
+            SELECT n.author, CASE WHEN n.system THEN 2 ELSE 1 END, n.id
+            FROM issue_activity n WHERE n.issue_id=i.id
+              AND (NOT n.internal OR forge_can_read_internal_issue_notes($2,i.project_id))
+            UNION ALL SELECT i.author, 3, 0
+        ) sources ORDER BY username,priority,ordinal
+    ) people ON true
+    JOIN accounts u ON u.username=people.username
+    WHERE i.id=$1 AND EXISTS(
+        SELECT FROM forge_visible_projects(u.username) p WHERE p.id=i.project_id
+          AND (NOT i.confidential OR greatest(p.direct_level,p.group_level)>=15)
+    )";
+
+pub(super) async fn participants(
+    State(app): State<App>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Path((id, iid)): Path<(String, i64)>,
+    Query(paging): Query<Pagination>,
+) -> WebResult<Response> {
+    let actor = super::viewer(&app, &headers).await?;
+    let mut tx = snapshot(&app.db).await?;
+    let project = super::find_from_connection(&mut *tx, &actor, &id, super::VISIBLE_PROJECTS)
+        .await
+        .map_err(project_error)?;
+    let ctx = Context::with_project(actor, project)?;
+    let issue = ctx.readable_issue_id(&mut tx, iid).await?;
+    let page = paging.validate()?;
+    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {PARTICIPANTS}"))
+        .bind(issue)
+        .bind(&ctx.actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+    type Entry = (i64, String, String, Option<String>, bool, bool);
+    let rows: Vec<Entry> = sqlx::query_as(&format!(
+        "SELECT u.api_id,u.username,
+                CASE WHEN u.resource_bot AND $2='' THEN '****'
+                     ELSE coalesce(u.display_name,u.username) END,
+                {},u.blocked,coalesce(u.login_locked_until>statement_timestamp(),false)
+         {PARTICIPANTS}
+         ORDER BY people.priority,people.ordinal,u.api_id LIMIT $3 OFFSET $4",
+        super::profiles::PUBLIC_EMAIL
+    ))
+    .bind(issue)
+    .bind(&ctx.actor)
+    .bind(i64::from(page.size))
+    .bind(page.offset() as i64)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    let users = rows
+        .into_iter()
+        .map(|(id, username, name, email, blocked, locked)| {
+            let mut user =
+                super::profiles::public_account(&app, id, &username, name, email, blocked);
+            user["locked"] = Value::Bool(locked);
+            user
+        })
+        .collect();
+    page.response(&app.origin, &uri, users, total as u64)
 }
 
 #[derive(Default, Deserialize)]
