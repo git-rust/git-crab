@@ -567,6 +567,51 @@ async fn create_for(
     Ok(Json(review))
 }
 
+// These links describe the text of an unmerged, same-project review. They
+// must never be treated as authorisation or input to a merge closure job.
+async fn record_closing_candidates(
+    conn: &mut PgConnection,
+    repo: &Repo,
+    review: &Review,
+    text: (&str, &str),
+    new: bool,
+) -> WebResult<()> {
+    if review.foreign_source || review.detached || review.imported_state.is_some() {
+        return Ok(());
+    }
+    let numbers = crate::issue_closures::candidates(repo, text.0, text.1, None).await?;
+    if numbers.is_empty() && new {
+        return Ok(());
+    }
+
+    // The caller holds the review lock. Resolve project-local IIDs as the
+    // current editor and protect just the matching issues from deletion.
+    sqlx::query(
+        "WITH visible AS MATERIALIZED (
+            SELECT i.id FROM reviews r
+            JOIN projects p ON p.id=r.project_id AND p.default_branch=r.target_branch
+            JOIN review_activity a ON a.review_id=r.id AND a.action='opened'
+            JOIN issues i ON i.project_id=p.id
+            WHERE r.id=$1 AND r.project_id=$2 AND i.iid=ANY($4)
+              AND i.id IN (SELECT id FROM forge_readable_issues($3,$2) WHERE iid=ANY($4))
+            ORDER BY i.id LIMIT 500 FOR KEY SHARE OF i
+         ), removed AS (
+            DELETE FROM review_closing_candidates
+            WHERE review_id=$1 AND issue_id NOT IN (SELECT id FROM visible)
+         )
+         INSERT INTO review_closing_candidates(review_id,issue_id)
+         SELECT $1,id FROM visible ON CONFLICT DO NOTHING",
+    )
+    .bind(review.id)
+    .bind(repo.id)
+    .bind(&repo.actor)
+    .bind(numbers)
+    .execute(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(())
+}
+
 async fn insert_record(
     app: &App,
     conn: &mut PgConnection,
@@ -606,6 +651,16 @@ async fn insert_record(
         .execute(&mut *conn)
         .await
         .map_err(internal)?;
+    if source_project == repo.id {
+        record_closing_candidates(
+            conn,
+            repo,
+            &review,
+            (&review.title, &review.description),
+            true,
+        )
+        .await?;
+    }
     q.metadata.apply(conn, repo.id, iid, &repo.actor).await?;
     if q.metadata.requested() || milestone.is_some() {
         crate::v4::resource_events::Assignments::default()
@@ -1903,6 +1958,31 @@ impl ReviewEdit {
         self.remove_source_branch.take()
     }
 
+    // Both REST and push options may retarget in the same edit. Refresh only
+    // after the transaction contains the final branch and approved text.
+    pub(crate) async fn refresh_closing_candidates(
+        &self,
+        conn: &mut PgConnection,
+        repo: &Repo,
+        review: &Review,
+        retargeted: bool,
+    ) -> WebResult<()> {
+        if retargeted || self.title.is_some() || self.description.is_some() {
+            record_closing_candidates(
+                conn,
+                repo,
+                review,
+                (
+                    self.title.as_deref().unwrap_or(&review.title),
+                    self.description.as_deref().unwrap_or(&review.description),
+                ),
+                false,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn requested(&self) -> bool {
         self.title.is_some()
             || self.description.is_some()
@@ -2215,6 +2295,14 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
                 {
                     return Ok(StatusCode::NO_CONTENT);
                 }
+                record_closing_candidates(
+                    &mut tx,
+                    repo,
+                    &locked,
+                    (&locked.title, &locked.description),
+                    false,
+                )
+                .await?;
                 reservation = (tx, None);
                 format!("refs/heads/{}", review.source_branch)
             };

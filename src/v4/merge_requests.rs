@@ -1103,6 +1103,12 @@ pub(super) async fn edit(
                 )
                 .into());
             }
+            if closed_retarget != Some(true) {
+                input
+                    .options
+                    .refresh_closing_candidates(&mut tx, &repo, &review, closed_retarget.is_some())
+                    .await?;
+            }
             sqlx::query(
                 "UPDATE reviews SET updated_at=greatest(updated_at,clock_timestamp()),
                     updated_by_id=(SELECT api_id FROM accounts WHERE username=$2) WHERE id=$1",
@@ -1274,6 +1280,8 @@ pub(super) async fn merge(
 
 #[derive(Default, Deserialize)]
 pub(super) struct List {
+    #[serde(skip)]
+    project_iids: Option<Vec<i64>>,
     view: Option<String>,
     pub(super) scope: Option<String>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
@@ -1532,9 +1540,22 @@ pub(super) async fn list(
     headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
     Path(id): Path<String>,
-    Query(q): Query<List>,
+    Query(mut q): Query<List>,
 ) -> WebResult<Response> {
     let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    // Only the project collection declares iids. Keep repeated array keys and comma lists.
+    let mut iids = Vec::new();
+    for (key, values) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
+        if matches!(key.as_ref(), "iids[]" | "iids") {
+            iids.extend(
+                values
+                    .trim_end_matches(',')
+                    .split_terminator(',')
+                    .map(|value| value.trim().parse::<i64>().unwrap_or_default()),
+            );
+        }
+    }
+    q.project_iids = (!iids.is_empty()).then_some(iids);
     list_for(&app, project, repo, &uri, q, None).await
 }
 pub(super) async fn for_commit(
@@ -1733,10 +1754,27 @@ async fn list_across(
     fixed: Option<i64>,
     group: Option<i64>,
 ) -> WebResult<Response> {
-    // Only the project, group and global collections declare CE's view parameter.
-    // Commit and milestone relations ignore it, even for an unknown value.
+    // Only the project, group and global REST collections declare these parameters.
+    // GraphQL also supports closed_at and calls load_list directly.
+    let collection = fixed.is_none() && q.graphql.matching_reviews.is_none();
+    if collection
+        && let Some(order) = q.order_by.as_deref()
+        && !matches!(
+            order,
+            "created_at"
+                | "label_priority"
+                | "milestone_due"
+                | "popularity"
+                | "priority"
+                | "title"
+                | "updated_at"
+                | "merged_at"
+        )
+    {
+        return Ok(super::parameter_error("order_by does not have a valid value").into_response());
+    }
     let simple = match q.view.as_deref() {
-        _ if fixed.is_some() || q.graphql.matching_reviews.is_some() => false,
+        _ if !collection => false,
         None => false,
         Some("simple") => true,
         Some(_) => {
@@ -1936,6 +1974,7 @@ pub(super) async fn load_list(
         AND ($19::text IS NULL OR lower(reviewer_user.username)=lower($19))
         AND ($22::timestamptz IS NULL OR r.created_at >= $22)
         AND ($25::uuid[] IS NULL OR r.id=ANY($25))
+        AND ($26::bigint[] IS NULL OR r.iid=ANY($26))
         AND ($23::text IS NULL OR EXISTS(
             SELECT 1 FROM review_awards a WHERE a.review_id=r.api_id AND a.username=$24 AND a.name=$23
         ))");
@@ -1969,6 +2008,7 @@ pub(super) async fn load_list(
         .bind(&q.graphql.reaction)
         .bind(actor)
         .bind(&q.graphql.matching_reviews)
+        .bind(&q.project_iids)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
@@ -1998,7 +2038,7 @@ pub(super) async fn load_list(
         Some("merged_at") => {
             "coalesce(h.merged_at,(SELECT created_at FROM review_activity WHERE review_id=r.id AND action='accepted'))"
         }
-        Some("closed_at") => "coalesce(h.closed_at,($28::jsonb->>r.id::text)::timestamptz)",
+        Some("closed_at") => "coalesce(h.closed_at,($29::jsonb->>r.id::text)::timestamptz)",
         Some("popularity") => {
             "(SELECT count(*) FROM review_awards WHERE review_id=r.api_id AND name='thumbsup')"
         }
@@ -2011,7 +2051,7 @@ pub(super) async fn load_list(
         _ => "r.iid",
     };
     let sql = format!(
-        "SELECT {COLUMNS} {FROM} {filter} ORDER BY {order} {direction} NULLS LAST, r.iid {direction}, r.id {direction} LIMIT $26 OFFSET $27"
+        "SELECT {COLUMNS} {FROM} {filter} ORDER BY {order} {direction} NULLS LAST, r.iid {direction}, r.id {direction} LIMIT $27 OFFSET $28"
     );
     let mut query = sqlx::query_as(&sql)
         .bind(&project_ids)
@@ -2039,6 +2079,7 @@ pub(super) async fn load_list(
         .bind(&q.graphql.reaction)
         .bind(actor)
         .bind(&q.graphql.matching_reviews)
+        .bind(&q.project_iids)
         .bind(limit)
         .bind(offset);
     if q.order_by.as_deref() == Some("closed_at") {
@@ -2051,6 +2092,75 @@ pub(super) async fn load_list(
         states: states_by_id,
         total,
     })
+}
+
+/// A visible issue may have no closing reviews visible to this reader.
+pub(super) async fn closed_by(
+    State(app): State<App>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Path((id, iid)): Path<(String, i64)>,
+    Query(pagination): Query<Pagination>,
+) -> WebResult<Response> {
+    let actor = super::viewer(&app, &headers).await?;
+    let ctx = super::issues::Context::issue_reader_for(&app, actor, &id).await?;
+    let page = pagination.validate()?;
+    let mut tx = super::issues::snapshot(&app.db).await?;
+    let issue = ctx.readable_issue_id(&mut tx, iid).await?;
+    let project_id = ctx.project.id;
+    let available = if ctx.actor.is_empty() {
+        super::merge_request_access::anonymous_public_access(&mut tx, project_id).await?
+    } else {
+        super::merge_request_access::existing_access(&mut tx, project_id, &ctx.actor).await?
+    };
+    if !available || !ctx.project.code_visible() {
+        return page.response(&app.origin, &uri, Vec::<Value>::new(), 0);
+    }
+    // A settled merge uses only confirmed links. Mentions and issue text
+    // are not evidence of a closing relationship.
+    const CLOSING: &str = "WHERE r.project_id=$1 AND forge_repository_code_readable($1,$3)
+        AND r.id IN (
+            SELECT l.review_id FROM merge_closing_links l WHERE l.issue_id=$2
+            UNION
+            SELECT c.review_id FROM review_closing_candidates c
+            WHERE c.issue_id=$2 AND NOT EXISTS (
+                SELECT FROM review_activity a WHERE a.review_id=c.review_id AND a.action='accepted'
+            )
+        )";
+    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM reviews r {CLOSING}"))
+        .bind(project_id)
+        .bind(issue)
+        .bind(&ctx.actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+    if page.offset() >= total as u64 {
+        return page.response(&app.origin, &uri, Vec::<Value>::new(), total as u64);
+    }
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} {FROM} {CLOSING} ORDER BY r.api_id DESC LIMIT $4 OFFSET $5"
+    ))
+    .bind(project_id)
+    .bind(issue)
+    .bind(&ctx.actor)
+    .bind(i64::from(page.size))
+    .bind(page.offset() as i64)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    let (project, repo) = super::open_repository(&app, ctx.actor, ctx.project)?;
+    let states = states(&app.db, &repo).await?;
+    let items = list_items(
+        &app,
+        &project,
+        &repo,
+        &rows.iter().collect::<Vec<_>>(),
+        &states,
+        None,
+    )
+    .await?;
+    page.response(&app.origin, &uri, items, total as u64)
 }
 
 pub(super) async fn related(
@@ -2205,6 +2315,17 @@ pub(super) async fn closes(
             status.revisions.as_ref(),
         )
         .await?
+    } else if status.state == "closed" {
+        // CE keeps the saved closing links when a closed MR is retargeted.
+        sqlx::query_scalar(
+            "SELECT i.iid FROM review_closing_candidates c JOIN issues i ON i.id=c.issue_id
+             WHERE c.review_id=$1 AND i.project_id=$2",
+        )
+        .bind(review.id)
+        .bind(project.id)
+        .fetch_all(&app.db)
+        .await
+        .map_err(internal)?
     } else {
         vec![]
     };
