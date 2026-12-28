@@ -49,6 +49,10 @@ old schedules with their original verifier for historical analysis.
    Preserve the receipt separately. Run the independent comparison and
    [score](scoring.md) only after verification.
 
+For a complete HTTP contract profile, the [local retention command](retention.md#retain-a-complete-http-shard-delivery)
+performs steps 4 and 5, reconstructs the sanitized report and checks the retained files.
+It also diagnoses missing jobs by wave and lists the absent direct prerequisites.
+
 This library provides no release authorization. Trusted metadata, artifact
 retention, driver ownership, service supervision, timeouts and protected
 execution remain obligations of the calling runner.
