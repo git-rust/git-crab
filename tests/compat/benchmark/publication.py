@@ -10,6 +10,7 @@ import sys
 import ingest
 import ledger
 import oracle
+import report_history
 import scoring
 import serial_report
 
@@ -63,12 +64,16 @@ def markdown(data):
                   "Agreement among resolved outcomes excludes inconclusive results. Never add direction totals.",
                   "", f"Blocker records — {data['blockers']}. See the CSV tables for stable evidence keys.", ""])
     extra = b"" if data["performance"] == "not_evaluated" else serial_report.markdown(data["performance"])
-    return "\n".join(lines).encode() + extra
+    history = report_history.markdown(data["history"]) if "history" in data else b""
+    return "\n".join(lines).encode() + extra + history
 
 
-def render(report, receipt, performance=None):
+def render(report, receipt, performance=None, comparison=None):
     summary = public_summary(report, receipt)
     extra = {}
+    if comparison is not None:
+        summary["history"], rows = comparison
+        extra["history.csv"] = table(report_history.COLUMNS, rows)
     if performance is not None:
         summary["performance"] = performance
         extra["performance.csv"] = table(serial_report.HEADERS, serial_report.rows(performance))
@@ -92,7 +97,7 @@ def render(report, receipt, performance=None):
                                   for row in report["outcomes"] for case in row["cases"]))}
 
 
-def rebuild(directory, receipt, scope, rules, lock, *, serial=None, serial_lock=None, serial_receipt=None):
+def audited(directory, receipt, scope, rules, lock):
     verified = ledger.verify(directory, receipt)
     run, frozen, profile, _ = verified
     ledger.require(ledger.encode(ledger.check_inventory(scope, profile)) == ledger.encode(frozen),
@@ -100,16 +105,35 @@ def rebuild(directory, receipt, scope, rules, lock, *, serial=None, serial_lock=
     ledger.require(all(r["purpose"] == "behavior" for r in rules.values())
                    and all(case["driver"] == "contract" for case in profile),
                    "unsupported comparison policy")
+    anchors = {name: [] for name in rules}
+
+    def inventory(stream):
+        for line in stream:
+            row = ledger.decode(line)
+            for name in row.get("scenario_ids", []):
+                if name in anchors:
+                    anchors[name].append(scoring.digest(row))
+            yield row
+
     with (scope / "inventory.jsonl").open("rb") as stream:
         report = scoring.recompute(verified, rules, oracle.compare_events, lock_sha256=lock,
-                                   inventory=(ledger.decode(line) for line in stream))
+                                   inventory=inventory(stream))
     ledger.require(run["gitcrab_sha"] == report["gitcrab_sha"], "wrong revision")
+    return run, report, report_history.index(run, profile, rules, report, anchors, receipt)
+
+
+def rebuild(directory, receipt, scope, rules, lock, *, serial=None, serial_lock=None, serial_receipt=None,
+            previous=None):
+    run, report, current = audited(directory, receipt, scope, rules, lock)
+    comparison = None
+    if previous is not None:
+        comparison = report_history.compare(audited(*previous)[2], current)
     performance = None
     inputs = (serial, serial_lock, serial_receipt)
     if any(v is not None for v in inputs):
         ledger.require(all(inputs), "missing serial input")
         performance = serial_report.evaluate(run, ingest.read(serial), serial_lock, serial_receipt)
-    return render(report, receipt, performance)
+    return render(report, receipt, performance, comparison)
 
 
 def check(directory, files):
@@ -128,10 +152,19 @@ def main(argv=None):
     cli.add_argument("--serial", type=Path)
     cli.add_argument("--serial-lock")
     cli.add_argument("--serial-receipt")
+    for name in ("ledger", "scope", "rules", "receipt", "lock"):
+        cli.add_argument("--previous-" + name, type=str if name in ("receipt","lock") else Path)
     args = cli.parse_args(argv)
     try:
+        prior = (args.previous_ledger, args.previous_receipt, args.previous_scope, args.previous_rules,
+                 args.previous_lock)
+        previous = None
+        if any(value is not None for value in prior):
+            ledger.require(all(prior), "incomplete previous evidence")
+            previous = (*prior[:3], ingest.read(args.previous_rules), args.previous_lock)
         files = rebuild(args.ledger, args.receipt, args.scope, ingest.read(args.rules), args.lock,
-                        serial=args.serial, serial_lock=args.serial_lock, serial_receipt=args.serial_receipt)
+                        serial=args.serial, serial_lock=args.serial_lock, serial_receipt=args.serial_receipt,
+                        previous=previous)
         if args.mode == "write":
             args.out.mkdir(mode=0o700)
             for name, content in files.items():
@@ -140,9 +173,11 @@ def main(argv=None):
         check(args.out, files)
         summary = ledger.decode(files["summary.json"])
         budget = summary["performance"]["serial_budget_met"] if args.serial else None
+        trend = summary.get("history", {}).get("unchanged_scope_pass")
         print(json.dumps({"verified": True, "claim": summary["claim"], "release": False, "serial_budget_met": budget,
+                          "unchanged_scope_pass": trend,
                           "compatibility": summary["full"]["compatibility"]}, sort_keys=True))
-        return 0 if summary["decisions"]["compatibility"] and budget is not False else 1
+        return 0 if summary["decisions"]["compatibility"] and budget is not False and trend is not False else 1
     except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError):
         print(json.dumps({"verified": False, "release": False}))
         return 2
