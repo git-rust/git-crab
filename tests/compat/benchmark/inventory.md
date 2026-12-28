@@ -29,6 +29,10 @@ Exit 0 means the scope was approved. Exit 1 means that the compiler wrote a scop
 * 601 rows carry `e8_assignment`. The remaining 3,400 have no E8 assignment. A registration identifies a client and intended predicate. The executable workload still needs a fixture and specific `scenario_ids`. Keep the 358 page entries and 21 capability gaps separate from the five E8 families.
 * `diff.json` lists added and removed keys, changed definitions under `remapped` and new exclusions of existing keys under `excluded`. Changing an anchor or its metadata can change a definition. None of these counters represents a compatibility percentage.
 
+For the optional W01/T01 profile, [bind the six inherited Developer
+examples](qa_review.md) using the pinned local reports. Each binding is
+a draft for review and leaves all six legs blocked.
+
 ## Route CE source declarations
 
 Declarations inherit the driver of their source file. REST API and controller methods use T02.
