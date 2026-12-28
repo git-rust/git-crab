@@ -16,6 +16,7 @@ import rest
 import rest_branches as adapter
 import rest_client as client
 import rest_requests as plan
+import rest_tags as tags
 
 TESTS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TESTS))
@@ -95,7 +96,7 @@ def seed(origin, credentials, root):
     return ids, pid, commit
 
 
-def check_fixture(origin, credentials, root, fixture):
+def check_fixture(origin, credentials, root, fixture, *, tag_pages=False):
     ids, pid, commit = fixture
     require(check_actors(origin, credentials) == ids)
     owner = credentials["owner"]
@@ -108,6 +109,9 @@ def check_fixture(origin, credentials, root, fixture):
             and ids["outsider"] not in levels)
     heads = remote(origin, owner, root, "ls-remote", "--refs", "--heads", origin.base + plan.PROJECT + ".git")
     require(sorted(heads.splitlines()) == [commit + "\trefs/heads/" + name for name in ("main", "zulu")])
+    if tag_pages:
+        refs = remote(origin, owner, root, "ls-remote", "--refs", "--tags", origin.base + plan.PROJECT + ".git")
+        tags.check_refs(refs, commit)
 
 
 def inspect(response, step, base, target, case_id):
@@ -177,7 +181,8 @@ def read(origin, credentials, commit, pid):
     return rows, responses
 
 
-def diagnostic(output, binary):
+def diagnostic(output, binary, *, tag_pages=False):
+    reader = tags.read if tag_pages else read
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
     require(pg.startswith("17."))
@@ -200,19 +205,22 @@ def diagnostic(output, binary):
                 port = client.endpoint(origin)
                 output["stage"] = "seed"
                 fixture = seed(origin, credentials, source)
+                if tag_pages:
+                    remote(origin, credentials["owner"], source, "push", "--atomic", origin.base + plan.PROJECT + ".git",
+                           *(fixture[2] + ":refs/tags/" + name for name in tags.TAGS))
                 output.update(stage="initial_read", commit=fixture[2])
-                check_fixture(origin, credentials, source, fixture)
-                output["initial"], before = read(origin, credentials, fixture[2], fixture[1])
-                check_fixture(origin, credentials, source, fixture)
+                check_fixture(origin, credentials, source, fixture, tag_pages=tag_pages)
+                output["initial"], before = reader(origin, credentials, fixture[2], fixture[1])
+                check_fixture(origin, credentials, source, fixture, tag_pages=tag_pages)
             require(child.poll() is not None)
             output["stage"] = "restart"
             with smoke.application(root, env, with_process=True, binary=binary, port=port) as (base, restarted):
                 require(restarted.pid != child.pid and base == origin.base)
                 other = Local(base, restarted)
                 output["stage"] = "restart_read"
-                check_fixture(other, credentials, source, fixture)
-                output["reloaded"], after = read(other, credentials, fixture[2], fixture[1])
-                check_fixture(other, credentials, source, fixture)
+                check_fixture(other, credentials, source, fixture, tag_pages=tag_pages)
+                output["reloaded"], after = reader(other, credentials, fixture[2], fixture[1])
+                check_fixture(other, credentials, source, fixture, tag_pages=tag_pages)
                 output["unchanged"] = ledger.encode(before) == ledger.encode(after)
     failed = any(row["differences"] for row in output["initial"] + output["reloaded"])
     output.update(stage="finished", outcome="difference" if failed or not output["unchanged"] else "local_match")
@@ -224,6 +232,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
+    parser.add_argument("--tag-pages", action="store_true", help="use the separate private tag fixture")
     args = parser.parse_args()
     if (args.out.is_symlink() or args.out.exists() or not args.out.parent.is_dir()
             or any(args.out.resolve().is_relative_to(root.resolve()) for root in (ledger.ROOT, args.ce_source))
@@ -233,6 +242,8 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
+    if args.tag_pages:
+        output.update(request_plan_sha256=tags.digest(), mode="single_engine_tag_pages", routes=[tags.ROUTE])
     try:
         binary = args.binary.resolve(strict=True)
         ledger.hexadecimal(args.source_sha, 40)
@@ -245,7 +256,9 @@ def main():
         output.update(source_sha_declared=args.source_sha, binary_sha256=args.binary_sha256,
                       driver_sha=driver, driver_dirty=bool(dirty))
         rest.check_ce(args.ce_source)
-        diagnostic(output, binary)
+        if args.tag_pages:
+            tags.check_ce(args.ce_source)
+        diagnostic(output, binary, tag_pages=args.tag_pages)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__
