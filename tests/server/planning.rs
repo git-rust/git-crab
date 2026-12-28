@@ -353,6 +353,7 @@ fn root_issues_require_a_filter_beyond_pagination() {
 
         for query in [
             r#"{ currentUser { username } rows: issues(first: 1) { count } }"#,
+            r#"{ currentUser { username } rows: issues(includeArchived: true) { count } }"#,
             r#"{ currentUser { username } rows: issues { count } }"#,
             r#"{ currentUser { username } rows: issues(sort: CREATED_DESC, first: 1) { count } }"#,
             r#"{ currentUser { username } rows: issues(authorUsername: "  ") { count } }"#,
