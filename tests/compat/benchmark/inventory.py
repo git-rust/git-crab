@@ -211,7 +211,7 @@ def review(row, updates, entries):
     if "domain" in updates:
         if not re.fullmatch("W(?:0[1-9]|1[01]|07R|08O)|D0[1-7]", updates["domain"]):
             raise ValueError("invalid reviewed domain")
-        row["routing_hint"] = "reviewed"
+        updates = {**updates, "routing_hint": "reviewed"}
     for key in ("scenario_ids", "clients", "roles", "data_states"):
         if key in updates:
             vals = updates[key]
@@ -266,11 +266,10 @@ def review(row, updates, entries):
     }:
         raise ValueError("non-executable row cannot specify cases")
     if "disposition" in updates:
-        updates = {
-            **updates,
-            "routing_hint": "reviewed",
-            "required_legs": LEGS if state == "required" else [],
-        }
+        updates = {**updates, "required_legs": LEGS if state == "required" else []}
+        # A scenario binding cannot resolve an unclassified owner.
+        if state != "required":
+            updates["routing_hint"] = "reviewed"
     if "flag_review" in updates:
         note = updates["flag_review"]
         flag = row.get("flag", {})

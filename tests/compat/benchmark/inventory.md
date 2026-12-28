@@ -29,6 +29,18 @@ Exit 0 means the scope was approved. Exit 1 means that the compiler wrote a scop
 * 601 rows carry `e8_assignment`. The remaining 3,400 have no E8 assignment. A registration identifies a client and intended predicate. The executable workload still needs a fixture and specific `scenario_ids`. Keep the 358 page entries and 21 capability gaps separate from the five E8 families.
 * `diff.json` lists added and removed keys, changed definitions under `remapped` and new exclusions of existing keys under `excluded`. Changing an anchor or its metadata can change a definition. None of these counters represents a compatibility percentage.
 
+## Apply the CE 19.6.2 routing review
+
+The optional [routing review](ce-19.6.2-routing.jsonl) assigns the 21 previously unclassified service settings in `config/gitlab.yml.example`. It also records the pinned declarations of `gitaly_enforce_requests_limits` and `gitaly_mep_mep`. Both have type `undefined` and default to off. Keep the two flags in scope.
+
+```bash
+compile --reviews tests/compat/benchmark/ce-19.6.2-routing.jsonl \
+  --previous "$out/first" --out "$out/routing"
+cat "$out/routing/diff.json"
+```
+
+Expect 23 remapped keys, no additions, removals or exclusions and zero behavioral passes. All 23 still need a disposition. To use additional reviews, merge fields for each key into a single object in a private copy.
+
 ## Review a discovery
 
 Pass a private UTF-8 JSON Lines file with `--reviews`. One object may update each key. The following lines illustrate alternatives for different rows. Replace the sample scenario, reason and review reference with verified ones before use.
@@ -42,7 +54,7 @@ Pass a private UTF-8 JSON Lines file with `--reviews`. One object may update eac
 
 The example project model link illustrates how to track a source obligation. A single detail request cannot establish parity for the model. Promote independent actions to their own cases. Files and lexical declarations initially have `needs_review` and no required legs. Repository markers such as `.keep` have `support`. A linked row needs an existing required target, while a manual support decision needs a reason and a review reference. Neither creates additional behavioral cases. A required contract cannot be demoted to support. Required cases cover A, B, C, converted forward, converted reverse and rollback on isolated installations.
 
-T01–T05 route drivers. W01–W11 route product domains, including W07R for Runner jobs and W08O for OCI. D01–D07 route storage work. A W11 fallback marked `unclassified` blocks approval. Owners can supply a domain and, when established, a candidate source anchor and a static implementation state of `absent`, `partial` or `needs_tests`.
+T01–T05 route drivers. W01–W11 route product domains, including W07R for Runner jobs and W08O for OCI. D01–D07 route storage work. A W11 fallback marked `unclassified` blocks approval even after a reviewer sets `disposition` to `required` and supplies all scenario bindings. Set `domain` explicitly to confirm W11 or choose another owner. Owners can supply a domain and, when established, a candidate source anchor and a static implementation state of `absent`, `partial` or `needs_tests`.
 
 For an undefined flag include `flag_review` with `ce_blob` from the row, `evidence` equal to the exact CE path followed by `#L` and `flag.type_line`, a nonempty `reason` and an issue number in `review`. This resolves only the flag metadata question. A missing type declaration remains blocked. Only a separate `exclusion` with reason `EE-only`, an existing pinned CE source path and line in `evidence` and a review issue can record an exclusion. The compiler checks references offline. A maintainer must assess the justification, including availability on a real CE instance.
 

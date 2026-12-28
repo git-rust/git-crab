@@ -154,6 +154,56 @@ class Inventory(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inv.review(row, policy, {})
 
+    def test_promoting_a_discovery_requires_a_resolved_owner(self):
+        path = "app/lib/xyz.rb"
+        source = ce.source_row("method", path + "#zzz@1", path, 1)
+        self.assertEqual((source["domain"], source["routing_hint"]), ("W11", "unclassified"))
+        plan = dict(
+            disposition="required",
+            implementation="needs_tests",
+            scenario_ids=["example.read"],
+            fixture="private-project",
+            clients=["rest"],
+            roles=["owner"],
+            data_states=["populated"],
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            for domain in (None, "W11", "W02"):
+                update = plan if domain is None else dict(plan, domain=domain)
+                row = inv.review(source, update, {})
+                self.assertEqual(source["routing_hint"], "unclassified")
+                lock = inv.freeze(Path(temp) / str(domain), [row], "a" * 40, {})
+                self.assertEqual(lock["blockers"], {"unclassified": 1} if domain is None else {})
+                self.assertIs(lock["approved"], domain is not None)
+                self.assertEqual(lock["behavioral_passes"], 0)
+                self.assertEqual(row["domain"], domain or "W11")
+                self.assertEqual(row["required_legs"], inv.LEGS)
+
+    def test_pinned_routing_leaves_behavior_unresolved(self):
+        path = Path(__file__).with_name("ce-19.6.2-routing.jsonl")
+        reviews = [json.loads(line) for line in path.read_bytes().splitlines()]
+        self.assertEqual(len(reviews), 23)
+        self.assertEqual(len({inv.key(item) for item in reviews}), len(reviews))
+        services = {}
+        for item in reviews:
+            kind, key = item.pop("kind"), item.pop("id")
+            if kind == "ce_optional_service":
+                self.assertEqual(set(item), {"domain"})
+                row = ce.source_row("optional_service", key, ce.CONFIG, 1)
+                services[key] = item["domain"]
+            else:
+                self.assertEqual(kind, "ce_feature")
+                self.assertEqual(set(item), {"flag_review"})
+                row = ce.source_row("feature", key, key, 1)
+                row["flag"] = ce.flag(b"# CE\n" * 5 + b"type: undefined\ndefault_enabled: false")
+                row["ce_blob"] = item["flag_review"]["ce_blob"]
+            reviewed = inv.review(row, item, {key: row.get("ce_blob")})
+            self.assertEqual(inv.blockers(reviewed), ["needs_disposition"])
+            self.assertFalse(reviewed["scenario_ids"])
+        self.assertEqual(len(services), 21)
+        self.assertEqual(services[ce.CONFIG + "#backup@1"], "D01")
+        self.assertEqual(services[ce.CONFIG + "#gitlab_shell@1"], "W03")
+
     def test_link_must_target_an_existing_required_contract(self):
         row = ce.source_row("model", "app/models/project.rb", "app/models/project.rb", 1)
         linked = inv.review(row, {"disposition": "linked", "target": ["rest", probe()["id"]]}, {})
