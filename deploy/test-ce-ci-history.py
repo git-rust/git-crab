@@ -302,6 +302,21 @@ class Capture(unittest.TestCase):
             edited["pipelines"][0][field] = None
             with self.assertRaises(ValueError):
                 history.receipt(source, edited, "matched")
+        for change in ({"source_id": 11.0}, {"target_id": 11.0}, {"jobs": {"10": 10.0}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                history.receipt(source, report | {"pipelines": [row | change]}, "matched")
+
+    def test_expiry_rows_require_integer_job_ids(self):
+        job, = junit_fixture()["jobs"]
+        job["id"] = 1
+        archive, junit = job["artifacts"]
+        rows = [[1, "archive", archive["expires_at"], True, False],
+                [1, "junit", junit["expires_at"], True, False]]
+        history.check_expiry(job, rows, True)
+        for bad in (True, 1.0):
+            rows[1][0] = bad
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                history.check_expiry(job, rows, True)
 
     def exercise_target(self, fault=None):
         # The simulated importer can repair a damaged snapshot. A check only
@@ -340,6 +355,8 @@ class Capture(unittest.TestCase):
                     counts[fault] = counts.get(fault, 0) + 1
                 tables = re.findall(r"FROM (\w+)", args[-1])
                 return SimpleNamespace(stdout="|".join(str(counts.get(table, 0)) for table in tables).encode())
+            if args[0] == "create-user":
+                return SimpleNamespace(stdout=args[1].encode())
             if args[0] == "restore":
                 phase = "restored"
             elif args[0] == "import-ci-history" and "--preflight" in args:
@@ -388,6 +405,31 @@ class Capture(unittest.TestCase):
                 return [job | {"pipeline": pipeline}]
             if path.endswith("/jobs/10"):
                 return job | {"pipeline": pipeline, "id": 11 if phase == "restored" and fault == "job_detail" else 10}
+            if path.startswith("/projects/8/pipelines/11/test_report"):
+                self.assertEqual(token, "owner")
+                endpoint = path.rsplit("/", 1)[-1]
+                self.assertIn(endpoint, ("test_report", "test_report_summary"))
+                broken = fault == (endpoint, self.events[-1], self.events.count("matched"))
+                count = int(not deleted)
+                duration = 0.125 * count
+                suites = []
+                stats = dict(total_time=duration, total_count=count, success_count=count,
+                             error_count=0, failed_count=0, skipped_count=0)
+                if count or broken:
+                    suites.append(dict(stats, name="proof", suite_error=None))
+                if endpoint == "test_report":
+                    if suites:
+                        case = dict(name="retained", classname="Proof", status="success", execution_time=0.125)
+                        suites[0]["test_cases"] = [] if broken else [case]
+                    return dict(stats, test_suites=suites)
+                if suites:
+                    suites[0]["build_ids"] = [11 if broken else 10]
+                total = dict(time=duration, count=count, success=count, error=0, failed=0, skipped=0, suite_error=None)
+                if fault == "wrong_count_type":
+                    total["count"] = bool(count)
+                if fault == "stale_duration" and deleted:
+                    total["time"] = 0.125
+                return dict(total=total, test_suites=suites)
             self.events.append("read-" + phase)
             return pipeline | {"iid": 99} if phase == "restored" and fault == "identity" else pipeline
 
@@ -408,9 +450,12 @@ class Capture(unittest.TestCase):
                 ("POST", False, "/play"): "play",
             }
             key = method, auth is None, path.removeprefix("/api/v4/projects/8/jobs/10")
-            if method == "GET" and path == "/api/v4/projects/8/pipelines/11/jobs":
+            if method == "GET" and path.startswith("/api/v4/projects/8/pipelines/11/"):
                 actor = "anonymous" if auth is None else "outsider"
-                if fault == ("job_list", actor, self.events[-1], self.events.count("matched")):
+                if auth is not None:
+                    self.assertEqual(auth, "Bearer outsider")
+                endpoint = path.rsplit("/", 1)[-1]
+                if fault == (endpoint, actor, self.events[-1], self.events.count("matched")):
                     return 200, b"[]"
             if deleted and method == "GET" and path.endswith("/trace"):
                 actor = "anonymous" if auth is None else "outsider"
@@ -456,13 +501,27 @@ class Capture(unittest.TestCase):
                 self.assertEqual(self.events[-1], "read-" + phase)
                 self.assertEqual(self.events.count("matched"), replays)
 
-    def test_pipeline_job_list_is_private_at_each_checkpoint(self):
+    def test_parsed_junit_and_private_pipeline_reads_at_each_checkpoint(self):
         checkpoints = (("read-imported", 0), ("read-matched", 1), ("read-restored", 1),
                        ("read-matched", 2), ("trace-retained", 2), ("trace-retained", 3))
-        for actor in ("outsider", "anonymous"):
-            for event, replays in checkpoints:
-                with self.subTest(actor=actor, event=event, replays=replays), self.assertRaises(ValueError):
-                    self.exercise_target(("job_list", actor, event, replays))
+        for event, replays in checkpoints:
+            for endpoint in ("test_report", "test_report_summary"):
+                with self.subTest(endpoint=endpoint, event=event, replays=replays):
+                    with self.assertRaises(ValueError):
+                        self.exercise_target((endpoint, event, replays))
+                    self.assertEqual(self.events[-1], event)
+                    self.assertEqual(self.events.count("matched"), replays)
+            for actor in ("outsider", "anonymous"):
+                for endpoint in ("jobs", "test_report", "test_report_summary"):
+                    with self.subTest(actor=actor, endpoint=endpoint, event=event, replays=replays):
+                        with self.assertRaises(ValueError):
+                            self.exercise_target((endpoint, actor, event, replays))
+
+    def test_report_totals_require_integer_counts_and_clear_after_deletion(self):
+        for fault, event in (("wrong_count_type", "read-imported"), ("stale_duration", "trace-retained")):
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                self.exercise_target(fault)
+            self.assertEqual(self.events[-1], event)
 
     def test_retained_trace_is_private_after_artifact_deletion_and_replay(self):
         for actor in ("outsider", "anonymous"):
@@ -493,6 +552,14 @@ class Capture(unittest.TestCase):
         saved = deepcopy(job) | {"pipeline": deepcopy(pipeline)}
         pipeline["created_at"] = "2026-01-02T04:04:05.123456+01:00"
         history.check_history(source, pipeline, saved)
+        for key in ("project_id", "id", "iid"):
+            changed = pipeline | {key: float(pipeline[key])}
+            with self.subTest(record="pipeline", key=key), self.assertRaises(ValueError):
+                history.check_history(source, changed, saved)
+            with self.subTest(record="job.pipeline", key=key), self.assertRaises(ValueError):
+                history.check_history(source, pipeline, saved | {"pipeline": changed})
+        with self.assertRaises(ValueError):
+            history.check_history(source, pipeline, saved | {"id": float(job["id"])})
         for field, value in (("iid", 3), ("project_id", 9), ("tag", 1), ("started_at", created),
                              ("created_at", "2026-01-02T03:04:05.123455Z"), ("updated_at", created)):
             with self.assertRaises(ValueError):

@@ -68,6 +68,8 @@ class ImportEvidence(unittest.TestCase):
         paths.extend(f"/projects/{i}/merge_requests/1{suffix}" for i in (1, 2, 3)
                      for suffix in ("", "/resource_state_events", "/versions", "/versions/1",
                                     "/versions/2", "/discussions/mr"))
+        nested = paths[-1] + "/notes"
+        paths.extend([nested, nested + "/10", nested + "/11"])
         paths.append("/projects/3/merge_requests/1/approvals")
         active = dict(id=11, username="reviewoutside", state="active", is_admin=False)
         grant = dict(user_id=11, scopes=["read_api"], token="fixture-read", active=True)
@@ -96,7 +98,7 @@ class ImportEvidence(unittest.TestCase):
 
             with patch("ce_package_import.request", request):
                 count = trial.check_outsider(base, "fixture-owner", 1, 6, links)
-            self.assertEqual(count, 25)
+            self.assertEqual(count, 28)
             self.assertEqual(reads, ["/api/v4" + path for path in paths])
 
         check()
@@ -334,7 +336,7 @@ class ImportEvidence(unittest.TestCase):
             },
         }
 
-    def exercise_report(self, result, denied=25):
+    def exercise_report(self, result, denied=28):
         order = []
 
         @contextmanager
@@ -374,13 +376,13 @@ class ImportEvidence(unittest.TestCase):
     def test_candidate_runs_after_source_cleanup_without_any_endpoint(self):
         result = self.complete_report()
         report = self.exercise_report(result)
-        self.assertEqual(report.get("ce_outsider_denied_reads"), 25)
+        self.assertEqual(report.get("ce_outsider_denied_reads"), 28)
         self.assertIs(report["active_restored"], True)
         self.assertEqual(report["tagged_control"], result["tagged_control"])
 
     def test_incomplete_source_or_target_cannot_emit_a_success_report(self):
         result = self.complete_report()
-        for denied in (None, 24, 26, 25.0):
+        for denied in (None, 25, 27, 29, 28.0):
             with self.subTest(denied=denied), self.assertRaises(ValueError):
                 self.exercise_report(result, denied)
 
@@ -477,16 +479,17 @@ class ReviewSource(unittest.TestCase):
                                                   position=position | {"old_line": None}, resolvable=True,
                                                   resolved=True, resolved_by=dict(id=7), resolved_at=resolved))
         calls = []
+        first_id, reply_id = 81, 82
 
         def owner(route, method, data, expected=200):
             calls.append(("owner", route, method, data, expected))
             if method == "POST":
-                return dict(id=address, resolved=False, notes=[{"id": 81}])
+                return dict(id=address, resolved=False, notes=[{"id": first_id}])
             return thread
 
         def peer(route, method, data, expected):
             calls.append(("peer", route, method, data, expected))
-            return {"id": 82}
+            return {"id": reply_id}
 
         saved = reviews.resolve_line(owner, peer, "/projects/11/merge_requests/1", base, head)
         self.assertEqual(saved, (endpoint, [81, 82]))
@@ -495,6 +498,10 @@ class ReviewSource(unittest.TestCase):
             ("peer", endpoint + "/notes", "POST", {"body": "Checked the rewritten line"}, 201),
             ("owner", endpoint, "PUT", {"resolved": True}, 200),
         ])
+
+        for first_id, reply_id in ((True, 82), (81.0, 82), (81, 82.0), (81, 81)):
+            with self.subTest(ids=(first_id, reply_id)), self.assertRaises(ValueError):
+                reviews.resolve_line(owner, peer, "/projects/11/merge_requests/1", base, head)
 
         def check(row=review, data=thread):
             reviews.check_thread(row, data, saved, 6, 7)
@@ -505,7 +512,8 @@ class ReviewSource(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check(data=thread | {key: value})
         for index in (0, 1):
-            for key, value in (("noteable_iid", 2), ("position", position | {"head_sha": "f" * 40}),
+            for key, value in (("id", float(81 + index)), ("noteable_iid", 2),
+                               ("position", position | {"head_sha": "f" * 40}),
                                ("position", position | {"new_line": True}), ("position", position | {"new_line": 1.0}),
                                ("position", position | {"new_line": 2}), ("resolved_by", {"id": 6}),
                                ("position", position | {"line_range": {"start": {}, "end": {}}}),
@@ -520,7 +528,7 @@ class ReviewSource(unittest.TestCase):
                                ("author_id", 8), ("note", "edited"), ("resolved_by_id", 6),
                                ("position", None), ("original_position", "moved"), ("resolved_by_push", True),
                                ("internal", True), ("confidential", True),
-                               ("resolved_at", opened), ("created_at", resolved), ("id", 83)):
+                               ("resolved_at", opened), ("created_at", resolved), ("id", 83), ("id", float(81 + index))):
                 changed = deepcopy(review)
                 changed["notes"][index][key] = value
                 with self.subTest(key=key, index=index), self.assertRaises(ValueError):
@@ -534,16 +542,16 @@ class ReviewSource(unittest.TestCase):
     def test_denial_covers_both_versions_and_resolved_discussion(self):
         paths = ["mr", "events", "versions", "versions/80", "versions/81", "discussions/id"]
         reviews.check_denied(paths, lambda _: 404)
-        reviews.check_denied(paths + ["mr/approvals"], lambda _: 404)
-        with self.assertRaises(ValueError):
-            reviews.check_denied(paths + ["mr/approvals"], lambda path: 200 if path == "mr/approvals" else 404)
-        for invalid in (paths[:-1], paths[:-1] + [paths[3]]):
+        tagged = paths + ["discussions/id/notes", "discussions/id/notes/10", "discussions/id/notes/11", "mr/approvals"]
+        reviews.check_denied(tagged, lambda _: 404)
+        for invalid in (paths[:-1], paths[:-1] + [paths[3]], paths + ["mr/approvals"], tagged[:-1]):
             with self.assertRaises(ValueError):
                 reviews.check_denied(invalid, lambda _: 404)
-        for affected in paths:
-            for status in (200, 302, 500):
-                with self.assertRaises(ValueError):
-                    reviews.check_denied(paths, lambda path: status if path == affected else 403)
+        for group in (paths, tagged):
+            for affected in group:
+                for status in (200, 302, 500):
+                    with self.assertRaises(ValueError):
+                        reviews.check_denied(group, lambda path: status if path == affected else 403)
 
     def test_tagged_ce_approval_belongs_to_the_rewritten_patch_and_reviewer(self):
         stamp = "2026-03-01T08:30:01.123456Z"
@@ -817,8 +825,12 @@ class ReviewSource(unittest.TestCase):
                      resource_type="MergeRequest", source_commit=None, source_merge_request_id=None)
         replies = [mr, summaries[::-1], *details, thread, [thread], votes, status, [event], event]
 
-        def check(data, *, reviewer=True):
-            with patch("ce_package_import.api", side_effect=data):
+        def check(data, *, reviewer=True, children=None):
+            # Keep all routes consistent unless testing a single endpoint.
+            if children is None:
+                notes = data[4]["notes"]
+                children = [notes, *notes]
+            with patch("ce_package_import.api", side_effect=data + children):
                 return control.observe("unused", "fixture", "/projects/42", source, (15, 16, 17), commits,
                                        reviewer=reviewer)
 
@@ -828,9 +840,26 @@ class ReviewSource(unittest.TestCase):
         peer[7]["user_has_approved"] = False
         self.assertEqual(check(peer, reviewer=False), (found, paths))
         path = "/projects/42/merge_requests/7"
-        self.assertEqual(paths[-6:], [path + "/discussions/" + address, path + "/discussions",
-                                     path + "/imported_approvals", path + "/approvals",
-                                     path + "/resource_state_events", path + "/resource_state_events/51"])
+        endpoint = path + "/discussions/" + address
+        nested = endpoint + "/notes"
+        reads = [deepcopy(thread["notes"]), *deepcopy(thread["notes"])]
+        for invalid in (True, 10.0, 0, "10", 11):
+            changed = deepcopy(replies)
+            changed[4]["notes"][0]["id"] = invalid
+            with self.subTest(note_id=invalid), self.assertRaises(ValueError):
+                check(changed)
+        for i in range(2):
+            changed = deepcopy(reads)
+            changed[i + 1]["position"] = position | {"head_sha": fields[0]["head_commit_sha"]}
+            with self.subTest(detail=i), self.assertRaises(ValueError):
+                check(replies, children=changed)
+        for changed in ([reads[0][::-1], *reads[1:]], [reads[0], reads[1], reads[1]],
+                        [reads[0], reads[1], reads[2] | {"id": reads[1]["id"]}]):
+            with self.assertRaises(ValueError):
+                check(replies, children=changed)
+        self.assertEqual(paths[-9:], [endpoint, path + "/discussions", path + "/imported_approvals",
+                                     path + "/approvals", path + "/resource_state_events",
+                                     path + "/resource_state_events/51", nested, nested + "/10", nested + "/11"])
         for change in ({"resource_id": 13}, {"state": "reopened"}, {"user": {"id": 16}},
                        {"source_commit": head}, {"created_at": "2026-03-01T08:30:01.123Z"}):
             with self.assertRaises(ValueError):
@@ -990,6 +1019,14 @@ class ReviewSource(unittest.TestCase):
                              [dict(merge_request_id=41, iid=1, version_id=i, field="head_commit_sha", sha=sha)
                               for i, sha in ((80, first), (81, last))])
             self.assertEqual(missing["counts"], dict(reviews=1, versions=2, unreachable=2, forks=0))
+            self.assertEqual(missing["version_reachability"],
+                             dict(both_reachable=0, missing_start_only=0, missing_head_only=2, missing_both=0))
+            # One missing SHA can affect several versions and both fields of one version.
+            shared = [versions[0] | {"start_commit_sha": last}, versions[1]]
+            mixed = check(row | {"inline_diffs": shared}, 1)
+            self.assertEqual(mixed["counts"]["unreachable"], 3)
+            self.assertEqual(mixed["version_reachability"],
+                             dict(both_reachable=0, missing_start_only=0, missing_head_only=1, missing_both=1))
             # Count an affected review once even if both heads and its fork are blocked.
             unknown = dict(merge_request_id=41, iid=1, version_ids=[80, 81], diff_notes=None, diff_threads=None)
             self.assertEqual(missing["blocked_history"], [unknown])
@@ -1018,12 +1055,18 @@ class ReviewSource(unittest.TestCase):
             retained = check(row, 0)
             self.assertEqual(retained["unreachable"], [])
             self.assertEqual(retained["blocked_history"], [])
-            self.assertEqual(check(fork, 1)["blocked_history"], [affected])
-            self.assertEqual(check(fork, 1)["unsupported_fork_inline_history"],
+            retained_fork = check(fork, 1)
+            self.assertEqual(retained_fork["blocked_history"], [affected])
+            self.assertEqual(retained_fork["version_reachability"],
+                             dict(both_reachable=2, missing_start_only=0, missing_head_only=0, missing_both=0))
+            self.assertEqual(retained_fork["unsupported_fork_inline_history"],
                              [dict(merge_request_id=41, iid=1, source_project_id=12)])
             absent = "c" * 40
             changed = row | {"inline_diffs": [versions[0] | {"start_commit_sha": absent}, versions[1]]}
-            self.assertEqual(check(changed, 1)["unreachable"],
+            result = check(changed, 1)
+            self.assertEqual(result["version_reachability"],
+                             dict(both_reachable=1, missing_start_only=1, missing_head_only=0, missing_both=0))
+            self.assertEqual(result["unreachable"],
                              [dict(merge_request_id=41, iid=1, version_id=80, field="start_commit_sha", sha=absent)])
             check(row | {"inline_diff_ids": [81], "inline_diffs": versions[1:]}, 2)
             for fields in ({"merge_request_id": 42}, {"project_id": 12}, {"head_commit_sha": "bad"},
