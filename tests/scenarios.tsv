@@ -230,6 +230,8 @@ compat.benchmark.wiki_follow_local	tests/compat/benchmark/wiki_follow_local.py	m
 compat.benchmark.test_wiki_follow	tests/compat/benchmark/test_wiki_follow.py	pr	10	benchmark-ui	fixture	python	-	-
 compat.benchmark.wiki_versions_local	tests/compat/benchmark/wiki_versions_local.py	manual	1	benchmark-rest	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_wiki_versions	tests/compat/benchmark/test_wiki_versions.py	pr	12	benchmark-rest	fixture	python	-	-
+compat.benchmark.wiki_reuse_local	tests/compat/benchmark/wiki_reuse_local.py	manual	1	benchmark-rest	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
+compat.benchmark.test_wiki_reuse	tests/compat/benchmark/test_wiki_reuse.py	pr	7	benchmark-rest	fixture	python	-	-
 compat.benchmark.rest_local	tests/compat/benchmark/rest_local.py	manual	1	benchmark-rest	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_rest	tests/compat/benchmark/test_rest.py	pr	14	benchmark-rest	fixture	python	-	-
 compat.benchmark.samples	tests/compat/benchmark/samples.py	helper	0	benchmark-samples	fixture	python	compat.db_swap.bench	-
