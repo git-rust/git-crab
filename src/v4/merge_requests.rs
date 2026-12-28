@@ -956,7 +956,13 @@ pub(super) async fn edit(
     if let Some(value) = input.description.take() {
         input.options.set_description(value);
     }
+    let close_flag = if matches!(input.state_event, Some(reviews::StateEvent::Close)) {
+        input.options.take_remove_source_branch()
+    } else {
+        None
+    };
     let ((project, repo), edit_digest) = if input.target_branch.is_some()
+        || close_flag.is_some()
         || input.metadata.requested()
         || input.milestone_id.is_some()
     {
@@ -980,8 +986,15 @@ pub(super) async fn edit(
         || input.options.requested()
         || input.target_branch.is_some();
     match (input.state_event, attributes) {
-        (Some(state_event), false) => {
-            reviews::edit_for(&app, &repo, row.id, reviews::Edit { state_event })
+        (Some(state_event), false)
+            if close_flag.is_none()
+                || (row.native_opened && !row.historical && row.source_api_id.is_none()) =>
+        {
+            let change = reviews::Edit {
+                state_event,
+                close_preference: close_flag.zip(edit_digest),
+            };
+            reviews::edit_for(&app, &repo, row.id, change)
                 .await
                 .map_err(|error| match error {
                     WebError(StatusCode::CONFLICT, reviews::REOPEN_MISSING_BRANCH) => {
