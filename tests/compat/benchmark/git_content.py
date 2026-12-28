@@ -28,6 +28,12 @@ CASES = {
     "pinned": ("files/:file_path", "files", 570),
     "raw": ("files/:file_path/raw", "files", 1264),
     "blob": ("blobs/:sha/raw", "repositories", 344),
+    "object.binary": ("blobs/:sha", "repositories", 262),
+    "object.link": ("blobs/:sha", "repositories", 262),
+    "blame": ("files/:file_path/blame", "files", 879),
+    "blame.range": ("files/:file_path/blame", "files", 904),
+    "contributors.main": ("contributors", "repositories", 1474),
+    "contributors.branch": ("contributors", "repositories", 1503),
     "compare.tags": ("compare", "repositories", 1003),
     "compare.branch": ("compare", "repositories", 964),
 }
@@ -142,6 +148,22 @@ def plan(snapshot):
     raw = files(advanced)[BINARY][1]
     yield "raw", "files/" + quote(BINARY, safe="") + "/raw?" + urlencode(dict(ref=BRANCH)), raw
     yield "blob", "blobs/" + snapshot["blobs"][tip][BINARY]["oid"] + "/raw", raw
+    for name, path in (("object.binary", BINARY), ("object.link", LINK)):
+        oid = snapshot["blobs"][tip][path]["oid"]
+        data = files(advanced)[path][1]
+        yield name, "blobs/" + oid, dict(sha=oid, size=len(data), encoding="base64",
+                                         content=base64.b64encode(data).decode())
+    # Guide line one survives both changes. Only the second line belongs to the branch tip.
+    blame_path = "files/" + quote(git.GUIDE, safe="") + "/blame?"
+    lines = files(advanced)[git.GUIDE][1].decode().splitlines()
+    groups = [dict(commit=dict(id=revision), lines=[line]) for revision, line in zip((main, tip), lines, strict=True)]
+    yield "blame", blame_path + urlencode(dict(ref=BRANCH)), groups
+    span = urlencode({"ref": BRANCH, "range[start]": 2, "range[end]": 2})
+    yield "blame.range", blame_path + span, groups[1:]
+    # CE's contributor projection keeps line counters at zero even on a newly populated branch.
+    for name, ref, count in (("contributors.main", "main", 1), ("contributors.branch", BRANCH, 3 if advanced else 2)):
+        yield name, "contributors?" + urlencode(dict(ref=ref)), [
+            dict(name="Swap owner", email="swapowner@example.invalid", commits=count, additions=0, deletions=0)]
     for name, start, end, updated in (("compare.tags", LIGHT, TAG, False),
                                       ("compare.branch", TAG if advanced else "main", BRANCH, advanced)):
         changes = []
@@ -197,6 +219,11 @@ def assess(name, expected, status, headers, body):
         first = name == "tree.one"
         required = {"x-page": "1" if first else "2", "x-per-page": "2", "x-total": "4", "x-total-pages": "2",
                     "x-next-page": "2" if first else "", "x-prev-page": "" if first else "1"}
+        if not headers.get("link") or any(headers.get(k) != v for k, v in required.items()):
+            result.append("pagination")
+    if name.startswith("contributors."):
+        required = {"x-page": "1", "x-per-page": "20", "x-total": "1", "x-total-pages": "1",
+                    "x-next-page": "", "x-prev-page": ""}
         if not headers.get("link") or any(headers.get(k) != v for k, v in required.items()):
             result.append("pagination")
     if name.startswith("compare.") and isinstance(body, dict):
