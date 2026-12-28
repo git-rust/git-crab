@@ -335,6 +335,49 @@ fn label_collections_update_and_delete_by_name() {
     });
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn root_issues_require_a_filter_beyond_pagination() {
+    fixture(|api, _, _, project| {
+        api.post(&format!("{project}/issues"), json!({"title":"Active"}));
+
+        for query in [
+            r#"{ rows: issues(first: 1, authorUsername: "owner") { count } }"#,
+            r#"{ rows: issues(first: 1, confidential: false) { count } }"#,
+            r#"{ rows: issues(state: opened, first: 1) { count } }"#,
+        ] {
+            let response = graphql(api, query, json!({}));
+            assert!(response.get("errors").is_none(), "{response}");
+            assert_eq!(response["data"]["rows"]["count"], 1);
+        }
+
+        for query in [
+            r#"{ currentUser { username } rows: issues(first: 1) { count } }"#,
+            r#"{ currentUser { username } rows: issues(includeArchived: true) { count } }"#,
+            r#"{ currentUser { username } rows: issues { count } }"#,
+            r#"{ currentUser { username } rows: issues(sort: CREATED_DESC, first: 1) { count } }"#,
+            r#"{ currentUser { username } rows: issues(authorUsername: "  ") { count } }"#,
+            r#"{ currentUser { username } rows: issues(assigneeUsernames: []) { count } }"#,
+            r#"query Missing($author: String) {
+                currentUser { username } rows: issues(authorUsername: $author) { count }
+            }"#,
+        ] {
+            let response = graphql(api, query, json!({}));
+            let errors = response["errors"].as_array().expect("filter error");
+            assert_eq!(errors.len(), 1);
+            assert_eq!(
+                errors[0]["message"],
+                "You must provide at least one filter argument for this query"
+            );
+            assert_eq!(errors[0]["path"], json!(["rows"]));
+            assert_eq!(
+                response["data"],
+                json!({"currentUser":{"username":"owner"},"rows":null})
+            );
+        }
+    });
+}
+
 fn graphql(api: Api<'_>, query: &str, variables: Value) -> Value {
     let payload = json!({"query":query,"variables":variables});
     let (status, body) = super::request(
