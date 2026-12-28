@@ -111,8 +111,9 @@ def timings(rows, summary):
     return ranks, Fraction(len(rows) * 1000, sum(values))
 
 
-def check_clock(source, record, start, end):
-    elapsed = 0
+def check_clock(source, record, start, end, fence_to_writes_ms):
+    # The fence starts after A load and writes are verified before B warm-up.
+    elapsed = fence_to_writes_ms
     for label in "AB":
         windows = record["rounds"][label]
         elapsed += sum(windows[w]["elapsed_ms"] for w in E8.WINDOWS)
@@ -180,7 +181,7 @@ def read_slot(folder, trial, plan, seen):
         ledger.fields(failure, ("reason", "revision", "sha256"))
         ledger.require(failure["reason"] in FAILURES and all(failure[k] == build[k] for k in build),
                        "invalid failure")
-        return [failure["reason"]], None
+        return [failure["reason"]], None, None
     source, report, record = documents
     checked = profile.review(source, report, record, mode=plan["mode"], source_sha=hashes["input.json"])
     ledger.require(checked["gitcrab_sha"] == build["revision"] and checked["binary_sha256"] == build["sha256"]
@@ -188,11 +189,12 @@ def read_slot(folder, trial, plan, seen):
     for value in (report["run_id"], report["exchange"]["checkpoint"]["attempt"]):
         ledger.require(value not in seen, "reused run or checkpoint")
         seen.add(value)
-    check_clock(source, record, trial["start_us"], trial["end_us"])
+    check_clock(source, record, trial["start_us"], trial["end_us"],
+                checked["analysis"]["recovery"]["fence_to_writes_ms"])
     misses = list(checked["misses"])
     if not checked["e8_report_passed"]:
         misses.append("e8_failed")
-    return misses, measurements(source, report, checked)
+    return misses, measurements(source, report, checked), checked["analysis"]
 
 
 def compare(trials, noise, sparse, blockers):
@@ -221,6 +223,30 @@ def compare(trials, noise, sparse, blockers):
     return comparisons
 
 
+def recovery_bounds(attempts):
+    if any(trial["analysis"] is None for trial in attempts):
+        return None
+    bounds = {}
+    for build in BUILDS:
+        rows = [trial["analysis"]["recovery"] for trial in attempts if trial["build"] == build]
+        bounds[build] = {}
+        for key in ("initial_copy", "freeze_and_storage", "dump_and_direct", "conversion",
+                    "conversion_and_restart", "transfer_lower_bound", "fence_to_reads",
+                    "reads_to_writes", "fence_to_writes", "rollback"):
+            values = [row[key + "_ms"] for row in rows]
+            bounds[build][key] = [min(values), max(values)]
+    return bounds
+
+
+def usable_api_concurrency(attempts, blockers):
+    """Only tested levels with demonstrated client overlap throughout a consistent series."""
+    if blockers:
+        return None
+    return [clients for clients in E8.PROFILE["environment"]["concurrency"]["api"]
+            if all(trial["analysis"]["api_minimum_overlap"][label][side][f"api.history.c{clients}"] == clients
+                   for trial in attempts for label in "AB" for side in E8.SIDES)]
+
+
 def replay(plan, series, *, lock, receipt):
     ledger.require(freeze(plan) == lock, "changed precommitment")
     ledger.require(not series.is_symlink() and not series.resolve().is_relative_to(ledger.ROOT),
@@ -245,9 +271,9 @@ def replay(plan, series, *, lock, receipt):
                        and samples.natural(trial["start_us"]) and samples.natural(trial["end_us"])
                        and last < trial["start_us"] < trial["end_us"], "wrong slot or clock order")
         last = trial["end_us"]
-        issues, values = read_slot(series / f"{i:03}", trial, plan, seen)
+        issues, values, analysis = read_slot(series / f"{i:03}", trial, plan, seen)
         attempts.append(dict(pair=pair, build=build, files=trial["files"], blockers=issues,
-                             elapsed_us=last - trial["start_us"]))
+                             elapsed_us=last - trial["start_us"], analysis=analysis))
         blockers.extend(f"slot.{i}.{reason}" for reason in issues)
         if i % 2:
             trials.append({})
@@ -262,6 +288,10 @@ def replay(plan, series, *, lock, receipt):
         status = "regressed" if all(k.startswith("miss.") for k in blockers) else "inconclusive"
     return dict(version=VERSION, plan=plan, lock=lock, receipt=receipt, trials=attempts, sparse=sparse,
                 comparisons=comparisons, blockers=blockers, status=status, behavioral_passes=0,
+                usable_api_concurrency=usable_api_concurrency(attempts, blockers), maximum_api_concurrency=None,
+                limiting_resource=None, pressure_slots=[i for i, t in enumerate(attempts, 1)
+                                                        if t["analysis"] and t["analysis"]["pressure"]],
+                recovery_bounds_ms=recovery_bounds(attempts), recovery_verified=False,
                 client_identity_verified=False, capacity_verified=False, performance_approved=False, release=False)
 
 
