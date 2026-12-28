@@ -35,8 +35,9 @@ From 317 onward the converter also requires an empty `ci_resource_groups` table 
 `ci_jobs.resource_group_id` values. The CI replay cannot preserve these fields.
 
 From 318 onward the converter requires an empty `wiki_notes` table.
-From 319 onward it checks the sole live `Guide.md` edit against the Git
-project and commit before any replay. The Reporter must read the same
+From 319 onward it checks that the sole live `Guide.md` edit belongs to the
+Git project and matches the wiki's `main` commit. Both the Git blob and the
+Markdown row must contain the exact round A text before replay. The Reporter must read the same
 `Guide` slug on CE. At 320, reject any project stars, including those
 without a known date. Migration 321 adds daily fetch counts and remains
 unsupported.

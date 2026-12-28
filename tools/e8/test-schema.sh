@@ -96,7 +96,7 @@ if check_sqlx_history migrations 383 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
 echo 'Verified 332 SQLx rows through 0383 and rejected a missing 0363.'
 reject_snapshot() {
-    if check_schema migrations "$version" "${git_id:-}" 2>"$root/error"; then
+    if check_schema migrations "$version" "${git_id:-}" "${wiki_head:-}" 2>"$root/error"; then
         echo "Accepted $version with $1" >&2
         exit 1
     fi
@@ -113,7 +113,7 @@ reject_snapshot 'failed 321' 'history does not match'
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=321'
 
 # Pin the one page that the round A wiki push and Reporter read exercise.
-unset E7_LABEL git_id
+unset E7_LABEL git_id wiki_head
 source_sql <<'SQL'
 INSERT INTO accounts(username,token_digest) VALUES ('wikieditor',sha256(gen_random_uuid()::text::bytea));
 INSERT INTO projects(id,owner,name,ready)
@@ -125,7 +125,9 @@ INSERT INTO wiki_edits(seq,project_id,file_path,slug,page_id,title,format,conten
 SQL
 reject_snapshot 'no Git project' 'Missing Git project ID'
 git_id=$(source_sql -c "SELECT id FROM projects WHERE name='e7aabbccdd-git'")
-[[ $(check_schema migrations 320 "$git_id") == 291 ]]
+reject_snapshot 'no wiki commit' 'Missing wiki commit'
+printf -v wiki_head 'a%.0s' {1..40}
+[[ $(check_schema migrations 320 "$git_id" "$wiki_head") == 291 ]]
 source_sql -c "INSERT INTO project_stars(project_id,username,starred_since) SELECT project_id,'tester',NULL FROM wiki_edits"
 reject_snapshot 'a star with unknown date'
 source_sql -c "UPDATE project_stars SET starred_since='2026-12-28 02:30:00.123456+03'"
@@ -135,18 +137,21 @@ reject_snapshot 'a missing star date column' 'starred_since'
 
 version=319
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=320'
-[[ $(check_schema migrations 319 "$git_id") == 290 ]]
+[[ $(check_schema migrations 319 "$git_id" "$wiki_head") == 290 ]]
+source_sql -c "UPDATE wiki_commits SET sha=repeat('b',40)"
+reject_snapshot 'a wiki commit different from the Git head' 'Cannot replay unexpected wiki page'
+source_sql -c "UPDATE wiki_commits SET sha=repeat('a',40)"
 # Keep the real edit behind a copy so we can vary seq independently of its FK.
 source_sql -c 'ALTER TABLE wiki_edits RENAME TO held_edits;
     CREATE TABLE wiki_edits AS TABLE held_edits WITH NO DATA'
 reject_snapshot 'a wiki commit without an edit' 'Cannot replay unexpected wiki page'
 source_sql -c 'INSERT INTO wiki_edits TABLE held_edits'
-[[ $(check_schema migrations 319 "$git_id") == 290 ]]
+[[ $(check_schema migrations 319 "$git_id" "$wiki_head") == 290 ]]
 source_sql -c 'INSERT INTO wiki_edits TABLE held_edits'
 reject_snapshot 'a duplicate wiki edit' 'Cannot replay unexpected wiki page'
 source_sql -c 'TRUNCATE wiki_edits; INSERT INTO wiki_edits TABLE held_edits'
 for change in "title='Other'" "slug='guide'" "file_path='Other.md'" "slug='Other',file_path='Other.md',title='Other'" \
-    "removed=true" "seq=seq+1" "project_id=(SELECT id FROM projects WHERE name='e7aabbccdd-ui')"; do
+    "format='asciidoc'" "content='Other'" "removed=true" "seq=seq+1" "project_id=(SELECT id FROM projects WHERE name='e7aabbccdd-ui')"; do
     source_sql -c "UPDATE wiki_edits SET $change"
     reject_snapshot "wiki edit $change" 'Cannot replay unexpected wiki page'
     source_sql -c 'TRUNCATE wiki_edits; INSERT INTO wiki_edits TABLE held_edits'
@@ -156,9 +161,9 @@ source_sql -c "UPDATE wiki_commits SET project_id=(SELECT id FROM projects WHERE
 reject_snapshot 'the right page on the wrong project' 'Cannot replay unexpected wiki page'
 source_sql -c "UPDATE wiki_commits SET project_id=(SELECT id FROM projects WHERE name='e7aabbccdd-git');
     DROP TABLE wiki_edits; ALTER TABLE held_edits RENAME TO wiki_edits"
-[[ $(check_schema migrations 319 "$git_id") == 290 ]]
+[[ $(check_schema migrations 319 "$git_id" "$wiki_head") == 290 ]]
 
-unset git_id
+unset git_id wiki_head
 version=318
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=319'
 [[ $(check_schema migrations 318) == 289 ]]

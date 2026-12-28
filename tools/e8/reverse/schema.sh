@@ -69,13 +69,15 @@ check_schema() {
         # Migration 319 repairs slugs in place, leaving the table counts unchanged.
         local page
         [[ -n ${3:-} ]] || { echo 'Missing Git project ID for wiki verification' >&2; return 1; }
-        page=$(source_sql -v project="$3" <<'SQL'
+        [[ ${4:-} =~ ^[0-9a-f]{40}$ ]] || { echo 'Missing wiki commit for verification' >&2; return 1; }
+        page=$(source_sql -v project="$3" -v head="$4" <<'SQL'
 SELECT (SELECT count(*) FROM public.wiki_commits)=1
    AND (SELECT count(*) FROM public.wiki_edits)=1
    AND EXISTS (
        SELECT FROM public.wiki_edits e JOIN public.wiki_commits c USING (seq,project_id)
-       WHERE e.project_id=:'project'::uuid AND e.file_path='Guide.md'
+       WHERE e.project_id=:'project'::uuid AND c.sha=:'head' AND e.file_path='Guide.md'
            AND e.slug='Guide' AND e.title='Guide' AND NOT e.removed
+           AND e.format='markdown' AND e.content='Review steps'
    );
 SQL
         ) || return 1
