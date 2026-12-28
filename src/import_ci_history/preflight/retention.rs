@@ -36,6 +36,12 @@ impl ArtifactLocks {
 }
 
 impl Check {
+    fn block_artifact_lock(&mut self, reason: &'static str, file: &Artifact) {
+        let first = self.examples.len();
+        self.block(reason, Some(file.id));
+        ArtifactDimensions::from(file).annotate(&mut self.examples[first..]);
+    }
+
     pub(super) fn retention(&mut self, batch: &mut Batch) {
         let map = std::cell::OnceCell::new();
         for pipeline in batch.pipelines.values() {
@@ -75,13 +81,13 @@ impl Check {
                     self.count("unlocked_artifacts");
                     false
                 } else {
-                    self.block("unverified_artifact_lock", Some(file.id));
+                    self.block_artifact_lock("unverified_artifact_lock", file);
                     continue;
                 };
                 if let Some(key) = root
                     && *batch.locks.entry(key).or_insert(locked) != locked
                 {
-                    self.block("conflicting_artifact_locks", Some(file.id));
+                    self.block_artifact_lock("conflicting_artifact_locks", file);
                 }
             }
         }

@@ -281,24 +281,36 @@ pub(super) async fn create(
                 .ok_or_else(missing)
         })
         .transpose()?;
-    let (_, note) = discussions::publish_review_note(
-        &req.app,
-        &mut editor.tx,
-        &editor.ctx,
-        &editor.parent,
-        editor.iid,
-        discussions::ReviewNote {
-            body: &input.body,
-            position: None,
-            discussion_id,
-            new_thread: false,
-            resolve: None,
-        },
-    )
-    .await?;
-    let saved = editor
-        .saved(note["id"].as_i64().ok_or_else(missing)?)
+    let id = if let Some(thread) = discussion_id {
+        discussions::publish_reply(
+            &req.app,
+            &mut editor.tx,
+            &editor.ctx,
+            editor.parent.id,
+            editor.iid,
+            thread,
+            &input.body,
+        )
+        .await?
+    } else {
+        let (_, note) = discussions::publish_review_note(
+            &req.app,
+            &mut editor.tx,
+            &editor.ctx,
+            &editor.parent,
+            editor.iid,
+            discussions::ReviewNote {
+                body: &input.body,
+                position: None,
+                discussion_id: None,
+                new_thread: false,
+                resolve: None,
+            },
+        )
         .await?;
+        note["id"].as_i64().ok_or_else(missing)?
+    };
+    let saved = editor.saved(id).await?;
     Ok(CreateNotePayload {
         note: Some(saved),
         quick_actions_status: None,
@@ -361,7 +373,8 @@ pub(super) async fn resolve(
     discussions::set_resolved(&mut editor.tx, &editor.ctx, &editor.parent, thread, resolve).await?;
     // Match the CE page cap for notes nested under Discussion.
     let rows: Vec<Comment> = sqlx::query_as(&format!(
-        "{SELECT} AND c.thread_id=$2 ORDER BY c.created_at NULLS FIRST,c.id LIMIT 200"
+        "{SELECT} AND c.thread_id=$2 ORDER BY {} LIMIT 200",
+        discussions::THREAD_NOTE_ORDER
     ))
     .bind(editor.parent.id)
     .bind(thread)

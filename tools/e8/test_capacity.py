@@ -31,7 +31,7 @@ def sampled_services(side):
             "total": {key: sum(row[key] for row in services.values()) for key in c.COUNTERS}}
 
 
-def fixture(*, max_connections=40):
+def fixture(*, max_connections=40, run_id="e7aa123456"):
     limits = {"cpu_max": "400000 100000", "memory_max": "8589934592", "cpus": "0-3", "shared": True}
     clients = dict.fromkeys(("git", "lfs", "node", "chromium", "playwright"), "fixture-1")
     clients.update(runner="19.6.0", registry="v4.43.0-gitlab", qa={"revision": c.CE, "mode": "upstream_qa",
@@ -40,13 +40,15 @@ def fixture(*, max_connections=40):
            "forge": {"revision": "b" * 40, "sha256": "c" * 64, "require_ce_assets": True},
            "ce": {"revision": c.CE, "image": c.IMAGE, "version": "19.6.2"}}
     env["profile"]["ui_clients"] = {"affinity": "inherited", "nice_adjustment": 0}
-    candidate = {"run_id": "e7aa123456", "revision": "b" * 40, "binary_sha256": "c" * 64}
+    candidate = {"run_id": run_id, "revision": "b" * 40, "binary_sha256": "c" * 64}
     report = {"run_id": candidate["run_id"], "environment": env, "error": "", "passed": False,
               "transfer_modes": dict.fromkeys(c.DIRECTIONS, "converted"),
               "recovery": {"interval": {"fence_to_reads_ms": 1000, "fence_to_writes_ms": 1200},
                            "verified_manifest_sql_sha256": {k: str(i) * 64 for i, k in enumerate(c.DIRECTIONS, 1)}},
-              "exchange": {"checkpoint": {"freeze_and_storage_ms": 300, "fence_start_ms": 3100, "attempt": "a" * 32},
-                           "resume": {"reads_verified_ms": 4100, "writes_verified_ms": 4300, "attempt": "a" * 32},
+              "exchange": {"checkpoint": {"freeze_and_storage_ms": 300, "fence_start_ms": 3100, "attempt": "a" * 32,
+                                          "dump_and_direct_ms": 120, "conversion_ms": 80},
+                           "resume": {"reads_verified_ms": 4100, "writes_verified_ms": 4300, "attempt": "a" * 32,
+                                      "conversion_and_restart_ms": 500},
                            "round_b": "completed"}, "rounds": {}, "budgets": {}}
     for name, sha in report["recovery"]["verified_manifest_sql_sha256"].items():
         report["exchange"][name] = {"direct": {"source_sha256": sha}}
@@ -58,7 +60,13 @@ def fixture(*, max_connections=40):
         record["acknowledgments"][name] = {key: ["f" * 64] for key in ("accepted", "recovered", "rolled_back")}
     for label in "AB":
         report["budgets"][label] = {"passed": True, "misses": []}
-        data = report["rounds"][label] = {"warm": {}, "load": {}, "resources": {}}
+        data = report["rounds"][label] = {"warm": {}, "load": {}, "resources": {}, "state": {}}
+        seed = f"{run_id}-lfs" + ("-b" if label == "B" else "")
+        payload = hashlib.shake_256((seed + "\n").encode()).digest(65536)
+        for side in c.SIDES:
+            lfs = {"passed": True, "statuses": [200, 200], "commit": label.lower() * 40,
+                   "content_sha256": hashlib.sha256(payload).hexdigest()}
+            data["state"][side] = {"supplemental": {"lfs": lfs}}
         for window in c.WINDOWS:
             observation = record["rounds"][label][window]
             observation["limits"] = {side: limits.copy() for side in c.SIDES}
@@ -103,6 +111,7 @@ def client_input(report):
     source = ci_input(report)
     for label in "AB":
         source["rounds"][label]["resources"] = report["rounds"][label]["resources"]
+        source["rounds"][label]["state"] = report["rounds"][label]["state"]
     for label, side, stage in product("AB", c.SIDES, ("warm", "load")):
         rows = source["rounds"][label]["raw"][side][stage]
         count = 2 if stage == "warm" else 100
@@ -137,13 +146,13 @@ class Capacity(unittest.TestCase):
             source.write_text(json.dumps(client_input(self.report)))
             self.record["input_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
 
-            def export(expected):
+            def export(expected, command=capacity_table.main):
                 record.write_text(json.dumps(self.record))
                 runner.return_value.stdout = json.dumps(self.report)
                 out = io.StringIO()
                 args = ["capacity_table.py", "--input", str(source), "--record", str(record), "--evaluator", sys.executable]
                 with patch.object(sys, "argv", args), redirect_stdout(out), redirect_stderr(io.StringIO()):
-                    self.assertEqual(capacity_table.main(), expected)
+                    self.assertEqual(command(), expected)
                 return out.getvalue()
 
             table = export(0)
@@ -161,6 +170,13 @@ class Capacity(unittest.TestCase):
             self.assertCountEqual([tuple(r[:3]) for r in resources if r[2] in c.SIDES],
                                   list(product("AB", c.WINDOWS, c.SIDES)) * 2)
             self.assertCountEqual([tuple(r[:2]) for r in resources if r[2] not in c.SIDES], product("AB", c.WINDOWS))
+            budget = self.report["budgets"]["B"]
+            for command in (c.main, capacity_table.main):
+                with patch.dict(budget, skipped=False):
+                    self.assertIn("within_profile", export(0, command))
+                for flag in (True, 0, 1, 0.0, "true", None):
+                    with self.subTest(command=command.__module__, flag=flag), patch.dict(budget, skipped=flag):
+                        self.assertEqual(export(2, command), "")
             self.record["target_ms"] = None
             self.assertIn("open", export(1))
             self.report["rounds"]["B"]["load"]["forge"]["git.https.clone"]["p95_ms"] = 12
@@ -258,6 +274,29 @@ class Capacity(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "generic package"):
                 c.evaluate(source, observations, executable)
 
+    def test_evaluator_resources_must_match_the_input_window(self):
+        data = json.loads(json.dumps(client_input(self.report), sort_keys=True))
+        row = self.report["rounds"]["B"]["resources"]["load"]["forge"]
+        # E8 adds this derived field to the original counters.
+        row["total"]["cpu_seconds"] = row["total"]["cpu_ms"] / 1000
+        self.assertEqual(c.assess_input(data, self.report, self.record, "e" * 64)["status"], "within_profile")
+
+        for value in (False, 0.0):
+            data["rounds"]["A"]["resources"]["idle"]["ce"]["periodic_offsets_ms"][0] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "A.idle.ce"):
+                c.assess_input(data, self.report, self.record, "e" * 64)
+        data["rounds"]["A"]["resources"]["idle"]["ce"]["periodic_offsets_ms"][0] = 0
+
+        # Reusing A's counters in B would conceal the post-transfer CPU regression.
+        actual = data["rounds"]["B"]["resources"]["load"]["forge"]
+        actual["services"]["forge"]["cpu_ms"] += 10
+        actual["total"]["cpu_ms"] += 10
+        with self.assertRaisesRegex(ValueError, "B.load.forge"):
+            c.assess_input(data, self.report, self.record, "e" * 64)
+        self.report["rounds"]["B"]["resources"]["load"]["forge"] = actual
+        result = c.assess_input(data, self.report, self.record, "e" * 64)
+        self.assertEqual(result["misses"], ["B.load.cpu_ms"])
+
     def test_recovery_must_match_the_completed_checkpoint_and_resume(self):
         exchange = self.report["exchange"]
         resume = exchange["resume"]
@@ -270,12 +309,47 @@ class Capacity(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.evaluate()
 
+    def test_verified_reads_must_follow_all_transfer_phases(self):
+        exchange = self.report["exchange"]
+        # At the boundary the four phases exactly fill the first 1000 ms.
+        self.assertEqual(self.evaluate()["recovery"]["downtime"], "met")
+        for section, key in (("checkpoint", "freeze_and_storage_ms"), ("checkpoint", "dump_and_direct_ms"),
+                             ("checkpoint", "conversion_ms"), ("resume", "conversion_and_restart_ms")):
+            row = exchange[section]
+            # One extra clock tick still fits the 1200 ms write interval.
+            for duration in (row[key] + 10, 0, False, None, 1.0):
+                with (self.subTest(key=key, duration=duration), patch.dict(row, {key: duration}),
+                      self.assertRaises(ValueError)):
+                    self.evaluate()
+
     def test_one_sql_dump_cannot_prove_both_origins(self):
         manifests = self.report["recovery"]["verified_manifest_sql_sha256"]
         manifests["forge_to_ce"] = manifests["ce_to_forge"]
         self.report["exchange"]["forge_to_ce"]["direct"]["source_sha256"] = manifests["ce_to_forge"]
         with self.assertRaisesRegex(ValueError, "same SQL dump"):
             self.evaluate()
+
+    def test_lfs_replay_requires_the_new_profile_payload_on_both_sides(self):
+        # Match lfs.sh, including the newline from Bash's here-string.
+        size = c.PROFILE["fixture"]["lfs_new_bytes_per_round"]
+        seeds = [f"{self.report['run_id']}-lfs{suffix}\n".encode() for suffix in ("", "-b")]
+        self.assertEqual(self.evaluate()["status"], "within_profile")
+        for seed, count in ((seeds[0], size), (seeds[1], size - 1)):
+            wrong = hashlib.sha256(hashlib.shake_256(seed).digest(count)).hexdigest()
+            for side in c.SIDES:
+                self.report["rounds"]["B"]["state"][side]["supplemental"]["lfs"]["content_sha256"] = wrong
+            with self.subTest(seed=seed, count=count), self.assertRaises(ValueError):
+                self.evaluate()
+
+    def test_valid_replay_cannot_replace_missing_or_wrong_lfs_evidence(self):
+        data = json.loads(json.dumps(client_input(self.report)))
+        for label, side in product("AB", c.SIDES):
+            for source in (data, self.report):
+                row = source["rounds"][label]["state"][side]["supplemental"]["lfs"]
+                for change in ({}, row | {"passed": False}, row | {"content_sha256": "0" * 64}):
+                    with self.subTest(label=label, side=side, raw=source is data, change=change), \
+                            patch.dict(row, change, clear=True), self.assertRaisesRegex(ValueError, "LFS"):
+                        c.assess_input(data, self.report, self.record, "e" * 64)
 
     def test_each_generic_package_has_the_profile_payload(self):
         data = client_input(self.report)
@@ -496,6 +570,26 @@ class Capacity(unittest.TestCase):
             self.evaluate()
         row["total"]["peak_pss_bytes"] += 1024
         self.assertEqual(self.evaluate()["misses"], ["B.load.peak_pss_bytes"])
+
+    def test_long_pss_window_cannot_hide_a_regression_in_constant_services(self):
+        pair = self.report["rounds"]["B"]["resources"]["load"]
+        obs = self.record["rounds"]["B"]["load"]
+        obs.update(elapsed_ms=1024510, samples=1026)
+        # In 1025 snapshots just the runner peaks by 1 KiB, once on CE,
+        # twice on Forge. E7 floors these mean increases to 0 and 1 byte.
+        for side, extra in (("ce", 0), ("forge", 1)):
+            row = pair[side]
+            row.update(samples=1025, elapsed_ms=obs["elapsed_ms"], periodic_ms=1024000,
+                       periodic_offsets_ms=list(range(0, 1024000, 1000)))
+            obs["database"][side]["samples"] = obs["samples"]
+            for values in (row["services"]["runner"], row["total"]):
+                values["peak_pss_bytes"] += 1024
+                values["mean_pss_bytes"] += extra
+        self.assertEqual(self.evaluate()["misses"], ["B.load.mean_pss_bytes"])
+        # No other service can round down from above its own peak.
+        pair["ce"]["total"]["mean_pss_bytes"] += 1
+        with self.assertRaises(ValueError):
+            self.evaluate()
 
     def test_sampler_rounding_and_nonconcurrent_peaks(self):
         # Each service used one tick on the same host across all windows.
