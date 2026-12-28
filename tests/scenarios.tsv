@@ -43,6 +43,8 @@ compat.benchmark.test_rspec	tests/compat/benchmark/test_rspec.py	pr	13	benchmark
 compat.benchmark.rspec_inherited	tests/compat/benchmark/rspec_inherited.py	manual	1	benchmark-rspec	files	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
 compat.benchmark.rspec_push	tests/compat/benchmark/rspec_push.py	manual	1	benchmark-rspec	temp	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
 compat.benchmark.test_rspec_push	tests/compat/benchmark/test_rspec_push.py	pr	7	benchmark-rspec	fixture	python	-	-
+compat.benchmark.rspec_push_local	tests/compat/benchmark/rspec_push_local.py	manual	1	benchmark-rspec	temp	local,git,python	-	--scope <inventory-dir> --binary <binary> --source-sha <sha> --binary-sha256 <digest> --out <new-file>
+compat.benchmark.test_rspec_push_local	tests/compat/benchmark/test_rspec_push_local.py	pr	7	benchmark-rspec	fixture	git,python	-	-
 compat.benchmark.test_rspec_inherited	tests/compat/benchmark/test_rspec_inherited.py	pr	7	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_inherited_local	tests/compat/benchmark/rspec_inherited_local.py	manual	1	benchmark-rspec	temp	local,git,python	-	--scope <inventory-dir> --binary <binary> --source-sha <sha> --binary-sha256 <digest> --out <new-file>
 compat.benchmark.test_rspec_inherited_local	tests/compat/benchmark/test_rspec_inherited_local.py	pr	8	benchmark-rspec	fixture	python	-	-
