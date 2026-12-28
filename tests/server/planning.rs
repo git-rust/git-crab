@@ -72,6 +72,31 @@ fn group_issue_references_use_the_requested_namespace() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_issue_links_use_the_project_api_path() {
+    fixture(|api, outsider, group, project| {
+        let issue = api.post(&format!("{project}/issues"), json!({"title":"Shipment"}));
+        let path = format!("{project}/issues/{}", issue["iid"]);
+        api.put(&path, json!({"state_event":"close"}));
+        let collection = format!("{group}/issues?state=closed");
+        outsider.expect("GET", &collection, None, 404);
+        let rows = api.get(&collection);
+        assert_eq!(rows[0]["id"], issue["id"]);
+        let url = format!("{}{path}", api.base);
+        assert_eq!(
+            rows[0]["_links"],
+            json!({
+                "self": url,
+                "notes": format!("{url}/notes"),
+                "project": format!("{}{project}", api.base),
+                "award_emoji": format!("{url}/award_emoji"),
+                "closed_as_duplicate_of": null
+            })
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn work_item_links_follow_the_cursor_in_both_directions() {
     fixture(|api, outsider, group, project| {
         for title in ["Zebra", "Amber", "North"] {
