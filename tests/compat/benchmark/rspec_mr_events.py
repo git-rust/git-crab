@@ -285,9 +285,9 @@ def run(report, binary, queries):
 
 
 def idle(env):
-    command = ["psql", "-XAtq", "-d", env["DATABASE_URL"], "-c",
-               "SELECT NOT EXISTS(SELECT FROM ci_project_runners) AND NOT EXISTS"
-               "(SELECT FROM ci_jobs WHERE runner_id IS NOT NULL OR started_at IS NOT NULL)"]
+    query = """SELECT NOT EXISTS (SELECT FROM ci_project_runners)
+               AND NOT EXISTS (SELECT FROM ci_jobs WHERE runner_id IS NOT NULL OR started_at IS NOT NULL)"""
+    command = ["psql", "-XAtq", "-d", env["DATABASE_URL"], "-c", query]
     ledger.require(subprocess.check_output(command, env=env, stderr=subprocess.PIPE, timeout=5).strip() == b"t",
                    "runner or execution detected")
 
