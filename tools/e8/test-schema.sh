@@ -88,11 +88,11 @@ fi
 DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
 # Test the real embedded SQLx history before simulating earlier prefixes.
 current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
-[[ $current_version == 385 ]]
+[[ $current_version == 386 ]]
 current_count=$(check_sqlx_history migrations "$current_version")
-[[ $current_count == 334 ]]
+[[ $current_count == 335 ]]
 if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
-grep -Fxq 'Unsupported SQLx migration 385' "$root/error"
+grep -Fxq 'Unsupported SQLx migration 386' "$root/error"
 
 # Compare the current source and dump before simulating older prefixes. Keep
 # these projects in a separate database so they cannot affect the wiki tests.
@@ -153,6 +153,8 @@ SQL
     export PGDATABASE=fetch_copy
     [[ $(check_sqlx_history migrations "$current_version") == "$current_count" ]]
     [[ $(source_sql -c "SELECT to_regclass('public.review_closing_candidates') IS NOT NULL") == t ]]
+    [[ $(source_sql -c "SELECT shared_runners_enabled AND NOT allow_descendants_override_disabled_shared_runners
+        FROM namespaces WHERE kind='user' AND personal_owner='tester'") == t ]]
     source_inventory | cmp - "$root/fetch.counts"
     snapshot -c "$readback" | cmp - "$root/fetches"
 
@@ -180,6 +182,13 @@ SQL
 echo 'Verified GitCrab dump recovery for four project identities, five daily fetch rows and a trigger link.'
 
 # Only the disposable ledger is changed to simulate earlier or invalid histories.
+source_sql -c 'UPDATE _sqlx_migrations SET success=false WHERE version=386'
+if check_sqlx_history migrations 385 2>"$root/error"; then exit 1; fi
+grep -q 'history does not match' "$root/error"
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=386'
+[[ $(check_sqlx_history migrations 385) == 334 ]]
+if check_schema migrations 385 2>"$root/error"; then exit 1; fi
+grep -Fxq 'Unsupported SQLx migration 385' "$root/error"
 source_sql -c 'UPDATE _sqlx_migrations SET success=false WHERE version=385'
 if check_sqlx_history migrations 384 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
@@ -197,7 +206,7 @@ grep -q 'Unsupported SQLx migration 383' "$root/error"
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'
 if check_sqlx_history migrations 383 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
-echo 'Verified 334 SQLx rows through 0385, prefixes 0384 and 0383, and rejection of invalid histories.'
+echo 'Verified 335 SQLx rows through 0386, prefixes 0385, 0384 and 0383, and rejection of invalid histories.'
 reject_snapshot() {
     if check_schema migrations "$version" "${git_id:-}" "${wiki_head:-}" 2>"$root/error"; then
         echo "Accepted $version with $1" >&2

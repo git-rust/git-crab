@@ -1,10 +1,184 @@
 use super::{
-    Postgres, checked,
+    Api, GitAccount, Postgres, checked,
     deploy_keys::{api, auth_for},
     request, serve, wait_for,
 };
 use serde_json::{Value, json};
 use std::process::Command;
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn shared_runner_settings_follow_group_ancestry() {
+    const FIELD: &str = "shared_runners_setting";
+    const ENABLED: &str = "enabled";
+    const OVERRIDABLE: &str = "disabled_and_overridable";
+    const STRICT: &str = "disabled_and_unoverridable";
+    let root = tempfile::tempdir().expect("group test directory");
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let maintainer = GitAccount::create(&db, root.path(), &base, "peer");
+    let api = Api::new(&base, &owner);
+    let peer = Api::new(&base, &maintainer);
+    let create = |path: &str, parent: Option<i64>, expected: &str| {
+        let mut data = json!({"name": path, "path": path});
+        if let Some(id) = parent {
+            data["parent_id"] = json!(id);
+            data[FIELD] = json!(ENABLED);
+        }
+        let group = api.post("/api/v4/groups", data);
+        assert_eq!(group[FIELD], expected);
+        let id = group["id"].as_i64().expect("group ID");
+        (id, format!("/api/v4/groups/{id}"))
+    };
+    let set = |path: &str, value: &str| {
+        let updated = api.put(path, json!({(FIELD): value}));
+        assert_eq!(updated[FIELD], value);
+        assert_eq!(api.get(path)[FIELD], value);
+    };
+    let (parent, top) = create("runner-parent", None, ENABLED);
+    assert_eq!(api.get("/api/v4/groups/runner-parent")[FIELD], ENABLED);
+    let (child, sub) = create("first", Some(parent), ENABLED);
+    let (_, leaf) = create("nested", Some(child), ENABLED);
+    let (_, sibling) = create("second", Some(parent), ENABLED);
+    api.post(
+        &format!("{top}/members"),
+        json!({
+            "user_id": peer.get("/api/v4/user")["id"], "access_level": 40
+        }),
+    );
+    peer.expect("PUT", &top, Some(json!({(FIELD): STRICT})), 403);
+    for invalid in [
+        json!("unknown"),
+        json!({"disabled_and_unoverridable": null}),
+    ] {
+        api.expect("PUT", &top, Some(json!({(FIELD): invalid})), 400);
+    }
+    assert_eq!(api.get(&top)[FIELD], ENABLED);
+
+    set(&sub, OVERRIDABLE);
+    set(&top, OVERRIDABLE);
+    assert_eq!(api.get(&sub)[FIELD], OVERRIDABLE);
+    assert_eq!(api.get(&sibling)[FIELD], STRICT);
+    assert_eq!(api.get(&leaf)[FIELD], STRICT);
+    let (_, late) = create("late", Some(parent), OVERRIDABLE);
+    set(&sub, ENABLED);
+    set(&top, OVERRIDABLE);
+    assert_eq!(api.get(&leaf)[FIELD], ENABLED);
+
+    set(&top, STRICT);
+    assert_eq!(api.get(&late)[FIELD], STRICT);
+    assert_eq!(api.get(&leaf)[FIELD], STRICT);
+    for value in [ENABLED, OVERRIDABLE] {
+        let error = api.expect(
+            "PUT",
+            &sub,
+            Some(json!({(FIELD): value, "name": "unapplied"})),
+            400,
+        );
+        let body: Value = serde_json::from_str(&error).expect("group validation error");
+        assert!(body["message"]["update_shared_runners"][0].is_string());
+    }
+    assert_eq!(api.get(&sub)["name"], "first");
+    assert_eq!(api.get(&sub)[FIELD], STRICT);
+    set(&top, OVERRIDABLE);
+    assert_eq!(api.get(&sub)[FIELD], STRICT);
+    set(&top, ENABLED);
+    assert_eq!(api.get(&leaf)[FIELD], ENABLED);
+    set(&sub, STRICT);
+    set(&top, ENABLED);
+    assert_eq!(api.get(&leaf)[FIELD], ENABLED);
+
+    let target = api.post(
+        "/api/v4/groups",
+        json!({
+            "name": "Destination", "path": "runner-target", (FIELD): STRICT
+        }),
+    );
+    assert_eq!(target[FIELD], ENABLED);
+    let dest = format!("/api/v4/groups/{}", target["id"]);
+    set(&dest, STRICT);
+    api.post(
+        &format!("{sub}/transfer"),
+        json!({"group_id": target["id"]}),
+    );
+    wait_for(15, "runner setting after transfer", || {
+        (api.get(&sub)["parent_id"] == target["id"]).then_some(())
+    });
+    assert_eq!(api.get(&sub)[FIELD], STRICT);
+    assert_eq!(api.get(&leaf)[FIELD], STRICT);
+    assert_eq!(api.get(&sibling)[FIELD], ENABLED);
+
+    let check_inactive = || {
+        for path in [&top, &sibling] {
+            let error = api.expect("PUT", path, Some(json!({(FIELD): STRICT})), 400);
+            let body: Value = serde_json::from_str(&error).expect("group authorization error");
+            assert_eq!(
+                body["message"]["update_shared_runners"],
+                json!(["Operation not allowed"])
+            );
+            assert_eq!(api.get(path)[FIELD], ENABLED);
+        }
+    };
+    api.expect("POST", &format!("{top}/archive"), None, 200);
+    check_inactive();
+    api.expect("POST", &format!("{top}/unarchive"), None, 200);
+    api.expect("DELETE", &top, None, 202);
+    check_inactive();
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn shared_runner_retry_after_grandparent_disable() {
+    const FIELD: &str = "shared_runners_setting";
+    const OVERRIDABLE: &str = "disabled_and_overridable";
+    const STRICT: &str = "disabled_and_unoverridable";
+    let root = tempfile::tempdir().expect("group test directory");
+    let db = Postgres::start(root.path());
+    let token = checked(db.forge().args(["create-user", "owner"]));
+    let token = str::from_utf8(&token).expect("create-user must return a UTF-8 token");
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::with_token(root.path(), &base, "owner", token.trim());
+    let api = Api::new(&base, &owner);
+    let create = |path: &str, parent: Option<i64>| {
+        let mut data = json!({"name": path, "path": path, "visibility": "private"});
+        if let Some(id) = parent {
+            data["parent_id"] = json!(id);
+        }
+        let group = api.post("/api/v4/groups", data);
+        assert_eq!(group[FIELD], "enabled");
+        let id = group["id"].as_i64().expect("group ID");
+        (id, format!("/api/v4/groups/{id}"))
+    };
+    let (top_id, top) = create("runner-top", None);
+    let (middle_id, middle) = create("runner-middle", Some(top_id));
+    let (_, leaf) = create("runner-leaf", Some(middle_id));
+    let settings = || [&top, &middle, &leaf].map(|path| api.get(path)[FIELD].clone());
+    let set = |path: &str, value: &str| {
+        assert_eq!(api.put(path, json!({(FIELD): value}))[FIELD], value);
+    };
+
+    set(&leaf, OVERRIDABLE);
+    set(&top, OVERRIDABLE);
+    let inherited = settings();
+    assert_eq!(
+        inherited,
+        [json!(OVERRIDABLE), json!(STRICT), json!(OVERRIDABLE)]
+    );
+    set(&leaf, OVERRIDABLE);
+    assert_eq!(settings(), inherited);
+
+    set(&leaf, STRICT);
+    let error = api.expect("PUT", &leaf, Some(json!({(FIELD): OVERRIDABLE})), 400);
+    let body: Value = serde_json::from_str(&error).expect("group validation error");
+    let field = "allow_descendants_override_disabled_shared_runners";
+    assert!(body["message"][field][0].is_string());
+    assert!(body["message"]["update_shared_runners"][0].is_string());
+    assert_eq!(
+        settings(),
+        [json!(OVERRIDABLE), json!(STRICT), json!(STRICT)]
+    );
+}
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]

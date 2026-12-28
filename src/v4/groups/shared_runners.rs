@@ -1,0 +1,116 @@
+use super::Namespace;
+use crate::{
+    access::{WebResult, internal},
+    v4::{input::WriteResult, parameter_error},
+};
+use axum::{Json, http::StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Setting {
+    Enabled,
+    DisabledAndOverridable,
+    DisabledAndUnoverridable,
+}
+
+impl Namespace {
+    pub(super) fn shared_runners_setting(&self) -> Setting {
+        if self.shared_runners_enabled {
+            Setting::Enabled
+        } else if self.allow_descendants_override_disabled_shared_runners {
+            Setting::DisabledAndOverridable
+        } else {
+            Setting::DisabledAndUnoverridable
+        }
+    }
+}
+
+impl Setting {
+    pub(super) fn stricter_than(self, other: Self) -> bool {
+        match self {
+            Self::Enabled => false,
+            Self::DisabledAndOverridable => other == Self::Enabled,
+            Self::DisabledAndUnoverridable => other != self,
+        }
+    }
+
+    pub(super) async fn apply(self, conn: &mut PgConnection, group: &Namespace) -> WebResult<()> {
+        // Allowing overrides on an already disabled group leaves its descendants alone.
+        // On the first disable, each descendant keeps its own override flag.
+        let overridable = self == Self::DisabledAndOverridable;
+        let cascade = !overridable || group.shared_runners_enabled;
+        sqlx::query(
+            "UPDATE namespaces SET shared_runners_enabled=$2,
+                allow_descendants_override_disabled_shared_runners=
+                    $3 AND (id=$1 OR allow_descendants_override_disabled_shared_runners)
+             WHERE kind='group' AND (id=$1 OR ($4 AND traversal_ids @> ARRAY[$1::bigint]))",
+        )
+        .bind(group.id)
+        .bind(self == Self::Enabled)
+        .bind(overridable)
+        .bind(cascade)
+        .execute(conn)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+}
+
+pub(super) async fn edit(
+    conn: &mut PgConnection,
+    group: &Namespace,
+    raw: Value,
+) -> WriteResult<()> {
+    if !raw.is_string() {
+        return Err(parameter_error("shared_runners_setting is invalid").into());
+    }
+    let setting: Setting = serde_json::from_value(raw)
+        .map_err(|_| parameter_error("shared_runners_setting does not have a valid value"))?;
+    if group.archived || group.pending_deletion {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"message":{"update_shared_runners":["Operation not allowed"]}})),
+        )
+            .into());
+    }
+    // Disabling an ancestor can leave an existing override below a now-strict parent.
+    if let Some(parent) = group.parent_id
+        && setting != group.shared_runners_setting()
+        && setting != Setting::DisabledAndUnoverridable
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT NOT shared_runners_enabled AND NOT allow_descendants_override_disabled_shared_runners
+             FROM namespaces WHERE id=$1",
+        )
+        .bind(parent)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(internal)?
+    {
+        let (field, label, reason) = if setting == Setting::Enabled {
+            (
+                "shared_runners_enabled",
+                "Shared runners enabled",
+                "cannot be enabled because parent group has shared Runners disabled",
+            )
+        } else {
+            (
+                "allow_descendants_override_disabled_shared_runners",
+                "Allow descendants override disabled shared runners",
+                "cannot be enabled because parent group does not allow it",
+            )
+        };
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"message": {
+                (field): [reason],
+                "update_shared_runners": [format!("Validation failed: {label} {reason}")]
+            }})),
+        )
+            .into());
+    }
+    setting.apply(conn, group).await?;
+    Ok(())
+}
