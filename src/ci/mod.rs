@@ -403,7 +403,18 @@ async fn rule_environment<'a>(
         project,
         overrides: context.overrides,
         files,
+        skip_branch_pipelines_for_mrs: context.source == PipelineSource::MergeRequestEvent
+            && skip_branch_pipelines_for_mrs(context.db, repo).await?,
     })
+}
+
+async fn skip_branch_pipelines_for_mrs(db: &mut PgConnection, repo: &Repo) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT ci_skip_branch_pipelines_for_mrs FROM projects WHERE id=$1")
+            .bind(repo.id)
+            .fetch_one(db)
+            .await?,
+    )
 }
 
 pub(crate) async fn on_push(
@@ -412,7 +423,13 @@ pub(crate) async fn on_push(
     repo: &Repo,
     revision: Revision<'_>,
     skip_option: bool,
+    has_open_merge_request: bool,
 ) -> Result<()> {
+    // The push recorder already excluded merged and closed requests.
+    // CI_OPEN_MERGE_REQUESTS below only lists references visible to the pusher.
+    if !revision.tag && has_open_merge_request && skip_branch_pipelines_for_mrs(db, repo).await? {
+        return Ok(());
+    }
     let open_merge_requests = if revision.tag {
         None
     } else if let Some(receipt) = revision.push_receipt {

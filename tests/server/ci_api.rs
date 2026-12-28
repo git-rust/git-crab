@@ -1066,3 +1066,119 @@ fn feature_flags_accept_rack_forms_with_encoded_parameters() {
         assert_eq!(owner.get(&item), updated);
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn open_merge_requests_can_replace_branch_pipelines_without_losing_job_rules() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (app, base) = serve(db.forge(), root.path());
+    let account = GitAccount::create(&db, root.path(), &base, "owner");
+    let owner = Api::new(&base, &account);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"mr-pipeline","initialize_with_readme":true}),
+    );
+    let p = format!("/api/v4/projects/{}", project["id"]);
+    let key = "ci_skip_branch_pipelines_for_mrs";
+    assert_eq!(project[key], false);
+    commit_config(owner, &p, GATE);
+    owner.post(
+        &format!("{p}/repository/branches"),
+        json!({"branch":"topic","ref":"main"}),
+    );
+    let commit = |client: Api<'_>, message: &str, config: &str| {
+        let value = client.post(
+            &format!("{p}/repository/commits"),
+            json!({"branch":"topic","commit_message":message,"actions":[
+                {"action":"update","file_path":".gitlab-ci.yml","content":format!("# {message}\n{config}")}
+            ]}),
+        );
+        let sha = value["id"].as_str().unwrap();
+        assert_eq!(sha.len(), 40);
+        assert!(sha.bytes().all(|c| c.is_ascii_hexdigit()));
+        sha.to_owned()
+    };
+    let check = |client: Api<'_>, sha: &str, expect_mr: bool, expected: &[&str]| {
+        let sql = |statement: &str| {
+            String::from_utf8(super::checked(std::process::Command::new("psql").args([
+                "-XAtq",
+                "-v",
+                "ON_ERROR_STOP=1",
+                db.dsn.as_str(),
+                "-c",
+                statement,
+            ])))
+            .unwrap()
+            .trim()
+            .to_owned()
+        };
+        // Wait for the persisted push and the synchronous MR attempt before asserting absence.
+        let recorded = format!(
+            "SELECT EXISTS(SELECT FROM push_events WHERE new_oid='{sha}')
+             AND (SELECT count(*) FROM ci_merge_request_pipeline_requests
+                  WHERE sha='{sha}' AND finished_at IS NOT NULL AND NOT user_initiated)={}",
+            usize::from(expect_mr)
+        );
+        super::wait_for(15, "recorded pipeline decision", || {
+            (sql(&recorded) == "t").then_some(())
+        });
+        assert_eq!(
+            sql(&format!(
+                "SELECT source FROM ci_pipelines WHERE sha='{sha}' ORDER BY source"
+            )),
+            expected.join("\n")
+        );
+        let pipelines = client.get(&format!("{p}/pipelines?sha={sha}"));
+        let mut sources = pipelines
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                assert_eq!(row["sha"], sha);
+                row["source"].as_str().unwrap()
+            })
+            .collect::<Vec<_>>();
+        sources.sort_unstable();
+        assert_eq!(sources, expected);
+    };
+
+    let first = commit(owner, "Before opening", GATE);
+    check(owner, &first, false, &["push"]);
+    let mr = owner.post(
+        &format!("{p}/merge_requests"),
+        json!({"source_branch":"topic","target_branch":"main","title":"Topic"}),
+    );
+    let detail = format!("{p}/merge_requests/{}", mr["iid"]);
+    let ordinary = commit(owner, "Default setting", GATE);
+    check(owner, &ordinary, true, &["push"]);
+    let both = format!("workflow:\n  rules:\n    - when: always\n{GATE}");
+    let workflow = commit(owner, "Workflow allows both", &both);
+    check(owner, &workflow, true, &["merge_request_event", "push"]);
+    assert_eq!(
+        owner.put(&p, json!({"ci_skip_branch_pipelines_for_mrs":true}))[key],
+        true
+    );
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = Api::new(&base, &account);
+    assert_eq!(owner.get(&p)[key], true);
+    let head = commit(owner, "Replace branch pipeline", GATE);
+    check(owner, &head, true, &["merge_request_event"]);
+    assert_eq!(owner.get(&detail)["head_pipeline"]["sha"], head);
+    let explicit = commit(
+        owner,
+        "Branch jobs only",
+        &format!("{GATE}  only: [branches]\n"),
+    );
+    check(owner, &explicit, true, &[]);
+    let branch = commit(
+        owner,
+        "Branch workflow only",
+        &format!("workflow:\n  rules:\n    - if: '$CI_COMMIT_BRANCH'\n{GATE}"),
+    );
+    check(owner, &branch, true, &[]);
+    owner.put(&detail, json!({"state_event":"close"}));
+    let closed = commit(owner, "After closing", GATE);
+    check(owner, &closed, false, &["push"]);
+}
