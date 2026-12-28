@@ -15,22 +15,29 @@ import rest_client
 import rest_local
 import samples
 import samples_local
+import timed_wiki
 import workload_profiles
 
 ISSUES = "issue-write-v1"
 GRAPHQL = "graphql-metadata-v1"
+WIKI = timed_wiki.PROFILE
+PROFILES = (ISSUES, GRAPHQL, WIKI)
 WARMUP = 8
 COUNT = 80
 SLOTS = range(WARMUP, WARMUP + COUNT + 1, COUNT // 4)
 
 
 def plan(name):
-    ledger.require(name in (ISSUES, GRAPHQL), "unsupported profile")
+    ledger.require(name in PROFILES, "unsupported profile")
     spec = workload_profiles.load(name)
     ledger.require((spec["clients"], spec["warmup"], spec["timed"]) == (1, WARMUP, COUNT),
                    "unsupported window")
     workload = workload_profiles.workload(spec)
-    return [dict(row, stage=stage) for stage in ("warmup", "timed") for row in workload[stage][0]]
+    rows = [dict(row, stage=stage) for stage in ("warmup", "timed") for row in workload[stage][0]]
+    if name == WIKI:
+        for row in rows:
+            row.update(body_sha256=ledger.digest(b""), expected=timed_wiki.expected())
+    return rows
 
 
 def positive(value):
@@ -72,12 +79,14 @@ def valid_issue(seen, serial, status):
             and seen["iid"] == serial and seen["identity"] is not None)
 
 
-def valid_graphql(seen, expected):
-    ledger.fields(seen, ("status", "json", "errors", "projection"))
+def valid_read(name, seen, expected):
+    keys = ("status", "json", "projection")
+    ledger.fields(seen, (*keys, "errors") if name == GRAPHQL else keys)
     if seen["projection"] is not None:
         ledger.hexadecimal(seen["projection"])
-    ledger.require(samples.natural(seen["errors"]), "invalid error count")
-    return (seen["status"] == 200 and seen["json"] and seen["errors"] == 0
+    errors = seen.get("errors", 0)
+    ledger.require(samples.natural(errors), "invalid error count")
+    return (seen["status"] == 200 and seen["json"] and errors == 0
             and seen["projection"] == expected)
 
 
@@ -114,9 +123,10 @@ def assess(name, rows, checks, memory):
             if ok:
                 accepted[serial] = seen["identity"]
         else:
-            ok = valid_graphql(seen, spec["expected"])
+            ok = valid_read(name, seen, spec["expected"])
             if not ok:
-                differences.append(f"{serial}.graphql")
+                label = "graphql" if name == GRAPHQL else "wiki"
+                differences.append(f"{serial}.{label}")
         if spec["stage"] == "timed":
             successful += int(ok)
             times.append(row["end_ns"] - row["start_ns"])
@@ -184,12 +194,24 @@ def metadata_requests(proc, port, token, origin):
     return exchange
 
 
+def wiki_requests(proc, port, token, origin):
+    read = timed_wiki.setup(proc, port, token)
+
+    def exchange(spec):
+        start = time.perf_counter_ns()
+        observed = read()
+        end = time.perf_counter_ns()
+        return dict(serial=spec["serial"], start_ns=start, end_ns=end, observed=observed)
+
+    return exchange
+
+
 def collect(proc, port, token, record, **_):
     name = record["profile"]
     specs = plan(name)
     record["stage"] = "fixture"
     origin = rest_local.Local(f"http://127.0.0.1:{port}", proc)
-    setup = issue_requests if name == ISSUES else metadata_requests
+    setup = {ISSUES: issue_requests, GRAPHQL: metadata_requests, WIKI: wiki_requests}[name]
     request = setup(proc, port, token, origin)
     probe = memory_trace.Probe(proc)
     record.update(rows=[], checks=[], memory=probe.raw)
@@ -227,7 +249,7 @@ def verify(record, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", choices=(ISSUES, GRAPHQL), required=True)
+    parser.add_argument("--profile", choices=PROFILES, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--out", type=Path)
     mode.add_argument("--verify", type=Path)

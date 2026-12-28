@@ -291,7 +291,7 @@ compat.benchmark.wiki_follow_local	tests/compat/benchmark/wiki_follow_local.py	m
 compat.benchmark.test_wiki_follow	tests/compat/benchmark/test_wiki_follow.py	pr	10	benchmark-ui	fixture	python	-	-
 compat.benchmark.wiki_versions_local	tests/compat/benchmark/wiki_versions_local.py	manual	1	benchmark-rest	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_wiki_versions	tests/compat/benchmark/test_wiki_versions.py	pr	12	benchmark-rest	fixture	python	-	-
-compat.benchmark.timed_wiki	tests/compat/benchmark/timed_wiki.py	helper	0	benchmark-budgets	temp	local,python	compat.benchmark.test_timed_wiki	-
+compat.benchmark.timed_wiki	tests/compat/benchmark/timed_wiki.py	helper	0	benchmark-budgets	temp	local,python	compat.benchmark.timed_http	-
 compat.benchmark.test_timed_wiki	tests/compat/benchmark/test_timed_wiki.py	pr	10	benchmark-budgets	fixture	python	-	-
 compat.benchmark.rest_local	tests/compat/benchmark/rest_local.py	manual	1	benchmark-rest	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_rest	tests/compat/benchmark/test_rest.py	pr	19	benchmark-rest	fixture	python	-	-
@@ -319,8 +319,8 @@ compat.benchmark.serial_inputs	tests/compat/benchmark/serial_inputs.py	manual	1	
 compat.benchmark.test_serial_inputs	tests/compat/benchmark/test_serial_inputs.py	pr	8	benchmark-budgets	fixture	python	-	-
 compat.benchmark.workload_profiles	tests/compat/benchmark/workload_profiles.py	manual	1	benchmark-budgets	files	git,python	-	check --profile <id> --candidate <sha> --binary-sha256 <digest> --ce <plan> <digest> --forge <plan> <digest>
 compat.benchmark.test_workload_profiles	tests/compat/benchmark/test_workload_profiles.py	pr	20	benchmark-budgets	fixture	git,python	-	-
-compat.benchmark.timed_http	tests/compat/benchmark/timed_http.py	manual	1	benchmark-budgets	temp	local,git,python	-	--profile <id> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --out <new-file>
-compat.benchmark.test_timed_http	tests/compat/benchmark/test_timed_http.py	pr	13	benchmark-budgets	fixture	python	-	-
+compat.benchmark.timed_http	tests/compat/benchmark/timed_http.py	manual	1	benchmark-budgets	temp	local,git,postgres,python	-	--profile <id> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --out <new-file>
+compat.benchmark.test_timed_http	tests/compat/benchmark/test_timed_http.py	pr	14	benchmark-budgets	fixture	python	-	-
 compat.benchmark.budgets	tests/compat/benchmark/budgets.py	helper	0	benchmark-budgets	fixture	python	compat.benchmark.test_budgets	-
 compat.benchmark.test_budgets	tests/compat/benchmark/test_budgets.py	pr	11	benchmark-budgets	fixture	python	-	-
 compat.benchmark.serial_trends	tests/compat/benchmark/serial_trends.py	manual	1	benchmark-budgets	files	python	-	--help

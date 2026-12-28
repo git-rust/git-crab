@@ -17,6 +17,8 @@ def sample(name=timed.ISSUES):
                        projection=True, iid=index + 1)
         if name == timed.GRAPHQL:
             payload = dict(status=200, json=True, errors=0, projection=row["expected"])
+        if name == timed.WIKI:
+            payload = dict(status=200, json=True, projection=row["expected"])
         start = (index - 8) * 50 + 500
         records.append(dict(serial=row["serial"], stage=row["stage"], request=row["body_sha256"],
                             start_ns=start, end_ns=start + 40, observed=payload))
@@ -85,6 +87,15 @@ class HTTP(unittest.TestCase):
             data[key].pop(0)
             with self.assertRaises(ValueError):
                 timed.assess(timed.ISSUES, **data)
+
+    def test_wiki_order_digest_and_no_graphql_fields(self):
+        data = sample(timed.WIKI)
+        self.assertEqual(timed.assess(timed.WIKI, **data)["successful"], 80)
+        data["rows"][10]["observed"]["projection"] = None
+        self.assertEqual(timed.assess(timed.WIKI, **data)["differences"], ["11.wiki"])
+        data["rows"][10]["observed"]["errors"] = 0
+        with self.assertRaises(ValueError):
+            timed.assess(timed.WIKI, **data)
 
     def test_graphql_projection_and_error_envelope(self):
         data = sample(timed.GRAPHQL)
