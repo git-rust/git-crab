@@ -19,7 +19,16 @@ FILTERS = {
     "GET /projects/:id/members",
     "GET /projects/:id/members/all",
 }
+MEMBER_ROUTES = {
+    "GET /groups/:id/members/:user_id",
+    "GET /groups/:id/members/all/:user_id",
+    "PUT /groups/:id/members/:user_id",
+    "PUT /projects/:id/members/:user_id",
+    "DELETE /groups/:id/members/:user_id",
+    "DELETE /projects/:id/members/:user_id",
+}
 ROUTES = {
+    *MEMBER_ROUTES,
     GROUP,
     PROJECT,
     DIRECT,
@@ -36,6 +45,22 @@ ROOT = "w02-root"
 CHILD = ROOT + "/child"
 NESTED = CHILD + "/sample"
 PERSONAL = "swap-lab/personal"
+MEMBERS_SPEC = "spec/requests/api/members_spec.rb"
+MEMBER_RULES = {
+    "member_identity": (MEMBERS_SPEC, 448, "eq(developer.id)"),
+    "member_level": (MEMBERS_SPEC, 456, "eq(Member::DEVELOPER)"),
+    "child_effective": (MEMBERS_SPEC, 578, "/members/all/"),
+    "child_identity": (MEMBERS_SPEC, 581, "eq(maintainer.id)"),
+    "delete_status": (MEMBERS_SPEC, 677, "have_gitlab_http_status(:no_content)"),
+    "delete_effect": (MEMBERS_SPEC, 678, "source.members.count }.by(-1)"),
+    "grant_floor": (MEMBERS_SPEC, 962, "greater than or equal to Developer inherited membership"),
+    "update_status": (MEMBERS_SPEC, 1222, "have_gitlab_http_status(:ok)"),
+    "update_level": (MEMBERS_SPEC, 1224, "eq(Member::MAINTAINER)"),
+    "invalid_level": (MEMBERS_SPEC, 1291, "access_level: 13"),
+    "invalid_status": (MEMBERS_SPEC, 1293, "have_gitlab_http_status(:bad_request)"),
+    "direct_scope": ("lib/api/members.rb", 89, "Returns only direct members"),
+    "inherited_scope": ("lib/api/members.rb", 112, "Returns direct members and members inherited"),
+}
 RULES = {
     "group": ("spec/requests/api/groups_spec.rb", 1052, "['shared_runners_setting']"),
     "path": ("spec/requests/api/projects_spec.rb", 3486, "CGI.escape(project.full_path)"),
@@ -110,6 +135,10 @@ def compare(response, status, fields):
         issues.append("status")
     if response["transport"] is not True:
         issues.append("transport")
+    if status == 204:
+        if response.get("empty") is not True or body is not None:
+            issues.append("nonempty")
+        return issues
     if not isinstance(ctype, str) or ctype.split(";")[0] != "application/json":
         return issues + ["json"]
     if issues:
@@ -199,6 +228,10 @@ class Journey:
             else []
         )
         row.update(status=answer["status"], differences=issues, observed=value(body, setting))
+        if "/members" in route and isinstance(fields, dict) and "access_level" in fields:
+            actual = body.get("access_level") if isinstance(body, dict) else None
+            row.update(expected_level=fields["access_level"],
+                       actual_level=actual if type(actual) is int and 0 <= actual <= 50 else None)
         if route in FILTERS:
             total = answer["headers"].get("x-total")
             count = (
@@ -463,3 +496,66 @@ class Journey:
         self.send(
             stage + ".outsider", PROJECT, self.objects.get(NESTED), role="outsider", status=404
         )
+
+
+class Membership:
+    """A second synthetic actor on the existing W02 hierarchy."""
+
+    def __init__(self, journey, username):
+        self.journey = journey
+        self.uid = journey.ids["maintainer"]
+        self.username = username
+        ledger.require(identifier(self.uid) and list(journey.ids.values()).count(self.uid) == 1,
+                       "ambiguous membership actor")
+
+    def member(self, level):
+        return dict(id=self.uid, username=self.username, access_level=level)
+
+    def verify(self, stage, inherited=None, direct=None):
+        j = self.journey
+        # The child has no direct grant. An equal project role must stay
+        # addressable directly until DELETE, even while the parent supplies it.
+        for suffix, name, route, level, path in (
+            ("parent", ROOT, "GET /groups/:id/members/:user_id", inherited, False),
+            ("child.direct", CHILD, "GET /groups/:id/members/:user_id", None, False),
+            ("child.all", CHILD, "GET /groups/:id/members/all/:user_id", inherited, True),
+            ("project.direct", NESTED, DIRECT, direct, False),
+            ("project.all", NESTED, ALL, direct or inherited, True),
+        ):
+            j.send(f"{stage}.membership.{suffix}", route,
+                   name if path else j.objects.get(name), uid=self.uid,
+                   status=404 if level is None else 200,
+                   fields={} if level is None else self.member(level),
+                   blocked=name not in j.objects)
+        for key, mode in ((j.objects.get(NESTED), "id"), (NESTED, "path")):
+            visible = inherited is not None or direct is not None
+            expected = dict(id=j.objects.get(NESTED), path_with_namespace=NESTED, visibility="private")
+            j.send(f"{stage}.membership.access.{mode}", PROJECT, key, role="maintainer",
+                   status=200 if visible else 404, fields=expected if visible else {},
+                   blocked=NESTED not in j.objects)
+
+    def seed(self):
+        j = self.journey
+        gid, pid = j.objects.get(ROOT), j.objects.get(NESTED)
+        self.verify("before")
+        for stage, key, route, group, project in (
+            ("reporter", gid, "POST /groups/:id/members", 20, None),
+            ("developer", gid, "PUT /groups/:id/members/:user_id", 30, None),
+            ("maintainer", pid, "POST /projects/:id/members", 30, 40),
+            ("invalid", pid, "PUT /projects/:id/members/:user_id", 30, 40),
+            ("lower", pid, "PUT /projects/:id/members/:user_id", 30, 30),
+            ("fallback", pid, "DELETE /projects/:id/members/:user_id", 30, None),
+            ("revoked", gid, "DELETE /groups/:id/members/:user_id", None, None),
+        ):
+            method = route.split()[0]
+            status = {"POST": 201, "PUT": 200, "DELETE": 204}[method]
+            level = group if "/groups" in route else project
+            data = None if method == "DELETE" else dict(access_level=level)
+            fields = {} if method == "DELETE" else self.member(level)
+            if method == "POST":
+                data["user_id"] = self.uid
+            if stage == "invalid":
+                status, fields, data = 400, {}, dict(access_level=13)
+            j.send("membership."+stage, route, key, uid=self.uid, data=data,
+                   status=status, fields=fields, blocked=not {ROOT, CHILD, NESTED} <= j.objects.keys())
+            self.verify(stage, group, project)
