@@ -66,7 +66,11 @@ The supervisor checks both runtime records before accepting a passing report.
   migration tree, measurements of available resources and setup blockers.
 * `journal.jsonl` records the generated label, loopback ports, verified full ID, readiness and stop.
   `journal.jsonl.cid` contains Docker's original create ID. Stop requires a fresh check of the full
-  ID, pinned image, run label, loopback bindings and automatic removal setting.
+  ID against that creator file, the pinned image, original label, exact loopback bindings
+  and automatic removal setting. Both inspections are recorded. The stop command
+  must return the same ID. The private workload report carries the origin label.
+  If ownership cannot be established, the driver skips stop and leaves the
+  journal for manual review on the isolated host.
 * `status.json` summarizes startup and counts separately for CE, GitCrab, B and C. A missing
   journal or inconsistent ID prevents success. `stopped` records successful completion of the
   scoped stop command. It does not certify post-stop volume reclamation.
@@ -85,6 +89,9 @@ The child defers interruption during bounded Docker allocation and stop. A furth
 allows for their timeouts. Forced termination targets only the newly created process group and
 leaves cleanup unverified. Preserve the private journal for manual review on an interrupted host.
 There is no automatic attachment, reuse, retry or broad cleanup.
+
+[Compare two completed runs and an interruption](lab_isolation.md) using
+the saved reports and independent receipts. The offline tests simulate Docker.
 
 ## Coverage limits
 

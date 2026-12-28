@@ -177,20 +177,36 @@ def preflight(args, env):
     return dict(facts=facts, blockers=blockers)
 
 
+def ownership(raw, cid):
+    """Match the creator file to both independent inspections and the original allocation."""
+    rows = [ledger.decode(line) for line in raw.splitlines()]
+    ledger.require(len(rows) in (3, 4), "incomplete lifecycle")
+    allocation = rows[0]
+    ledger.fields(allocation, ("event", "label", "http", "ssh"))
+    ledger.hexadecimal(allocation["label"], 24)
+    ports = (allocation["http"], allocation["ssh"])
+    ledger.require(all(type(p) is int and 0 < p <= 65535 for p in ports) and ports[0] != ports[1],
+                   "invalid loopback ports")
+    owner = dict(cid=cid, label=allocation["label"], http=ports[0], ssh=ports[1],
+                 image=lab.DIGEST, auto_remove=True)
+    ready = len(rows) == 4
+    expected = [dict(allocation, event="allocation"), dict(owner, event="owned")]
+    if ready:
+        expected.append(dict(event="ready", cid=cid))
+    expected.append(dict(owner, event="stopped"))
+    ledger.require(ledger.encode(rows) == ledger.encode(expected), "mismatched container lifecycle")
+    return owner, "stopped" if ready else "stopped_before_ready"
+
+
+def journal(out):
+    return ownership(ledger.read_file(out, "journal.jsonl"), lab.read_cid(out / "journal.jsonl.cid"))
+
+
 def journal_status(out):
-    """Stop evidence needs the exact creator ID and the rechecked Docker identity."""
-    path = out / "journal.jsonl"
     try:
-        rows = [ledger.decode(line) for line in path.read_bytes().splitlines()]
-        cid = (out / "journal.jsonl.cid").read_text().strip()
-        events = [row["event"] for row in rows]
-        if (events in (["allocation", "owned", "ready", "stopped"], ["allocation", "owned", "stopped"])
-                and re.fullmatch("[0-9a-f]{24}", rows[0]["label"]) and re.fullmatch("[0-9a-f]{64}", cid)
-                and all(row["cid"] == cid for row in rows[1:])):
-            return "stopped" if "ready" in events else "stopped_before_ready"
+        return journal(out)[1]
     except ERRORS:
         return "unverified"
-    return "unverified"
 
 
 def supervise(command, env, timeout):
@@ -224,7 +240,14 @@ def supervise(command, env, timeout):
 
 def evidence(args, scratch):
     out = args.out / "db_swap"
-    raw = ledger.decode((out / "results.json").read_bytes())
+    raw = ledger.decode(ledger.read_file(out, "results.json"))
+    if raw["runs"]["ce"].get("started") is True and raw.get("origin_label") != journal(args.out)[0]["label"]:
+        raise ValueError("unrelated origin")
+    return review(args, scratch, raw, ledger.decode(ledger.read_file(out, "diff.json")),
+                  digest(out / "compat_report.md"))
+
+
+def review(args, scratch, raw, saved, markdown_sha256):
     if (raw["gitcrab"] != args.candidate or raw["binary_sha256"] != args.binary_sha256
             or raw["ce"] != lab.PIN or raw["version"] != "19.6.2" or raw["image"] != lab.IMAGE
             or raw["source_dirty"] is not False or raw["schemas"] != "CE 19.6.2 + projections"
@@ -232,9 +255,8 @@ def evidence(args, scratch):
         raise ValueError("unmatched evidence")
     result = compare.report(raw, scratch / "recheck")
     # Python equality treats True, 1 and 1.0 as interchangeable inside dictionaries.
-    saved = ledger.decode((out / "diff.json").read_bytes())
     if (ledger.encode(result) != ledger.encode(saved)
-            or digest(out / "compat_report.md") != digest(scratch / "recheck/compat_report.md")):
+            or markdown_sha256 != digest(scratch / "recheck/compat_report.md")):
         raise ValueError("report mismatch")
     for origin in ("rust", "ce"):
         run = raw["runs"][origin]
