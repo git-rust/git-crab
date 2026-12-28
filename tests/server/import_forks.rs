@@ -148,6 +148,11 @@ fn preserves_fork_links_and_replays_receipts_after_backup_and_restore() {
         (parent_of(mid_id), parent_of(leaf_id)),
         (Some(top_id), Some(mid_id))
     );
+    // Linking two existing projects did not import either repository.
+    assert_eq!(
+        lead.get(&format!("/api/v4/projects/{mid_id}"))["import_status"],
+        "none"
+    );
     assert_eq!(refs(), before);
     write(&[json!({"id": 20})]);
     assert!(load(&postgres, "lead", &[]).contains("without a visible parent"));

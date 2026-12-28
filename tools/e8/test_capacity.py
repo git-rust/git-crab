@@ -4,6 +4,7 @@ import hashlib
 import io
 from itertools import product
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -494,6 +495,60 @@ class Capacity(unittest.TestCase):
         self.assertIsNone(result["first_saturation"])
         self.assertEqual(result["recovery"]["downtime"], "met")
 
+    def test_v1_operation_inventory(self):
+        # The synthetic report and evaluator both derive their counts from the profile.
+        expected = {
+            "git": ["git.https.clone", "git.https.push", "git.ssh.clone", "git.ssh.push"],
+            "api": ["api.history.c1", "api.history.c4"],
+            "registry": ["registry.generic.publish", "registry.generic.download", "registry.oci.push", "registry.oci.pull"],
+            "ui": ["ui.issue.denied", "ui.issue.open", "ui.issue.close", "ui.issue.reopen"],
+            "ci": ["ci.pipeline"],
+        }
+        groups = c.PROFILE["operations"]
+        self.assertEqual(groups.keys(), expected.keys())
+        for group, operations in expected.items():
+            self.assertCountEqual(groups[group], operations)
+
+    def test_each_timed_budget_rejects_one_representable_step(self):
+        for label in "AB":
+            load = self.report["rounds"][label]["load"]["forge"]
+            for op, row in [*load.items(), ("ci.queue", load["ci.pipeline"]["queue_ms"])]:
+                slower = math.nextafter(row["p95_ms"], math.inf)
+                with self.subTest(label=label, op=op), patch.dict(row, p95_ms=slower, p99_ms=max(row["p99_ms"], slower)):
+                    self.assertEqual(self.evaluate()["misses"], [f"{label}.{op}.p95_ms"])
+                if op != "ci.queue":
+                    rate = math.nextafter(row["ops_per_second"], 0)
+                    with self.subTest(label=label, op=op), patch.dict(row, ops_per_second=rate):
+                        self.assertEqual(self.evaluate()["misses"], [f"{label}.{op}.ops_per_second"])
+
+    def test_each_resource_budget_rejects_one_sampling_step(self):
+        for label, window in product("AB", c.WINDOWS):
+            pair = self.report["rounds"][label]["resources"][window]
+            forge = pair["forge"]
+            # One CPU tick, one KiB peak or one extra KiB in a single poll.
+            for key, step in (("cpu_ms", 1000 // forge["clock_ticks_per_second"]),
+                              ("peak_pss_bytes", 1024), ("mean_pss_bytes", 1024 // forge["samples"])):
+                if key == "mean_pss_bytes":
+                    # Give both sides identical headroom to isolate the mean.
+                    for side, name in (("ce", "ce-puma"), ("forge", "forge")):
+                        pair[side]["total"]["peak_pss_bytes"] += 1024
+                        pair[side]["services"][name]["peak_pss_bytes"] += 1024
+                service = forge["services"]["forge"]
+                total = forge["total"]
+                with (self.subTest(label=label, window=window, key=key),
+                      patch.dict(total, {key: total[key] + step}), patch.dict(service, {key: service[key] + step})):
+                    self.assertEqual(self.evaluate()["misses"], [f"{label}.{window}.{key}"])
+
+    def test_a_single_oom_or_deadlock_fails_each_window(self):
+        for label, window in product("AB", c.WINDOWS):
+            obs = self.record["rounds"][label][window]
+            for key in ("oom", "oom_kill"):
+                with self.subTest(key=key), patch.dict(obs["cgroup"], {key: 1}):
+                    self.assertEqual(self.evaluate()["misses"], [f"{label}.{window}.oom"])
+            for side in c.SIDES:
+                with self.subTest(side=side), patch.dict(obs["database"][side], deadlocks=1):
+                    self.assertEqual(self.evaluate()["misses"], [f"{label}.{window}.{side}.deadlocks"])
+
     def test_one_slower_operation_is_not_hidden_by_faster_peers_or_first_round(self):
         load = self.report["rounds"]["B"]["load"]["forge"]
         load["git.https.clone"]["p95_ms"] = 11.00001
@@ -754,6 +809,20 @@ class Capacity(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.evaluate()
             op["active_ms"] = active
+
+    def test_load_window_truncates_only_after_all_families(self):
+        data = self.report["rounds"]["B"]
+        # CE finishes Git last and Forge finishes UI last. The two waits
+        # add 1.5 ms to the fixture's 7360 ms before truncating to whole ms.
+        data["load"]["ce"]["git.https.clone"]["active_ms"] += 0.75
+        data["load"]["forge"]["ui.issue.open"]["active_ms"] += 0.75
+        for row in data["resources"]["load"].values():
+            row.update(periodic_ms=7361, periodic_offsets_ms=list(range(0, 8000, 1000)), samples=9)
+        self.assertEqual(self.evaluate()["status"], "within_profile")
+        for side in c.SIDES:
+            with self.subTest(side=side), patch.dict(data["resources"]["load"][side], periodic_ms=7360):
+                with self.assertRaisesRegex(ValueError, "incomplete process window"):
+                    self.evaluate()
 
     def test_periodic_slots_include_setup_and_exclude_the_final_barrier(self):
         resources = self.report["rounds"]["B"]["resources"]

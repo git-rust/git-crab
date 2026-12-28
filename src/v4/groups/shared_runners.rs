@@ -96,7 +96,9 @@ pub(super) async fn edit(
         )
             .into());
     }
+    // Disabling an ancestor can leave an existing override below a now-strict parent.
     if let Some(parent) = group.parent_id
+        && setting != group.shared_runners_setting()
         && setting != Setting::DisabledAndUnoverridable
         && sqlx::query_scalar::<_, bool>(
             "SELECT NOT shared_runners_enabled AND NOT allow_descendants_override_disabled_shared_runners

@@ -14,7 +14,7 @@ use axum::{
     Extension, Json, Router,
     extract::{OriginalUri, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
 };
 pub(crate) use lifecycle::purge_due;
@@ -157,6 +157,7 @@ pub(super) struct Namespace {
     pub(super) path: String,
     pub(super) name: String,
     pub(super) full_path: String,
+    personal_owner_id: Option<i64>,
     kind: String,
     pub(super) visibility: String,
     pub(super) parent_id: Option<i64>,
@@ -192,9 +193,15 @@ impl Namespace {
     }
 
     fn summary_json(&self, app: &App) -> Value {
+        let url = if self.kind == "user" {
+            format!("{}{}", app.origin, self.full_path)
+        } else {
+            web_url(app, &self.kind, &self.full_path)
+        };
         let mut value = json!({"id":self.id,"name":self.name,"path":self.path,"full_path":self.full_path,"full_name":self.full_name,"kind":self.kind,
-            "parent_id":self.parent_id,"visibility":self.visibility,"web_url":web_url(app,&self.kind,&self.full_path),"access_level":self.access_level});
+            "parent_id":self.parent_id,"visibility":self.visibility,"web_url":url,"access_level":self.access_level});
         if self.kind == "group" {
+            value["avatar_url"] = Value::Null;
             value["created_at"] = json!(self.created_at);
             value["lfs_enabled"] = json!(self.lfs_enabled);
             value["archived"] = json!(self.archived);
@@ -208,11 +215,21 @@ impl Namespace {
             value["require_two_factor_authentication"] =
                 json!(self.require_two_factor_authentication);
             value["two_factor_grace_period"] = json!(self.two_factor_grace_period);
+        } else if self.kind == "user" {
+            let fields = value.as_object_mut().expect("namespace is an object");
+            fields.remove("full_name");
+            fields.remove("visibility");
+            fields.remove("access_level");
+            let avatar = self
+                .personal_owner_id
+                .map(|id| format!("{}api/v4/users/{id}/avatar", app.origin));
+            fields.insert("avatar_url".into(), json!(avatar));
         }
         value
     }
 }
 const SELECT:&str="SELECT n.id,n.path,n.name,n.full_path,n.kind,n.visibility,forge_group_archived(n.id) AS archived,n.created_at,n.parent_id,coalesce(a.access_level,0) AS access_level,n.project_creation_level,n.subgroup_creation_level,n.require_two_factor_authentication,n.two_factor_grace_period,n.lfs_enabled,n.allow_mfa_for_subgroups,
+    CASE WHEN n.kind='user' THEN (SELECT u.api_id FROM accounts u WHERE u.username=n.personal_owner) END AS personal_owner_id,
     n.shared_runners_enabled,n.allow_descendants_override_disabled_shared_runners,
     n.description,n.deletion_marked_at,forge_group_pending_deletion(n.id) AS pending_deletion,
     (n.deletion_marked_at AT TIME ZONE 'UTC')::date+forge_deletion_days() AS permanent_deletion_date,
@@ -521,12 +538,18 @@ async fn children(
 ) -> WebResult<Response> {
     listing(&app, headers, uri, q, k, Some(id)).await
 }
+#[derive(Deserialize)]
+struct GroupDetail {
+    with_projects: Option<String>,
+}
+
 async fn detail(
     State(app): State<App>,
     Extension(k): Extension<Collection>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> WebResult<Json<Value>> {
+    OriginalUri(uri): OriginalUri,
+) -> WebResult<Response> {
     let groups = matches!(k, Collection::Groups);
     let actor = viewer(&app, &headers, groups).await?;
     let mut tx = issues::snapshot(&app.db).await?;
@@ -538,11 +561,92 @@ async fn detail(
         if groups { VISIBLE_GROUPS } else { FROM },
     )
     .await?;
-    if groups {
-        return shares::detail(&app, &mut tx, &actor, &ns).await;
+    if !groups {
+        return Ok(Json(ns.summary_json(&app)).into_response());
     }
-    Ok(Json(ns.summary_json(&app)))
+    // Grape applies the default to a blank value and accepts specific case variants.
+    let Ok(Query(query)) = Query::<GroupDetail>::try_from_uri(&uri) else {
+        return Ok(super::parameter_error("with_projects is invalid").into_response());
+    };
+    let with_projects = match query.with_projects.as_deref() {
+        None
+        | Some(
+            "" | "1" | "on" | "On" | "ON" | "t" | "true" | "True" | "TRUE" | "T" | "y" | "yes"
+            | "Yes" | "YES" | "Y",
+        ) => true,
+        Some(
+            "0" | "off" | "Off" | "OFF" | "f" | "false" | "False" | "FALSE" | "F" | "n" | "no"
+            | "No" | "NO" | "N",
+        ) => false,
+        Some(_) => return Ok(super::parameter_error("with_projects is invalid").into_response()),
+    };
+    let Json(mut group) = shares::detail(&app, &mut tx, &actor, &ns).await?;
+    if !with_projects {
+        return Ok(Json(group).into_response());
+    }
+
+    // API v4 embeds two independently capped lists, without descendants.
+    // Skip the visibility query for each empty collection. These indexed
+    // existence checks share the read snapshot and never authorize a row.
+    let (has_direct, has_shared): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE namespace_id=$1 AND ready),
+                EXISTS(SELECT 1 FROM project_group_links
+                       WHERE group_id=$1 AND forge_membership_active(expires_at))",
+    )
+    .bind(ns.id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let direct = if has_direct {
+        embedded_projects(&mut tx, &actor, ns.id, false).await?
+    } else {
+        Vec::new()
+    };
+    let shared = if has_shared && !ns.pending_deletion {
+        embedded_projects(&mut tx, &actor, ns.id, true).await?
+    } else {
+        Vec::new()
+    };
+    tx.commit().await.map_err(internal)?;
+    for (key, rows) in [("projects", direct), ("shared_projects", shared)] {
+        let mut items = if rows.is_empty() {
+            Vec::new()
+        } else {
+            super::project_summary::page(&app, &actor, &rows, actor.is_empty()).await?
+        };
+        // GroupDetail uses Project, not ProjectWithAccess.
+        for item in &mut items {
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove("permissions");
+            }
+        }
+        group[key] = Value::Array(items);
+    }
+    Ok(Json(group).into_response())
 }
+
+async fn embedded_projects(
+    conn: &mut PgConnection,
+    actor: &str,
+    group: i64,
+    shared: bool,
+) -> WebResult<Vec<Project>> {
+    let filter = if shared {
+        format!(
+            "{VISIBLE_PROJECTS} JOIN project_group_links l ON l.project_id=p.id
+                 WHERE p.actor=$1 AND l.group_id=$2 AND forge_membership_active(l.expires_at)"
+        )
+    } else {
+        format!("{VISIBLE_PROJECTS} WHERE p.actor=$1 AND n.id=$2")
+    };
+    sqlx::query_as(&project_page_sql(&filter, "DESC", "LIMIT 100"))
+        .bind(actor)
+        .bind(group)
+        .fetch_all(conn)
+        .await
+        .map_err(internal)
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewGroup {
@@ -796,6 +900,15 @@ async fn edit(
     tx.commit().await.map_err(internal)?;
     Ok(Json(group.json(&app)))
 }
+fn project_filter() -> String {
+    format!("{VISIBLE_PROJECTS} WHERE p.actor=$1
+      AND (($3 AND (n.id=$2 OR ($4 AND $2=ANY(n.traversal_ids))))
+           OR ($5 AND EXISTS(SELECT 1 FROM project_group_links l JOIN namespaces g ON g.id=l.group_id
+               WHERE l.project_id=p.id AND (g.id=$2 OR ($4 AND $2=ANY(g.traversal_ids)))
+                 AND forge_membership_active(l.expires_at) AND NOT forge_group_pending_deletion(g.id))))
+      AND (strpos(lower(p.name),lower($6))>0 OR strpos(lower(p.display_name),lower($6))>0)")
+}
+
 async fn projects(
     State(app): State<App>,
     Extension(SharedOnly(only_shared)): Extension<SharedOnly>,
@@ -808,12 +921,7 @@ async fn projects(
     let page = q.pagination.validate()?;
     let mut tx = issues::snapshot(&app.db).await?;
     let ns = lookup_from(&mut tx, &actor, &id, true, VISIBLE_GROUPS).await?;
-    let filter=format!("{VISIBLE_PROJECTS} WHERE p.actor=$1
-      AND (($3 AND (n.id=$2 OR ($4 AND $2=ANY(n.traversal_ids))))
-           OR ($5 AND EXISTS(SELECT 1 FROM project_group_links l JOIN namespaces g ON g.id=l.group_id
-               WHERE l.project_id=p.id AND (g.id=$2 OR ($4 AND $2=ANY(g.traversal_ids)))
-                 AND forge_membership_active(l.expires_at) AND NOT forge_group_pending_deletion(g.id))))
-      AND (strpos(lower(p.name),lower($6))>0 OR strpos(lower(p.display_name),lower($6))>0)");
+    let filter = project_filter();
     let include_children = q.include_subgroups && !only_shared;
     let shared = only_shared || q.with_shared.unwrap_or(true);
     let search = q.search.unwrap_or_default();
@@ -984,23 +1092,27 @@ async fn members(
     } else {
         String::new()
     };
+    let ids = super::members::user_ids(&uri);
     let filter = format!(
         "{} AND (strpos(lower(u.username),lower($2))>0
-            OR strpos(lower(u.display_name),lower($2))>0{email_match})",
+            OR strpos(lower(u.display_name),lower($2))>0{email_match})
+            AND (cardinality($3::bigint[])=0 OR u.api_id=ANY($3))",
         member_from(all)
     );
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
         .bind(ns.id)
         .bind(&search)
+        .bind(&ids)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
     let rows: Vec<Member> = sqlx::query_as(&format!(
-        "{} {filter} ORDER BY u.username LIMIT $3 OFFSET $4",
+        "{} {filter} ORDER BY u.username LIMIT $4 OFFSET $5",
         member_select(all)
     ))
     .bind(ns.id)
     .bind(search)
+    .bind(&ids)
     .bind(i64::from(page.size))
     .bind(page.offset() as i64)
     .fetch_all(&mut *tx)

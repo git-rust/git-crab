@@ -28,6 +28,37 @@ fn fixture(check: impl FnOnce(&str, &NamedTempFile, i64, i64)) {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_without_an_avatar_returns_an_explicit_null_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let outsider = auth_for(&pg, "outsider");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    let created = api(
+        &base,
+        "/api/v4/groups",
+        &owner,
+        "POST",
+        Some(json!({"name":"No avatar","path":"no-avatar","visibility":"private"})),
+        201,
+    );
+    let id = created["id"].as_i64().unwrap();
+    assert_eq!(created.get("avatar_url"), Some(&Value::Null));
+    let path = format!("/api/v4/groups/{id}");
+    api(&base, &path, &outsider, "GET", None, 404);
+    for route in [
+        path,
+        "/api/v4/groups/no-avatar".to_owned(),
+        format!("/api/v4/namespaces/{id}"),
+    ] {
+        let detail = api(&base, &route, &owner, "GET", None, 200);
+        assert_eq!(detail["id"], id);
+        assert_eq!(detail.get("avatar_url"), Some(&Value::Null));
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn created_group_includes_the_same_share_list_as_the_detail_response() {
     let dir = tempfile::tempdir().unwrap();
     let pg = Postgres::start(dir.path());
@@ -52,6 +83,78 @@ fn created_group_includes_the_same_share_list_as_the_detail_response() {
             created.get("shared_with_groups")
         );
     }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn private_group_detail_tracks_projects_and_honors_with_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let outsider = auth_for(&pg, "outsider");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    let gid = group(&base, &owner, "team-one", None);
+    let path = format!("/api/v4/groups/{gid}");
+    let get = |suffix: &str| api(&base, &format!("{path}{suffix}"), &owner, "GET", None, 200);
+    let before = get("");
+    assert_eq!(before["id"], gid);
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({
+            "name":"single","path":"single","namespace_id":gid,"visibility":"private",
+            "initialize_with_readme":false,"default_branch":"main",
+            "auto_devops_enabled":false,"builds_access_level":"disabled"
+        })),
+        201,
+    );
+    let pid = project["id"].as_i64().unwrap();
+    assert_eq!(project["path_with_namespace"], "team-one/single");
+    let default = get("");
+    let enabled = get("?with_projects=true");
+    let disabled = get("?with_projects=false");
+    assert_eq!(disabled["id"], gid);
+    assert!(disabled.get("projects").is_none());
+    assert!(disabled.get("shared_projects").is_none());
+    for flag in ["1", "yes", "TRUE", ""] {
+        let detail = get(&format!("?with_projects={flag}"));
+        assert_eq!(detail["projects"], default["projects"], "{flag:?}");
+        assert_eq!(detail["shared_projects"], json!([]));
+    }
+    for flag in ["0", "off", "FALSE"] {
+        let detail = get(&format!("?with_projects={flag}"));
+        assert!(detail.get("projects").is_none());
+        assert!(detail.get("shared_projects").is_none());
+    }
+    for flag in ["invalid", "fAlSe"] {
+        let (status, body) = super::request(
+            &base,
+            &format!("{path}?with_projects={flag}"),
+            &["-H", &format!("@{}", owner.path().display())],
+        );
+        assert_eq!(status, 400);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"error":"with_projects is invalid"})
+        );
+    }
+    api(&base, &path, &outsider, "GET", None, 404);
+    for detail in [&default, &enabled] {
+        assert_eq!(detail["id"], gid);
+        let rows = detail["projects"]
+            .as_array()
+            .expect("group detail after project creation must include projects");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], pid);
+        assert_eq!(rows[0]["namespace"]["id"], gid);
+        assert_eq!(rows[0]["path_with_namespace"], "team-one/single");
+        assert_eq!(rows[0]["visibility"], "private");
+        assert_eq!(detail.get("shared_projects"), Some(&json!([])));
+    }
+    assert_eq!(before.get("projects"), Some(&json!([])));
+    assert_eq!(before.get("shared_projects"), Some(&json!([])));
 }
 
 #[test]
@@ -94,6 +197,42 @@ fn ancestor_search_is_opt_in_for_both_results_and_totals() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn personal_namespace_web_url_matches_the_user_profile() {
+    fixture(|base, owner, parent, _| {
+        let get = |path: &str| api(base, path, owner, "GET", None, 200);
+        let me = get("/api/v4/user");
+        assert_eq!(me["username"], "owner");
+        let profile = me["web_url"].as_str().unwrap();
+        assert!(profile.ends_with("/owner"));
+
+        let personal = get("/api/v4/namespaces?search=owner");
+        let rows = personal.as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let id = rows[0]["id"].as_i64().unwrap();
+        assert_ne!(id, parent);
+        let by_id = get(&format!("/api/v4/namespaces/{id}"));
+        let by_path = get("/api/v4/namespaces/owner");
+        for ns in [&rows[0], &by_id, &by_path] {
+            assert_eq!(ns["id"], id);
+            assert_eq!(ns["kind"], "user");
+            assert_eq!(ns["path"], "owner");
+            assert_eq!(ns["full_path"], "owner");
+            assert_eq!(ns["web_url"], profile);
+        }
+
+        let group = get(&format!("/api/v4/namespaces/{parent}"));
+        assert_eq!(group["kind"], "group");
+        assert!(
+            group["web_url"]
+                .as_str()
+                .unwrap()
+                .ends_with("/groups/scopedqa123")
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn existence_suggests_only_available_sibling_paths() {
     fixture(|base, owner, parent, _| {
         let check = |path: &str| {
@@ -129,6 +268,55 @@ fn existence_suggests_only_available_sibling_paths() {
             json!({"exists":true,"suggests":["crab-child2"]})
         );
     })
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn personal_namespace_has_only_basic_fields_and_the_owners_avatar() {
+    let dir = tempfile::tempdir().unwrap();
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    // Allocate a group first so the next user's namespace and account IDs differ.
+    let parent = group(&base, &owner, "scopedqa123", None);
+    let person = auth_for(&pg, "person");
+    let get = |path: &str| api(&base, path, &person, "GET", None, 200);
+    let me = get("/api/v4/user");
+    assert_eq!(me["username"], "person");
+    let account = me["id"].as_i64().unwrap();
+    let avatar = me["avatar_url"].as_str().unwrap();
+    assert!(avatar.ends_with(&format!("/api/v4/users/{account}/avatar")));
+
+    let rows = get("/api/v4/namespaces?search=person");
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    let id = rows[0]["id"].as_i64().unwrap();
+    assert_ne!(id, account);
+    let by_id = get(&format!("/api/v4/namespaces/{id}"));
+    let by_path = get("/api/v4/namespaces/person");
+    for ns in [&rows[0], &by_id, &by_path] {
+        assert_eq!(ns["id"], id);
+        assert_eq!(ns["kind"], "user");
+        assert_eq!(ns["path"], "person");
+        assert_eq!(ns["full_path"], "person");
+        assert_eq!(ns["name"], "person");
+        assert_eq!(ns.get("parent_id"), Some(&Value::Null));
+        assert!(ns["web_url"].is_string());
+        assert_eq!(ns["avatar_url"], avatar);
+        assert_eq!(ns.as_object().unwrap().len(), 8);
+    }
+
+    let group = api(
+        &base,
+        &format!("/api/v4/namespaces/{parent}"),
+        &owner,
+        "GET",
+        None,
+        200,
+    );
+    assert_eq!(group["kind"], "group");
+    assert_eq!(group["full_name"], "scopedqa123");
+    assert_eq!(group["access_level"], 50);
+    assert_eq!(group["visibility"], "private");
 }
 
 #[test]
@@ -225,6 +413,96 @@ fn invite(base: &str, owner: &NamedTempFile, scope: &str, target: i64) {
         Some(json!({"group_id":target,"group_access":20})),
         201,
     );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_detail_separates_shared_projects_and_filters_project_only_guests() {
+    with_shares(|base, owner, other, source, target, shared| {
+        let path = format!("/api/v4/groups/{target}");
+        let get = |actor: &NamedTempFile, url: &str| api(base, url, actor, "GET", None, 200);
+        let create = |name: &str| {
+            api(
+                base,
+                "/api/v4/projects",
+                owner,
+                "POST",
+                Some(json!({"name":name,"namespace_id":target,"visibility":"private"})),
+                201,
+            )["id"]
+                .as_i64()
+                .unwrap()
+        };
+        let direct = create("direct");
+        let sibling = create("sibling");
+        invite(base, owner, &format!("projects/{shared}"), target);
+        let ids = |rows: &Value| {
+            let mut ids = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["id"].as_i64().unwrap())
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids
+        };
+        let mut both = [direct, sibling];
+        both.sort_unstable();
+        let full = get(owner, &path);
+        assert_eq!(ids(&full["projects"]), both);
+        assert_eq!(full["projects"][0]["id"], sibling);
+        assert_eq!(full["projects"][1]["id"], direct);
+        assert_eq!(ids(&full["shared_projects"]), [shared]);
+        assert_eq!(full["shared_projects"][0]["namespace"]["id"], source);
+        assert!(full["shared_projects"][0].get("permissions").is_none());
+        let direct_path = format!("{path}/projects?with_shared=false");
+        let shared_path = format!("{path}/projects/shared");
+        assert_eq!(ids(&get(owner, &direct_path)), both);
+        assert_eq!(ids(&get(owner, &shared_path)), [shared]);
+        api(base, &path, other, "GET", None, 404);
+
+        // A direct project Guest can navigate the group without inheriting its other projects.
+        let user = get(other, "/api/v4/user");
+        let grant = api(
+            base,
+            &format!("/api/v4/projects/{direct}/members"),
+            owner,
+            "POST",
+            Some(json!({"user_id":user["id"],"access_level":10})),
+            201,
+        );
+        assert_eq!(grant["access_level"], 10);
+        let guest = get(other, &format!("{path}?with_projects=true"));
+        assert_eq!(ids(&guest["projects"]), [direct]);
+        assert_eq!(guest.get("shared_projects"), Some(&json!([])));
+        for field in ["permissions", "default_branch", "readme_url"] {
+            assert!(guest["projects"][0].get(field).is_none());
+        }
+        assert_eq!(ids(&get(other, &direct_path)), [direct]);
+        assert_eq!(get(other, &shared_path), json!([]));
+        for id in [sibling, shared] {
+            api(
+                base,
+                &format!("/api/v4/projects/{id}"),
+                other,
+                "GET",
+                None,
+                404,
+            );
+        }
+
+        api(
+            base,
+            &format!("/api/v4/projects/{shared}/share/{target}"),
+            owner,
+            "DELETE",
+            None,
+            204,
+        );
+        let revoked = get(owner, &path);
+        assert_eq!(ids(&revoked["projects"]), both);
+        assert_eq!(revoked.get("shared_projects"), Some(&json!([])));
+    });
 }
 
 #[test]

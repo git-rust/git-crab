@@ -935,6 +935,31 @@ fn merge_request(api: Api, project: &str, description: &str) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn closed_merge_request_list_matches_the_saved_close_time() {
+    with_project(|owner, reader, project| {
+        let path = merge_request(owner, project, "");
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        owner.put(&path, json!({"state_event":"close"}));
+        let saved = reader.get(&path);
+        assert_eq!(saved["state"], "closed");
+        assert!(saved["closed_at"].is_string());
+        let list = format!("{project}/merge_requests?state=closed&order_by=updated_at");
+        for viewer in [owner, reader] {
+            let rows = viewer.get(&list);
+            assert_eq!(rows[0]["id"], saved["id"]);
+            assert_eq!(rows[0]["closed_at"], saved["closed_at"]);
+        }
+        let simple = reader.get(&format!("{list}&view=simple"));
+        assert_eq!(simple[0]["id"], saved["id"]);
+        assert!(simple[0].get("closed_at").is_none());
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_detail_replaces_the_closer_after_reopening() {
     with_project(|owner, author, project| {
         let listing = format!("{project}/merge_requests");
@@ -1876,6 +1901,71 @@ fn native_unmerged_mr_has_no_merge_time_branch_removal_choice() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn close_updates_the_source_branch_preference_without_deleting_the_branch() {
+    with_project(|owner, reader, project| {
+        let path = merge_request(owner, project, "");
+        let branch = format!("{project}/repository/branches/topic");
+        let head = owner.get(&branch)["commit"]["id"].clone();
+        owner.post(
+            &format!("{project}/members"),
+            json!({"user_id":reader.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let check = |row: &Value, state: &str, remove: bool| {
+            assert_eq!(row["state"], state);
+            assert_eq!(row["force_remove_source_branch"], remove);
+            assert_eq!(row.get("should_remove_source_branch"), Some(&Value::Null));
+        };
+        check(
+            &owner.put(&path, json!({"remove_source_branch":true})),
+            "opened",
+            true,
+        );
+        for remove in [false, true] {
+            let update = json!({"state_event":"close","remove_source_branch":remove});
+            check(&owner.put(&path, update), "closed", remove);
+            check(&owner.get(&path), "closed", remove);
+            check(&reader.get(&path), "closed", remove);
+            assert_eq!(owner.get(&branch)["commit"]["id"], head);
+            check(
+                &owner.put(&path, json!({"state_event":"reopen"})),
+                "opened",
+                remove,
+            );
+        }
+        let close = |remove: bool| json!({"state_event":"close","remove_source_branch":remove});
+        let first = owner.put(&path, close(true));
+        let events = format!("{path}/resource_state_events");
+        let before = owner.get(&events);
+        assert!(before.as_array().is_some_and(|events| {
+            events
+                .iter()
+                .filter(|event| event["state"] == "closed")
+                .count()
+                == 3
+        }));
+        assert!(first["closed_at"].is_string());
+        reader.expect("PUT", &path, Some(close(false)), 403);
+        check(&owner.get(&path), "closed", true);
+        for remove in [true, false, false] {
+            let saved = owner.put(&path, close(remove));
+            check(&saved, "closed", remove);
+            assert_eq!(saved["closed_at"], first["closed_at"]);
+            check(&reader.get(&path), "closed", remove);
+        }
+        assert_eq!(owner.get(&events), before);
+        assert_eq!(owner.get(&branch)["commit"]["id"], head);
+        check(
+            &owner.put(&path, json!({"state_event":"reopen"})),
+            "opened",
+            false,
+        );
+        reader.expect("PUT", &path, Some(close(true)), 403);
+        check(&owner.get(&path), "opened", false);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn rejected_auto_merge_keeps_the_merge_request_unscheduled() {
     with_project(|api, other, project| {
         api.post(
@@ -1931,6 +2021,34 @@ fn context_commits_are_ordered_and_can_be_removed_idempotently() {
         assert_eq!(api.get(&format!("{url}?per_page=1&page=2"))[0]["id"], head);
         api.expect("DELETE", &url, Some(input), 204);
         assert_eq!(api.get(&url), json!([]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn replacing_an_issue_milestone_records_only_the_new_assignment() {
+    with_project(|api, other, project| {
+        let path = issue(api, project);
+        let milestones = format!("{project}/milestones");
+        let first = api.post(&milestones, json!({"title":"Alpha"}));
+        let second = api.post(&milestones, json!({"title":"Beta"}));
+        api.put(&path, json!({"milestone_id":first["id"]}));
+        let replace = json!({"milestone_id":second["id"]});
+        other.expect("PUT", &path, Some(replace.clone()), 404);
+        assert_eq!(api.get(&path)["milestone"]["id"], first["id"]);
+        api.put(&path, replace.clone());
+        api.put(&path, replace);
+        assert_eq!(api.get(&path)["milestone"]["id"], second["id"]);
+
+        let rows = events(api, &path, "Issue", "milestone");
+        assert_eq!(rows.len(), 2);
+        for (row, milestone) in rows.iter().zip([first, second]) {
+            assert_eq!(row["action"], "add");
+            assert_eq!(row["milestone"]["id"], milestone["id"]);
+            assert_eq!(row["state"], "opened");
+        }
+        let page = format!("{path}/resource_milestone_events?page=2&per_page=1");
+        assert_eq!(api.get(&page), json!([rows[1]]));
     });
 }
 
@@ -1996,6 +2114,54 @@ fn issue_resource_history_preserves_add_remove_and_restricts_confidential_items(
         other.expect("GET", &list, None, 404);
         other.expect("GET", &format!("{list}/{id}"), None, 404);
     });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn deleted_milestones_leave_no_issue_events_in_pages_or_detail() -> std::io::Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    with_project(|api, _, project| {
+        let path = issue(api, project);
+        let feed = format!("{path}/resource_milestone_events");
+        let check_page = |url: &str, total: &str, expected: &[Value]| {
+            let (status, headers, body) = super::request_with_headers(
+                api.base,
+                url,
+                &["--header", &api.user.private],
+                file.path(),
+            );
+            assert_eq!(status, 200);
+            assert_eq!(super::header_value(&headers, "X-Total"), Some(total));
+            assert!(
+                matches!(serde_json::from_str::<Vec<Value>>(&body), Ok(rows) if rows == expected)
+            );
+            headers
+        };
+        let milestones = format!("{project}/milestones");
+        let first = api.post(&milestones, json!({"title":"Alpha"}));
+        api.put(&path, json!({"milestone_id":first["id"]}));
+        let added = events(api, &path, "Issue", "milestone");
+        assert_eq!(added.len(), 1);
+        let detail = format!("{feed}/{}", added[0]["id"]);
+
+        let milestone = format!("{milestones}/{}", first["id"]);
+        api.expect("DELETE", &milestone, None, 204);
+        api.expect("GET", &milestone, None, 404);
+        assert!(api.get(&path)["milestone"].is_null());
+        check_page(&feed, "0", &[]);
+        api.expect("GET", &detail, None, 404);
+
+        let second = api.post(&milestones, json!({"title":"Beta"}));
+        api.put(&path, json!({"milestone_id":second["id"]}));
+        let current = events(api, &path, "Issue", "milestone");
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0]["milestone"]["id"], second["id"]);
+        let headers = check_page(&format!("{feed}?per_page=1"), "1", &current);
+        assert_eq!(super::header_value(&headers, "X-Total-Pages"), Some("1"));
+        assert_eq!(api.get(&format!("{feed}?per_page=1&page=2")), json!([]));
+        api.expect("GET", &detail, None, 404);
+    });
+    Ok(())
 }
 
 #[test]

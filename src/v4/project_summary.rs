@@ -56,6 +56,7 @@ struct Meta {
     pages_access_level: crate::package_policy::Level,
     snippets_level: super::wiki::Level,
     archived: bool,
+    namespace_writable: bool,
     deletion_date: Option<chrono::NaiveDate>,
     lfs_enabled: bool,
     packages_enabled: bool,
@@ -83,6 +84,7 @@ struct Meta {
     last_activity_at: DateTime<Utc>,
     star_count: i64,
     forks_count: i64,
+    imported: Option<bool>,
 }
 
 // Match CE's NotificationSetting.levels for the membership source.
@@ -258,11 +260,19 @@ pub(super) async fn page(
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
     let metadata:Vec<Meta>=sqlx::query_as("SELECT p.id,p.wiki_access_level AS wiki_level,p.pages_access_level,p.snippets_access_level AS snippets_level,p.archived,(p.deletion_marked_at AT TIME ZONE 'UTC')::date deletion_date,p.topics,p.pipeline_variable_role,p.build_timeout,p.ci_separated_caches,p.shared_runners_enabled,p.public_jobs,p.builds_access_level,p.merge_requests_access_level,p.repository_access_level,p.releases_access_level,p.packages_enabled,p.package_registry_level,p.created_at,p.updated_at,p.last_activity_at,
         p.issues_access_level,coalesce(p.lfs_enabled,n.lfs_enabled) AS lfs_enabled,
+        CASE WHEN NOT $3 AND $2<>'' AND p.ready THEN
+            p.import_digest IS NOT NULL OR EXISTS (
+                SELECT FROM project_forks f WHERE f.project_id=p.id AND f.copied_repository
+            )
+        END AS imported,
         CASE WHEN $2<>'' THEN forge_project_open_issues_count(p.id,$2) END AS open_issues_count,
         CASE WHEN NOT p.description_is_null THEN p.description END AS description,
         group_preference.access_level AS group_notification_source_level,
         group_preference.level AS group_notification_level,
         coalesce(notifications.level,'global') AS project_notification_level,
+        CASE WHEN NOT $3 AND $2<>'' AND n.kind='group'
+            THEN NOT forge_group_archived(n.id) AND NOT forge_group_pending_deletion(n.id)
+            ELSE true END AS namespace_writable,
         (SELECT count(*) FROM project_stars s WHERE s.project_id=p.id) AS star_count,
         (SELECT count(*) FROM project_forks f JOIN forge_readable_projects($2) child ON child.id=f.project_id
          WHERE f.parent_id=p.id) AS forks_count,
@@ -306,6 +316,10 @@ pub(super) async fn page(
                 (true, None)
             } else {
                 let (visible, tip) = visible_ref(&repo, &branch).await?;
+                if !viewer.is_empty() {
+                    // The native pipeline reads .gitlab-ci.yml with no stored path override.
+                    row["ci_config_path"] = Value::Null;
+                }
                 row["empty_repo"] = json!(!visible);
                 (visible, tip)
             };
@@ -332,6 +346,8 @@ pub(super) async fn page(
             if !viewer.is_empty() {
                 // Project and fork initialization pin SHA-1, and repository imports require it.
                 row["repository_object_format"] = json!("sha1");
+                // Native projects do not store a custom merge request title template.
+                row["mr_default_title_template"] = Value::Null;
                 row["updated_at"] = Value::String(
                     meta.updated_at
                         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -402,11 +418,18 @@ pub(super) async fn page(
                 if meta.open_issues_count.is_some() {
                     links["issues"] = json!(format!("{api}/issues"));
                 }
+                // Keep the legacy NULL fallback of forge_merge_requests_available.
+                let enabled = meta.merge_requests_access_level.is_none_or(|level| {
+                    super::merge_request_access::permits(level, p.direct_level.max(p.group_level))
+                });
+                row["can_create_merge_request_in"] = json!(
+                    enabled
+                        && crate::project_contribution::allowed(viewer, p.code_visible())
+                        && !meta.archived
+                        && meta.deletion_date.is_none()
+                        && meta.namespace_writable
+                );
                 if let Some(level) = meta.merge_requests_access_level {
-                    let enabled = super::merge_request_access::permits(
-                        level,
-                        p.direct_level.max(p.group_level),
-                    );
                     row["merge_requests_access_level"] = json!(level);
                     row["merge_requests_enabled"] = json!(enabled);
                     if enabled {
@@ -443,6 +466,9 @@ pub(super) async fn page(
                 row["container_registry_access_level"] =
                     json!(meta.container_registry_access_level);
             }
+        }
+        if let Some(imported) = meta.imported {
+            row["import_status"] = json!(if imported { "finished" } else { "none" });
         }
         meta.add(&mut row);
         if simple {
