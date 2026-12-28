@@ -69,6 +69,13 @@ pub(super) async fn edit(
     }
     let setting: Setting = serde_json::from_value(raw)
         .map_err(|_| parameter_error("shared_runners_setting does not have a valid value"))?;
+    if group.archived || group.pending_deletion {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"message":{"update_shared_runners":["Operation not allowed"]}})),
+        )
+            .into());
+    }
     if let Some(parent) = group.parent_id
         && setting != Setting::DisabledAndUnoverridable
         && sqlx::query_scalar::<_, bool>(

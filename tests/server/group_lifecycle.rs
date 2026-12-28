@@ -108,6 +108,23 @@ fn shared_runner_settings_follow_group_ancestry() {
     assert_eq!(api.get(&sub)[FIELD], STRICT);
     assert_eq!(api.get(&leaf)[FIELD], STRICT);
     assert_eq!(api.get(&sibling)[FIELD], ENABLED);
+
+    let check_inactive = || {
+        for path in [&top, &sibling] {
+            let error = api.expect("PUT", path, Some(json!({(FIELD): STRICT})), 400);
+            let body: Value = serde_json::from_str(&error).expect("group authorization error");
+            assert_eq!(
+                body["message"]["update_shared_runners"],
+                json!(["Operation not allowed"])
+            );
+            assert_eq!(api.get(path)[FIELD], ENABLED);
+        }
+    };
+    api.expect("POST", &format!("{top}/archive"), None, 200);
+    check_inactive();
+    api.expect("POST", &format!("{top}/unarchive"), None, 200);
+    api.expect("DELETE", &top, None, 202);
+    check_inactive();
 }
 
 #[test]
