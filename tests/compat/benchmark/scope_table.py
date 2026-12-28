@@ -277,8 +277,8 @@ def render(summary, groups, missing, exclusions, metadata):
     for key, stats in [*summary["domains"].items(), ("Total", summary["totals"])]:
         lines.append("| " + " | ".join([key, *(str(stats[k]) for k in fields)]) + " |")
     lines.extend(["", "[Inventory by domain and kind](inventory.csv) · [Coverage](coverage.csv) · "
-                  "[Linked and support IDs](nonvoting.csv) · [Untested IDs](untested.csv) · "
-                  "[Reviewed exclusions](exclusions.csv)", ""])
+                  + "[Linked and support IDs](nonvoting.csv) · [Untested IDs](untested.csv) · "
+                  + "[Reviewed exclusions](exclusions.csv)", ""])
     return {
         "scope-summary.json": ledger.encode(summary),
         "scope.md": "\n".join(lines).encode(),
