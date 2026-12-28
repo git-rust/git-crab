@@ -186,6 +186,7 @@ impl Namespace {
         let mut value = json!({"id":self.id,"name":self.name,"path":self.path,"full_path":self.full_path,"full_name":self.full_name,"kind":self.kind,
             "parent_id":self.parent_id,"visibility":self.visibility,"web_url":web_url(app,&self.kind,&self.full_path),"access_level":self.access_level});
         if self.kind == "group" {
+            value["avatar_url"] = Value::Null;
             value["created_at"] = json!(self.created_at);
             value["lfs_enabled"] = json!(self.lfs_enabled);
             value["archived"] = json!(self.archived);

@@ -28,6 +28,37 @@ fn fixture(check: impl FnOnce(&str, &NamedTempFile, i64, i64)) {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_without_an_avatar_returns_an_explicit_null_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let outsider = auth_for(&pg, "outsider");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    let created = api(
+        &base,
+        "/api/v4/groups",
+        &owner,
+        "POST",
+        Some(json!({"name":"No avatar","path":"no-avatar","visibility":"private"})),
+        201,
+    );
+    let id = created["id"].as_i64().unwrap();
+    assert_eq!(created.get("avatar_url"), Some(&Value::Null));
+    let path = format!("/api/v4/groups/{id}");
+    api(&base, &path, &outsider, "GET", None, 404);
+    for route in [
+        path,
+        "/api/v4/groups/no-avatar".to_owned(),
+        format!("/api/v4/namespaces/{id}"),
+    ] {
+        let detail = api(&base, &route, &owner, "GET", None, 200);
+        assert_eq!(detail["id"], id);
+        assert_eq!(detail.get("avatar_url"), Some(&Value::Null));
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn created_group_includes_the_same_share_list_as_the_detail_response() {
     let dir = tempfile::tempdir().unwrap();
     let pg = Postgres::start(dir.path());
