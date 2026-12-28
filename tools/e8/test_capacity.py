@@ -571,6 +571,26 @@ class Capacity(unittest.TestCase):
         row["total"]["peak_pss_bytes"] += 1024
         self.assertEqual(self.evaluate()["misses"], ["B.load.peak_pss_bytes"])
 
+    def test_long_pss_window_cannot_hide_a_regression_in_constant_services(self):
+        pair = self.report["rounds"]["B"]["resources"]["load"]
+        obs = self.record["rounds"]["B"]["load"]
+        obs.update(elapsed_ms=1024510, samples=1026)
+        # In 1025 snapshots just the runner peaks by 1 KiB, once on CE,
+        # twice on Forge. E7 floors these mean increases to 0 and 1 byte.
+        for side, extra in (("ce", 0), ("forge", 1)):
+            row = pair[side]
+            row.update(samples=1025, elapsed_ms=obs["elapsed_ms"], periodic_ms=1024000,
+                       periodic_offsets_ms=list(range(0, 1024000, 1000)))
+            obs["database"][side]["samples"] = obs["samples"]
+            for values in (row["services"]["runner"], row["total"]):
+                values["peak_pss_bytes"] += 1024
+                values["mean_pss_bytes"] += extra
+        self.assertEqual(self.evaluate()["misses"], ["B.load.mean_pss_bytes"])
+        # No other service can round down from above its own peak.
+        pair["ce"]["total"]["mean_pss_bytes"] += 1
+        with self.assertRaises(ValueError):
+            self.evaluate()
+
     def test_sampler_rounding_and_nonconcurrent_peaks(self):
         # Each service used one tick on the same host across all windows.
         for label, window, side in product("AB", c.WINDOWS, c.SIDES):

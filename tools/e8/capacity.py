@@ -312,8 +312,10 @@ def service_totals(row, side):
             lower = (value * divisor + scale - 1) // scale
             upper = ((value + 1) * divisor - 1) // scale
             if key == "mean_pss_bytes":
-                # The peak is one of the samples in this sum.
-                lower = max(lower, service["peak_pss_bytes"] // scale)
+                # At least one sample reaches the peak and none can exceed it.
+                peak = service["peak_pss_bytes"] // scale
+                lower = max(lower, peak)
+                upper = min(upper, samples * peak)
             require(lower <= upper, f"invalid {key} granularity")
             return lower, upper
 
