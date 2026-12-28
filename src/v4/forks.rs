@@ -274,9 +274,18 @@ impl Request {
             Some(r) => r.id,
             None => {
                 crate::v4::admin_accounts::require_project_creation(&mut tx, &owner, None).await?;
+                let inherited =
+                    sqlx::query_scalar("SELECT shared_runners_enabled FROM projects WHERE id=$1")
+                        .bind(self.parent)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(internal)?;
+                let shared =
+                    groups::shared_runners::for_new_project(&mut tx, &owner, Some(inherited))
+                        .await?;
                 let id = Uuid::new_v4();
-                sqlx::query("INSERT INTO projects(id,owner,name,display_name,description,default_branch) VALUES($1,$2,$3,$4,$5,$6)")
-                    .bind(id).bind(&owner).bind(&self.path).bind(&self.name).bind(&self.description).bind(&self.head)
+                sqlx::query("INSERT INTO projects(id,owner,name,display_name,description,default_branch,shared_runners_enabled) VALUES($1,$2,$3,$4,$5,$6,$7)")
+                    .bind(id).bind(&owner).bind(&self.path).bind(&self.name).bind(&self.description).bind(&self.head).bind(shared)
                     .execute(&mut *tx).await.map_err(groups::route_error)?;
                 sqlx::query("INSERT INTO project_forks(project_id,parent_id,creator,selected_branch) VALUES($1,$2,$3,$4)")
                     .bind(id).bind(self.parent).bind(&self.actor).bind(&self.branch).execute(&mut *tx).await.map_err(internal)?;

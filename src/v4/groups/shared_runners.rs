@@ -1,6 +1,6 @@
 use super::Namespace;
 use crate::{
-    access::{WebResult, internal},
+    access::{WebError, WebResult, internal},
     v4::{input::WriteResult, parameter_error},
 };
 use axum::{Json, http::StatusCode};
@@ -52,9 +52,29 @@ impl Setting {
         .bind(self == Self::Enabled)
         .bind(overridable)
         .bind(cascade)
-        .execute(conn)
+        .execute(&mut *conn)
         .await
         .map_err(internal)?;
+        if cascade {
+            sqlx::query("SET LOCAL forge.inherit_shared_runners = 'on'")
+                .execute(&mut *conn)
+                .await
+                .map_err(internal)?;
+            sqlx::query(
+                "UPDATE projects p SET shared_runners_enabled=$2
+                 FROM namespaces n WHERE n.id=p.namespace_id AND n.traversal_ids @> ARRAY[$1::bigint]
+                   AND p.shared_runners_enabled<>$2",
+            )
+            .bind(group.id)
+            .bind(self == Self::Enabled)
+            .execute(&mut *conn)
+            .await
+            .map_err(internal)?;
+            sqlx::query("SET LOCAL forge.inherit_shared_runners = DEFAULT")
+                .execute(conn)
+                .await
+                .map_err(internal)?;
+        }
         Ok(())
     }
 }
@@ -112,5 +132,45 @@ pub(super) async fn edit(
             .into());
     }
     setting.apply(conn, group).await?;
+    Ok(())
+}
+
+pub(crate) const PROJECT_DENIED: &str = "cannot be enabled because parent group does not allow it";
+
+// Callers hold the namespace lock through the project reservation.
+pub(crate) async fn for_new_project(
+    conn: &mut PgConnection,
+    owner: &str,
+    requested: Option<bool>,
+) -> WebResult<bool> {
+    let (enabled, overridable): (bool, bool) = sqlx::query_as(
+        "SELECT shared_runners_enabled,allow_descendants_override_disabled_shared_runners
+         FROM namespaces WHERE full_path=$1",
+    )
+    .bind(owner)
+    .fetch_one(conn)
+    .await
+    .map_err(internal)?;
+    if requested == Some(true) && !enabled && !overridable {
+        return Err(WebError(StatusCode::BAD_REQUEST, PROJECT_DENIED));
+    }
+    Ok(requested.unwrap_or(enabled))
+}
+
+pub(crate) async fn validate_project_enable(
+    conn: &mut PgConnection,
+    project: uuid::Uuid,
+) -> WebResult<()> {
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT n.shared_runners_enabled OR n.allow_descendants_override_disabled_shared_runners
+         FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1",
+    )
+    .bind(project)
+    .fetch_one(conn)
+    .await
+    .map_err(internal)?;
+    if !allowed {
+        return Err(WebError(StatusCode::BAD_REQUEST, PROJECT_DENIED));
+    }
     Ok(())
 }

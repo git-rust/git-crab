@@ -13,12 +13,13 @@ with the corresponding file in this checkout. Matching version numbers alone
 cannot identify a schema.
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
 against a build of this revision. It creates an isolated database, checks all
-335 SQLx rows through 386 and rejects conversion. It restores a synthetic
-GitCrab dump and compares four project identities, daily fetch counts and
-a pipeline's trigger link. It verifies the default runner flags on the
-restored namespace. It rejects conversion for the 334-row prefix through 385,
-the 333-row prefix through 384 and the 332-row prefix through 383.
-It also rejects failed migrations 386 and 385, a wrong checksum for 384
+336 SQLx rows through 387 and rejects conversion. It restores a synthetic
+GitCrab dump and compares four project identities, their runner settings,
+daily fetch counts and a pipeline's trigger link. It verifies the default
+runner flags on the restored namespace. It rejects conversion for the
+335-row prefix through 386, the 334-row prefix through 385, the 333-row
+prefix through 384 and the 332-row prefix through 383.
+It also rejects failed migrations 387, 386 and 385, a wrong checksum for 384
 and a missing 363.
 This checks GitCrab dump recovery only. CE replay remains unsupported
 for these schemas.
