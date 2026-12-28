@@ -205,8 +205,11 @@ fn private_group_project_has_no_import_for_owner_and_reporter() {
     const KEY: &str = "import_status";
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
+    // Apply the schema before the HTTP listener timeout starts.
+    let token = checked(db.forge().args(["create-user", "owner"]));
+    let token = str::from_utf8(&token).expect("create-user must return a UTF-8 token");
     let (_app, base) = serve(db.forge(), root.path());
-    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let owner = GitAccount::with_token(root.path(), &base, "owner", token.trim());
     let reporter = GitAccount::create(&db, root.path(), &base, "reporter");
     let owner = Api::new(&base, &owner);
     let reporter = Api::new(&base, &reporter);
