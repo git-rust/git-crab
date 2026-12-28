@@ -335,6 +335,8 @@ pub(super) async fn page(
             if !viewer.is_empty() {
                 // Project and fork initialization pin SHA-1, and repository imports require it.
                 row["repository_object_format"] = json!("sha1");
+                // Native projects do not store a custom merge request title template.
+                row["mr_default_title_template"] = Value::Null;
                 row["updated_at"] = Value::String(
                     meta.updated_at
                         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
