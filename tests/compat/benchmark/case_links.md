@@ -110,3 +110,20 @@ journey list. If the baseline already called a route, its focused fixture owns
 the binding. Browser probes, historical builds and repeated calls from a
 different leg cannot add votes. Replay the entire contributor scenario
 including removal and restart before evaluating these selectors.
+
+### Extended W02 fixtures
+
+The direct adapter recognizes three additional ordered W02 plans. They cover
+direct and inherited roles, the access request sequence and the combined
+public visibility checks with private sharing. Keep one W02 report per
+source and binary. Rebuild the index when substituting a larger fixture.
+A changed sequence, route, actor or expected status requires a fresh review.
+
+The actor names `fixture-maintainer` and `fixture-outsider` identify synthetic
+accounts whose effective roles change in these sequences. A label alone
+cannot certify their access. Review the preceding grants, revocations and
+read controls before using each proposal. A dependent step with no request
+still receives no binding.
+
+The W11 admin script on series driver ac6117f3 is byte-identical to the
+reviewed 7218955f revision. Both require the original ordered settings plan.

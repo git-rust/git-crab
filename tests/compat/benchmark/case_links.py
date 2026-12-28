@@ -52,12 +52,29 @@ def runner_actor(role, route):
     return actor
 
 
+# Only reviewed, complete W02 request sequences can identify a fixture variant.
+# The same synthetic account can gain and lose effective roles within one run.
+W02_PLANS = {
+    "061010c3e8d51e08a35d4ec05bc8564d50401f77551cd7078fc02342e021773a":
+        ("w02-membership", "private-role-transitions"),
+    "1651f19c82087ea5ebe0487ac4006fae3f47c88d92f1d2e5d5743322a5ab5318":
+        ("w02-access-requests", "private-membership-public-requests"),
+    "3957e94d2bf33491dc9b7140e4f2741690ef63f618c0cd27678ae6be28f0503e":
+        ("w02-requests-shares", "membership-public-requests-private-sharing"),
+}
+
+
 def direct(module, data, calls):
     """Match the whole ordered driver plan before deriving single-HTTP case IDs."""
     domain, config, state, expected = DIRECT[module]
     plan = [[row["selector"], row["role"], row["route"], row.get("expected_status")]
             for row in data["steps"] if row["route"] is not None]
-    ledger.require(ledger.digest(ledger.encode(plan)) == expected, "changed direct plan")
+    fingerprint = ledger.digest(ledger.encode(plan))
+    extended = module == "projects" and fingerprint in W02_PLANS
+    if extended:
+        config, state = W02_PLANS[fingerprint]
+    else:
+        ledger.require(fingerprint == expected, "changed direct plan")
     ledger.require(len(calls) == len(plan), "incomplete direct index")
     profile, indexed = [], []
     for (selector, role, route, _), (line, row) in zip(plan, calls, strict=True):
@@ -65,6 +82,8 @@ def direct(module, data, calls):
                        "changed direct binding")
         if route in SUPPLEMENTAL.get(module, ()):
             continue
+        if extended and role in ("maintainer", "outsider"):
+            role = "fixture-" + role
         if module == "runner":
             role = runner_actor(role, route)
         if module == "pipelines" and selector.startswith("fire."):
@@ -127,6 +146,8 @@ def propose(row, cases):
 # The legacy application report records ordered selectors but omits the actor.
 # These positions follow exercise(), overview() and denied() in admin_local.py.
 ADMIN_REV = "7218955fcd9bfd8d7ecafff7d7fd8ae36e3f8152"
+# The series checkout contains the same admin_local.py blob as ADMIN_REV.
+ADMIN_SERIES_REV = "ac6117f3feb02a58993e3ebe28d1a1affeaa5aac"
 ADMIN_PLAN = "9a60566bb984704f3d53b86b8a646326fda3fa92f82ac04663b20dc1b6f656e5"
 INSTANCE = {"GET /application/settings", "PUT /application/settings",
             "GET /application/statistics", "GET /version", "GET /metadata"}
@@ -135,7 +156,8 @@ ACCOUNT = {"PUT /users/:id", "POST /users/:id/block", "POST /users/:id/unblock"}
 
 def admin_profile(data, calls):
     plan = [[row["selector"], row["route"]] for row in data["steps"] if row["route"]]
-    ledger.require(data["driver_sha"] == ADMIN_REV and ledger.digest(ledger.encode(plan)) == ADMIN_PLAN,
+    ledger.require(data["driver_sha"] in (ADMIN_REV, ADMIN_SERIES_REV)
+                   and ledger.digest(ledger.encode(plan)) == ADMIN_PLAN,
                    "unreviewed settings driver")
     profile, indexed = [], []
     for (selector, route), (line, row) in zip(plan, calls, strict=True):
