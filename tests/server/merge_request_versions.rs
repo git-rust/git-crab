@@ -916,6 +916,34 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     client.expect("GET", &review, None, 404);
     client.expect("GET", &votes, None, 404);
     assert_eq!(outcomes(), json!({"absent":{"parent_review_deleted":2}}));
+
+    // MR 62 first receives its CE vote after the local push and cold restore.
+    // Replaying that backfill must leave the newer revision unapproved.
+    let local_sha = local_head["id"].as_str().unwrap();
+    assert_ne!(local_sha, head.as_str());
+    let history = format!("{external_review}/imported_approvals");
+    let current = format!("{external_review}/approvals?sha={local_sha}");
+    assert_eq!(client.get(&history), json!([]));
+    let vote_at = "2026-01-02T03:04:03.654321Z";
+    external["approvals"] = json!([{"user_id":2,"created_at":vote_at}]);
+    for _ in 0..2 {
+        checked(
+            import_to(&restored, &fresh.join("repos"), &external)
+                .arg("--external-diffs")
+                .arg(&path),
+        );
+        for reader in [Api::new(&base, &owner), client] {
+            let votes = reader.get(&history);
+            assert_eq!(votes.as_array().unwrap().len(), 1);
+            assert_eq!(votes[0]["user"]["id"], reviewer_id);
+            assert_eq!(votes[0]["approved_at"], vote_at);
+            let active = reader.get(&current);
+            assert_eq!(active["approved"], false);
+            assert_eq!(active["approved_by"], json!([]));
+            assert_eq!(active["user_has_approved"], false);
+        }
+    }
+    Api::new(&base, &outsider).expect("GET", &history, None, 404);
 }
 
 #[test]

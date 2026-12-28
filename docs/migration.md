@@ -472,6 +472,8 @@ For `closed` and `reopened` events, include the original `id` and `issue_id` und
 
 REST uses local event IDs. Map old event URLs and check ordering for equal timestamps. Backfill requires that the existing event IDs still match the old receipt and that nobody added local events. Verify that a replay avoids duplicates.
 
+Use the issue’s REST state events to verify the recorded `source_commit`. GitCrab shows `closed` in GraphQL activity for both manual and commit-driven closures. When imported state changes share a timestamp, work item discussions use the original event ID to order them. Check mixed pages of comments and state changes separately.
+
 ### Design annotations
 
 Pass `--design-archive` to `import-issues` with the extracted project export directory. Keep `project.design.bundle`, `lfs-objects.json`, `lfs-objects/` and the issue rows from a single snapshot. Include each design author, commenter, editor and resolver in the user map. The map assigns authorship. Grant project access separately and verify a confidential issue with both an authorized reader and a Guest.
@@ -678,6 +680,8 @@ Add `--projects` with the mapping you used for fork merge requests. Read `reconc
 | `locally_deleted` | The record was imported and its target is gone |
 | `absent` | No import receipt. Check the reason before retrying |
 | `skipped`, `unsupported` | The importer left the record out for the stated reason |
+
+For a `source_unreadable` problem, `unmapped_user` means a required actor in the issue or merge request file has no entry in `users.tsv`. For a manual merge request closure, `missing_manual_closure_event` means the closing actor is present in metrics but the event is missing. `ambiguous_manual_closure` means the history supplied multiple events where one was required. The private `--details` file contains the parser message and the affected user or merge request ID. The audit still fails for the entire unreadable file.
 
 For an absent merge request, `no_import_receipt` means the audit found no record of the import. Check these source problems before retrying.
 
@@ -1176,8 +1180,8 @@ the original CE discussion ID under the mapped project and issue IID.
 The author must see the same note until blocked. The outsider must never
 gain access. Before any replay can replace records,
 it checks the restored data directly. At each read, a strict
-`audit-project-export` compares the source issue, internal note, manual
-closure, label, milestone and both links to their live records. The REST
+`audit-project-export` compares the source issue, internal note, closure
+event, label, milestone and both links to their live records. The REST
 checks include label name and color, milestone IID, state and dates, and
 the current assignments on the issue. The test matches the private identity map
 to the REST IDs and checks authors, closure origin, dates, outsider denial

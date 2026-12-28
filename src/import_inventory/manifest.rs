@@ -190,6 +190,13 @@ fn check_relation(
     problems: &mut Vec<Problem>,
 ) {
     let records = expected.map_or(0, |expected| expected.records);
+    if summary.source == Presence::Unreadable {
+        // The reason explains the failed read. It cannot be accepted as a skipped record.
+        let mut problem = Problem::count(relation.to_owned(), "source_unreadable", records, 0);
+        problem.reason = summary.source_reason.map(str::to_owned);
+        problems.push(problem);
+        return;
+    }
     let mut count = |problem, expected, actual| {
         problems.push(Problem::count(
             relation.to_owned(),
@@ -198,11 +205,6 @@ fn check_relation(
             actual,
         ));
     };
-    if summary.source == Presence::Unreadable {
-        // Its records are unknown, so further comparison would only repeat this problem.
-        count("source_unreadable", records, 0);
-        return;
-    }
     if expected.is_none() {
         count("not_in_manifest", 0, summary.records);
     } else if summary.source == Presence::Absent && records != 0 {
@@ -291,6 +293,43 @@ mod tests {
             "identities_sha256": identities_sha256(ids),
             "accepted": [{"action": "skipped", "reason": "outside_source_project", "count": accepted}],
         }})
+    }
+
+    #[test]
+    fn unreadable_history_uses_only_typed_reasons() {
+        let user = 9_876_543_210_123_i64;
+        let message = |id| format!("no local username mapped for source user {id}");
+        let missing = |id| crate::import_export::records::actor(&BTreeMap::new(), id).map(|_| ());
+        let source = manifest(json!({"issues": {
+            "records": 1, "identities_sha256": identities_sha256(vec!["1"]),
+            "accepted": [{"action":"unsupported","reason":"unmapped_user","count":1}]
+        }}))
+        .unwrap();
+        let untracked = BTreeMap::from([("boards".to_owned(), 1)]);
+        // An identical message from an unrelated parser must never be classified.
+        for (id, result, reason) in [
+            (user, missing(user), Some("unmapped_user")),
+            (0, missing(0), None),
+            (-1, missing(-1), None),
+            (user, Err(anyhow::anyhow!(message(user))), None),
+        ] {
+            let mut ledger = Ledger::default();
+            let parsed = result.context("export line 2");
+            assert!(ledger.accept(&[Object::Issues], parsed).is_none());
+            let summaries = ledger.summaries();
+            let problems = source.problems(&summaries, &untracked).unwrap();
+            assert_eq!(problems.len(), 1);
+            let problem = &problems[0];
+            assert_eq!(problem.problem, "source_unreadable");
+            assert_eq!(problem.reason.as_deref(), reason);
+            assert_eq!((problem.expected, problem.actual), (1, 0));
+            assert!(problem.action.is_none());
+            let shared = serde_json::to_string(&(summaries, problems)).unwrap();
+            assert!(!shared.contains("export line") && !shared.contains(&user.to_string()));
+            let private = String::from_utf8(ledger.details().unwrap()).unwrap();
+            assert!(!shared.contains(&message(id)));
+            assert!(private.contains(&message(id)));
+        }
     }
 
     #[test]
