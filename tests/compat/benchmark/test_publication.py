@@ -10,6 +10,7 @@ import unittest
 import budgets
 import ledger
 import publication
+import report_history
 import scoring
 import serial_report
 import test_budgets
@@ -21,8 +22,13 @@ class Publication(unittest.TestCase):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.out = self.home / "report"
 
-    def prepare(self, states, *, sealed=True):
+    def prepare(self, states, *, sealed=True, old=False, drift=False):
         run, scope, _, _ = test_ledger.fixture()
+        if old:
+            run.update(run_id="historical", gitcrab_sha="6"*40, binary_sha256="7"*64)
+            scope.update(gitcrab_sha=run["gitcrab_sha"])
+        if drift:
+            run["fixture_sha256"] = "9" * 64
         rules, cases, inventory, records = {}, [], [], []
         for i, status in enumerate(states):
             name = f"canary-{i}"
@@ -74,6 +80,70 @@ class Publication(unittest.TestCase):
         self.assertEqual(self.command("write", 0)["compatibility"]["percent"], "100%")
         self.command("verify", 0)
         self.assertIn("HTTP profile only", (self.out / "compat_report.md").read_text())
+
+    def baseline(self, old, current, *, drift=False):
+        root = self.home
+        self.home = root / "prior"
+        self.home.mkdir()
+        self.prepare(old, old=True, drift=drift)
+        prior = []
+        for key, value in zip(self.args[::2], self.args[1::2]):
+            if key != "--out":
+                prior.extend(["--previous-" + key[2:], value])
+        self.home = root
+        self.prepare(current)
+        self.args.extend(prior)
+
+    def test_historical_rows_do_not_supply_current_evidence(self):
+        self.baseline(
+            ["difference", "match", "match", "match"],
+            ["match", "difference", "blocked"],
+        )
+        self.command("write", 1)
+        self.command("verify", 1)
+        data = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual(data["full"]["P"], 1)
+        self.assertEqual(data["full"]["N"], 3)
+        history = data["history"]
+        self.assertTrue(history["historical"])
+        self.assertEqual(history["gitcrab_sha"], "6" * 40)
+        self.assertEqual(
+            history["counts"], dict(resolved=1, regressed=1, inconclusive=1, removed=1)
+        )
+        rows = list(csv.DictReader((self.out / "history.csv").read_text().splitlines()))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual({row["transition"] for row in rows}, set(history["counts"]))
+        self.assertIn("| removed | 1 |", (self.out / "compat_report.md").read_text())
+        for path in self.out.iterdir():
+            self.assertNotIn("canary", path.read_text())
+        (self.out / "history.csv").write_bytes(b"")
+        self.command("verify", 2)
+
+    def test_changed_definition_is_never_a_resolution(self):
+        old = dict(status="difference", definition="older")
+        new = dict(status="match", definition="revised")
+        self.assertEqual(report_history.transition(old, new, True), "changed_scope")
+
+    def test_smaller_green_scope_requires_review(self):
+        self.baseline(["match", "difference"], ["match"])
+        result = self.command("write", 1)
+        self.assertFalse(result["unchanged_scope_pass"])
+        self.assertEqual(result["compatibility"]["percent"], "100%")
+
+    def test_new_and_incomparable_are_not_resolutions(self):
+        self.baseline(["difference"], ["match", "match"], drift=True)
+        self.command("write", 1)
+        data = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual(data["history"]["counts"], dict(added=1, incomparable=1))
+
+    def test_recheck_prior_receipt_and_require_all_inputs(self):
+        self.baseline(["difference"], ["match"])
+        self.assertTrue(self.command("write",0)["unchanged_scope_pass"])
+        self.command("verify",0)
+        (self.home/"prior"/"rules").write_bytes(b"{}")
+        self.command("verify",2)
+        self.args=self.args[:-2]
+        self.command("verify",2)
 
     def test_mixed_preserves_all_outcomes_and_hides_payloads(self):
         self.prepare(["match"] * 7 + ["difference", "invalid", "blocked"])
