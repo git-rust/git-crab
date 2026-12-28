@@ -13,7 +13,7 @@ use axum::{
     Extension, Json, Router,
     extract::{OriginalUri, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
 };
 pub(crate) use lifecycle::purge_due;
@@ -505,8 +505,7 @@ async fn children(
 }
 #[derive(Deserialize)]
 struct GroupDetail {
-    #[serde(default, deserialize_with = "super::optional_boolean")]
-    with_projects: Option<bool>,
+    with_projects: Option<String>,
 }
 
 async fn detail(
@@ -515,7 +514,7 @@ async fn detail(
     headers: HeaderMap,
     Path(id): Path<String>,
     OriginalUri(uri): OriginalUri,
-) -> WebResult<Json<Value>> {
+) -> WebResult<Response> {
     let groups = matches!(k, Collection::Groups);
     let actor = viewer(&app, &headers, groups).await?;
     let mut tx = issues::snapshot(&app.db).await?;
@@ -528,19 +527,51 @@ async fn detail(
     )
     .await?;
     if !groups {
-        return Ok(Json(ns.json(&app)));
+        return Ok(Json(ns.json(&app)).into_response());
     }
-    let Query(query) = Query::<GroupDetail>::try_from_uri(&uri)
-        .map_err(|_| bad_request("Invalid with_projects"))?;
+    // Grape applies the default to a blank value and accepts specific case variants.
+    let Ok(Query(query)) = Query::<GroupDetail>::try_from_uri(&uri) else {
+        return Ok(super::parameter_error("with_projects is invalid").into_response());
+    };
+    let with_projects = match query.with_projects.as_deref() {
+        None
+        | Some(
+            "" | "1" | "on" | "On" | "ON" | "t" | "true" | "True" | "TRUE" | "T" | "y" | "yes"
+            | "Yes" | "YES" | "Y",
+        ) => true,
+        Some(
+            "0" | "off" | "Off" | "OFF" | "f" | "false" | "False" | "FALSE" | "F" | "n" | "no"
+            | "No" | "NO" | "N",
+        ) => false,
+        Some(_) => return Ok(super::parameter_error("with_projects is invalid").into_response()),
+    };
     let Json(mut group) = shares::detail(&app, &mut tx, &actor, &ns).await?;
-    if query.with_projects == Some(false) {
-        return Ok(Json(group));
+    if !with_projects {
+        return Ok(Json(group).into_response());
     }
 
     // API v4 embeds two independently capped lists, without descendants.
-    let sql = project_page_sql(&project_filter(), "DESC", "LIMIT 100");
-    let direct = embedded_projects(&mut tx, &sql, &actor, ns.id, false).await?;
-    let shared = embedded_projects(&mut tx, &sql, &actor, ns.id, true).await?;
+    // Skip the visibility query for each empty collection. These indexed
+    // existence checks share the read snapshot and never authorize a row.
+    let (has_direct, has_shared): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE namespace_id=$1 AND ready),
+                EXISTS(SELECT 1 FROM project_group_links
+                       WHERE group_id=$1 AND forge_membership_active(expires_at))",
+    )
+    .bind(ns.id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let direct = if has_direct {
+        embedded_projects(&mut tx, &actor, ns.id, false).await?
+    } else {
+        Vec::new()
+    };
+    let shared = if has_shared && !ns.pending_deletion {
+        embedded_projects(&mut tx, &actor, ns.id, true).await?
+    } else {
+        Vec::new()
+    };
     tx.commit().await.map_err(internal)?;
     for (key, rows) in [("projects", direct), ("shared_projects", shared)] {
         let mut items = if rows.is_empty() {
@@ -556,23 +587,26 @@ async fn detail(
         }
         group[key] = Value::Array(items);
     }
-    Ok(Json(group))
+    Ok(Json(group).into_response())
 }
 
 async fn embedded_projects(
     conn: &mut PgConnection,
-    sql: &str,
     actor: &str,
     group: i64,
     shared: bool,
 ) -> WebResult<Vec<Project>> {
-    sqlx::query_as(sql)
+    let filter = if shared {
+        format!(
+            "{VISIBLE_PROJECTS} JOIN project_group_links l ON l.project_id=p.id
+                 WHERE p.actor=$1 AND l.group_id=$2 AND forge_membership_active(l.expires_at)"
+        )
+    } else {
+        format!("{VISIBLE_PROJECTS} WHERE p.actor=$1 AND n.id=$2")
+    };
+    sqlx::query_as(&project_page_sql(&filter, "DESC", "LIMIT 100"))
         .bind(actor)
         .bind(group)
-        .bind(!shared)
-        .bind(false)
-        .bind(shared)
-        .bind("")
         .fetch_all(conn)
         .await
         .map_err(internal)

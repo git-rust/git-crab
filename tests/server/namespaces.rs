@@ -87,6 +87,28 @@ fn private_group_detail_tracks_projects_and_honors_with_projects() {
     assert_eq!(disabled["id"], gid);
     assert!(disabled.get("projects").is_none());
     assert!(disabled.get("shared_projects").is_none());
+    for flag in ["1", "yes", "TRUE", ""] {
+        let detail = get(&format!("?with_projects={flag}"));
+        assert_eq!(detail["projects"], default["projects"], "{flag:?}");
+        assert_eq!(detail["shared_projects"], json!([]));
+    }
+    for flag in ["0", "off", "FALSE"] {
+        let detail = get(&format!("?with_projects={flag}"));
+        assert!(detail.get("projects").is_none());
+        assert!(detail.get("shared_projects").is_none());
+    }
+    for flag in ["invalid", "fAlSe"] {
+        let (status, body) = super::request(
+            &base,
+            &format!("{path}?with_projects={flag}"),
+            &["-H", &format!("@{}", owner.path().display())],
+        );
+        assert_eq!(status, 400);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"error":"with_projects is invalid"})
+        );
+    }
     api(&base, &path, &outsider, "GET", None, 404);
     for detail in [&default, &enabled] {
         assert_eq!(detail["id"], gid);
