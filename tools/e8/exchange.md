@@ -74,9 +74,11 @@ export FORGE_BIN="$server" E8_FORGE_SHA="$APPROVED_REVISION"
 
 Use the commit that built the selected server, including any `--access-log`
 override. The [reverse converter](reverse/README.md) accepts SQLx migrations
-284 through 311. From 302 onward, both migration state tables must exist
-and be empty. Versions 303–311 also require the empty tables described in
-the converter guide. A build at migration 383 cannot complete the exchange.
+284 through 311 or 315 through 320. From 302 onward, both migration state
+tables must exist and be empty. The converter guide lists additional
+empty tables from 303, CI fields that must stay null from 315 and the
+wiki and star checks for 318–320.
+A build at migration 383 cannot complete the exchange.
 
 Point `FORGE_BIN` at the trusted executable and `E8_FORGE_SHA` at its exact
 build revision. Verify the binary digest against the build record. Repeat

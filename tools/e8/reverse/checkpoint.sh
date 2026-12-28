@@ -26,7 +26,16 @@ if [[ ${1:-} != restore ]]; then cmp source.sha.new source.sha >&2; fi
 [[ $(source_sql -c 'SHOW data_directory') == "$FBASE/db" ]]
 schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
 [[ $(source_sql -c 'SELECT count(*) FROM _sqlx_migrations WHERE NOT success') == 0 ]]
-migration_count=$(check_schema "$base/../../../migrations" "$schema") || exit 1
+git_id=$(source_sql -v name="$E7_LABEL-git" <<<"SELECT id FROM public.projects WHERE name=:'name'")
+[[ $git_id =~ ^[0-9a-f-]{36}$ ]]
+wiki_head=
+if (( schema >= 319 )); then
+    check_schema_version "$schema"
+    wiki_dir=$FBASE/repos/$git_id.git/forge-wiki.git
+    wiki_head=$(git --git-dir="$wiki_dir" rev-parse --verify 'refs/heads/main^{commit}')
+    git --git-dir="$wiki_dir" cat-file blob "$wiki_head:Guide.md" | cmp - <(printf %s 'Review steps') >&2
+fi
+migration_count=$(check_schema "$base/../../../migrations" "$schema" "$git_id" "$wiki_head") || exit 1
 if (( schema >= 300 )); then
     # The synthetic exchange does not replay issue start dates.
     [[ $(source_sql -c 'SELECT count(*) FROM issues WHERE start_date IS NOT NULL') == 0 ]] || {
@@ -60,8 +69,6 @@ SQL
 fi
 # A completed measurement replaces a queued job. A later write may also
 # leave an old measurement alongside a pending refresh.
-git_id=$(source_sql -c "SELECT id FROM projects WHERE name='$E7_LABEL-git'")
-[[ $git_id =~ ^[0-9a-f-]{36}$ ]]
 git_dir=$FBASE/repos/$git_id.git
 head=$(git --git-dir="$git_dir" rev-parse --verify refs/heads/main)
 [[ -z $(git --git-dir="$git_dir" for-each-ref "refs/heads/$E7_LABEL-granted") ]]
