@@ -197,5 +197,71 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(profile[0]["steps"], [dict(id="http", kind="write")])
 
 
+class SnapshotTests(unittest.TestCase):
+    def settings(self):
+        plan = [[f"initial.get.application.settings.{n}", "GET /application/settings"]
+                for n in (1, 7, 13, 48)] + [["initial.post.users.id.block.44", "POST /users/:id/block"]]
+        data = dict(driver_sha=links.ADMIN_REV,
+                    steps=[dict(selector=s, route=k, status=200) for s, k in plan])
+        calls = [(n, dict(selector=s, id=k, step="http")) for n, (s, k) in enumerate(plan, 1)]
+        return data, calls, ledger.digest(ledger.encode(plan))
+
+    def test_operator_role_comes_from_script_not_http_status(self):
+        data, calls, digest = self.settings()
+        with patch.object(links, "ADMIN_PLAN", digest):
+            profile, _ = links.admin_profile(data, calls)
+        self.assertEqual([x["role"] for x in profile],
+                         ["operator-before-grant", "member", "instance-admin",
+                          "operator-after-revocation", "instance-admin"])
+        self.assertEqual([x["domain"] for x in profile], ["W11"]*4 + ["W01"])
+
+    def test_settings_shape_revision_and_index_are_independent(self):
+        for change in ("plan", "revision", "index"):
+            data, calls, digest = self.settings()
+            if change == "index":
+                calls[1][1]["step"] = "restart"
+            elif change == "revision":
+                data["driver_sha"] = SOURCE
+            else:
+                data["steps"].reverse()
+            with patch.object(links, "ADMIN_PLAN", digest), self.assertRaises(ValueError):
+                links.admin_profile(data, calls)
+
+    def wiki(self):
+        data = dict(implementation_sha256=links.adapters.WIKI_SHA)
+        rows = [dict(selector=selector, step=phase, id=route, state="called", current=True)
+                for route, fields in links.adapters.WIKI.items() for selector in fields
+                for phase in ("initial", "revised", "restart")]
+        return data, list(enumerate(rows, 1))
+
+    def test_wiki_roles_persist_across_all_three_phases(self):
+        profile, indexed = links.wiki_profile(*self.wiki())
+        self.assertEqual(len(list(links.complete(profile, indexed))), 9)
+        self.assertEqual({case["role"] for case in profile}, {"reporter", "outsider", "anonymous"})
+        self.assertEqual(sum(case["steps"][0]["kind"] == "write" for case in profile), 3)
+
+    def test_wiki_unobserved_denial_never_counts_as_called(self):
+        data, rows = self.wiki()
+        rows[0][1].update(state="blocked")
+        profile, indexed = links.wiki_profile(data, rows)
+        observed = list(links.complete(profile, indexed))
+        self.assertEqual(len(observed), 8)
+        self.assertNotIn(profile[0]["case_id"], {case["case_id"] for _, case, _ in observed})
+
+    def test_wiki_skipped_substitution_and_driver_change(self):
+        for change in ("unknown", "omitted", "substituted", "duplicate"):
+            data, calls = self.wiki()
+            if change == "unknown":
+                data["implementation_sha256"] = BINARY
+            elif change == "omitted":
+                calls.pop()
+            elif change == "substituted":
+                calls[0][1]["id"] = ROUTE
+            else:
+                calls.append(calls[-1])
+            with self.assertRaises(ValueError):
+                links.wiki_profile(data, calls)
+
+
 if __name__ == "__main__":
     unittest.main()
