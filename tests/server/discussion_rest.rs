@@ -796,19 +796,6 @@ fn project_merge_request_simple_view_has_only_the_ce_fields() {
     });
 }
 
-fn merge_request(api: Api, project: &str, description: &str) -> String {
-    api.post(
-        &format!("{project}/repository/commits"),
-        json!({
-            "branch":"topic","start_branch":"main","commit_message":"Update guide",
-            "actions":[{"action":"create","file_path":"guide","content":"topic"}]
-        }),
-    );
-    let path = format!("{project}/merge_requests");
-    let mr=api.post(&path,json!({"title":"Update guide","source_branch":"topic","target_branch":"main","description":description}));
-    format!("{path}/{}", mr["iid"])
-}
-
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn missing_mr_discussion_fields_reject_writes_without_changing_the_thread() {
@@ -836,6 +823,19 @@ fn missing_mr_discussion_fields_reject_writes_without_changing_the_thread() {
         owner.put(&thread, json!({"resolved":true}));
         assert_eq!(owner.get(&thread)["notes"][0]["resolved"], true);
     });
+}
+
+fn merge_request(api: Api, project: &str, description: &str) -> String {
+    api.post(
+        &format!("{project}/repository/commits"),
+        json!({
+            "branch":"topic","start_branch":"main","commit_message":"Update guide",
+            "actions":[{"action":"create","file_path":"guide","content":"topic"}]
+        }),
+    );
+    let path = format!("{project}/merge_requests");
+    let mr=api.post(&path,json!({"title":"Update guide","source_branch":"topic","target_branch":"main","description":description}));
+    format!("{path}/{}", mr["iid"])
 }
 
 #[test]
