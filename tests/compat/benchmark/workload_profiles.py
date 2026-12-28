@@ -99,22 +99,21 @@ def check_repositories(name, pair, repositories):
 
 def request(spec, serial):
     fixture = spec["fixture"]
-    match spec["operation"]:
-        case "issue.create":
-            body = ledger.encode(dict(title=f"P02-{serial:04d}"))
-            return dict(iid=fixture["next_iid"] + serial - 1, body_sha256=ledger.digest(body), body_bytes=len(body))
-        case "graphql.metadata":
-            query = "query T03_Query_metadata { metadata { version revision enterprise plan } }"
-            body = graphql_reads.payload(dict(name=fixture["operation"], query=query))
-            return dict(body_sha256=ledger.digest(body), body_bytes=len(body),
-                        expected=graphql_reads.expected(fixture["operation"], "metadata", spec["role"]))
-        case "lfs.fetch":
-            data = (fixture["seed"].encode() + b"\0" + fixture["path"].encode() + b"\r\n") * fixture["repeats"]
-            return dict(oid=ledger.digest(data), size=len(data), empty_local_store=True)
-        case "api.history.c1" | "api.history.c8" | "wiki.search" | "startup.first_user":
-            return dict(body_bytes=0)
-        case _:
-            raise ValueError("unplanned operation")
+    operation = spec["operation"]
+    if operation == "issue.create":
+        body = ledger.encode(dict(title=f"P02-{serial:04d}"))
+        return dict(iid=fixture["next_iid"] + serial - 1, body_sha256=ledger.digest(body), body_bytes=len(body))
+    if operation == "graphql.metadata":
+        query = "query T03_Query_metadata { metadata { version revision enterprise plan } }"
+        body = graphql_reads.payload(dict(name=fixture["operation"], query=query))
+        return dict(body_sha256=ledger.digest(body), body_bytes=len(body),
+                    expected=graphql_reads.expected(fixture["operation"], "metadata", spec["role"]))
+    if operation == "lfs.fetch":
+        data = (fixture["seed"].encode() + b"\0" + fixture["path"].encode() + b"\r\n") * fixture["repeats"]
+        return dict(oid=ledger.digest(data), size=len(data), empty_local_store=True)
+    if operation in ("api.history.c1", "api.history.c8", "wiki.search", "startup.first_user"):
+        return dict(body_bytes=0)
+    raise ValueError("unplanned operation")
 
 
 def workload(spec):
