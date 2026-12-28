@@ -20,6 +20,11 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX = ROOT / "tests/scenarios.tsv"
 RUNNABLE = ("pr", "existing", "packaged", "isolated")
+BENCHMARK_POSTGRES = {
+    "compat.benchmark.test_schema_pg": "GITCRAB_SCHEMA_TEST",
+    "compat.benchmark.test_snapshot_pg": "GITCRAB_SNAPSHOT_TEST",
+    "compat.benchmark.test_rollback_pg": "GITCRAB_ROLLBACK_TEST",
+}
 SECRETS = {
     "ce": ("QA_USERNAME", "QA_TOKEN"),
     "reader": ("QA_READER_TOKEN",),
@@ -113,10 +118,10 @@ def dependencies(row):
     needs = set(row["needs"].split(","))
     missing = []
     tools = needs.intersection({"git", "git-lfs"})
-    if "local" in needs:
+    if "local" in needs or row["name"] in BENCHMARK_POSTGRES:
         tools.update(LOCAL_TOOLS)
-        if not os.access(binary(), os.X_OK):
-            missing.append("FORGE_BIN")
+    if "local" in needs and not os.access(binary(), os.X_OK):
+        missing.append("FORGE_BIN")
     if "ssh" in needs:
         tools.update(("ssh", "ssh-keygen"))
     missing.extend(name for name in sorted(tools) if not shutil.which(name))
@@ -157,6 +162,8 @@ def environment(row, work):
     for item in row["needs"].split(","):
         keys.update(SECRETS.get(item, ()))
     env = {key: os.environ[key] for key in keys if key in os.environ}
+    if row["tier"] == "manual" and row["name"] in BENCHMARK_POSTGRES:
+        env[BENCHMARK_POSTGRES[row["name"]]] = "1"
     env.update(HOME=str(work), TMPDIR=str(work), FORGE_BIN=str(binary()),
                FORGE_GRAVATAR_ENABLED="false", GIT_TERMINAL_PROMPT="0", NO_PROXY="*",
                GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
@@ -294,6 +301,8 @@ def main():
     selection = run.add_mutually_exclusive_group(required=True)
     selection.add_argument("name", nargs="?")
     selection.add_argument("--tier", choices=RUNNABLE)
+    selection.add_argument("--benchmark-postgres", action="store_true",
+                           help="run the three disposable schema, snapshot and rollback controls")
     run.add_argument("--timeout", type=int, default=180, help="seconds per scenario")
     run.add_argument("--output", type=Path, help="new summary directory outside the checkout")
     run.add_argument("--allow-external", action="store_true", help="opt in to disposable CE or Runner fixtures")
@@ -305,6 +314,15 @@ def main():
     if args.action == "list":
         display(rows)
         return 0
+    if args.benchmark_postgres:
+        rows = []
+        for name in BENCHMARK_POSTGRES:
+            row = catalog.get(name)
+            if (not row or row["source"] != "tests/" + name.replace(".", "/") + ".py"
+                    or row["tier"] != "manual" or row["lifecycle"] != "fixture"
+                    or row["needs"] != "git,postgres,python" or row["arguments"] != "-" or row["via"] != "-"):
+                parser.error(f"Missing or unsafe PostgreSQL control {name}")
+            rows.append(row)
     if args.name:
         if args.name not in catalog or catalog[args.name]["tier"] not in RUNNABLE:
             parser.error("Choose a runnable scenario from the inventory")

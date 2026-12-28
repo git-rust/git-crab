@@ -99,6 +99,14 @@ python3 -B scripts/compat.py run compat.project_summary --timeout 90
 python3 -B scripts/compat.py run --tier pr
 ```
 
+Run `python3 -B scripts/compat.py run --benchmark-postgres --timeout 90` as a
+non-root user with the PostgreSQL server and client tools and Git on `PATH`.
+Quality runs this selection on the third PostgreSQL shard. It opts in only the
+registered schema, snapshot and rollback modules, each on its own disposable
+clusters. Use a short private `TMPDIR` for the Unix sockets. No running server,
+CE image or database URL is needed. A skipped module, count mismatch or
+missing registration fails the selection. Other manual scripts remain excluded.
+
 For pull requests, Quality also runs `python3 -B scripts/compat.py check --base "$BASE_SHA"`
 using the full target commit SHA and the merged checkout. This reads the base inventory from
 Git without executing its code. It rejects a benchmark test that disappears along with its

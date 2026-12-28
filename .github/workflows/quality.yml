@@ -249,6 +249,10 @@ jobs:
         env:
           FORGE_BIN: ${{ github.workspace }}/target/debug/forge-server
         run: python3 -B scripts/compat.py run --tier pr --timeout 90
+      - name: Benchmark schema, snapshot and rollback controls
+        if: strategy.job-index == 2
+        timeout-minutes: 5
+        run: python3 -B scripts/compat.py run --benchmark-postgres --timeout 90
 
   review:
     name: Dependency review
