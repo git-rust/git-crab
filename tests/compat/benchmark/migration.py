@@ -12,6 +12,7 @@ from urllib.parse import quote
 import uuid
 
 import ledger
+import migration_boundaries as boundaries
 import snapshot
 
 TIME = "2024-01-02T00:00:00Z"
@@ -277,7 +278,7 @@ def reconcile(env, ids):
     return refs
 
 
-def interrupt_each(env, binary, manifest):
+def interrupt_each(env, binary, manifest, audit):
     # Make the checkpoint write fail after the importer commits. Never alter
     # real receipts or completed checkpoint rows, even for a synthetic retry.
     snapshot.sql(env, """CREATE TABLE d06_boundary (stop_at int);
@@ -293,26 +294,23 @@ def interrupt_each(env, binary, manifest):
         expected = ["resumed"]*max(0, index-1) + ["completed"]*min(1, index) + ["pending"]*(len(STEPS)-index)
         try:
             report(env, binary, manifest, "stop-"+str(index), expected, interrupted=True)
-            saved = records(env, "SELECT object,stage FROM migration_checkpoints")
-            keys = {(r["stage"], r["object"]) for r in saved}
-            snapshot.require(len(saved) == index and keys == {
-                (s, "instance" if n is None else ("group:" if s == "groups" else "project:")+str(n))
-                for s, n in STEPS[:index]}, "unexpected checkpoint set")
-            if stage == "issues":
-                check_issues(issues(env), 1 if source == 42 else 2)
+            audit.observe(index, records(env, boundaries.SQL))
         except snapshot.CheckpointError as exc:
             raise snapshot.CheckpointError(f"boundary {index} {stage} {source}: {exc}") from exc
     snapshot.sql(env, """DROP TRIGGER d06_interrupt ON migration_checkpoints;
                          DROP FUNCTION d06_interrupt(); DROP TABLE d06_boundary""")
 
 
-def execute(env, binary, ids, manifest):
+def execute(env, binary, ids, manifest, digest):
     actor = cli(env, binary, "create-user", "bob").decode().strip()
     before = state(env)
     plan(env, binary, manifest)
     snapshot.require(state(env) == before and not (manifest.parent/"repos").exists(), "plan changed target")
-    interrupt_each(env, binary, manifest)
+    snapshot.require(list(boundaries.WRITES) == STEPS, "unreviewed migration stages")
+    audit = boundaries.Audit(manifest, digest, ids)
+    interrupt_each(env, binary, manifest, audit)
     report(env, binary, manifest, "resume", ["resumed"]*(len(STEPS)-1)+["completed"])
+    audit.observe(len(STEPS), records(env, boundaries.SQL))
     baseline = reconcile(env, ids)
     stable = state(env)
     changed = manifest.parent/"different.json"
@@ -323,7 +321,7 @@ def execute(env, binary, ids, manifest):
     for action in ("retry", "verify"):
         report(env, binary, manifest, action, ["resumed"]*len(STEPS), verify=action == "verify")
         snapshot.require(reconcile(env, ids) == baseline and state(env) == stable, "unstable replay")
-    return actor
+    return actor, audit.summary()
 
 
 def verify_binary(binary, expected):
@@ -348,9 +346,10 @@ def run(binary, digest, native, *, after_import=None):
                 env["DATABASE_URL"] = ("postgresql://lab_admin@localhost/postgres?host="
                                        + quote(pg["PGHOST"], safe="")+"&sslmode=disable")
                 try:
-                    actor = execute(env, binary, ids, manifest)
+                    actor, proof = execute(env, binary, ids, manifest, digest)
                     result.update(database=snapshot.sql(env, "SHOW server_version_num").strip().decode(),
-                                  interrupted=STEPS, resumed=len(STEPS), verify_only=True, dry_run_unchanged=True,
+                                  interrupted=STEPS, boundaries=proof, resumed=len(STEPS),
+                                  verify_only=True, dry_run_unchanged=True,
                                   changed_manifest_refused=True, repeated_target_unchanged=True, paths=PATHS,
                                   issues=[dict(project=e["project"], iid=e["iid"], source=e["source"],
                                                note=e["note"], system_note="unsupported") for e in EXPECTED],

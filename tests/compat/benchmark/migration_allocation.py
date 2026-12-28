@@ -221,7 +221,8 @@ def run(binary, digest, candidate):
     return dict(kind="migration_allocation", candidate=candidate, candidate_files=sources, binary_sha256=digest,
                 driver=schema.git(schema.ROOT, "rev-parse", "HEAD").decode().strip(),
                 implementation_sha256=ledger.digest(Path(__file__).read_bytes()), synthetic=True,
-                database=result["database"], import_driver_sha256=result["implementation_sha256"],
+                database=result["database"], boundaries=result["boundaries"],
+                import_driver_sha256=result["implementation_sha256"],
                 manifest_sha256=result["manifest_sha256"], allocation=allocation, ce_target=ledger.CE,
                 live_ce="not_run", paired=False, blocked_legs=list(ledger.LEGS), behavioral_passes=0)
 
