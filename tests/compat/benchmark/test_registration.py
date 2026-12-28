@@ -7,6 +7,7 @@ from functools import cache
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -240,6 +241,45 @@ class BaseRegistration(unittest.TestCase):
         for value in ("HEAD", "", "a" * 39, "0" * 40):
             with self.subTest(value=value):
                 self.assertEqual(self.check("--base", value)[0], 1)
+
+
+class PostgresSelection(unittest.TestCase):
+    def setUp(self):
+        self.catalog = runner.inventory()
+        self.enterContext(patch.object(runner, "inventory", return_value=self.catalog))
+        self.enterContext(patch.object(sys, "argv", ["compat.py", "run", "--benchmark-postgres"]))
+        self.enterContext(redirect_stderr(io.StringIO()))
+        self.enterContext(redirect_stdout(io.StringIO()))
+
+    def test_only_three_fixed_modules_receive_their_own_opt_in(self):
+        observed = {}
+
+        def inspect(row, timeout, output):
+            env = runner.environment(row, Path("/work"))
+            self.assertNotIn("DATABASE_URL", env)
+            observed[row["name"]] = {k: v for k, v in env.items() if k.startswith("GITCRAB_")}
+            return {"exit": int(row["name"].endswith("schema_pg"))}
+
+        with (patch.dict(os.environ, {"DATABASE_URL": "unused", "GITCRAB_SCHEMA_TEST": "unused"}),
+              patch.object(runner, "execute", side_effect=inspect)):
+            self.assertEqual(runner.main(), 1)
+        self.assertEqual(observed, {PREFIX + name: {"GITCRAB_" + name[5:-3].upper() + "_TEST": "1"}
+                                    for name in POSTGRES})
+        self.assertFalse(any(k.startswith("GITCRAB_") for k in runner.environment(
+            self.catalog[PREFIX + "test_registration"], Path("/work"))))
+
+    def test_reject_partial_or_retargeted_database_selection_before_execution(self):
+        key = PREFIX + "test_snapshot_pg"
+        original = self.catalog.pop(key)
+        with patch.object(runner, "execute") as execute:
+            for change in (None, dict(source=DIRECTORY + "/test_schema_pg.py"), dict(tier="pr"),
+                           dict(needs="ce,python"), dict(lifecycle="external")):
+                if change:
+                    self.catalog[key] = original | change
+                with self.subTest(change=change), self.assertRaises(SystemExit) as failure:
+                    runner.main()
+                self.assertEqual(failure.exception.code, 2)
+            execute.assert_not_called()
 
 
 class Collection(unittest.TestCase):
