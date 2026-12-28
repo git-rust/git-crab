@@ -30,7 +30,7 @@ Exit 2 means invalid inputs, an existing write destination or an inconsistent
 export. Never interpret these process codes as release approval. A boot
 refusal needs explicit blocked observations for both sides as applicable.
 
-The output directory contains five deterministic files. Keep it private
+The HTTP-only output contains five deterministic files. Keep it private
 until disclosure review. Verification rejects missing, extra or altered files.
 
 * `summary.json` includes pins, lock and receipt, per-direction and per-domain
@@ -52,6 +52,38 @@ The mixed control has seven matches, one difference, one invalid reference
 and one blocked case. It returns 70% confirmed, 80% resolved and 87.5%
 agreement among resolved outcomes. These are fixture values.
 
-Performance, transfer integrity, recovery, previous-run comparison and
+Capacity, transfer integrity, recovery, previous-run comparison and
 a cross-client dashboard remain separate work. The exporter rejects
 unsupported profiles and never infers readiness from absent metrics.
+
+## Attach serial performance evidence
+
+Add `--serial "$SERIES" --serial-lock "$PRECOMMIT" --serial-receipt "$TRIAL_RECEIPT"`
+to both commands above. Keep the two SHA-256 values independently of the files.
+HTTP-only reports retain their original CLI and identify missing performance data.
+The additional input has exactly three fields.
+
+1. Before the workload, prepare a [P02 plan](budgets.md) for each of A, B and C.
+   Use the HTTP run's machine and fixture SHA-256 for the host and fixture entries.
+   A and B compare the CE image to the GitCrab binary. C compares the GitCrab
+   binary to the CE image. Record the corresponding digests as baseline and
+   candidate, including the reversed order for C. Keep the plans as a dictionary
+   keyed by leg. Store `serial_report.pin(run, plans)` in a trusted pre-run log.
+2. Run the predeclared alternating trials. Results must have every leg. Supply
+   the complete P02 trial list, or an explicit blocked object such as
+   `{"blocked":"transfer_failed"}` if no valid series was possible. The other
+   accepted reasons are `setup_failed`, `reference_unavailable`, `not_run` and
+   `missing_samples`. A partial list is invalid. Never omit failed attempts.
+3. Save `ledger.encode(dict(plans=plans, lock=precommit, results=results))`
+   to the series file and record `ledger.digest` of those exact bytes in a
+   separate trusted log when collecting the measurements. The verifier
+   reconstructs the canonical JSON before checking the digest.
+
+The export adds performance.csv and includes the same observations in the
+Markdown and JSON summaries. Each leg retains paired medians, changes,
+confidence intervals, worse trial counts and budget blockers. Exit 1 also
+covers a missed serial budget or an explicitly blocked leg. Exit 2 covers
+malformed, incomplete or stale evidence. A successful serial decision grants
+no capacity or release approval. A failed transfer must also be represented
+as blocked behavior in its own ledger. These flags never award behavioral
+credit. See test_publication.py for a complete synthetic example.

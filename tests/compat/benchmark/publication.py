@@ -11,6 +11,7 @@ import ingest
 import ledger
 import oracle
 import scoring
+import serial_report
 
 
 def alias(key):
@@ -43,7 +44,9 @@ def public_summary(report, receipt):
 
 def markdown(data):
     lines = ["# HTTP contract evidence", "", f"Scope — {data['claim']}.",
-             "Release remains unverified. Performance and transfer integrity were not evaluated.", "",
+             "Release remains unverified. Transfer integrity was not evaluated.",
+             "No performance series supplied." if data["performance"] == "not_evaluated"
+             else "See the separate serial performance decision below.", "",
              f"GitLab FOSS {data['ce_version']} at `{data['ce_sha']}`",
              f"GitCrab at `{data['gitcrab_sha']}`", f"Ledger `{data['receipt']}`", "",
              "| Scope | Required | Matched | Different | Unresolved | Confirmed | Resolved | Among resolved |",
@@ -59,11 +62,16 @@ def markdown(data):
     lines.extend(["", "Confirmed counts matches over all required outcomes. Resolved also counts differences.",
                   "Agreement among resolved outcomes excludes inconclusive results. Never add direction totals.",
                   "", f"Blocker records — {data['blockers']}. See the CSV tables for stable evidence keys.", ""])
-    return "\n".join(lines).encode()
+    extra = b"" if data["performance"] == "not_evaluated" else serial_report.markdown(data["performance"])
+    return "\n".join(lines).encode() + extra
 
 
-def render(report, receipt):
+def render(report, receipt, performance=None):
     summary = public_summary(report, receipt)
+    extra = {}
+    if performance is not None:
+        summary["performance"] = performance
+        extra["performance.csv"] = table(serial_report.HEADERS, serial_report.rows(performance))
     if summary["provisional"]:
         for view in (summary, *summary["domains"].values()):
             for row in (view["full"], *view["directions"].values()):
@@ -77,14 +85,14 @@ def render(report, receipt):
     for block in report["blockers"]:
         failures.append([alias(block.get("case_id")), block.get("leg", ""), block.get("attempt", ""),
                          block["reason"], alias(block.get("step")), block.get("count", "")])
-    return {"summary.json": ledger.encode(summary), "compat_report.md": markdown(summary),
+    return {**extra,"summary.json": ledger.encode(summary), "compat_report.md": markdown(summary),
             "cases.csv": table(["key", "status", "clients", *scoring.LEGS], cases),
             "blockers.csv": table(["case", "leg", "attempt", "reason", "step", "count"], failures),
             "bindings.csv": table(["key", "case"], ((alias(row["key"]), alias(case))
                                   for row in report["outcomes"] for case in row["cases"]))}
 
 
-def rebuild(directory, receipt, scope, rules, lock):
+def rebuild(directory, receipt, scope, rules, lock, *, serial=None, serial_lock=None, serial_receipt=None):
     verified = ledger.verify(directory, receipt)
     run, frozen, profile, _ = verified
     ledger.require(ledger.encode(ledger.check_inventory(scope, profile)) == ledger.encode(frozen),
@@ -96,7 +104,12 @@ def rebuild(directory, receipt, scope, rules, lock):
         report = scoring.recompute(verified, rules, oracle.compare_events, lock_sha256=lock,
                                    inventory=(ledger.decode(line) for line in stream))
     ledger.require(run["gitcrab_sha"] == report["gitcrab_sha"], "wrong revision")
-    return render(report, receipt)
+    performance = None
+    inputs = (serial, serial_lock, serial_receipt)
+    if any(v is not None for v in inputs):
+        ledger.require(all(inputs), "missing serial input")
+        performance = serial_report.evaluate(run, ingest.read(serial), serial_lock, serial_receipt)
+    return render(report, receipt, performance)
 
 
 def check(directory, files):
@@ -112,9 +125,13 @@ def main(argv=None):
         cli.add_argument("--" + name, type=Path, required=True)
     cli.add_argument("--receipt", required=True)
     cli.add_argument("--lock", required=True)
+    cli.add_argument("--serial", type=Path)
+    cli.add_argument("--serial-lock")
+    cli.add_argument("--serial-receipt")
     args = cli.parse_args(argv)
     try:
-        files = rebuild(args.ledger, args.receipt, args.scope, ingest.read(args.rules), args.lock)
+        files = rebuild(args.ledger, args.receipt, args.scope, ingest.read(args.rules), args.lock,
+                        serial=args.serial, serial_lock=args.serial_lock, serial_receipt=args.serial_receipt)
         if args.mode == "write":
             args.out.mkdir(mode=0o700)
             for name, content in files.items():
@@ -122,9 +139,10 @@ def main(argv=None):
                     handle.write(content)
         check(args.out, files)
         summary = ledger.decode(files["summary.json"])
-        print(json.dumps({"verified": True, "claim": summary["claim"], "release": False,
+        budget = summary["performance"]["serial_budget_met"] if args.serial else None
+        print(json.dumps({"verified": True, "claim": summary["claim"], "release": False, "serial_budget_met": budget,
                           "compatibility": summary["full"]["compatibility"]}, sort_keys=True))
-        return 0 if summary["decisions"]["compatibility"] else 1
+        return 0 if summary["decisions"]["compatibility"] and budget is not False else 1
     except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError):
         print(json.dumps({"verified": False, "release": False}))
         return 2

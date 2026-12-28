@@ -7,9 +7,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import budgets
 import ledger
 import publication
 import scoring
+import serial_report
+import test_budgets
 import test_ledger
 
 
@@ -123,6 +126,83 @@ class Publication(unittest.TestCase):
         self.prepare(["match"])
         next((self.home / "ledger/artifacts").iterdir()).write_bytes(b"{}")
         self.command("write", 2)
+        self.assertFalse(self.out.exists())
+
+    def serial(self, *, block=None, slow=False):
+        self.prepare(["match"])
+        run = ledger.verify(self.home / "ledger", self.args[3])[0]
+        plans, results = {}, {}
+        for leg in serial_report.LEGS:
+            fixture = test_budgets.example(comparison=leg, memory=12 if slow and leg == "B" else 10)
+            plan = plans[leg] = fixture["plan"]
+            plan["environment"].update(host=run["machine_sha256"], fixture=run["fixture_sha256"])
+            ce, rust = run["image_sha256"], run["binary_sha256"]
+            plan["builds"] = dict(baseline=rust if leg == "C" else ce, candidate=ce if leg == "C" else rust)
+            if leg == block:
+                results[leg] = {"blocked":"transfer_failed"}
+                continue
+            results[leg] = fixture["trials"]
+            for trial in results[leg]:
+                trial.update(plan_sha256=budgets.freeze(plan), environment=plan["environment"],
+                             build=plan["builds"][trial["side"]])
+        lock = serial_report.pin(run, plans)
+        path = self.home / "series"
+        data = {"plans":plans, "results":results, "lock":lock}
+        path.write_bytes(ledger.encode(data))
+        self.args.extend(["--serial", str(path), "--serial-lock", lock,
+                          "--serial-receipt", ledger.digest(path.read_bytes())])
+        return data, path, run
+
+    def test_exact_trials_in_three_views(self):
+        self.serial()
+        self.assertTrue(self.command("write", 0)["serial_budget_met"])
+        self.command("verify", 0)
+        stats = json.loads((self.out / "summary.json").read_text())["performance"]
+        rows = list(csv.DictReader((self.out / "performance.csv").read_text().splitlines()))
+        self.assertEqual(len(rows), 54)
+        self.assertFalse(stats["capacity_verified"])
+        for row in rows:
+            metric = stats["legs"][row["leg"]]["metrics"][row["metric"]]
+            self.assertEqual(float(row["delta"]), metric["delta"])
+            self.assertEqual(float(row["candidate"]), metric["candidate"])
+            self.assertEqual(row["unstable"], "False")
+        self.assertIn("| A | all.p95_ns | 1000000000.0 |", (self.out / "compat_report.md").read_text())
+        (self.out / "performance.csv").write_bytes(b"")
+        self.command("verify", 2)
+
+    def test_missing_leg_and_regression_leave_the_behavior_score_intact(self):
+        self.serial(block="C",slow=True)
+        result = self.command("write", 1)
+        self.assertFalse(result["serial_budget_met"])
+        self.assertEqual(result["compatibility"]["percent"], "100%")
+        self.command("verify", 1)
+        report = (self.out / "compat_report.md").read_text()
+        self.assertIn("| C | rust → C | blocked | transfer_failed |",report)
+        self.assertIn("| B | mean_mib | 10.0 | 12.0 | 2.0 | 20.0 |", report)
+        rows = list(csv.DictReader((self.out / "performance.csv").read_text().splitlines()))
+        self.assertEqual(len(rows),37)
+        self.assertEqual(rows[-1]["blockers"],"transfer_failed")
+        self.assertEqual(rows[-1]["baseline"],"")
+        self.assertIn("miss.mean_mib", rows[18]["blockers"])
+
+    def test_external_pins_and_missing_trials_fail_closed(self):
+        data, path, run = self.serial(block="C")
+        data["results"]["C"]["blocked"]="canary-private"
+        path.write_bytes(ledger.encode(data))
+        self.command("write",2)
+        self.args[-1] = ledger.digest(path.read_bytes())
+        self.command("write",2)
+        data["results"]["C"]["blocked"]="not_run"
+        data["results"]["A"].pop()
+        path.write_bytes(ledger.encode(data))
+        self.args[-1] = ledger.digest(path.read_bytes())
+        self.command("write",2)
+        for field in ("machine_sha256","fixture_sha256","image_sha256","binary_sha256"):
+            with self.assertRaises(ValueError):
+                serial_report.pin({**run,field:"7"*64},data["plans"])
+        self.assertNotEqual(data["lock"],serial_report.pin({**run,"run_id":"rerun"},data["plans"]))
+        self.args=self.args[:-2]
+        self.command("write",2)
         self.assertFalse(self.out.exists())
 
 
