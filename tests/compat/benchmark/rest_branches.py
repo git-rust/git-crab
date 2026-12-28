@@ -6,8 +6,8 @@ from urllib.parse import parse_qsl, urlsplit
 import ledger
 import oracle
 import rest_requests as plan
-from rest_requests import PROJECT
 
+PROJECT = plan.PROJECT
 SCHEMAS = {plan.ROUTE: "branches.json", plan.BRANCH: "branch.json",
            plan.COMMITS: "commits.json", plan.DETAIL: "commit/detail.json"}
 

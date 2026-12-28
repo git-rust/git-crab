@@ -133,7 +133,7 @@ class Rest(unittest.TestCase):
         base, _ = inventory.catalogs({})
         self.assertEqual(len(base["rest"]), 1544)
         self.assertEqual(set(base["rest"]), {" ".join(pair) for pair in ledger.decode(raw)["routes"]})
-        self.assertTrue(plan.ROUTES.keys() <= set(base["rest"]))
+        self.assertLessEqual(plan.ROUTES.keys(), set(base["rest"]))
         self.assertTrue(any("(-/)" in row for row in base["rest"]))
         self.assertTrue(any("*" in row for row in base["rest"]))
         self.assertTrue(any(row.startswith("HEAD ") for row in base["rest"]))
