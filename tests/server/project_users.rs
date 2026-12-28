@@ -267,14 +267,14 @@ fn directory_without_projects_filters_members_before_paging_for_admins_only() {
     let guest = auth_for(&db, "dirguest");
     let outside = auth_for(&db, "dirz");
     let _other = auth_for(&db, "dira");
-    // Make the remaining names tie, in reverse username order.
+    // Keep the names tied across removal so the account ID determines each page.
     checked(Command::new("psql").args([
         "-Xq",
         "-v",
         "ON_ERROR_STOP=1",
         db.dsn.as_str(),
         "-c",
-        "UPDATE accounts SET display_name='Same' WHERE username IN ('dirz','dira')",
+        "UPDATE accounts SET display_name='Same' WHERE username IN ('dirreporter','dirz','dira')",
     ]));
     let (_app, base) = serve(db.forge(), root.path());
     let get = |path: &str, user| api(&base, path, user, "GET", None, 200);
@@ -286,11 +286,12 @@ fn directory_without_projects_filters_members_before_paging_for_admins_only() {
         json!({"name":"sample", "namespace_id":group["id"]}),
     );
     let path = format!("/api/v4/projects/{}", project["id"]);
-    for (scope, account, level) in [
-        (path.clone(), &reporter, 20),
-        (format!("/api/v4/groups/{}", group["id"]), &guest, 10),
+    let reporter_id = get("/api/v4/user", &reporter)["id"].as_i64().unwrap();
+    let guest_id = get("/api/v4/user", &guest)["id"].as_i64().unwrap();
+    for (scope, id, level) in [
+        (path.clone(), reporter_id, 20),
+        (format!("/api/v4/groups/{}", group["id"]), guest_id, 10),
     ] {
-        let id = get("/api/v4/user", account)["id"].as_i64().unwrap();
         create(
             &format!("{scope}/members"),
             json!({"user_id":id, "access_level":level}),
@@ -304,7 +305,7 @@ fn directory_without_projects_filters_members_before_paging_for_admins_only() {
     );
     get(&format!("/api/v4/projects/{}", public["id"]), &outside);
 
-    let list = |actor: &tempfile::NamedTempFile, query: &str, total: &str| {
+    let fetch = |actor: &tempfile::NamedTempFile, query: &str, total: &str| {
         let (status, headers, body) = super::request_with_headers(
             &base,
             &format!("/api/v4/users?{query}"),
@@ -313,9 +314,11 @@ fn directory_without_projects_filters_members_before_paging_for_admins_only() {
         );
         assert_eq!(status, 200);
         assert_eq!(super::header_value(&headers, "x-total"), Some(total));
-        serde_json::from_str::<Vec<Value>>(&body).unwrap()
+        (headers, serde_json::from_str::<Vec<Value>>(&body).unwrap())
     };
+    let list = |actor, query: &str, total: &str| fetch(actor, query, total).1;
     let reporter_query = "username=dirreporter&without_projects=true";
+    let guest_query = "username=dirguest&without_projects=true";
     let regular = list(&reporter, "username=dirreporter", "1");
     assert_eq!(regular[0]["state"], "active");
     assert_eq!(list(&reporter, reporter_query, "1"), regular);
@@ -329,11 +332,45 @@ fn directory_without_projects_filters_members_before_paging_for_admins_only() {
         all
     );
     assert!(list(&admin, reporter_query, "0").is_empty());
-    assert!(list(&admin, "username=dirguest&without_projects=true", "0").is_empty());
+    assert!(list(&admin, guest_query, "0").is_empty());
     let query = "search=dir&without_projects=true&order_by=name&sort=asc&per_page=1";
-    for (page, username) in [(1, "dirz"), (2, "dira")] {
-        let users = list(&admin, &format!("{query}&page={page}"), "2");
-        assert_eq!(users.len(), 1);
-        assert_eq!(users[0]["username"], username);
-    }
+    let check_pages = |expected: &[&str]| {
+        let total = expected.len().to_string();
+        for (index, &username) in expected.iter().enumerate() {
+            let page = (index + 1).to_string();
+            let (headers, users) = fetch(&admin, &format!("{query}&page={page}"), &total);
+            assert_eq!(
+                super::header_value(&headers, "x-total-pages"),
+                Some(total.as_str())
+            );
+            assert_eq!(super::header_value(&headers, "x-page"), Some(page.as_str()));
+            assert_eq!(users.len(), 1);
+            assert_eq!(users[0]["username"], username);
+        }
+    };
+    check_pages(&["dirz", "dira"]);
+
+    api(
+        &base,
+        &format!("{path}/members/{reporter_id}"),
+        &owner,
+        "DELETE",
+        None,
+        204,
+    );
+    api(
+        &base,
+        &format!("{path}/members/all/{reporter_id}"),
+        &owner,
+        "GET",
+        None,
+        404,
+    );
+    let inherited = get(&format!("{path}/members/all/{guest_id}"), &owner);
+    assert_eq!(inherited["access_level"], 10);
+    assert!(list(&admin, guest_query, "0").is_empty());
+    let restored = list(&admin, reporter_query, "1");
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0]["id"], reporter_id);
+    check_pages(&["dirreporter", "dirz", "dira"]);
 }
