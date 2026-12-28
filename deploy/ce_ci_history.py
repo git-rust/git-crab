@@ -64,6 +64,17 @@ def stage_files(source, folder, project, commit, job_id, archive, trace, *, juni
     return artifacts[1]["id"]
 
 
+def capture_variables(directory, api, source):
+    # This tag was created without pipeline variables. A missing CE file can
+    # return 404, which provides no evidence that the original set was empty.
+    route = f"/projects/{source['project_id']}/pipelines/{source['id']}/variables"
+    require(api(route, expected=200) == [])
+    row = {key: source[key] for key in ("project_id", "partition_id", "sha")}
+    fd = os.open(directory / "variables.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as output:
+        json.dump([dict(row, pipeline_id=source["id"], variables=[])], output)
+
+
 def preflight_counts(job, codes):
     # The two expiring uploads belong to one tag pipeline. Decode its lock
     # against the pinned CE export, independently of the importer's report.
@@ -164,7 +175,8 @@ def check_private_reads(base, outsider, username, route, link, *extra):
     auth = "Bearer " + outsider
     status, profile = smoke.api(base, "/api/v4/user", auth)
     require(status == 200 and json.loads(profile)["username"] == username)
-    for path in (route, route + "/jobs", link, link + "/artifacts", link + JUNIT_PATH, link + "/trace", *extra):
+    for path in (route, route + "/jobs", route + "/variables", link, link + "/artifacts",
+                 link + JUNIT_PATH, link + "/trace", *extra):
         require(smoke.api(base, "/api/v4" + path, auth)[0] == 404)
         require(smoke.api(base, "/api/v4" + path)[0] in (401, 403, 404))
 
@@ -324,6 +336,8 @@ proof:
         require(source["id"] == pipeline["id"] and source["user_id"] == actor)
         archive_id = stage_files(source, files, project["id"], commit, job["id"], data, trace,
                                  junit=junit, upload_windows=upload_windows)
+        if with_junit:
+            capture_variables(directory, api, source)
         (directory / "ci.ndjson").write_text(json.dumps(source) + "\n")
         repository = directory / "mirror.git"
         remote = base + "/" + project["path_with_namespace"] + ".git"
@@ -355,6 +369,7 @@ def target(directory, env, source, archive_id, archive):
         # while the server is stopped, since a worker could already have sent an event.
         expected = {
             "ci_pipelines": imported, "ci_jobs": imported, "ci_pipeline_schedules": 0, "push_events": 0,
+            "ci_pipeline_variables": 0,
             "pipeline_webhook_deliveries": 0, "system_webhook_deliveries": 0, "integration_deliveries": 0,
             "project_webhook_events": 0, "system_webhook_events": 0, "integration_hook_logs": 0, "delivery_effects": 0,
         }
@@ -362,6 +377,13 @@ def target(directory, env, source, archive_id, archive):
         actual = smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1",
                            "-c", sql, env=env).stdout.strip()
         require(actual == "|".join(map(str, expected.values())).encode())
+        if imported:
+            # GET also returns [] if the snapshot was never attached.
+            rows = smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1", "-c",
+                             "SELECT source_project,source_partition,source_id,pipeline_id,"
+                             "encrypted_variable_snapshot IS NOT NULL FROM gitlab_ci_pipeline_imports",
+                             env=env).stdout
+            require(rows.strip() == f"{project}|{source['partition_id']}|{source['id']}|{source['id']}|t".encode())
 
     project = str(source["project_id"])
     job, = source["jobs"]
@@ -371,8 +393,10 @@ def target(directory, env, source, archive_id, archive):
 
     files = directory / "files"
     counts = preflight_counts(job, json.loads((files / "artifact-locks.json").read_text()))
+    counts["variable_snapshots"] = 1
 
     def inspect_reports(base, owner, outsider, *, deleted=False):
+        require(wire(base, owner, route + "/variables") == [])
         detail, summary = route + "/test_report", route + "/test_report_summary"
         check_reports(wire(base, owner, detail), wire(base, owner, summary), job, deleted=deleted)
         check_private_reads(base, outsider, "outsider", route, link, detail, summary)
@@ -436,7 +460,8 @@ def target(directory, env, source, archive_id, archive):
         root.mkdir()
         repos = root / "repos"
         history = ["import-ci-history", *name, "--source-project", project, "--source-instance", "ce-ci",
-                   "--source", directory / "ci.ndjson", "--files", files, "--repos", repos, "--preserve-source-ids"]
+                   "--source", directory / "ci.ndjson", "--files", files, "--repos", repos, "--preserve-source-ids",
+                   "--variables-snapshot", directory / "variables.json"]
         with smoke.cluster(root, env) as dsn:
             env["DATABASE_URL"] = dsn
             if phase == "converted":
