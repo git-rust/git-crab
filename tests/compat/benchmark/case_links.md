@@ -74,3 +74,22 @@ Runner or job credentials. Check the method and path to distinguish these
 actors from project users. Keep job claims as writes even when a particular
 poll returns no work. The inert fixture exercises the protocol only. It
 provides no evidence of an official Runner executing a job.
+
+### Review older wiki and settings reports
+
+Use `--include-legacy` with both commands to review two older report shapes.
+Keep the originals and their independent receipts. These adapters propose
+cases only, even when the expected denial matches the recorded status.
+
+* [Settings](admin_local.md) pins revision 7218955fcd9bfd8d7ecafff7d7fd8ae36e3f8152
+  and the ordered list of non-empty route pairs `[selector, route]`. The
+  positions follow `exercise`, `overview` and `denied` in that revision.
+  Distinguish the operator before a grant, the unprivileged member during
+  another user's grant, the active administrator and the revoked operator.
+  Do not infer the role from HTTP success. The user block, unblock and update
+  cases belong to W01. Omit setup calls and controls owned by other clients.
+* [Wiki](collaboration_wiki.md) pins the implementation digest from the
+  selector adapter. Require all three roles across initial, revised and
+  restart snapshots. These cover the recorded denials only. No observation
+  is inferred for page listing or search. The old report did not record
+  worktree cleanliness, which remains a limitation during review.
