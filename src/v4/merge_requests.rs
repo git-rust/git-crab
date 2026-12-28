@@ -1269,6 +1269,8 @@ pub(super) async fn merge(
 pub(super) struct List {
     #[serde(skip)]
     project_iids: Option<Vec<i64>>,
+    #[serde(skip)]
+    excluded_reviewer_id: Option<i64>,
     view: Option<String>,
     pub(super) scope: Option<String>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
@@ -1540,6 +1542,11 @@ pub(super) async fn list(
                     .split_terminator(',')
                     .map(|value| value.trim().parse::<i64>().unwrap_or_default()),
             );
+        } else if key == "not[reviewer_id]" {
+            let Ok(id) = values.trim().parse::<i64>() else {
+                return Ok(super::parameter_error("not[reviewer_id] is invalid").into_response());
+            };
+            q.excluded_reviewer_id = Some(id);
         }
     }
     q.project_iids = (!iids.is_empty()).then_some(iids);
@@ -1962,6 +1969,8 @@ pub(super) async fn load_list(
         AND ($22::timestamptz IS NULL OR r.created_at >= $22)
         AND ($25::uuid[] IS NULL OR r.id=ANY($25))
         AND ($26::bigint[] IS NULL OR r.iid=ANY($26))
+        AND ($27::bigint IS NULL OR (reviewer_user.api_id IS DISTINCT FROM $27
+            AND EXISTS(SELECT FROM accounts WHERE api_id=$27)))
         AND ($23::text IS NULL OR EXISTS(
             SELECT 1 FROM review_awards a WHERE a.review_id=r.api_id AND a.username=$24 AND a.name=$23
         ))");
@@ -1996,6 +2005,7 @@ pub(super) async fn load_list(
         .bind(actor)
         .bind(&q.graphql.matching_reviews)
         .bind(&q.project_iids)
+        .bind(q.excluded_reviewer_id)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
@@ -2025,7 +2035,7 @@ pub(super) async fn load_list(
         Some("merged_at") => {
             "coalesce(h.merged_at,(SELECT created_at FROM review_activity WHERE review_id=r.id AND action='accepted'))"
         }
-        Some("closed_at") => "coalesce(h.closed_at,($29::jsonb->>r.id::text)::timestamptz)",
+        Some("closed_at") => "coalesce(h.closed_at,($30::jsonb->>r.id::text)::timestamptz)",
         Some("popularity") => {
             "(SELECT count(*) FROM review_awards WHERE review_id=r.api_id AND name='thumbsup')"
         }
@@ -2038,7 +2048,7 @@ pub(super) async fn load_list(
         _ => "r.iid",
     };
     let sql = format!(
-        "SELECT {COLUMNS} {FROM} {filter} ORDER BY {order} {direction} NULLS LAST, r.iid {direction}, r.id {direction} LIMIT $27 OFFSET $28"
+        "SELECT {COLUMNS} {FROM} {filter} ORDER BY {order} {direction} NULLS LAST, r.iid {direction}, r.id {direction} LIMIT $28 OFFSET $29"
     );
     let mut query = sqlx::query_as(&sql)
         .bind(&project_ids)
@@ -2067,6 +2077,7 @@ pub(super) async fn load_list(
         .bind(actor)
         .bind(&q.graphql.matching_reviews)
         .bind(&q.project_iids)
+        .bind(q.excluded_reviewer_id)
         .bind(limit)
         .bind(offset);
     if q.order_by.as_deref() == Some("closed_at") {
