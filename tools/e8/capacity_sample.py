@@ -299,7 +299,7 @@ def collect(lab, record):
     blank = c.template()
     c.require('windows_sha256' not in record, 'refusing to overwrite existing measurements')
     for key in ('rounds', 'input_sha256', 'candidate'):
-        c.require(record[key] == blank[key], 'refusing to overwrite existing measurements')
+        c.require(sample_json(record[key]) == sample_json(blank[key]), 'refusing to overwrite existing measurements')
     for label in 'AB':
         results = lab / label.lower() / 'results'
         for name in c.WINDOWS:

@@ -145,9 +145,9 @@ def direct_capacity(raw, report, receipt, source_sha):
 
 
 def budget_status(budget):
-    if budget.get("skipped") is True:
+    if capacity.round_skipped(budget):
         return "skipped"
-    if budget["passed"] is True and budget.get("skipped", False) is False and budget["misses"] == []:
+    if budget["passed"] is True and budget["misses"] == []:
         return "passed"
     return "failed"
 

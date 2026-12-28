@@ -137,13 +137,13 @@ class Capacity(unittest.TestCase):
             source.write_text(json.dumps(client_input(self.report)))
             self.record["input_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
 
-            def export(expected):
+            def export(expected, command=capacity_table.main):
                 record.write_text(json.dumps(self.record))
                 runner.return_value.stdout = json.dumps(self.report)
                 out = io.StringIO()
                 args = ["capacity_table.py", "--input", str(source), "--record", str(record), "--evaluator", sys.executable]
                 with patch.object(sys, "argv", args), redirect_stdout(out), redirect_stderr(io.StringIO()):
-                    self.assertEqual(capacity_table.main(), expected)
+                    self.assertEqual(command(), expected)
                 return out.getvalue()
 
             table = export(0)
@@ -161,6 +161,13 @@ class Capacity(unittest.TestCase):
             self.assertCountEqual([tuple(r[:3]) for r in resources if r[2] in c.SIDES],
                                   list(product("AB", c.WINDOWS, c.SIDES)) * 2)
             self.assertCountEqual([tuple(r[:2]) for r in resources if r[2] not in c.SIDES], product("AB", c.WINDOWS))
+            budget = self.report["budgets"]["B"]
+            for command in (c.main, capacity_table.main):
+                with patch.dict(budget, skipped=False):
+                    self.assertIn("within_profile", export(0, command))
+                for flag in (True, 0, 1, 0.0, "true", None):
+                    with self.subTest(command=command.__module__, flag=flag), patch.dict(budget, skipped=flag):
+                        self.assertEqual(export(2, command), "")
             self.record["target_ms"] = None
             self.assertIn("open", export(1))
             self.report["rounds"]["B"]["load"]["forge"]["git.https.clone"]["p95_ms"] = 12
