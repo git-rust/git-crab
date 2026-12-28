@@ -53,14 +53,14 @@ def controls(qa, env, report):
         check(mode, process.returncode, ledger.decode(ledger.read_file(out.parent, out.name)))
 
 
-def execute(source, plan, report, *, mapping=MAPPING, run_controls=controls):
+def execute(source, plan, report, *, mapping=MAPPING, run_controls=controls, spec=SPEC, blob=BLOB):
     def git(*args):
         return rspec.command(["git", "--no-lazy-fetch", "--no-replace-objects", *args], source, None, "git")
 
     report["stage"] = "source"
     ledger.require(git("rev-parse", "HEAD").decode().strip() == ledger.CE
-                   and git("rev-parse", ledger.CE + ":qa/" + SPEC[2:]).decode().strip() == BLOB
-                   and all(plan[name]["ce_blob"] == BLOB for name in mapping), "source drift")
+                   and git("rev-parse", ledger.CE + ":qa/" + spec[2:]).decode().strip() == blob
+                   and all(plan[name]["ce_blob"] == blob for name in mapping), "source drift")
     with tempfile.TemporaryDirectory() as work:
         root = Path(work).resolve()
         data = git("archive", "--format=tar", ledger.CE, *rspec.INPUTS)
