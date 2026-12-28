@@ -428,14 +428,16 @@ fn check_canonical_repository_reads(
             let (status, headers, body) =
                 request_with_headers(base, &path, &["--header", &viewer.private], headers_file);
             assert_eq!(status, 200, "{path}");
-            let commits: Vec<Value> = serde_json::from_str(&body).unwrap();
+            let commits: Vec<Value> =
+                serde_json::from_str(&body).expect("commit history should return a JSON array");
             assert_eq!(commits.len(), 1, "{path}");
             assert_eq!(commits[0]["id"], expected.as_str(), "{path}");
             assert_eq!(header_value(&headers, "X-Page"), Some(page));
             assert_eq!(header_value(&headers, "X-Per-Page"), Some("1"));
             assert_eq!(header_value(&headers, "X-Total"), None);
             assert_eq!(header_value(&headers, "X-Total-Pages"), None);
-            let links = header_value(&headers, "Link").unwrap();
+            let links = header_value(&headers, "Link")
+                .expect("a commit page should include the Link header");
             assert!(!links.contains("rel=\"last\""));
         }
     }
