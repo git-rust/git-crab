@@ -424,6 +424,7 @@ pub(super) struct RuleEnvironment<'a> {
     pub project: BTreeMap<String, String>,
     pub overrides: &'a BTreeMap<String, String>,
     pub files: rule_paths::Files,
+    pub skip_branch_pipelines_for_mrs: bool,
 }
 
 impl RuleEnvironment<'_> {
@@ -649,7 +650,9 @@ pub(super) async fn compile(
         files: &ctx.files,
     });
     let mut caches = rules::Caches::default();
-    if let Some(workflow) = extract::<rules::Workflow>(&mut root, "workflow")? {
+    let workflow = extract::<rules::Workflow>(&mut root, "workflow")?;
+    let has_workflow_rules = workflow.is_some();
+    if let Some(workflow) = workflow {
         for rule in &workflow.rules {
             rule.delay("workflow:rules:rule", true)?;
         }
@@ -901,7 +904,11 @@ pub(super) async fn compile(
                 rule.is_some_and(|rule| rule.when != Some(rules::When::Never))
             } else {
                 job.only.as_ref().map_or_else(
-                    || !context.is_merge_request(),
+                    || {
+                        !context.is_merge_request()
+                            || has_workflow_rules
+                            || context.skip_branch_pipelines_for_mrs
+                    },
                     |refs| refs.iter().any(|item| item.matches(context)),
                 ) && !job
                     .except
