@@ -5,6 +5,163 @@ use std::io::Write;
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn organization_accepts_a_nullable_current_organization_id() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "orgowner");
+    let (_app, base) = serve(db.forge(), root.path());
+    let id = "gid://gitlab/Organizations::Organization/1";
+    let query = json!({
+        "query": "query CurrentOrganization($id: OrganizationsOrganizationID) {
+            implicit: organization { __typename id }
+            explicitNull: organization(id: null) { __typename id }
+            supplied: organization(id: $id) { __typename id }
+        }",
+        "variables": {"id": id}
+    });
+    let signed_in = api(
+        &base,
+        "/api/graphql",
+        &owner,
+        "POST",
+        Some(query.clone()),
+        200,
+    );
+    assert!(signed_in.get("errors").is_none(), "{signed_in}");
+    let expected = json!({"__typename": "Organization", "id": id});
+    assert_eq!(
+        signed_in["data"],
+        json!({"implicit": expected, "explicitNull": expected, "supplied": expected})
+    );
+
+    let (status, body) = request(&base, "/api/graphql", &["--json", &query.to_string()]);
+    assert_eq!(status, 200);
+    let anonymous: Value = serde_json::from_str(&body).unwrap();
+    assert!(anonymous.get("errors").is_none(), "{anonymous}");
+    assert_eq!(
+        anonymous["data"],
+        json!({"implicit": null, "explicitNull": null, "supplied": null})
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn namespace_path_returns_the_leaf_for_nested_groups_projects_and_users() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "pathowner");
+    let (_app, base) = serve(db.forge(), root.path());
+    let create = |route: &str, body: Value| api(&base, route, &owner, "POST", Some(body), 201);
+    let parent = create(
+        "/api/v4/groups",
+        json!({"name":"Parent Team","path":"path-parent","visibility":"private"}),
+    );
+    let child = create(
+        "/api/v4/groups",
+        json!({"name":"Nested Team","path":"path-child","parent_id":parent["id"],"visibility":"private"}),
+    );
+    create(
+        "/api/v4/projects",
+        json!({"name":"Sample App","path":"path-app","namespace_id":child["id"],"visibility":"private"}),
+    );
+    let response = api(
+        &base,
+        "/api/graphql",
+        &owner,
+        "POST",
+        Some(json!({"query": r#"query NamespacePaths {
+            parent: namespace(fullPath: "path-parent") { path fullPath }
+            child: namespace(fullPath: "path-parent/path-child") { name path fullPath }
+            project: namespace(fullPath: "path-parent/path-child/path-app") { name path fullPath }
+            user: namespace(fullPath: "pathowner") { path fullPath }
+        }"#})),
+        200,
+    );
+    assert!(response.get("errors").is_none());
+    assert_eq!(
+        response["data"],
+        json!({
+            "parent": {"path":"path-parent","fullPath":"path-parent"},
+            "child": {"name":"Nested Team","path":"path-child","fullPath":"path-parent/path-child"},
+            "project": {"name":"Sample App","path":"path-app","fullPath":"path-parent/path-child/path-app"},
+            "user": {"path":"pathowner","fullPath":"pathowner"}
+        })
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn contributed_projects_exclude_personal_by_default_before_pagination() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let (_app, base) = serve(db.forge(), root.path());
+    let group = api(
+        &base,
+        "/api/v4/groups",
+        &owner,
+        "POST",
+        Some(json!({"name":"contrib","path":"contrib","visibility":"private"})),
+        201,
+    );
+    // The personal project would take the first page if filtered after slicing.
+    for name in ["mine", "first", "second"] {
+        let mut body = json!({"name":name,"path":name,"visibility":"private"});
+        if name != "mine" {
+            body["namespace_id"] = group["id"].clone();
+        }
+        let project = api(&base, "/api/v4/projects", &owner, "POST", Some(body), 201);
+        api(
+            &base,
+            &format!("/api/v4/projects/{}/issues", project["id"]),
+            &owner,
+            "POST",
+            Some(json!({"title":"Contribution"})),
+            201,
+        );
+    }
+
+    let groups = ["contrib/first", "contrib/second"];
+    let all = ["owner/mine", "contrib/first", "contrib/second"];
+    for (argument, expected) in [
+        ("", groups.as_slice()),
+        ("includePersonal: false", groups.as_slice()),
+        ("includePersonal: null", groups.as_slice()),
+        ("includePersonal: true", all.as_slice()),
+    ] {
+        let query = format!(
+            "query Contributions($after: String) {{ currentUser {{
+                contributedProjects(sort: ID_ASC, first: 1, after: $after {argument}) {{
+                    count nodes {{ fullPath }} pageInfo {{ endCursor hasNextPage }}
+                }}
+            }} }}"
+        );
+        let mut after = Value::Null;
+        for (index, path) in expected.iter().enumerate() {
+            let reply = api(
+                &base,
+                "/api/graphql",
+                &owner,
+                "POST",
+                Some(json!({"query":query,"variables":{"after":after}})),
+                200,
+            );
+            assert!(reply.get("errors").is_none(), "{reply}");
+            let page = &reply["data"]["currentUser"]["contributedProjects"];
+            assert_eq!(page["count"], expected.len(), "{argument}");
+            assert_eq!(page["nodes"], json!([{"fullPath":path}]), "{argument}");
+            assert_eq!(page["pageInfo"]["hasNextPage"], index + 1 < expected.len());
+            after = page["pageInfo"]["endCursor"].clone();
+            assert!(after.is_string());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn initial_commit_hint_tracks_default_branch_protection() {
     use super::deploy_keys::{api, auth_for};
     let root = tempfile::tempdir().unwrap();
@@ -69,6 +226,135 @@ fn initial_commit_hint_tracks_default_branch_protection() {
         check(&peer, level >= 40);
     }
     check(&owner, true);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn contributed_and_starred_projects_sort_by_path_in_both_directions() {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let peer = auth_for(&db, "peer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let post = |actor, path: &str, body: Value| api(&base, path, actor, "POST", Some(body), 201);
+    let group = post(
+        &owner,
+        "/api/v4/groups",
+        json!({"name":"Team", "path":"team", "visibility":"private"}),
+    );
+    let contribute = |actor, id| {
+        post(actor, &format!("/api/v4/projects/{id}/star"), json!({}));
+        post(
+            actor,
+            &format!("/api/v4/projects/{id}/issues"),
+            json!({"title":"Project sort control"}),
+        );
+    };
+    let mut ids = Vec::new();
+    for (name, path) in [
+        ("April", "path-b"),
+        ("June", "path-c"),
+        ("March", "path-a"),
+        ("May", "path-b"),
+    ] {
+        let mut input =
+            json!({"name":name, "path":path, "visibility":"private", "default_branch":"main"});
+        if name == "May" {
+            input["namespace_id"] = group["id"].clone();
+        }
+        let project = post(&owner, "/api/v4/projects", input);
+        let id = project["id"].as_i64().unwrap();
+        ids.push(id);
+        contribute(&owner, id);
+    }
+    let query = "query Lists($sort: ProjectSort, $contributed: String, $starred: String) {
+        currentUser {
+            contributedProjects(sort: $sort, includePersonal: true, first: 2, after: $contributed) {
+                nodes { fullPath } pageInfo { endCursor hasNextPage }
+            }
+            starredProjects(sort: $sort, first: 2, after: $starred) {
+                nodes { fullPath } pageInfo { endCursor hasNextPage }
+            }
+        }
+    }";
+    let page = |actor, variables: Value| {
+        let reply = api(
+            &base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({"query":query,"variables":variables})),
+            200,
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        reply["data"]["currentUser"].clone()
+    };
+    let fields = ["contributedProjects", "starredProjects"];
+    // CE uses descending ID to break equal paths in either direction.
+    // The two path-b projects straddle the page boundary.
+    let [a, b, c, other_b] = [
+        "owner/path-a",
+        "owner/path-b",
+        "owner/path-c",
+        "team/path-b",
+    ];
+    for (sort, [one, two, three, four]) in [
+        ("NAME_ASC", [b, c, a, other_b]),
+        ("ID_DESC", [other_b, a, c, b]),
+        ("PATH_ASC", [a, other_b, b, c]),
+        ("PATH_DESC", [c, other_b, b, a]),
+    ] {
+        let first = page(&owner, json!({"sort":sort}));
+        let next = page(
+            &owner,
+            json!({
+                "sort":sort,
+                "contributed":first[fields[0]]["pageInfo"]["endCursor"],
+                "starred":first[fields[1]]["pageInfo"]["endCursor"]
+            }),
+        );
+        for field in fields {
+            for (result, left, right, more) in
+                [(&first, one, two, true), (&next, three, four, false)]
+            {
+                assert_eq!(
+                    result[field]["nodes"],
+                    json!([{"fullPath":left},{"fullPath":right}]),
+                    "{field} {sort}"
+                );
+                assert_eq!(result[field]["pageInfo"]["hasNextPage"], more);
+            }
+        }
+    }
+
+    // Existing stars and contributions must not grant access after removal.
+    let peer_id = api(&base, "/api/v4/user", &peer, "GET", None, 200)["id"]
+        .as_i64()
+        .unwrap();
+    let members = format!("/api/v4/projects/{}/members", ids[0]);
+    post(
+        &owner,
+        &members,
+        json!({"user_id":peer_id,"access_level":30}),
+    );
+    contribute(&peer, ids[0]);
+    let visible = page(&peer, json!({"sort":"PATH_ASC"}));
+    api(
+        &base,
+        &format!("{members}/{peer_id}"),
+        &owner,
+        "DELETE",
+        None,
+        204,
+    );
+    let revoked = page(&peer, json!({"sort":"PATH_DESC"}));
+    for field in fields {
+        assert_eq!(visible[field]["nodes"], json!([{"fullPath":b}]));
+        assert_eq!(revoked[field]["nodes"], json!([]));
+        assert_eq!(revoked[field]["pageInfo"]["endCursor"], Value::Null);
+    }
 }
 
 #[test]
@@ -314,4 +600,103 @@ fn project_cursors_counts_and_mutations_recheck_access() {
         graph(&owner, query, json!({"ids":[project]}))["projects"]["nodes"][0]["starCount"],
         1
     );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn projects_sort_is_private_to_the_user_and_distinguishes_omission_from_null() {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let reader = auth_for(&db, "reader");
+    let (_app, base) = serve(db.forge(), root.path());
+    let graphql = |actor: &tempfile::NamedTempFile, query: &str, variables: Value| {
+        api(
+            &base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({"query":query,"variables":variables})),
+            200,
+        )
+    };
+    let read = |actor: &tempfile::NamedTempFile| {
+        let reply = graphql(
+            actor,
+            "query { currentUser { userPreferences { projectsSort wikiUseAutoCommitMessage } } }",
+            json!({}),
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        reply["data"]["currentUser"]["userPreferences"].clone()
+    };
+    // Explore Projects sends this selection even when another preference is omitted.
+    let update = |input: Value| {
+        graphql(
+            &owner,
+            "mutation userPreferencesUpdateMutation($input: UserPreferencesUpdateInput!) {
+                userPreferencesUpdate(input: $input) { userPreferences { projectsSort } }
+            }",
+            json!({"input":input}),
+        )
+    };
+    let save = |input: Value, expected: Value| {
+        let reply = update(input);
+        assert!(reply.get("errors").is_none(), "{reply}");
+        assert_eq!(
+            reply["data"]["userPreferencesUpdate"]["userPreferences"],
+            json!({"projectsSort":expected})
+        );
+    };
+    let initial = json!({"projectsSort":null,"wikiUseAutoCommitMessage":false});
+    assert_eq!(read(&owner), initial);
+    for _ in 0..2 {
+        save(json!({"projectsSort":"NAME_DESC"}), json!("NAME_DESC"));
+        assert_eq!(read(&owner)["projectsSort"], "NAME_DESC");
+    }
+    // Omission inside an inline input also keeps the saved selection. An
+    // unrelated omitted variable must not turn a requested reset into a no-op.
+    for (default, variables, expected) in [
+        ("", json!({"wiki":true}), json!("NAME_DESC")),
+        ("", json!({"sort":null}), Value::Null),
+        (" = NAME_ASC", json!({}), json!("NAME_ASC")),
+        (" = null", json!({}), Value::Null),
+        (
+            " = NAME_ASC",
+            json!({"sort":"NAME_DESC"}),
+            json!("NAME_DESC"),
+        ),
+    ] {
+        let query = format!(
+            "mutation($sort: ProjectSort{default}, $wiki: Boolean) {{
+                userPreferencesUpdate(input: {{projectsSort: $sort, wikiUseAutoCommitMessage: $wiki}}) {{
+                    userPreferences {{ projectsSort wikiUseAutoCommitMessage }}
+                }}
+            }}"
+        );
+        let reply = graphql(&owner, &query, variables);
+        assert!(reply.get("errors").is_none(), "{reply}");
+        let want = json!({"projectsSort":expected,"wikiUseAutoCommitMessage":true});
+        assert_eq!(
+            reply["data"]["userPreferencesUpdate"]["userPreferences"],
+            want
+        );
+        assert_eq!(read(&owner), want);
+        assert_eq!(read(&reader), initial);
+    }
+    save(json!({"wikiUseAutoCommitMessage":true}), json!("NAME_DESC"));
+    let invalid = update(json!({"projectsSort":"NOT_A_SORT"}));
+    assert!(invalid.get("errors").is_some());
+    assert_eq!(
+        read(&owner),
+        json!({"projectsSort":"NAME_DESC","wikiUseAutoCommitMessage":true})
+    );
+    assert_eq!(read(&reader), initial);
+    save(json!({"projectsSort":null}), Value::Null);
+    assert_eq!(
+        read(&owner),
+        json!({"projectsSort":null,"wikiUseAutoCommitMessage":true})
+    );
+    assert_eq!(read(&reader), initial);
 }
