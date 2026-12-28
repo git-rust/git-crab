@@ -31,6 +31,13 @@ def trace_metadata():
     return dict(file_type="trace", file_format="raw", filename="job.log", size=len(history.TRACE))
 
 
+def upload_metadata():
+    return [
+        dict(file_type="archive", file_format="zip", filename="artifacts.zip", size=len(b"sample")),
+        dict(file_type="junit", file_format="gzip", filename="junit.xml.gz", size=len(history.JUNIT)),
+    ]
+
+
 def junit_fixture():
     source = fixture()
     source["jobs"][0]["artifacts_expire_at"] = "2026-01-06T03:04:06Z"
@@ -330,6 +337,8 @@ class Capture(unittest.TestCase):
         timestamp = "2026-01-02T03:04:05Z"
         source.update(created_at=timestamp, updated_at=timestamp, started_at=timestamp, finished_at=timestamp)
         job, = source["jobs"]
+        for file in job["artifacts"]:
+            file["filename"] = {1: "artifacts.zip", 4: "junit.xml.gz"}[file["type"]]
         job.update(name="proof", stage="test", created_at=timestamp, started_at=timestamp,
                    finished_at=timestamp, artifacts_expire_at="2026-01-06T03:04:06Z")
         pipeline = {key: value for key, value in source.items() if key != "jobs"}
@@ -411,10 +420,12 @@ class Capture(unittest.TestCase):
                 traces = [trace_metadata()]
                 if phase == "restored" and isinstance(fault, tuple) and fault[:2] == ("trace_metadata", endpoint):
                     traces = fault[2]
-                artifacts = [
-                    dict(file_type="archive", file_format="zip", filename="artifacts.zip", size=len(b"sample")),
-                    dict(file_type="junit", file_format="gzip", filename="junit.xml.gz", size=len(history.JUNIT)),
-                ]
+                artifacts = upload_metadata()
+                legacy = {"filename": "artifacts.zip", "size": len(b"sample")}
+                if phase == "restored" and isinstance(fault, tuple) and fault[:2] == ("upload_metadata", endpoint):
+                    artifacts, legacy = fault[2:]
+                if listing:
+                    artifacts = artifacts[::-1]
                 if deleted:
                     self.assertEqual(token, "owner")
                     replays = self.events.count("matched")
@@ -422,8 +433,8 @@ class Capture(unittest.TestCase):
                     if fault == (endpoint, replays, "missing_trace"):
                         traces = []
                 saved = job | {"pipeline": pipeline, "artifacts": artifacts + traces}
-                if deleted and fault == (endpoint, replays, "artifacts_file"):
-                    saved["artifacts_file"] = {"filename": "artifacts.zip", "size": len(b"sample")}
+                if (not deleted and legacy is not None) or (deleted and fault == (endpoint, replays, "artifacts_file")):
+                    saved["artifacts_file"] = legacy
                 if listing:
                     return [saved]
                 return saved | {"id": 11 if phase == "restored" and fault == "job_detail" else 10}
@@ -523,6 +534,24 @@ class Capture(unittest.TestCase):
                 with self.subTest(endpoint=endpoint, rows=rows):
                     with self.assertRaises(ValueError):
                         self.exercise_target(("trace_metadata", endpoint, rows))
+                    self.assertEqual(self.events[-1], "read-restored")
+                    self.assertEqual(self.events.count("matched"), 1)
+
+    def test_restored_upload_metadata_must_match_even_when_downloads_work(self):
+        archive, junit = upload_metadata()
+        files = [archive, junit]
+        legacy = {"filename": archive["filename"], "size": archive["size"]}
+        for endpoint in ("list", "detail"):
+            for rows, header in (
+                ([archive], legacy), ([junit], legacy), ([archive, archive], legacy), (files + [junit], legacy),
+                ([archive | {"filename": "other.zip"}, junit], legacy),
+                ([archive, junit | {"file_format": "raw"}], legacy),
+                ([archive, junit | {"size": float(junit["size"])}], legacy),
+                (files, None), (files, legacy | {"filename": "other.zip"}), (files, legacy | {"size": 0}),
+            ):
+                with self.subTest(endpoint=endpoint, rows=rows, header=header):
+                    with self.assertRaises(ValueError):
+                        self.exercise_target(("upload_metadata", endpoint, rows, header))
                     self.assertEqual(self.events[-1], "read-restored")
                     self.assertEqual(self.events.count("matched"), 1)
 

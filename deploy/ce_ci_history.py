@@ -393,6 +393,17 @@ def target(directory, env, source, archive_id, archive):
                     and type(trace.get("size")) is int and trace["size"] == len(TRACE))
             if deleted:
                 require(len(files) == 1)
+                continue
+            # Compare by type. CE can also export an index and an archived trace.
+            require(len(files) == 3)
+            for kind, name, fmt, data in ((1, "archive", "zip", archive), (4, "junit", "gzip", JUNIT)):
+                original, = (file for file in job["artifacts"] if file["type"] == kind)
+                item, = (file for file in files if file.get("file_type") == name)
+                require(item.get("file_format") == fmt)
+                rows = (item, saved.get("artifacts_file")) if kind == 1 else (item,)
+                for row in rows:
+                    require(isinstance(row, dict) and row.get("filename") == original["filename"]
+                            and type(row.get("size")) is int and row["size"] == len(data))
 
     def inspect_deleted(base, owner, outsider):
         check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
