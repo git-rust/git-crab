@@ -111,5 +111,61 @@ class BindingTests(unittest.TestCase):
                 links.collect(report, raw, Path(tmp), SOURCE, BINARY)
 
 
+class DirectTests(unittest.TestCase):
+    def setUp(self):
+        self.route = "POST /projects/:id/(ref/:ref/)trigger/pipeline"
+        self.jobs = "GET /projects/:id/pipelines/:pipeline_id/jobs"
+        self.plan = [
+            ["fire.A", "anonymous", self.route, 201],
+            ["before.jobs", "reporter", self.jobs, 200],
+            ["restart.verify", "owner", ROUTE, 200],
+        ]
+        self.steps = [dict(selector=s, role=r, route=k, expected_status=status)
+                      for s, r, k, status in self.plan]
+        self.rows = [(n, dict(selector=s, id=k, step="http", state="called", current=True))
+                     for n, (s, _, k, _) in enumerate(self.plan, 10)]
+        test_plan = ("W07", "before-runner", "private-ci", ledger.digest(ledger.encode(self.plan)))
+        patcher = patch.dict(links.DIRECT, pipelines=test_plan)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def convert(self):
+        return links.direct("pipelines", {"steps": self.steps}, self.rows)
+
+    def test_namespace_credential_and_supplemental_route(self):
+        profile, calls = self.convert()
+        self.assertEqual(len(list(ledger.plan_steps(profile))), 2 * len(ledger.LEGS))
+        self.assertEqual([x["case_id"] for x in profile], ["w07.fire.A", "w07.restart.verify"])
+        self.assertEqual(profile[0]["role"], "trigger-token")
+        self.assertEqual([x["steps"][0]["kind"] for x in profile], ["write", "readback"])
+        self.assertEqual([lines for _, _, lines in links.complete(profile, calls)], [[10], [12]])
+        self.assertEqual(self.rows[0][1]["selector"], "fire.A")
+
+    def test_changed_request_or_missing_supplemental_step(self):
+        first = self.steps[0]
+        for key in ("selector", "role", "route", "expected_status"):
+            self.steps[0] = dict(first, **{key: "changed"})
+            with self.assertRaisesRegex(ValueError, "changed direct plan"):
+                self.convert()
+        self.steps[0] = first
+        self.steps.pop(1)
+        with self.assertRaisesRegex(ValueError, "changed direct plan"):
+            self.convert()
+
+    def test_substituted_route_or_missing_observation(self):
+        self.rows[0][1]["id"] = self.jobs
+        with self.assertRaisesRegex(ValueError, "changed direct binding"):
+            self.convert()
+        self.rows.pop()
+        with self.assertRaisesRegex(ValueError, "incomplete direct index"):
+            self.convert()
+
+    def test_local_result_does_not_change_the_plan(self):
+        self.steps[0].update(status=500, differences=["status"])
+        self.rows[0][1]["state"] = "blocked"
+        profile, calls = self.convert()
+        self.assertEqual([route for route, _, _ in links.complete(profile, calls)], [ROUTE])
+
+
 if __name__ == "__main__":
     unittest.main()
