@@ -95,6 +95,67 @@ source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'
 if check_sqlx_history migrations 383 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
 echo 'Verified 332 SQLx rows through 0383 and rejected a missing 0363.'
+# A failed 318 invalidates the last successful 317 snapshot.
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version>318;
+    UPDATE _sqlx_migrations SET success=false WHERE version=318'
+if check_schema migrations 317 2>"$root/error"; then exit 1; fi
+grep -q 'history does not match' "$root/error"
+
+# A driver and database both missing 316 must still fail the prefix check.
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version>317;
+    CREATE TABLE omitted AS SELECT * FROM _sqlx_migrations WHERE version=316;
+    DELETE FROM _sqlx_migrations WHERE version=316'
+mkdir "$root/incomplete"
+for file in migrations/*.sql; do
+    [[ $file == migrations/0316_* ]] || ln -s "$PWD/$file" "$root/incomplete/"
+done
+if check_sqlx_history "$root/incomplete" 317 2>"$root/error"; then exit 1; fi
+grep -q 'history does not match' "$root/error"
+source_sql -c 'INSERT INTO _sqlx_migrations SELECT * FROM omitted; DROP TABLE omitted'
+
+# E7 already has pipelines and jobs. Changing a field preserves both counts.
+source_sql <<'SQL'
+INSERT INTO projects(id,owner,name,ready) VALUES (gen_random_uuid(),'tester','demo',true);
+INSERT INTO ci_pipelines(iid,project_id,sha,branch,actor,status,source,checkout_id)
+    SELECT 1,id,repeat('a',40),'main','tester','success','api',gen_random_uuid()
+    FROM projects WHERE owner='tester' AND name='demo';
+INSERT INTO ci_jobs(pipeline_id,name,stage,stage_index,script,after_script,tags,status,finished_at)
+    SELECT id,'probe','test',0,ARRAY['echo fixture'],'{}','{}','success',now() FROM ci_pipelines;
+SQL
+reject_ci() {
+    if check_schema migrations "$version" 2>"$root/error"; then
+        echo "Accepted $version with $1" >&2
+        exit 1
+    fi
+    grep -Fq "$2" "$root/error"
+}
+for version in 317 316 315; do
+    source_sql -c "DELETE FROM _sqlx_migrations WHERE version > $version"
+    count=$((version - 29))
+    [[ $(check_schema migrations "$version") == "$count" ]]
+    case $version in
+        317)
+            source_sql -c "INSERT INTO ci_resource_groups(project_id,key) SELECT project_id,'demo' FROM ci_pipelines"
+            reject_ci 'an unused group' 'Cannot replay additional project data'
+            # Keep the real FK target but expose an empty group table to the guard.
+            source_sql -c 'ALTER TABLE ci_resource_groups RENAME TO held_groups'
+            reject_ci 'a missing group table' 'ci_resource_groups'
+            source_sql -c 'CREATE TABLE ci_resource_groups (LIKE held_groups)'
+            table=ci_jobs column=resource_group_id value='(SELECT id FROM held_groups)' ;;
+        316) table=ci_jobs column=erased_at value='now()' ;;
+        315) table=ci_pipelines column=name value="'fixture'" ;;
+    esac
+    [[ $(check_schema migrations "$version") == "$count" ]]
+    source_inventory >"$root/before"
+    source_sql -c "UPDATE public.$table SET $column=$value"
+    reject_ci "$table.$column" 'Cannot replay additional project data'
+    source_inventory >"$root/after"
+    cmp "$root/before" "$root/after"
+    source_sql -c "ALTER TABLE public.$table RENAME COLUMN $column TO held_$column"
+    reject_ci "a missing $column" "$column"
+    if [[ $version == 317 ]]; then source_sql -c 'DROP TABLE ci_resource_groups'; fi
+done
+echo 'Verified SQLx prefixes 315 through 317 and rejected missing or populated CI fields.'
 # Simulate the contiguous prefixes in descending order on the real schema.
 # Each migration adds a table or changes an existing one that E7 leaves empty.
 tables=(gitlab_account_imports commit_comments issue_notes snippet_notes review_note_awards

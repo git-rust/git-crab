@@ -2,7 +2,7 @@
 check_schema_version() {
     local version=$1
     case $version in
-        28[4-9]|29[0-9]|30[0-9]|31[01]) ;;
+        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-7]) ;;
         *) echo "Unsupported SQLx migration $version" >&2; return 1 ;;
     esac
 }
@@ -50,9 +50,14 @@ check_schema() {
             [309]='SELECT FROM public.review_context_commits'
             [310]='SELECT FROM public.label_subscriptions'
             [311]='SELECT FROM public.release_milestones'
+            [315]='SELECT FROM public.ci_pipelines WHERE name IS NOT NULL'
+            [316]='SELECT FROM public.ci_jobs WHERE erased_at IS NOT NULL'
+            [317]='SELECT 1 FROM public.ci_resource_groups
+                   UNION ALL SELECT 1 FROM public.ci_jobs WHERE resource_group_id IS NOT NULL'
         )
         local i query='SELECT true'
-        for ((i=303; i<=version; i++)); do
+        for i in "${!unmapped[@]}"; do
+            (( i <= version )) || continue
             query+=" AND NOT EXISTS (${unmapped[i]})"
         done
         empty=$(source_sql -c "$query") || return 1
@@ -72,10 +77,14 @@ check_sqlx_history() {
     actual=$(source_sql -F ' ' -c "SELECT version,CASE WHEN success THEN encode(checksum,'hex') END
         FROM _sqlx_migrations ORDER BY version") || return 1
     # Pin the complete historical prefix even if both copies omit a file.
-    # Later versions have gaps, so count the verified files for the inventory.
+    # 312–314 have no SQL files. Require 315, 316 and 317 in order as they appear.
     local prefix=$((version < 311 ? version : 311))
+    local ci_end=$((version < 317 ? version : 317))
     if [[ -z $expected || $actual != "$expected" ]] ||
-        [[ $(awk '$1<=311 {n++} END {print n+0}' <<<"$expected") != "$((258 + prefix - 284))" ]]; then
+        ! awk -v count="$((258 + prefix - 284))" -v end="$ci_end" '
+            $1<=311 {n++}
+            $1>311 && $1<=317 {if ($1 != 315 + ci++) exit 1}
+            END {if (n!=count || (end>=315 && 314+ci!=end)) exit 1}' <<<"$expected"; then
         echo 'SQLx migration history does not match the supported GitCrab schema' >&2
         return 1
     fi

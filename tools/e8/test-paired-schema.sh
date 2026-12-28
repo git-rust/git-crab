@@ -11,9 +11,9 @@ cp "$driver/reverse/schema.sh" tools/e8/reverse/
 : > tools/e8/exchange.sh
 echo 'exit 42' > tools/e8/require-ce.sh
 
-# 312 through 314 have no SQLx files. The next real migration adds pipeline names.
+# 312 through 314 have no SQLx files. The next unsupported migration adds wiki note editors.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 315; do
+for version in 312 313 314 318; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
 done
@@ -21,10 +21,10 @@ done
 # Tree IDs let us test distinct candidate and driver histories without commits.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 git init -q --object-format=sha1
-touch migrations/0311_supported.sql
+touch migrations/0317_supported.sql
 git add migrations
 older=$(git write-tree)
-touch migrations/0315_later.sql
+touch migrations/0318_later.sql
 git add migrations
 newer=$(git write-tree)
 for mode in '' --from-checkpoint; do
@@ -35,8 +35,8 @@ for mode in '' --from-checkpoint; do
     [[ $status == 42 ]]
     status=0
     E8_FORGE_SHA=$newer bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
-    if [[ $status != 1 ]] || ! grep -q 'Unsupported SQLx migration 315' error; then
-        echo "Expected schema 315 to stop before lab setup (status $status)" >&2
+    if [[ $status != 1 ]] || ! grep -q 'Unsupported SQLx migration 318' error; then
+        echo "Expected schema 318 to stop before lab setup (status $status)" >&2
         exit 1
     fi
 done
