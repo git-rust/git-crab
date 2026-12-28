@@ -6,6 +6,10 @@ Use the SHA-256 receipts recorded when collecting `scope.lock.json` and
 the importer output. The planner rebuilds the source projection from CE
 Git objects. It never starts either application or sends a GraphQL request.
 
+To extend a disposable candidate report, use the separate
+[local root reads](graphql_reads.md) command. It rebuilds this queue before
+opening a temporary database and produces a separate list of pending IDs.
+
 ```bash
 set -eu
 umask 077
