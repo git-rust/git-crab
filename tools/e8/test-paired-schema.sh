@@ -80,3 +80,40 @@ HELP_STATUS=1 reject_candidate
 E8_FORGE_SHA=$sparse reject_candidate
 E8_FORGE_SHA=$newer reject_candidate
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
+
+# A query can print the expected value before psql reports an error.
+# Stop the real reverse scripts at the next read, before any target work.
+cp "$driver"/reverse/{checkpoint,activity}.sh tools/e8/reverse/
+mkdir -p checkpoint/direct
+touch checkpoint/forge.tar checkpoint/direct/forge.sql
+(cd checkpoint && sha256sum forge.tar > SHA256SUMS && cd direct && sha256sum forge.sql > SHA256SUMS)
+sha256sum "$PWD/checkpoint/direct/forge.sql" "$PWD/checkpoint/forge.tar" > source.sha
+cat > tools/e8/reverse/env.sh <<'STUB'
+set -euo pipefail
+FBASE=$PWD CHECKPOINT=$PWD/checkpoint E7_LABEL=e712345678
+PGHOST=$PWD PGPORT=18559 PGUSER=bench PGDATABASE=postgres
+source tools/e8/reverse/schema.sh
+source_sql() {
+    case $2 in
+        'SHOW data_directory') check=directory; echo "$FBASE/db" ;;
+        'SELECT max(version) FROM _sqlx_migrations WHERE success') check=schema; echo 311 ;;
+        'SELECT count(*) FROM _sqlx_migrations WHERE NOT success') check=failed; echo 0 ;;
+        *'FROM push_events e') check=pushes; echo '[]' ;;
+        name=e712345678-git|*'FROM navigation_namespace_visits v') return 42 ;;
+        *) return 2 ;;
+    esac
+    if [[ $FAIL_QUERY == "$check" ]]; then return 3; fi
+}
+STUB
+errors=0
+for test in checkpoint:none checkpoint:directory checkpoint:failed activity:none activity:schema; do
+    status=0
+    FAIL_QUERY=${test#*:} bash "tools/e8/reverse/${test%:*}.sh" || status=$?
+    expected=3
+    if [[ $test == *:none ]]; then expected=42; fi
+    if [[ $status != "$expected" ]]; then
+        echo "Unexpected status $status for $test (expected $expected)" >&2
+        errors=1
+    fi
+done
+exit "$errors"

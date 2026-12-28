@@ -499,7 +499,11 @@ FORGE_SOURCE_PROJECT_ID=42 FORGE_EXTERNAL_DIFF_DIR=/path/to/external-diffs \
   gitlab-rails runner /path/to/git-crab/tools/ce/migration/export-project-external-diffs.rb
 ```
 
-Copy `external-diffs.ndjson` and all `external-diff-*.bin` files together. The exporter selects regular versions and excludes temporary merge heads. It accepts files up to 8 MiB, including existing empty objects. File slices must cover the object in order, without gaps or overlaps. A zero-length slice can share its offset with the next file. Missing objects, incomplete reads and inconsistent slices stop the export. Discard any partial output and retry in a new directory.
+Copy `external-diffs.ndjson` and all `external-diff-*.bin` files together. The exporter selects regular versions and excludes temporary merge heads. It accepts files up to 8 MiB, including existing empty objects. File slices must cover the object in order, without gaps or overlaps. A zero-length slice can share its offset with the next file. Missing objects, incomplete reads and inconsistent slices stop the export.
+
+CE reads the object again to render individual patches. The exporter stops if an empty change or a plain ASCII hunk differs between reads. It skips this comparison for binary, collapsed, oversized or potentially transcoded patches. Discard any partial output and retry in a new directory.
+
+Freeze the repositories, database and diff storage together. The exporter compares the ordered commit IDs returned by Gitaly with CE’s saved metadata. It also checks the number of stored rows and the cached count when present. Before importing, compare each list with an independent inventory from the frozen repositories. A complete set of version IDs alone cannot detect a missing commit.
 
 Prepare the repositories and user map. For forked reviews, map source project IDs to GitCrab namespace/project paths in `projects.tsv`. The actor needs Owner access to the target and read access to the mapped sources.
 
@@ -561,25 +565,34 @@ and tags. Verify its identity, refs and integrity first. Set `CHECKOUT` to the
 absolute path of the GitCrab checkout. Use a read-only CE database role and
 keep the SQL output and report in a fresh private directory outside the checkout.
 
+Run the check separately for each target project. The subshell stops with
+status 2 if either SQL export fails, before Python can read partial output.
+
 ```sh
-umask 077
-psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
-  -f "$CHECKOUT/scripts/export-review-versions.sql" > versions.json
-psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
-  -f "$CHECKOUT/tools/e8/forward-reviews.sql" > reviews.ndjson
-python3 -B "$CHECKOUT/scripts/check_review_heads.py" --project 42 \
-  --repository project.git --source reviews.ndjson --inventory versions.json \
-  --report private-review-check.json
+(
+  umask 077 || exit 2
+  psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
+    -f "$CHECKOUT/scripts/export-review-versions.sql" > versions.json || exit 2
+  psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
+    -f "$CHECKOUT/tools/e8/forward-reviews.sql" > reviews.ndjson || exit 2
+  python3 -B "$CHECKOUT/scripts/check_review_heads.py" --project 42 \
+    --repository project.git --source reviews.ndjson --inventory versions.json \
+    --report private-review-check.json
+)
 ```
 
-Run the check separately for each target project. It walks only local
-branch and tag history. Exit 1 means a start or head is unreachable or
-the project has an incoming fork review. The private report lists each
-missing field under `unreachable` with its MR ID, IID, version ID and SHA.
-It lists incoming fork reviews under `unsupported_fork_inline_history`.
-Exit 2 means the check could not
-complete. Discard any partial report, verify the input and retry with a
-new report path. Use the external diff procedure for mixed storage.
+Exit 0 or 1 means the check completed and wrote the private report.
+Exit 1 blocks the affected reviews. The report lists missing start and head
+fields under `unreachable` with the MR ID, IID, version ID and SHA. It lists
+incoming forks under `unsupported_fork_inline_history`. The check walks only
+the target project's local branches and tags. A commit available only in the
+fork is unreachable here.
+
+Exit 2 means the project check is incomplete. For example, a deleted source
+branch can leave a valid fork ID, but a null or missing `source_project_id`
+stops the whole check. Do not count earlier rows as verified. Discard partial
+output and retry in a fresh directory after checking the snapshot. Use the
+external diff procedure for mixed storage.
 
 The console reports the number of missing start and head fields as `unreachable`.
 The private `version_reachability` summary counts each version once under

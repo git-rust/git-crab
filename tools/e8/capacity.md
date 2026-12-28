@@ -122,13 +122,20 @@ settings. The collector checks all four against the final input. Keep older
 window files without this digest for historical review. A new collection
 requires fresh measurements if those files lack the browser settings digest.
 
+Both evaluators match each CE and Forge resource record to its original
+round and idle or load window in `final.json`. Keep all measured fields
+and their JSON types. Only `total.cpu_seconds` is excluded from this
+comparison because E8 derives it from `total.cpu_ms`.
+
 The collector keeps the original `round` and `window` on all four
 observations and writes `windows_sha256` over the input digest and the
 four labeled observations. Both evaluators verify the labels and checksum
 to detect accidental changes or a mix of runs with identical durations.
 Keep the four original files for review. The checksum cannot authenticate
 the observer. If a labeled record lacks the checksum, collect it again
-from the original files. Older and manual records without labels remain
+from the original files. Both evaluators require `database_includes_observer`
+to be true in every labeled window. Leave `round`, `window` and
+`windows_sha256` out of manual records. Older unlabeled records remain
 readable without this check.
 
 ```sh
@@ -184,6 +191,11 @@ fields and input identity below and save the complete record as
   sessions reached that instance's connection limit. Use an empty object
   if no signal appeared. The earliest observed signal is a reason to
   investigate. An empty observation cannot establish spare capacity.
+  The automated observer records offsets as integer milliseconds. The
+  sample at 0 ms establishes the cgroup baseline, so only `ce.db_full`
+  or `forge.db_full` can appear then. The next poll starts at 1000 ms or
+  later. The final sample uses the shared `elapsed_ms`. Unlabeled manual
+  records can retain fractional offsets.
 - Measure `initial_copy_ms` and `rollback_ms` separately using the same
   monotonic clock. Start with the first storage copy and stop after its
   verification. For rollback start when the isolated trial is fenced and

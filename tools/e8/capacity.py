@@ -354,8 +354,10 @@ def resources(pair, obs, label, window, limits, misses):
     if cg["oom"] or cg["oom_kill"]:
         misses.add(f"{prefix}.oom")
     signals = {k for k in ("cpu_throttled", "memory_high", "io_full_us") if cg[k]}
+    automated = "round" in obs
     observer = obs["database_includes_observer"]
     require(type(observer) is bool, "missing database sampling mode")
+    require(not automated or observer, "missing automated observer")
     result = {"round": label, "window": window, "elapsed_ms": barrier_ms, "samples": samples, "cgroup": cg,
               "database_includes_observer": observer}
     for side in SIDES:
@@ -380,9 +382,12 @@ def resources(pair, obs, label, window, limits, misses):
     times = obs["first_ms"]
     require(isinstance(times, dict) and set(times) == signals, "incomplete first saturation evidence")
     # The observer uses the shared stop timestamp. E7 truncates its own elapsed times.
-    # Labeled windows come from the automated observer, which records whole milliseconds.
-    for offset in times.values():
-        require(number(offset, integer="round" in obs) <= barrier_ms, "signal outside observation window")
+    for signal, offset in times.items():
+        require(number(offset, integer=automated) <= barrier_ms, "signal outside observation window")
+        if automated:
+            # Only a full database can be observed at the baseline. Deltas need a later poll.
+            require(offset >= 1000 or (offset == 0 and signal.endswith(".db_full")),
+                    "signal before the first periodic sample")
     if times:
         offset, signal = min((v, k) for k, v in times.items())
         result["first_saturation"] = {"round": label, "window": window, "signal": signal, "offset_ms": offset}
@@ -554,12 +559,26 @@ def evaluate(source, observations, evaluator):
     return assess_input(source_data, report, record, source_sha)
 
 
+def resource_json(row):
+    # E8 adds total.cpu_seconds. Compare all measured fields, retaining JSON types.
+    total = {**row["total"]}
+    total.pop("cpu_seconds", None)
+    return json.dumps({**row, "total": total}, sort_keys=True, allow_nan=False)
+
+
 def assess_input(source_data, report, record, source_sha, *, direct=False):
     # Dict equality alone can equate JSON booleans with integer CPU IDs.
     require(browser_clients(source_data["environment"]) == report["environment"]["profile"]["ui_clients"],
             "different browser scheduling")
     check_queues(source_data, report)
     registry_ms = check_registry(source_data)
+    for label in "AB":
+        for window in WINDOWS:
+            raw = source_data["rounds"][label]["resources"][window]
+            measured = report["rounds"][label]["resources"][window]
+            for side in SIDES:
+                require(resource_json(raw[side]) == resource_json(measured[side]),
+                        f"{label}.{window}.{side} mismatched E8 resource samples")
     return assess(report, record, source_sha, direct=direct, registry_ms=registry_ms)
 
 
