@@ -120,6 +120,34 @@ T01–T05 route drivers. W01–W11 route product domains, including W07R for Run
 
 For an undefined flag include `flag_review` with `ce_blob` from the row, `evidence` equal to the exact CE path followed by `#L` and `flag.type_line`, a nonempty `reason` and an issue number in `review`. This resolves only the flag metadata question. A missing type declaration remains blocked. Only a separate `exclusion` with reason `EE-only`, an existing pinned CE source path and line in `evidence` and a review issue can record an exclusion. The compiler checks references offline. A maintainer must assess the justification, including availability on a real CE instance.
 
+## Link a single GraphQL declaration to its required operation
+
+The optional [GraphQL review](ce-19.6.2-graphql-links.jsonl) links 434 frontend
+documents and 12 files under `app/graphql/queries/`. Each file declares one
+named server operation in the pinned CE source. Its T03 operation stays
+required on all six legs. The source link gives no credit for a UI flow,
+an independent fragment, an upstream test or an executed request.
+
+Use the routing review above as the comparison point. These two files have
+disjoint keys.
+
+```bash
+cat tests/compat/benchmark/ce-19.6.2-{routing,graphql-links}.jsonl > "$out/linked.jsonl"
+compile --reviews "$out/linked.jsonl" --previous "$out/routing" --out "$out/linked"
+cat "$out/linked/diff.json"
+```
+
+Expect 446 remapped keys, no additions, removals or exclusions, and 132,829
+discoveries still awaiting a disposition. To review a change, parse the
+pinned CE blob with GraphQL 16.11.0. Keep only a sole operation with no
+imports, fragment spreads, local directives or directives beyond standard
+`@skip` and `@include`. Check the name and line against the T03 inventory.
+Require a valid CE server document with the same printed declaration before
+and after projection. The compiler also checks that the target is the sole
+required operation from this path, has the same blob and owner, and has no
+`@client` marker. Changing a target to another known operation blocks the
+scope with `broken_link`.
+
 ## Limits and offline checks
 
 File enumeration follows the selected CE tree in [ce_sources.py](ce_sources.py). Ruby declarations and DDL objects use lexical hints with line numbers. They can miss dynamic definitions and include nested declarations. RSpec, QA and Jest source files remain distinct from executed examples. REST anchors refer to the CE mount and the exact route capture. Web anchors use the entry, template or routes file. A GraphQL file containing `@client` requires separate analysis of client state and transmitted fields. No live behavior follows from static availability.

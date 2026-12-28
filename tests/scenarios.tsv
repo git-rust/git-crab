@@ -59,7 +59,7 @@ compat.benchmark.coverage_audit	tests/compat/benchmark/coverage_audit.py	manual	
 compat.benchmark.test_coverage_audit	tests/compat/benchmark/test_coverage_audit.py	pr	20	benchmark-inventory	fixture	python	-	-
 compat.benchmark.case_links	tests/compat/benchmark/case_links.py	manual	1	benchmark-inventory	files	python	compat.benchmark.coverage_audit	<write|verify> --scope <lock-directory> --scope-receipt <digest> --selectors <index> --selector-receipt <digest> --evidence <reports> --source-sha <commit> --binary-sha256 <digest> --out <new-directory>
 compat.benchmark.test_case_links	tests/compat/benchmark/test_case_links.py	pr	27	benchmark-inventory	fixture	python	-	-
-compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	24	benchmark-inventory	fixture	python	-	-
+compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	26	benchmark-inventory	fixture	python	-	-
 compat.benchmark.test_source_owners	tests/compat/benchmark/test_source_owners.py	pr	9	benchmark-inventory	fixture	python	-	-
 compat.benchmark.ui	tests/compat/benchmark/ui.py	manual	1	benchmark-ui	files	ce-source,git,python	-	--scope <lock-directory> --ce-source <checkout> --out <new-directory>
 compat.benchmark.ui_browser	tests/compat/benchmark/ui_browser.py	helper	0	benchmark-ui	temp	browser,local	compat.benchmark.ui	-
