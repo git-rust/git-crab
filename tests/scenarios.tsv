@@ -55,7 +55,7 @@ compat.benchmark.test_journey_scope	tests/compat/benchmark/test_journey_scope.py
 compat.benchmark.journey_keyboard	tests/compat/benchmark/journey_keyboard.py	helper	0	benchmark-ui	fixture	python	compat.benchmark.journey_keyboard_local	-
 compat.benchmark.journey_keyboard_probe	tests/compat/benchmark/journey_keyboard_probe.py	helper	0	benchmark-ui	temp	browser,local	compat.benchmark.journey_keyboard_local	-
 compat.benchmark.journey_keyboard_local	tests/compat/benchmark/journey_keyboard_local.py	manual	1	benchmark-ui	temp	browser,local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
-compat.benchmark.test_journey_keyboard	tests/compat/benchmark/test_journey_keyboard.py	pr	9	benchmark-ui	fixture	python	-	-
+compat.benchmark.test_journey_keyboard	tests/compat/benchmark/test_journey_keyboard.py	pr	10	benchmark-ui	fixture	python	-	-
 compat.benchmark.test_scoring	tests/compat/benchmark/test_scoring.py	pr	17	benchmark-scoring	fixture	python	-	-
 compat.cancel_jobs	tests/compat/cancel_jobs.py	manual	1	cancel-jobs	runner	local,runner	-	-
 compat.benchmark.ingest	tests/compat/benchmark/ingest.py	manual	1	benchmark-evidence	files	python	-	--scope <lock-directory> --run <run.json> --profile <profile.json> --out <new-directory> <shard.json>

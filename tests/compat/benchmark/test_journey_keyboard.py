@@ -25,6 +25,8 @@ def step(key):
         row.update(dom_reference=True, ssr_reference=True, focused=True, in_view=True)
         if action == "mr":
             row.update(tabs=3, enter=True)
+        else:
+            row.update(history_advanced=True, history_restored=True)
     else:
         row.update(active_status=200, active_target=True)
     return row
@@ -103,6 +105,14 @@ class Navigation(unittest.TestCase):
     def test_one_unexpected_page_error_cannot_pass(self):
         self.steps[1]["errors"] = 1
         self.assertEqual(nav.assess(self.steps, self.decoy)["observed"], 15)
+
+    def test_history_can_return_without_a_new_document(self):
+        row = self.steps[3] | dict(status=None)
+        self.assertEqual(nav.differences(row), [])
+        for key in ("history_advanced", "history_restored", "route", "dom_reference"):
+            self.assertIn(key, nav.differences(row | {key: False}))
+        with self.assertRaises(ValueError):
+            nav.differences(self.steps[2] | {"status": None})
 
     def test_api_identifies_all_three_dimensions(self):
         target = dict(id=183, iid=2, project_id=4)

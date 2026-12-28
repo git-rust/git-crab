@@ -71,6 +71,47 @@ def actual(ctx, page, cfg):
     return dict(active_status=res.status, active_target=nav.same_item(item, cfg["issue"]))
 
 
+def history(ctx, page, cfg, link, start, errors):
+    before = page.evaluate("navigation.currentEntry.index")
+    response = page.go_back(wait_until="load", timeout=45000)
+    target = cfg["base"] + cfg["path"]["mr"]
+    if page.url == target:
+        page.get_by_test_id("description-content").first.wait_for()
+    info = page.evaluate(
+        """([mr,issue])=>({
+          index:navigation.currentEntry.index,
+          entries:navigation.entries().map(e=>e.url===mr?'mr':e.url===issue?'issue':'other'),
+          asset:document.body.dataset.page,
+          scripts:document.scripts.length,
+          anchors:[...document.querySelectorAll('main a[href]')].map(a=>[a.href,a.textContent])
+       })""",
+        [target, cfg["base"] + cfg["path"]["issue"]],
+    )
+    status, identity = web.api(ctx, cfg, "mr", True)
+    content = page.locator("main").inner_text() if page.locator("main").count() else ""
+    visible = link.count() == 1 and link.is_visible()
+    title = web.q.title_link(info["anchors"], target, cfg["title"])
+    return dict(
+        status=None if response is None else response.status,
+        api=status,
+        authorized=True,
+        route=page.url == target,
+        history_advanced=before > start,
+        history_restored=info["index"] == start,
+        history=[start, before, info["index"]],
+        entries=info["entries"],
+        errors=len(errors),
+        asset=info["asset"] == cfg["pages"]["mr"] and info["scripts"] > 0,
+        content=cfg["title"] in content and cfg["username"] in content and "Merged" in content,
+        dom_reference=visible
+        and web.q.reference([link.evaluate("a=>a.href")], cfg["base"], cfg["path"]["issue"]),
+        identity=identity and title,
+        rest_identity=identity,
+        title_link=title,
+        **(focus_state(link) if visible else dict(focused=False, in_view=False)),
+    )
+
+
 def inspect(ctx, cfg, actor, size, rows):
     base = cfg["base"]
     ui.capture.authenticate(ctx, dict(base=base, **cfg["credentials"][actor]))
@@ -82,7 +123,7 @@ def inspect(ctx, cfg, actor, size, rows):
     page.on("pageerror", lambda _error: errors.append(1))
 
     def observe(response, action):
-        key = "mr" if action in ("mr", "back") else "issue"
+        key = "mr" if action == "mr" else "issue"
         if response is None:
             raise NavigationError("missing_document_response")
         row = web.snapshot(page, response, cfg, key, True, web.api(ctx, cfg, key, True), errors)
@@ -98,13 +139,13 @@ def inspect(ctx, cfg, actor, size, rows):
         link = page.get_by_test_id("description-content").get_by_role(
             "link", name=cfg["ref"], exact=True
         )
+        start = page.evaluate("navigation.currentEntry.index")
         response = navigate(page, link, first, cfg)
         rows.extend([first, observe(response, "enter")])
         rows.append(observe(page.reload(wait_until="load", timeout=45000), "reload"))
-        back = observe(page.go_back(wait_until="load", timeout=45000), "back")
-        if link.count() != 1:
-            raise NavigationError("missing_return_reference")
-        back.update(focus_state(link))
+        back = history(ctx, page, cfg, link, start, errors)
+        back.update(selector=f"{cfg['step']}.{actor}.back", role=actor, viewport=size)
+        errors.clear()
         rows.append(back)
         if cfg["step"] == "reloaded" and actor == "developer":
             # A separate, genuine work item returns HTTP 200 on both channels.

@@ -41,19 +41,43 @@ def differences(row):
         row["role"] == actor
         and row["viewport"] == dict(PLAN[stage])[actor]
         and row["authorized"] is True
-        and type(row["status"]) is type(row["api"]) is int,
+        and type(row["api"]) is int
+        and (type(row["status"]) is int or (action == "back" and row["status"] is None)),
         "changed keyboard client",
     )
+    if action == "back":
+        # A same-document traversal may have no network response. Require actual
+        # restored history, screen, session and identity rather than invent a 200.
+        checks = {
+            "focused",
+            "in_view",
+            "history_advanced",
+            "history_restored",
+            "identity",
+            "rest_identity",
+            "content",
+            "route",
+            "dom_reference",
+            "title_link",
+            "asset",
+        }
+        issues = [key for key in checks if row[key] is not True]
+        if row["api"] != 200:
+            issues.append("api")
+        if row["status"] not in (None, 200):
+            issues.append("status")
+        if row["errors"] != 0:
+            issues.append("errors")
+        return sorted(issues)
     issues = ui.differences(row)
     checks = {"title_link", "rest_identity"}
-    if action in ("mr", "back"):
+    if action == "mr":
         checks.update({"focused", "in_view"})
         for key in ("dom_reference", "ssr_reference"):
             ledger.require(type(row[key]) is bool, "missing MR evidence")
-        if action == "mr":
-            checks.add("enter")
-            if type(row["tabs"]) is not int or not 1 <= row["tabs"] <= TAB_LIMIT:
-                issues.append("tabs")
+        checks.add("enter")
+        if type(row["tabs"]) is not int or not 1 <= row["tabs"] <= TAB_LIMIT:
+            issues.append("tabs")
     else:
         checks.add("active_target")
         if type(row["active_status"]) is not int or row["active_status"] != 200:
