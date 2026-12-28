@@ -35,6 +35,11 @@ def read_json(raw):
     return json.loads(raw, object_pairs_hook=c.unique)
 
 
+def sample_json(row):
+    # Keep integer identifiers and counters distinct from floats and booleans.
+    return json.dumps(row, sort_keys=True, allow_nan=False)
+
+
 def limits(lines):
     cpu, memory, cpus = lines
     c.require(re.fullmatch(r'(?:[1-9]\d*|max) [1-9]\d*', cpu)
@@ -107,7 +112,7 @@ class Window:
             blocked = c.number(sample['blocked'], integer=True)
             # The read-only observer is active and cannot be waiting for another client here.
             c.require(blocked < active <= maximum and previous['max_connections'] == maximum
-                      and previous['epoch'] == epoch, 'database changed')
+                      and sample_json(previous['epoch']) == sample_json(epoch), 'database changed')
             for key in ('temp_bytes', 'deadlocks'):
                 delta = c.number(sample[key], integer=True) - previous[key]
                 c.require(delta >= 0, 'database counter reset')
@@ -288,10 +293,6 @@ def live(name, result):
 
 
 def collect(lab, record):
-    def sample_json(row):
-        # Python equality would accept false or 0.0 for an integer offset of zero.
-        return json.dumps(row, sort_keys=True, allow_nan=False)
-
     raw = (lab / 'b/results/final.json').read_bytes()
     data = read_json(raw)
     env = data['environment']

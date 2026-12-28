@@ -12,7 +12,8 @@ FBASE=$(dirname "$0")
 source_sql() {
     case $2 in
         'SELECT count(*) FROM reviews'|'SELECT count(*) FROM review_comments')
-            echo 1 ;;
+            echo 1
+            if [[ ${FAIL_COUNT:-} == "${2##* }" ]]; then return 3; fi ;;
         *'FROM reviews r JOIN review_comments n'*)
             jq -cn --argjson remove "$REMOVE" --argjson squash "$SQUASH" --arg sql "$2" '
               {uuid:"synthetic",author:"developer",id:"synthetic",iid:1,
@@ -52,6 +53,14 @@ reject_change() {
         cmp "$root/mapping" "$root/review-map"
     done
 }
+# A failed SQL read can still print the expected count. Stop before writing to the target.
+for table in reviews review_comments; do
+    if FAIL_COUNT=$table REMOVE=false SQUASH=false bash "$root/reviews.sh" >/dev/null; then
+        echo "Accepted a failed $table count" >&2
+        exit 1
+    fi
+    [[ ! -e $root/stored && ! -e $root/review-map && ! -e $root/estimate-actions ]]
+done
 for REMOVE in true false; do
     for SQUASH in true false; do
         export REMOVE SQUASH
