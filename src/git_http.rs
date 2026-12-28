@@ -293,7 +293,32 @@ async fn transfer(
         }
         (Service::Receive, None) => {
             let (actor, digest) = git_token(&app.db, req.headers(), true).await?;
-            let (id, granted) = authorize(&app.db, &actor, &owner, name, Permission::Write).await?;
+            let (id, granted) =
+                match authorize(&app.db, &actor, &owner, name, Permission::Write).await {
+                    Err(error) if !wiki && error.0 == StatusCode::NOT_FOUND => {
+                        // A nonmember may already be able to clone this public repository.
+                        // Refine only the denial. Never use readability to authorize a push.
+                        let readable: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM forge_visible_projects($1)
+                         WHERE id=forge_project_for_route($2,$3) AND visibility='public'
+                         AND forge_repository_code_readable(id,$1))",
+                        )
+                        .bind(&actor)
+                        .bind(&owner)
+                        .bind(name)
+                        .fetch_one(&app.db)
+                        .await
+                        .map_err(internal)?;
+                        if readable {
+                            return Err(WebError(
+                                StatusCode::FORBIDDEN,
+                                "You are not allowed to push code to this project.",
+                            ));
+                        }
+                        return Err(error);
+                    }
+                    result => result?,
+                };
             let mut command = if wiki {
                 if discovery {
                     crate::v4::wiki::git_read(&app, id, &actor).await?;
