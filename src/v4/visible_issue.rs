@@ -14,6 +14,17 @@ pub(super) struct Visible {
     pub(super) linkable: bool,
 }
 impl Visible {
+    pub(super) fn group_json(&self, app: &App, group_path: &str) -> Value {
+        let mut body = self.json(app);
+        let prefix = match self.project_path.rsplit_once('/') {
+            Some((namespace, slug)) if namespace == group_path => slug,
+            _ => self.project_path.as_str(),
+        };
+        body["references"]["relative"] = Value::String(format!("{prefix}#{}", self.issue.iid));
+        body["_links"] = self.issue.links(app, self.api_id);
+        body
+    }
+
     pub(super) fn json(&self, app: &App) -> Value {
         self.issue.json_at(
             app,

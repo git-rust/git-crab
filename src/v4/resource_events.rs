@@ -70,6 +70,9 @@ impl Assignments {
                 "coalesce((SELECT CASE action WHEN 'reopened' THEN 'opened' ELSE action END FROM resource_events WHERE review_id=$1 AND kind='state' ORDER BY id DESC LIMIT 1),'opened')"
             }
         };
+        // Replacing an issue milestone records only the new assignment.
+        // Clearing it still records the previous milestone as removed.
+        let record_removal = matches!(kind, Kind::Review) || after.milestone.is_none();
         let prefix = kind.prefix();
         sqlx::query(&format!(
             "INSERT INTO resource_events({prefix}_id,author,kind,action,label_id,milestone_id,milestone_state)
@@ -81,9 +84,10 @@ impl Assignments {
              UNION ALL
              SELECT $1,$2,'milestone',changes.action,NULL,m.id,{state}
              FROM (VALUES ('remove',$5::bigint),('add',$6::bigint)) changes(action,id)
-             JOIN project_milestones m ON m.id=changes.id WHERE $5 IS DISTINCT FROM $6"
+             JOIN project_milestones m ON m.id=changes.id
+             WHERE $5 IS DISTINCT FROM $6 AND (changes.action='add' OR $7)"
         )).bind(after.id).bind(actor).bind(self.labels).bind(after.labels).bind(self.milestone).bind(after.milestone)
-            .execute(db).await.map_err(internal)?;
+            .bind(record_removal).execute(db).await.map_err(internal)?;
         Ok(())
     }
 }
@@ -210,7 +214,12 @@ async fn read(
         .map_err(internal)?
         .ok_or_else(missing)?,
     };
-    let filter = format!("e.{}_id=$1 AND e.kind=$2", feed.0.prefix());
+    let mut filter = format!("e.{}_id=$1 AND e.kind=$2", feed.0.prefix());
+    // Deleting a milestone clears its foreign key. Exclude these events
+    // from both the page and its count without erasing stored history.
+    if feed.1 == "milestone" {
+        filter.push_str(" AND e.milestone_id IS NOT NULL");
+    }
     let rows=sqlx::query_as::<_,Event>(&format!(
         "SELECT e.id,e.author,a.api_id AS user_id,e.created_at,e.action,e.milestone_state,
          CASE WHEN l.id IS NOT NULL THEN jsonb_build_object('id',l.id,'name',l.name,'color',l.color,

@@ -3,7 +3,7 @@ use crate::{
     App,
     access::{WebError, WebResult, internal, missing},
     sessions::registration,
-    v4::{bad_request, optional_boolean},
+    v4::{bad_request, optional_boolean, present},
 };
 use axum::{
     Extension, Json, Router,
@@ -101,6 +101,8 @@ pub(super) struct Changes {
     keep_latest_artifact: Option<bool>,
     default_artifacts_expire_in: Option<String>,
     default_projects_limit: Option<i32>,
+    #[serde(default, deserialize_with = "present")]
+    default_syntax_highlighting_theme: Option<Option<Value>>,
     minimum_password_length: Option<i32>,
     deletion_adjourned_period: Option<i32>,
     #[serde(default, deserialize_with = "optional_boolean")]
@@ -138,6 +140,25 @@ pub(super) async fn change(
             json!(["must be greater than or equal to 0"]),
         );
     }
+    // CE accepts numeric form values and rejects an explicit null.
+    let theme = changes.default_syntax_highlighting_theme.and_then(|raw| {
+        let id = match raw {
+            Some(Value::String(s)) => s.parse::<i32>().ok(),
+            Some(value) => value.as_i64().and_then(|v| i32::try_from(v).ok()),
+            None => None,
+        };
+        if !matches!(id, Some(1..=7)) {
+            let mut messages = Vec::new();
+            match id {
+                None => messages.push("is not a number"),
+                Some(..=0) => messages.push("must be greater than 0"),
+                _ => {}
+            }
+            messages.push("must be a valid syntax highlighting theme ID");
+            errors.insert("default_syntax_highlighting_theme".into(), json!(messages));
+        }
+        id
+    });
     for (field, v, min, max) in [
         (
             "minimum_password_length",
@@ -189,7 +210,8 @@ pub(super) async fn change(
        deletion_adjourned_period=coalesce($3,deletion_adjourned_period),
        signup_enabled=coalesce($4,signup_enabled),
        can_create_group=coalesce($5,can_create_group),
-       top_level_group_creation_enabled=coalesce($6,top_level_group_creation_enabled)",
+       top_level_group_creation_enabled=coalesce($6,top_level_group_creation_enabled),
+       default_syntax_highlighting_theme=coalesce($7,default_syntax_highlighting_theme)",
     )
     .bind(changes.default_projects_limit)
     .bind(changes.minimum_password_length)
@@ -197,6 +219,7 @@ pub(super) async fn change(
     .bind(changes.signup_enabled)
     .bind(changes.can_create_group)
     .bind(changes.top_level_group_creation_enabled)
+    .bind(theme)
     .execute(&mut *conn)
     .await
     .map_err(internal)?;

@@ -956,7 +956,13 @@ pub(super) async fn edit(
     if let Some(value) = input.description.take() {
         input.options.set_description(value);
     }
+    let close_flag = if matches!(input.state_event, Some(reviews::StateEvent::Close)) {
+        input.options.take_remove_source_branch()
+    } else {
+        None
+    };
     let ((project, repo), edit_digest) = if input.target_branch.is_some()
+        || close_flag.is_some()
         || input.metadata.requested()
         || input.milestone_id.is_some()
     {
@@ -980,8 +986,15 @@ pub(super) async fn edit(
         || input.options.requested()
         || input.target_branch.is_some();
     match (input.state_event, attributes) {
-        (Some(state_event), false) => {
-            reviews::edit_for(&app, &repo, row.id, reviews::Edit { state_event })
+        (Some(state_event), false)
+            if close_flag.is_none()
+                || (row.native_opened && !row.historical && row.source_api_id.is_none()) =>
+        {
+            let change = reviews::Edit {
+                state_event,
+                close_preference: close_flag.zip(edit_digest),
+            };
+            reviews::edit_for(&app, &repo, row.id, change)
                 .await
                 .map_err(|error| match error {
                     WebError(StatusCode::CONFLICT, reviews::REOPEN_MISSING_BRANCH) => {
@@ -1269,6 +1282,8 @@ pub(super) async fn merge(
 pub(super) struct List {
     #[serde(skip)]
     project_iids: Option<Vec<i64>>,
+    #[serde(skip)]
+    excluded_reviewer_id: Option<i64>,
     view: Option<String>,
     pub(super) scope: Option<String>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
@@ -1540,6 +1555,11 @@ pub(super) async fn list(
                     .split_terminator(',')
                     .map(|value| value.trim().parse::<i64>().unwrap_or_default()),
             );
+        } else if key == "not[reviewer_id]" {
+            let Ok(id) = values.trim().parse::<i64>() else {
+                return Ok(super::parameter_error("not[reviewer_id] is invalid").into_response());
+            };
+            q.excluded_reviewer_id = Some(id);
         }
     }
     q.project_iids = (!iids.is_empty()).then_some(iids);
@@ -1785,11 +1805,30 @@ async fn list_across(
     for (project, repo) in &repos {
         if let Some(project_rows) = grouped.remove(&project.id) {
             let bodies = list_items(app, project, repo, &project_rows, &states, group).await?;
+            // Only hydrate native closures on this page, in one Git batch per repository.
+            let mut closed = HashMap::new();
+            if !simple {
+                let mut markers = String::new();
+                for row in &project_rows {
+                    if row.native_opened
+                        && !row.historical
+                        && states.get(&row.id).copied() == Some("closed")
+                    {
+                        markers.push_str(&format!("refs/forge/closed/{}\n", row.id));
+                    }
+                }
+                read_closure_markers(repo, markers.as_bytes(), &mut closed).await?;
+            }
             items.extend(
                 project_rows
                     .into_iter()
                     .zip(bodies)
-                    .map(|(row, value)| (row.id, value)),
+                    .map(|(row, mut value)| {
+                        if let Some(time) = closed.get(&row.id) {
+                            value["closed_at"] = json!(time);
+                        }
+                        (row.id, value)
+                    }),
             );
         }
     }
@@ -1827,6 +1866,14 @@ async fn closure_times(repo: &Repo, times: &mut HashMap<Uuid, DateTime<Utc>>) ->
             LIST_LIMIT,
         )
         .await?;
+    read_closure_markers(repo, &refs, times).await
+}
+
+async fn read_closure_markers(
+    repo: &Repo,
+    refs: &[u8],
+    times: &mut HashMap<Uuid, DateTime<Utc>>,
+) -> WebResult<()> {
     if refs.is_empty() {
         return Ok(());
     }
@@ -1835,14 +1882,14 @@ async fn closure_times(repo: &Repo, times: &mut HashMap<Uuid, DateTime<Utc>>) ->
             crate::projects::git(),
             &["cat-file", "--batch=%(objecttype) %(objectsize)"],
             LIST_LIMIT,
-            super::refs::write::input(&refs)?,
+            super::refs::write::input(refs)?,
         )
         .await?;
     if !status.success() {
         return Err(internal("Cannot read merge request closure dates"));
     }
     let mut rest = data.as_slice();
-    for reference in std::str::from_utf8(&refs).map_err(internal)?.lines() {
+    for reference in std::str::from_utf8(refs).map_err(internal)?.lines() {
         let Some(end) = rest.iter().position(|&b| b == b'\n') else {
             return Err(internal("Missing closure marker header"));
         };
@@ -1962,6 +2009,8 @@ pub(super) async fn load_list(
         AND ($22::timestamptz IS NULL OR r.created_at >= $22)
         AND ($25::uuid[] IS NULL OR r.id=ANY($25))
         AND ($26::bigint[] IS NULL OR r.iid=ANY($26))
+        AND ($27::bigint IS NULL OR (reviewer_user.api_id IS DISTINCT FROM $27
+            AND EXISTS(SELECT FROM accounts WHERE api_id=$27)))
         AND ($23::text IS NULL OR EXISTS(
             SELECT 1 FROM review_awards a WHERE a.review_id=r.api_id AND a.username=$24 AND a.name=$23
         ))");
@@ -1996,6 +2045,7 @@ pub(super) async fn load_list(
         .bind(actor)
         .bind(&q.graphql.matching_reviews)
         .bind(&q.project_iids)
+        .bind(q.excluded_reviewer_id)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
@@ -2025,7 +2075,7 @@ pub(super) async fn load_list(
         Some("merged_at") => {
             "coalesce(h.merged_at,(SELECT created_at FROM review_activity WHERE review_id=r.id AND action='accepted'))"
         }
-        Some("closed_at") => "coalesce(h.closed_at,($29::jsonb->>r.id::text)::timestamptz)",
+        Some("closed_at") => "coalesce(h.closed_at,($30::jsonb->>r.id::text)::timestamptz)",
         Some("popularity") => {
             "(SELECT count(*) FROM review_awards WHERE review_id=r.api_id AND name='thumbsup')"
         }
@@ -2038,7 +2088,7 @@ pub(super) async fn load_list(
         _ => "r.iid",
     };
     let sql = format!(
-        "SELECT {COLUMNS} {FROM} {filter} ORDER BY {order} {direction} NULLS LAST, r.iid {direction}, r.id {direction} LIMIT $27 OFFSET $28"
+        "SELECT {COLUMNS} {FROM} {filter} ORDER BY {order} {direction} NULLS LAST, r.iid {direction}, r.id {direction} LIMIT $28 OFFSET $29"
     );
     let mut query = sqlx::query_as(&sql)
         .bind(&project_ids)
@@ -2067,6 +2117,7 @@ pub(super) async fn load_list(
         .bind(actor)
         .bind(&q.graphql.matching_reviews)
         .bind(&q.project_iids)
+        .bind(q.excluded_reviewer_id)
         .bind(limit)
         .bind(offset);
     if q.order_by.as_deref() == Some("closed_at") {

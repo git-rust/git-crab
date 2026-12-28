@@ -46,6 +46,71 @@ fn comment(api: Api<'_>, page: &Value) -> Value {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn wiki_page_rejects_both_container_ids_before_slug_lookup() {
+    const VALID: &str = r#"query Single($project: ProjectID!, $group: NamespaceID!) {
+        currentUser { username }
+        namespaceOnly: wikiPage(namespaceId: $group) { id }
+        existing: wikiPage(projectId: $project, slug: "Home") { id }
+        nullable: wikiPage(projectId: $project, namespaceId: null, slug: "Home") { id }
+        noContainer: wikiPage(slug: "Home") { id }
+        noSlug: wikiPage(projectId: $project) { id }
+        noProject: wikiPage(projectId: null, namespaceId: $group) { id }
+        absent: wikiPage(projectId: $project, slug: "Absent") { id }
+    }"#;
+    const BOTH: &str = r#"query Both($project: ProjectID!, $group: NamespaceID!, $slug: String) {
+        currentUser { username }
+        wikiPage(projectId: $project, namespaceId: $group, slug: $slug) { id }
+    }"#;
+    wiki(|owner, _, project| {
+        let group = owner.post(
+            "/api/v4/groups",
+            json!({"name":"Manual team","path":"manual-team","visibility":"private"}),
+        );
+        let page = owner.post(
+            &format!("/api/v4/projects/{}/wikis", project["id"]),
+            json!({"title":"Home","content":"Text"}),
+        );
+        let id = format!("gid://gitlab/WikiPage::Meta/{}", page["wiki_page_meta_id"]);
+        let mut variables = json!({
+            "project": format!("gid://gitlab/Project/{}", project["id"]),
+            "group": format!("gid://gitlab/Group/{}", group["id"])
+        });
+        let expected = json!({
+            "currentUser":{"username":"owner"}, "namespaceOnly":null,
+            "existing":{"id":id}, "nullable":{"id":id}, "noContainer":null,
+            "noSlug":null, "noProject":null, "absent":null
+        });
+        assert_eq!(graphql(owner, VALID, variables.clone()), expected);
+        for slug in [None, Some("Home")] {
+            if let Some(slug) = slug {
+                variables["slug"] = json!(slug);
+            }
+            let response: Value = serde_json::from_str(&owner.expect(
+                "POST",
+                "/api/graphql",
+                Some(json!({"query":BOTH,"variables":variables})),
+                200,
+            ))
+            .unwrap();
+            let errors = response["errors"]
+                .as_array()
+                .expect("conflicting containers");
+            assert_eq!(errors.len(), 1);
+            assert_eq!(
+                errors[0]["message"],
+                "Only one of `namespace_id` or `project_id` are allowed."
+            );
+            assert_eq!(errors[0]["path"], json!(["wikiPage"]));
+            assert_eq!(
+                response["data"],
+                json!({"currentUser":{"username":"owner"},"wikiPage":null})
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn rest_wiki_notes_share_threads_and_permissions_with_graphql() {
     wiki(|owner, member, project| {
         let p = format!("/api/v4/projects/{}", project["id"]);

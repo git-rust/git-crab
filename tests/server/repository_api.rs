@@ -211,9 +211,42 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
         get(&base, next_page(&base, &headers), &reader)[0]["name"],
         first[0]["name"]
     );
+    for page in ["1", "2"] {
+        let path = format!("{repo}/commits?ref_name=topic&path=README.md&per_page=1&page={page}");
+        let (status, headers, body) =
+            request_with_headers(&base, &path, &reader_auth, &headers_file);
+        assert_eq!(status, 200);
+        let commits: Value = serde_json::from_str(&body).unwrap();
+        if page == "1" {
+            assert_eq!(commits[0]["id"], head);
+        } else {
+            assert_eq!(commits, json!([]));
+        }
+        assert_eq!(header_value(&headers, "X-Page"), Some(page));
+        assert_eq!(header_value(&headers, "X-Per-Page"), Some("1"));
+        assert_eq!(header_value(&headers, "X-Total"), None);
+        assert_eq!(header_value(&headers, "X-Total-Pages"), None);
+        assert!(
+            !header_value(&headers, "Link")
+                .unwrap_or_default()
+                .contains("rel=\"last\"")
+        );
+    }
     let main = get(&base, &format!("{repo}/branches/main"), &reader);
     assert_eq!(main["default"], true);
     assert_eq!(main["merged"], false);
+    let merge_base = format!("{repo}/merge_base?refs%5B%5D=main");
+    assert_eq!(
+        get(&base, &format!("{merge_base}&refs%5B%5D=topic"), &reader)["id"],
+        head
+    );
+    assert_eq!(request(&base, &merge_base, &outsider_auth).0, 404);
+    let (status, body) = request(&base, &merge_base, &reader_auth);
+    assert_eq!(status, 400);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["message"],
+        "Provide at least 2 refs"
+    );
     for (name, target, message) in [
         ("v1", &annotated, json!("Release")),
         ("light", &head, json!("")),
@@ -243,6 +276,24 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
     assert_eq!(ordered[0]["message"], "");
     assert_eq!(ordered[1]["message"], "Release");
 
+    for (query, expected) in [
+        (
+            "refs%5B%5D=main&refs%5B%5D=missing",
+            "Could not find ref: missing",
+        ),
+        (
+            "refs%5B%5D=first-missing&refs%5B%5D=main&refs%5B%5D=second-missing",
+            "Could not find refs: first-missing, second-missing",
+        ),
+    ] {
+        let path = format!("{repo}/merge_base?{query}");
+        let (status, body) = request(&base, &path, &reader_auth);
+        assert_eq!(status, 400);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["message"],
+            expected
+        );
+    }
     for reference in ["main", "v1", "qa/topic", &head] {
         let query = form_urlencoded::Serializer::new(String::new())
             .append_pair("ref", reference)
@@ -281,6 +332,19 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
         &project,
         &info,
         [&owner, &reader, &outsider],
+    );
+    let blame = format!("{repo}/files/README.md/blame?ref=main");
+    let range = |start| format!("{blame}&range%5Bstart%5D={start}&range%5Bend%5D=1");
+    assert_eq!(
+        get(&base, &range(1), &reader)[0]["lines"],
+        json!(["hello from Rust"])
+    );
+    assert_eq!(request(&base, &range(2), &outsider_auth).0, 404);
+    let (status, body) = request(&base, &range(2), &reader_auth);
+    assert_eq!(status, 400);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["message"],
+        "range[start] must be less than or equal to range[end]"
     );
     for path in ["README.md", "docs/тест #1.txt", "sample.bin"] {
         let encoded = form_urlencoded::byte_serialize(path.as_bytes())
@@ -344,17 +408,25 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
             .git(&work)
             .args(["push", "origin", "--delete", "qa/topic", "light"]),
     );
-    check_canonical_repository_reads(&base, &work, &headers_file, &head, &owner, &outsider);
+    check_canonical_repository_reads(
+        &base,
+        &repo,
+        &work,
+        &headers_file,
+        &head,
+        [&owner, &reader, &outsider],
+    );
 }
 
 fn check_canonical_repository_reads(
     base: &str,
+    repo: &str,
     work: &Path,
     headers_file: &Path,
     initial: &str,
-    owner: &GitAccount,
-    outsider: &GitAccount,
+    accounts: [&GitAccount; 3],
 ) {
+    let [owner, reader, outsider] = accounts;
     const REF: &str = "unUsually/topic#1";
     const ENCODED_REF: &str = "unUsually/topic%231";
     const FILE: &str = "line #1 <note>.txt";
@@ -391,6 +463,27 @@ fn check_canonical_repository_reads(
 
     let branch = format!("refs/heads/{REF}");
     git(&["push", "origin", "main", &branch]);
+    let history =
+        format!("{repo}/commits?ref_name={ENCODED_REF}&path=docs%2F{ENCODED_FILE}&per_page=1");
+    for viewer in [owner, reader] {
+        for (page, expected) in [("1", &tip), ("2", &old)] {
+            let path = format!("{history}&page={page}");
+            let (status, headers, body) =
+                request_with_headers(base, &path, &["--header", &viewer.private], headers_file);
+            assert_eq!(status, 200, "{path}");
+            let commits: Vec<Value> =
+                serde_json::from_str(&body).expect("commit history should return a JSON array");
+            assert_eq!(commits.len(), 1, "{path}");
+            assert_eq!(commits[0]["id"], expected.as_str(), "{path}");
+            assert_eq!(header_value(&headers, "X-Page"), Some(page));
+            assert_eq!(header_value(&headers, "X-Per-Page"), Some("1"));
+            assert_eq!(header_value(&headers, "X-Total"), None);
+            assert_eq!(header_value(&headers, "X-Total-Pages"), None);
+            let links = header_value(&headers, "Link")
+                .expect("a commit page should include the Link header");
+            assert!(!links.contains("rel=\"last\""));
+        }
+    }
     let file_tail = format!("{ENCODED_REF}/docs/{ENCODED_FILE}?ref_type=heads");
     let private = "/alice/demo/-";
     let owner_auth = ["--header", owner.basic.as_str()];
