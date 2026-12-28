@@ -460,6 +460,19 @@ fn strict_audit_requires_an_explained_copy_of_the_source() {
     let check = &report["reconciliation"];
     assert_eq!(check["passed"], false);
     assert_eq!(check["relations"]["merge_requests"]["source"], "unreadable");
+    assert_eq!(check["relations"]["merge_requests"]["records"], 0);
+    assert_eq!(check["relations"]["merge_requests"]["outcomes"], json!({}));
+    let reasons: Vec<_> = check["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["problem"] == "source_unreadable" && p.get("reason").is_some())
+        .collect();
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(reasons[0]["relation"], "merge_requests");
+    assert_eq!(reasons[0]["reason"], "unmapped_user");
+    let stderr = String::from_utf8_lossy(&audit.stderr);
+    assert!(!stderr.contains("Proposal") && !stderr.contains(&unknown.to_string()));
     assert_eq!(
         fs::metadata(&details).unwrap().permissions().mode() & 0o777,
         0o600

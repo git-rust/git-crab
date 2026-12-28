@@ -43,15 +43,27 @@ struct Variable {
 #[serde(untagged)]
 pub(super) enum Entry {
     Parsed(Snapshot),
-    // Only the typed snapshot is eligible for import. Retain the source
-    // link for diagnostics when an individual variable cannot be decoded.
+    // Only the typed snapshot is eligible for import. A diagnostic link
+    // still requires both IDs even if the project or SHA is unreadable.
     Incomplete {
         partition_id: i64,
         pipeline_id: i64,
+        #[serde(default, deserialize_with = "diagnostic_field")]
         project_id: Option<i64>,
+        #[serde(default, deserialize_with = "diagnostic_field")]
         sha: Option<String>,
     },
     Invalid(serde::de::IgnoredAny),
+}
+
+fn diagnostic_field<'de, D, T>(input: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    // The untagged Entry already buffered the field. Keep other readable
+    // diagnostics even when this field has an unexpected type.
+    Ok(T::deserialize(input).ok())
 }
 
 pub(super) fn read(path: &Path) -> Result<Vec<Entry>> {

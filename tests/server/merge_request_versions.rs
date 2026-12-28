@@ -583,14 +583,43 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             .arg("--dry-run"),
     );
     assert_eq!(get(&external_versions), local);
-    checked(import(&external).arg("--external-diffs").arg(&path));
-    checked(import(&external).arg("--external-diffs").arg(&path));
+    let import_versions = |target: &Postgres, storage: &std::path::Path, count: usize| {
+        let replay = || {
+            let mut cmd = import_to(target, storage, &external);
+            cmd.arg("--external-diffs").arg(&path);
+            cmd
+        };
+        if count == 0 {
+            // A matching receipt for the latest version cannot excuse a stale earlier blob.
+            let prior = dir.join("prior.bin");
+            fs::write(&prior, text.replace("during", "edited")).unwrap();
+            let bad = replay().output().unwrap();
+            assert!(!bad.status.success());
+            assert!(
+                String::from_utf8_lossy(&bad.stderr)
+                    .contains("external diff blob checksum mismatch")
+            );
+            fs::write(prior, text).unwrap();
+        }
+        let output = checked(&mut replay());
+        let expected = format!("{count} external diff versions imported");
+        let output = std::str::from_utf8(&output).unwrap();
+        assert!(output.lines().any(|line| line == expected));
+    };
+    import_versions(&db, &repos, 2);
+    let before_replay = get(&external_versions);
+    assert_eq!(before_replay.as_array().unwrap().len(), 3);
     let prior_detail = format!("{external_versions}/98");
     let external_detail = format!("{external_versions}/99");
     let prior_version = get(&prior_detail);
     assert_eq!(prior_version["diffs"], earlier["diffs"]);
     let other = get(&external_detail);
     assert_eq!(other["diffs"], initial["diffs"]);
+    let prior_unified = format!("{prior_detail}?unidiff=true");
+    let latest_unified = format!("{external_detail}?unidiff=true");
+    let mut unified = first["files"].clone();
+    unified[0]["diff"] = json!(format!("--- a/file.bin\n+++ b/file.bin\n{text}"));
+    import_versions(&db, &repos, 0);
     audit(&row, Some((&external, &path)), None);
 
     // Keep both MRs and the latest external version. Only the older 62:98 is missing.
@@ -640,6 +669,8 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     reject_blob("open external diff blob");
     fs::write(dir.join("diff.bin"), diff.replace("file.bin", "fake.bin")).unwrap();
     reject_blob("checksum mismatch");
+    // Neither original blob is available during the restart or the first restored read.
+    fs::remove_file(dir.join("prior.bin")).unwrap();
 
     // Give the revision about to be replaced a live vote of its own.
     let advanced = pushed[0]["head_commit_sha"].as_str().unwrap();
@@ -678,6 +709,9 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             .any(|d| d["new_path"] == "next.txt")
     );
     let comments = format!("{review}/discussions/{thread}");
+    let note_list = format!("{comments}/notes");
+    let note_id = discussion["notes"][0]["id"].as_i64().unwrap();
+    let note_url = format!("{note_list}/{note_id}");
     let verify = |base: &str| {
         for actor in [&owner, &reviewer] {
             let api = Api::new(base, actor);
@@ -687,6 +721,10 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             assert_eq!(mr["sha"], rewritten);
             assert_eq!(mr["created_at"], opened);
             assert_eq!(api.get(&versions), after_force);
+            assert_eq!(api.get(&external_versions), before_replay);
+            // Only the text patch gains headers. The binary notice remains byte-identical.
+            assert_eq!(api.get(&prior_unified)["diffs"], unified);
+            assert_eq!(api.get(&latest_unified)["diffs"], version["files"]);
             let latest = api.get(&external_review);
             assert_eq!(latest["sha"], local_head["id"]);
             assert_eq!(latest["changes_count"], "2");
@@ -728,10 +766,14 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
                 assert_eq!(ids(&restored), ids(expected));
             }
             let notes = api.get(&comments);
+            assert_eq!(notes["id"], thread);
+            assert_eq!(notes["notes"].as_array().unwrap().len(), 1);
             assert_eq!(notes["resolvable"], true);
             assert_eq!(notes["resolved"], true);
             let note = &notes["notes"][0];
-            assert_eq!(note["id"], discussion["notes"][0]["id"]);
+            assert_eq!(api.get(&note_list), notes["notes"]);
+            assert_eq!(&api.get(&note_url), note);
+            assert_eq!(note["id"], note_id);
             assert_eq!(note["author"]["username"], "reviewer");
             assert_eq!(note["created_at"], opened);
             assert_eq!(note["body"], "First patch");
@@ -745,20 +787,27 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
             assert_eq!(current["user_has_approved"], false);
             check_graphql(api, false);
         }
+        let outside = Api::new(base, &outsider);
+        assert_eq!(outside.get("/api/v4/user")["username"], "outsider");
         for path in [
             &review,
             &comments,
+            &note_list,
+            &note_url,
             &votes,
             &current_votes,
             &versions,
             &first_detail,
             &detail,
             &superseded,
+            &external_review,
             &external_versions,
             &prior_detail,
             &external_detail,
+            &prior_unified,
+            &latest_unified,
         ] {
-            assert_eq!(Api::new(base, &outsider).send("GET", path, None).0, 404);
+            assert_eq!(outside.send("GET", path, None).0, 404);
         }
     };
     verify(&base);
@@ -801,15 +850,31 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     client.expect("POST", &withdraw, Some(json!({"sha":advanced})), 409);
     assert_eq!(client.get(&current_votes), fresh_vote);
     check_graphql(client, true);
+
+    // Replaying the CE export must preserve a local approval and its later withdrawal.
+    let replay_original = || {
+        checked(import_to(&restored, &fresh.join("repos"), &row).arg("--inline-diffs"));
+    };
+    replay_original();
+    assert_eq!(client.get(&current_votes), fresh_vote);
+    assert_eq!(client.get(&votes), approval);
+    check_graphql(Api::new(&base, &owner), true);
+
     let withdrawn = client.post(&withdraw, json!({"sha":rewritten}));
     assert_eq!(withdrawn["approved"], false);
     assert_eq!(withdrawn["approved_by"], json!([]));
     check_graphql(client, false);
     assert_eq!(client.get(&votes), approval);
 
+    replay_original();
+    assert_eq!(client.get(&current_votes), withdrawn);
+    fs::write(dir.join("diff.bin"), diff).unwrap();
+    fs::write(dir.join("prior.bin"), text).unwrap();
+    import_versions(&restored, &fresh.join("repos"), 0);
+    verify(&base);
+
     // The parent receipt excludes approvals. After deletion it cannot tell the
     // imported vote from one supplied for the first time in a later export.
-    fs::write(dir.join("diff.bin"), diff).unwrap();
     fs::write(&users, "1\towner\n2\treviewer\n3\toutsider\n").unwrap();
     let mut later = row.clone();
     later["approvals"] = json!([row["approvals"][0], {"user_id":3,"created_at":date}]);
@@ -851,6 +916,34 @@ fn preserves_imported_review_versions_after_target_update_push_and_retry() {
     client.expect("GET", &review, None, 404);
     client.expect("GET", &votes, None, 404);
     assert_eq!(outcomes(), json!({"absent":{"parent_review_deleted":2}}));
+
+    // MR 62 first receives its CE vote after the local push and cold restore.
+    // Replaying that backfill must leave the newer revision unapproved.
+    let local_sha = local_head["id"].as_str().unwrap();
+    assert_ne!(local_sha, head.as_str());
+    let history = format!("{external_review}/imported_approvals");
+    let current = format!("{external_review}/approvals?sha={local_sha}");
+    assert_eq!(client.get(&history), json!([]));
+    let vote_at = "2026-01-02T03:04:03.654321Z";
+    external["approvals"] = json!([{"user_id":2,"created_at":vote_at}]);
+    for _ in 0..2 {
+        checked(
+            import_to(&restored, &fresh.join("repos"), &external)
+                .arg("--external-diffs")
+                .arg(&path),
+        );
+        for reader in [Api::new(&base, &owner), client] {
+            let votes = reader.get(&history);
+            assert_eq!(votes.as_array().unwrap().len(), 1);
+            assert_eq!(votes[0]["user"]["id"], reviewer_id);
+            assert_eq!(votes[0]["approved_at"], vote_at);
+            let active = reader.get(&current);
+            assert_eq!(active["approved"], false);
+            assert_eq!(active["approved_by"], json!([]));
+            assert_eq!(active["user_has_approved"], false);
+        }
+    }
+    Api::new(&base, &outsider).expect("GET", &history, None, 404);
 }
 
 #[test]
