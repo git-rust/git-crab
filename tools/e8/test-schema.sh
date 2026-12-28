@@ -151,7 +151,8 @@ source_sql -c 'INSERT INTO wiki_edits TABLE held_edits'
 reject_snapshot 'a duplicate wiki edit' 'Cannot replay unexpected wiki page'
 source_sql -c 'TRUNCATE wiki_edits; INSERT INTO wiki_edits TABLE held_edits'
 for change in "title='Other'" "slug='guide'" "file_path='Other.md'" "slug='Other',file_path='Other.md',title='Other'" \
-    "format='asciidoc'" "content='Other'" "removed=true" "seq=seq+1" "project_id=(SELECT id FROM projects WHERE name='e7aabbccdd-ui')"; do
+    "format='asciidoc'" "content='Other'" "front_matter=jsonb_build_object('title','Other')" \
+    "removed=true" "seq=seq+1" "project_id=(SELECT id FROM projects WHERE name='e7aabbccdd-ui')"; do
     source_sql -c "UPDATE wiki_edits SET $change"
     reject_snapshot "wiki edit $change" 'Cannot replay unexpected wiki page'
     source_sql -c 'TRUNCATE wiki_edits; INSERT INTO wiki_edits TABLE held_edits'

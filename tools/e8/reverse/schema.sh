@@ -77,7 +77,7 @@ SELECT (SELECT count(*) FROM public.wiki_commits)=1
        SELECT FROM public.wiki_edits e JOIN public.wiki_commits c USING (seq,project_id)
        WHERE e.project_id=:'project'::uuid AND c.sha=:'head' AND e.file_path='Guide.md'
            AND e.slug='Guide' AND e.title='Guide' AND NOT e.removed
-           AND e.format='markdown' AND e.content='Review steps'
+           AND e.format='markdown' AND e.content='Review steps' AND e.front_matter='{}'::jsonb
    );
 SQL
         ) || return 1
