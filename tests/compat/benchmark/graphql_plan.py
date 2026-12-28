@@ -235,10 +235,7 @@ def validate_documents(args, documents):
                    input=ledger.encode(payload), check=True, timeout=120)
 
 
-def run(args):
-    ledger.require(not args.out.is_symlink() and (args.mode == "verify" or not args.out.exists())
-            and not any(args.out.resolve().is_relative_to(root.resolve())
-                        for root in (ledger.ROOT, args.scope, args.ce_source)), "invalid output")
+def rebuild(args):
     scope = coverage_audit.pinned(args.scope, "scope.lock.json", args.scope_receipt)
     report = coverage_audit.pinned(args.inventory.parent, args.inventory.name, args.inventory_receipt)
     ledger.require(report["scope_sha256"] == ledger.digest(ledger.encode(scope))
@@ -255,6 +252,14 @@ def run(args):
     queue.update(ce_sha=ledger.CE, inventory_receipt=args.inventory_receipt, scope_receipt=args.scope_receipt,
                  binary_sha256=args.pair[-1] if args.pair else args.binary_sha256,
                  browser_run=args.pair[-2] if args.pair else None, plan_sha256=scope["plan_sha256"])
+    return report, queue
+
+
+def run(args):
+    ledger.require(not args.out.is_symlink() and (args.mode == "verify" or not args.out.exists())
+            and not any(args.out.resolve().is_relative_to(root.resolve())
+                        for root in (ledger.ROOT, args.scope, args.ce_source)), "invalid output")
+    _, queue = rebuild(args)
     output = ledger.encode(queue)
     if args.mode == "write":
         with args.out.open("xb") as target:
