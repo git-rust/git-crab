@@ -91,6 +91,7 @@ compat.benchmark.serial_report	tests/compat/benchmark/serial_report.py	helper	0	
 compat.benchmark.report_history	tests/compat/benchmark/report_history.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.report_details	tests/compat/benchmark/report_details.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.test_publication	tests/compat/benchmark/test_publication.py	pr	18	benchmark-publication	fixture	python	-	-
+compat.benchmark.test_publication_export	tests/compat/benchmark/test_publication_export.py	pr	5	benchmark-publication	fixture	python	-	-
 compat.benchmark.test_ingest	tests/compat/benchmark/test_ingest.py	pr	8	benchmark-evidence	fixture	python	-	-
 compat.benchmark.effects	tests/compat/benchmark/effects.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.effects_local	-
 compat.benchmark.effects_receiver	tests/compat/benchmark/effects_receiver.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.effects_local	-
