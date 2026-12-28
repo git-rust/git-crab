@@ -86,6 +86,66 @@ fn starred_projects_follow_star_and_unstar() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn starred_projects_distinguish_omitted_sort_from_null() {
+    use super::{Postgres, deploy_keys::auth_for, serve};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let (_app, base) = serve(db.forge(), root.path());
+    let post = |path: &str, body: Value| api(&base, path, &owner, "POST", Some(body), 201);
+    let mut ids = Vec::new();
+    for (name, path) in [("April", "path-b"), ("June", "path-c"), ("March", "path-a")] {
+        let project = post(
+            "/api/v4/projects",
+            json!({"name":name,"path":path,"visibility":"private","default_branch":"main"}),
+        );
+        ids.push(project["id"].as_i64().unwrap());
+    }
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+    for id in [ids[0], ids[2], ids[1]] {
+        let starred = post(&format!("/api/v4/projects/{id}/star"), json!({}));
+        assert_eq!(starred["id"], id);
+    }
+
+    // CE 19.6.2 defaults an omitted sort to NAME_ASC. Explicit null preserves ID_DESC.
+    let query = r#"query($order: ProjectSort, $fallback: ProjectSort = ID_DESC, $clear: ProjectSort = null) {
+        currentUser {
+            selected: starredProjects(sort: $order) { nodes { path } }
+            omitted: starredProjects { nodes { path } }
+            cleared: starredProjects(sort: null) { nodes { path } }
+            fallback: starredProjects(sort: $fallback) { nodes { path } }
+            clear: starredProjects(sort: $clear) { nodes { path } }
+        }
+    }"#;
+    let by_name = json!({"nodes":[{"path":"path-b"},{"path":"path-c"},{"path":"path-a"}]});
+    let by_id = json!({"nodes":[{"path":"path-a"},{"path":"path-c"},{"path":"path-b"}]});
+    for (variables, expected) in [
+        (json!({"order":"NAME_ASC"}), &by_name),
+        (json!({"order":"ID_DESC"}), &by_id),
+        (json!({"order":null}), &by_id),
+        (json!({}), &by_name),
+    ] {
+        let reply = api(
+            &base,
+            "/api/graphql",
+            &owner,
+            "POST",
+            Some(json!({"query":query,"variables":variables})),
+            200,
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        let user = &reply["data"]["currentUser"];
+        assert_eq!(&user["selected"], expected);
+        assert_eq!(user["omitted"], by_name);
+        assert_eq!(user["cleared"], by_id);
+        assert_eq!(user["fallback"], by_id);
+        assert_eq!(user["clear"], by_id);
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn contributions_respect_issue_visibility() {
     with_project(
         json!({"visibility":"public"}),

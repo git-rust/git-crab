@@ -162,6 +162,7 @@ fn merge_request_author_bot_flag_follows_the_author() {
         issued["token"].as_str().unwrap()
     ));
     let reviews = format!("{project}/merge_requests");
+    let mut expected = Vec::new();
     for (branch, author, reader, is_bot) in [
         ("automated", &bot, &owner, true),
         ("manual", &owner, &bot, false),
@@ -190,12 +191,20 @@ fn merge_request_author_bot_flag_follows_the_author() {
             Some(json!({"title":"Reviewed"})),
             200,
         );
+        expected.push((created["id"].clone(), account["id"].clone(), is_bot));
         for response in [created, read, updated] {
             assert_eq!(response["author"]["id"], account["id"]);
             assert_eq!(response["author"]["bot"], is_bot);
             assert!(response["author"].get("email").is_none());
             assert!(response["author"].get("token").is_none());
         }
+    }
+    let listed = api(&base, &reviews, &owner, "GET", None, 200);
+    let rows = listed.as_array().unwrap();
+    for (id, author_id, is_bot) in expected {
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row["author"]["id"], author_id);
+        assert_eq!(row["author"]["bot"].as_bool(), Some(is_bot));
     }
 }
 

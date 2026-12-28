@@ -28,6 +28,17 @@ struct ArtifactDimensions {
     size: Option<u64>,
 }
 
+impl From<&Artifact> for ArtifactDimensions {
+    fn from(file: &Artifact) -> Self {
+        Self {
+            kind: Some(file.kind),
+            store: Some(file.store),
+            access: Some(file.accessibility),
+            size: Some(file.size as u64),
+        }
+    }
+}
+
 impl ArtifactDimensions {
     fn annotate(self, examples: &mut [Value]) {
         for entry in examples {
@@ -86,6 +97,15 @@ fn supported_job_state(
         && erased_at.is_none()
         && failure_reason.is_none()
         && when.is_none_or(|value| matches!(value, "on_success" | "on_failure" | "always"))
+}
+
+fn supported_artifact_format(kind: i64, format: Option<i64>, expires: bool) -> bool {
+    match kind {
+        1 => format == Some(2),
+        2 | 4 => format == Some(3),
+        3 => matches!(format, None | Some(1)) && !expires,
+        _ => true,
+    }
 }
 
 impl Check {
@@ -168,21 +188,11 @@ impl Check {
         if !valid {
             self.block("invalid_artifact_metadata", id);
         }
-        let format = match file.kind {
-            1 => file.format == Some(2),
-            2 | 4 => file.format == Some(3),
-            3 => matches!(file.format, None | Some(1)) && file.expires_at.is_none(),
-            _ => true,
-        };
+        let format = supported_artifact_format(file.kind, file.format, file.expires_at.is_some());
         if !format {
             self.block("unsupported_artifact_format_or_expiry", id);
         }
-        let fields = ArtifactDimensions {
-            kind: Some(file.kind),
-            store: Some(file.store),
-            access: Some(file.accessibility),
-            size: Some(file.size as u64),
-        };
+        let fields = ArtifactDimensions::from(file);
         let supported = self.artifact_dimensions(id, &fields);
         if file.kind == 2 {
             self.count("skipped_metadata");
@@ -321,6 +331,23 @@ impl Check {
         }
     }
 
+    fn bridge(
+        &mut self,
+        id: Option<i64>,
+        trigger: &SourceTrigger,
+        parent: Option<&SourceParent>,
+        runner: Option<i64>,
+        has_artifacts: bool,
+    ) {
+        if parent.is_some()
+            || runner.is_some()
+            || has_artifacts
+            || crate::ci::historical_child_include(&trigger.include.local).is_err()
+        {
+            self.block("unsupported_bridge", id);
+        }
+    }
+
     fn jobs(&mut self, pipeline: &Pipeline, batch: &mut Batch, preserve: bool) {
         let mut names = BTreeSet::new();
         let mut job_ids = BTreeSet::new();
@@ -339,13 +366,17 @@ impl Check {
                 self.block("invalid_or_duplicate_job", id);
             }
             self.job_kind(id, &job.kind, job.trigger.is_some());
-            if let Some(trigger) = &job.trigger
-                && (pipeline.parent.is_some()
-                    || job.runner_id.is_some()
-                    || !job.artifacts.is_empty()
-                    || crate::ci::historical_child_include(&trigger.include.local).is_err())
-            {
-                self.block("unsupported_bridge", id);
+            if runner_tags(Some(&job.kind), &job.tag_list).is_none() {
+                self.block("unsupported_job_tags", id);
+            }
+            if let Some(trigger) = &job.trigger {
+                self.bridge(
+                    id,
+                    trigger,
+                    pipeline.parent.as_ref(),
+                    job.runner_id,
+                    !job.artifacts.is_empty(),
+                );
             }
             if job.user_id != pipeline.user_id
                 || job.reference != pipeline.reference
@@ -416,8 +447,9 @@ impl Check {
             self.block("wrong_source_project", id);
         }
         let partition = raw["partition_id"].as_i64();
+        let parent = SourceParent::deserialize(&raw["parent"]).ok();
         if raw["source"] == 12
-            && let (Some(project), Ok(link)) = (project, SourceParent::deserialize(&raw["parent"]))
+            && let (Some(project), Some(link)) = (project, parent.as_ref())
         {
             self.incomplete_children
                 .insert((project, link.partition_id, link.id, link.bridge_id));
@@ -439,18 +471,39 @@ impl Check {
             self.count("jobs");
             let job_id = job["id"].as_i64();
             self.job_identity(partition, job_id);
+            if let Some(tags) = job.get("tag_list")
+                && !Vec::<String>::deserialize(tags)
+                    .is_ok_and(|tags| runner_tags(job["type"].as_str(), &tags).is_some())
+            {
+                self.block("unsupported_job_tags", job_id);
+            }
             if job.get("stage") == Some(&Value::Null) {
                 self.block("missing_job_stage", job_id);
             }
             if let Some(kind) = job["type"].as_str() {
-                self.job_kind(job_id, kind, !job["trigger"].is_null());
-                if kind == "Ci::Bridge"
+                let is_bridge = kind == "Ci::Bridge";
+                let trigger = if is_bridge {
+                    SourceTrigger::deserialize(&job["trigger"]).ok()
+                } else {
+                    None
+                };
+                let defined = trigger.is_some() || (!is_bridge && !job["trigger"].is_null());
+                self.job_kind(job_id, kind, defined);
+                if let Some(trigger) = &trigger {
+                    self.bridge(
+                        job_id,
+                        trigger,
+                        parent.as_ref(),
+                        job["runner_id"].as_i64(),
+                        job["artifacts"].as_array().is_some_and(|a| !a.is_empty()),
+                    );
+                }
+                if trigger.is_some()
                     && let (Some(project), Some(partition), Some(parent), Some(bridge)) =
                         (project, partition, id, job_id)
                     && [project, partition, parent, bridge]
                         .into_iter()
                         .all(|n| n > 0)
-                    && SourceTrigger::deserialize(&job["trigger"]).is_ok()
                 {
                     self.incomplete_bridges
                         .insert((project, partition, parent, bridge));
@@ -533,6 +586,17 @@ impl Check {
                     };
                     self.artifact_identity(&mut types, id, fields.kind);
                     self.block("invalid_artifact_record", id);
+                    if let Some(kind) = fields.kind {
+                        let format = file["format"].as_i64();
+                        // A trace cannot expire even when CE omits its format.
+                        let expires =
+                            kind == 3 && DateTime::<Utc>::deserialize(&file["expires_at"]).is_ok();
+                        if (format.is_some() || expires)
+                            && !supported_artifact_format(kind, format, expires)
+                        {
+                            self.block("unsupported_artifact_format_or_expiry", id);
+                        }
+                    }
                     self.artifact_dimensions(id, &fields);
                     fields.annotate(&mut self.examples[first..]);
                 }
@@ -1214,6 +1278,95 @@ fn missing_invalid_and_duplicate_junit_files_keep_numeric_context() {
         let report = serde_json::to_string(&check).unwrap();
         assert!(!report.contains("private") && !report.contains(&digest));
     }
+
+    let mut row = row;
+    row["jobs"][0]["artifacts"] = json!([partial]);
+    let reason = "unsupported_artifact_format_or_expiry";
+    let expires = Some("2026-01-03T03:04:05Z");
+    for (kind, format, expiry, blocked) in [
+        (json!(4), Some(json!(2)), None, true),
+        (json!(1), Some(json!(3)), None, true),
+        (json!(2), Some(json!(1)), None, true),
+        (json!(3), Some(json!(1)), expires, true),
+        (json!(3), Some(Value::Null), expires, true),
+        (json!(3), Some(Value::Null), None, false),
+        (json!(3), Some(json!("1")), None, false),
+        (json!(3), Some(json!(1)), Some("private"), false),
+        (json!(3), Some(json!(2)), Some("private"), true),
+        (json!(3), Some(json!(2)), expires, true),
+        (json!(4), Some(json!(3)), None, false),
+        (json!("4"), Some(json!(2)), None, false),
+        (json!(4), Some(json!("2")), None, false),
+        (json!(4), Some(Value::Null), None, false),
+        (json!(4), None, None, false),
+        (json!(99), Some(json!(2)), None, false),
+    ] {
+        let file = &mut row["jobs"][0]["artifacts"][0];
+        file["type"] = kind.clone();
+        file["expires_at"] = json!(expiry);
+        if let Some(format) = format {
+            file["format"] = format;
+        } else {
+            file.as_object_mut().unwrap().remove("format");
+        }
+        let mut check = Check::default();
+        check.malformed(&serde_json::to_vec(&row).unwrap(), None, 93);
+        assert_eq!(check.blockers["invalid_artifact_record"], 1);
+        assert_eq!(
+            check.blockers.get(reason).copied(),
+            blocked.then_some(1),
+            "artifact type {kind}"
+        );
+        assert_eq!(
+            check.examples.contains(&json!({
+                "reason":reason,"source_id":51,"artifact_type":kind,
+                "store":1,"access":0,"size":data.len()
+            })),
+            blocked
+        );
+        assert!(!check.blockers.contains_key("missing_artifact"));
+        assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+    }
+}
+
+#[test]
+fn junit_preflight_limits_expanded_bytes_across_gzip_members() {
+    use std::io::Write;
+
+    fn member(size: usize, xml: &[u8]) -> Vec<u8> {
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(xml).unwrap();
+        let mut padding = std::io::repeat(b' ').take((size - xml.len()) as u64);
+        std::io::copy(&mut padding, &mut gzip).unwrap();
+        gzip.finish().unwrap()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder = File::open(dir.path()).unwrap();
+    // The two gzip members contain one XML document. Limit their combined size.
+    let half = ZIP_LIMIT / 2;
+    for extra in 0..=1 {
+        let bytes = [
+            member(half, b"<testsuite>"),
+            member(half + extra, b"</testsuite>"),
+        ]
+        .concat();
+        assert!(bytes.len() < ZIP_LIMIT);
+        std::fs::write(dir.path().join("1.bin"), &bytes).unwrap();
+        let file: Artifact = serde_json::from_value(json!({
+            "id":1,"type":4,"format":3,"store":1,"accessibility":0,"filename":"junit.xml.gz",
+            "size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),
+            "created_at":"2026-01-02T03:04:05Z"
+        }))
+        .unwrap();
+        let mut check = Check::default();
+        check.artifact(&mut BTreeSet::new(), &file, Some(&folder));
+        assert_eq!(check.blockers.len(), extra);
+        assert_eq!(
+            check.blockers.get("invalid_artifact_bytes"),
+            (extra == 1).then_some(&1)
+        );
+    }
 }
 
 #[test]
@@ -1271,6 +1424,17 @@ fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
             let mut check = Check::default();
             check.artifact(&mut BTreeSet::new(), &artifact, Some(&folder));
             if kind == 3 {
+                // A missing file matters only if the declared trace length is supported.
+                fs::remove_file(dir.path().join("1.bin")).unwrap();
+                let mut missing = Check::default();
+                missing.artifact(&mut BTreeSet::new(), &artifact, Some(&folder));
+                let reason = if extra == 0 {
+                    "missing_artifact"
+                } else {
+                    "artifact_too_large"
+                };
+                assert_eq!(missing.blockers, BTreeMap::from([(reason, 1)]));
+
                 fs::write(dir.path().join("7.log"), &data).unwrap();
                 let trace = UnarchivedTrace {
                     project_id: 93,
@@ -1680,6 +1844,93 @@ fn incomplete_pipelines_keep_staged_identity_conflicts() {
     }
 }
 
+#[cfg(test)]
+fn bridge_record() -> Value {
+    let stamp = "2026-01-02T03:04:05Z";
+    json!({
+        "project_id":93,"partition_id":100,"id":10,"iid":20,"source":5,"user_id":1,
+        "status":"success","sha":"a".repeat(40),"ref":"main","tag":false,"protected":false,
+        "created_at":stamp,"updated_at":stamp,"finished_at":stamp,
+        "jobs":[{"id":18,"ref":"main","tag":false,"name":"private job","type":"Ci::Bridge",
+            "when":"on_success","stage":"test","stage_index":2,"status":"success",
+            "retried":false,"user_id":1,"allow_failure":false,"created_at":stamp,
+            "finished_at":stamp,"artifacts":[],"trigger":{"include":{"local":"private.yml"}}}]
+    })
+}
+
+#[test]
+fn incomplete_bridges_require_a_readable_runner_id_to_report_assignment() {
+    let mut row = bridge_record();
+    row["jobs"][0]["runner_id"] = json!(7);
+    let pipeline: Pipeline = serde_json::from_value(row.clone()).unwrap();
+    let mut full = Check::default();
+    full.jobs(&pipeline, &mut Batch::default(), false);
+    let reason = "unsupported_bridge";
+    assert_eq!(full.blockers, BTreeMap::from([(reason, 1)]));
+
+    // Only the stage join failed. Do not infer an assignment from an unreadable ID.
+    row["jobs"][0]["stage"] = Value::Null;
+    for (runner, assigned) in [(json!(7), true), (json!("7"), false), (Value::Null, false)] {
+        row["jobs"][0]["runner_id"] = runner;
+        let line = serde_json::to_vec(&row).unwrap();
+        assert!(serde_json::from_slice::<Pipeline>(&line).is_err());
+        let mut partial = Check::default();
+        partial.malformed(&line, None, 93);
+        assert_eq!(partial.counts, full.counts);
+        assert_missing_stage(&partial, 18);
+        assert_eq!(partial.blockers.remove("invalid_pipeline_record"), Some(1));
+        assert_eq!(partial.blockers.remove("missing_job_stage"), Some(1));
+        assert_eq!(partial.blockers.remove(reason), assigned.then_some(1));
+        assert!(partial.blockers.is_empty());
+        assert_eq!(
+            partial
+                .examples
+                .contains(&json!({"reason":reason,"source_id":18})),
+            assigned
+        );
+        assert!(!serde_json::to_string(&partial).unwrap().contains("private"));
+    }
+}
+
+#[test]
+fn incomplete_bridges_report_unsupported_settings_once_per_job() {
+    let mut nested = bridge_record();
+    nested["source"] = json!(12);
+    nested["parent"] = json!({"partition_id":100,"id":9,"bridge_id":17});
+    let mut files = bridge_record();
+    files["jobs"][0]["artifacts"] = json!([{
+        "id":24,"type":2,"format":3,"store":1,"accessibility":0,"size":1,
+        "filename":"private.gz","sha256":"a".repeat(64),"created_at":files["created_at"]
+    }]);
+    let mut include = bridge_record();
+    include["jobs"][0]["trigger"]["include"]["local"] = json!("private-*.yml");
+    let mut all = nested.clone();
+    all["jobs"] = include["jobs"].clone();
+    all["jobs"][0]["runner_id"] = json!(7);
+    all["jobs"][0]["artifacts"] = files["jobs"][0]["artifacts"].clone();
+    for mut row in [nested, files, include, all] {
+        let pipeline: Pipeline = serde_json::from_value(row.clone()).unwrap();
+        let mut full = Check::default();
+        full.jobs(&pipeline, &mut Batch::default(), false);
+        assert_eq!(full.blockers, BTreeMap::from([("unsupported_bridge", 1)]));
+        row["jobs"][0]["stage"] = Value::Null;
+        let mut partial = Check::default();
+        partial.malformed(&serde_json::to_vec(&row).unwrap(), None, 93);
+        assert_eq!(partial.blockers.remove("invalid_pipeline_record"), Some(1));
+        assert_eq!(partial.blockers.remove("missing_job_stage"), Some(1));
+        assert_eq!(partial.blockers, full.blockers);
+        assert_eq!(partial.counts, full.counts);
+        assert!(!serde_json::to_string(&partial).unwrap().contains("private"));
+    }
+    let mut unreadable = bridge_record();
+    unreadable["source"] = json!(12);
+    unreadable["parent"] = json!("private");
+    unreadable["jobs"][0]["artifacts"] = json!({"private":1});
+    let mut check = Check::default();
+    check.malformed(&serde_json::to_vec(&unreadable).unwrap(), None, 93);
+    assert!(!check.blockers.contains_key("unsupported_bridge"));
+}
+
 #[test]
 fn incomplete_bridges_report_only_absent_children() {
     fn inspect(rows: &[&Value], edges: usize) -> Check {
@@ -1738,6 +1989,31 @@ fn incomplete_bridges_report_only_absent_children() {
 
     let missing = "missing_child_pipeline";
     let invalid = "invalid_pipeline_record";
+    let definition = "missing_or_unexpected_bridge_definition";
+    for trigger in [
+        json!({"include":{"local":42}}),
+        json!({"include":{"local":"private.yml"},"strategy":"depend"}),
+    ] {
+        // A bridge needs a decodable definition. A build cannot have one at all.
+        let mut broken = parent.clone();
+        broken["jobs"][0]["trigger"] = trigger.clone();
+        let mut build = child["jobs"][0].clone();
+        build["name"] = json!("private build");
+        build["trigger"] = trigger;
+        broken["jobs"].as_array_mut().unwrap().push(build);
+        let check = inspect(&[&broken], 0);
+        assert_eq!(
+            check.blockers,
+            BTreeMap::from([(invalid, 1), (definition, 2)])
+        );
+        for id in [18, 19] {
+            assert!(
+                check
+                    .examples
+                    .contains(&json!({"reason":definition,"source_id":id}))
+            );
+        }
+    }
     let alone = inspect(&[&incomplete], 0);
     assert_eq!(alone.blockers.get(missing), Some(&1));
     assert_eq!(alone.blockers[invalid], 1);
@@ -1914,4 +2190,125 @@ fn incomplete_variable_snapshots_keep_pipeline_blockers_without_values() {
     assert_eq!(batch.variable_snapshots.len(), 1);
     assert_eq!(batch.variable_snapshots[&(100, 8)].sha, sha);
     assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+
+    // A bad optional field must not hide the other mismatch or the pipeline link.
+    let mut records = [
+        rows[0].clone(),
+        json!({"partition_id":100,"pipeline_id":8,"project_id":"private","sha":"b".repeat(40),"variables":[]}),
+        json!({"partition_id":100,"pipeline_id":8,"project_id":94,"sha":{"private":1},"variables":[]}),
+        json!({"partition_id":101,"pipeline_id":8,"project_id":93,"sha":false,"variables":[]}),
+        json!({"partition_id":"100","pipeline_id":8,"project_id":94,"sha":sha,"variables":[]}),
+        json!({"partition_id":100,"pipeline_id":"8","project_id":94,"sha":sha,"variables":[]}),
+    ];
+    for _ in 0..2 {
+        batch.variable_snapshots.clear();
+        std::fs::write(file.path(), serde_json::to_vec(&records).unwrap()).unwrap();
+        let mut check = Check::default();
+        check.variables(file.path(), &mut batch);
+        assert_eq!(check.counts["variable_snapshots"], 6);
+        assert_eq!(check.blockers["invalid_variable_snapshot"], 5);
+        assert_eq!(check.blockers["duplicate_variable_snapshot"], 2);
+        assert_eq!(check.blockers["variable_pipeline_mismatch"], 2);
+        assert_eq!(check.blockers["variable_pipeline_missing"], 1);
+        let unknown = json!({"reason":"invalid_variable_snapshot","source_id":null});
+        assert_eq!(check.examples.iter().filter(|e| **e == unknown).count(), 2);
+        assert!(
+            check
+                .examples
+                .iter()
+                .all(|e| *e == unknown || e["source_id"] == 8)
+        );
+        assert_eq!(batch.variable_snapshots.len(), 1);
+        assert_eq!(batch.variable_snapshots[&(100, 8)].sha, sha);
+        assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+        records.reverse();
+    }
+}
+
+#[test]
+fn historical_runner_tags_preserve_old_receipts_and_reject_ambiguous_input() {
+    let stamp = "2026-01-02T03:04:05Z";
+    let mut row = json!({
+        "project_id":93,"partition_id":100,"id":8,"iid":18,"source":5,"user_id":1,
+        "status":"success","sha":"a".repeat(40),"ref":"main","tag":false,"protected":false,
+        "created_at":stamp,"updated_at":stamp,"finished_at":stamp,
+        "jobs":[{"id":9,"ref":"main","tag":false,"name":"proof","type":"Ci::Build",
+            "when":"on_success","stage":"test","stage_index":2,"status":"skipped",
+            "retried":false,"user_id":1,"allow_failure":false,"created_at":stamp,
+            "finished_at":stamp,"artifacts":[]}]
+    });
+    let legacy: Pipeline = serde_json::from_value(row.clone()).unwrap();
+    let old = import_export::fingerprint(&legacy).unwrap();
+    assert!(
+        serde_json::to_value(&legacy).unwrap()["jobs"][0]
+            .get("tag_list")
+            .is_none()
+    );
+    row["jobs"][0]["tag_list"] = json!([]);
+    let empty: Pipeline = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!(import_export::fingerprint(&empty).unwrap(), old);
+    let reason = "unsupported_job_tags";
+    let too_many = (0..51).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+    for (tags, blocked) in [
+        (json!(["linux", "runner arm64", "group's", "$OS"]), false),
+        (json!(["a".repeat(255)]), false),
+        (json!(vec!["ok"; 50]), false),
+        (json!(vec!["ok"; 51]), true),
+        (json!(["a".repeat(256)]), true),
+        (json!(["private,fixture"]), false),
+        (json!([too_many]), true),
+        (json!(["private\0fixture"]), true),
+        (json!(["normal, 'quoted'"]), true),
+        (json!(["private\nfixture"]), true),
+        (json!(["\"fixture\""]), true),
+        (json!([" trailing "]), false),
+        (json!([""]), false),
+    ] {
+        row["jobs"][0]["tag_list"] = tags;
+        let pipeline: Pipeline = serde_json::from_value(row.clone()).unwrap();
+        assert_ne!(import_export::fingerprint(&pipeline).unwrap(), old);
+        let mut check = Check::default();
+        check.jobs(&pipeline, &mut Batch::default(), false);
+        assert_eq!(check.blockers.get(reason).copied(), blocked.then_some(1));
+        assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+    }
+    row["jobs"][0]["tag_list"] = json!(["private-build-tag"]);
+    row["jobs"][0]["type"] = json!("Ci::Bridge");
+    let bridge: Pipeline = serde_json::from_value(row.clone()).unwrap();
+    let mut check = Check::default();
+    check.jobs(&bridge, &mut Batch::default(), false);
+    assert_eq!(check.blockers.get(reason), Some(&1));
+    row["jobs"][0]["stage"] = Value::Null;
+    let mut partial = Check::default();
+    partial.malformed(&serde_json::to_vec(&row).unwrap(), None, 93);
+    assert_eq!(partial.blockers.get(reason), Some(&1));
+    row["jobs"][0]["type"] = json!("Ci::Build");
+    row["jobs"][0]["stage"] = json!("test");
+    for tags in [Value::Null, json!(false), json!([{"tag":"private"}])] {
+        row["jobs"][0]["tag_list"] = tags;
+        let line = serde_json::to_vec(&row).unwrap();
+        assert!(serde_json::from_slice::<Pipeline>(&line).is_err());
+        let mut check = Check::default();
+        check.malformed(&line, None, 93);
+        assert_eq!(check.blockers.get(reason), Some(&1));
+        assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+    }
+}
+
+#[test]
+fn runner_tag_names_keep_distinct_unicode_spaces_and_literal_variables() {
+    let tags = [
+        "\u{a0}",
+        " \u{a0}linux\u{a0} ",
+        "linux",
+        "\u{b}test\r\n",
+        "test",
+        "%VAR%, $ARCH",
+        "linux",
+    ]
+    .map(String::from);
+    assert_eq!(
+        runner_tags(Some("Ci::Build"), &tags).unwrap(),
+        ["\u{a0}linux\u{a0}", "linux", "test", "%VAR%", "$ARCH"]
+    );
 }

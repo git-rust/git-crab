@@ -5,6 +5,7 @@ import hashlib
 import io
 from itertools import product
 import json
+import os
 import runpy
 import subprocess
 import sys
@@ -17,6 +18,32 @@ import candidate
 import registry_checkpoint as registry
 import test_capacity
 import test_capacity_sample
+
+
+class PairedPreflight(unittest.TestCase):
+    def check_script(self, script):
+        run = subprocess.run(
+            ["bash", "tools/e8/" + script], cwd=Path(__file__).resolve().parents[2],
+            env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_candidate_before_lab_setup(self):
+        self.check_script("test-paired-schema.sh")
+
+    def test_round_a_exit_status(self):
+        self.check_script("test-exchange-exit.sh")
+
+    def test_round_b_exit_status(self):
+        self.check_script("test-resume-exit.sh")
+
+    def test_forward_source_queries(self):
+        self.check_script("test-forward-source.sh")
+
+    def test_reverse_review_receipts(self):
+        self.check_script("test-review-options.sh")
+        self.check_script("test-reverse-project-maps.sh")
 
 
 def access_evidence(bound):
@@ -129,6 +156,8 @@ class Evidence(unittest.TestCase):
         for field, change in (
             ("checkpoint", {"attempt": "z" * 32}),
             ("checkpoint", {"fence_start_ms": 999}),
+            ("checkpoint", {"conversion_ms": 2}),
+            ("resume", {"conversion_and_restart_ms": 2}),
             ("resume", {"attempt": "f" * 32}),
             ("resume", {"reads_verified_ms": 1006}),
             ("resume", {"writes_verified_ms": 1011}),
@@ -288,6 +317,12 @@ class Evidence(unittest.TestCase):
                     self.assertFalse(result["checks"]["recovery"])
                     self.assertEqual(result["recovery"], {"downtime": "unverified"})
 
+    def test_invalid_skip_flag_cannot_credit_recovery(self):
+        for label, flag in product("AB", (0, 1, 0.0, "true", None)):
+            with self.subTest(label=label, flag=flag), patch.dict(self.report["budgets"][label], skipped=flag):
+                with self.assertRaisesRegex(ValueError, "invalid round skip flag"):
+                    self.verdict()
+
     def test_unrecognized_evaluator_data_cannot_enter_the_summary(self):
         for section, change in [(self.report["transfer_modes"], {"ce_to_forge": "private detail"}),
                                 (self.report, {"failures": "private detail"})]:
@@ -314,11 +349,13 @@ class Evidence(unittest.TestCase):
     def attach_capacity(self):
         # Use the capacity suite's full synthetic channels, including the raw
         # queue and Registry samples. The evaluator itself stays mocked.
-        measured, observations = test_capacity.fixture()
-        measured.update(run_id=self.raw["run_id"], exchange=self.raw["exchange"])
+        measured, observations = test_capacity.fixture(run_id=self.raw["run_id"])
+        measured["exchange"] = self.raw["exchange"]
         measured["environment"]["forge"].update(self.raw["environment"]["forge"])
         client = test_capacity.client_input(measured)
         for key in "AB":
+            for side, state in self.raw["rounds"][key]["state"].items():
+                client["rounds"][key]["state"][side].update(state)
             self.raw["rounds"][key].update(client["rounds"][key])
         self.raw["environment"] = measured["environment"]
         self.report.update(rounds=measured["rounds"], environment=deepcopy(self.raw["environment"]))
@@ -346,6 +383,11 @@ class Evidence(unittest.TestCase):
                                               "--record", manual])
         record = self.receipt["capacity"] = json.loads(output)
         self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
+        # The checksum binds the window but cannot make an automated poll omit its own connection.
+        with patch.dict(record["rounds"]["A"]["load"], database_includes_observer=False):
+            sha = candidate.capacity.windows_digest(record["input_sha256"], record["rounds"])
+            with patch.dict(record, windows_sha256=sha):
+                self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
         record["rounds"]["B"] = record["rounds"]["A"]
         self.assertEqual(self.evaluate_receipt()["verdict"], "NO-GO")
 
@@ -379,7 +421,7 @@ class Evidence(unittest.TestCase):
         rounds = record["rounds"]
         for label, windows in rounds.items():
             for name, window in windows.items():
-                window.update(round=label, window=name)
+                window.update(round=label, window=name, database_includes_observer=True)
         record["windows_sha256"] = candidate.capacity.windows_digest(record["input_sha256"], rounds)
         self.assertEqual(self.evaluate_receipt()["verdict"], "GO")
         clean = deepcopy(rounds["B"]["load"])
