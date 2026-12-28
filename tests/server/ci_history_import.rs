@@ -285,9 +285,16 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     zip.write_all(b"CI history artifact proof\n").unwrap();
     let archive = zip.finish().unwrap().into_inner();
     let trace = b"CI history trace proof\n";
-    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
-    gzip.write_all(br#"<testsuite name="Import"><testcase classname="Probe" name="retained" time="0.125"/></testsuite>"#).unwrap();
-    let junit = gzip.finish().unwrap();
+    // Each gzip member carries a complete XML document for the same job.
+    let mut junit = Vec::new();
+    for xml in [
+        r#"<testsuite name="Import"><testcase classname="Probe" name="retained" time="0.125"/></testsuite>"#,
+        r#"<testsuite name="Other"><testcase name="second" time="0.25"/></testsuite>"#,
+    ] {
+        let mut gzip = GzEncoder::new(&mut junit, Compression::default());
+        gzip.write_all(xml.as_bytes()).unwrap();
+        gzip.finish().unwrap();
+    }
     let archive_file = files.join("3.bin");
     let junit_file = files.join("5.bin");
     fs::write(&archive_file, &archive).unwrap();
@@ -794,6 +801,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     fs::write(&junit_file, &changed_junit).unwrap();
     refused(&mut import(&source));
     fs::write(&junit_file, &junit).unwrap();
+    let before_replay = before_import();
     let replay: Value = serde_json::from_slice(&checked(&mut import(&source))).unwrap();
     assert_eq!(replay["pipelines"][0]["action"], "matched");
     assert_eq!(replay["pipelines"][0]["target_id"], local_pipeline);
@@ -807,6 +815,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(replay["pipelines"][2]["action"], "matched");
     assert_eq!(replay["pipelines"][2]["target_id"], scheduled_id);
     refused(import(&source).arg("--preserve-source-ids"));
+    assert_eq!(before_import(), before_replay);
 
     let topology = root.join("child-history.ndjson");
     let mut parent = push.clone();
@@ -950,6 +959,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     write_locks(revision, 77, 1);
     assert_eq!(results["pipelines"][0]["action"], "imported");
     assert_eq!(results["pipelines"][1]["action"], "imported");
+    let before_family_replay = before_import();
     let replayed: Value = serde_json::from_slice(&checked(&mut import(&topology))).unwrap();
     for index in 0..2 {
         assert_eq!(replayed["pipelines"][index]["action"], "matched");
@@ -1022,6 +1032,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     snapshot[0]["variables"][0]["value"] = json!(value);
     write_variables(&snapshot);
 
+    assert_eq!(before_import(), before_family_replay);
     // Check while the server is stopped so a delivery worker cannot consume outbox rows.
     let queued = checked(Command::new("psql").args([
         "-XAt",
@@ -1180,20 +1191,28 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             assert!(denied != expected);
         }
     }
-    let test_report = json_get(base, &format!("{pipeline_api}/test_report"), &reporter_auth);
-    assert_eq!(test_report["success_count"], 1);
-    assert_eq!(test_report["total_time"], 0.125);
-    assert_eq!(
-        test_report["test_suites"][0]["test_cases"][0]["name"],
-        "retained"
-    );
-    let summary = json_get(
-        base,
-        &format!("{pipeline_api}/test_report_summary"),
-        &reporter_auth,
-    );
-    assert_eq!(summary["test_suites"][0]["build_ids"], json!([local_job]));
-    assert_eq!(summary["total"]["success"], 1);
+    let check_reports = |base: &str, pipeline: &str, job: i64| {
+        let read = |endpoint: &str| {
+            let path = format!("{pipeline}/{endpoint}");
+            assert_eq!(request(base, &path, &["-H", &outsider]).0, 404);
+            json_get(base, &path, &reporter_auth)
+        };
+        let detail = read("test_report");
+        let summary = read("test_report_summary");
+        assert_eq!(detail["total_count"], 2);
+        assert_eq!(detail["success_count"], 2);
+        assert_eq!(detail["total_time"], 0.375);
+        let suite = &detail["test_suites"][0];
+        assert_eq!(suite.get("suite_error"), Some(&Value::Null));
+        // The report orders successful cases by decreasing duration.
+        assert_eq!(suite["test_cases"][0]["name"], "second");
+        assert_eq!(suite["test_cases"][1]["name"], "retained");
+        assert_eq!(summary["test_suites"][0]["build_ids"], json!([job]));
+        assert_eq!(summary["total"].get("suite_error"), Some(&Value::Null));
+        assert_eq!(summary["total"]["success"], 2);
+        assert_eq!(summary["total"]["time"], 0.375);
+    };
+    check_reports(base, &pipeline_api, local_job);
     for path in [
         format!("{job_api}/retry"),
         format!("{pipeline_api}/retry"),
@@ -1216,6 +1235,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             .len(),
         1
     );
+    assert_eq!(before_import(), before_family_replay);
     assert_eq!(
         request(
             base,
@@ -1231,6 +1251,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         assert_eq!(status, expected);
     }
     drop(app);
+    let after_removal = before_import();
     assert_eq!(
         serde_json::from_slice::<Value>(&checked(&mut import(&source))).unwrap(),
         replay
@@ -1239,6 +1260,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(after_delete["pipelines"][0]["action"], "matched");
     assert_eq!(after_delete["pipelines"][1]["action"], "removed");
     assert!(after_delete["pipelines"][1]["target_id"].is_null());
+    assert_eq!(before_import(), after_removal);
     let (app, base) = serve_with_hooks();
     let bridge_after_delete = json_get(&base, &bridge_api, &reporter_auth);
     assert!(bridge_after_delete[0]["downstream_pipeline"].is_null());
@@ -1403,7 +1425,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         "-c",
         "SELECT nextval('ci_pipelines_id_seq'),nextval('ci_jobs_id_seq')",
     ]));
-    assert_eq!(std::str::from_utf8(&next).unwrap().trim(), "82|92");
+    let next = std::str::from_utf8(&next).unwrap().trim();
+    assert_eq!(next, "82|92");
     let sql = |db: &Postgres, statement: &str| {
         String::from_utf8(checked(Command::new("psql").args([
             "-XAt",
@@ -1575,6 +1598,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         let jobs = json_get(base, &format!("{path}/jobs"), &reporter_auth);
         assert_eq!(jobs.as_array().unwrap().len(), 1);
         assert_eq!(jobs[0]["id"], 91);
+        check_reports(base, &path, 91);
         assert_eq!(jobs[0]["tag"], true);
         assert_eq!(jobs[0]["artifacts_file"]["size"], archive.len());
         assert!(
@@ -1620,6 +1644,9 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let idle = |db: &Postgres| {
         // The API, push, schedule, parent and tag remain. The child was deleted.
         // Scope the count to the imported project, excluding the external status fixture.
+        // A worker can drain an outbox before the count. In this isolated database
+        // no delivery ID should be allocated, and the two nextval probes above
+        // must remain the last pipeline and job allocations across restore.
         let statement = "SELECT count(DISTINCT p.id),count(j.id),
             bool_and(p.imported_history AND p.status='success' AND j.id IS NOT NULL AND j.status='success'),
             (SELECT count(*) FROM pipeline_webhook_deliveries),
@@ -1629,12 +1656,17 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             (SELECT count(*) FROM project_webhook_events),
             (SELECT count(*) FROM system_webhook_events),
             (SELECT count(*) FROM integration_hook_logs),
-            (SELECT count(*) FROM ci_pipeline_schedule_plays)
+            (SELECT count(*) FROM ci_pipeline_schedule_plays),
+            (SELECT is_called FROM pipeline_webhook_deliveries_id_seq),
+            (SELECT is_called FROM integration_deliveries_id_seq),
+            (SELECT is_called FROM system_webhook_deliveries_id_seq),
+            (SELECT last_value FROM ci_pipelines_id_seq WHERE is_called),
+            (SELECT last_value FROM ci_jobs_id_seq WHERE is_called)
             FROM ci_pipelines p JOIN projects r ON r.id=p.project_id
             LEFT JOIN ci_jobs j ON j.pipeline_id=p.id WHERE r.api_id=93";
         assert_eq!(
-            checked(Command::new("psql").args(["-XAt", "-d", db.dsn.as_str(), "-c", statement])),
-            b"5|5|t|0|0|0|0|0|0|0|0\n"
+            sql(db, statement),
+            format!("5|5|t|0|0|0|0|0|0|0|0|f|f|f|{next}")
         );
     };
     idle(&db);
