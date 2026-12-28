@@ -195,6 +195,67 @@ class Capture(unittest.TestCase):
             self.assertEqual((folder / "15.bin").read_bytes(), history.TRACE)
             self.assertNotIn("unarchived_trace", job)
 
+    def test_source_inventory_allows_trace_archival_between_reads(self):
+        source = junit_fixture()
+        job, = source["jobs"]
+        archive, junit = job["artifacts"]
+        archive.update(format=2, filename="artifacts.zip")
+        junit.update(filename="junit.xml.gz")
+        job["unarchived_trace"] = {"size": len(history.TRACE)}
+        index = dict(file_type="metadata", file_format="gzip", filename="metadata.gz", size=42)
+        trace = trace_metadata() | {"file_format": None}
+        basic = dict(id=10, pipeline={"id": 11}, status="success", tag=True)
+        legacy = dict(filename="artifacts.zip", size=6)
+        pending = dict(basic, artifacts=upload_metadata(), artifacts_file=legacy)
+        deleted = dict(basic, artifacts=[])
+        # SQL, list, detail, DELETE, list, detail. A successful job may still have a live log.
+        for at in range(5):
+            replies = [deepcopy(row) for row in (pending, pending, deleted, deleted)]
+            for row in replies[at:]:
+                row["artifacts"].insert(0, trace)
+            api = Mock(side_effect=[[replies[0]], replies[1], [replies[2]], replies[3]])
+            seen = history.check_source_jobs(api, source)
+            history.check_source_jobs(api, source, deleted=True, trace=seen)
+            self.assertEqual([call.args[0] for call in api.call_args_list],
+                             ["/projects/8/pipelines/11/jobs", "/projects/8/jobs/10"] * 2)
+
+        archived = dict(pending, artifacts=[trace_metadata(), *upload_metadata()])
+        seen = history.check_source_jobs(Mock(side_effect=[[pending], archived]), source)
+        with self.assertRaises(ValueError):
+            history.check_source_jobs(Mock(side_effect=[[archived], pending]), source)
+        with self.assertRaises(ValueError):
+            history.check_source_jobs(Mock(side_effect=[[deleted], deleted]), source, deleted=True, trace=seen)
+
+        job.pop("unarchived_trace")
+        job["artifacts"].extend([
+            dict(type=2, format=3, filename="metadata.gz", size=42),
+            dict(type=3, format=None, filename="job.log", size=len(history.TRACE)),
+        ])
+        zip_file, report = upload_metadata()
+        full = dict(pending, artifacts=[trace, report, index, zip_file])
+        kept = dict(deleted, artifacts=[trace])
+        seen = history.check_source_jobs(Mock(side_effect=[[full], full]), source)
+        history.check_source_jobs(Mock(side_effect=[[kept], kept]), source, deleted=True, trace=seen)
+        for endpoint in ("list", "detail"):
+            def reader(good, bad, endpoint=endpoint):
+                return Mock(side_effect=[[bad], good] if endpoint == "list" else [[good], bad])
+
+            for artifacts in ([report, index, zip_file], [trace, report, zip_file], full["artifacts"] + [trace],
+                              [trace, report | {"size": len(gzip.decompress(history.JUNIT))}, index, zip_file],
+                              [trace | {"size": float(len(history.TRACE))}, report, index, zip_file],
+                              [trace, report | {"file_format": "zip"}, index, zip_file],
+                              [trace, report, index | {"size": 43}, zip_file],
+                              [trace, report, index, zip_file | {"filename": "wrong.zip"}],
+                              [trace | {"file_format": "gzip"}, report, index, zip_file]):
+                with self.subTest(endpoint=endpoint, artifacts=artifacts), self.assertRaises(ValueError):
+                    history.check_source_jobs(reader(full, dict(full, artifacts=artifacts)), source)
+            for change in ({"id": 10.0}, {"pipeline": {"id": 9}}, {"artifacts_file": legacy | {"size": 5}}):
+                with self.assertRaises(ValueError):
+                    history.check_source_jobs(reader(full, full | change), source)
+            for bad in (deleted, dict(kept, artifacts_file=legacy), dict(kept, artifacts=[trace, report])):
+                with self.assertRaises(ValueError):
+                    history.check_source_jobs(reader(kept, bad), source, deleted=True, trace=seen)
+
     def test_junit_must_match_the_export_and_stay_separate_from_the_missing_archive(self):
         def stage(source, folder, body=history.JUNIT):
             windows = {

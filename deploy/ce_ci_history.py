@@ -64,6 +64,47 @@ def stage_files(source, folder, project, commit, job_id, archive, trace, *, juni
     return artifacts[1]["id"]
 
 
+def check_source_jobs(api, source, *, deleted=False, trace=None):
+    """Compare the CE job list and detail with the staged, completed tag job."""
+    job, = source["jobs"]
+    scope = f"/projects/{source['project_id']}"
+    names = {1: "archive", 2: "metadata", 3: "trace", 4: "junit"}
+    formats = {None: None, 1: "raw", 2: "zip", 3: "gzip"}
+    expected = {}
+    for file in job["artifacts"]:
+        name = names[file["type"]]
+        if name == "trace":
+            # The CE archiver writes job.log without setting the optional format.
+            require(file["format"] in (None, 1) and file["filename"] == "job.log")
+            trace = dict(file_type=name, file_format=formats[file["format"]], filename="job.log", size=len(TRACE))
+        elif not deleted:
+            require(file["format"] == (2 if name == "archive" else 3))
+            expected[name] = dict(file_type=name, file_format=formats[file["format"]],
+                                  filename=file["filename"], size=file["size"])
+
+    listed, = api(f"{scope}/pipelines/{source['id']}/jobs")
+    for saved in (listed, api(f"{scope}/jobs/{job['id']}")):
+        require(matches_id(saved["id"], job["id"]) and matches_id(saved["pipeline"]["id"], source["id"])
+                and saved["status"] == "success" and saved["tag"] is True)
+        files = saved.get("artifacts")
+        require(isinstance(files, list) and all(isinstance(file, dict) for file in files))
+        inventory = {file.get("file_type"): file for file in files}
+        require(len(inventory) == len(files))
+        # A live log can become an artifact between any two reads. Once present it survives DELETE.
+        if "trace" in inventory and trace is None:
+            fmt = inventory["trace"].get("file_format")
+            require(fmt in (None, "raw"))
+            trace = dict(file_type="trace", file_format=fmt, filename="job.log", size=len(TRACE))
+        require(same_payload(inventory.pop("trace", None), trace))
+        require(same_payload(inventory, expected))
+        if deleted:
+            require("artifacts_file" not in saved)
+        else:
+            legacy = {key: expected["archive"][key] for key in ("filename", "size")}
+            require(same_payload(saved.get("artifacts_file"), legacy))
+    return trace
+
+
 def capture_variables(directory, api, source):
     # This tag was created without pipeline variables. A missing CE file can
     # return 404, which provides no evidence that the original set was empty.
@@ -321,9 +362,6 @@ proof:
         junit = None
         if with_junit:
             junit = api(link + JUNIT_PATH, raw=True)
-            detail = api(link)
-            require(detail["id"] == job["id"] and detail["pipeline"]["id"] == pipeline["id"]
-                    and detail["status"] == "success")
             check_private_reads(base, private["QA_PEER_TOKEN"], private["QA_PEER_USERNAME"], path, link)
         else:
             require(smoke.api(base, "/api/v4" + archive_path)[0] in (401, 403, 404))
@@ -337,6 +375,7 @@ proof:
         archive_id = stage_files(source, files, project["id"], commit, job["id"], data, trace,
                                  junit=junit, upload_windows=upload_windows)
         if with_junit:
+            source_trace = check_source_jobs(api, source)
             capture_variables(directory, api, source)
         (directory / "ci.ndjson").write_text(json.dumps(source) + "\n")
         repository = directory / "mirror.git"
@@ -351,6 +390,7 @@ proof:
             # Delete only after the isolated checkpoint and its files have been captured.
             api(archive_path, method="DELETE", expected=204)
             check_deleted(api, link)
+            check_source_jobs(api, source, deleted=True, trace=source_trace)
             check_private_reads(base, private["QA_PEER_TOKEN"], private["QA_PEER_USERNAME"], path, link)
             stage("ce.artifact-deletion", 1)
         return source, archive_id, data
