@@ -308,6 +308,8 @@ compat.benchmark.capacity_pairs	tests/compat/benchmark/capacity_pairs.py	manual	
 compat.benchmark.test_capacity_pairs	tests/compat/benchmark/test_capacity_pairs.py	pr	22	benchmark-budgets	fixture	python	-	-
 compat.benchmark.serial_inputs	tests/compat/benchmark/serial_inputs.py	manual	1	benchmark-budgets	files	python	-	--baseline <before> <receipt> <source> <binary> --candidate <after> <receipt> <source> <binary> --out <new-file>
 compat.benchmark.test_serial_inputs	tests/compat/benchmark/test_serial_inputs.py	pr	8	benchmark-budgets	fixture	python	-	-
+compat.benchmark.workload_profiles	tests/compat/benchmark/workload_profiles.py	manual	1	benchmark-budgets	files	git,python	-	check --profile <id> --candidate <sha> --binary-sha256 <digest> --ce <plan> <digest> --forge <plan> <digest>
+compat.benchmark.test_workload_profiles	tests/compat/benchmark/test_workload_profiles.py	pr	20	benchmark-budgets	fixture	git,python	-	-
 compat.benchmark.budgets	tests/compat/benchmark/budgets.py	helper	0	benchmark-budgets	fixture	python	compat.benchmark.test_budgets	-
 compat.benchmark.test_budgets	tests/compat/benchmark/test_budgets.py	pr	11	benchmark-budgets	fixture	python	-	-
 compat.benchmark.capacity_profile	tests/compat/benchmark/capacity_profile.py	manual	1	benchmark-budgets	files	python	-	--input <input.json> --report <e8-report.json> --report-sha256 <digest> --observations <capacity.json> --observations-sha256 <digest> --mode <converted-or-direct> --out <new-file>

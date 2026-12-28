@@ -1,0 +1,13 @@
+{
+  "profile": "issue-write-v1",
+  "operation": "issue.create",
+  "role": "owner",
+  "request": "POST /api/v4/projects/{project}/issues",
+  "expect": "201, unique id, opened, expected title, author, project and next IID, persisted after the timed window",
+  "fixture": {"visibility": "private", "issues": 0, "next_iid": 1, "ci": false},
+  "cache": "warm, retain warmup writes",
+  "clients": 1, "warmup": 8, "timed": 80,
+  "tools": ["python"],
+  "sources": ["tests/compat/benchmark/planning.py"],
+  "missing_adapter": "timed issue creation with a post-window readback of every write"
+}

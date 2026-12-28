@@ -1,0 +1,13 @@
+{
+  "profile": "history-c8-v1",
+  "operation": "api.history.c8",
+  "role": "reporter",
+  "request": "GET /api/v4/projects/{project}/repository/commits?ref_name=main&per_page=20",
+  "expect": "200 and exactly git rev-list --max-count=20 main in order",
+  "fixture": {"visibility": "private", "commits": 64, "branches": 32, "files": 64, "file_bytes": 8192},
+  "cache": "warm services, fresh curl process",
+  "clients": 8, "warmup": 8, "timed": 80,
+  "tools": ["curl", "git"],
+  "sources": ["examples/e7/api.rs", "tools/e7/git.sh"],
+  "missing_adapter": "eight synchronized history clients with explicit identities and timestamps"
+}
