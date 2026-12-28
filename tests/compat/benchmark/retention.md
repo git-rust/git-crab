@@ -30,6 +30,82 @@ check_http_artifact verify --manifest-sha256 "$TRUSTED_MANIFEST_SHA256"
 
 Exit 0 confirms a current, reproducible artifact. A current report can describe blocked or failed comparisons. The tool always reports `release=false`. Missing evidence, an expired interval, mixed receipts or unrecognized public files give exit 2. A stale report and its own authentic manifest still fail against a different current attempt, even if both use the same source revision. Digest checks rely on trusted external custody of the expected values.
 
+## Retain a complete HTTP shard delivery
+
+Use `shard_retention.py` when private inputs arrive as [scheduled shards](shards.md).
+It covers one full HTTP contract profile with behavioral scoring rules.
+Keep the run, scope, profile, bindings, rules and incoming directory private.
+Choose a fresh output name outside the checkout and incoming tree, under
+an existing private directory. Only the controlling job should have write access.
+
+Before dispatch, retain `shards.digest(plan)` as `SCHEDULE_SHA256` for the
+full schedule and `scoring.digest([run, rules])` as `SCORING_LOCK`. Each
+binding's attempt count must match the frozen rule. The schedule binds
+the run ID, source and binary, client and fixture inputs, environment,
+dependencies and parallelism. Allocate a new run ID for a new release or
+retry. Keep these digests independently of the files submitted for verification.
+
+Save exactly one envelope per job. For example, an HTTP worker with both
+sides and all attempts can write the following under a private umask.
+Use `tests/compat/benchmark` on the Python import path.
+
+```python
+import ingest
+import ledger
+import publication
+import shards
+
+batch = ingest.shard(run, "contract", observations)
+envelope = shards.envelope(plan, case_id, batch)
+with (incoming / (publication.alias(case_id) + ".json")).open("xb") as stream:
+    stream.write(ledger.encode(envelope))
+```
+
+Seal the delivery after all jobs stop writing. Keep the original envelopes
+for verification. Use the same trusted UTC policy window described above.
+
+```bash
+umask 077
+tool=tests/compat/benchmark/shard_retention.py
+common=(
+  --run "$RUN" --scope "$SCOPE" --profile "$PROFILE" --bindings "$BINDINGS"
+  --rules "$RULES" --parallel "$PARALLEL" --incoming "$INCOMING" --out "$RETAINED"
+  --schedule-sha256 "$SCHEDULE_SHA256" --lock "$SCORING_LOCK"
+  --issued-at "$ISSUED_AT" --expires-at "$EXPIRES_AT"
+)
+python3 -B "$tool" issue "${common[@]}"
+```
+
+Issuance stages a fresh private directory and checks the time window again
+before committing it. Record the returned `index_sha256` independently as
+`INDEX_SHA256`, including for a current comparison with differences.
+Reuse the original inputs and destination during replay.
+
+```bash
+python3 -B "$tool" verify "${common[@]}" --index-sha256 "$INDEX_SHA256"
+python3 -B scripts/compat.py run compat.benchmark.test_shard_retention --timeout 90
+```
+
+* `index.json` binds each envelope's exact bytes, the full schedule, the
+  F02 ledger receipt and the standard `retention.json` manifest. The
+  private `ledger/` must contain exactly the expected events and primary
+  observation files. Every supplied event and body must match a retained
+  observation in canonical shard order.
+* Only the seven files in `report/` are sanitized. The check regenerates
+  them from the ledger, inventory and rules. The separate `retention.json`
+  can also be verified with the standard HTTP command above.
+* Exit 0 requires a current publication and a positive HTTP decision.
+  Exit 1 with `current=true` retains a negative or blocked decision.
+  Exit 1 with `current=false` and `missing` lists each absent case alias,
+  wave, expected observation count and absent direct prerequisites. Map
+  aliases privately with `publication.alias(case_id)`. Missing jobs
+  produce no new bundle or compatibility result.
+* Exit 2 rejects expired, stale, malformed, mixed, renamed or altered
+  evidence. The command never overwrites an existing destination.
+  Local checks cannot prove worker identity, remote availability,
+  deletion at expiry or protected execution. Both `store_verified` and
+  `release` stay false.
+
 ## Check a GitHub Actions artifact
 
 Use `verify-store` for a report uploaded as a flat ZIP by a workflow in the
