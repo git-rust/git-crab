@@ -79,9 +79,13 @@ state tables and both must be empty. A build at migration 383 cannot
 complete the exchange.
 
 Point `FORGE_BIN` at the trusted executable and `E8_FORGE_SHA` at its exact
-build revision. Fetch that revision in the current driver checkout if
-needed. Keep the driver at its own commit. The check reads the migration
-tree and runs the server's `import-ci-history --help` without contacting CE.
+build revision. Verify the binary digest against the build record. Repeat
+this step if either value changes. Fetch the server revision in the driver
+checkout if needed. Keep the driver at its own commit.
+
+The check reads the migration tree and runs the server's
+`import-ci-history --help` without contacting CE. It cannot confirm that
+the executable came from the supplied commit.
 Stop on any error. Older releases may pass the schema check but lack the
 `--preflight` option required by [forward conversion](forward-ci.sh).
 
