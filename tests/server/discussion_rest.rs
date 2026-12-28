@@ -1685,13 +1685,35 @@ fn close_updates_the_source_branch_preference_without_deleting_the_branch() {
                 remove,
             );
         }
-        reader.expect(
-            "PUT",
-            &path,
-            Some(json!({"state_event":"close","remove_source_branch":false})),
-            403,
+        let close = |remove: bool| json!({"state_event":"close","remove_source_branch":remove});
+        let first = owner.put(&path, close(true));
+        let events = format!("{path}/resource_state_events");
+        let before = owner.get(&events);
+        assert!(before.as_array().is_some_and(|events| {
+            events
+                .iter()
+                .filter(|event| event["state"] == "closed")
+                .count()
+                == 3
+        }));
+        assert!(first["closed_at"].is_string());
+        reader.expect("PUT", &path, Some(close(false)), 403);
+        check(&owner.get(&path), "closed", true);
+        for remove in [true, false, false] {
+            let saved = owner.put(&path, close(remove));
+            check(&saved, "closed", remove);
+            assert_eq!(saved["closed_at"], first["closed_at"]);
+            check(&reader.get(&path), "closed", remove);
+        }
+        assert_eq!(owner.get(&events), before);
+        assert_eq!(owner.get(&branch)["commit"]["id"], head);
+        check(
+            &owner.put(&path, json!({"state_event":"reopen"})),
+            "opened",
+            false,
         );
-        check(&owner.get(&path), "opened", true);
+        reader.expect("PUT", &path, Some(close(true)), 403);
+        check(&owner.get(&path), "opened", false);
     });
 }
 
