@@ -503,7 +503,7 @@ Copy `external-diffs.ndjson` and all `external-diff-*.bin` files together. The e
 
 CE reads the object again to render individual patches. The exporter stops if an empty change or a plain ASCII hunk differs between reads. It skips this comparison for binary, collapsed, oversized or potentially transcoded patches. Discard any partial output and retry in a new directory.
 
-Freeze the repositories, database and diff storage together. Before importing, compare the number and order of commit IDs in each exported version with an independent inventory from CE. A complete set of version IDs alone cannot detect a missing commit.
+Freeze the repositories, database and diff storage together. The exporter compares the ordered commit IDs returned by Gitaly with CE’s saved metadata. It also checks the number of stored rows and the cached count when present. Before importing, compare each list with an independent inventory from the frozen repositories. A complete set of version IDs alone cannot detect a missing commit.
 
 Prepare the repositories and user map. For forked reviews, map source project IDs to GitCrab namespace/project paths in `projects.tsv`. The actor needs Owner access to the target and read access to the mapped sources.
 
