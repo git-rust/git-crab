@@ -156,9 +156,10 @@ workers for every eligible ref in the same push on the new project.
 Missing evidence or an unexpected pipeline or job stops the import.
 This prevents a delayed worker from taking a source pipeline ID. It imports
 existing CI history through CE models without running jobs. It retains the
-completed delivery, recomputes two repository measurements and keeps one
-notification in `queue-receipt` without sending it. Keep this file with the
-private recovery state. E8 does not deliver mail.
+completed delivery and recomputes repository size and commit count for the
+Git, CI and Registry projects. It keeps one notification in `queue-receipt`
+without sending it. Keep this file with the private recovery state.
+E8 does not deliver mail.
 
 `rehearse` stops the first import after access restoration with status 75.
 It then runs two imports and compares IDs. To retry before client writes,
