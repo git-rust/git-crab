@@ -288,6 +288,10 @@ def live(name, result):
 
 
 def collect(lab, record):
+    def sample_json(row):
+        # Python equality would accept false or 0.0 for an integer offset of zero.
+        return json.dumps(row, sort_keys=True, allow_nan=False)
+
     raw = (lab / 'b/results/final.json').read_bytes()
     data = read_json(raw)
     env = data['environment']
@@ -312,7 +316,7 @@ def collect(lab, record):
             for side in c.SIDES:
                 source = (results / f'{side}-{name}.json').read_bytes()
                 c.require(hashlib.sha256(source).hexdigest() == item['e7_sha256'][side]
-                          and read_json(source) == pair[side],
+                          and sample_json(read_json(source)) == sample_json(pair[side]),
                           'mismatched E7 resource samples')
             # finish_window renames all three files only after the workload succeeds.
             for prefix in ('capacity', *c.SIDES):
