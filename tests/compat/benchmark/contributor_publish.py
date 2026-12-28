@@ -133,7 +133,7 @@ class Publication:
                                           role=actor, route=key, status=code))
         if operation in REJECT:
             c.check(code in (403, 404), owner, operation)
-            return
+            return None
         c.check(code == (201 if operation in CREATED else 200), owner, operation+"_status")
         if binary and method == "GET":
             if route == GENERIC:
