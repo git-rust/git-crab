@@ -96,3 +96,34 @@ the separate DB Swap archive. A common binary cannot prove a common run.
 ```bash
 python3 -B scripts/compat.py run compat.benchmark.test_inventory_evidence --timeout 90
 ```
+
+## Report a synthetic recovery independently
+
+To include a [D07 control](rollback.md), retain its private JSON and SHA-256
+separately. Supply the limits declared **before** that control. For example,
+when the plan allows no acknowledged loss and 60 seconds each for recovery
+and downtime, add these arguments to both invocations above.
+
+```bash
+check_transfer_evidence write --recovery "$D07" --recovery-receipt "$D07_SHA256" \
+  --rpo-ns 0 --rto-ns 60000000000 --downtime-ns 60000000000
+check_transfer_evidence verify --recovery "$D07" --recovery-receipt "$D07_SHA256" \
+  --rpo-ns 0 --rto-ns 60000000000 --downtime-ns 60000000000
+```
+
+The default export stays at version 1. Supplying the D07 pair produces
+version 2 with a separate `recovery.csv` and a `recovery` summary. The
+reader verifies the five source digests and reconstructs the assessment
+from the original evidence. It publishes neither the raw journal nor
+database identifiers. A substituted receipt, changed source, altered
+limit or edited table returns 2.
+
+Read, write, receiver fence and verified rollback intervals share the
+interruption timestamp. RTO ends at verified rollback and downtime ends
+at the verified write. Zero RPO requires the complete acknowledgement
+reconciliation. An omitted target stays unset even when the actual value
+is zero. A blocked control identifies its first missing stage and leaves
+times unverified. Any unset, exceeded or blocked requested control
+prevents exit 0. These measurements describe only a separate synthetic
+PostgreSQL and Git exercise. They cannot fill the B or C transfer cells,
+change HTTP scores, certify application rollback or grant release approval.
