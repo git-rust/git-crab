@@ -54,6 +54,55 @@ fn project_issues_omit_previous_link_beyond_the_last_page() {
 
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
+fn project_issues_filter_iids_before_pagination() {
+    super::paired::with_project(
+        json!({"visibility":"private"}),
+        |base, owner, outsider, project| {
+            let path = format!("/api/v4/projects/{}/issues", project["id"]);
+            let [first, second, third] = ["first", "second", "third"].map(|title| {
+                api(
+                    base,
+                    &path,
+                    owner,
+                    "POST",
+                    Some(json!({"title":title})),
+                    201,
+                )["iid"]
+                    .as_i64()
+                    .unwrap()
+            });
+            let one = format!("iids%5B%5D={second}");
+            api(base, &format!("{path}?{one}"), outsider, "GET", None, 404);
+            let several = format!("iids%5B%5D={third}&{one}&{one}");
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let check = |query: &str, page: u32, total: &str, expected: &[i64]| {
+                let (status, headers, body) = request_with_headers(
+                    base,
+                    &format!("{path}?order_by=created_at&sort=asc&per_page=1&page={page}{query}"),
+                    &["-H", &format!("@{}", owner.path().display())],
+                    file.path(),
+                );
+                assert_eq!(status, 200);
+                assert_eq!(header_value(&headers, "X-Total"), Some(total));
+                let rows: Vec<Value> = serde_json::from_str(&body).unwrap();
+                let iids: Vec<_> = rows
+                    .iter()
+                    .map(|row| row["iid"].as_i64().unwrap())
+                    .collect();
+                assert_eq!(iids, expected);
+            };
+            check(&format!("&{one}"), 1, "1", &[second]);
+            check("&iids%5B%5D=0", 1, "0", &[]);
+            check(&format!("&{several}"), 1, "2", &[second]);
+            check(&format!("&{several}"), 2, "2", &[third]);
+            check(&format!("&iids={third},{second}"), 2, "2", &[third]);
+            check("", 1, "3", &[first]);
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
 fn sidebar_issue_without_iid_uses_the_most_recent_visible_issue() {
     super::paired::with_project(
         json!({"visibility":"public","issues_access_level":"enabled"}),
@@ -175,6 +224,57 @@ fn project_issue_relative_references_follow_the_issue_iid() {
                 check(row);
             }
         },
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_issue_user_agent_detail_checks_admin_before_empty_record() {
+    use super::{Api, GitAccount, checked};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let guest = GitAccount::create(&db, root.path(), &base, "guest");
+    let owner = Api::new(&base, &owner);
+    let guest = Api::new(&base, &guest);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"tracker","visibility":"private"}),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    owner.post(
+        &format!("{path}/members"),
+        json!({"username":"guest","access_level":10}),
+    );
+    let issue = owner.post(&format!("{path}/issues"), json!({"title":"Probe"}));
+    let iid = issue["iid"].as_i64().unwrap();
+    let detail = format!("{path}/issues/{iid}/user_agent_detail");
+    let absent = format!("{path}/issues/{}/user_agent_detail", iid + 1);
+    let error = |body: String, message: &str| {
+        assert!(serde_json::from_str::<Value>(&body).unwrap() == json!({"message":message}));
+    };
+
+    let (status, body) = request(&base, &detail, &[]);
+    assert_eq!(status, 401);
+    error(body, "401 Unauthorized");
+    for member in [guest, owner] {
+        assert_eq!(member.get(&format!("{path}/issues/{iid}"))["iid"], iid);
+        for target in [&detail, &absent] {
+            error(member.expect("GET", target, None, 403), "403 Forbidden");
+        }
+    }
+
+    checked(db.forge().args(["grant-instance-admin", "owner"]));
+    error(
+        owner.expect("GET", &detail, None, 404),
+        "404 UserAgentDetail Not Found",
+    );
+    let missing = owner.expect("GET", &absent, None, 404);
+    assert_ne!(
+        serde_json::from_str::<Value>(&missing).unwrap()["message"],
+        "404 UserAgentDetail Not Found"
     );
 }
 
@@ -626,6 +726,269 @@ fn project_search_filters_before_pagination_even_without_repository_access() {
 
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
+fn issue_participants_use_iid_and_paginate_distinct_users() {
+    super::paired::with_project(
+        json!({"visibility":"private"}),
+        |base, owner, peer, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            let me = api(base, "/api/v4/user", owner, "GET", None, 200);
+            let other = api(base, "/api/v4/user", peer, "GET", None, 200);
+            let member = api(
+                base,
+                &format!("{path}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":other["id"],"access_level":20})),
+                201,
+            );
+            assert_eq!(member["access_level"], 20);
+            let auth = format!("@{}", peer.path().display());
+            super::wait_for(10, "reporter project access", || {
+                let (code, body) = request(base, &path, &["-H", &auth]);
+                (code == 200
+                    && serde_json::from_str::<Value>(&body).is_ok_and(|p| p["id"] == project["id"]))
+                .then_some(())
+            });
+            let issue = api(
+                base,
+                &format!("{path}/issues"),
+                owner,
+                "POST",
+                Some(json!({"title":"Participants","assignee_ids":[other["id"]]})),
+                201,
+            );
+            assert_eq!(issue["assignee"]["id"], other["id"]);
+            let item = format!("{path}/issues/{}", issue["iid"]);
+            let route = format!("{item}/participants");
+            for body in ["First note", "Second note"] {
+                api(
+                    base,
+                    &format!("{item}/notes"),
+                    peer,
+                    "POST",
+                    Some(json!({"body":body})),
+                    201,
+                );
+            }
+            for user in [owner, peer] {
+                let people = api(base, &route, user, "GET", None, 200);
+                let people = people.as_array().unwrap();
+                assert_eq!(people.len(), 2);
+                for account in [&me, &other] {
+                    let person = people.iter().find(|p| p["id"] == account["id"]).unwrap();
+                    assert_eq!(person["name"], account["name"]);
+                    assert_eq!(person["username"], account["username"]);
+                    assert!(person["id"].as_i64().is_some_and(|id| id > 0));
+                }
+                let file = tempfile::NamedTempFile::new().unwrap();
+                for page in 1..=3 {
+                    let (status, headers, body) = request_with_headers(
+                        base,
+                        &format!("{route}?page={page}&per_page=1"),
+                        &["-H", &format!("@{}", user.path().display())],
+                        file.path(),
+                    );
+                    assert_eq!(status, 200);
+                    assert_eq!(header_value(&headers, "X-Total"), Some("2"));
+                    assert_eq!(header_value(&headers, "X-Total-Pages"), Some("2"));
+                    let rows: Vec<Value> = serde_json::from_str(&body).unwrap();
+                    assert_eq!(rows.len(), usize::from(page <= 2));
+                    assert_eq!(
+                        rows.first().map(|p| &p["id"]),
+                        people.get(page - 1).map(|p| &p["id"])
+                    );
+                }
+            }
+            api(
+                base,
+                &format!("{path}/issues/99999/participants"),
+                owner,
+                "GET",
+                None,
+                404,
+            );
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_participants_include_a_visible_note_author_without_assignment_or_mentions() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let reporter = auth_for(&db, "reporter");
+    let (_app, base) = serve(db.forge(), root.path());
+    let create = |path: &str, body| api(&base, path, &owner, "POST", Some(body), 201);
+    let get = |path: &str, user| api(&base, path, user, "GET", None, 200);
+    let group = create(
+        "/api/v4/groups",
+        json!({"name":"Team","path":"team","visibility":"private"}),
+    );
+    create(
+        "/api/v4/projects",
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private",
+               "builds_access_level":"disabled"}),
+    );
+    let project = "/api/v4/projects/team%2Fsample";
+    let owner_id = get("/api/v4/user", &owner)["id"].as_i64().unwrap();
+    let reporter_id = get("/api/v4/user", &reporter)["id"].as_i64().unwrap();
+    assert_ne!(owner_id, reporter_id);
+    let grant = create(
+        &format!("{project}/members"),
+        json!({"user_id":reporter_id,"access_level":20}),
+    );
+    assert_eq!(grant["access_level"], 20);
+    let issue = create(
+        &format!("{project}/issues"),
+        json!({"title":"Sample issue"}),
+    );
+    assert_eq!(issue["assignees"], json!([]));
+    let item = format!("{project}/issues/{}", issue["iid"]);
+    let note = api(
+        &base,
+        &format!("{item}/notes"),
+        &reporter,
+        "POST",
+        Some(json!({"body":"A regular note"})),
+        201,
+    );
+    assert_eq!(note["internal"], false);
+    for viewer in [&owner, &reporter] {
+        assert_eq!(get(&item, viewer)["author"]["id"], owner_id);
+        let visible = get(&format!("{item}/notes/{}", note["id"]), viewer);
+        assert_eq!(visible["author"]["id"], reporter_id);
+        assert_eq!(visible["body"], "A regular note");
+        let people = get(&format!("{item}/participants"), viewer);
+        let people = people.as_array().unwrap();
+        assert_eq!(people.len(), 2);
+        for id in [owner_id, reporter_id] {
+            assert!(people.iter().any(|person| person["id"] == id));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_participants_filter_internal_notes_and_recheck_membership() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Postgres::start(dir.path());
+    let owner = auth_for(&db, "owner");
+    let guest = auth_for(&db, "guestuser");
+    let reporter = auth_for(&db, "reporter");
+    let (_app, base) = serve(db.forge(), dir.path());
+    // Allocate an issue elsewhere so the target's global ID differs from its IID.
+    let public = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"another","visibility":"public"})),
+        201,
+    );
+    let list = format!("/api/v4/projects/{}/issues", public["id"]);
+    let first = api(
+        &base,
+        &list,
+        &owner,
+        "POST",
+        Some(json!({"title":"Other project"})),
+        201,
+    );
+    let (status, body) = request(&base, &format!("{list}/{}/participants", first["iid"]), &[]);
+    assert_eq!(status, 200);
+    let people: Vec<Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0]["username"], "owner");
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"participants","visibility":"private"})),
+        201,
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let create = |confidential| {
+        api(
+            &base,
+            &format!("{path}/issues"),
+            &owner,
+            "POST",
+            Some(json!({"title":"Visibility","confidential":confidential})),
+            201,
+        )
+    };
+    let regular = create(false);
+    assert_ne!(regular["id"], regular["iid"]);
+    api(
+        &base,
+        &format!("{path}/issues/{}/participants", regular["id"]),
+        &owner,
+        "GET",
+        None,
+        404,
+    );
+    let secret = create(true);
+    let item = format!("{path}/issues/{}", regular["iid"]);
+    let route = format!("{item}/participants");
+    api(&base, &route, &guest, "GET", None, 404);
+    for (actor, level) in [(&guest, 10), (&reporter, 20)] {
+        let user = api(&base, "/api/v4/user", actor, "GET", None, 200);
+        api(
+            &base,
+            &format!("{path}/members"),
+            &owner,
+            "POST",
+            Some(json!({"user_id":user["id"],"access_level":level})),
+            201,
+        );
+    }
+    let private = format!("{path}/issues/{}/participants", secret["iid"]);
+    api(&base, &private, &guest, "GET", None, 404);
+    api(&base, &private, &reporter, "GET", None, 200);
+    let users = |actor: &tempfile::NamedTempFile| {
+        let reply = api(&base, &route, actor, "GET", None, 200);
+        let mut names: Vec<_> = reply
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["username"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let note = |internal| {
+        api(
+            &base,
+            &format!("{item}/notes"),
+            &reporter,
+            "POST",
+            Some(json!({"body":"Update","internal":internal})),
+            201,
+        )
+    };
+    assert_eq!(note(true)["internal"], true);
+    assert_eq!(users(&owner), ["owner", "reporter"]);
+    assert_eq!(users(&guest), ["owner"]);
+    assert_eq!(note(false)["internal"], false);
+    assert_eq!(users(&guest), ["owner", "reporter"]);
+    let id = api(&base, "/api/v4/user", &reporter, "GET", None, 200)["id"].clone();
+    api(
+        &base,
+        &format!("{path}/members/{id}"),
+        &owner,
+        "DELETE",
+        None,
+        204,
+    );
+    api(&base, &route, &reporter, "GET", None, 404);
+    assert_eq!(users(&owner), ["owner"]);
+    assert_eq!(users(&guest), ["owner"]);
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or two disposable CE accounts"]
 fn project_issue_type_tracks_the_stored_kind_after_edit() {
     super::paired::with_project(
         json!({"visibility":"private"}),
@@ -793,4 +1156,59 @@ fn check_closing_references(change: ReviewChange) {
             }
         },
     );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_issue_statistics_count_visible_issues_across_states() {
+    use super::{Api, GitAccount};
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let peer = GitAccount::create(&db, root.path(), &base, "peer");
+    let owner = Api::new(&base, &owner);
+    let peer = Api::new(&base, &peer);
+    let project = |name| {
+        let row = owner.post(
+            "/api/v4/projects",
+            json!({"name":name,"visibility":"private"}),
+        );
+        format!("/api/v4/projects/{}", row["id"])
+    };
+    let path = project("desk");
+    let other = project("other");
+    owner.post(&format!("{other}/issues"), json!({"title":"Unrelated"}));
+
+    let issues = format!("{path}/issues");
+    let regular = owner.post(&issues, json!({"title":"Regular"}));
+    owner.post(&issues, json!({"title":"Restricted","confidential":true}));
+    let stats = format!("{path}/issues_statistics");
+    let encoded = "/api/v4/projects/owner%2Fdesk/issues_statistics";
+    let counts = |user: Api<'_>, route: &str, query: &str, opened: i64, closed: i64| {
+        let response = user.get(&format!("{route}{query}"));
+        assert_eq!(
+            response["statistics"]["counts"],
+            json!({"all":opened + closed,"opened":opened,"closed":closed})
+        );
+    };
+    counts(owner, &stats, "", 2, 0);
+    owner.put(
+        &format!("{issues}/{}", regular["iid"]),
+        json!({"state_event":"close"}),
+    );
+    counts(owner, encoded, "?state=closed", 1, 1);
+    counts(owner, &stats, "?search=Regular", 0, 1);
+
+    let members = format!("{path}/members");
+    let id = peer.get("/api/v4/user")["id"].as_i64().unwrap();
+    owner.post(&members, json!({"user_id":id,"access_level":10}));
+    counts(peer, encoded, "", 0, 1);
+    counts(peer, &stats, "?confidential=true", 0, 0);
+    owner.put(&format!("{members}/{id}"), json!({"access_level":20}));
+    counts(peer, &stats, "", 1, 1);
+    counts(peer, encoded, "?confidential=true", 1, 0);
+    counts(peer, encoded, "?scope=created_by_me", 0, 0);
+    peer.expect("GET", &format!("{other}/issues_statistics"), None, 404);
 }
