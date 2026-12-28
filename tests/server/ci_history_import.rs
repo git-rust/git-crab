@@ -371,8 +371,30 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let refused = |command: &mut Command| {
         assert!(!command.output().unwrap().status.success());
     };
+    // Exercise the real preflight against a current schema without write or
+    // sequence privileges. Only the actual imports use the fixture owner.
+    let grants = "CREATE ROLE ci_history_reader LOGIN;
+        ALTER ROLE ci_history_reader SET default_transaction_read_only TO on;
+        GRANT USAGE ON SCHEMA public TO ci_history_reader;
+        GRANT SELECT ON _sqlx_migrations,projects,gitlab_repository_import_projects,
+            gitlab_account_imports,gitlab_ci_pipeline_imports,gitlab_ci_schedule_imports,
+            ci_pipelines,ci_pipeline_counters,ci_jobs,ci_external_statuses,ci_pipeline_schedules,
+            ci_pipeline_variables,ci_variable_key_state,push_events TO ci_history_reader";
+    checked(Command::new("psql").args(["-XqAt", "-d", db.dsn.as_str(), "-c", grants]));
+    let mut reader = db.dsn.clone();
+    reader.set_username("ci_history_reader").unwrap();
+    let access = "SELECT current_user,current_setting('transaction_read_only'),
+        has_table_privilege('ci_jobs','INSERT'),has_sequence_privilege('ci_jobs_id_seq','USAGE,UPDATE')";
+    assert_eq!(
+        checked(Command::new("psql").args(["-XAt", "-d", reader.as_str(), "-c", access])),
+        b"ci_history_reader|on|f|f\n"
+    );
     let preview = |command: &mut Command, passed: bool| {
-        let output = command.arg("--preflight").output().unwrap();
+        let output = command
+            .env("DATABASE_URL", reader.as_str())
+            .arg("--preflight")
+            .output()
+            .unwrap();
         assert_eq!(output.status.success(), passed);
         for bytes in [&output.stdout, &output.stderr] {
             let text = String::from_utf8_lossy(bytes);
@@ -690,7 +712,27 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     );
     missing["jobs"][0]["runner_id"] = json!(7);
     bad_trace(&missing, "missing_job_trace");
+    // Synthetic codes deliberately differ from any assumed numeric ordering.
+    let locks = files.join("artifact-locks.json");
+    let revision = "1d622aeef067af01274e9569ac3760c8c15c7e1d";
+    let write_locks = |rev: &str, locked: i64, unlocked: i64| {
+        fs::write(
+            &locks,
+            json!({"revision":rev,"locked":locked,"unlocked":unlocked}).to_string(),
+        )
+        .unwrap();
+    };
+    write_locks(revision, 77, 1);
+    // A released branch build has different deadlines for its ZIP and JUnit.
+    let zip_deadline = "2098-01-02T03:04:15Z";
+    let junit_deadline = "2099-01-02T03:04:15Z";
+    let mut expiring = push.clone();
+    expiring["jobs"][0]["artifacts_expire_at"] = json!(junit_deadline);
+    expiring["jobs"][0]["artifacts"][0]["expires_at"] = json!(zip_deadline);
+    expiring["jobs"][0]["artifacts"][2]["expires_at"] = json!(junit_deadline);
+    fs::write(&source, format!("{pipeline}\n{expiring}\n{scheduled}\n")).unwrap();
     let ready = preview(&mut import(&source), true);
+    assert_eq!(ready["counts"]["unlocked_artifacts"], 2);
     assert_eq!(ready["counts"]["archived_traces"], 2);
     assert_eq!(ready["counts"]["unarchived_traces"], 1);
     assert_eq!(ready["counts"]["new_pipelines"], 3);
@@ -705,6 +747,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(report["pipelines"][1]["source_id"], 8);
     assert_eq!(report["pipelines"][1]["action"], "imported");
     let push_id = report["pipelines"][1]["target_id"].as_i64().unwrap();
+    let push_job = report["pipelines"][1]["jobs"]["9"].as_i64().unwrap();
     assert_eq!(report["pipelines"][2]["action"], "imported");
     let scheduled_id = report["pipelines"][2]["target_id"].as_i64().unwrap();
     let scheduled_job = report["pipelines"][2]["jobs"]["10"].as_i64().unwrap();
@@ -771,16 +814,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     fs::write(files.join("40.bin"), trace).unwrap();
     child["parent"] = json!({"partition_id":100,"id":10,"bridge_id":18});
 
-    // Synthetic codes deliberately differ from any assumed numeric ordering.
-    let locks = files.join("artifact-locks.json");
-    let revision = "1d622aeef067af01274e9569ac3760c8c15c7e1d";
-    let write_locks = |rev: &str, locked: i64, unlocked: i64| {
-        fs::write(
-            &locks,
-            json!({"revision":rev,"locked":locked,"unlocked":unlocked}).to_string(),
-        )
-        .unwrap();
-    };
+    fs::remove_file(&locks).unwrap();
     fs::write(&topology, format!("{child}\n{parent}\n")).unwrap();
     let before_locks = before_import();
     let check_locks = |reason: &str| {
@@ -1100,10 +1134,12 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         ("trace", trace.as_slice()),
         ("artifacts?file_type=junit", junit.as_slice()),
     ] {
-        let path = format!("{job_api}/{suffix}");
-        assert_eq!(download(base, &path, &reporter_auth, 200), expected);
-        let denied = download(base, &path, &outsider, 404);
-        assert!(denied != expected);
+        for id in [local_job, push_job] {
+            let path = format!("{project}/jobs/{id}/{suffix}");
+            assert_eq!(download(base, &path, &reporter_auth, 200), expected);
+            let denied = download(base, &path, &outsider, 404);
+            assert!(denied != expected);
+        }
     }
     let test_report = json_get(base, &format!("{pipeline_api}/test_report"), &reporter_auth);
     assert_eq!(test_report["success_count"], 1);
@@ -1375,21 +1411,29 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let operator = credentials(&db, "operator");
     checked(db.forge().args(["grant-instance-admin", "operator"]));
     let operator_auth = header(&operator);
-    let observe = |base: &str, database: &Postgres| {
-        let retention = "SELECT p.keep_latest_artifact,forge_ci_artifacts_released(p.id),
-            a.expires_at='2099-01-02T03:04:15Z'::timestamptz
-            FROM ci_pipelines p JOIN ci_jobs j ON j.pipeline_id=p.id
-            JOIN ci_job_artifacts a ON a.job_id=j.id AND a.file_type='archive' WHERE p.id=81";
+    // Age one imported row while the server is stopped. Collection must happen
+    // in the coordinator's first cycle, without calling the delete endpoint.
+    let age_push_artifact = |database: &Postgres, kind: &str, deadline: &str| {
+        let update = format!(
+            "UPDATE ci_job_artifacts SET expires_at=now()-interval '1 second'
+             WHERE job_id={push_job} AND file_type='{kind}' AND expires_at='{deadline}'
+             AND forge_ci_artifacts_released({push_id})
+             AND (file_type='archive' OR NOT EXISTS (
+                 SELECT FROM ci_job_artifacts WHERE job_id={push_job} AND file_type='archive'
+             )) RETURNING file_type"
+        );
         assert_eq!(
             checked(Command::new("psql").args([
-                "-XAt",
+                "-XqAt",
                 "-d",
                 database.dsn.as_str(),
                 "-c",
-                retention
+                &update
             ])),
-            b"t|f|t\n"
+            format!("{kind}\n").as_bytes()
         );
+    };
+    let observe = |base: &str, database: &Postgres, before_restore: bool| {
         let url = format!("{project}/jobs/{scheduled_job}/trace");
         let downloaded = download(base, &url, &reporter_auth, 200);
         assert!(downloaded == live_trace);
@@ -1399,7 +1443,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         assert!(json_get(base, &historical, &owner) == variables);
         assert_eq!(request(base, &historical, &["-H", &reporter_auth]).0, 403);
         assert_eq!(request(base, &historical, &["-H", &outsider]).0, 404);
-        wait_for(15, "a completed schedule worker cycle", || {
+        wait_for(15, "schedule and CI worker cycles", || {
             let (code, body) =
                 request(base, "/api/v4/admin/worker_status", &["-H", &operator_auth]);
             // Worker sampling has a separate, bounded timeout.
@@ -1410,12 +1454,68 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             let status: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(status["phase"], "serving");
             assert_eq!(status["workers_paused"], false);
-            let queue = &status["queues"]["schedule"];
-            assert_eq!(queue["depth"], 0);
-            queue["last_success_unix_seconds"]
-                .as_i64()
-                .filter(|t| *t > 0)
+            for name in ["schedule", "ci"] {
+                let queue = &status["queues"][name];
+                assert_eq!(queue["depth"], 0);
+                queue["last_success_unix_seconds"]
+                    .as_i64()
+                    .filter(|t| *t > 0)?;
+            }
+            Some(())
         });
+        assert_eq!(
+            json_get(base, "/api/v4/user", &outsider)["username"],
+            "outsider"
+        );
+        let retention = "SELECT p.keep_latest_artifact,forge_ci_artifacts_released(p.id),
+            a.expires_at='2099-01-02T03:04:15Z'::timestamptz,a.expires_at<=statement_timestamp()
+            FROM ci_pipelines p JOIN ci_jobs j ON j.pipeline_id=p.id
+            JOIN ci_job_artifacts a ON a.job_id=j.id AND a.file_type='archive' WHERE p.id=81 AND j.id=91";
+        assert_eq!(
+            checked(Command::new("psql").args([
+                "-XAt",
+                "-d",
+                database.dsn.as_str(),
+                "-c",
+                retention
+            ])),
+            if before_restore {
+                b"t|f|t|f\n"
+            } else {
+                b"t|f|f|t\n"
+            }
+        );
+        let job = format!("{project}/jobs/{push_job}");
+        let detail = json_get(base, &job, &reporter_auth);
+        assert!(detail.get("artifacts_file").is_none());
+        let mut kinds: Vec<_> = detail["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["file_type"].as_str().unwrap())
+            .collect();
+        kinds.sort_unstable();
+        if before_restore {
+            assert_eq!(kinds, ["junit", "trace"]);
+        } else {
+            assert_eq!(kinds, ["trace"]);
+        }
+        for (suffix, expected) in [
+            ("artifacts", None),
+            (
+                "artifacts?file_type=junit",
+                before_restore.then_some(junit.as_slice()),
+            ),
+            ("trace", Some(trace.as_slice())),
+        ] {
+            let url = format!("{job}/{suffix}");
+            if let Some(bytes) = expected {
+                assert_eq!(download(base, &url, &reporter_auth, 200), bytes);
+            } else {
+                download(base, &url, &reporter_auth, 404);
+            }
+            download(base, &url, &outsider, 404);
+        }
         let schedule = json_get(base, &schedule_api, &owner);
         assert_eq!(schedule["active"], false);
         assert_eq!(schedule["next_run_at"], "2000-01-01T00:00:00.000Z");
@@ -1435,6 +1535,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         assert_eq!(jobs.as_array().unwrap().len(), 1);
         assert_eq!(jobs[0]["id"], 91);
         assert_eq!(jobs[0]["tag"], true);
+        assert_eq!(jobs[0]["artifacts_file"]["size"], archive.len());
         assert!(
             jobs[0]["artifacts_expire_at"]
                 .as_str()
@@ -1486,8 +1587,9 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         );
     };
     idle(&db);
+    age_push_artifact(&db, "archive", zip_deadline);
     let (app, base) = serve_with_hooks();
-    observe(&base, &db);
+    observe(&base, &db, true);
     drop(app);
     idle(&db);
     let snapshot = root.join("backup");
@@ -1510,8 +1612,20 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             .arg(fresh.join("repos")),
     );
     idle(&restored);
+    age_push_artifact(&restored, "junit", junit_deadline);
+    // Both files are now due. The latest successful tag must keep its ZIP
+    // while the released branch loses its JUnit report in the same cycle.
+    let age_tag = "UPDATE ci_job_artifacts a SET expires_at=now()-interval '1 second'
+        FROM ci_jobs j JOIN ci_pipelines p ON p.id=j.pipeline_id
+        WHERE a.job_id=j.id AND j.id=91 AND p.id=81 AND p.tag AND a.file_type='archive'
+          AND a.expires_at='2099-01-02T03:04:15Z' AND p.keep_latest_artifact
+          AND NOT forge_ci_artifacts_released(p.id) RETURNING a.file_type";
+    assert_eq!(
+        checked(Command::new("psql").args(["-XqAt", "-d", restored.dsn.as_str(), "-c", age_tag])),
+        b"archive\n"
+    );
     let (app, base) = serve(restored.forge(), &fresh);
-    observe(&base, &restored);
+    observe(&base, &restored, false);
 
     // Keep a readable historical snapshot on the same ref and commit as a
     // deliberately new pipeline. Only inspect the coordinator response.
