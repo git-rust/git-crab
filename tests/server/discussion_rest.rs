@@ -2028,6 +2028,54 @@ fn issue_resource_history_preserves_add_remove_and_restricts_confidential_items(
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn deleted_milestones_leave_no_issue_events_in_pages_or_detail() -> std::io::Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    with_project(|api, _, project| {
+        let path = issue(api, project);
+        let feed = format!("{path}/resource_milestone_events");
+        let check_page = |url: &str, total: &str, expected: &[Value]| {
+            let (status, headers, body) = super::request_with_headers(
+                api.base,
+                url,
+                &["--header", &api.user.private],
+                file.path(),
+            );
+            assert_eq!(status, 200);
+            assert_eq!(super::header_value(&headers, "X-Total"), Some(total));
+            assert!(
+                matches!(serde_json::from_str::<Vec<Value>>(&body), Ok(rows) if rows == expected)
+            );
+            headers
+        };
+        let milestones = format!("{project}/milestones");
+        let first = api.post(&milestones, json!({"title":"Alpha"}));
+        api.put(&path, json!({"milestone_id":first["id"]}));
+        let added = events(api, &path, "Issue", "milestone");
+        assert_eq!(added.len(), 1);
+        let detail = format!("{feed}/{}", added[0]["id"]);
+
+        let milestone = format!("{milestones}/{}", first["id"]);
+        api.expect("DELETE", &milestone, None, 204);
+        api.expect("GET", &milestone, None, 404);
+        assert!(api.get(&path)["milestone"].is_null());
+        check_page(&feed, "0", &[]);
+        api.expect("GET", &detail, None, 404);
+
+        let second = api.post(&milestones, json!({"title":"Beta"}));
+        api.put(&path, json!({"milestone_id":second["id"]}));
+        let current = events(api, &path, "Issue", "milestone");
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0]["milestone"]["id"], second["id"]);
+        let headers = check_page(&format!("{feed}?per_page=1"), "1", &current);
+        assert_eq!(super::header_value(&headers, "X-Total-Pages"), Some("1"));
+        assert_eq!(api.get(&format!("{feed}?per_page=1&page=2")), json!([]));
+        api.expect("GET", &detail, None, 404);
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_issue_checklist_fields_follow_ce_semantics() {
     with_project(|api, reader, project| {
         let listing = format!("{project}/issues");

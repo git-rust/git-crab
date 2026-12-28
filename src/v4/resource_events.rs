@@ -214,7 +214,12 @@ async fn read(
         .map_err(internal)?
         .ok_or_else(missing)?,
     };
-    let filter = format!("e.{}_id=$1 AND e.kind=$2", feed.0.prefix());
+    let mut filter = format!("e.{}_id=$1 AND e.kind=$2", feed.0.prefix());
+    // Deleting a milestone clears its foreign key. Exclude these events
+    // from both the page and its count without erasing stored history.
+    if feed.1 == "milestone" {
+        filter.push_str(" AND e.milestone_id IS NOT NULL");
+    }
     let rows=sqlx::query_as::<_,Event>(&format!(
         "SELECT e.id,e.author,a.api_id AS user_id,e.created_at,e.action,e.milestone_state,
          CASE WHEN l.id IS NOT NULL THEN jsonb_build_object('id',l.id,'name',l.name,'color',l.color,
