@@ -61,6 +61,8 @@ compat.benchmark.journey_browser	tests/compat/benchmark/journey_browser.py	helpe
 compat.benchmark.journey_browser_probe	tests/compat/benchmark/journey_browser_probe.py	helper	0	benchmark-ui	temp	browser,local	compat.benchmark.journey_browser_local	-
 compat.benchmark.journey_browser_local	tests/compat/benchmark/journey_browser_local.py	manual	1	benchmark-ui	temp	browser,local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_journey_browser	tests/compat/benchmark/test_journey_browser.py	pr	11	benchmark-ui	fixture	python	-	-
+compat.benchmark.journey_scope	tests/compat/benchmark/journey_scope.py	manual	1	benchmark-inventory	files	git,python	compat.benchmark.coverage_audit	--scope <lock-directory> --scope-receipt <digest> --report <report> --report-receipt <digest> --source-sha <commit> --binary-sha256 <digest> --out <new-file>
+compat.benchmark.test_journey_scope	tests/compat/benchmark/test_journey_scope.py	pr	18	benchmark-inventory	fixture	python	-	-
 compat.benchmark.test_scoring	tests/compat/benchmark/test_scoring.py	pr	17	benchmark-scoring	fixture	python	-	-
 compat.benchmark.reproduce	tests/compat/benchmark/reproduce.py	manual	1	benchmark-reproduction	files	python	-	--help
 compat.benchmark.test_reproduce	tests/compat/benchmark/test_reproduce.py	pr	18	benchmark-reproduction	fixture	python	-	-
