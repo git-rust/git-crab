@@ -167,6 +167,7 @@ pub(super) struct Directory {
     order_by: Option<String>,
     sort: Option<String>,
     exclude_humans: Option<String>,
+    without_projects: Option<String>,
     #[serde(default, deserialize_with = "super::boolean")]
     blocked: bool,
     #[serde(default, deserialize_with = "super::boolean")]
@@ -213,23 +214,33 @@ pub(super) async fn list(
     );
     // Grape treats a blank optional Boolean as unset and accepts specific
     // case variants. Other spellings have a parameter-specific error body.
-    match query.exclude_humans.as_deref() {
+    let flag = |value: Option<&str>| match value {
         Some(
             "1" | "on" | "On" | "ON" | "t" | "true" | "True" | "TRUE" | "T" | "y" | "yes" | "Yes"
             | "YES" | "Y",
-        ) => filter.push_str(" AND u.resource_bot"),
+        ) => Some(true),
         None
         | Some(
             "" | "0" | "off" | "Off" | "OFF" | "f" | "false" | "False" | "FALSE" | "F" | "n" | "no"
             | "No" | "NO" | "N",
-        ) => {}
-        Some(_) => {
-            return Ok((
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "exclude_humans is invalid"})),
-            )
-                .into_response());
-        }
+        ) => Some(false),
+        Some(_) => None,
+    };
+    let invalid = |field: &str| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("{field} is invalid")})),
+        )
+            .into_response()
+    };
+    let Some(exclude_humans) = flag(query.exclude_humans.as_deref()) else {
+        return Ok(invalid("exclude_humans"));
+    };
+    let Some(without_projects) = flag(query.without_projects.as_deref()) else {
+        return Ok(invalid("without_projects"));
+    };
+    if exclude_humans {
+        filter.push_str(" AND u.resource_bot");
     }
     let public_email = query
         .public_email
@@ -241,6 +252,10 @@ pub(super) async fn list(
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
+    if admin && without_projects {
+        // CE checks project authorizations, including inherited Guest grants.
+        filter.push_str(" AND NOT EXISTS (SELECT FROM project_grants g WHERE g.actor=u.username)");
+    }
     // Blocked entries are the only non-active state in this directory.
     let inactive = query.blocked || query.exclude_active;
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
