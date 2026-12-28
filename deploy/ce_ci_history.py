@@ -15,6 +15,7 @@ from zipfile import ZipFile
 
 from ce_import import ROOT, BINARY, digest, stage
 from ce_lab import VERSION, disposable, require, run
+from ce_review_control import matches_id, same_payload
 
 TAG = "history-proof"
 TRACE = b"synthetic completed tag job\n"
@@ -101,8 +102,9 @@ def receipt(source, result, action):
     row, = result["pipelines"]
     job, = source["jobs"]
     require(all(type(result[key]) is int for key in ("skipped_junit", "skipped_metadata")))
-    require(row["action"] == action and row["source_id"] == row["target_id"] == source["id"]
-            and row["jobs"] == {str(job["id"]): job["id"]} and result["skipped_junit"] == 0
+    require(row["action"] == action and matches_id(row["source_id"], source["id"])
+            and matches_id(row["target_id"], source["id"])
+            and same_payload(row["jobs"], {str(job["id"]): job["id"]}) and result["skipped_junit"] == 0
             and result["skipped_metadata"] == sum(f["type"] == 2 for f in job["artifacts"]))
 
 
@@ -122,7 +124,7 @@ def check_expiry(job, rows, locked):
     require(len(expected) == 2 and all(expected.values()) and isinstance(rows, list) and len(rows) == 2)
     actual = {}
     for job_id, name, expiry, held, released in rows:
-        require(job_id == job["id"] and held is locked and released is (not locked))
+        require(matches_id(job_id, job["id"]) and held is locked and released is (not locked))
         actual[name] = instant(expiry)
     require(actual == expected)
 
@@ -133,14 +135,36 @@ def check_deleted(api, link):
     require(api(link + "/trace", raw=True) == TRACE)
 
 
-def check_private_reads(base, outsider, username, route, link):
+def check_reports(detail, summary, job, *, deleted):
+    """Check GitCrab's parsed view independently of the gzip download."""
+    def check(row, **expected):
+        require(expected.keys() <= row.keys() and same_payload({key: row[key] for key in expected}, expected))
+
+    count = 0 if deleted else 1
+    duration = 0.125 * count
+    totals = dict(total_time=duration, total_count=count, success_count=count,
+                  failed_count=0, error_count=0, skipped_count=0)
+    check(detail, **totals)
+    check(summary["total"], count=count, success=count, failed=0, error=0, skipped=0, time=duration, suite_error=None)
+    if deleted:
+        require(detail["test_suites"] == summary["test_suites"] == [])
+        return
+    suite, = detail["test_suites"]
+    saved, = summary["test_suites"]
+    check(suite, **totals, name=job["name"], suite_error=None)
+    check(saved, **totals, name=job["name"], suite_error=None, build_ids=[job["id"]])
+    case, = suite["test_cases"]
+    check(case, name="retained", classname="Proof", status="success", execution_time=duration)
+
+
+def check_private_reads(base, outsider, username, route, link, *extra):
     from ci_migration_drain import smoke
 
     # A missing or expired credential cannot establish a non-member's access.
     auth = "Bearer " + outsider
     status, profile = smoke.api(base, "/api/v4/user", auth)
     require(status == 200 and json.loads(profile)["username"] == username)
-    for path in (route, route + "/jobs", link, link + "/artifacts", link + JUNIT_PATH, link + "/trace"):
+    for path in (route, route + "/jobs", link, link + "/artifacts", link + JUNIT_PATH, link + "/trace", *extra):
         require(smoke.api(base, "/api/v4" + path, auth)[0] == 404)
         require(smoke.api(base, "/api/v4" + path)[0] in (401, 403, 404))
 
@@ -150,9 +174,12 @@ def check_history(source, pipeline, saved_job):
 
     job, = source["jobs"]
     require(pipeline["tag"] is True and saved_job["tag"] is True)
-    for key in ("project_id", "id", "iid", "sha", "ref", "status"):
+    for key in ("project_id", "id", "iid"):
+        require(matches_id(pipeline[key], source[key]) and matches_id(saved_job["pipeline"][key], source[key]))
+    for key in ("sha", "ref", "status"):
         require(source[key] == pipeline[key] == saved_job["pipeline"][key])
-    for key in ("id", "status", "name", "stage", "ref"):
+    require(matches_id(saved_job["id"], job["id"]))
+    for key in ("status", "name", "stage", "ref"):
         require(saved_job[key] == job[key])
     for key in ("created_at", "updated_at", "started_at", "finished_at"):
         require(instant(source[key]) == instant(pipeline[key]))
@@ -345,6 +372,11 @@ def target(directory, env, source, archive_id, archive):
     files = directory / "files"
     counts = preflight_counts(job, json.loads((files / "artifact-locks.json").read_text()))
 
+    def inspect_reports(base, owner, outsider, *, deleted=False):
+        detail, summary = route + "/test_report", route + "/test_report_summary"
+        check_reports(wire(base, owner, detail), wire(base, owner, summary), job, deleted=deleted)
+        check_private_reads(base, outsider, "outsider", route, link, detail, summary)
+
     def inspect(root, owner, outsider):
         check_work(1)
         with smoke.application(root, env) as base:
@@ -361,7 +393,7 @@ def target(directory, env, source, archive_id, archive):
             check_expiry(job, json.loads(rows), "locked_artifacts" in counts)
             for suffix, payload in (("/artifacts", archive), (JUNIT_PATH, JUNIT), ("/trace", TRACE)):
                 require(wire(base, owner, link + suffix, raw=True) == payload)
-            check_private_reads(base, outsider, "outsider", route, link)
+            inspect_reports(base, owner, outsider)
             for path in (route + "/retry", link + "/retry", link + "/play"):
                 code, response = smoke.api(base, "/api/v4" + path, "Bearer " + owner, "POST")
                 require(code == 403 and b"Imported CI history cannot be executed" in response)
@@ -410,13 +442,13 @@ def target(directory, env, source, archive_id, archive):
                 with smoke.application(root, env) as base:
                     wire(base, owner, link + "/artifacts", method="DELETE", expected=204)
                     check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
-                    check_private_reads(base, outsider, "outsider", route, link)
+                    inspect_reports(base, owner, outsider, deleted=True)
                 check_work(1)
                 receipt(source, json.loads(cli(*history).stdout), "matched")
                 check_work(1)
                 with smoke.application(root, env) as base:
                     check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
-                    check_private_reads(base, outsider, "outsider", route, link)
+                    inspect_reports(base, owner, outsider, deleted=True)
                 check_work(1)
                 stage("gitcrab.artifact-deletion", 1)
             stage("gitcrab." + phase, 1)
