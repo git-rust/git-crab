@@ -50,6 +50,10 @@ compat.benchmark.serial_report	tests/compat/benchmark/serial_report.py	helper	0	
 compat.benchmark.report_history	tests/compat/benchmark/report_history.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.test_publication	tests/compat/benchmark/test_publication.py	pr	16	benchmark-publication	fixture	python	-	-
 compat.benchmark.test_ingest	tests/compat/benchmark/test_ingest.py	pr	8	benchmark-evidence	fixture	python	-	-
+compat.benchmark.effects	tests/compat/benchmark/effects.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.effects_local	-
+compat.benchmark.effects_receiver	tests/compat/benchmark/effects_receiver.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.effects_local	-
+compat.benchmark.effects_local	tests/compat/benchmark/effects_local.py	manual	1	benchmark-effects	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
+compat.benchmark.test_effects	tests/compat/benchmark/test_effects.py	pr	15	benchmark-effects	fixture	python	-	-
 compat.benchmark.clients	tests/compat/benchmark/clients.py	manual	1	benchmark-clients	files	ce-source,git,python	-	--ce-source <checkout> --out <new-file>
 compat.benchmark.test_oci_local	tests/compat/benchmark/test_oci_local.py	pr	12	benchmark-clients	fixture	python	-	-
 compat.benchmark.oci_local	tests/compat/benchmark/oci_local.py	manual	1	benchmark-clients	temp	local,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --distribution <docker-registry> --skopeo <skopeo> --out <new-file>
