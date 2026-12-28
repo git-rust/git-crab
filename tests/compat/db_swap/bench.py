@@ -17,6 +17,7 @@ import client
 import compare
 import exchange
 import lab
+import runtime_probe
 import upstream
 import workload
 
@@ -82,6 +83,7 @@ def rust_run(target, root, env, fixtures, samples, admin=None, credentials=None,
             target["started"] = True
             ssh = int((root/"app.log").read_text().split("SSH listening on 127.0.0.1:")[1].split()[0])
             if admin:
+                target["runtime"] = runtime_probe.native(env, ssh)
                 credentials = client.token_set(base, admin, expiry=expiry)
             exercise(target, base, credentials, ssh, fixtures, samples,
                      lambda: pss(Path(f"/proc/{proc.pid}/smaps_rollup").read_bytes()))
@@ -256,6 +258,8 @@ def main():
     result = None
     try:
         with lab.Lab().clean() as ce:
+            stage = "CE runtime"
+            data["runs"]["ce"]["runtime"] = runtime_probe.omnibus(ce)
             stage = "CE admin bootstrap"
             data["runs"]["ce"]["started"] = True
             admin = ce.admin()

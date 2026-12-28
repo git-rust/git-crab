@@ -1,0 +1,81 @@
+"""Offline checks for the two origin probes."""
+import json
+import subprocess
+import unittest
+from unittest.mock import Mock, patch
+
+import runtime_probe as probe
+
+
+def captured(origin):
+    ce = origin == "ce"
+    return dict(database="gitlabhq_production" if ce else "postgres", server_version_num=170003,
+                encoding="UTF8", collate="C", ctype="C", timezone="UTC", projects=True,
+                migrations=3, latest="20260101000000" if ce else "3", successful=True,
+                extensions={"plpgsql": "1.0"})
+
+
+def receipt(origin):
+    flags = {service: True for service in probe.SERVICES} if origin == "ce" else {}
+    return dict(origin=origin, postgres=captured(origin), services=flags, ssh=True)
+
+
+class Runtime(unittest.TestCase):
+    def setUp(self):
+        self.socket = self.enterContext(patch.object(probe.socket, "create_connection"))
+        self.channel = self.socket.return_value.__enter__.return_value
+        self.channel.recv.side_effect = [b"SSH-2.", b"0-fixture\r\n"]
+        self.ce = Mock(ssh=2222)
+        self.ce.pg.return_value = json.dumps(captured("ce"))
+        self.services = [f"run: {name}: (pid 42) 6s, normally up; run: log: (pid 44) 7s"
+                         for name in sorted(probe.SERVICES)]
+        self.ce.cmd.return_value = "\n".join(self.services + ["down: optional: 6s"]).encode()
+
+    def test_ce_captures_flags_without_pids_or_banner(self):
+        result = probe.omnibus(self.ce)
+        self.assertEqual(result["services"].pop("optional"), False)
+        self.assertEqual(result, receipt("ce"))
+        self.ce.cmd.assert_called_once_with("gitlab-ctl", "status", timeout=30)
+        self.socket.assert_called_once_with(("127.0.0.1", 2222), timeout=5)
+
+    def test_missing_stopped_or_duplicate_worker_is_not_ready(self):
+        for change in ([], ["down: sidekiq: 1s"], ["run: sidekiq: (pid 35) 3s"] * 2):
+            rows = [s for s in self.services if "sidekiq" not in s] + change
+            self.ce.cmd.return_value = "\n".join(rows).encode()
+            self.channel.recv.side_effect = [b"SSH-2.0-fixture\r\n"]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                probe.omnibus(self.ce)
+
+    def test_native_uses_the_owned_database(self):
+        env = {"DATABASE_URL": "local"}
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(captured("rust")).encode())
+        with patch.object(subprocess, "run", return_value=result) as run:
+            self.assertEqual(probe.native(env, 2223), receipt("rust"))
+        args, kwargs = run.call_args
+        self.assertIn("local", args[0])
+        self.assertIn("public._sqlx_migrations", args[0][-1])
+        self.assertEqual(kwargs["env"], env)
+        self.assertEqual(kwargs["timeout"], 20)
+
+    def test_short_wrong_or_oversized_ssh_identification(self):
+        for payload in (b"", b"SSH-2.0-", b"HTTP/1.1 200 OK\r\n", b"SSH-2.0-" + b"a"*300 + b"\n"):
+            self.channel.recv.side_effect = [payload, b""]
+            with self.subTest(size=len(payload)), self.assertRaises(ValueError):
+                probe.omnibus(self.ce)
+
+    def test_malformed_or_wrong_origin_metadata_is_rejected(self):
+        for key, bad in (("database", "other"), ("projects", 1), ("migrations", True),
+                         ("migrations", 0), ("latest", ""), ("successful", False),
+                         ("encoding", None), ("timezone", []), ("extensions", {"a": False}),
+                         ("server_version_num", 17.0)):
+            item = receipt("rust")
+            item["postgres"][key] = bad
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                probe.verify(item, "rust")
+        for value in (receipt("ce"), receipt("rust") | {"ssh": 1}, receipt("rust") | {"services": {"puma": True}}):
+            with self.assertRaises(ValueError):
+                probe.verify(value, "rust")
+
+
+if __name__ == "__main__":
+    unittest.main()

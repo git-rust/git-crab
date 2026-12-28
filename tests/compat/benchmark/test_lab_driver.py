@@ -15,6 +15,7 @@ import lab_driver as driver
 import compare
 import lab
 from test_compare import copy_witness
+from test_runtime_probe import receipt
 
 
 CID = "b" * 64
@@ -89,6 +90,8 @@ class Fixture(unittest.TestCase):
                 for name in labels:
                     runs[name] = dict(started=True, phase=phase, cases=dict.fromkeys(cases[phase], response),
                                       metrics=dict(samples=100, failures=0))
+                    if phase == "seed":
+                        runs[name]["runtime"] = receipt(name)
                     if phase == "replay":
                         runs[name]["witness"] = copy_witness(name)
             runs["C"]["probes"] = dict(read=["transaction completed"], write=["transaction completed"])
@@ -234,6 +237,28 @@ class Fixture(unittest.TestCase):
                 else:
                     self.assertEqual(code, 2)
                     self.assertIn("incomplete_evidence", status["blockers"])
+
+    def test_passing_report_requires_both_origin_probes(self):
+        for mutation in ("omit", "swap", "worker"):
+            def edited(*args):
+                self.child(*args)
+                path = self.out / "db_swap" / "results.json"
+                raw = json.loads(path.read_bytes())
+                runs = raw["runs"]
+                if mutation == "omit":
+                    del runs["rust"]["runtime"]
+                elif mutation == "swap":
+                    runs["rust"]["runtime"] = runs["ce"]["runtime"]
+                else:
+                    runs["ce"]["runtime"]["services"]["sidekiq"] = False
+                path.write_text(json.dumps(raw))
+                return 0, False
+
+            with self.subTest(mutation=mutation), patch.object(driver, "supervise", side_effect=edited):
+                self.out = self.root / mutation
+                code, status = self.cli()
+                self.assertEqual(code, 2)
+                self.assertIn("incomplete_evidence", status["blockers"])
 
     def test_require_exact_sample_and_failure_counts_on_success(self):
         for edit in ("float_samples", "boolean_failures", "missing_failures", "duplicate"):

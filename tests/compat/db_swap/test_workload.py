@@ -112,6 +112,7 @@ class TestWorkload(unittest.TestCase):
               patch("bench.smoke.cluster", return_value=nullcontext("dsn")),
               patch("bench.smoke.run", return_value=Mock(stdout=b"seed")),
               patch("bench.smoke.application", application), patch("bench.puma"), patch("bench.exercise"),
+              patch("bench.runtime_probe.native"),
               patch("bench.save"), patch("bench.exchange.fence"), patch("bench.run_b"), patch("bench.run_c")):
             clock.now.side_effect = [before, after]
             bench.run(Mock(url="ce"), self.workdir, "seed", 4, data)

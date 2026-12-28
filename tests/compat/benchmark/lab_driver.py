@@ -23,6 +23,7 @@ SWAP = ROOT / "tests/compat/db_swap"
 sys.path.insert(0, str(SWAP))
 import compare  # noqa: E402
 import lab  # noqa: E402
+import runtime_probe  # noqa: E402
 import upstream  # noqa: E402
 
 SOCKET = Path("/var/run/docker.sock")
@@ -235,6 +236,10 @@ def evidence(args, scratch):
     if (ledger.encode(result) != ledger.encode(saved)
             or digest(out / "compat_report.md") != digest(scratch / "recheck/compat_report.md")):
         raise ValueError("report mismatch")
+    for origin in ("rust", "ce"):
+        run = raw["runs"][origin]
+        if "runtime" in run or result["passed"]:
+            runtime_probe.verify(run["runtime"], origin)
     if result["passed"]:
         for run in result["runs"].values():
             metrics = run["metrics"]
