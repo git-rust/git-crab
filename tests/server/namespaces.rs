@@ -213,6 +213,25 @@ fn access_request_queues_resolve_an_authorized_source() {
                 assert_eq!(api(base, &route, owner, "GET", None, 200), json!([]));
             }
         }
+
+        let public = api(
+            base,
+            "/api/v4/groups",
+            owner,
+            "POST",
+            Some(json!({"name":"Public queue","path":"public-queue","visibility":"public"})),
+            201,
+        );
+        let id = public["id"].as_i64().unwrap();
+        for key in [id.to_string(), "public-queue".to_string()] {
+            let path = format!("/api/v4/groups/{key}");
+            let visible = api(base, &path, other, "GET", None, 200);
+            assert_eq!(visible["id"], id);
+            assert_eq!(visible["visibility"], "public");
+            let route = format!("{path}/access_requests");
+            api(base, &route, other, "GET", None, 403);
+            assert_eq!(api(base, &route, owner, "GET", None, 200), json!([]));
+        }
     });
 }
 
