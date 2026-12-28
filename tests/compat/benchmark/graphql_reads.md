@@ -76,3 +76,42 @@ Root probes never consume a source operation ID. A requested field can
 still be missing or denied. The two captures use separate fresh fixtures.
 They provide no paired comparison, no behavioral passes and no transfer
 evidence. All six required legs remain blocked.
+
+## Propose mappings for the read cases
+
+[graphql_review.py](graphql_review.py) replays the original T03 receipt,
+revalidates the documents and the candidate responses, and builds a private
+supplement for the F01 scope. Use the same clean checkout and inputs as
+above. Keep the scope, inventory and reads digests recorded at collection.
+
+```bash
+review=(
+  --scope "$SCOPE" --scope-receipt "$SCOPE_SHA256"
+  --inventory "$T03_REPORT" --inventory-receipt "$T03_SHA256"
+  --ce-source "$CE_CHECKOUT" --graphql-module "$GRAPHQL_MODULE"
+  --source-sha "$BUILD_SHA" --binary-sha256 "$BINARY_SHA256"
+  --reads "$READS" --receipt "$READS_SHA256" --out "$NEW_DIRECTORY"
+)
+python3 -B "$b/graphql_review.py" write "${review[@]}"
+python3 -B "$b/graphql_review.py" verify "${review[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_review
+```
+
+Expect 30 cases for the 15 queries with two actors. A single case can
+link its CE document and its field when both have the same owning domain.
+Generated queries bind only the field. Read `root_linked` per attempt and
+`unmapped_roots` in the summary before adopting anything. A second request
+to an already selected field may have a different owner. Do not assign
+that request to the first owner or add an extra vote.
+
+Both commands return 1 for a reproducible supplement with failed requests,
+including missing fields. Exit 2 means the evidence or inputs could not
+be verified. Keep the individual failures even when a case is mapped.
+The six mandatory legs are planned, with none credited by these local calls.
+
+To review alongside an existing disjoint draft, concatenate the two
+`reviews.jsonl` files and append the new profile array to the previous
+`profile.json` array. Use the combined reviews in a fresh [inventory
+build](inventory.md) with the original routing decisions. Verify the diff
+and reconcile the combined profile with F06. Never replace a previous
+binding silently. If inputs or scope change, rebind evidence before use.
