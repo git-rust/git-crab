@@ -41,6 +41,8 @@ def upload_metadata():
 def junit_fixture():
     source = fixture()
     source["jobs"][0]["artifacts_expire_at"] = "2026-01-06T03:04:06Z"
+    source["jobs"][0]["tag_list"] = ["synthetic"]
+    source["jobs"][0]["runner_id"] = 12
     archive, = source["jobs"][0]["artifacts"]
     archive["locked"] = 77
     archive["expires_at"] = "2026-01-05T03:04:05.123456Z"
@@ -117,33 +119,49 @@ class Capture(unittest.TestCase):
                 ("JUnit rejected", True, 10, claim, [201, 400], 200, "zip-uploaded"),
                 ("completion rejected", True, 10, claim, [201, 201], 400, "junit-uploaded"),
                 ("ZIP and JUnit", True, 10, claim, [201, 201], 202, "tag"),
+                ("wrong SQL tags", False, 10, claim, [201], 200, "tag"),
+                ("wrong SQL runner", False, 10, claim, [201], 200, "tag"),
                 ("ZIP only", False, 10, claim, [201], 200, "tag")):
             replies = iter([{"id": 5}, {"id": 8, "default_branch": "main", "visibility": "private"},
                             {"commit": {"id": "b" * 40}}, {"id": sha}, {}, [{"id": 11}], [{"id": listed_id}],
                             {"id": 12, "token": "fixture-runner"}, {"status": "success"}])
             retired = []
+            exported = {"runner_id": 13 if case == "wrong SQL runner" else 12}
 
             def wire(base, token, path, method="GET", *args, **kwargs):
+                if path == "/user/runners":
+                    exported["tag_list"] = ["changed"] if case == "wrong SQL tags" else args[0]["tag_list"]
                 if method == "DELETE":
                     retired.append((path, kwargs["expected"]))
                     return None
                 if path.endswith("/artifacts"):
-                    raise RuntimeError("end of tag control")
+                    if junit:
+                        raise RuntimeError("end of tag control")
+                    return modules["ci_job_protocol"].upload_archive.call_args.args[3]
+                if path.endswith("/trace"):
+                    return history.TRACE
                 return next(replies)
 
             coordinator = SimpleNamespace(open=Mock(return_value=nullcontext(SimpleNamespace(status=202))))
-            smoke = SimpleNamespace(api=Mock(return_value=(finish, b"")))
+            smoke = SimpleNamespace(api=Mock(side_effect=[(finish, b""), (404, b"")]))
+            snapshot = Mock(return_value={"id": 11, "user_id": 5, "jobs": [exported]})
             modules = {
                 "ci_deployments": SimpleNamespace(wait_for=lambda read, _: read()),
                 "ci_job_protocol": SimpleNamespace(upload_archive=Mock(side_effect=uploads)),
-                "ci_migration_drain": SimpleNamespace(WIRE=coordinator, smoke=smoke, snapshot=None, wire=wire),
+                "ci_migration_drain": SimpleNamespace(WIRE=coordinator, smoke=smoke, snapshot=snapshot, wire=wire),
                 "runner_execution": SimpleNamespace(claim_job=Mock(return_value=assignment)),
             }
             with self.subTest(case), tempfile.TemporaryDirectory() as work, \
                     patch.dict(sys.modules, modules), patch.object(history, "run", return_value='{"id":5}'), \
+                    patch.object(history, "stage_files", side_effect=RuntimeError("end of tag control")) as stage, \
                     patch("builtins.print") as output:
-                with self.assertRaises(RuntimeError if last == "tag" else ValueError):
+                with self.assertRaises((RuntimeError, ValueError)) as failure:
                     history.capture(Path(work), private, "a" * 64, {}, with_junit=junit)
+                reached_end = last == "tag" and case not in ("wrong SQL tags", "wrong SQL runner")
+                self.assertIs(type(failure.exception), RuntimeError if reached_end else ValueError)
+                if not junit:
+                    self.assertTrue(snapshot.called)
+                    self.assertEqual(stage.called, reached_end)
                 if last in ("pipeline-found", "runner-created"):
                     coordinator.open.assert_not_called()
                     modules["ci_job_protocol"].upload_archive.assert_not_called()
@@ -219,7 +237,7 @@ class Capture(unittest.TestCase):
         job["unarchived_trace"] = {"size": len(history.TRACE)}
         index = dict(file_type="metadata", file_format="gzip", filename="metadata.gz", size=42)
         trace = trace_metadata() | {"file_format": None}
-        basic = dict(id=10, pipeline={"id": 11}, status="success", tag=True)
+        basic = dict(id=10, pipeline={"id": 11}, status="success", tag=True, tag_list=["synthetic"], runner={"id": 12})
         legacy = dict(filename="artifacts.zip", size=6)
         pending = dict(basic, artifacts=upload_metadata(), artifacts_file=legacy)
         deleted = dict(basic, artifacts=[])
@@ -232,7 +250,16 @@ class Capture(unittest.TestCase):
             seen = history.check_source_jobs(api, source)
             history.check_source_jobs(api, source, deleted=True, trace=seen)
             self.assertEqual([call.args[0] for call in api.call_args_list],
-                             ["/projects/8/pipelines/11/jobs", "/projects/8/jobs/10"] * 2)
+                             ["/projects/8/pipelines/11/jobs?include_retried=true", "/projects/8/jobs/10"] * 2)
+
+        # The default pipeline list hides previous attempts. The SQL export must account for all of them.
+        jobs = "/projects/8/pipelines/11/jobs"
+        previous = dict(basic, id=9, status="failed", artifacts=[trace_metadata()])
+        for row, removed in ((pending, False), (deleted, True)):
+            for inventory in ([], [row, previous]):
+                replies = {jobs: [row], jobs + "?include_retried=true": inventory, "/projects/8/jobs/10": row}
+                with self.subTest(deleted=removed, attempts=len(inventory)), self.assertRaises(ValueError):
+                    history.check_source_jobs(replies.__getitem__, source, deleted=removed)
 
         archived = dict(pending, artifacts=[trace_metadata(), *upload_metadata()])
         seen = history.check_source_jobs(Mock(side_effect=[[pending], archived]), source)
@@ -255,6 +282,10 @@ class Capture(unittest.TestCase):
             def reader(good, bad, endpoint=endpoint):
                 return Mock(side_effect=[[bad], good] if endpoint == "list" else [[good], bad])
 
+            for row, removed in ((full, False), (kept, True)):
+                for change in ({"tag_list": []}, {"runner": None}, {"runner": {"id": 13}}):
+                    with self.subTest(endpoint=endpoint, deleted=removed, change=change), self.assertRaises(ValueError):
+                        history.check_source_jobs(reader(row, row | change), source, deleted=removed)
             for artifacts in ([report, index, zip_file], [trace, report, zip_file], full["artifacts"] + [trace],
                               [trace, index, zip_file], full["artifacts"] + [report],
                               [trace, report | {"size": len(gzip.decompress(history.JUNIT))}, index, zip_file],
@@ -524,6 +555,12 @@ class Capture(unittest.TestCase):
             if path.endswith(("/jobs", "/jobs/10")):
                 listing = path.endswith("/jobs")
                 endpoint = "list" if listing else "detail"
+                assignment = {"runner": None, "runner_manager": None}
+                if fault == ("runner_" + endpoint, self.events[-1], self.events.count("matched")):
+                    assignment["runner" if listing else "runner_manager"] = {"id": 12}
+                tags = ["synthetic"]
+                if fault == ("tags_" + endpoint, self.events[-1], self.events.count("matched")):
+                    tags = [] if listing else ["changed"]
                 traces = [trace_metadata()]
                 if phase == "restored" and isinstance(fault, tuple) and fault[:2] == ("trace_metadata", endpoint):
                     traces = fault[2]
@@ -543,8 +580,9 @@ class Capture(unittest.TestCase):
                 if (not deleted and legacy is not None) or (deleted and fault == (endpoint, replays, "artifacts_file")):
                     saved["artifacts_file"] = legacy
                 if listing:
-                    return [saved]
-                return saved | {"id": 11 if phase == "restored" and fault == "job_detail" else 10}
+                    return [saved | assignment | {"tag_list": tags}]
+                return saved | assignment | {"id": 11 if phase == "restored" and fault == "job_detail" else 10,
+                                             "tag_list": tags}
             if path == "/projects/8/pipelines/11/variables":
                 self.assertEqual(token, "owner")
                 unexpected = fault == ("variables", self.events[-1], self.events.count("matched"))
@@ -688,7 +726,8 @@ class Capture(unittest.TestCase):
         checkpoints = (("read-imported", 0), ("read-matched", 1), ("read-restored", 1),
                        ("read-matched", 2), ("trace-retained", 2), ("trace-retained", 3))
         for event, replays in checkpoints:
-            for endpoint in ("test_report", "test_report_summary", "variables"):
+            for endpoint in ("test_report", "test_report_summary", "variables", "tags_list", "tags_detail",
+                             "runner_list", "runner_detail"):
                 with self.subTest(endpoint=endpoint, event=event, replays=replays):
                     with self.assertRaises(ValueError):
                         self.exercise_target((endpoint, event, replays))
