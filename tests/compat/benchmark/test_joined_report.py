@@ -6,9 +6,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import joined_report
 import ledger
+import rollback_budgets
+import test_rollback_budgets
 import test_direct_b_objects
 import test_direct_c_objects
 import test_publication_export
@@ -54,6 +57,118 @@ class JoinedReport(unittest.TestCase):
             self.assertEqual(result["complete"], summary["supported_subset_current"])
             return summary
         return None
+
+    def recovery(self, *, rpo=0, rto=80, downtime=70, blocked=False):
+        targets = dict(rpo=rpo, rto=rto, downtime=downtime)
+
+        def stop(timeline):
+            timeline["started"] = 10
+            raise OSError("private failure details")
+
+        with patch.object(rollback_budgets.rollback, "exercise",
+                          stop if blocked else test_rollback_budgets.success):
+            record = rollback_budgets.run(targets)
+        raw = ledger.encode(record)
+        path = self.home / "d07.json"
+        path.write_bytes(raw)
+        self.args.update(recovery=path, recovery_receipt=ledger.digest(raw))
+        self.args.update({k + "_ns": v for k, v in targets.items() if v is not None})
+        return record
+
+    def test_recovery_times_do_not_apply_to_direct_legs(self):
+        self.prepare()
+        self.recovery()
+        summary = self.command(expected=0)
+        self.assertEqual(self.command("verify", 0), summary)
+        self.assertEqual(summary["version"], 2)
+        self.assertFalse(summary["direct_verified"])
+        self.assertIn("rollback", summary["pending"])
+        self.assertEqual(summary["recovery"]["status"], "met")
+        self.assertEqual(summary["recovery"]["driver_sha256"].keys(),
+                         {"rollback", "ledger", "migration", "snapshot", "rollback_budgets"})
+        self.assertEqual(summary["recovery"]["receipt"], self.args["recovery_receipt"])
+        raw = (self.out / "recovery.csv").read_bytes()
+        self.assertEqual(summary["artifacts"]["recovery.csv"], ledger.digest(raw))
+        rows = {row["metric"]: row for row in csv.DictReader(raw.decode().splitlines())}
+        self.assertEqual({k: v["actual_ns"] for k, v in rows.items()}, {
+            "receiver_fence": "10", "rollback_to_read": "60", "rollback_to_write": "70",
+            "rollback_verified": "80", "rpo": "0", "rto": "80", "downtime": "70"})
+        for row in csv.DictReader((self.out / "transfer.csv").read_text().splitlines()):
+            self.assertEqual((row["time_to_verified_read_ns"], row["downtime_ns"]), ("unverified", "unverified"))
+        report = (self.out / "compat_report.md").read_text()
+        self.assertIn("Synthetic recovery", report)
+        for key in ("client_events", "returned_xmin", "payload_sha256", "timeline_ns"):
+            self.assertNotIn(key, json.dumps(summary))
+
+    def test_recovery_miss_retains_the_exact_unrounded_result(self):
+        self.prepare()
+        self.recovery(downtime=69)
+        summary = self.command()
+        self.assertEqual(summary["recovery"]["status"], "exceeded")
+        self.assertEqual(summary["recovery"]["checks"]["downtime"], "exceeded")
+        self.assertEqual(summary["recovery"]["actual_ns"]["downtime"], 70)
+        self.assertEqual(summary["recovery"]["targets_ns"]["downtime"], 69)
+        self.assertTrue(summary["serial_budget_met"])
+        self.assertEqual(self.command("verify"), summary)
+
+    def test_unset_recovery_goal_does_not_pass_as_zero(self):
+        self.prepare()
+        self.recovery(rpo=None)
+        recovery = self.command()["recovery"]
+        self.assertEqual(recovery["status"], "unresolved")
+        self.assertEqual(recovery["checks"]["rpo"], "unset")
+        self.assertIsNone(recovery["targets_ns"]["rpo"])
+        self.assertEqual(recovery["actual_ns"]["rpo"], 0)
+
+    def test_first_blocked_stage_has_no_recovery_times(self):
+        self.prepare()
+        self.recovery(blocked=True)
+        result = self.command()["recovery"]
+        self.assertEqual(result["failed_at"], "checkpoint")
+        self.assertEqual(result["status"], "blocked")
+        self.assertIsNone(result["actual_ns"])
+        for row in csv.DictReader((self.out / "recovery.csv").read_text().splitlines()):
+            self.assertEqual(row["actual_ns"], "unverified")
+        self.assertNotIn("private failure details", json.dumps(result))
+
+    def test_incomplete_recovery_inputs_do_not_create_files(self):
+        self.prepare()
+        self.args["rpo_ns"] = 0
+        self.command(expected=2)
+        self.recovery()
+        for field in ("recovery", "recovery_receipt", "downtime_ns"):
+            value = self.args.pop(field)
+            self.command(expected=2)
+            self.args[field] = value
+        self.args["recovery_receipt"] = "0"*64
+        self.command(expected=2)
+        self.assertFalse(self.out.exists())
+
+    def test_recovery_replays_the_trial_even_under_a_new_receipt(self):
+        self.prepare()
+        trial = self.recovery()
+        trial["trial"]["measured_ns"]["rollback_to_read"] -= 1
+        raw = ledger.encode(trial)
+        self.args["recovery"].write_bytes(raw)
+        self.args["recovery_receipt"] = ledger.digest(raw)
+        self.command(expected=2)
+        self.assertFalse(self.out.exists())
+
+    def test_verified_recovery_does_not_resolve_other_gaps(self):
+        self.prepare(serial=False)
+        self.recovery()
+        self.assertEqual(self.command()["recovery"]["status"], "met")
+        self.assertIsNone(self.command("verify")["serial_budget_met"])
+
+    def test_recovery_table_and_targets_are_checked_independently(self):
+        self.prepare()
+        self.recovery()
+        self.command(expected=0)
+        self.args["rto_ns"] += 1
+        self.command("verify", 2)
+        self.args["rto_ns"] -= 1
+        (self.out / "recovery.csv").write_bytes(b"replaced")
+        self.command("verify", 2)
 
     def test_scoped_success_has_two_independent_populations(self):
         self.prepare(history=True)

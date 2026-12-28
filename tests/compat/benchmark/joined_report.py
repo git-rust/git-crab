@@ -8,6 +8,7 @@ import sys
 import inventory_evidence
 import ledger
 import publication
+import rollback_budgets
 import swap_report
 
 
@@ -23,6 +24,34 @@ def transfers(swap):
                      observed, blocked, sum(counts.values()) - observed - blocked,
                      "unverified", "unverified", "unverified"])
     return publication.table(headers, rows)
+
+
+def recovery_report(args):
+    targets = {key: getattr(args, key + "_ns") for key in rollback_budgets.LIMITS}
+    if args.recovery is None:
+        ledger.require(args.recovery_receipt is None and all(v is None for v in targets.values()),
+                       "missing recovery evidence")
+        return None
+
+    raw = ledger.read_file(args.recovery.parent, args.recovery.name)
+    result = rollback_budgets.verify(raw, args.recovery_receipt, targets)
+    record = ledger.decode(raw)
+    fields = ("receiver_fence", "rollback_to_read", "rollback_to_write", "rollback_verified")
+    trial = record["trial"]
+    times = {k: trial["measured_ns"][k] if trial is not None else None for k in fields}
+    return dict(result, profile="synthetic-pg-bare-git", receipt=args.recovery_receipt,
+                driver_sha256=record["sources"], targets_ns=targets, intervals_ns=times)
+
+
+def recovery_table(recovery):
+    actual = recovery["actual_ns"] or {}
+    rows = [[key, value if value is not None else "unverified", "", "observed" if value is not None else "blocked"]
+            for key, value in recovery["intervals_ns"].items()]
+    for key in rollback_budgets.LIMITS:
+        target = recovery["targets_ns"][key]
+        rows.append([key, actual.get(key, "unverified"), "unset" if target is None else target,
+                     recovery["checks"][key]])
+    return publication.table(("metric", "actual_ns", "target_ns", "status"), rows)
 
 
 def markdown(summary):
@@ -55,6 +84,14 @@ def markdown(summary):
                       "See [domains](inventory/coverage.csv), [source mappings](inventory/inventory.csv),",
                       "[outcomes](inventory/outcomes.csv), [unresolved IDs](inventory/untested.csv),",
                       "[nonvoting IDs](inventory/nonvoting.csv) and [exclusions](inventory/exclusions.csv)."])
+    if "recovery" in summary:
+        control = summary["recovery"]
+        lines.extend(["", "## Synthetic recovery", "",
+                      "Independent D07 PostgreSQL and Git control — " + control["status"] + ".",
+                      "See [recovery intervals and targets](recovery.csv).",
+                      "These timings do not measure either application or either direct transfer."])
+        if "failed_at" in control:
+            lines.append("First blocked stage — " + control["failed_at"] + ".")
     lines.extend(["", "## Direct transfers", "",
                   "DB Swap input — " + swap["status"] + ".",
                   "These diagnostic selectors have no weight in the HTTP scores.",
@@ -94,8 +131,14 @@ def rebuild(args):
                             "verified_reads", "verified_writes", "downtime", "capacity", "release"])
     if args.inventory:
         summary["inventory"] = ledger.decode(groups["inventory"]["coverage.json"])
-    root = {"compat_report.md": markdown(summary), "transfer.csv": table,
-            "summary.json": ledger.encode(summary)}
+    root = {"transfer.csv": table}
+    recovery = recovery_report(args)
+    if recovery is not None:
+        complete = complete and recovery["status"] == "met"
+        summary.update(version=2, recovery=recovery, supported_subset_current=complete)
+        root["recovery.csv"] = recovery_table(recovery)
+        artifacts["recovery.csv"] = ledger.digest(root["recovery.csv"])
+    root.update({"compat_report.md": markdown(summary), "summary.json": ledger.encode(summary)})
     return root, groups, complete
 
 
@@ -122,6 +165,10 @@ def main(argv=None):
     cli.add_argument("--binary", required=True)
     cli.add_argument("--swap", required=True, type=Path)
     cli.add_argument("--swap-receipt", required=True)
+    cli.add_argument("--recovery", type=Path, help="private synthetic D07 record")
+    cli.add_argument("--recovery-receipt")
+    for key in rollback_budgets.LIMITS:
+        cli.add_argument("--" + key + "-ns", type=int)
     args = cli.parse_args(argv)
     try:
         root, groups, complete = rebuild(args)
