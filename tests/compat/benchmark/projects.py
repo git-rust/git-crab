@@ -27,7 +27,13 @@ MEMBER_ROUTES = {
     "DELETE /groups/:id/members/:user_id",
     "DELETE /projects/:id/members/:user_id",
 }
+ACCESS_ROUTES = {
+    f"{method} /{kind}/:id/access_requests{suffix}"
+    for kind in ("groups", "projects")
+    for method, suffix in (("GET", ""), ("POST", ""), ("PUT", "/:user_id/approve"), ("DELETE", "/:user_id"))
+}
 ROUTES = {
+    *ACCESS_ROUTES,
     *MEMBER_ROUTES,
     GROUP,
     PROJECT,
@@ -124,6 +130,8 @@ def target(route, key=None, uid=None):
     if route in FILTERS:
         ledger.require(identifier(uid), "bad user filter")
         url += "?" + urlencode({"user_ids[]": uid, "page": 1, "per_page": 1})
+    elif route in ACCESS_ROUTES and route.startswith("GET "):
+        url += "?page=1&per_page=1"
     return "/api/v4" + url
 
 
@@ -228,10 +236,12 @@ class Journey:
             else []
         )
         row.update(status=answer["status"], differences=issues, observed=value(body, setting))
-        if "/members" in route and isinstance(fields, dict) and "access_level" in fields:
+        if ("/members" in route or route in ACCESS_ROUTES) and isinstance(fields, dict) and "access_level" in fields:
             actual = body.get("access_level") if isinstance(body, dict) else None
             row.update(expected_level=fields["access_level"],
                        actual_level=actual if type(actual) is int and 0 <= actual <= 50 else None)
+        if route in ACCESS_ROUTES and isinstance(fields, list):
+            row.update(length=len(body) if isinstance(body, list) else None, expected_length=len(fields))
         if route in FILTERS:
             total = answer["headers"].get("x-total")
             count = (
