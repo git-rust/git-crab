@@ -1,0 +1,65 @@
+# W02 private project and group lifecycle
+
+This first [T02](rest.md) client follows one private nested project, a
+personal project and a separate explicit-false creation. Run it with an
+[F01 scope](inventory.md), a local GitLab FOSS CE checkout pinned to
+19.6.2 at `1d622aeef067af01274e9569ac3760c8c15c7e1d`, Linux, Python 3.12,
+Git, PostgreSQL 17 tools and a trusted GitCrab binary. Take the expected
+digest and source revision from the build job. Keep output outside all
+three input directories. Do not supply an existing server or database.
+
+```sh
+python3 -B scripts/compat.py run compat.benchmark.test_projects
+python3 -B tests/compat/benchmark/projects_local.py \
+  --binary "$FORGE_BIN" --binary-sha256 "$EXPECTED_SHA256" \
+  --source-sha "$SOURCE_SHA" --scope "$SCOPE" --ce-source "$CE" \
+  --out "$WORK/w02.json"
+```
+
+The command creates a new PostgreSQL cluster on a Unix socket and temporary
+repository storage. A child GitCrab serves loopback only. The driver uses
+synthetic users, proves the server digest via /proc on both processes and
+rejects redirects by using direct HTTP to the supervised socket. It stops
+the first child before restarting on the same port with the same database.
+No CE code runs. Secrets, raw responses and child logs stay out of the report.
+
+## Read the evidence
+
+Each selector can be reproduced by replaying the complete fixture, then
+selecting the step by its stable name. The report retains the original
+domain assignments by kind and ID, the corresponding legs from the locked
+plan and the distinct REST routes actually requested. Scope, declared binary
+source and driver commits are separate inputs. A declared source SHA alone
+does not authenticate a build.
+
+| Selectors | Expectation |
+| --- | --- |
+| create, initial | Private parent and child, numeric IDs and encoded paths, disabled builds, distinct projects, namespace and runner defaults |
+| denied, reporter | Unrelated and anonymous users receive 404. The inherited Reporter can read, gets 403 on editing, and the original description survives. |
+| inherited, promoted | Reporter inherited at 20, direct project Maintainer at 40. Compare direct and effective member detail, then lists filtered by user_ids before pagination. |
+| edit | Owner updates description, followed by a fresh GET through the encoded project path. |
+| strict, restore | Disable shared runners at the root and inspect descendant groups and projects. Reject enabling under a strict parent, then restore and reread. |
+| on, null, off | Compare explicit booleans independently of builds. Record explicit null and the following GET for review. |
+| initial.verify, restart.verify | Repeat ID and path reads, saved description, direct and inherited levels, list filters and outsider denial. |
+
+The ten RSpec anchors in projects.py are checked against the pinned source
+and recorded with blob IDs. They guide individual projections, including
+the default and override rows from Projects::CreateService. This driver
+does not execute the full Ruby examples. A project PUT with explicit null
+has no confirmed reference here. It cannot count as a successful contract.
+Missing, null, true, false and unexpected field types are separate values.
+
+The summary counts steps, including repeated observations, never distinct
+bugs. Related issues #747 and #748 cover the project and group member
+filters. #840 and #850 track group and project runner settings. A missing
+flag remains a difference while independently validated identities still
+allow unrelated checks. If a parent, membership or strict-policy write fails,
+its dependent steps stay blocked. Compare restart_drift with the per-step
+differences. Identical wrong results across restarts are still wrong.
+
+Exit 2 indicates setup or transport failure. Exit 1 indicates a difference,
+blocked dependency or changed restart observation. Exit 0 only describes
+the locally asserted slice. The single-engine probe never awards paired
+passes. Opposite-origin writes, swaps, conversions, rollback, Runner
+eligibility, UI, transfers, imports, deletion and restoration remain
+pending. Unexercised W02 assignments remain in the register for later work.
