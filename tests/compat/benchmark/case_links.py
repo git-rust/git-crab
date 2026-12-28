@@ -8,6 +8,7 @@ import tempfile
 
 import coverage_audit as audit
 import inventory
+import journey_scope
 import ledger
 import publication
 import selector_inventory_formats as adapters
@@ -254,6 +255,36 @@ def render(args, lock, grouped, active):
     return files
 
 
+def supplement(report, receipt, grouped, active):
+    """Use only the three reviewed core routes which have no focused observations."""
+    ledger.require(report["current"] is True, "historical contributor build")
+    names = {"remove", "related_issues", "related_mrs", "unrelated_mrs"}
+    routes = {journey_scope.ROUTES[key][1] for key in names}
+    eligible = routes & set(report["comparison"]["journey_only"])
+    ledger.require(all(key not in grouped and ("rest", key) not in active for key in eligible),
+                   "overlapping contributor route")
+    added = set()
+    for line, row in enumerate(report["observations"], 1):
+        route = row["id"]
+        if route not in eligible or row["client"] != "core":
+            continue
+        phase, operation, _ = row["selector"].split(".")
+        ledger.require(operation in names and (row["domain"], route) == journey_scope.ROUTES[operation]
+                       and row["role"] == "owner" and row["response"] == "success",
+                       "unreviewed contributor step")
+        name = "r00." + row["selector"]
+        kind = "write" if operation == "remove" else "read" if phase == "initial" else "readback"
+        spec = dict(case_id=name, domain=row["domain"], config="private-contributor",
+                    data_state="linked-issues", client="rest-v4", role=row["role"],
+                    driver="contract", legs=list(ledger.LEGS), steps=[dict(id="http", kind=kind)])
+        proof = dict(case_id=name, report="contributor", report_sha256=receipt,
+                     driver_sha=report["driver_sha"], selector=row["selector"], observation=line)
+        grouped.setdefault(route, []).append((spec, proof))
+        added.add(route)
+    ledger.require(added == eligible, "missing contributor step")
+    active.update(("rest", route) for route in added)
+
+
 def run(args):
     ledger.require(not any(args.out.resolve().is_relative_to(root.resolve()) for root in
                            (args.scope, args.selectors, args.evidence, ledger.ROOT)), "unsafe destination")
@@ -264,7 +295,18 @@ def run(args):
         index = audit.selectors(summary, clients, raw, args.source_sha, args.binary_sha256)
         grouped = collect(summary, raw, temp / "snapshot", args.source_sha, args.binary_sha256,
                           args.include_direct, args.include_runner, args.include_legacy)
-        files = render(args, lock, grouped, index["live"])
+        active = set(index["live"])
+        if args.journey is not None or args.journey_receipt is not None:
+            ledger.require(args.journey is not None and args.journey_receipt is not None,
+                           "missing contributor input")
+            data = audit.pinned(args.journey.parent, args.journey.name, args.journey_receipt)
+            routes, checked = journey_scope.index.catalog(args.scope)
+            ledger.require(ledger.encode(lock) == ledger.encode(checked), "scope changed")
+            baseline = {key for kind, key in active if kind == "rest"}
+            report = journey_scope.summarize(data, routes, lock, args.source_sha, args.binary_sha256, baseline)
+            journey_scope.verify_driver(report["driver_sha"], "browser" in data)
+            supplement(report, args.journey_receipt, grouped, active)
+        files = render(args, lock, grouped, active)
     if args.mode == "write":
         args.out.mkdir(mode=0o700)
         for key, content in files.items():
@@ -284,6 +326,8 @@ def main(argv=None):
     cli.add_argument("--include-direct", action="store_true")
     cli.add_argument("--include-runner", action="store_true")
     cli.add_argument("--include-legacy", action="store_true")
+    cli.add_argument("--journey", type=Path)
+    cli.add_argument("--journey-receipt")
     args = cli.parse_args(argv)
     try:
         summary = run(args)

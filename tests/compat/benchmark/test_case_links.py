@@ -269,5 +269,50 @@ class SnapshotTests(unittest.TestCase):
                 links.wiki_profile(data, calls)
 
 
+class ContributorTests(unittest.TestCase):
+    def trace(self):
+        domain, route = links.journey_scope.ROUTES["remove"]
+        entry = dict(client="core", selector="restart.remove.43", role="owner",
+                     domain=domain, id=route, response="success")
+        return dict(current=True, driver_sha=SOURCE, observations=[entry],
+                    comparison=dict(journey_only=[route]))
+
+    def test_exact_core_observation_and_required_legs(self):
+        data = self.trace()
+        key = data["observations"][0]["id"]
+        grouped, active = {}, set()
+        links.supplement(data, BINARY, grouped, active)
+        self.assertEqual(active, {("rest", key)})
+        [(spec, proof)] = grouped[key]
+        self.assertEqual(spec["steps"], [dict(id="http", kind="write")])
+        self.assertEqual(spec["legs"], list(ledger.LEGS))
+        self.assertEqual(proof["report_sha256"], BINARY)
+        self.assertEqual(proof["observation"], 1)
+
+    def test_current_overlap_does_not_vote_twice(self):
+        data = self.trace()
+        data["comparison"]["journey_only"] = []
+        grouped, active = {}, set()
+        links.supplement(data, BINARY, grouped, active)
+        self.assertEqual((grouped, active), ({}, set()))
+
+    def test_undisclosed_overlap_and_stale_build(self):
+        data = self.trace()
+        key = data["observations"][0]["id"]
+        for grouped, active in (({key: []}, set()), ({}, {("rest", key)})):
+            with self.assertRaisesRegex(ValueError, "overlapping"):
+                links.supplement(data, BINARY, grouped, active)
+        with self.assertRaisesRegex(ValueError, "historical"):
+            links.supplement(dict(data, current=False), BINARY, {}, set())
+
+    def test_browser_role_or_selector_substitution(self):
+        for change in (dict(client="browser"), dict(role="reporter"), dict(response="access_denied"),
+                       dict(domain="W04"), dict(selector="restart.related_mrs.43")):
+            data = self.trace()
+            data["observations"][0].update(change)
+            with self.assertRaises(ValueError):
+                links.supplement(data, BINARY, {}, set())
+
+
 if __name__ == "__main__":
     unittest.main()
