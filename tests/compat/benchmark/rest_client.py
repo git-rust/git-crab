@@ -5,7 +5,7 @@ import re
 
 import ledger
 import oracle
-import rest_branches as adapter
+import rest_requests as plan
 
 CONTRACT_HEADERS = {"content-type", "link", "location", "x-page", "x-per-page", "x-next-page",
                     "x-prev-page", "x-total", "x-total-pages"}
@@ -21,10 +21,12 @@ def endpoint(origin):
     return int(match[1])
 
 
-def exchange(origin, token, target, payload=None):
+def exchange(origin, token, target, payload=None, *, head=False):
     """Never use proxies, redirects, cookies or host-provided authorization."""
     if not target.startswith("/api/v4/") or "#" in target or ".." in target:
         raise ValueError("invalid fixture path")
+    if head and payload is not None:
+        raise ValueError("unexpected HEAD payload")
     headers = {"Accept": "application/json"}
     if token:
         headers["PRIVATE-TOKEN"] = token
@@ -34,7 +36,7 @@ def exchange(origin, token, target, payload=None):
         data = ledger.encode(payload)
     conn = http.client.HTTPConnection("127.0.0.1", endpoint(origin), timeout=12)
     try:
-        conn.request("GET" if data is None else "POST", target, data, headers)
+        conn.request("HEAD" if head else "GET" if data is None else "POST", target, data, headers)
         response = conn.getresponse()
         fields = {}
         for name in sorted(CONTRACT_HEADERS):
@@ -44,10 +46,13 @@ def exchange(origin, token, target, payload=None):
         raw = response.read(BOUND + 1)
         if len(raw) > BOUND:
             raise OSError("unexpected response size")
-        try:
-            body = ledger.decode(raw)
-        except (ValueError, RecursionError):
-            body = {"non_json": oracle.binary(raw)}
+        if head:
+            body = None if not raw else {"unexpected_bytes": oracle.binary(raw)}
+        else:
+            try:
+                body = ledger.decode(raw)
+            except (ValueError, RecursionError):
+                body = {"non_json": oracle.binary(raw)}
         return {"body": body, "headers": fields, "status": response.status, "transport": True}
     except http.client.HTTPException:
         raise OSError("incomplete HTTP exchange") from None
@@ -56,15 +61,15 @@ def exchange(origin, token, target, payload=None):
 
 
 def validate_tokens(tokens):
-    if (tokens.keys() != set(adapter.ROLES) or tokens["anonymous"] != ""
+    if (tokens.keys() != set(plan.ROLES) or tokens["anonymous"] != ""
             or any(not isinstance(value, str) or not value.isprintable() or not value.strip()
                    for key, value in tokens.items() if key != "anonymous")
-            or len(set(tokens.values())) != len(adapter.ROLES)):
+            or len(set(tokens.values())) != len(plan.ROLES)):
         raise ValueError("invalid fixture role binding")
 
 
 def pair(origins, credentials, observe):
-    """Build the GET callback for rest.capture using F04 Origin-compatible objects."""
+    """Build the GET and HEAD callback for rest.capture using F04 Origin-compatible objects."""
     if origins.keys() != set(ledger.SIDES) or credentials.keys() != set(ledger.SIDES):
         raise ValueError("missing private lab")
     pinned = {s: origins[s].lease for s in ledger.SIDES}
@@ -81,14 +86,17 @@ def pair(origins, credentials, observe):
                 raise ValueError("shared T02 fixture")
             seen.add(value)
 
-    def get(side, role, target):
+    allowed = {(role, route.split()[0], target) for role in plan.ROLES for route in plan.ROUTES
+               for target in plan.targets(role, route).values()}
+
+    def request(side, role, target, method="GET"):
         if (side not in pinned or origins[side].lease != pinned[side]
-                or target not in adapter.targets(role).values()):
+                or (role, method, target) not in allowed):
             raise ValueError("unexpected T02 request")
-        result = exchange(origins[side], tokens[side][role], target)
+        result = exchange(origins[side], tokens[side][role], target, head=method == "HEAD")
         valid, effects = observe(side, role)
         if type(valid) is not bool or not isinstance(effects, list):
             raise ValueError("missing effect observer")
-        return dict(result, fixture_ok=valid, effects=effects.copy())
+        return dict(result, method=method, request=target, fixture_ok=valid, effects=effects.copy())
 
-    return get
+    return request
