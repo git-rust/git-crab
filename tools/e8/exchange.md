@@ -100,8 +100,12 @@ executable's provenance or exercise the direct probe. Stop on any error.
 bash tools/e8/paired.sh --check-candidate
 ```
 
-The driver repeats the version check at startup and on `--from-checkpoint`.
-If its checkout lacks the build revision, it warns and defers the check.
+At startup and on `--from-checkpoint`, the driver checks the importer
+again. If its checkout lacks the server revision, it warns and defers
+only the schema check. To resume, use the driver commit recorded in
+round A. The driver checks this commit before contacting the lab on
+`--from-checkpoint` and again before round B. Keep the checkout clean
+because a commit ID cannot identify uncommitted changes.
 The restored checkpoint must always pass the full migration checksum and
 data inventory checks. Run `bash tools/e8/test-paired-schema.sh` to exercise
 both startup paths with synthetic migration histories.

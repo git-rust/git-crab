@@ -5,10 +5,12 @@ umask 077
 driver=$PWD/tools/e8
 root=$(mktemp -d /tmp/e8-paired-schema.XXXXXXXX)
 trap 'rm -rf -- "$root"' EXIT
-cd "$root"
+export E8_LAB=$root/lab
+mkdir -p "$root/driver" "$E8_LAB/a/results" "$E8_LAB/checkpoint"
+cd "$root/driver"
 mkdir -p tools/e8/reverse migrations
 cp "$driver/reverse/schema.sh" tools/e8/reverse/
-: > tools/e8/exchange.sh
+cp "$driver/exchange.sh" tools/e8/
 echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
@@ -18,7 +20,7 @@ for version in 312 313 314 321; do
     grep -Fxq "Unsupported SQLx migration $version" error
 done
 
-# Tree IDs let us test distinct candidate and driver histories without commits.
+# Use tree IDs for candidate histories and a separate commit for the driver.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 git init -q --object-format=sha1
 # Mirror the real filenames up to 320, initially omitting just 315.
@@ -36,6 +38,10 @@ older=$(git write-tree)
 touch migrations/0321_later.sql
 git add migrations
 newer=$(git write-tree)
+git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm driver
+saved=$E8_LAB/a/results/input.json
+printf '{"environment":{"driver_revision":"%s"}}\n' "$(git rev-parse HEAD)" > "$saved"
+
 # A fresh lab requires a known build and a CI importer with read-only preflight.
 export FORGE_BIN=$root/server
 cat >"$FORGE_BIN" <<'SH'
@@ -81,6 +87,30 @@ HELP_STATUS=1 reject_candidate
 E8_FORGE_SHA=$sparse reject_candidate
 E8_FORGE_SHA=$newer reject_candidate
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
+
+# A valid server revision cannot substitute for the driver that ran A.
+cp "$saved" original
+: > tools/e8/bridge.sh
+echo 'e8_check_ui_clients() { exit 42; }' > tools/e8/replay.sh
+for input in "{\"environment\":{\"driver_revision\":\"$older\"}}" '{}' "$(cat original original)"; do
+    printf '%s\n' "$input" > "$saved"
+    status=0
+    bash "$driver/paired.sh" --from-checkpoint 2>error || status=$?
+    if [[ $status != 1 ]] || ! grep -Fq 'driver revision' error; then
+        echo "Expected a driver mismatch to stop before lab setup (status $status)" >&2
+        exit 1
+    fi
+
+    # A direct restart must also reject the driver before checking clients.
+    status=0
+    E7_RUN=$E8_LAB/b E8_A=$saved E8_OUTPUT=$E8_LAB/converted FBASE=$E8_LAB/reverse \
+        bash "$driver/resume.sh" 2>error || status=$?
+    if [[ $status != 1 || -e $E8_LAB/b ]] || ! grep -Fq 'driver revision' error; then
+        echo "Expected a driver mismatch to stop round B before client checks (status $status)" >&2
+        exit 1
+    fi
+done
+mv original "$saved"
 
 # An in-place rebuild can replace the checked executable before launch.
 # Both entry points must refuse a server without CI preflight before lab setup.
