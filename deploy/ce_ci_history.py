@@ -15,7 +15,7 @@ from zipfile import ZipFile
 
 from ce_import import ROOT, BINARY, digest, stage
 from ce_lab import VERSION, disposable, require, run
-from ce_review_control import same_payload
+from ce_review_control import matches_id, same_payload
 
 TAG = "history-proof"
 TRACE = b"synthetic completed tag job\n"
@@ -102,8 +102,9 @@ def receipt(source, result, action):
     row, = result["pipelines"]
     job, = source["jobs"]
     require(all(type(result[key]) is int for key in ("skipped_junit", "skipped_metadata")))
-    require(row["action"] == action and row["source_id"] == row["target_id"] == source["id"]
-            and row["jobs"] == {str(job["id"]): job["id"]} and result["skipped_junit"] == 0
+    require(row["action"] == action and matches_id(row["source_id"], source["id"])
+            and matches_id(row["target_id"], source["id"])
+            and same_payload(row["jobs"], {str(job["id"]): job["id"]}) and result["skipped_junit"] == 0
             and result["skipped_metadata"] == sum(f["type"] == 2 for f in job["artifacts"]))
 
 
@@ -123,7 +124,7 @@ def check_expiry(job, rows, locked):
     require(len(expected) == 2 and all(expected.values()) and isinstance(rows, list) and len(rows) == 2)
     actual = {}
     for job_id, name, expiry, held, released in rows:
-        require(job_id == job["id"] and held is locked and released is (not locked))
+        require(matches_id(job_id, job["id"]) and held is locked and released is (not locked))
         actual[name] = instant(expiry)
     require(actual == expected)
 
@@ -173,9 +174,12 @@ def check_history(source, pipeline, saved_job):
 
     job, = source["jobs"]
     require(pipeline["tag"] is True and saved_job["tag"] is True)
-    for key in ("project_id", "id", "iid", "sha", "ref", "status"):
+    for key in ("project_id", "id", "iid"):
+        require(matches_id(pipeline[key], source[key]) and matches_id(saved_job["pipeline"][key], source[key]))
+    for key in ("sha", "ref", "status"):
         require(source[key] == pipeline[key] == saved_job["pipeline"][key])
-    for key in ("id", "status", "name", "stage", "ref"):
+    require(matches_id(saved_job["id"], job["id"]))
+    for key in ("status", "name", "stage", "ref"):
         require(saved_job[key] == job[key])
     for key in ("created_at", "updated_at", "started_at", "finished_at"):
         require(instant(source[key]) == instant(pipeline[key]))

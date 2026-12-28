@@ -302,6 +302,21 @@ class Capture(unittest.TestCase):
             edited["pipelines"][0][field] = None
             with self.assertRaises(ValueError):
                 history.receipt(source, edited, "matched")
+        for change in ({"source_id": 11.0}, {"target_id": 11.0}, {"jobs": {"10": 10.0}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                history.receipt(source, report | {"pipelines": [row | change]}, "matched")
+
+    def test_expiry_rows_require_integer_job_ids(self):
+        job, = junit_fixture()["jobs"]
+        job["id"] = 1
+        archive, junit = job["artifacts"]
+        rows = [[1, "archive", archive["expires_at"], True, False],
+                [1, "junit", junit["expires_at"], True, False]]
+        history.check_expiry(job, rows, True)
+        for bad in (True, 1.0):
+            rows[1][0] = bad
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                history.check_expiry(job, rows, True)
 
     def exercise_target(self, fault=None):
         # The simulated importer can repair a damaged snapshot. A check only
@@ -537,6 +552,14 @@ class Capture(unittest.TestCase):
         saved = deepcopy(job) | {"pipeline": deepcopy(pipeline)}
         pipeline["created_at"] = "2026-01-02T04:04:05.123456+01:00"
         history.check_history(source, pipeline, saved)
+        for key in ("project_id", "id", "iid"):
+            changed = pipeline | {key: float(pipeline[key])}
+            with self.subTest(record="pipeline", key=key), self.assertRaises(ValueError):
+                history.check_history(source, changed, saved)
+            with self.subTest(record="job.pipeline", key=key), self.assertRaises(ValueError):
+                history.check_history(source, pipeline, saved | {"pipeline": changed})
+        with self.assertRaises(ValueError):
+            history.check_history(source, pipeline, saved | {"id": float(job["id"])})
         for field, value in (("iid", 3), ("project_id", 9), ("tag", 1), ("started_at", created),
                              ("created_at", "2026-01-02T03:04:05.123455Z"), ("updated_at", created)):
             with self.assertRaises(ValueError):
