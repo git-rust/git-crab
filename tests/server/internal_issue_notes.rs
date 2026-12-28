@@ -399,6 +399,28 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
     );
     verify(&base, true);
     drop(restarted);
+    let (restored, fresh) = restore_copy(&db, dir);
+    let (_app, base) = serve(restored.forge(), &fresh);
+    verify(&base, true);
+    for fixture in &fixtures {
+        import(
+            &restored,
+            fixture.name,
+            fixture.source_project,
+            &fixture.data,
+        );
+    }
+    verify(&base, true);
+    let api = Api::new(&base, &owner);
+    let notes = format!("{}/notes", alpha.issue);
+    let note = format!("{notes}/{}", alpha.note_id);
+    api.expect("DELETE", &note, None, 204);
+    import(&restored, alpha.name, alpha.source_project, &alpha.data);
+    assert_eq!(api.get(&notes), json!([]));
+    api.expect("GET", &note, None, 404);
+}
+
+fn restore_copy(db: &Postgres, dir: &std::path::Path) -> (Postgres, std::path::PathBuf) {
     let backup = dir.join("backup");
     checked(
         db.forge()
@@ -418,22 +440,100 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
             .arg("--repos")
             .arg(fresh.join("repos")),
     );
-    let (_app, base) = serve(restored.forge(), &fresh);
-    verify(&base, true);
-    for fixture in &fixtures {
-        import(
-            &restored,
-            fixture.name,
-            fixture.source_project,
-            &fixture.data,
-        );
-    }
-    verify(&base, true);
+    (restored, fresh)
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn guest_author_sees_only_ordinary_notes_after_backfill_and_restore() {
+    use super::{Api, GitAccount};
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let db = Postgres::start(dir);
+    let (app, base) = serve(db.forge(), dir);
+    let owner = GitAccount::create(&db, dir, &base, "owner");
+    let guest = GitAccount::create(&db, dir, &base, "guest");
     let api = Api::new(&base, &owner);
-    let notes = format!("{}/notes", alpha.issue);
-    let note = format!("{notes}/{}", alpha.note_id);
-    api.expect("DELETE", &note, None, 204);
-    import(&restored, alpha.name, alpha.source_project, &alpha.data);
-    assert_eq!(api.get(&notes), json!([]));
-    api.expect("GET", &note, None, 404);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"history","visibility":"private","initialize_with_readme":true}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let guest_id = Api::new(&base, &guest).get("/api/v4/user")["id"].clone();
+    api.post(
+        &format!("{scope}/members"),
+        json!({"user_id":guest_id,"access_level":10}),
+    );
+    let issue = format!("{scope}/issues/7");
+    let users = dir.join("users.tsv");
+    fs::write(&users, "1\towner\n2\tguest\n").unwrap();
+    let source = dir.join("issues.ndjson");
+    let date = "2026-01-01T04:05:06Z";
+    let note = |id: i64, internal: bool, address: &str, body: &str| {
+        json!({"project_id":8,"noteable_type":"Issue","noteable_id":70,"id":id,"author_id":1,
+               "created_at":date,"updated_at":date,"system":false,"internal":internal,
+               "discussion_id":address,"note":body})
+    };
+    let ordinary = "a".repeat(40);
+    let internal = "b".repeat(40);
+    let mut row = json!({
+        "id":70,"iid":7,"project_id":8,"title":"Guest report","author_id":2,"state":"opened",
+        "confidential":true,"created_at":date,"updated_at":date,
+        "notes":[note(71, false, &ordinary, "Ordinary")]
+    });
+    let import = |db: &Postgres, row: &Value| {
+        fs::write(&source, format!("{row}\n")).unwrap();
+        checked(
+            db.forge()
+                .args(["import-issues", "--owner", "owner", "--name", "history"])
+                .args(["--source-project", "8", "--include-confidential", "--users"])
+                .arg(&users)
+                .arg("--source")
+                .arg(&source),
+        );
+    };
+    import(&db, &row);
+    assert_eq!(api.get(&issue)["user_notes_count"], 1);
+    row["notes"]
+        .as_array_mut()
+        .unwrap()
+        .push(note(72, true, &internal, "Internal"));
+    import(&db, &row);
+
+    let notes = format!("{issue}/notes");
+    let discussions = format!("{issue}/discussions");
+    let thread = format!("{discussions}/{internal}");
+    let id = api.get(&thread)["notes"][0]["id"].as_i64().unwrap();
+    let detail = format!("{notes}/{id}");
+    let verify = |base: &str| {
+        let owner = Api::new(base, &owner);
+        assert_eq!(owner.get(&issue)["user_notes_count"], 2);
+        assert_eq!(owner.get(&detail)["internal"], true);
+        let hidden = owner.get(&thread);
+        assert_eq!(hidden["notes"][0]["id"], id);
+        assert_eq!(hidden["notes"][0]["body"], "Internal");
+
+        // The Guest can read their own confidential issue, but not the internal thread.
+        let author = Api::new(base, &guest);
+        let saved = author.get(&issue);
+        assert_eq!(saved["author"]["id"], guest_id);
+        assert_eq!(saved["confidential"], true);
+        assert_eq!(saved["user_notes_count"], 1);
+        let visible = author.get(&notes);
+        assert_eq!(visible.as_array().unwrap().len(), 1);
+        assert_eq!(visible[0]["body"], "Ordinary");
+        let threads = author.get(&discussions);
+        assert_eq!(threads.as_array().unwrap().len(), 1);
+        assert_eq!(threads[0]["id"], ordinary);
+        author.expect("GET", &detail, None, 404);
+        author.expect("GET", &thread, None, 404);
+    };
+    verify(&base);
+    drop(app);
+    let (restored, fresh) = restore_copy(&db, dir);
+    let (_app, base) = serve(restored.forge(), &fresh);
+    verify(&base);
+    import(&restored, &row);
+    verify(&base);
 }
