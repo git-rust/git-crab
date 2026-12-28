@@ -366,6 +366,9 @@ impl Check {
                 self.block("invalid_or_duplicate_job", id);
             }
             self.job_kind(id, &job.kind, job.trigger.is_some());
+            if runner_tags(Some(&job.kind), &job.tag_list).is_none() {
+                self.block("unsupported_job_tags", id);
+            }
             if let Some(trigger) = &job.trigger {
                 self.bridge(
                     id,
@@ -468,6 +471,12 @@ impl Check {
             self.count("jobs");
             let job_id = job["id"].as_i64();
             self.job_identity(partition, job_id);
+            if let Some(tags) = job.get("tag_list")
+                && !Vec::<String>::deserialize(tags)
+                    .is_ok_and(|tags| runner_tags(job["type"].as_str(), &tags).is_some())
+            {
+                self.block("unsupported_job_tags", job_id);
+            }
             if job.get("stage") == Some(&Value::Null) {
                 self.block("missing_job_stage", job_id);
             }
@@ -2214,4 +2223,92 @@ fn incomplete_variable_snapshots_keep_pipeline_blockers_without_values() {
         assert!(!serde_json::to_string(&check).unwrap().contains("private"));
         records.reverse();
     }
+}
+
+#[test]
+fn historical_runner_tags_preserve_old_receipts_and_reject_ambiguous_input() {
+    let stamp = "2026-01-02T03:04:05Z";
+    let mut row = json!({
+        "project_id":93,"partition_id":100,"id":8,"iid":18,"source":5,"user_id":1,
+        "status":"success","sha":"a".repeat(40),"ref":"main","tag":false,"protected":false,
+        "created_at":stamp,"updated_at":stamp,"finished_at":stamp,
+        "jobs":[{"id":9,"ref":"main","tag":false,"name":"proof","type":"Ci::Build",
+            "when":"on_success","stage":"test","stage_index":2,"status":"skipped",
+            "retried":false,"user_id":1,"allow_failure":false,"created_at":stamp,
+            "finished_at":stamp,"artifacts":[]}]
+    });
+    let legacy: Pipeline = serde_json::from_value(row.clone()).unwrap();
+    let old = import_export::fingerprint(&legacy).unwrap();
+    assert!(
+        serde_json::to_value(&legacy).unwrap()["jobs"][0]
+            .get("tag_list")
+            .is_none()
+    );
+    row["jobs"][0]["tag_list"] = json!([]);
+    let empty: Pipeline = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!(import_export::fingerprint(&empty).unwrap(), old);
+    let reason = "unsupported_job_tags";
+    let too_many = (0..51).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+    for (tags, blocked) in [
+        (json!(["linux", "runner arm64", "group's", "$OS"]), false),
+        (json!(["a".repeat(255)]), false),
+        (json!(vec!["ok"; 50]), false),
+        (json!(vec!["ok"; 51]), true),
+        (json!(["a".repeat(256)]), true),
+        (json!(["private,fixture"]), false),
+        (json!([too_many]), true),
+        (json!(["private\0fixture"]), true),
+        (json!(["normal, 'quoted'"]), true),
+        (json!(["private\nfixture"]), true),
+        (json!(["\"fixture\""]), true),
+        (json!([" trailing "]), false),
+        (json!([""]), false),
+    ] {
+        row["jobs"][0]["tag_list"] = tags;
+        let pipeline: Pipeline = serde_json::from_value(row.clone()).unwrap();
+        assert_ne!(import_export::fingerprint(&pipeline).unwrap(), old);
+        let mut check = Check::default();
+        check.jobs(&pipeline, &mut Batch::default(), false);
+        assert_eq!(check.blockers.get(reason).copied(), blocked.then_some(1));
+        assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+    }
+    row["jobs"][0]["tag_list"] = json!(["private-build-tag"]);
+    row["jobs"][0]["type"] = json!("Ci::Bridge");
+    let bridge: Pipeline = serde_json::from_value(row.clone()).unwrap();
+    let mut check = Check::default();
+    check.jobs(&bridge, &mut Batch::default(), false);
+    assert_eq!(check.blockers.get(reason), Some(&1));
+    row["jobs"][0]["stage"] = Value::Null;
+    let mut partial = Check::default();
+    partial.malformed(&serde_json::to_vec(&row).unwrap(), None, 93);
+    assert_eq!(partial.blockers.get(reason), Some(&1));
+    row["jobs"][0]["type"] = json!("Ci::Build");
+    row["jobs"][0]["stage"] = json!("test");
+    for tags in [Value::Null, json!(false), json!([{"tag":"private"}])] {
+        row["jobs"][0]["tag_list"] = tags;
+        let line = serde_json::to_vec(&row).unwrap();
+        assert!(serde_json::from_slice::<Pipeline>(&line).is_err());
+        let mut check = Check::default();
+        check.malformed(&line, None, 93);
+        assert_eq!(check.blockers.get(reason), Some(&1));
+        assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+    }
+}
+
+#[test]
+fn runner_tag_names_keep_distinct_unicode_spaces_and_literal_variables() {
+    let tags = [
+        "\u{a0}",
+        " \u{a0}linux\u{a0} ",
+        "linux",
+        "\u{b}test\r\n",
+        "test",
+        "%VAR%, $ARCH",
+        "linux",
+    ]
+    .map(String::from);
+    assert_eq!(
+        runner_tags(Some("Ci::Build"), &tags).unwrap(),
+        ["\u{a0}linux\u{a0}", "linux", "test", "%VAR%", "$ARCH"]
+    );
 }
