@@ -200,6 +200,10 @@ class Store:
             self.fork = self.repository if self.fault == "linked_refs" else deepcopy(self.repository)
             return 201, self.projects[fid]
         if not keys[2:]:
+            if admin and self.fault == "non_member_admin" and project["visibility"] == "private":
+                return absent
+            if self.fault == "fork_visible_to_guest" and "forked_from_project" in project and self.direct.get(actor) == 10:
+                return 200, project
             if (admin or actor == project["owner"] or project["visibility"] == "public"
                     or actor and project["visibility"] == "internal" or project["path"] == "private"
                     and (actor in self.direct or actor in self.inherited or self.fault == "visible")):
@@ -368,6 +372,22 @@ class TestPair(unittest.TestCase):
         for server in self.servers:
             self.assertEqual(server.store.fork.refs, server.store.repository.refs)
             self.assertEqual(server.store.fork.removed, [])
+
+    def test_both_admin_denials_are_reported_without_reclassifying_them(self):
+        for server in self.servers:
+            server.store.fault = "non_member_admin"
+        with self.assertRaises(fixtures.FixtureError) as error:
+            self.run_pair()
+        for side in fixtures.SIDES:
+            for alias in ("private", "personal"):
+                self.assertIn(f"{side} admin {alias} HTTP 404, expected 200", str(error.exception))
+        for private in ("private-response-text", "private-admin-", "http:", "/projects/"):
+            self.assertNotIn(private, str(error.exception))
+
+    def test_one_unexpected_project_grant_blocks_the_pair(self):
+        self.servers[1].store.fault = "fork_visible_to_guest"
+        with self.assertRaisesRegex(fixtures.FixtureError, "candidate guest personal HTTP 200, expected 404"):
+            self.run_pair()
 
     def test_fork_readback_rejects_wrong_parent_visibility_or_content(self):
         self.reject_faults({"wrong_origin": "fork parent", "linked_refs": "HTTP", "fork_visible": "HTTP",

@@ -168,7 +168,7 @@ class Tenant:
         self.paths = {"owner": graph["users"]["owner"]}
         self.latest_created = start
 
-    def request(self, role, method, path, body=None, *, status=200, shape=dict):
+    def _exchange(self, role, method, path, body=None):
         try:
             current = self.origin.verify()
             require(isinstance(current, Lease) and positive(current.admin_id)
@@ -176,6 +176,10 @@ class Tenant:
             code, _, data = client.request(self.origin.lease.base, self.tokens[role], method, path, body)
         except (OSError, ValueError, http.client.HTTPException):
             raise FixtureError("local REST unavailable") from None
+        return code, data
+
+    def request(self, role, method, path, body=None, *, status=200, shape=dict):
+        code, data = self._exchange(role, method, path, body)
         resource = path.split("/")[1].split("?")[0]
         require(code == status, f"{self.side} {role} {method} {resource} HTTP {code}, expected {status}")
         require(shape is None or isinstance(data, shape), self.side + " response shape")
@@ -390,6 +394,23 @@ class Tenant:
             blobs.add(blob)
         return dict(titles=[row["title"] for row in reversed(history)], tips=tips, original=original, files=files)
 
+    def project_access_differences(self):
+        differences = []
+        for role, access in self.graph["roles"].items():
+            for alias, expected in access.items():
+                pid = self.ids["projects"][alias]
+                code, row = self._exchange(role, "GET", f"/projects/{pid}")
+                if code != expected:
+                    differences.append(f"{self.side} {role} {alias} HTTP {code}, expected {expected}")
+                    continue
+                require(isinstance(row, dict), self.side + " response shape")
+                if expected == 200:
+                    require(positive(row.get("id")) and row["id"] == pid
+                            and row.get("path_with_namespace") == self.paths[alias]
+                            and row.get("visibility") == self.graph["projects"][alias]["visibility"],
+                            "wrong project")
+        return differences
+
     def readback(self):
         groups = self.ids["groups"]
         for alias, gid in groups.items():
@@ -400,15 +421,6 @@ class Tenant:
                 require(group.get("description") == self.marker, "origin marker mismatch")
         require(self.request("owner", "GET", f"/groups/{groups['empty']}/projects", shape=list) == [],
                 "nonempty namespace")
-        for role, access in self.graph["roles"].items():
-            for alias, expected in access.items():
-                pid = self.ids["projects"][alias]
-                row = self.request(role, "GET", f"/projects/{pid}", status=expected)
-                if expected == 200:
-                    require(positive(row.get("id")) and row["id"] == pid
-                            and row.get("path_with_namespace") == self.paths[alias]
-                            and row.get("visibility") == self.graph["projects"][alias]["visibility"],
-                            "wrong project")
         for suffix, scope in (("/members", "private"), ("/members/all", None)):
             rows = self.request("owner", "GET", self.project+suffix, shape=list)
             expected = {self.ids["users"][role]: grant["level"] for role, grant in self.graph["grants"].items()
@@ -461,10 +473,12 @@ def provision(reference, candidate, *, seed, profile="small", shard=0, clock=lam
     different = {family: sum(i != right.ids[family][key] for key, i in ids.items())
                  for family, ids in left.ids.items()}
     require(different["users"] and different["projects"], "no physical id variation")
+    differences = [item for tenant in pair for item in tenant.project_access_differences()]
     end = clock()
     require(isinstance(end, datetime) and end.utcoffset() is not None
             and timedelta(0) <= end.astimezone(timezone.utc)-start <= timedelta(minutes=10), "fixture deadline")
     require(max(t.latest_created for t in pair) <= end+timedelta(seconds=5), "clock ahead of completion")
+    require(not differences, "project visibility mismatch ("+", ".join(differences)+")")
     return dict(graph=graph, plan_sha256=checksum(graph), observed_sha256=checksum(observed[0]),
                 repository_sha256=checksum(observed[0]["git"]),
                 different_ids=different, markers={t.side: t.marker for t in pair}, expires_at=left.expiry)

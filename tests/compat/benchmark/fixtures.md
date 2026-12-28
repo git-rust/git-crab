@@ -70,6 +70,12 @@ provisioning checks. Validate them on both real products before counting coverag
 
 The client checks both direct and effective member lists, and verifies the outsider's
 denial, successful read during the temporary grant and denial after revocation.
+It evaluates all 32 project reads per origin after checking the seeded data. A status
+mismatch reports the side, role, project alias and expected and actual HTTP status.
+Even identical denials on both sides fail provisioning when the plan requires access.
+The administrator has no project or group membership. The expected private reads come
+from CE's [project policy](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/policies/project_policy.rb#L334-336)
+and [administrator role](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/config/authz/roles/admin.yml#L2-6).
 
 ## Supervisor contract
 
@@ -113,8 +119,10 @@ python3 -B tests/compat/benchmark/fixtures_local.py \
 
 The diagnostic accepts no server address or credentials. It starts two copies of that
 binary with separate Unix-socket databases, repository directories and generated operator
-tokens. It runs the full provisioning checks, requires zero CI pipelines and jobs and
-removes both temporary installations. Its aggregate output reports `paired=false` and
+tokens. It checks each database for existing projects independently of API visibility.
+It runs the full provisioning checks, requires zero CI pipelines and jobs even on a
+visibility mismatch and removes both temporary installations. A mismatch exits with
+status 1 without emitting a success record. Successful runs report `paired=false` and
 `behavioral_passes=0`. Use the same command with `populated` or `capacity` for larger fixtures.
 
 ## Evidence boundary
