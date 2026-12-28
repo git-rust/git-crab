@@ -314,6 +314,30 @@ ssh() { [[ $* == "-V" ]] && echo 'OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1' >&2; }
         final.write_text(json.dumps(self.report))
         return self.record | {key: c.template()[key] for key in ('candidate', 'input_sha256', 'rounds')}
 
+    def test_collection_matches_e7_counter_types_independently_of_key_order(self):
+        manual = self.write_windows()
+        results = self.root / 'b/results'
+        source = results / 'forge-load.json'
+        sidecar = results / 'capacity-load.json'
+        window = json.loads(sidecar.read_bytes())
+        row = json.loads(source.read_bytes())
+
+        # Keep the sidecar digest valid while changing a nested value in the E7 file alone.
+        def replace_offset(value):
+            row['periodic_offsets_ms'][0] = value
+            raw = json.dumps(row, sort_keys=True, indent=2).encode()
+            source.write_bytes(raw)
+            window['e7_sha256']['forge'] = hashlib.sha256(raw).hexdigest()
+            sidecar.write_text(json.dumps(window))
+
+        expected = sample.collect(self.root, manual)
+        replace_offset(0)
+        self.assertEqual(sample.collect(self.root, manual), expected)
+        for value in (False, 0.0):
+            replace_offset(value)
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'mismatched E7 resource samples'):
+                sample.collect(self.root, manual)
+
     def test_collection_rejects_reassigned_browser_cpus(self):
         clients = {'affinity': 'per_client', 'cpus': [0, 1], 'nice_adjustment': 10}
         self.report['environment']['profile']['ui_clients'] = clients
