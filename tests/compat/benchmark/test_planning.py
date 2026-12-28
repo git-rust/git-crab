@@ -95,7 +95,7 @@ class ContractTests(unittest.TestCase):
 
     def test_pinned_ids(self):
         base, _ = inventory.catalogs({})
-        self.assertTrue(set(c.ROUTES.values()) <= set(base["rest"]))
+        self.assertLessEqual(set(c.ROUTES.values()), set(base["rest"]))
 
     def test_route_arity(self):
         self.assertEqual(c.target("issue", 10, 2), "/api/v4/projects/10/issues/2")
