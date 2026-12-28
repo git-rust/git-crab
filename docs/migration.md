@@ -782,7 +782,17 @@ PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 \
 
 Add `-v pipeline_id=5` to select one pipeline. This skips the project-wide link checks. Run the full export before evaluating the project for migration.
 
-Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage ZIP archives (type 1), archived traces (type 3) and gzip JUnit reports (type 4) from `artifacts.tar.gz` as `<artifact ID>.bin`. The importer accepts up to 16 MiB per ZIP archive or compressed JUnit report and 8 MiB per trace. Each JUnit report must also fit within 16 MiB after decompression, counting all gzip members together. Keep the index metadata (type 2) in the NDJSON. The importer skips its payload, so you can omit the corresponding `.bin` file. Compare `skipped_metadata` in the import receipt with the number of type 2 records.
+Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage ZIP archives (type 1), archived traces (type 3) and gzip JUnit reports (type 4) from `artifacts.tar.gz` as `<artifact ID>.bin`.
+
+| Payload | Import limits | Check after restore |
+| --- | --- | --- |
+| ZIP archive | 16 MiB for the ZIP file and 65,535 entries. Preflight reads the index without expanding the entries. | Download the archive and check individual files you need. Requesting a file larger than 16 MiB uncompressed returns `413`. |
+| Trace | 8 MiB per trace, including a pending log staged separately. | Compare the trace bytes with CE. |
+| JUnit | 16 MiB compressed and 16 MiB expanded per report, counting all gzip members together. | Compare case totals in `test_report` and `test_report_summary` with CE. Check `suite_error` in the summary. |
+
+GitCrab parses each gzip member as a separate XML document when serving reports. A document with more than 200,000 XML nodes triggers an XML parsing error. Across the selected jobs, each request allows 512 gzip members, 20,000 test cases and separate 32 MiB limits for compressed data, expanded data and suite names counted per case. Exceeding one of these aggregate limits returns `413`. The legacy receipt field `skipped_junit` stays at zero even when XML parsing fails.
+
+Keep the index metadata (type 2) in the NDJSON. Preflight counts those records in `artifacts` and `skipped_metadata` without reading their payloads. You can omit their `.bin` files. Compare `skipped_metadata` in each import receipt, including replays, with the number of type 2 records.
 
 For a ZIP or JUnit artifact with an expiration date, export the numeric lock mapping from the same pinned CE installation and include it in the checksummed snapshot. Run this read-only helper before stopping the disposable CE instance.
 
