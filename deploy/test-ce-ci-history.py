@@ -27,6 +27,17 @@ def missing_archive_example():
     return {"reason": "missing_artifact", "source_id": 14, "artifact_type": 1, "store": 1, "access": 0, "size": 6}
 
 
+def trace_metadata():
+    return dict(file_type="trace", file_format="raw", filename="job.log", size=len(history.TRACE))
+
+
+def upload_metadata():
+    return [
+        dict(file_type="archive", file_format="zip", filename="artifacts.zip", size=len(b"sample")),
+        dict(file_type="junit", file_format="gzip", filename="junit.xml.gz", size=len(history.JUNIT)),
+    ]
+
+
 def junit_fixture():
     source = fixture()
     source["jobs"][0]["artifacts_expire_at"] = "2026-01-06T03:04:06Z"
@@ -326,6 +337,8 @@ class Capture(unittest.TestCase):
         timestamp = "2026-01-02T03:04:05Z"
         source.update(created_at=timestamp, updated_at=timestamp, started_at=timestamp, finished_at=timestamp)
         job, = source["jobs"]
+        for file in job["artifacts"]:
+            file["filename"] = {1: "artifacts.zip", 4: "junit.xml.gz"}[file["type"]]
         job.update(name="proof", stage="test", created_at=timestamp, started_at=timestamp,
                    finished_at=timestamp, artifacts_expire_at="2026-01-06T03:04:06Z")
         pipeline = {key: value for key, value in source.items() if key != "jobs"}
@@ -401,10 +414,30 @@ class Capture(unittest.TestCase):
                     self.events.append("trace-retained")
                     return b"" if fault == "lost_trace" else history.TRACE
                 return b"" if phase == "restored" and fault == "trace" else history.TRACE
-            if path.endswith("/jobs"):
-                return [job | {"pipeline": pipeline}]
-            if path.endswith("/jobs/10"):
-                return job | {"pipeline": pipeline, "id": 11 if phase == "restored" and fault == "job_detail" else 10}
+            if path.endswith(("/jobs", "/jobs/10")):
+                listing = path.endswith("/jobs")
+                endpoint = "list" if listing else "detail"
+                traces = [trace_metadata()]
+                if phase == "restored" and isinstance(fault, tuple) and fault[:2] == ("trace_metadata", endpoint):
+                    traces = fault[2]
+                artifacts = upload_metadata()
+                legacy = {"filename": "artifacts.zip", "size": len(b"sample")}
+                if phase == "restored" and isinstance(fault, tuple) and fault[:2] == ("upload_metadata", endpoint):
+                    artifacts, legacy = fault[2:]
+                if listing:
+                    artifacts = artifacts[::-1]
+                if deleted:
+                    self.assertEqual(token, "owner")
+                    replays = self.events.count("matched")
+                    artifacts = [file for file in artifacts if fault == (endpoint, replays, file["file_type"])]
+                    if fault == (endpoint, replays, "missing_trace"):
+                        traces = []
+                saved = job | {"pipeline": pipeline, "artifacts": artifacts + traces}
+                if (not deleted and legacy is not None) or (deleted and fault == (endpoint, replays, "artifacts_file")):
+                    saved["artifacts_file"] = legacy
+                if listing:
+                    return [saved]
+                return saved | {"id": 11 if phase == "restored" and fault == "job_detail" else 10}
             if path.startswith("/projects/8/pipelines/11/test_report"):
                 self.assertEqual(token, "owner")
                 endpoint = path.rsplit("/", 1)[-1]
@@ -492,6 +525,45 @@ class Capture(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 self.exercise_target(fault)
             self.assertIn("delete", self.events)
+
+    def test_trace_metadata_must_match_on_restore_before_replay_even_when_bytes_match(self):
+        trace = trace_metadata()
+        for endpoint in ("list", "detail"):
+            for rows in ([], [trace, trace], [trace | {"filename": "other.log"}], [trace | {"file_format": "gzip"}],
+                         [trace | {"size": 0}], [trace | {"size": float(len(history.TRACE))}]):
+                with self.subTest(endpoint=endpoint, rows=rows):
+                    with self.assertRaises(ValueError):
+                        self.exercise_target(("trace_metadata", endpoint, rows))
+                    self.assertEqual(self.events[-1], "read-restored")
+                    self.assertEqual(self.events.count("matched"), 1)
+
+    def test_restored_upload_metadata_must_match_even_when_downloads_work(self):
+        archive, junit = upload_metadata()
+        files = [archive, junit]
+        legacy = {"filename": archive["filename"], "size": archive["size"]}
+        for endpoint in ("list", "detail"):
+            for rows, header in (
+                ([archive], legacy), ([junit], legacy), ([archive, archive], legacy), (files + [junit], legacy),
+                ([archive | {"filename": "other.zip"}, junit], legacy),
+                ([archive, junit | {"file_format": "raw"}], legacy),
+                ([archive, junit | {"size": float(junit["size"])}], legacy),
+                (files, None), (files, legacy | {"filename": "other.zip"}), (files, legacy | {"size": 0}),
+            ):
+                with self.subTest(endpoint=endpoint, rows=rows, header=header):
+                    with self.assertRaises(ValueError):
+                        self.exercise_target(("upload_metadata", endpoint, rows, header))
+                    self.assertEqual(self.events[-1], "read-restored")
+                    self.assertEqual(self.events.count("matched"), 1)
+
+    def test_deleted_job_inventory_keeps_only_the_trace_before_and_after_replay(self):
+        for replays in (2, 3):
+            for endpoint in ("list", "detail"):
+                for fault in ("archive", "junit", "artifacts_file", "missing_trace"):
+                    with self.subTest(replays=replays, endpoint=endpoint, fault=fault):
+                        with self.assertRaises(ValueError):
+                            self.exercise_target((endpoint, replays, fault))
+                        self.assertEqual(self.events[-1], "trace-retained")
+                        self.assertEqual(self.events.count("matched"), replays)
 
     def test_missing_junit_row_fails_even_when_the_download_still_matches(self):
         for phase, replays in (("imported", 0), ("matched", 1), ("restored", 1), ("matched", 2)):
