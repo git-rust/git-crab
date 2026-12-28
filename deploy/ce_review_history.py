@@ -49,9 +49,9 @@ def milliseconds(value, *, sql_utc=False):
 
 
 def check_denied(paths, status):
-    # MR, events, versions, both version details, thread and optional approval.
+    # The tagged case also checks the thread's note list, both notes and approval.
     require(len(set(paths)) == len(paths) and (len(paths) == 6 or
-            (len(paths) == 7 and paths[-1] == paths[0] + "/approvals")))
+            (len(paths) == 10 and paths[6] == paths[5] + "/notes" and paths[-1] == paths[0] + "/approvals")))
     for path in paths:
         require(status(path) in (401, 403, 404))
 
@@ -67,16 +67,31 @@ def check_approval(row, vote, status, admin, reviewer):
             == milliseconds(approved["approved_at"]))
 
 
-def push(git, checkout, base, index, previous=""):
+def push(git, checkout, base, index, previous="", *, stacked=False):
     """Both proposals start at the initial target. Only replace our own first push."""
     git("switch", "-C", SOURCE, base)
-    (checkout / FILE).write_text(MESSAGES[index] + "\n")
-    git("add", FILE)
-    git("commit", "-m", MESSAGES[index])
+    messages = ["Prepare rewrite", MESSAGES[index]] if stacked else [MESSAGES[index]]
+    for message in messages:
+        (checkout / FILE).write_text(message + "\n")
+        git("add", FILE)
+        git("commit", "-m", message)
     head = git("rev-parse", "HEAD")
     ref = "refs/heads/" + SOURCE
     git("push", f"--force-with-lease={ref}:{previous}", "origin", f"HEAD:{ref}")
     return head
+
+
+def pushed_commits(git, base, head, author, *, stacked=False):
+    """Read this linear proposal in the same newest-first order as CE."""
+    ids = git("rev-list", f"{base}..{head}").splitlines()
+    require(len(ids) == (2 if stacked else 1) and ids[0] == head)
+    commits = []
+    for sha, parent in zip(ids, ids[1:] + [base], strict=True):
+        actual, title, name, authored, committed = git("show", "-s", "--format=%P%n%s%n%an%n%aI%n%cI", sha).splitlines()
+        require(actual == parent and name == author)
+        commits.append({"id": sha, "parent_ids": [parent], "title": title, "author_name": name,
+                        "authored_date": authored, "committed_date": committed})
+    return commits
 
 
 def verify_target(directory, run_git, origin, target, base, heads, *, source, retained, review_line, inventory):
@@ -132,7 +147,7 @@ def check_remaining_refs(branches, tags, target, base, *, retained=None):
     require(branches[0]["name"] == target and branches[0]["commit"]["id"] == base)
 
 
-def check_versions(row, versions, details, base, heads, author):
+def check_versions(row, versions, details, base, heads, pushed):
     """Match the two CE version endpoints to the regular SQL versions and the Git pushes."""
     first, last = row["inline_diff_ids"]
     require(0 < first < last == row["latest_merge_request_diff_id"])
@@ -141,14 +156,16 @@ def check_versions(row, versions, details, base, heads, author):
     require(len(heads) == 2 and len({base, *heads}) == 3 and row["source_branch_sha"] == heads[1]
             and row["target_branch_sha"] == base and all(re.fullmatch("[a-f0-9]{40}", sha) for sha in [base, *heads]))
     previous = milliseconds(row["created_at"])
-    for saved, summary, detail, head, message in zip(row["inline_diffs"], reversed(versions), reversed(details),
-                                                     heads, MESSAGES, strict=True):
+    for saved, summary, detail, head, message, commits in zip(
+            row["inline_diffs"], reversed(versions), reversed(details), heads, MESSAGES, pushed, strict=True):
         require(saved["project_id"] == row["target_project_id"] and saved["merge_request_id"] == row["id"]
-                and saved["diff_type"] == 1 and saved["stored_externally"] is False
+                and control.matches_id(saved["diff_type"], 1) and saved["stored_externally"] is False
                 and saved["state"] == "collected" and saved["real_size"] == "1"
-                and saved["files_count"] == saved["commits_count"] == 1
+                and control.matches_id(saved["files_count"], 1)
+                and control.matches_id(saved["commits_count"], len(commits))
                 and saved["base_commit_sha"] == saved["start_commit_sha"] == base
-                and saved["head_commit_sha"] == head and saved["commits"] == [head]
+                and saved["head_commit_sha"] == head == commits[0]["id"]
+                and saved["commits"] == [commit["id"] for commit in commits]
                 and re.fullmatch("[a-f0-9]{64}", saved["patch_id_sha"]))
         for key in ("id", "merge_request_id", "state", "real_size", "base_commit_sha",
                     "start_commit_sha", "head_commit_sha", "patch_id_sha"):
@@ -158,10 +175,9 @@ def check_versions(row, versions, details, base, heads, author):
         require({k: v for k, v in detail.items() if k not in ("diffs", "commits")} == summary
                 and control.same_payload(detail["diffs"], saved["files"]))
         file, = saved["files"]
-        commit, = detail["commits"]
         require(file["new_file"] is True and file["new_path"] == FILE
-                and file["diff"] == f"@@ -0,0 +1 @@\n+{message}\n")
-        require(commit["id"] == head and commit["title"] == message and commit["author_name"] == author)
+                and file["diff"] == f"@@ -0,0 +1 @@\n+{message}\n" and commits[0]["title"] == message)
+        control.check_commits(detail, commits)
     require(versions[0]["patch_id_sha"] != versions[1]["patch_id_sha"])
 
 
@@ -212,7 +228,7 @@ def resolve_line(owner, peer, path, base, head):
     first, = discussion["notes"]
     endpoint = path + "/discussions/" + discussion["id"]
     reply = peer(endpoint + "/notes", "POST", {"body": COMMENTS[1]}, 201)
-    require(0 < first["id"] < reply["id"])
+    require(type(first["id"]) is int and type(reply["id"]) is int and 0 < first["id"] < reply["id"])
     resolved = owner(endpoint, "PUT", {"resolved": True})
     require(resolved["id"] == discussion["id"] and resolved["resolved"] is True)
     return endpoint, [first["id"], reply["id"]]
@@ -229,7 +245,8 @@ def check_thread(row, thread, created, actor, admin):
     previous = milliseconds(latest["created_at"])
     for saved, note, number, author, body in zip(row["notes"], thread["notes"], ids,
                                                  (admin, actor), COMMENTS, strict=True):
-        require(saved["id"] == note["id"] == number and saved["discussion_id"] == thread["id"]
+        require(control.matches_id(saved["id"], number) and control.matches_id(note["id"], number)
+                and saved["discussion_id"] == thread["id"]
                 and saved["project_id"] == note["project_id"] == row["target_project_id"]
                 and saved["noteable_id"] == note["noteable_id"] == row["id"] and note["noteable_iid"] == row["iid"]
                 and saved["noteable_type"] == note["noteable_type"] == "MergeRequest"
@@ -342,7 +359,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
         initial_detail = owner(versions + f"/{initial['id']}")
         if retained:
             owner(scope + "/repository/tags", "POST", {"tag_name": control.TAGS[0], "ref": first}, 201)
-        last = push(git, checkout, base, 1, first)
+        last = push(git, checkout, base, 1, first, stacked=retained)
         listing = wait_for(lambda: collected(2, last), "rewritten CE version")
         require(listing[1] == initial and peer(source_branch)["commit"]["id"] == last)
         heads = [first, last]
@@ -350,11 +367,8 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
             owner(scope + "/repository/tags", "POST", {"tag_name": control.TAGS[1], "ref": last}, 201)
         details = [owner(versions + f"/{item['id']}") for item in listing]
         require(details[1] == initial_detail)
-        for head, version in zip(heads, reversed(details), strict=True):
-            parent, authored, committed = git("show", "-s", "--format=%P%n%aI%n%cI", head).splitlines()
-            commit, = version["commits"]
-            require(parent == base and milliseconds(commit["authored_date"]) == milliseconds(authored)
-                    and milliseconds(commit["committed_date"]) == milliseconds(committed))
+        pushed = [pushed_commits(git, base, first, author),
+                  pushed_commits(git, base, last, author, stacked=retained)]
 
     thread = resolve_line(owner, peer, path, base, last)
     if retained:
@@ -371,7 +385,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
                          owner(scope + "/repository/tags?per_page=100"), target, base,
                          retained=heads if retained else None)
     events = path + "/resource_state_events"
-    wait_for(lambda: owner(events), "manual CE review closure")
+    closure, = wait_for(lambda: owner(events), "manual CE review closure")
     # Each fixture project has one incoming review. Check its complete source
     # inventory separately from the export used to populate the target.
     inventory = run(*sql, "-v", f"project_id={project}", data=VERSION_INVENTORY.read_bytes())
@@ -385,6 +399,8 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
     endpoints = [versions + f"/{item['id']}" for item in listing]
     paths = [path, events, versions, *endpoints, thread[0]]
     if retained:
+        note_paths = control.thread_note_paths(*thread)
+        paths.extend(note_paths)
         paths.append(path + "/approvals")
         require(milliseconds(approvals[0]["created_at"]) <= milliseconds(event["latest_closed_at"]))
     for api in (owner, peer):
@@ -392,17 +408,22 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
         discussion = api(thread[0])
         check_thread(row, discussion, thread, actor, admin)
         if retained:
+            control.check_thread_notes(api, note_paths, discussion["notes"])
             check_approval(row, approvals[0], api(paths[-1]), admin, api is owner)
         require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
-    check_versions(row, listing, details, base, heads, author)
+    check_versions(row, listing, details, base, heads, pushed)
     verify_target(directory, run_git, origin, project_info, base, heads, source=source["id"],
                   retained=retained, review_line=lines[0], inventory=inventory)
     if retained:
         control.save_versions(directory, listing)
+        # Pin the authenticated CE users and REST creation IDs before preparing SQL for import.
+        captured = dict(project=project, review=created["id"], iid=created["iid"], author=actor, reviewer=admin,
+                        event=closure["id"], discussion=thread[0].rsplit("/", 1)[1], notes=thread[1])
+        (directory / "review-identities.json").write_text(json.dumps(captured))
         record = control.prepare(row, event, discussion)
         record["approvals"] = approvals
         # Keep independent CE REST expectations outside the input to the importer.
-        commits = [control.version_commit(version) for version in reversed(details)]
+        commits = [control.version_commits(version) for version in reversed(details)]
         (directory / "review-commits.json").write_text(json.dumps(commits))
         (directory / "review.ndjson").write_text(json.dumps(record) + "\n")
     return row["id"], row["iid"], paths

@@ -2,7 +2,7 @@ use crate::diff_position::{ExportedDiff, Position};
 use crate::{
     access,
     import_export::read_rows,
-    import_outcomes::{OTHER_PARENT, OUTSIDE_PROJECT, Object, Skips},
+    import_outcomes::{HistoryError, OTHER_PARENT, OUTSIDE_PROJECT, Object, Skips},
     v4::metadata::Kind,
 };
 use anyhow::{Context, Result, ensure};
@@ -119,7 +119,7 @@ pub(crate) fn users(path: &Path) -> Result<BTreeMap<i64, String>> {
 pub(crate) fn actor(users: &BTreeMap<i64, String>, id: i64) -> Result<Actor> {
     let username = users
         .get(&id)
-        .with_context(|| format!("no local username mapped for source user {id}"))?;
+        .with_context(|| HistoryError::UnmappedUser(id))?;
     Ok(Actor {
         id,
         username: username.clone(),
