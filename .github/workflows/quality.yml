@@ -67,6 +67,8 @@ jobs:
               *) rust=true dependencies=true python=true frontend=true ;;
             esac
             case "$path" in
+              tests/compat/benchmark/graphql_*.cjs|tests/compat/benchmark/graphql_inventory.py|\
+              tests/compat/benchmark/test_graphql_inventory.py|tests/compat/graphql_introspection.graphql|\
               tests/compat/graphql_*.cjs|tests/fixtures/ce-*/ce-graphql-*.json|deploy/ce_profiles.py|\
               deploy/prepare-ce-graphql.sh|.github/workflows/paired-ce.yml|.github/workflows/quality.yml)
                 frontend=true graphql=true ;;
@@ -362,6 +364,11 @@ jobs:
         run: |
           set -euo pipefail
           bash deploy/prepare-ce-graphql.sh
+          report="$RUNNER_TEMP/benchmark-graphql.tap"
+          GRAPHQL_MODULE="$RUNNER_TEMP/paired-graphql/node_modules/graphql" \
+            node --test --test-reporter=tap tests/compat/benchmark/graphql_documents.test.cjs | tee "$report"
+          grep -qx '# tests 6' "$report"
+          grep -qx '# pass 6' "$report"
           PYTHONPATH=deploy python3 -B - <<'PYTHON'
           import os
           from pathlib import Path

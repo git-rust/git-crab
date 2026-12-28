@@ -50,3 +50,18 @@ test('reject a client-only directive in projected bytes', () => {
   const local = { ...recipe, query: 'query Card { project { title @client } }' };
   assert.throws(() => projection(gql, ce, ce, local, new Set()), /client selection/);
 });
+
+test('pagination survives a response alias on the pageInfo field', () => {
+  const operation = { kind: 'query', query: 'query Read { project { notes { cursor: pageInfo { hasNextPage } } } }' };
+  const result = projection(gql, ce, null, operation, new Set());
+  assert.equal(result.source_validation, 'valid');
+  assert.equal(result.page_info, true);
+  assert.equal(result.fields.find((field) => field.name === 'pageInfo').response_key, 'cursor');
+});
+
+test('a scalar aliased as pageInfo is not a pagination selection', () => {
+  const operation = { kind: 'query', query: 'query Read { project { pageInfo: title } }' };
+  const result = projection(gql, ce, null, operation, new Set());
+  assert.equal(result.source_validation, 'valid');
+  assert.equal(result.page_info, false);
+});
