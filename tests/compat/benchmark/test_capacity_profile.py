@@ -54,6 +54,73 @@ def freeze(source, report, observations):
 
 
 class Profile(unittest.TestCase):
+    def test_analysis_preserves_verified_intervals_and_no_unproven_limit(self):
+        source, report, record = example()
+        result = profile.evaluate(**freeze(source, report, record))
+        observed = result["analysis"]
+        self.assertIsNone(observed["limiting_resource"])
+        self.assertEqual(observed["pressure"], [])
+        self.assertEqual(observed["limits"], report["environment"]["limits"])
+        self.assertEqual(observed["api_minimum_overlap"]["B"]["forge"],
+                         {"api.history.c1": 1, "api.history.c4": 4})
+        self.assertEqual(observed["recovery"], dict(
+            target_ms=1200, downtime="met", target_margin_ms=0, initial_copy_ms=2000,
+            freeze_and_storage_ms=300, dump_and_direct_ms=120, conversion_ms=80,
+            conversion_and_restart_ms=500, transfer_lower_bound_ms=1000,
+            fence_to_reads_ms=1000, fence_to_writes_ms=1200, reads_to_writes_ms=200,
+            verified_acknowledgments={"ce_to_forge": 1, "forge_to_ce": 1}, rollback_ms=700,
+        ))
+        self.assertNotIn(b"f"*64, ledger.encode(observed))
+
+    def test_tied_pressure_preserves_scope_counts_and_untimed_oom(self):
+        source, report, record = example()
+        obs = record["rounds"]["A"]["idle"]
+        obs["cgroup"].update(cpu_throttled=2, memory_high=3, io_full_us=19)
+        obs["first_ms"].update(memory_high=1.5, cpu_throttled=1.5, io_full_us=2)
+        load = record["rounds"]["B"]["load"]
+        load["database"]["forge"]["peak_active"] = load["database"]["forge"]["max_connections"]
+        load["cgroup"]["oom_kill"] = 1
+        load["first_ms"]["forge.db_full"] = 0
+        result = profile.evaluate(**freeze(source, report, record))
+        self.assertIn("B.load.oom", result["misses"])
+        observed = result["analysis"]
+        self.assertIsNone(observed["limiting_resource"])
+        self.assertEqual([(r["round"], r["window"], r["scope"], r["signal"], r["offset_ms"], r["value"])
+                          for r in observed["pressure"]], [
+            ("A", "idle", "shared", "cpu_throttled", 1.5, 2),
+            ("A", "idle", "shared", "memory_high", 1.5, 3),
+            ("A", "idle", "shared", "io_full_us", 2, 19),
+            ("B", "load", "forge", "db_full", 0, 40),
+            ("B", "load", "shared", "oom_kill", None, 1),
+        ])
+        self.assertEqual(observed["pressure"][3]["max_connections"], 40)
+        self.assertIs(observed["pressure"][3]["includes_observer"], False)
+
+    def test_missing_recovery_target_still_visible_alongside_other_failures(self):
+        source, report, record = example()
+        record["target_ms"] = None
+        record["rounds"]["A"]["idle"]["database"]["ce"]["deadlocks"] = 1
+        result = profile.evaluate(**freeze(source, report, record))
+        self.assertIn("missing_recovery_target", result["misses"])
+        self.assertIn("A.idle.ce.deadlocks", result["misses"])
+        self.assertIsNone(result["analysis"]["recovery"]["target_margin_ms"])
+        self.assertEqual(result["analysis"]["pressure"][0]["scope"], "ce")
+
+    def test_recovery_miss_and_rejected_ack_or_checkpoint_drift(self):
+        source, report, record = example()
+        record["target_ms"] = 1199
+        result = profile.evaluate(**freeze(source, report, record))
+        self.assertEqual(result["analysis"]["recovery"]["target_margin_ms"], -1)
+        self.assertIn("recovery.target_ms", result["misses"])
+        for phase in ("recovered", "rolled_back"):
+            altered = deepcopy(record)
+            altered["acknowledgments"]["forge_to_ce"][phase] = ["1"*64]
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "acknowledgment"):
+                profile.evaluate(**freeze(source, report, altered))
+        report["recovery"]["interval"]["fence_to_reads_ms"] -= 1
+        with self.assertRaisesRegex(ValueError, "recovery interval"):
+            profile.evaluate(**freeze(source, report, record))
+
     def test_pinned_workload(self):
         for stage, count in (("warm", 42), ("load", 740)):
             groups = profile.group(series(stage), stage)
