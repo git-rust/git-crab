@@ -4,6 +4,12 @@ base=$(cd "$(dirname "$0")" && pwd)
 cd "$FBASE"
 mode=${1:-import}
 [[ $# -le 1 && ( $mode == import || $mode == verify ) ]]
+# Later receipts bind both IDs. A lost POST response can precede the first note map.
+if [[ ( -e review-note-map || -e queue-receipt || -e relations.json ) &&
+      ( ! -s review-map || ! -s review-note-map ) ]]; then
+    echo 'Missing merge request or note mapping during recovery' >&2
+    exit 1
+fi
 review_count=$(source_sql -c 'SELECT count(*) FROM reviews')
 comment_count=$(source_sql -c 'SELECT count(*) FROM review_comments')
 [[ $review_count == 1 && $comment_count == 1 ]]
@@ -16,9 +22,13 @@ pid=$(project_id "$(jq -er .uuid <<<"$review")")
 iid=$(jq -er .iid <<<"$review")
 role=$(role_of "$(jq -er .author <<<"$review")")
 path=projects/$pid/merge_requests
-if [[ $mode == import && ! -e review-map && $(api "$role" GET "$path" |jq length) == 0 ]]; then
-    jq '{title,description,source_branch,target_branch,remove_source_branch,squash}' <<<"$review" |api "$role" POST "$path" --json @- |
-        jq -ce '{kind:"merge_requests",target:.id,project_id,iid}' >> estimate-created
+if [[ $mode == import && ! -e review-map ]]; then
+    # Keep the request status even when a failed transfer prints an empty array.
+    count=$(api "$role" GET "$path" | jq -se 'select(length==1) | .[0] | arrays | length')
+    if [[ $count == 0 ]]; then
+        jq '{title,description,source_branch,target_branch,remove_source_branch,squash}' <<<"$review" |api "$role" POST "$path" --json @- |
+            jq -ce '{kind:"merge_requests",target:.id,project_id,iid}' >> estimate-created
+    fi
 fi
 # These checkpoints store MR descriptions as text and POST sends even an empty string.
 mapping=$(api "$role" GET "$path/$iid" | jq -cse --argjson r "$review" --argjson pid "$pid" \
@@ -37,13 +47,27 @@ else
     printf '%s\n' "$mapping" > review-map.new
     mv review-map.new review-map
 fi
-if [[ $mode == verify ]]; then exit 0; fi
-bash "$base/estimates.sh" import
-by=$(role_of "$(jq -er .by <<<"$review")")
 notes=$path/$iid/notes
-if [[ $(api "$role" GET "$notes" | jq 'map(select(.system==false))|length') == 0 ]]; then
-    jq '{body:.note}' <<<"$review" |api "$by" POST "$notes" --json @- >/dev/null
+if [[ $mode == import ]]; then
+    bash "$base/estimates.sh" import
+    if [[ ! -e review-note-map ]]; then
+        count=$(api "$role" GET "$notes" | jq -se 'select(length==1)|.[0]|arrays|map(select(.system==false))|length')
+        if [[ $count == 0 ]]; then
+            by=$(role_of "$(jq -er .by <<<"$review")")
+            jq '{body:.note}' <<<"$review" | api "$by" POST "$notes" --json @- >/dev/null
+        fi
+    fi
 fi
-api "$role" GET "$notes" | jq -ce --argjson r "$review" \
-    'map(select(.system==false)) | select(length==1)|.[0]|select(.author.username==$r.by and .body==$r.note)
-    | {source:$r.note_id,target:.id}' > review-note-map
+# A retry or restart must find the original note under the same merge request.
+note=$(api "$role" GET "$notes" | jq -cse --argjson r "$review" --argjson mr "$mapping" '
+    select(length==1) | .[0] | arrays | map(select(.system==false)) | select(length==1) | .[0]
+    | select(.author.username==$r.by and .body==$r.note and .project_id==$mr.project_id and
+        .noteable_type=="MergeRequest" and .noteable_id==$mr.target and .noteable_iid==$mr.iid and
+        (.id|type)=="number" and .id>0 and (.id|floor)==.id)
+    | {source:$r.note_id,target:.id}')
+if [[ $mode == verify || -e review-note-map ]]; then
+    cmp review-note-map - <<<"$note" >&2
+else
+    printf '%s\n' "$note" > review-note-map.new
+    mv review-note-map.new review-note-map
+fi
