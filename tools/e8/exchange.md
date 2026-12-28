@@ -80,16 +80,21 @@ empty tables from 303, CI fields that must stay null from 315 and the
 wiki and star checks for 318–320.
 A build at migration 383 cannot complete the exchange.
 
+The [original migration 320 build](https://github.com/git-rust/git-crab/commit/a71ff5052bbda0a63fd10941b22b51a9fdffa3ce)
+also fails the history check. It lacks migrations 311 and 315 through 319.
+The [direct probe](direct.sh) requires the [project ID check](https://github.com/git-rust/git-crab/commit/c49e1038fcde9a520c4f28d59d93cf165d234356)
+added at migration 322. [Forward conversion](forward-ci.sh) requires
+[`import-ci-history --preflight`](https://github.com/git-rust/git-crab/commit/d93dfaf53fb0909e210fd511f32733cb9a42a2d5)
+added at migration 351.
+
 Point `FORGE_BIN` at the trusted executable and `E8_FORGE_SHA` at its exact
 build revision. Verify the binary digest against the build record. Repeat
 this step if either value changes. Fetch the server revision in the driver
 checkout if needed. Keep the driver at its own commit.
 
 The check reads the migration tree and runs the server's
-`import-ci-history --help` without contacting CE. It cannot confirm that
-the executable came from the supplied commit.
-Stop on any error. Older releases may pass the schema check but lack the
-`--preflight` option required by [forward conversion](forward-ci.sh).
+`import-ci-history --help` without contacting CE. It cannot confirm the
+executable's provenance or exercise the direct probe. Stop on any error.
 
 ```bash
 bash tools/e8/paired.sh --check-candidate

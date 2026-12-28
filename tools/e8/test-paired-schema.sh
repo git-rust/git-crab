@@ -36,6 +36,16 @@ older=$(git write-tree)
 touch migrations/0321_later.sql
 git add migrations
 newer=$(git write-tree)
+# A fresh lab requires a known build and a CI importer with read-only preflight.
+export FORGE_BIN=$root/server
+cat >"$FORGE_BIN" <<'SH'
+#!/usr/bin/env bash
+[[ $# == 2 && $1 == import-ci-history && $2 == --help ]] || exit 2
+echo "  ${FLAG:---preflight}"
+exit "${HELP_STATUS:-0}"
+SH
+chmod 700 "$FORGE_BIN"
+
 for mode in '' --from-checkpoint; do
     args=()
     if [[ -n $mode ]]; then args+=("$mode"); fi
@@ -58,15 +68,6 @@ E8_FORGE_SHA=0000000000000000000000000000000000000000 bash "$driver/paired.sh" 2
 [[ $status == 42 ]]
 grep -q 'Schema check deferred' error
 
-# A fresh lab requires a known build and a CI importer with read-only preflight.
-export FORGE_BIN=$root/server
-cat >"$FORGE_BIN" <<'SH'
-#!/usr/bin/env bash
-[[ $# == 2 && $1 == import-ci-history && $2 == --help ]] || exit 2
-echo "  ${FLAG:---preflight}"
-exit "${HELP_STATUS:-0}"
-SH
-chmod 700 "$FORGE_BIN"
 export E8_FORGE_SHA=$older
 bash "$driver/paired.sh" --check-candidate
 reject_candidate() {
@@ -80,6 +81,20 @@ HELP_STATUS=1 reject_candidate
 E8_FORGE_SHA=$sparse reject_candidate
 E8_FORGE_SHA=$newer reject_candidate
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
+
+# An in-place rebuild can replace the checked executable before launch.
+# Both entry points must refuse a server without CI preflight before lab setup.
+printf '%s\n' '#!/usr/bin/env bash' 'echo "  --dry-run"' > "$FORGE_BIN"
+for mode in '' --from-checkpoint; do
+    args=()
+    if [[ -n $mode ]]; then args+=("$mode"); fi
+    status=0
+    bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
+    if [[ $status != 1 ]] || ! grep -Fq 'import-ci-history --preflight' error; then
+        echo "Expected the changed server to stop before lab setup (status $status)" >&2
+        exit 1
+    fi
+done
 
 # A query can print the expected value before psql reports an error.
 # Stop the real reverse scripts at the next read, before any target work.

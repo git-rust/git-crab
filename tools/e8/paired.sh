@@ -5,17 +5,24 @@ set -euo pipefail
 umask 077
 source tools/e8/exchange.sh
 source tools/e8/reverse/schema.sh
+# A rebuild can replace the server between the initial check and either run.
+check_ci_importer() {
+    local ci_help
+    ci_help=$("${FORGE_BIN:?}" import-ci-history --help) || return 1
+    grep -Eq '^[[:space:]]*--preflight([[:space:]]|$)' <<<"$ci_help" || {
+        echo 'Paired conversion requires import-ci-history --preflight' >&2
+        return 1
+    }
+}
+
 if [[ ${1:-} == --check-candidate ]]; then
     [[ $# == 1 ]] || exit 2
     check_candidate_schema "${E8_FORGE_SHA:?}" --require-local
-    ci_help=$("${FORGE_BIN:?}" import-ci-history --help) || exit 1
-    grep -Eq '^[[:space:]]*--preflight([[:space:]]|$)' <<<"$ci_help" || {
-        echo 'Paired conversion requires import-ci-history --preflight' >&2
-        exit 1
-    }
+    check_ci_importer
     exit 0
 fi
 check_candidate_schema "${E8_FORGE_SHA:?}"
+check_ci_importer
 bash tools/e8/require-ce.sh
 : "${E8_LAB:?fresh private directory outside the repository}" "${E7_CE_CONTAINER:?}" "${E8_DISPOSABLE_CE_ID:?}"
 : "${E7_CE_CREDS:?four confirmed fixture users}" "${E8_CI_EXE:?}" "${E8_EXE:?}"
