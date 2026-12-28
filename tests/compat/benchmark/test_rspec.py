@@ -163,6 +163,7 @@ class Users(unittest.TestCase):
 
     def test_failed_reference_cannot_be_a_match(self):
         for bad in ((500, {}), (200, [])):
+            self.assertEqual(self.compare(ce=bad), ["match", "invalid_oracle", "match"])
             self.assertEqual(self.compare(ce=bad, candidate=bad)[1], "invalid_oracle")
 
     def test_refuse_wrong_role_client_leg_state_and_pins(self):
