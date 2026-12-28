@@ -204,8 +204,8 @@ def check_outsider(base, owner, admin, actor, paths):
     from ce_package_import import api, request
 
     require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base))
-    # Three endpoints per issue, six per unretained MR and seven on the tagged control.
-    require(len(paths) == len(set(paths)) == 25 and all(p.startswith("/projects/") for p in paths))
+    # Three endpoints per issue, six per unretained MR and ten on the tagged control.
+    require(len(paths) == len(set(paths)) == 28 and all(p.startswith("/projects/") for p in paths))
     name = "reviewoutside"
     user = api(base, owner, "/api/v4/users", "POST", {
         "username": name, "name": "Review outsider", "email": name + "@example.invalid",
@@ -359,7 +359,7 @@ def evidence(output):
 
 def check_report(result, denied):
     """Only the completed issue rehearsal and the retained review count toward the target."""
-    require(type(denied) is int and denied == 25)
+    require(type(denied) is int and denied == 28)
     require(isinstance(result, dict) and "tagged_control" in result)
     totals = {key: value for key, value in result.items() if key != "tagged_control"}
     expected = {"confirmed": 10, "expected": 10, "skipped": 0, "active_restored": True}

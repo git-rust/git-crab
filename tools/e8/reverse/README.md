@@ -2,24 +2,50 @@
 
 [Initialize the CE helpers](../../../tests/compat/README.md#set-up-the-ce-helpers) before preparing the destination. Use this converter only for the synthetic [E8 exchange](../exchange.md).
 Version 1 accepts the round A shape in [shape.v1](shape.v1), SQLx migration
-284 through 301, the private E7 projects and the loopback integration. It requires the
+284 through 311 or 315 through 320, the private E7 projects and the loopback
+integration. Supply the
 Forge SQL dump and matching archive from the same fenced run. It reads no
 request log. Production data and other source shapes remain unsupported.
 
-Before replay, the converter compares each SQLx checksum with the corresponding
-file in this checkout. Matching version numbers alone cannot identify a schema.
+The candidate check verifies the ordered migration numbers, including gaps in
+the original sequence. Before replay, the converter compares each SQLx checksum
+with the corresponding file in this checkout. Matching version numbers alone
+cannot identify a schema.
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
 against a build of this revision. It creates an isolated database, checks all
-333 SQLx rows through 384 and rejects conversion. It then verifies the
-332-row prefix through 383, rejects conversion there too and exercises a
-missing 363 before simulating earlier histories in the temporary database.
+333 SQLx rows through 384 and rejects conversion. It restores a synthetic
+GitCrab dump and compares all four project identities and daily fetch counts.
+It then checks the 332-row prefix through 383, rejects conversion there too
+and exercises a missing 363 before simulating earlier histories. This checks
+dump recovery only. CE replay of the counters remains unsupported.
 
 Migration 302 adds resumable migration state. With PostgreSQL 17 and Python 3 on PATH,
 run `bash tools/e8/test-schema.sh --fixture-302` from the repository root.
 The test applies the 0302 DDL in a temporary cluster on a private Unix
 socket and simulates SQLx history with the repository migration digests.
-It checks a failed upgrade, empty tables, a started run and a completed
-stage. The converter still rejects 302.
+From 302 onward the converter proceeds only when both `migration_runs` and
+`migration_checkpoints` exist and are empty. The test checks this case and
+rejects a failed upgrade, a missing table, a started run and a completed
+stage. The exchange cannot resume an imported migration on CE.
+
+At 303–311 the converter also checks each affected table from its migration
+onward. Account imports, commit comments, issue and snippet notes, review
+note awards, resource events, review context commits, label subscriptions
+and release milestone links must have empty tables. A missing table blocks
+conversion. The full schema test checks all nine boundaries.
+
+Versions 312–314 have no migration files. Starting at 315, pipeline names
+must be null. Starting at 316, job erasure timestamps must be null too.
+From 317 onward the converter also requires an empty `ci_resource_groups` table and null
+`ci_jobs.resource_group_id` values. The CI replay cannot preserve these fields.
+
+From 318 onward the converter requires an empty `wiki_notes` table.
+From 319 onward it checks that the sole live `Guide.md` edit belongs to the
+Git project and matches the wiki's `main` commit. Both the Git blob and the
+Markdown row must contain the exact round A text before replay. The Reporter must read the same
+`Guide` slug on CE. At 320, reject any project stars, including those
+without a known date. Migration 321 adds daily fetch counts and remains
+unsupported.
 
 Only complete migration histories are supported. Upgrade snapshots missing
 296–299 before recording a new checkpoint. The converter rejects issue start
@@ -133,9 +159,10 @@ workers for every eligible ref in the same push on the new project.
 Missing evidence or an unexpected pipeline or job stops the import.
 This prevents a delayed worker from taking a source pipeline ID. It imports
 existing CI history through CE models without running jobs. It retains the
-completed delivery, recomputes two repository measurements and keeps one
-notification in `queue-receipt` without sending it. Keep this file with the
-private recovery state. E8 does not deliver mail.
+completed delivery and recomputes repository size and commit count for the
+Git, CI and Registry projects. It keeps one notification in `queue-receipt`
+without sending it. Keep this file with the private recovery state.
+E8 does not deliver mail.
 
 `rehearse` stops the first import after access restoration with status 75.
 It then runs two imports and compares IDs. To retry before client writes,

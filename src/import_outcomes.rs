@@ -61,6 +61,50 @@ pub(crate) const OUTSIDE_PROJECT: &str = "outside_source_project";
 pub(crate) const OTHER_PARENT: &str = "attached_to_another_record";
 pub(crate) const UNMAPPED_USER: &str = "unmapped_user";
 
+/// Preserve the operator diagnostic. Only a fixed reason may enter a shared report.
+#[derive(Debug)]
+pub(crate) enum HistoryError {
+    UnmappedUser(i64),
+    ManualClosureCount { review: i64, count: usize },
+}
+
+impl std::fmt::Display for HistoryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnmappedUser(id) => write!(f, "no local username mapped for source user {id}"),
+            Self::ManualClosureCount { review, .. } => write!(
+                f,
+                "expected a single manual closure event for source merge request {review}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for HistoryError {}
+
+impl HistoryError {
+    fn reason(&self, objects: &[Object]) -> Option<(Object, &'static str)> {
+        match self {
+            // Nonpositive IDs cannot occur in a valid user mapping.
+            Self::UnmappedUser(..=0) => None,
+            // The missing actor may belong to any nested record in this file.
+            Self::UnmappedUser(_) => objects
+                .iter()
+                .copied()
+                .find(|o| matches!(o, Object::Issues | Object::MergeRequests))
+                .map(|object| (object, UNMAPPED_USER)),
+            Self::ManualClosureCount { count, .. } => {
+                let reason = if *count == 0 {
+                    "missing_manual_closure_event"
+                } else {
+                    "ambiguous_manual_closure"
+                };
+                Some((Object::MergeRequestStateEvents, reason))
+            }
+        }
+    }
+}
+
 pub(crate) struct Skip {
     object: Object,
     source_id: Option<String>,
@@ -161,6 +205,8 @@ pub(crate) enum Presence {
 #[derive(Serialize)]
 pub(crate) struct Summary {
     pub source: Presence,
+    #[serde(skip)]
+    pub source_reason: Option<&'static str>,
     pub records: usize,
     pub identities_sha256: String,
     pub outcomes: BTreeMap<Action, BTreeMap<&'static str, usize>>,
@@ -171,6 +217,7 @@ pub(crate) struct Summary {
 pub(crate) struct Ledger {
     outcomes: Vec<Outcome>,
     sources: BTreeMap<Object, Presence>,
+    source_reasons: BTreeMap<Object, &'static str>,
     /// Parser messages may quote source data, so they go to the private details only.
     errors: Vec<String>,
 }
@@ -180,6 +227,7 @@ impl Ledger {
     pub fn source(&mut self, objects: &[Object], presence: Presence) {
         for object in objects {
             self.sources.insert(*object, presence);
+            self.source_reasons.remove(object);
         }
     }
 
@@ -192,6 +240,12 @@ impl Ledger {
             }
             Err(error) => {
                 self.source(objects, Presence::Unreadable);
+                if let Some((object, reason)) = error
+                    .downcast_ref::<HistoryError>()
+                    .and_then(|cause| cause.reason(objects))
+                {
+                    self.source_reasons.insert(object, reason);
+                }
                 self.errors.push(format!("{error:#}"));
                 None
             }
@@ -325,6 +379,7 @@ impl Ledger {
             .map(|(object, presence)| {
                 let summary = Summary {
                     source: *presence,
+                    source_reason: self.source_reasons.get(object).copied(),
                     records: 0,
                     identities_sha256: String::new(),
                     outcomes: BTreeMap::new(),

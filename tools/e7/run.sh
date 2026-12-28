@@ -28,30 +28,9 @@ echo "$E7_LABEL" > "$E7_RUN/label"
 cp "$E7_CE_CREDS" "$E7_RUN/ce/creds.json"
 edge_prepare
 
-cleanup() {
-    local phase side name pid
-    set +e
-    for pid in "${monitors[@]}"; do kill -TERM "$pid" 2>/dev/null; done
-    for phase in "${active[@]}"; do
-        target "$phase"
-        for name in ci git ui registry; do
-            if [[ $name == ui && ! -s $E7_ROOT/ui.json ]]; then continue; fi
-            client "$name" cleanup || echo "Check cleanup of $phase/$E7_LABEL-$name" >&2
-        done
-    done
-    stop_child "$E7_RUN/forge/forge.pid"
-    for side in ce forge; do
-        stop_child "$E7_RUN/$side/proxy.pid"
-        stop_child "$E7_RUN/$side/tcp.pid"
-    done
-    registry_stop
-    if [[ -s $E7_RUN/forge/postgres.pid ]]; then pg_ctl -D "$E7_RUN/forge/db" -m fast -w stop; fi
-    if [[ -s $E7_RUN/ssh.id ]]; then docker stop "$(<"$E7_RUN/ssh.id")" >/dev/null; fi
-}
-
 monitors=()
 active=()
-trap cleanup EXIT
+trap e7_cleanup EXIT
 if [[ ${1:-} == exchange ]]; then
     source tools/e8/exchange.sh
     e8_prepare
