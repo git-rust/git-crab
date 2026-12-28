@@ -240,6 +240,8 @@ compat.benchmark.admin_local	tests/compat/benchmark/admin_local.py	manual	1	benc
 compat.benchmark.test_admin_local	tests/compat/benchmark/test_admin_local.py	pr	15	benchmark-admin	fixture	python	-	-
 compat.benchmark.test_oracle	tests/compat/benchmark/test_oracle.py	pr	13	benchmark-oracle	fixture	python	-	-
 compat.benchmark.test_samples	tests/compat/benchmark/test_samples.py	pr	13	benchmark-samples	fixture	python	-	-
+compat.benchmark.memory_trace	tests/compat/benchmark/memory_trace.py	manual	1	benchmark-samples	temp	local,git,python	-	--out <new-file>
+compat.benchmark.test_memory_trace	tests/compat/benchmark/test_memory_trace.py	pr	13	benchmark-samples	fixture	python	-	-
 compat.benchmark.budgets	tests/compat/benchmark/budgets.py	helper	0	benchmark-budgets	fixture	python	compat.benchmark.test_budgets	-
 compat.benchmark.test_budgets	tests/compat/benchmark/test_budgets.py	pr	11	benchmark-budgets	fixture	python	-	-
 compat.benchmark.capacity_profile	tests/compat/benchmark/capacity_profile.py	manual	1	benchmark-budgets	files	python	-	--input <input.json> --report <e8-report.json> --report-sha256 <digest> --observations <capacity.json> --observations-sha256 <digest> --mode <converted-or-direct> --out <new-file>
