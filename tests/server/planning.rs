@@ -100,6 +100,7 @@ fn root_merge_requests_require_a_filter_beyond_pagination() {
 
         for query in [
             r#"{ currentUser { username } rows: mergeRequests(first: 1) { count } }"#,
+            r#"{ currentUser { username } rows: mergeRequests(includeArchived: true) { count } }"#,
             r#"{ currentUser { username } rows: mergeRequests { count } }"#,
             r#"{ currentUser { username } rows: mergeRequests(sort: CREATED_DESC, first: 1) { count } }"#,
             r#"{ currentUser { username } rows: mergeRequests(authorUsername: "  ") { count } }"#,
