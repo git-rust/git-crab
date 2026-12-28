@@ -194,3 +194,28 @@ requires at least one page even for zero results.
 Live paired execution, the remaining route fixtures, keyset pagination,
 write verification, multipart, binary and conditional requests,
 retries, transfer witnesses and performance checks remain separate work.
+
+### Check private tag pagination separately
+
+Add `--tag-pages` to the GitCrab-only command with a fresh `--out` path.
+Keep this diagnostic outside the selector inventory. Its mode, fixture
+and plan digest differ from the branch and commit evidence. The run
+pushes five lightweight tags to the empty root in one atomic Git push
+and rechecks the exact remote refs before and after each HTTP batch.
+
+Each batch sends 24 fixed GET requests. It uses both the numeric project
+ID and escaped path, with ten Reporter pages and two denied reads each.
+The assertions cover a short final page, exhaustion, anchored search
+before slicing, empty results, two cursor transitions, private access,
+the exact tag targets and nested commit IDs. The client checks Link
+relations against the owned origin and query parameters without following
+any returned URL. Reports contain status and differing field names.
+Raw headers and bodies stay in memory for the restart comparison.
+
+CE 19.6.2 defines the route at `lib/api/tags.rb:56`. The examples in
+`spec/requests/api/tags_spec.rb:86-241` include the project ID in Link
+queries, keep the page parameter in keyset links and omit a previous
+page beyond the bounded offset. See also `app/finders/tags_finder.rb`
+and `lib/gitlab/pagination/gitaly_keyset_pager.rb`. The extra path
+and filter combinations are source-derived expectations pending a CE
+run. No list request earns paired credit or covers the W03 tag detail.
