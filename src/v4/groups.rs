@@ -156,6 +156,7 @@ pub(super) struct Namespace {
     pub(super) path: String,
     pub(super) name: String,
     pub(super) full_path: String,
+    personal_owner_id: Option<i64>,
     kind: String,
     pub(super) visibility: String,
     pub(super) parent_id: Option<i64>,
@@ -205,11 +206,21 @@ impl Namespace {
             value["require_two_factor_authentication"] =
                 json!(self.require_two_factor_authentication);
             value["two_factor_grace_period"] = json!(self.two_factor_grace_period);
+        } else if self.kind == "user" {
+            let fields = value.as_object_mut().expect("namespace is an object");
+            fields.remove("full_name");
+            fields.remove("visibility");
+            fields.remove("access_level");
+            let avatar = self
+                .personal_owner_id
+                .map(|id| format!("{}api/v4/users/{id}/avatar", app.origin));
+            fields.insert("avatar_url".into(), json!(avatar));
         }
         value
     }
 }
 const SELECT:&str="SELECT n.id,n.path,n.name,n.full_path,n.kind,n.visibility,forge_group_archived(n.id) AS archived,n.created_at,n.parent_id,coalesce(a.access_level,0) AS access_level,n.project_creation_level,n.subgroup_creation_level,n.require_two_factor_authentication,n.two_factor_grace_period,n.lfs_enabled,n.allow_mfa_for_subgroups,
+    CASE WHEN n.kind='user' THEN (SELECT u.api_id FROM accounts u WHERE u.username=n.personal_owner) END AS personal_owner_id,
     n.description,n.deletion_marked_at,forge_group_pending_deletion(n.id) AS pending_deletion,
     (n.deletion_marked_at AT TIME ZONE 'UTC')::date+forge_deletion_days() AS permanent_deletion_date,
     (SELECT string_agg(p.name,' / ' ORDER BY k.ordinality) FROM unnest(n.traversal_ids) WITH ORDINALITY k(id,ordinality)
