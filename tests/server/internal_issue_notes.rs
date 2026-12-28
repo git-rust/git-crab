@@ -510,11 +510,19 @@ fn guest_author_sees_only_ordinary_notes_after_backfill_and_restore() {
                "created_at":date,"updated_at":date,"system":false,"internal":internal,
                "discussion_id":address,"note":body})
     };
+    // Notes and state events have separate ID sequences in CE.
+    let event = |id: i64, state: &str| {
+        json!({"id":id,"issue_id":70,"user_id":1,"state":state,"created_at":date,
+               "source_commit":null,"source_merge_request_id":null,
+               "close_after_error_tracking_resolve":false,
+               "close_auto_resolve_prometheus_alert":false})
+    };
     let ordinary = "a".repeat(40);
     let internal = "b".repeat(40);
     let mut row = json!({
         "id":70,"iid":7,"project_id":8,"title":"Guest report","author_id":2,"state":"opened",
         "confidential":true,"created_at":date,"updated_at":date,
+        "resource_state_events":[event(71, "closed"),event(73, "reopened")],
         "notes":[note(71, false, &ordinary, "Ordinary")]
     });
     let import = |db: &Postgres, row: &Value| {
@@ -540,6 +548,45 @@ fn guest_author_sees_only_ordinary_notes_after_backfill_and_restore() {
     let discussions = format!("{issue}/discussions");
     let thread = format!("{discussions}/{internal}");
     let id = api.get(&thread)["notes"][0]["id"].as_i64().unwrap();
+    let mixed_pages = |reader: Api<'_>, can_read_internal: bool, sort: &str| {
+        let query = r#"query($after: String, $sort: WorkItemDiscussionsSort!) {
+            namespace(fullPath: "owner/history") { workItem(iid: "7") { features { notes {
+                discussions(first: 2, after: $after, sort: $sort, filter: ALL_NOTES) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { notes { nodes { body internal system } } }
+                }
+            } } } }
+        }"#;
+        // Both records numbered 71 share a page in either order.
+        let tied = [("Ordinary", false, false), ("closed", false, true)];
+        let mut later = vec![("reopened", false, true)];
+        if can_read_internal {
+            later.push(("Internal", true, false));
+        }
+        let mut pages = [tied.as_slice(), later.as_slice()];
+        if sort == "CREATED_DESC" {
+            pages.reverse();
+        }
+        let mut after = Value::Null;
+        for expected in pages {
+            let payload = Some(json!({"query":query,"variables":{"after":after,"sort":sort}}));
+            let body = reader.expect("POST", "/api/graphql", payload, 200);
+            let result: Value = serde_json::from_str(&body).unwrap();
+            assert!(result.get("errors").is_none());
+            let item = &result["data"]["namespace"]["workItem"];
+            let page = &item["features"]["notes"]["discussions"];
+            let nodes = page["nodes"].as_array().unwrap();
+            assert_eq!(nodes.len(), expected.len());
+            for &(body, internal, system) in expected {
+                let note = json!([{"body":body,"internal":internal,"system":system}]);
+                assert!(nodes.iter().any(|row| row["notes"]["nodes"] == note));
+            }
+            let more = after.is_null();
+            assert_eq!(page["pageInfo"]["hasNextPage"], more);
+            after = page["pageInfo"]["endCursor"].clone();
+            assert_eq!(after.is_string(), more);
+        }
+    };
     let detail = format!("{notes}/{id}");
     let verify = |base: &str| {
         let owner = Api::new(base, &owner);
@@ -549,8 +596,12 @@ fn guest_author_sees_only_ordinary_notes_after_backfill_and_restore() {
         assert_eq!(hidden["notes"][0]["id"], id);
         assert_eq!(hidden["notes"][0]["body"], "Internal");
 
+        mixed_pages(owner, true, "CREATED_ASC");
+        mixed_pages(owner, true, "CREATED_DESC");
+
         // The Guest can read their own confidential issue, but not the internal thread.
         let author = Api::new(base, &guest);
+        mixed_pages(author, false, "CREATED_ASC");
         let saved = author.get(&issue);
         assert_eq!(saved["author"]["id"], guest_id);
         assert_eq!(saved["confidential"], true);
