@@ -175,3 +175,60 @@ the sealed inputs and stay out of all nine exported files and CLI output.
 The negative controls inject a leak and independently alter each file and the
 exit status. This covers the HTTP exporter and its two optional supplements.
 The controls use no live service and supply no compatibility or release vote.
+
+### Review root causes without changing the score
+
+[report_triage.py](report_triage.py) rebuilds the HTTP comparison from the
+same five trusted inputs as the exporter. It never uses an edited CSV as
+evidence. Keep the review and its outputs outside the checkout, inventory
+and sealed ledger. Start a new review for each run.
+
+```bash
+tool=tests/compat/benchmark/report_triage.py
+evidence=(--ledger "$private_ledger" --receipt "$trusted_receipt"
+          --scope "$scope_dir" --rules "$rules_json" --lock "$trusted_lock")
+python3 -B "$tool" template "${evidence[@]}" --out "$review"
+```
+
+Join each review entry to the original `differences.csv` using the
+selector and row order. The entry ID covers the ledger receipt, rules lock
+and all diagnostic columns. Preserve IDs and order. To record a diagnosis
+verified independently, fill in both `component` and `cause`. Components
+are `product`, `client`, `harness` and `environment`. Choose a cause from
+`CAUSES` in the tool. Where applicable enter an existing GitCrab issue
+number and a SQLSTATE or Rails class from `CLASSES`. Confirm the issue
+and the class from the private evidence before entering them. Offline
+verification checks structure and provenance, and cannot confirm the
+existence of a remote issue or establish causation.
+
+For a cascade set only `parent` to the ID of a directly reviewed root.
+Leave all four classification fields null on dependent rows. An unreviewed
+row also keeps `parent` null and stays visible as unclassified. Never paste
+logs, SQL, messages or URLs. Retain the SHA-256 of the completed private
+review independently as `trusted_review`.
+
+```bash
+reviewed=(--review "$review" --review-receipt "$trusted_review" --out "$new_triage_dir")
+python3 -B "$tool" write "${evidence[@]}" "${reviewed[@]}"
+python3 -B "$tool" verify "${evidence[@]}" "${reviewed[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_report_triage
+```
+
+`triage.csv` and `triage.json` retain the first step, role, owner,
+direction, field, original artifact digests and rerun selector for every
+diagnostic. Resolve the selector against the private profile as described
+above. Each row inherits its root diagnosis only. Groups cannot remove
+blocked attempts or change scores. Template creation returns 0. Write and
+verify return 0 for HTTP compatibility, 1 for a reproducible nonpassing
+result and 2 for invalid evidence. None of these commands approves a release.
+
+### Check the run identity
+
+`summary.json` includes a `provenance` object. The Markdown report lists
+the same keys under Run and environment. The driver is the HTTP contract
+driver accepted by this publisher. Compare the driver revision and image,
+machine, configuration, fixture and plan digests with the sealed run.
+The run ID, runtime, clock and fixture seed use `publication.alias` to keep
+private labels out of both views. Look them up using the original input
+values. Rebuild previous exports with the updated publisher before comparing
+file receipts. A shared environment digest alone gives no compatibility credit.

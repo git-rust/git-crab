@@ -87,7 +87,7 @@ compat.benchmark.test_journey_keyboard	tests/compat/benchmark/test_journey_keybo
 compat.benchmark.test_scoring	tests/compat/benchmark/test_scoring.py	pr	17	benchmark-scoring	fixture	python	-	-
 compat.benchmark.test_evidence_pipeline	tests/compat/benchmark/test_evidence_pipeline.py	pr	4	benchmark-scoring	fixture	python	-	-
 compat.benchmark.reproduce	tests/compat/benchmark/reproduce.py	manual	1	benchmark-reproduction	files	python	-	--help
-compat.benchmark.test_reproduce	tests/compat/benchmark/test_reproduce.py	pr	18	benchmark-reproduction	fixture	python	-	-
+compat.benchmark.test_reproduce	tests/compat/benchmark/test_reproduce.py	pr	19	benchmark-reproduction	fixture	python	-	-
 compat.benchmark.test_reproduce_details	tests/compat/benchmark/test_reproduce_details.py	pr	3	benchmark-reproduction	fixture	python	-	-
 compat.cancel_jobs	tests/compat/cancel_jobs.py	manual	1	cancel-jobs	runner	local,runner	-	-
 compat.benchmark.ingest	tests/compat/benchmark/ingest.py	manual	1	benchmark-evidence	files	python	-	--scope <lock-directory> --run <run.json> --profile <profile.json> --out <new-directory> <shard.json>
@@ -100,6 +100,8 @@ compat.benchmark.report_history	tests/compat/benchmark/report_history.py	helper	
 compat.benchmark.report_details	tests/compat/benchmark/report_details.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.test_publication	tests/compat/benchmark/test_publication.py	pr	18	benchmark-publication	fixture	python	-	-
 compat.benchmark.test_publication_export	tests/compat/benchmark/test_publication_export.py	pr	5	benchmark-publication	fixture	python	-	-
+compat.benchmark.report_triage	tests/compat/benchmark/report_triage.py	manual	1	benchmark-publication	files	python	compat.benchmark.publication	<template|write|verify> --scope <inventory-dir> --ledger <sealed-directory> --receipt <digest> --rules <rules-file> --lock <digest> --out <new-path>
+compat.benchmark.test_report_triage	tests/compat/benchmark/test_report_triage.py	pr	9	benchmark-publication	fixture	python	-	-
 compat.benchmark.test_ingest	tests/compat/benchmark/test_ingest.py	pr	8	benchmark-evidence	fixture	python	-	-
 compat.benchmark.effects	tests/compat/benchmark/effects.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.effects_local	-
 compat.benchmark.effects_receiver	tests/compat/benchmark/effects_receiver.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.effects_local	-

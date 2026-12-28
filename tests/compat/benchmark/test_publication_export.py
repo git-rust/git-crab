@@ -140,6 +140,16 @@ class Export(unittest.TestCase):
         summary = json.loads(files["summary.json"])
         md = files["compat_report.md"]
         self.assertEqual(summary["version"], 1)
+        metadata = summary["provenance"]
+        run = json.loads((self.inputs["ledger"] / "run.json").read_bytes())
+        self.assertEqual(metadata["driver"], "contract")
+        self.assertEqual(metadata["driver_sha"], run["driver_sha"])
+        for name in ("run_id", "runtime", "clock", "fixture_seed"):
+            self.assertEqual(metadata[name], alias(run[name]))
+            self.assertIn(metadata[name], md)
+        for key in ("image_sha256", "machine_sha256", "config_sha256", "fixture_sha256", "plan_sha256"):
+            self.assertEqual(metadata[key], run[key])
+            self.assertIn(run[key], md)
         self.assertEqual(summary["claim"], "HTTP profile only")
         self.assertIn(f"Scope — {summary['claim']}.", md)
         self.assertEqual(summary["receipt"], self.inputs["receipt"])
