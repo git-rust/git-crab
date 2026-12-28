@@ -167,5 +167,35 @@ class DirectTests(unittest.TestCase):
         self.assertEqual([route for route, _, _ in links.complete(profile, calls)], [ROUTE])
 
 
+class RunnerTests(unittest.TestCase):
+    def test_protocol_actors_are_not_guest_reads(self):
+        for route in ("POST /jobs/request", "POST /runners/verify"):
+            self.assertEqual(links.runner_actor("anonymous", route), "runner-token")
+        for route in ("GET /jobs/:id/artifacts", "POST /jobs/:id/artifacts",
+                      "PATCH /jobs/:id/trace", "PUT /jobs/:id"):
+            self.assertEqual(links.runner_actor("anonymous", route), "job-token")
+        for role in ("owner", "reporter", "outsider"):
+            self.assertEqual(links.runner_actor(role, "GET /projects/:id/jobs/:job_id/artifacts"), role)
+
+    def test_unknown_credential_cannot_be_inferred(self):
+        with self.assertRaisesRegex(ValueError, "unknown runner actor"):
+            links.runner_actor("anonymous", "GET /unreviewed")
+        with self.assertRaisesRegex(ValueError, "conflicting runner actor"):
+            links.runner_actor("owner", "POST /jobs/request")
+
+    def test_pipeline_is_owned_by_w07_and_claims_are_writes(self):
+        plan = [["queued", "owner", "GET /projects/:id/pipelines/:pipeline_id", 200],
+                ["busy", "anonymous", "POST /jobs/request", 204]]
+        data = dict(steps=[dict(selector=s, role=r, route=k, expected_status=c) for s, r, k, c in plan])
+        calls = [(n, dict(selector=s, id=k, step="http")) for n, (s, _, k, _) in enumerate(plan, 1)]
+        pin = (*links.DIRECT["runner"][:3], ledger.digest(ledger.encode(plan)))
+        with patch.dict(links.DIRECT, runner=pin):
+            profile, rows = links.direct("runner", data, calls)
+        self.assertEqual(len(profile), 1)
+        self.assertEqual(rows[0][0], 2)
+        self.assertEqual(profile[0]["role"], "runner-token")
+        self.assertEqual(profile[0]["steps"], [dict(id="http", kind="write")])
+
+
 if __name__ == "__main__":
     unittest.main()

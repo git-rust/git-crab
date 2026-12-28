@@ -63,3 +63,14 @@ W07 trigger requests use the token in the request body. Their role in the
 profile is `trigger-token`. Pipeline job reads and hook setup issue calls
 remain with their W07R and W04 owners. Receiver, queue and Git events stay
 outside this REST profile. Full leg requirements still apply to every case.
+
+### Include the Runner protocol
+
+With `--include-runner` in both modes, the same plan check covers the 56 HTTP
+steps in [W07R](runner_protocol.md) at 02fbe9519ee2de6b010c8fede1af4aaa6511e68c.
+This option works independently of `--include-direct`. The two pipeline detail
+reads remain owned by W07. The client omits the user PAT on requests using
+Runner or job credentials. Check the method and path to distinguish these
+actors from project users. Keep job claims as writes even when a particular
+poll returns no work. The inert fixture exercises the protocol only. It
+provides no evidence of an official Runner executing a job.
