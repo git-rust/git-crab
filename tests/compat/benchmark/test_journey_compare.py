@@ -7,6 +7,7 @@ from unittest.mock import patch
 import contributor as c
 import journey_compare as compare
 import ledger
+import test_journey_scope
 
 
 def pair():
@@ -129,6 +130,141 @@ class JourneyComparison(unittest.TestCase):
             result = compare.execute(SimpleNamespace(fault="none"))
         self.assertEqual(result["outcome"], "blocked")
         self.assertNotIn(b"private sample", ledger.encode(result))
+
+
+def lab_control(_args, result, *, observer=None):
+    core = test_journey_scope.contributor()
+    result.update(pair()[0])
+    result["steps"] = core["steps"]
+    result["attachment_sha256"] = ledger.digest(compare.lab.ARTIFACT)
+    result["git"] = []
+    for row in core["git"]:
+        result["git"].append(row)
+        name = row["selector"]
+        if name == "initial.clone" or name.endswith("_clone"):
+            added = "initial.upload" if name == "initial.clone" else name.removesuffix("_clone")+"_lfs_pull"
+            result["git"].append(dict(selector=added, expected_denial=False, exit=0))
+    c.finish(result)
+    if observer:
+        for label in result["verified"]:
+            observer(label, SimpleNamespace(result=result))
+
+
+def publication_control(observer, label, journey):
+    pub = compare.publish
+    phase = observer.labels[label]
+    summary = journey.result.setdefault("publication", dict(
+        steps=[], fault=observer.fault, verified=[], linked_sha256={}, tag_name=pub.TAG, metadata_only=True,
+        merge_sha=journey.result["commits"]["merged"], bytes=len(compare.lab.ARTIFACT),
+        sha256=journey.result["attachment_sha256"]))
+    names = pub.CREATED if phase == "published" else pub.REJECT if phase in ("removed", "revoked") else ()
+    for name in (*names, *pub.READ):
+        status = 201 if name in pub.CREATED else 403 if name in pub.REJECT else 200
+        package = name in ("upload", "baseline", "packages", "files", "by_name", "by_id", "linked_file", "denied_upload")
+        role = c.DEV if name in ("upload", "baseline", *pub.REJECT) else c.OWNER
+        summary["steps"].append(dict(selector="publish."+phase+"."+name, role=role, owner="W08" if package else "W09",
+                                     route=pub.GENERIC if package else pub.RELEASES, status=status))
+    target = pub.BASELINE if observer.fault == "wrong-asset" else pub.BINARY
+    files = {pub.BASELINE: compare.lab.git.MAIN, pub.BINARY: compare.lab.ARTIFACT}
+    observer.publication = SimpleNamespace(target=target, files=files, summary=summary)
+    summary["linked_sha256"][phase] = ledger.digest(files[target])
+    pub.validate_link(pub.BINARY, target, files[pub.BINARY], files[target])
+    summary["verified"].append(phase)
+
+
+def graphql_control(_queries, report):
+    def record(label, _journey):
+        for selector in compare.gql.q.selectors():
+            if selector.startswith(label+"."):
+                report["steps"].append(dict(selector=selector, status=200, differences=[]))
+    return record
+
+
+class ReleaseContrast(unittest.TestCase):
+    def experiment(self, edit=None):
+        def run(*args, **kwargs):
+            lab_control(*args, **kwargs)
+            if edit:
+                edit(args[1])
+
+        with patch.object(compare.lab, "run", run), patch.object(compare.publish, "anchors", side_effect=lambda _: {"ce": 1}), \
+                patch.object(compare.publish.Observer, "__call__", publication_control), \
+                patch.object(compare.gql.q, "documents", return_value=({}, {})), \
+                patch.object(compare.gql, "observer", graphql_control):
+            return compare.execute(SimpleNamespace(fault="wrong-asset", scope=None, ce_source=None))
+
+    def test_only_the_release_link_fails_after_complete_controls(self):
+        report = self.experiment()
+        self.assertEqual(report["outcome"], "difference")
+        self.assertTrue(report["control_matched"])
+        self.assertEqual(report["failure"], dict(owner="W09", step="release_to_package"))
+        self.assertEqual(report["focused"]["outcome"], "local_match")
+        healthy = report["publication_control"]
+        actual = report["composed"]
+        self.assertEqual(healthy["outcome"], "local_match")
+        self.assertEqual(actual["failure"], report["failure"])
+        self.assertEqual(len(healthy["publication"]["steps"]), 50)
+        self.assertEqual(healthy["publication"]["steps"], actual["publication"]["steps"])
+        self.assertEqual(actual["publication"]["verified"], [])
+        self.assertEqual(actual["graphql"]["observed"], 24)
+        self.assertEqual(actual["graphql"]["fault"], "none")
+        for trace in (report, report["focused"], healthy, actual):
+            self.assertEqual((trace["component_votes"], trace["behavioral_passes"], trace["paired"]), (0, 0, False))
+            self.assertEqual(trace["blocked_legs"], list(ledger.LEGS))
+
+    def test_graphql_or_publication_drift_cannot_substitute_for_the_fault(self):
+        for change in (
+            lambda side: side["graphql"]["steps"][0].update(differences=["W04.issue"]),
+            lambda side: side["graphql"]["steps"][0].update(status=503),
+            lambda side: side["graphql"].update(component_votes=1),
+            lambda side: side["publication"].update(component_votes=1),
+            lambda side: side["publication"]["steps"].pop(),
+            lambda side: side["publication"]["steps"][0].update(role=c.OWNER),
+            lambda side: side["publication"]["steps"][-1].update(owner="W08"),
+            lambda side: side["publication"]["steps"][-1].update(status=404),
+            lambda side: side["publication"]["verified"].append("reloaded"),
+            lambda side: side["publication"]["linked_sha256"].update(revoked="0"*64),
+            lambda side: side["publication"]["failed_links"].pop(),
+            lambda side: side["publication_sources"].clear(),
+        ):
+            def contaminate(side, mutate=change):
+                if "graphql" in side:
+                    mutate(side)
+
+            with self.subTest(change=change):
+                report = self.experiment(contaminate)
+                self.assertEqual(report["outcome"], "blocked")
+                self.assertFalse(report["control_matched"])
+
+    def test_incomplete_or_credited_publication_control_cannot_pass(self):
+        for change in (
+            lambda side: side["publication"]["verified"].pop(),
+            lambda side: side["publication"]["linked_sha256"].update(reloaded="0"*64),
+            lambda side: side["publication"].update(merge_sha="c"*40),
+            lambda side: side.update(component_votes=1),
+            lambda side: side.update(behavioral_passes=False),
+            lambda side: side.update(blocked_legs=[]),
+            lambda side: side.update(binary_sha256="changed"),
+        ):
+            def contaminate(side, mutate=change):
+                if "publication" in side and "graphql" not in side:
+                    mutate(side)
+
+            with self.subTest(change=change):
+                self.assertEqual(self.experiment(contaminate)["outcome"], "blocked")
+
+    def test_matching_misattribution_is_still_wrong(self):
+        def wrong_both(side):
+            for row in side.get("publication", {}).get("steps", []):
+                if row["selector"].endswith(".asset"):
+                    row["owner"] = "W08"
+        self.assertEqual(self.experiment(wrong_both)["outcome"], "blocked")
+
+    def test_early_failure_with_right_name_cannot_satisfy_the_control(self):
+        with patch.object(compare, "experiment", side_effect=c.Handoff("W09", "release_to_package")):
+            report = compare.execute(SimpleNamespace(fault="wrong-asset"))
+        self.assertEqual(report["outcome"], "blocked")
+        self.assertFalse(report["control_matched"])
 
 
 if __name__ == "__main__":
