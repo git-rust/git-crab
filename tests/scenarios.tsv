@@ -171,6 +171,10 @@ compat.benchmark.pipelines	tests/compat/benchmark/pipelines.py	helper	0	benchmar
 compat.benchmark.pipelines_contract	tests/compat/benchmark/pipelines_contract.py	helper	0	benchmark-pipelines	fixture	python	compat.benchmark.pipelines_local	-
 compat.benchmark.pipelines_local	tests/compat/benchmark/pipelines_local.py	manual	1	benchmark-pipelines	temp	local,ce-source,git,python,yaml	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_pipelines	tests/compat/benchmark/test_pipelines.py	pr	15	benchmark-pipelines	fixture	python	-	-
+compat.benchmark.runner_protocol	tests/compat/benchmark/runner_protocol.py	helper	0	benchmark-runner-protocol	fixture	python	compat.benchmark.runner_local	-
+compat.benchmark.runner_data	tests/compat/benchmark/runner_data.py	helper	0	benchmark-runner-protocol	fixture	python	compat.benchmark.runner_local	-
+compat.benchmark.runner_local	tests/compat/benchmark/runner_local.py	manual	1	benchmark-runner-protocol	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
+compat.benchmark.test_runner_protocol	tests/compat/benchmark/test_runner_protocol.py	pr	13	benchmark-runner-protocol	fixture	python	-	-
 compat.benchmark.test_projects	tests/compat/benchmark/test_projects.py	pr	16	benchmark-projects	fixture	python	-	-
 compat.benchmark.rest_local	tests/compat/benchmark/rest_local.py	manual	1	benchmark-rest	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_rest	tests/compat/benchmark/test_rest.py	pr	14	benchmark-rest	fixture	python	-	-
