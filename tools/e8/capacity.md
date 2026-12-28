@@ -50,6 +50,10 @@ cargo test --locked --example e8
 
 ## Observe a paired run
 
+[Check the server](exchange.md#check-the-server-before-changing-the-lab)
+before preparing the lab. Stop if the check fails. Round A alone cannot
+establish matched capacity after conversion.
+
 Use an isolated host, synthetic repositories and two disposable databases.
 Keep the record outside the checkout beside the lab's private inputs.
 Before round A, confirm that the shared cgroup exposes the `full` line
@@ -85,7 +89,8 @@ readable cgroup v2 pressure counters, the local Docker socket at
 `/var/run/docker.sock` and working PostgreSQL statistics on both sides.
 
 ```sh
-E8_CAPACITY=1 bash tools/e8/paired.sh
+bash tools/e8/paired.sh --check-candidate &&
+  E8_CAPACITY=1 bash tools/e8/paired.sh
 ```
 
 The observer opens one read-only psql session per instance before the E7
