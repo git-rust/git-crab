@@ -31,7 +31,21 @@ class CollaborationWiki(unittest.TestCase):
         for key in ("issue_link", "relative_link", "table", "code_block"):
             self.assertTrue(actual[key])
         self.assertEqual(actual["issue_anchor_count"], 1)
+        self.assertEqual(actual["issue_route"], "issues")
+        self.assertTrue(actual["issue_markup"])
         self.assertFalse(actual["literal_reference"])
+
+    def test_work_item_address_and_serialized_anchor_are_independent(self):
+        href = f'{BASE}{wiki.PROJECT}/-/work_items/1'
+        for attrs, match in ((f'href="{href}" class="gfm"', True), (f'class="gfm" href="{href}"', False)):
+            doc = markup()
+            doc[wiki.REFERENCE] = f'<p><a {attrs}>#1</a></p>'
+            result = wiki.rendering(BASE, doc, 1, wiki.NEW)
+            self.assertTrue(result["issue_link"])
+            self.assertEqual(result["issue_route"], "work_items")
+            self.assertEqual(result["issue_markup"], match)
+            doc[wiki.REFERENCE] *= 2
+            self.assertFalse(wiki.rendering(BASE, doc, 1, wiki.NEW)["issue_link"])
 
     def test_plain_text_and_wrong_scope_fail(self):
         for text in ('<p>#1</p>\n', '<a href="/elsewhere/-/issues/1">#1</a>',
