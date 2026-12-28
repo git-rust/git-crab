@@ -177,6 +177,12 @@ BASE_URL, DATABASE_URL and FORGE_REPOS. Exit 0 indicates local agreement
 with the assertions and stable reads. Exit 1 indicates a local discrepancy.
 Exit 2 indicates unavailable prerequisites or a blocked run.
 
+For the [selector inventory](selector_inventory.md), retain the finished
+report as `rest.json` or `rest-<label>.json` in the private evidence directory.
+Version 1 includes the SHA-256 of the ordered plan with fixed placeholders for
+the fixture commit and project ID. The [coverage audit](coverage_audit.md)
+can reproduce all 110 local calls without assigning parity credit.
+
 Two additional controls use the numeric ID that the CE request spec uses
 by default. A Maintainer also checks malformed per_page by escaped path.
 The [disabled flag cases](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/requests/api/branches_spec.rb#L280-302)
