@@ -2,7 +2,7 @@
 
 [Initialize the CE helpers](../../../tests/compat/README.md#set-up-the-ce-helpers) before preparing the destination. Use this converter only for the synthetic [E8 exchange](../exchange.md).
 Version 1 accepts the round A shape in [shape.v1](shape.v1), SQLx migration
-284 through 302, the private E7 projects and the loopback integration. It requires the
+284 through 311, the private E7 projects and the loopback integration. It requires the
 Forge SQL dump and matching archive from the same fenced run. It reads no
 request log. Production data and other source shapes remain unsupported.
 
@@ -17,10 +17,18 @@ Migration 302 adds resumable migration state. With PostgreSQL 17 and Python 3 on
 run `bash tools/e8/test-schema.sh --fixture-302` from the repository root.
 The test applies the 0302 DDL in a temporary cluster on a private Unix
 socket and simulates SQLx history with the repository migration digests.
-The converter accepts 302 only when both `migration_runs` and
+From 302 onward the converter proceeds only when both `migration_runs` and
 `migration_checkpoints` exist and are empty. The test checks this case and
 rejects a failed upgrade, a missing table, a started run and a completed
 stage. The exchange cannot resume an imported migration on CE.
+
+At 303–311 the converter also checks each affected table from its migration
+onward. Account imports, commit comments, issue and snippet notes, review
+note awards, resource events, review context commits, label subscriptions
+and release milestone links must have empty tables. A missing table blocks
+conversion. The full schema test checks all nine boundaries.
+Versions 312–314 have no migration files. Version 315 adds pipeline names
+that this exchange cannot preserve.
 
 Only complete migration histories are supported. Upgrade snapshots missing
 296–299 before recording a new checkpoint. The converter rejects issue start

@@ -95,6 +95,44 @@ source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'
 if check_sqlx_history migrations 383 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
 echo 'Verified 332 SQLx rows through 0383 and rejected a missing 0363.'
+# Simulate the contiguous prefixes in descending order on the real schema.
+# Each migration adds a table or changes an existing one that E7 leaves empty.
+tables=(gitlab_account_imports commit_comments issue_notes snippet_notes review_note_awards
+        resource_events review_context_commits label_subscriptions release_milestones)
+for ((version=311; version>=303; version--)); do
+    source_sql -c "DELETE FROM _sqlx_migrations WHERE version > $version"
+    [[ $(check_schema migrations "$version") == "$((version - 26))" ]]
+    table=${tables[version-303]}
+    source_sql -c "ALTER TABLE public.$table RENAME TO held_$table"
+    if check_schema migrations "$version" 2>"$root/error"; then
+        echo "Accepted $version without $table" >&2
+        exit 1
+    fi
+    # Isolate the row guard from unrelated foreign keys. Keep the real columns.
+    source_sql -c "CREATE TABLE public.$table AS TABLE public.held_$table WITH NO DATA;
+        INSERT INTO public.$table DEFAULT VALUES"
+    if check_schema migrations "$version" 2>"$root/error"; then
+        echo "Accepted $version with data in $table" >&2
+        exit 1
+    fi
+    grep -q 'Cannot replay additional project data' "$root/error"
+    source_sql -c "DROP TABLE public.$table"
+    # Tables created by 306–310 must not be needed on earlier versions.
+    if (( version < 306 || version == 311 )); then
+        source_sql -c "ALTER TABLE public.held_$table RENAME TO $table"
+    fi
+    if (( version <= 305 )); then
+        columns=(restricted thread_id resolved_by)
+        column=${columns[version-303]}
+        source_sql -c "ALTER TABLE public.$table RENAME COLUMN $column TO hidden_column"
+        if check_schema migrations "$version" 2>"$root/error"; then
+            echo "Accepted $version without $table.$column" >&2
+            exit 1
+        fi
+        source_sql -c "ALTER TABLE public.$table RENAME COLUMN hidden_column TO $column"
+    fi
+done
+echo 'Verified SQLx prefixes 303 through 311 and rejected missing or populated relations.'
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version > 302'
 [[ $(check_schema migrations 302) == 276 ]]
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version = 302'

@@ -2,7 +2,7 @@
 check_schema_version() {
     local version=$1
     case $version in
-        28[4-9]|29[0-9]|30[012]) ;;
+        28[4-9]|29[0-9]|30[0-9]|31[01]) ;;
         *) echo "Unsupported SQLx migration $version" >&2; return 1 ;;
     esac
 }
@@ -37,6 +37,27 @@ check_schema() {
             AND NOT EXISTS (SELECT FROM public.migration_checkpoints)') || return 1
         [[ $empty == t ]] || { echo 'Cannot replay migration state on CE' >&2; return 1; }
     fi
+    if (( version >= 303 )); then
+        # These E7 relations have no reverse mapping. Check the columns added
+        # to existing tables and only reference new tables once they exist.
+        local -a unmapped=(
+            [303]='SELECT restricted FROM public.gitlab_account_imports'
+            [304]='SELECT thread_id, updated_at FROM public.commit_comments'
+            [305]='SELECT resolved_by, resolved_at FROM public.issue_notes'
+            [306]='SELECT FROM public.snippet_notes'
+            [307]='SELECT FROM public.review_note_awards'
+            [308]='SELECT FROM public.resource_events'
+            [309]='SELECT FROM public.review_context_commits'
+            [310]='SELECT FROM public.label_subscriptions'
+            [311]='SELECT FROM public.release_milestones'
+        )
+        local i query='SELECT true'
+        for ((i=303; i<=version; i++)); do
+            query+=" AND NOT EXISTS (${unmapped[i]})"
+        done
+        empty=$(source_sql -c "$query") || return 1
+        [[ $empty == t ]] || { echo 'Cannot replay additional project data on CE' >&2; return 1; }
+    fi
     echo "$count"
 }
 
@@ -52,9 +73,9 @@ check_sqlx_history() {
         FROM _sqlx_migrations ORDER BY version") || return 1
     # Pin the complete historical prefix even if both copies omit a file.
     # Later versions have gaps, so count the verified files for the inventory.
-    local prefix=$((version < 302 ? version : 302))
+    local prefix=$((version < 311 ? version : 311))
     if [[ -z $expected || $actual != "$expected" ]] ||
-        [[ $(awk '$1<=302 {n++} END {print n+0}' <<<"$expected") != "$((258 + prefix - 284))" ]]; then
+        [[ $(awk '$1<=311 {n++} END {print n+0}' <<<"$expected") != "$((258 + prefix - 284))" ]]; then
         echo 'SQLx migration history does not match the supported GitCrab schema' >&2
         return 1
     fi
