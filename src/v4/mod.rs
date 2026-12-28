@@ -422,6 +422,10 @@ pub fn routes(app: App) -> Router<App> {
             "/projects/{id}/issues/{iid}",
             get(issues::detail).put(issues::edit).delete(issues::delete),
         )
+        .route(
+            "/projects/{id}/issues/{iid}/user_agent_detail",
+            get(admin_accounts::issue_user_agent_detail),
+        )
         .nest(
             "/projects/{id}/issues/{iid}/notes",
             notes::routes(notes::ISSUE),
@@ -433,6 +437,10 @@ pub fn routes(app: App) -> Router<App> {
         .route(
             "/projects/{id}/issues/{iid}/activity",
             notes::issue_activity(),
+        )
+        .route(
+            "/projects/{id}/issues/{iid}/participants",
+            get(issues::participants),
         )
         .route(
             "/projects/{id}/issues/{iid}/resource_state_events",
@@ -453,6 +461,10 @@ pub fn routes(app: App) -> Router<App> {
         .nest(
             "/projects/{id}/merge_requests/{iid}/discussions",
             discussions::routes(),
+        )
+        .route(
+            "/projects/{id}/issues/{iid}/closed_by",
+            get(merge_requests::closed_by),
         )
         .route(
             "/projects/{id}/issues/{iid}/related_merge_requests",
