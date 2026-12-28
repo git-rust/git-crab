@@ -499,7 +499,7 @@ FORGE_SOURCE_PROJECT_ID=42 FORGE_EXTERNAL_DIFF_DIR=/path/to/external-diffs \
   gitlab-rails runner /path/to/git-crab/tools/ce/migration/export-project-external-diffs.rb
 ```
 
-Copy `external-diffs.ndjson` and all `external-diff-*.bin` files together. The exporter selects regular versions and excludes temporary merge heads. It accepts files up to 8 MiB, including existing empty objects. Missing or truncated files stop the export. Discard any partial output and retry in a new directory.
+Copy `external-diffs.ndjson` and all `external-diff-*.bin` files together. The exporter selects regular versions and excludes temporary merge heads. It accepts files up to 8 MiB, including existing empty objects. File slices must cover the object in order, without gaps or overlaps. A zero-length slice can share its offset with the next file. Missing objects, incomplete reads and inconsistent slices stop the export. Discard any partial output and retry in a new directory.
 
 Prepare the repositories and user map. For forked reviews, map source project IDs to GitCrab namespace/project paths in `projects.tsv`. The actor needs Owner access to the target and read access to the mapped sources.
 
@@ -792,7 +792,7 @@ gitcrab import-ci-history \
   --source ci-history.ndjson --files ./ci-history-files
 ```
 
-Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
+Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. One incomplete record can explain several blockers. For example, a missing stage and an unsupported bridge on the same job each count once. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
 
 For a missing or invalid staged artifact, match the example's `source_id` to the artifact in the export. Check `artifact_type`, `store`, `access` and `size` (bytes) before restaging it. A malformed record can have null values. Use the blocker counts for totals even when the report reaches its 100-example limit.
 
@@ -806,7 +806,9 @@ Compare source and target IDs and IIDs, trigger type, owner, SHA, job results, p
 
 For historical variables, take `GET /api/v4/projects/:id/pipelines/:pipeline_id/variables` from the same snapshot. Create a mode `0600` JSON array of `project_id`, `partition_id`, `pipeline_id`, `sha` and `variables`. Each variable contains `key`, `value`, `variable_type` and `raw`. Pass the file via `--variables-snapshot` together with the original NDJSON. Include only pipelines in that batch.
 
-GitCrab encrypts values and import records with the CI key. Back up that key and test rotation and restore. Confirm that an unchanged replay succeeds and a changed snapshot fails. Test REST read permissions. Historical values must stay out of Runner jobs and scheduler inputs.
+Record `"variables": []` only when an authorized request returns `200 OK` with `[]`. Preflight checks only the snapshots you supply. A missing snapshot or a `404` response leaves the source variables unverified. Reconcile pipeline IDs and response statuses against the export without logging keys or values.
+
+GitCrab encrypts variable values and the snapshot fingerprint with the CI key. Back up that key and test rotation and restore. Confirm that an unchanged replay succeeds and a changed snapshot fails. Test REST read permissions. Historical values must stay out of Runner jobs and scheduler inputs.
 
 After restore, compare schedule owner, ref, time zone, inputs, variables and history. Confirm that disabled schedules enqueue nothing. Enable one controlled test schedule, let it become due and verify one new pipeline on the expected SHA, the next IID and the expected job output. Check again for duplicates on the following scheduler pass.
 
