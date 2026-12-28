@@ -30,15 +30,19 @@ require((if $state.forge.supplemental | has("revocation") then
             $db.pushes==(if $ci_push then 82 else 81 end) and $db.queues.measured==3
          else ($ci_push | not) and $db.pushes==79 and ($db.queues.measured==2 or $db.queues.measured==3) end);
         "incomplete push history or repository measurements") |
-require($out.ci.single_checkpoint and $out.ci.supplemented==0 and
-        $out.ci.verified_via_api and $out.ci.indexes_preserved==22 and
+require($out.ci.complete==true and $out.ci.single_checkpoint==true and
+        $out.ci.verified_via_api==true and $out.ci.supplemented==0 and
+        $out.ci.pipelines==22 and $out.ci.jobs==44 and $out.ci.indexes_preserved==22 and
         $db.ci.entries==22 and $db.ci.denied==2 and
         ([$out.ci,$db.ci]|all(.traces==44 and .archives==22)); "incomplete CI history") |
-require($queues.ready==$fence.ready and $queues.mail_retries_held==$fence.retry and
+require(([$fence.ready,$fence.retry,$fence.schedule]|all(type=="number" and .>=0 and .==floor)) and
+        $queues.ready==$fence.ready and $queues.mail_retries_held==$fence.retry and
         $queues.scheduled==$fence.schedule and
         $queues.unique_ids==($fence.ready+$fence.retry+$fence.schedule) and
-        $db.queues.acknowledged==1; "queue count differs from checkpoint") |
-require($db.registry==$out.registry and $db.registry.complete and
+        ([$db.queues|.hooks,.acknowledged,.mail_held]|all(.==1)); "queue count differs from checkpoint") |
+require($db.registry==$out.registry and $db.registry.complete==true and
+        $db.registry.reporter_publish=={generic:403,oci:401} and
+        $db.registry.outsider_read=={generic:404,oci:401} and
         ($db.registry.inventory_sha256|test("^[0-9a-f]{64}$")) and
         ([$db.registry|.packages,.manifests,.configs,.layers]|all(.==102));
         "different registry contents or access decisions") |

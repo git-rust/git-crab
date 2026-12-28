@@ -627,6 +627,21 @@ mod tests {
     }
 
     #[test]
+    fn gzip_validation_and_junit_rendering_have_separate_limits() {
+        let mut split = gzip(b"<testsuite>");
+        split.extend(gzip(b"</testsuite>"));
+        crate::v4::validate_gzip_report(&split).unwrap();
+        let job = parse_job(1, "unit".into(), &split, &mut Budget::default()).unwrap();
+        let summary = render(&[job], true);
+        assert_eq!(summary["total"]["count"], 0);
+        assert!(summary["total"]["suite_error"].is_string());
+
+        let many = gzip(b"<testsuite/>").repeat(MAX_DOCUMENTS + 1);
+        crate::v4::validate_gzip_report(&many).unwrap();
+        assert!(parse_job(1, "unit".into(), &many, &mut Budget::default()).is_err());
+    }
+
+    #[test]
     fn junit_reports_limit_accumulated_input() {
         let report = gzip(br#"<testsuite name="suite"><testcase name="first"/></testsuite>"#);
         for mut budget in [
