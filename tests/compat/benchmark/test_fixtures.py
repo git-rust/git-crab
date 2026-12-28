@@ -1,13 +1,15 @@
 """Two disposable in-process HTTP origins. No Docker or external service."""
 import base64
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
 import json
 from pathlib import Path
+import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
@@ -321,6 +323,105 @@ class TestPair(unittest.TestCase):
         self.assertEqual(row["instances"], 2)
         self.assertEqual(row["repository_sha256"], result["repository_sha256"])
         self.assertNotIn("private-", json.dumps(row))
+        self.assertEqual(row["outcome"], "local_match")
+        self.assertEqual(row["differences"], [])
+        self.assertEqual(row["access"], dict.fromkeys(fixtures.SIDES, result["graph"]["roles"]))
+        self.assertEqual(self.replay(json.dumps(row))[0], 0)
+        for key, value in (("different_ids", dict(row["different_ids"], projects=0)),
+                           ("commits", 4), ("repository_sha256", "private-response-text")):
+            with self.subTest(key=key):
+                code, out, err = self.replay(json.dumps(dict(row, **{key: value})))
+                self.assertEqual(code, 2)
+                self.assertNotIn("private-response-text", out + err)
+
+    def cli(self, *args):
+        sha = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        argv = ["fixtures_local.py", "--binary-sha256", sha, "--seed", "35", *args]
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err, \
+                patch("sys.argv", argv), patch.object(fixtures_local.signal, "signal"):
+            code = fixtures_local.main()
+        return code, out.getvalue(), err.getvalue()
+
+    def replay(self, data, receipt=None):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "visibility.json"
+            path.write_bytes(data.encode())
+            with patch.object(fixtures_local, "installation", side_effect=AssertionError) as install:
+                result = self.cli("--verify", str(path), "--sha256", receipt or hashlib.sha256(data.encode()).hexdigest())
+            install.assert_not_called()
+            return result
+
+    def visibility_failure(self):
+        for server in self.servers:
+            server.store.fault = "non_member_admin"
+        original = fixtures.provision
+        with patch.object(fixtures_local, "installation", side_effect=[nullcontext(self.a), nullcontext(self.b)]), \
+                patch.object(fixtures, "provision", side_effect=lambda *a, **k: original(*a, clock=lambda: NOW, **k)):
+            code, data, error = self.cli("--binary", __file__)
+        self.assertEqual(code, 1)
+        self.assertIn("candidate admin personal HTTP 404, expected 200", error)
+        self.assertTrue(data)
+        for private in ("private-response-text", "private-admin-", "private-pat-", "http:", "/projects/", "password"):
+            self.assertNotIn(private, data + error)
+        return json.loads(data)
+
+    def test_denials_retain_all_64_statuses_and_block_replay(self):
+        row = self.visibility_failure()
+        self.assertEqual(row["outcome"], "difference")
+        self.assertFalse(row["paired"])
+        self.assertEqual(row["behavioral_passes"], 0)
+        self.assertNotIn("repository_sha256", row)
+        expected = fixtures.plan(35)["roles"]
+        expected["admin"].update(personal=404, private=404)
+        self.assertEqual(row["access"], dict.fromkeys(fixtures.SIDES, expected))
+        self.assertEqual(row["differences"], [
+            dict(side=side, role="admin", project=alias, status=404, expected=200)
+            for side in fixtures.SIDES for alias in ("private", "personal")])
+        self.assertEqual(self.replay(json.dumps(row))[0], 1)
+
+    def test_replay_rejects_malformed_or_relabelled_evidence(self):
+        row = self.visibility_failure()
+        for key, value in (("behavioral_passes", False), ("paired", True), ("outcome", "local_match"),
+                           ("seed", 36), ("plan_sha256", "0"*64), ("binary_sha256", "f"*64),
+                           ("differences", []), ("access", {}), ("extra", "private-response-text")):
+            with self.subTest(key=key):
+                code, out, err = self.replay(json.dumps(dict(row, **{key: value})))
+                self.assertEqual(code, 2)
+                self.assertNotIn("private-response-text", out + err)
+        for value in (None, True, 404.0, 100, 600, "private-response-text", 200):
+            with self.subTest(value=value):
+                changed = deepcopy(row)
+                changed["access"]["reference"]["admin"]["private"] = value
+                code, out, err = self.replay(json.dumps(changed))
+                self.assertEqual(code, 2)
+                self.assertNotIn("private-response-text", out + err)
+        data = json.dumps(row)
+        self.assertEqual(self.replay(data, "0"*64)[0], 2)
+        self.assertEqual(self.replay('{"paired":true,' + data[1:])[0], 2)
+        del row["access"]["reference"]["guest"]
+        self.assertEqual(self.replay(json.dumps(row))[0], 2)
+
+    def test_incomplete_fixture_emits_no_access_evidence(self):
+        with patch.object(fixtures_local, "installation", side_effect=[nullcontext(self.a), nullcontext(self.b)]), \
+                patch.object(fixtures, "provision", side_effect=fixtures.FixtureError("lease changed")):
+            code, out, err = self.cli("--binary", __file__)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("lease changed", err)
+
+    def test_failed_teardown_supersedes_an_access_difference(self):
+        @contextmanager
+        def unexpected_ci():
+            with self.assertRaises(fixtures.AccessMismatch):
+                yield self.b
+            raise fixtures.FixtureError("unexpected CI activity")
+
+        self.servers[1].store.fault = "non_member_admin"
+        original = fixtures.provision
+        with patch.object(fixtures_local, "installation", side_effect=[nullcontext(self.a), unexpected_ci()]), \
+                patch.object(fixtures, "provision", side_effect=lambda *a, **k: original(*a, clock=lambda: NOW, **k)):
+            code, out, err = self.cli("--binary", __file__)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("unexpected CI activity", err)
 
     def test_local_binary_mismatch_refused_before_startup(self):
         args = SimpleNamespace(binary=Path(__file__), binary_sha256="0"*64, profile="small", seed=35, shard=0)
@@ -386,8 +487,10 @@ class TestPair(unittest.TestCase):
 
     def test_one_unexpected_project_grant_blocks_the_pair(self):
         self.servers[1].store.fault = "fork_visible_to_guest"
-        with self.assertRaisesRegex(fixtures.FixtureError, "candidate guest personal HTTP 200, expected 404"):
+        with self.assertRaisesRegex(fixtures.FixtureError, "candidate guest personal HTTP 200, expected 404") as error:
             self.run_pair()
+        self.assertEqual(error.exception.access["candidate"]["guest"]["personal"], 200)
+        self.assertEqual(error.exception.access["reference"]["guest"]["personal"], 404)
 
     def test_fork_readback_rejects_wrong_parent_visibility_or_content(self):
         self.reject_faults({"wrong_origin": "fork parent", "linked_refs": "HTTP", "fork_visible": "HTTP",

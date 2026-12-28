@@ -33,6 +33,17 @@ class FixtureError(Exception):
     """Only fixed diagnostic labels cross the fixture boundary."""
 
 
+class AccessMismatch(FixtureError):
+    """Both installations completed the role probes, but at least one status differed."""
+
+    def __init__(self, graph, access, differences):
+        self.graph = graph
+        self.access = access
+        details = ", ".join("{side} {role} {project} HTTP {status}, expected {expected}".format(**d)
+                            for d in differences)
+        super().__init__(f"project visibility mismatch ({details})")
+
+
 def require(condition, label):
     if not condition:
         raise FixtureError(label)
@@ -394,14 +405,15 @@ class Tenant:
             blobs.add(blob)
         return dict(titles=[row["title"] for row in reversed(history)], tips=tips, original=original, files=files)
 
-    def project_access_differences(self):
-        differences = []
+    def project_access(self):
+        observed = {}
         for role, access in self.graph["roles"].items():
+            observed[role] = {}
             for alias, expected in access.items():
                 pid = self.ids["projects"][alias]
                 code, row = self._exchange(role, "GET", f"/projects/{pid}")
+                observed[role][alias] = code
                 if code != expected:
-                    differences.append(f"{self.side} {role} {alias} HTTP {code}, expected {expected}")
                     continue
                 require(isinstance(row, dict), self.side + " response shape")
                 if expected == 200:
@@ -409,7 +421,7 @@ class Tenant:
                             and row.get("path_with_namespace") == self.paths[alias]
                             and row.get("visibility") == self.graph["projects"][alias]["visibility"],
                             "wrong project")
-        return differences
+        return observed
 
     def readback(self):
         groups = self.ids["groups"]
@@ -448,6 +460,24 @@ class Tenant:
         return dict(paths=self.paths, grants=self.graph["grants"], issue_order=order, git=git)
 
 
+def access_differences(graph, access):
+    """Compare every status to the plan, even when both origins return the same denial."""
+    require(isinstance(access, dict) and access.keys() == set(SIDES), "wrong access origins")
+    differences = []
+    for side in SIDES:
+        roles = access[side]
+        require(isinstance(roles, dict) and roles.keys() == graph["roles"].keys(), "wrong access roles")
+        for role, projects in graph["roles"].items():
+            statuses = roles[role]
+            require(isinstance(statuses, dict) and statuses.keys() == projects.keys(), "wrong access projects")
+            for alias, expected in projects.items():
+                status = statuses[alias]
+                require(type(status) is int and 200 <= status <= 599, "invalid project status")
+                if status != expected:
+                    differences.append(dict(side=side, role=role, project=alias, status=status, expected=expected))
+    return differences
+
+
 def provision(reference, candidate, *, seed, profile="small", shard=0, clock=lambda: datetime.now(timezone.utc)):
     """Provision only freshly leased installations. The supervisor owns all teardown."""
     graph = plan(seed, profile, shard)
@@ -473,13 +503,15 @@ def provision(reference, candidate, *, seed, profile="small", shard=0, clock=lam
     different = {family: sum(i != right.ids[family][key] for key, i in ids.items())
                  for family, ids in left.ids.items()}
     require(different["users"] and different["projects"], "no physical id variation")
-    differences = [item for tenant in pair for item in tenant.project_access_differences()]
+    access = {tenant.side: tenant.project_access() for tenant in pair}
     end = clock()
     require(isinstance(end, datetime) and end.utcoffset() is not None
             and timedelta(0) <= end.astimezone(timezone.utc)-start <= timedelta(minutes=10), "fixture deadline")
     require(max(t.latest_created for t in pair) <= end+timedelta(seconds=5), "clock ahead of completion")
-    require(not differences, "project visibility mismatch ("+", ".join(differences)+")")
-    return dict(graph=graph, plan_sha256=checksum(graph), observed_sha256=checksum(observed[0]),
+    differences = access_differences(graph, access)
+    if differences:
+        raise AccessMismatch(graph, access, differences)
+    return dict(graph=graph, access=access, plan_sha256=checksum(graph), observed_sha256=checksum(observed[0]),
                 repository_sha256=checksum(observed[0]["git"]),
                 different_ids=different, markers={t.side: t.marker for t in pair}, expires_at=left.expiry)
 
