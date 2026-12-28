@@ -129,8 +129,10 @@ impl Row {
             "author":super::profiles::basic(app,self.author_id,&self.author),"state":state,"web_url":url});
         // Only native creation records this event. An open import can lack an archive.
         if self.native_opened && !self.historical {
+            body["discussion_locked"] = Value::Null;
             body["imported"] = json!(false);
             body["imported_from"] = json!("none");
+            body["merge_after"] = Value::Null;
         }
         body
     }
@@ -1360,6 +1362,15 @@ async fn list_items(
             let state = states.get(&row.id).copied().unwrap_or("opened");
             let mut body = row.json(app, project, state);
             row.add_references(&mut body, project, group);
+            // Detached forks can retain a source record pointing to the target project.
+            if row.native_opened
+                && !row.historical
+                && row.source_api_id.is_none()
+                && !row.auto_merge_enabled()
+                && matches!(state, "opened" | "closed")
+            {
+                body["should_remove_source_branch"] = Value::Null;
+            }
             let prefix = format!("refs/forge/merged/{}/", row.id);
             let receipt = |kind: &str| refs.get(&format!("{prefix}{kind}"));
             let head = if state == "merged" {
@@ -1373,13 +1384,25 @@ async fn list_items(
             } else {
                 None
             };
+            if row.native_opened && !row.historical && matches!(state, "opened" | "closed") {
+                body["merged_at"] = Value::Null;
+            }
             body["sha"] = json!(head.or(row.historical_head.as_ref()));
             body["merge_commit_sha"] = json!(published.or(row.historical_merge_sha.as_ref()));
             body["squash_commit_sha"] = json!(squash);
+            body["author"]["bot"] = json!(row.author_bot);
             if state == "merged" || row.historical {
                 let squashed = squash.is_some() || (row.historical && row.squash);
                 body["squash"] = json!(squashed);
                 body["squash_on_merge"] = json!(squashed);
+            }
+            if row.native_opened
+                && !row.historical
+                && !row.auto_merge_enabled()
+                && matches!(state, "opened" | "closed")
+            {
+                body["merge_user"] = Value::Null;
+                body["merged_by"] = Value::Null;
             }
             body
         })

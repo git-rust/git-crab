@@ -406,7 +406,7 @@ impl ScheduleOwner {
         sort: Option<projects::ProjectSort>,
         min_access_level: Option<projects::AccessLevelEnum>,
         programming_language_name: Option<String>,
-        include_personal: Option<bool>,
+        #[graphql(default_with = "Some(false)")] include_personal: Option<bool>,
         after: Option<String>,
         before: Option<String>,
         first: Option<i32>,
@@ -421,13 +421,9 @@ impl ScheduleOwner {
             search,
             min_access_level,
             programming_language_name,
-            sort: sort.map(|s| {
-                async_graphql::InputType::to_value(&s)
-                    .to_string()
-                    .to_ascii_lowercase()
-            }),
+            sort: sort.map(projects::ProjectSort::list_order).transpose()?,
             scope: Some(projects::UserScope::Contributed {
-                include_personal: include_personal.unwrap_or(true),
+                include_personal: include_personal.unwrap_or(false),
             }),
             ..Default::default()
         }
@@ -442,7 +438,9 @@ impl ScheduleOwner {
         ctx: &Context<'_>,
         active: Option<bool>,
         search: Option<String>,
-        sort: Option<projects::ProjectSort>,
+        #[graphql(default_with = "Some(projects::ProjectSort::NameAsc)")] sort: Option<
+            projects::ProjectSort,
+        >,
         min_access_level: Option<projects::AccessLevelEnum>,
         programming_language_name: Option<String>,
 
@@ -455,16 +453,26 @@ impl ScheduleOwner {
         if request.actor.is_empty() || request.actor != self.username {
             return Ok(None);
         }
+        // async-graphql applies the field default only when the argument is absent.
+        // An omitted nullable variable resolves to null, so check its declaration
+        // before falling back. An explicit null must keep the normal list order.
+        let sort = sort.or_else(|| {
+            let argument = ctx.item.node.get_argument("sort")?;
+            let variable = argument.node.clone().into_const_with(Err).err()?;
+            let env = &ctx.query_env;
+            let omitted =
+                !env.variables.contains_key(&variable)
+                    && env.operation.node.variable_definitions.iter().any(|def| {
+                        def.node.name.node == variable && def.node.default_value.is_none()
+                    });
+            omitted.then_some(projects::ProjectSort::NameAsc)
+        });
         projects::Query {
             active,
             search,
             min_access_level,
             programming_language_name,
-            sort: sort.map(|s| {
-                async_graphql::InputType::to_value(&s)
-                    .to_string()
-                    .to_ascii_lowercase()
-            }),
+            sort: sort.map(projects::ProjectSort::list_order).transpose()?,
             scope: Some(projects::UserScope::Starred),
             ..Default::default()
         }

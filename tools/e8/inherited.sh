@@ -22,6 +22,11 @@ verify_marker_edit() {
         and ({id,iid,project_id}==($target[0].marker|{id,iid,project_id}))'
 }
 
+verify_guide() {
+    get reporter "$git/wikis/Guide"
+    check '.slug=="Guide" and .title=="Guide" and .content=="Review steps" and .format=="markdown"'
+}
+
 verify_issue_cleanup() {
     local state
     get owner "$ui/labels"
@@ -142,9 +147,7 @@ case "$1" in
                 and ({id,iid,project_id}==($target[0].marker|{id,iid,project_id})))'
         get owner "$ui/issues/$issue/resource_state_events?per_page=100"
         check 'length==44 and ([.[].id]|unique|length)==44' ;;
-    wiki)
-        get reporter "$git/wikis/Guide"
-        check '.content=="Review steps" and .format=="markdown"' ;;
+    wiki) verify_guide ;;
     snippets)
         get owner "$git/snippets"
         id=$(jq -er 'map(select(.title=="Example" and .visibility=="private")) | select(length==1) | .[0].id' "$response")
@@ -205,6 +208,7 @@ case "$1" in
         check --argjson iid "$next" 'length==3 and ([.[] | select(.iid==$iid and .title=="Round B retry")]|length)==1'
         printf '%s\n' "$next" > "$E7_ROOT/disposable" ;;
     post_restart)
+        verify_guide
         verify_release v1 A
         verify_release v2 B
         verify_environments '["staging","staging-b"]'
