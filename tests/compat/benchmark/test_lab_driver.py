@@ -196,6 +196,72 @@ class Fixture(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn("incomplete_evidence", status["blockers"])
 
+    def test_ambiguous_stop_record_does_not_confirm_cleanup(self):
+        def edited(*args):
+            self.child(*args)
+            path = self.out / "journal.jsonl"
+            lines = path.read_text().splitlines()
+            lines[-1] = '{"event": "ready",' + lines[-1][1:]
+            path.write_text("\n".join(lines) + "\n")
+            return 0, False
+
+        with patch.object(driver, "supervise", side_effect=edited):
+            code, status = self.cli()
+        self.assertEqual(code, 2)
+        self.assertIn("container_unverified", status["blockers"])
+
+    def test_reject_ambiguous_or_retyped_reports(self):
+        for edit in ("verdict", "counter", "duplicate", "formatting"):
+            def edited(*args):
+                self.child(*args)
+                path = self.out / "db_swap" / "diff.json"
+                report = json.loads(path.read_bytes())
+                if edit == "verdict":
+                    report["passed"] = 1
+                if edit == "counter":
+                    report["totals"]["failed"] = False
+                text = json.dumps(report, sort_keys=True)
+                if edit == "duplicate":
+                    text = '{"passed": false,' + text[1:]
+                path.write_text(text)
+                return 0, False
+
+            with self.subTest(edit=edit), patch.object(driver, "supervise", side_effect=edited):
+                self.out = self.root / edit
+                code, status = self.cli()
+                if edit == "formatting":
+                    self.assertEqual(code, 0, status)
+                else:
+                    self.assertEqual(code, 2)
+                    self.assertIn("incomplete_evidence", status["blockers"])
+
+    def test_require_exact_sample_and_failure_counts_on_success(self):
+        for edit in ("float_samples", "boolean_failures", "missing_failures", "duplicate"):
+            def edited(*args):
+                self.child(*args)
+                out = self.out / "db_swap"
+                path = out / "results.json"
+                raw = json.loads(path.read_bytes())
+                metrics = raw["runs"]["B"]["metrics"]
+                if edit == "float_samples":
+                    metrics["samples"] = 100.0
+                elif edit == "boolean_failures":
+                    metrics["failures"] = False
+                elif edit == "missing_failures":
+                    del metrics["failures"]
+                text = json.dumps(raw)
+                if edit == "duplicate":
+                    text = text.replace('"samples": 100', '"samples": 0, "samples": 100', 1)
+                path.write_text(text)
+                compare.report(raw, out)
+                return 0, False
+
+            with self.subTest(edit=edit), patch.object(driver, "supervise", side_effect=edited):
+                self.out = self.root / edit
+                code, status = self.cli()
+                self.assertEqual(code, 2)
+                self.assertIn("incomplete_evidence", status["blockers"])
+
     def test_missing_evidence_and_forced_shutdown(self):
         with patch.object(driver, "supervise", return_value=(124, True)):
             code, status = self.cli()

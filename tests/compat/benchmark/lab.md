@@ -56,6 +56,10 @@ without group or public write access. Symlinks in the destination path are rejec
   scoped stop command. It does not certify post-stop volume reclamation.
 * `db_swap/` holds private raw evidence, the diff and `compat_report.md`. The driver regenerates
   both reports in scratch space and checks them against the captured files before accepting a result.
+  JSON object order and whitespace may vary. Duplicate keys, non-finite numbers and changes in
+  the types of totals or verdicts invalidate evidence. A successful profile requires integer
+  sample and failure counts for each run, with exactly the planned sample count and zero failures.
+  An ambiguous journal entry leaves container cleanup unverified.
 
 Exit 0 indicates a successful preflight or a passing direct profile, depending on the command.
 Exit 1 records failed or blocked comparisons. Exit 2 indicates invalid input, setup failure,
