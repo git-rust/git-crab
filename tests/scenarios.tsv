@@ -44,6 +44,8 @@ compat.benchmark.test_graphql_review	tests/compat/benchmark/test_graphql_review.
 compat.benchmark.journey_graphql	tests/compat/benchmark/journey_graphql.py	helper	0	benchmark-graphql	fixture	python	compat.benchmark.journey_graphql_local	-
 compat.benchmark.journey_graphql_local	tests/compat/benchmark/journey_graphql_local.py	manual	1	benchmark-graphql	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_journey_graphql	tests/compat/benchmark/test_journey_graphql.py	pr	14	benchmark-graphql	fixture	python	-	-
+compat.benchmark.journey_bindings	tests/compat/benchmark/journey_bindings.py	manual	1	benchmark-graphql	files	ce-source,git,python	compat.benchmark.journey_graphql_local	--help
+compat.benchmark.test_journey_bindings	tests/compat/benchmark/test_journey_bindings.py	pr	7	benchmark-graphql	fixture	python	-	-
 compat.benchmark.journey_compare	tests/compat/benchmark/journey_compare.py	manual	1	benchmark-graphql	temp	local,ce-source,git,postgres,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_journey_compare	tests/compat/benchmark/test_journey_compare.py	pr	20	benchmark-graphql	fixture	python	-	-
 compat.benchmark.scoring	tests/compat/benchmark/scoring.py	helper	0	benchmark-scoring	fixture	python	compat.benchmark.test_scoring	-
