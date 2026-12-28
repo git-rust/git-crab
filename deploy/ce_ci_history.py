@@ -369,7 +369,7 @@ def target(directory, env, source, archive_id, archive):
         # while the server is stopped, since a worker could already have sent an event.
         expected = {
             "ci_pipelines": imported, "ci_jobs": imported, "ci_pipeline_schedules": 0, "push_events": 0,
-            "ci_pipeline_variables": 0,
+            "ci_pipeline_variables": 0, "gitlab_ci_pipeline_imports": imported,
             "pipeline_webhook_deliveries": 0, "system_webhook_deliveries": 0, "integration_deliveries": 0,
             "project_webhook_events": 0, "system_webhook_events": 0, "integration_hook_logs": 0, "delivery_effects": 0,
         }
@@ -530,6 +530,7 @@ def exercise():
             and not run("git", "status", "--porcelain"))
     print(json.dumps({"ce": VERSION[0], "revision": VERSION[1], "candidate": revision, "binary_sha256": binary,
                       "tag_pipelines": 1, "jobs": 1, "archives": 1, "junit": 1, "traces": 1, "replays": 3,
+                      "variable_snapshots": counts["variable_snapshots"],
                       "metadata_skipped": counts.get("skipped_metadata", 0),
                       "archived_traces": counts.get("archived_traces", 0),
                       "unarchived_traces": counts.get("unarchived_traces", 0),

@@ -389,7 +389,9 @@ class Capture(unittest.TestCase):
                     if phase == "restored" and fault == "junit_expiry":
                         rows[1][2] = None
                     return SimpleNamespace(stdout=json.dumps(rows))
-                counts = {"ci_pipelines": int(bool(phase)), "ci_jobs": int(bool(phase))}
+                counts = dict.fromkeys(("ci_pipelines", "ci_jobs", "gitlab_ci_pipeline_imports"), int(bool(phase)))
+                if fault == "premature_receipt" and not phase and (Path(work) / "files/14.bin").exists():
+                    counts["gitlab_ci_pipeline_imports"] = 1
                 if phase == "matched" and isinstance(fault, str):
                     counts[fault] = counts.get(fault, 0) + 1
                 tables = re.findall(r"FROM (\w+)", args[-1])
@@ -629,6 +631,9 @@ class Capture(unittest.TestCase):
             self.assertNotIn("read-restored", self.events)
         with self.assertRaises(ValueError):
             self.exercise_target("ci_pipeline_variables")
+        with self.assertRaises(ValueError):
+            self.exercise_target("premature_receipt")
+        self.assertEqual(self.events, [])
 
     def test_report_totals_require_integer_counts_and_clear_after_deletion(self):
         for fault, event in (("wrong_count_type", "read-imported"), ("stale_duration", "trace-retained")):
