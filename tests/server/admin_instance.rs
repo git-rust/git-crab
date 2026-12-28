@@ -110,6 +110,42 @@ async fn self_color_scheme_captures_the_instance_default_on_creation() {
 }
 
 #[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn admin_can_change_the_default_syntax_highlighting_theme_for_new_users() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "operator");
+    let existing = auth_for(&db, "existing");
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    let (_app, base) = serve(db.forge(), root.path());
+    let theme = "default_syntax_highlighting_theme";
+    let settings = || api(&base, SETTINGS, &admin, "GET", None, 200);
+    let update = |who: &tempfile::NamedTempFile, fields, status| {
+        api(&base, SETTINGS, who, "PUT", Some(fields), status)
+    };
+    let me = |who: &tempfile::NamedTempFile| api(&base, "/api/v4/user", who, "GET", None, 200);
+    assert_eq!(settings()[theme], 1);
+    assert_eq!(me(&existing)["color_scheme_id"], 1);
+    for _ in 0..2 {
+        let updated = update(&admin, json!({(theme):2}), 200);
+        assert_eq!(updated[theme], 2);
+        assert_eq!(settings()[theme], 2);
+    }
+    let before = settings();
+    assert_ne!(before["default_projects_limit"], 3);
+    for invalid in [Some(0), Some(8), None] {
+        let changes = json!({(theme):invalid,"default_projects_limit":3});
+        update(&admin, changes, 400);
+        assert_eq!(settings(), before);
+    }
+    update(&existing, json!({(theme):5}), 403);
+    assert_eq!(settings(), before);
+    let new_user = auth_for(&db, "new-user");
+    assert_eq!(me(&new_user)["color_scheme_id"], 2);
+    assert_eq!(me(&existing)["color_scheme_id"], 1);
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn admin_limits_blocking_and_recovery_follow_live_credentials() {
     let scratch = tempfile::tempdir().unwrap();
