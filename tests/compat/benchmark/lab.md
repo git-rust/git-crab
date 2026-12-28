@@ -1,0 +1,77 @@
+# Disposable direct exchange driver
+
+`lab_driver.py` supervises the [direct DB Swap workload](../db_swap/README.md).
+The plan lists the seed and replay cases, their checksum, PostgreSQL and Git transfer directions,
+CE release, source revision, image digest and expected image ID. It runs offline.
+
+```sh
+python3 -B tests/compat/benchmark/lab_driver.py plan
+python3 -B scripts/compat.py run compat.benchmark.test_lab_driver --timeout 90
+```
+
+## Run on a dedicated host
+
+Use a non-root Linux x86_64 worker with outbound traffic blocked at the host and Docker network.
+Prepare the [DB Swap prerequisites](../db_swap/README.md) with Python 3.12+, system Ruby
+and `json_schemer` 2.4.0. Preload the pinned CE image on the local Engine at
+`unix:///var/run/docker.sock`. The driver never pulls an image. Preflight checks for at least 8 GiB
+of available memory, 12 GiB free under both `/tmp` and the Docker data root and four simultaneous
+IPv4 loopback binds. These are minimum checks. Reserve additional space for shared disks and VFS.
+Port probes release their sockets before the services start.
+
+Use a clean checkout with the pinned `tools/ce` submodule and an unchanged GitLab FOSS checkout
+at `1d622aeef067af01274e9569ac3760c8c15c7e1d`. The FOSS checkout may be sparse with the
+REST schemas under `spec/fixtures/api/schemas`. Build from the reviewed revision and retain the
+build log separately. The driver checks the binary against the supplied checksum. Proving its
+build provenance still requires the build log.
+
+```bash
+git submodule update --init tools/ce
+cargo build --release --locked --bin forge-server
+unset BASE_URL DATABASE_URL DOCKER_CONTEXT DOCKER_HOST FORGE_REPOS SWAP_LAB_JOURNAL
+bin="$PWD/target/release/forge-server"
+dest="$(mktemp -d /tmp/ce-pair-XXXXXXXX)/run"
+inputs=(--candidate "$(git rev-parse HEAD)" --ce-source ../gitlab-foss
+        --binary "$bin" --binary-sha256 "$(sha256sum "$bin" | cut -d' ' -f1)"
+        --out "$dest" --samples 100 --timeout 3600)
+python3 -B tests/compat/benchmark/lab_driver.py preflight "${inputs[@]}" &&
+python3 -B tests/compat/benchmark/lab_driver.py run --disposable "${inputs[@]}"
+```
+
+Preflight uses a temporary home and queries only local tools, sources, capacity and Docker metadata.
+It leaves the output path unallocated. The run repeats the checks, creates a new private directory
+outside both checkouts and delegates seed, freeze, both replays, measurement and reporting to
+`db_swap/bench.py`. Each run requires a fresh destination below an existing caller-owned parent
+without group or public write access. Symlinks in the destination path are rejected.
+
+## Read the result
+
+* `plan.json` and `preflight.json` record the intended workload, client versions, source pins,
+  migration tree, measurements of available resources and setup blockers.
+* `journal.jsonl` records the generated label, loopback ports, verified full ID, readiness and stop.
+  `journal.jsonl.cid` contains Docker's original create ID. Stop requires a fresh check of the full
+  ID, pinned image, run label, loopback bindings and automatic removal setting.
+* `status.json` summarizes startup and counts separately for CE, GitCrab, B and C. A missing
+  journal or inconsistent ID prevents success. `stopped` records successful completion of the
+  scoped stop command. It does not certify post-stop volume reclamation.
+* `db_swap/` holds private raw evidence, the diff and `compat_report.md`. The driver regenerates
+  both reports in scratch space and checks them against the captured files before accepting a result.
+
+Exit 0 indicates a successful preflight or a passing direct profile, depending on the command.
+Exit 1 records failed or blocked comparisons. Exit 2 indicates invalid input, setup failure,
+unverified cleanup or inconsistent evidence. Deadline expiry returns 124, SIGINT returns 130 and
+SIGTERM returns 143. The supervisor requests graceful cleanup with SIGTERM on its own child.
+The child defers interruption during bounded Docker allocation and stop. A further 1,600 seconds
+allows for their timeouts. Forced termination targets only the newly created process group and
+leaves cleanup unverified. Preserve the private journal for manual review on an interrupted host.
+There is no automatic attachment, reuse, retry or broad cleanup.
+
+## Coverage limits
+
+This first profile accepts only newly provisioned pairs. Dedicated object, registry and callback
+fixtures, independent worker readiness, complete extension and service inventories, reproducible
+builds, focused replay, checkpoint resume, owned URL diagnostics, E8 conversion and ledger
+integration are pending. The host supplies network isolation. The offline tests simulate Docker
+and the child process, including two distinct launches, a failed B with C observed, a mid-create
+interrupt, a changed container label and an altered report. A live two-run interruption test
+remains necessary before using this driver for release decisions.

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import socket
 import subprocess
 import time
@@ -27,6 +28,30 @@ def free_port():
 def docker(*args, **kw):
     return subprocess.run(["docker", *args], check=True, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, timeout=kw.pop("timeout", 360), **kw).stdout
+
+
+@contextlib.contextmanager
+def defer_interrupts(managed):
+    """Finish the bounded Docker operation before unwinding an owned lab."""
+    pending = []
+    previous = {}
+    try:
+        if managed:
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                previous[sig] = signal.signal(sig, lambda signum, _: pending.append(signum))
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    if pending:
+        raise KeyboardInterrupt
+
+
+def record(journal, event, **fields):
+    if journal:
+        journal.write(json.dumps(dict(event=event, **fields)) + "\n")
+        journal.flush()
+        os.fsync(journal.fileno())
 
 
 class Lab:
@@ -108,16 +133,30 @@ gitlab_rails['smtp_enable'] = false
 gitlab_rails['usage_ping_enabled'] = false
 gitlab_rails['gitlab_shell_ssh_port'] = {self.ssh}
 """
-        self.cid = docker("run", "--rm", "-d", "--name", "swap-"+self.label,
-                          "--label", "org.gitcrab.swap="+self.label, "--hostname", "gitlab",
-                          "--shm-size", "256m", "-p", f"127.0.0.1:{self.port}:8080",
-                          "-p", f"127.0.0.1:{self.ssh}:22", "-e", "GITLAB_OMNIBUS_CONFIG="+config,
-                          IMAGE, timeout=720).decode().strip()
-        if not re.fullmatch(r"[a-f0-9]{64}", self.cid):
-            raise RuntimeError("unexpected container ID")
-        try:
-            self.verify()
-            self.wait()
-            yield self
-        finally:
-            docker("stop", "--timeout", "45", self.cid, timeout=100)
+        path = os.getenv("SWAP_LAB_JOURNAL")
+        with open(path, "x", encoding="utf-8") if path else contextlib.nullcontext() as journal:
+            options = ["--pull", "never", "--cidfile", path + ".cid"] if journal else []
+            record(journal, "allocation", label=self.label, http=self.port, ssh=self.ssh)
+            cid = None
+            try:
+                with defer_interrupts(journal):
+                    candidate = docker("run", "--rm", "-d", *options, "--name", "swap-"+self.label,
+                                       "--label", "org.gitcrab.swap="+self.label, "--hostname", "gitlab",
+                                       "--shm-size", "256m", "-p", f"127.0.0.1:{self.port}:8080",
+                                       "-p", f"127.0.0.1:{self.ssh}:22", "-e", "GITLAB_OMNIBUS_CONFIG="+config,
+                                       IMAGE, timeout=720).decode().strip()
+                    if not re.fullmatch(r"[a-f0-9]{64}", candidate):
+                        raise RuntimeError("unexpected container ID")
+                    self.cid = cid = candidate
+                    self.verify()
+                    record(journal, "owned", cid=cid)
+                self.wait()
+                record(journal, "ready", cid=cid)
+                yield self
+            finally:
+                if cid:
+                    with defer_interrupts(journal):
+                        if journal:
+                            self.verify()
+                        docker("stop", "--timeout", "45", cid, timeout=100)
+                        record(journal, "stopped", cid=cid)
