@@ -45,7 +45,7 @@ The script verifies both file digests before setup.
 | `POST /projects/:id/wikis` | Developer creates four pages. Reporter creation and a duplicate page fail. |
 | `GET /projects/:id/wikis` | Basic listing and full content agree in schema, order and distinct page identities. |
 | `GET /projects/:id/wikis/:slug` | Read private pages, an encoded nested slug and historical versions. Outsider and anonymous requests fail. |
-| `?render_html=true` | A Developer reads an existing issue, then renders a page containing only its local reference. Check the link text, local origin, project and IID. Separately check a Russian link, heading fragment, table and code block. |
+| `?render_html=true` | A Developer reads an existing issue, then renders a page containing only its local reference. Require a single matching label, local origin, project and IID. Record whether the target uses `issues` or `work_items`. Check the serialized `<a href="…"` form from `spec/requests/api/wikis_spec.rb` independently. Also check a Russian link, heading fragment, table and code block. |
 | `.wiki.git` | Reporter clones. Owner pushes two commits to move a page, revise its text, update a relative link and remove a page. Fresh clones must match API bytes. Main project refs remain unchanged. |
 | `GET /projects/:id/search?scope=wiki_blobs` | Require one current hit in the expected project and path and no stale hit. Start a bounded check after the push. |
 
