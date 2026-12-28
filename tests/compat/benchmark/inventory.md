@@ -79,7 +79,29 @@ compile --reviews tests/compat/benchmark/ce-19.6.2-routing.jsonl \
 cat "$out/routing/diff.json"
 ```
 
-Expect 23 remapped keys, no additions, removals or exclusions and zero behavioral passes. All 23 still need a disposition. To use additional reviews, merge fields for each key into a single object in a private copy.
+The review also assigns 2,316 previously unclassified source rows from 2,236
+files. Each entry selects an exact kind and ID. Methods retain their own anchors
+and the file's driver. These decisions do not apply to a new file under the
+same directory. Review assignments when changing the source pin or owner rules.
+
+- Use the feature description and responsible group for flags. For example,
+  the decision log concerns work items (W04), while MLflow limits concern
+  model artifacts (W08). A flag can still need a separate CE availability check.
+- Assign source-specific helpers and tests to the workflow they exercise.
+  Shared UI infrastructure, standalone brand images and reusable test utilities
+  go to W11 for review. In particular, the logo and illustrations
+  `aws_logo.svg`, `experienced.svg` and `novice.svg` have no confirmed consumer
+  in this tree. Their assignment covers the static assets only. Likewise,
+  `spec/fixtures/sample_schema.json` is an empty shared schema with no
+  identified consumer. It stays in W11 for review.
+- Distinguish tools by their job. The permission generator goes to W01 and
+  the backup CLI to D01. Neither assignment proves an executable case.
+
+Against a fresh inventory without reviews, expect 2,339 remapped keys, no
+additions, removals or exclusions and zero behavioral passes. The reviewed
+inventory has no unclassified rows. All 2,339 still need a disposition. To
+use additional reviews, merge fields for each key into a single object in a
+private copy.
 
 ## Review a discovery
 

@@ -261,15 +261,23 @@ class Inventory(unittest.TestCase):
     def test_pinned_routing_leaves_behavior_unresolved(self):
         path = Path(__file__).with_name("ce-19.6.2-routing.jsonl")
         reviews = [json.loads(line) for line in path.read_bytes().splitlines()]
-        self.assertEqual(len(reviews), 23)
+        self.assertEqual(len(reviews), 2339)
         self.assertEqual(len({inv.key(item) for item in reviews}), len(reviews))
         services = {}
+        assignments = {}
         for item in reviews:
             kind, key = item.pop("kind"), item.pop("id")
             if kind == "ce_optional_service":
                 self.assertEqual(set(item), {"domain"})
                 row = ce.source_row("optional_service", key, ce.CONFIG, 1)
                 services[key] = item["domain"]
+            elif "domain" in item:
+                self.assertEqual(set(item), {"domain"})
+                self.assertTrue(kind.startswith("ce_"))
+                source = key.partition("#")[0]
+                row = ce.source_row(kind.removeprefix("ce_"), key, source, 1)
+                self.assertEqual(row["routing_hint"], "unclassified", key)
+                assignments[kind, key] = item["domain"]
             else:
                 self.assertEqual(kind, "ce_feature")
                 self.assertEqual(set(item), {"flag_review"})
@@ -279,6 +287,10 @@ class Inventory(unittest.TestCase):
             reviewed = inv.review(row, item, {key: row.get("ce_blob")})
             self.assertEqual(inv.blockers(reviewed), ["needs_disposition"])
             self.assertFalse(reviewed["scenario_ids"])
+        self.assertEqual(len(assignments), 2316)
+        self.assertEqual(assignments["ce_cli", "bin/permission"], "W01")
+        self.assertEqual(assignments["ce_cli", "bin/gitlab-backup-cli"], "D01")
+        self.assertEqual(assignments["ce_feature", "config/feature_flags/beta/decision_log.yml"], "W04")
         self.assertEqual(len(services), 21)
         self.assertEqual(services[ce.CONFIG + "#backup@1"], "D01")
         self.assertEqual(services[ce.CONFIG + "#gitlab_shell@1"], "W03")
