@@ -33,6 +33,8 @@ compat.benchmark.inventory	tests/compat/benchmark/inventory.py	manual	1	benchmar
 compat.benchmark.owners	tests/compat/benchmark/owners.py	helper	0	benchmark-inventory	fixture	python	compat.benchmark.inventory	-
 compat.benchmark.graphql_inventory	tests/compat/benchmark/graphql_inventory.py	manual	1	benchmark-graphql	files	ce-source,git,node,python	-	--ce-source <checkout> --scope <inventory-dir> --graphql-module <graphql-js> --out <new-file>
 compat.benchmark.test_graphql_inventory	tests/compat/benchmark/test_graphql_inventory.py	pr	10	benchmark-graphql	fixture	python	-	-
+compat.benchmark.graphql_plan	tests/compat/benchmark/graphql_plan.py	manual	1	benchmark-graphql	files	ce-source,git,node,python	compat.benchmark.graphql_inventory	<write|verify> --scope <inventory-dir> --scope-receipt <digest> --ce-source <checkout> --graphql-module <graphql-js> --inventory <report> --inventory-receipt <digest> --out <new-file>
+compat.benchmark.test_graphql_plan	tests/compat/benchmark/test_graphql_plan.py	pr	17	benchmark-graphql	fixture	python	-	-
 compat.benchmark.journey_graphql	tests/compat/benchmark/journey_graphql.py	helper	0	benchmark-graphql	fixture	python	compat.benchmark.journey_graphql_local	-
 compat.benchmark.journey_graphql_local	tests/compat/benchmark/journey_graphql_local.py	manual	1	benchmark-graphql	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_journey_graphql	tests/compat/benchmark/test_journey_graphql.py	pr	14	benchmark-graphql	fixture	python	-	-

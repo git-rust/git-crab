@@ -84,3 +84,9 @@ cursor follow-ups, complete error paths for legacy captures, subscription
 events, opposite-origin writes and fresh reads remain separate work.
 Root rows link regression issues #728, #729, #730, #769, #772, #792 and #825.
 Neither static rows nor individual request counts contribute behavioral votes.
+
+## Plan the next T03 requests offline
+
+Use the [request planner](graphql_plan.md) to separate roots without a
+source selection from those without a recorded request. It also lists
+operations awaiting a client, fixture or review.
