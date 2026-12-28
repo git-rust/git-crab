@@ -147,7 +147,9 @@ compat.benchmark.oracle	tests/compat/benchmark/oracle.py	helper	0	benchmark-orac
 compat.benchmark.rest	tests/compat/benchmark/rest.py	manual	1	benchmark-rest	files	ce-source,git,python	-	--scope <lock-directory> --ce-source <checkout> --e8 <export> --out <new-directory>
 compat.benchmark.rest_branches	tests/compat/benchmark/rest_branches.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest	-
 compat.benchmark.test_rest	tests/compat/benchmark/test_rest.py	pr	14	benchmark-rest	fixture	python	-	-
+compat.benchmark.samples	tests/compat/benchmark/samples.py	helper	0	benchmark-samples	fixture	python	compat.db_swap.bench	-
 compat.benchmark.test_oracle	tests/compat/benchmark/test_oracle.py	pr	13	benchmark-oracle	fixture	python	-	-
+compat.benchmark.test_samples	tests/compat/benchmark/test_samples.py	pr	13	benchmark-samples	fixture	python	-	-
 compat.db_swap.bench	tests/compat/db_swap/bench.py	manual	1	database-exchange	external	ce,docker,git,ssh,local	-	--out <new-directory>
 compat.db_swap.client	tests/compat/db_swap/client.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.compare	tests/compat/db_swap/compare.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-

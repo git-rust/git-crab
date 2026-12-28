@@ -4,9 +4,11 @@ import http.client
 import json
 import math
 import os
+from pathlib import Path
 import re
 import secrets
 import statistics
+import sys
 import time
 from urllib.parse import urlsplit
 
@@ -14,10 +16,13 @@ from compare import normalize
 import contracts
 import upstream
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmark"))
+import samples as timings  # noqa: E402
+
 FIELDS = ("X-Page", "X-Total", "X-Per-Page", "X-Total-Pages", "X-Next-Page", "X-Prev-Page")
 
 
-def request(base, token, method, path, body=None, timeout=30):
+def request(base, token, method, path, body=None, timeout=30, *, trace=None):
     if not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}", base):
         raise ValueError("use a disposable IPv4 loopback server")
     if not path.startswith("/") or path.startswith("//"):
@@ -33,6 +38,8 @@ def request(base, token, method, path, body=None, timeout=30):
         conn.request(method, "/api/v4"+path, body=body, headers=headers)
         resp = conn.getresponse()
         raw = resp.read()
+        if trace is not None:
+            trace["received_bytes"] = len(raw)
         fields = {k: resp.getheader(k) for k in FIELDS if resp.getheader(k) is not None}
         fields["Content-Type"] = resp.getheader("Content-Type", "").split(";")[0]
         if resp.getheader("Link"):
@@ -125,10 +132,37 @@ class Client:
         self.add(case, "skip", False, reason=reason)
 
     def measure(self, samples, memory):
-        """One client, one fresh HTTP connection per request. Exclude warmups and PSS probes."""
-        paths = ("/user", "/projects/swap-lab%2Fsample",
-                 "/projects/swap-lab%2Fsample/issues?per_page=1",
-                 "/projects/swap-lab%2Fsample/repository/branches")
+        """Retain the original mixed HTTP-time metrics alongside paired wall-time samples."""
+        if "target" in self.record:
+            target = self.record["target"]
+            if timings.PHASE.get(target) != self.record.get("phase"):
+                raise ValueError("unexpected DB Swap target for phase")
+
+            def fetch(path, trace):
+                code, _, value = request(self.base, self.token, "GET", path, timeout=timings.TIMEOUT, trace=trace)
+                return code, value
+
+            bundle = timings.collect(target, samples, fetch, memory)
+            self.record["performance"] = bundle
+            rows = bundle["raw"]["requests"][timings.CYCLE:]
+            elapsed = [(row["end_ns"] - row["start_ns"]) / 1e6 for row in rows]
+            bad = sum(not row["payload_ok"] for row in rows)
+            pss = [r["mib"] for r in bundle["raw"]["pss"]] if bundle["summary"]["pss"]["complete"] else []
+            success = bundle["summary"]["all_successful"]
+        else:
+            elapsed, pss, bad = self._standalone(samples, memory)
+            success = bad == 0
+        metrics = dict(samples=samples, failures=bad, rps=round((samples-bad)*1000/sum(elapsed), 2),
+                       **{f"p{p}_ms": percentile(elapsed, p) for p in (50, 95, 99)})
+        if pss:
+            metrics.update(scope=timings.PSS_SCOPE,
+                           mean_mib=round(statistics.mean(pss), 2), peak_mib=round(max(pss), 2))
+        self.record["metrics"] = metrics
+        self.record["latency_ms"] = [round(x, 4) for x in elapsed]
+        self.check("perf.success", success)
+
+    def _standalone(self, samples, memory):
+        paths = tuple(timings.GETS.values())
         elapsed, pss = [], []
         bad = 0
         for path in paths:
@@ -143,14 +177,7 @@ class Client:
                 bad += 1
         if memory:
             pss.append(memory())
-        metrics = dict(samples=samples, failures=bad, rps=round((samples-bad)*1000/sum(elapsed), 2),
-                       **{f"p{p}_ms": percentile(elapsed, p) for p in (50, 95, 99)})
-        if pss:
-            metrics.update(scope="web process PSS, MiB (database and auxiliary services excluded)",
-                           mean_mib=round(statistics.mean(pss), 2), peak_mib=round(max(pss), 2))
-        self.record["metrics"] = metrics
-        self.record["latency_ms"] = [round(x, 4) for x in elapsed]
-        self.check("perf.success", bad == 0)
+        return elapsed, pss, bad
 
 
 def from_env():
