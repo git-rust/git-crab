@@ -154,3 +154,21 @@ for state in missing present; do
     fi
     [[ ! -e $root/review-note-map && ! -s $root/writes && ! -s $root/estimate-actions ]]
 done
+
+# A queued delivery already records both IDs before relations.json is written.
+rm -f -- "$root/relations.json" "$root/notes"
+echo '{"mail":{"target_mr":123,"target_note":456}}' > "$root/queue-receipt"
+if bash "$root/reviews.sh" import >/dev/null 2>&1; then
+    echo 'Recreated a queued note after losing its mapping' >&2
+    exit 1
+fi
+[[ ! -e $root/review-note-map && ! -s $root/writes && ! -s $root/estimate-actions ]]
+
+# Even before the queue receipt, the note mapping rules out creating a new MR.
+rm -f -- "$root/queue-receipt" "$root/review-map" "$root/stored"
+cp "$root/note-mapping" "$root/review-note-map"
+if bash "$root/reviews.sh" import >/dev/null 2>&1; then
+    echo 'Recreated a merge request after losing its mapping' >&2
+    exit 1
+fi
+[[ ! -e $root/review-map && ! -s $root/writes && ! -s $root/estimate-actions ]]

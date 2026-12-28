@@ -4,8 +4,10 @@ base=$(cd "$(dirname "$0")" && pwd)
 cd "$FBASE"
 mode=${1:-import}
 [[ $# -le 1 && ( $mode == import || $mode == verify ) ]]
-if [[ -e relations.json && ! -e review-note-map ]]; then
-    echo 'Missing review note mapping after relation verification' >&2
+# Later receipts bind both IDs. A lost POST response can precede the first note map.
+if [[ ( -e review-note-map || -e queue-receipt || -e relations.json ) &&
+      ( ! -s review-map || ! -s review-note-map ) ]]; then
+    echo 'Missing merge request or note mapping during recovery' >&2
     exit 1
 fi
 review_count=$(source_sql -c 'SELECT count(*) FROM reviews')
