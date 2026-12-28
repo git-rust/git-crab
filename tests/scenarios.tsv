@@ -223,7 +223,7 @@ compat.benchmark.runner_protocol	tests/compat/benchmark/runner_protocol.py	helpe
 compat.benchmark.runner_data	tests/compat/benchmark/runner_data.py	helper	0	benchmark-runner-protocol	fixture	python	compat.benchmark.runner_local	-
 compat.benchmark.runner_local	tests/compat/benchmark/runner_local.py	manual	1	benchmark-runner-protocol	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_runner_protocol	tests/compat/benchmark/test_runner_protocol.py	pr	13	benchmark-runner-protocol	fixture	python	-	-
-compat.benchmark.test_projects	tests/compat/benchmark/test_projects.py	pr	16	benchmark-projects	fixture	python	-	-
+compat.benchmark.test_projects	tests/compat/benchmark/test_projects.py	pr	21	benchmark-projects	fixture	python	-	-
 compat.benchmark.rename	tests/compat/benchmark/rename.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
 compat.benchmark.rename_clients	tests/compat/benchmark/rename_clients.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
 compat.benchmark.rename_data	tests/compat/benchmark/rename_data.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
