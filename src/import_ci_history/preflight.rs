@@ -1321,6 +1321,46 @@ fn missing_invalid_and_duplicate_junit_files_keep_numeric_context() {
 }
 
 #[test]
+fn junit_preflight_limits_expanded_bytes_across_gzip_members() {
+    use std::io::Write;
+
+    fn member(size: usize, xml: &[u8]) -> Vec<u8> {
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(xml).unwrap();
+        let mut padding = std::io::repeat(b' ').take((size - xml.len()) as u64);
+        std::io::copy(&mut padding, &mut gzip).unwrap();
+        gzip.finish().unwrap()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder = File::open(dir.path()).unwrap();
+    // The two gzip members contain one XML document. Limit their combined size.
+    let half = ZIP_LIMIT / 2;
+    for extra in 0..=1 {
+        let bytes = [
+            member(half, b"<testsuite>"),
+            member(half + extra, b"</testsuite>"),
+        ]
+        .concat();
+        assert!(bytes.len() < ZIP_LIMIT);
+        std::fs::write(dir.path().join("1.bin"), &bytes).unwrap();
+        let file: Artifact = serde_json::from_value(json!({
+            "id":1,"type":4,"format":3,"store":1,"accessibility":0,"filename":"junit.xml.gz",
+            "size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),
+            "created_at":"2026-01-02T03:04:05Z"
+        }))
+        .unwrap();
+        let mut check = Check::default();
+        check.artifact(&mut BTreeSet::new(), &file, Some(&folder));
+        assert_eq!(check.blockers.len(), extra);
+        assert_eq!(
+            check.blockers.get("invalid_artifact_bytes"),
+            (extra == 1).then_some(&1)
+        );
+    }
+}
+
+#[test]
 fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
     use std::{fs, io::Write};
 
