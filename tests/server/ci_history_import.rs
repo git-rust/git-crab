@@ -199,6 +199,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let db = Postgres::start(root);
     let owner = credentials(&db, "owner");
     let reporter = credentials(&db, "reporter");
+    let developer = credentials(&db, "developer");
     let outsider = credentials(&db, "outsider");
     let accounts = root.join("accounts.ndjson");
     let existing = root.join("existing.tsv");
@@ -948,6 +949,9 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
 
     let variable_file = tempfile::NamedTempFile::new_in(root).unwrap();
     let value = "synthetic historical value";
+    let check_history_absent = |text: &str| {
+        assert!(!text.contains("HISTORY_TEST") && !text.contains(value));
+    };
     let variables =
         json!([{"key":"HISTORY_TEST","value":value,"variable_type":"env_var","raw":false}]);
     let mut snapshot = json!([{
@@ -963,6 +967,18 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             .arg(variable_file.path());
         command
     };
+    // Project variable flags must never be silently discarded on a pipeline snapshot.
+    for flag in ["masked", "protected"] {
+        let mut invalid = snapshot.clone();
+        invalid[0]["variables"][0][flag] = json!(true);
+        write_variables(&invalid);
+        let report = preview(&mut import_variables(), false);
+        assert_eq!(report["blockers"]["invalid_variable_snapshot"], 1);
+        let output = import_variables().output().unwrap();
+        assert!(!output.status.success());
+        check_history_absent(&String::from_utf8_lossy(&output.stdout));
+        check_history_absent(&String::from_utf8_lossy(&output.stderr));
+    }
     snapshot[0]["sha"] = json!(before);
     write_variables(&snapshot);
     refused(&mut import_variables());
@@ -1003,25 +1019,34 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let (app, base) = serve_with_hooks();
     let base = base.as_str();
     let reporter_auth = header(&reporter);
+    let developer_auth = header(&developer);
     let outsider = header(&outsider);
-    let reporter_id = json_get(base, "/api/v4/user", &reporter_auth)["id"]
-        .as_i64()
-        .unwrap();
-    let member = json!({"user_id":reporter_id,"access_level":20}).to_string();
-    let (status, _) = request(
-        base,
-        "/api/v4/projects/93/members",
-        &[
-            "-H",
-            &owner,
-            "-H",
-            "Content-Type: application/json",
-            "--data",
-            &member,
-        ],
-    );
-    assert_eq!(status, 201);
     let project = "/api/v4/projects/93";
+    let members = format!("{project}/members");
+    let add_member = |auth: &str, level: i64| {
+        let id = json_get(base, "/api/v4/user", auth)["id"].as_i64().unwrap();
+        let member = json!({"user_id":id,"access_level":level}).to_string();
+        let (status, _) = request(base, &members, &["-H", &owner, "--json", &member]);
+        assert_eq!(status, 201);
+        id
+    };
+    add_member(&reporter_auth, 20);
+    let developer_id = add_member(&developer_auth, 30);
+    let check_variables = |base: &str, path: &str| {
+        assert!(json_get(base, path, &owner) == variables);
+        // A Developer can write to the project but did not trigger this pipeline.
+        let grant = json_get(base, &format!("{members}/{developer_id}"), &owner);
+        assert_eq!(grant["access_level"], 30);
+        let denied = |options: &[&str], expected: u16| {
+            let (status, body) = request(base, path, options);
+            assert_eq!(status, expected);
+            check_history_absent(&body);
+        };
+        denied(&[], 401);
+        denied(&["-H", &reporter_auth], 403);
+        denied(&["-H", &developer_auth], 403);
+        denied(&["-H", &outsider], 404);
+    };
     let pipelines = json_get(base, &format!("{project}/pipelines"), &reporter_auth);
     assert_eq!(pipelines.as_array().unwrap().len(), 4);
     let filtered = json_get(
@@ -1034,9 +1059,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(filtered[0]["iid"], 21);
     assert_eq!(filtered[0]["sha"], sha);
     let variable_api = format!("{project}/pipelines/{child_id}/variables");
-    assert!(json_get(base, &variable_api, &owner) == variables);
-    assert_eq!(request(base, &variable_api, &["-H", &reporter_auth]).0, 403);
-    assert_eq!(request(base, &variable_api, &["-H", &outsider]).0, 404);
+    check_variables(base, &variable_api);
     let bridge_api = format!("{project}/pipelines/{root_id}/bridges");
     let bridges = json_get(base, &bridge_api, &reporter_auth);
     assert_eq!(bridges.as_array().unwrap().len(), 1);
@@ -1186,13 +1209,16 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         .0,
         204
     );
+    let child_path = format!("{project}/pipelines/{child_id}");
+    for (auth, expected) in [(&reporter_auth, 403), (&owner, 204)] {
+        let (status, _) = request(base, &child_path, &["-H", auth, "-X", "DELETE"]);
+        assert_eq!(status, expected);
+    }
     drop(app);
     assert_eq!(
         serde_json::from_slice::<Value>(&checked(&mut import(&source))).unwrap(),
         replay
     );
-    let statement = format!("DELETE FROM ci_pipelines WHERE id={child_id}");
-    checked(Command::new("psql").args(["-XAt", "-d", db.dsn.as_str(), "-c", &statement]));
     let after_delete: Value = serde_json::from_slice(&checked(&mut import_variables())).unwrap();
     assert_eq!(after_delete["pipelines"][0]["action"], "matched");
     assert_eq!(after_delete["pipelines"][1]["action"], "removed");
@@ -1440,9 +1466,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         download(base, &url, &outsider, 404);
         let path = format!("{project}/pipelines/81");
         let historical = format!("{path}/variables");
-        assert!(json_get(base, &historical, &owner) == variables);
-        assert_eq!(request(base, &historical, &["-H", &reporter_auth]).0, 403);
-        assert_eq!(request(base, &historical, &["-H", &outsider]).0, 404);
+        check_variables(base, &historical);
         wait_for(15, "schedule and CI worker cycles", || {
             let (code, body) =
                 request(base, "/api/v4/admin/worker_status", &["-H", &operator_auth]);
@@ -1554,6 +1578,9 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         for url in [
             format!("{project}/jobs/91/retry"),
             format!("{path}/retry"),
+            format!("{project}/pipelines/{root_id}/cancel"),
+            format!("{project}/jobs/{bridge_id}/retry"),
+            format!("{project}/jobs/{bridge_id}/play"),
             format!("{project}/pipelines/{scheduled_id}/retry"),
             format!("{project}/jobs/{scheduled_job}/retry"),
             format!("{project}/jobs/{scheduled_job}/play"),
@@ -1565,6 +1592,13 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
                 "{url}"
             );
         }
+        // A direct bridge retry must not recreate the locally deleted child.
+        let bridges = json_get(base, &bridge_api, &reporter_auth);
+        assert_eq!(bridges.as_array().unwrap().len(), 1);
+        assert_eq!(bridges[0]["id"], bridge_id);
+        assert_eq!(bridges[0]["status"], "success");
+        assert_eq!(bridges[0].get("downstream_pipeline"), Some(&Value::Null));
+        assert_eq!(request(base, &child_path, &["-H", &owner]).0, 404);
     };
     let idle = |db: &Postgres| {
         // The API, push, schedule, parent and tag remain. The child was deleted.
@@ -1630,9 +1664,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     // Keep a readable historical snapshot on the same ref and commit as a
     // deliberately new pipeline. Only inspect the coordinator response.
     let history = format!("{project}/pipelines/{root_id}/variables");
-    assert!(json_get(&base, &history, &owner) == variables);
-    assert_eq!(request(&base, &history, &["-H", &reporter_auth]).0, 403);
-    assert_eq!(request(&base, &history, &["-H", &outsider]).0, 404);
+    check_variables(&base, &history);
     // Deleting the hook also deletes its delivery history.
     idle(&restored);
     let hook = format!("{project}/hooks/{hook_id}");
@@ -1659,9 +1691,6 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(claim().0, 204);
     idle(&restored);
 
-    let check_history_absent = |text: &str| {
-        assert!(!text.contains("HISTORY_TEST") && !text.contains(value));
-    };
     // Exercise both the tag commit and the exact branch and commit of the restored parent.
     let fresh_job = |reference: &str, expected_sha: &str, historical_id: i64| {
         let pipeline = post(
