@@ -253,9 +253,19 @@ pub(super) async fn read_page(
         .await
         .map_err(internal)?;
     let direction = if descending { "DESC" } else { "ASC" };
+    // State changes use negative synthetic note IDs. Sort those ties by source
+    // event ID even when replay filled a gap later. Local events follow them
+    // in insertion order. Descending pages reverse all three keys, including NULLs.
     let ids: Vec<String> = sqlx::query_scalar(&format!(
-        "SELECT {key} {from}{filter} GROUP BY {key}
-         ORDER BY min(n.created_at) {direction}, min(n.id) {direction} LIMIT $3 OFFSET $4"
+        "SELECT discussion FROM (
+             SELECT {key} AS discussion, min(n.created_at) AS started, min(n.id) AS root_id
+             {from}{filter} GROUP BY {key}
+         ) roots
+         ORDER BY started {direction}, (root_id >= 0) {direction},
+             CASE WHEN root_id < 0 THEN
+                 (SELECT e.gitlab_source_id FROM issue_state_events e WHERE e.id = -root_id)
+             END {direction},
+             abs(root_id) {direction} LIMIT $3 OFFSET $4"
     ))
     .bind(ctx.project.id)
     .bind(iid)
