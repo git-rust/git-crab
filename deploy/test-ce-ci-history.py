@@ -147,6 +147,28 @@ class Capture(unittest.TestCase):
                     for name in steps[:steps.index(last) + 1] if junit or name != "junit-uploaded"
                 ])
 
+    def test_only_a_successful_empty_variables_response_can_be_staged(self):
+        source = junit_fixture()
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "variables.json"
+            for body in (None, {}, False, [{"key": "unexpected", "value": "not part of this tag"}]):
+                with self.subTest(body=type(body)), self.assertRaises(ValueError):
+                    history.capture_variables(Path(work), Mock(return_value=body), source)
+                self.assertFalse(path.exists())
+            # A missing CE variables file is an error even for a tag with no expected variables.
+            with self.assertRaises(AssertionError):
+                history.capture_variables(Path(work), Mock(side_effect=AssertionError(404)), source)
+            self.assertFalse(path.exists())
+            api = Mock(return_value=[])
+            history.capture_variables(Path(work), api, source)
+            api.assert_called_once_with("/projects/8/pipelines/11/variables", expected=200)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(path.read_bytes()), [
+                dict(project_id=8, partition_id=100, pipeline_id=11, sha=source["sha"], variables=[])
+            ])
+            with self.assertRaises(FileExistsError):
+                history.capture_variables(Path(work), api, source)
+
     def test_require_exact_tag_job_and_bytes(self):
         for change in ({"tag": False}, {"id": -1}, {"sha": "b" * 40}, {"project_id": 9}, {"jobs": []},
                        {"jobs": fixture()["jobs"] * 2}, {"status": "pending"}):
@@ -172,6 +194,67 @@ class Capture(unittest.TestCase):
             self.stage(source, folder)
             self.assertEqual((folder / "15.bin").read_bytes(), history.TRACE)
             self.assertNotIn("unarchived_trace", job)
+
+    def test_source_inventory_allows_trace_archival_between_reads(self):
+        source = junit_fixture()
+        job, = source["jobs"]
+        archive, junit = job["artifacts"]
+        archive.update(format=2, filename="artifacts.zip")
+        junit.update(filename="junit.xml.gz")
+        job["unarchived_trace"] = {"size": len(history.TRACE)}
+        index = dict(file_type="metadata", file_format="gzip", filename="metadata.gz", size=42)
+        trace = trace_metadata() | {"file_format": None}
+        basic = dict(id=10, pipeline={"id": 11}, status="success", tag=True)
+        legacy = dict(filename="artifacts.zip", size=6)
+        pending = dict(basic, artifacts=upload_metadata(), artifacts_file=legacy)
+        deleted = dict(basic, artifacts=[])
+        # SQL, list, detail, DELETE, list, detail. A successful job may still have a live log.
+        for at in range(5):
+            replies = [deepcopy(row) for row in (pending, pending, deleted, deleted)]
+            for row in replies[at:]:
+                row["artifacts"].insert(0, trace)
+            api = Mock(side_effect=[[replies[0]], replies[1], [replies[2]], replies[3]])
+            seen = history.check_source_jobs(api, source)
+            history.check_source_jobs(api, source, deleted=True, trace=seen)
+            self.assertEqual([call.args[0] for call in api.call_args_list],
+                             ["/projects/8/pipelines/11/jobs", "/projects/8/jobs/10"] * 2)
+
+        archived = dict(pending, artifacts=[trace_metadata(), *upload_metadata()])
+        seen = history.check_source_jobs(Mock(side_effect=[[pending], archived]), source)
+        with self.assertRaises(ValueError):
+            history.check_source_jobs(Mock(side_effect=[[archived], pending]), source)
+        with self.assertRaises(ValueError):
+            history.check_source_jobs(Mock(side_effect=[[deleted], deleted]), source, deleted=True, trace=seen)
+
+        job.pop("unarchived_trace")
+        job["artifacts"].extend([
+            dict(type=2, format=3, filename="metadata.gz", size=42),
+            dict(type=3, format=None, filename="job.log", size=len(history.TRACE)),
+        ])
+        zip_file, report = upload_metadata()
+        full = dict(pending, artifacts=[trace, report, index, zip_file])
+        kept = dict(deleted, artifacts=[trace])
+        seen = history.check_source_jobs(Mock(side_effect=[[full], full]), source)
+        history.check_source_jobs(Mock(side_effect=[[kept], kept]), source, deleted=True, trace=seen)
+        for endpoint in ("list", "detail"):
+            def reader(good, bad, endpoint=endpoint):
+                return Mock(side_effect=[[bad], good] if endpoint == "list" else [[good], bad])
+
+            for artifacts in ([report, index, zip_file], [trace, report, zip_file], full["artifacts"] + [trace],
+                              [trace, report | {"size": len(gzip.decompress(history.JUNIT))}, index, zip_file],
+                              [trace | {"size": float(len(history.TRACE))}, report, index, zip_file],
+                              [trace, report | {"file_format": "zip"}, index, zip_file],
+                              [trace, report, index | {"size": 43}, zip_file],
+                              [trace, report, index, zip_file | {"filename": "wrong.zip"}],
+                              [trace | {"file_format": "gzip"}, report, index, zip_file]):
+                with self.subTest(endpoint=endpoint, artifacts=artifacts), self.assertRaises(ValueError):
+                    history.check_source_jobs(reader(full, dict(full, artifacts=artifacts)), source)
+            for change in ({"id": 10.0}, {"pipeline": {"id": 9}}, {"artifacts_file": legacy | {"size": 5}}):
+                with self.assertRaises(ValueError):
+                    history.check_source_jobs(reader(full, full | change), source)
+            for bad in (deleted, dict(kept, artifacts_file=legacy), dict(kept, artifacts=[trace, report])):
+                with self.assertRaises(ValueError):
+                    history.check_source_jobs(reader(kept, bad), source, deleted=True, trace=seen)
 
     def test_junit_must_match_the_export_and_stay_separate_from_the_missing_archive(self):
         def stage(source, folder, body=history.JUNIT):
@@ -349,6 +432,10 @@ class Capture(unittest.TestCase):
         def cli(command, *args, **kwargs):
             nonlocal phase
             if command == "psql":
+                if "encrypted_variable_snapshot" in args[-1]:
+                    bad = {"lost_snapshot": b"8|100|11|11|f", "wrong_partition": b"8|101|11|11|t"}
+                    output = bad.get(fault) if phase == "restored" and isinstance(fault, str) else None
+                    return SimpleNamespace(stdout=output or b"8|100|11|11|t")
                 if "ci_job_artifacts" in args[-1]:
                     rows = [[10, "archive", "2026-01-05T04:04:05.123456+01:00", True, False],
                             [10, "junit", "2026-01-06T03:04:06+00:00", True, False]]
@@ -363,11 +450,15 @@ class Capture(unittest.TestCase):
                     if phase == "restored" and fault == "junit_expiry":
                         rows[1][2] = None
                     return SimpleNamespace(stdout=json.dumps(rows))
-                counts = {"ci_pipelines": int(bool(phase)), "ci_jobs": int(bool(phase))}
+                counts = dict.fromkeys(("ci_pipelines", "ci_jobs", "gitlab_ci_pipeline_imports"), int(bool(phase)))
+                if fault == "premature_receipt" and not phase and (Path(work) / "files/14.bin").exists():
+                    counts["gitlab_ci_pipeline_imports"] = 1
                 if phase == "matched" and isinstance(fault, str):
                     counts[fault] = counts.get(fault, 0) + 1
                 tables = re.findall(r"FROM (\w+)", args[-1])
                 return SimpleNamespace(stdout="|".join(str(counts.get(table, 0)) for table in tables).encode())
+            if args[0] == "import-ci-history":
+                self.assertEqual(args[args.index("--variables-snapshot") + 1], Path(work) / "variables.json")
             if args[0] == "create-user":
                 return SimpleNamespace(stdout=args[1].encode())
             if args[0] == "restore":
@@ -375,7 +466,7 @@ class Capture(unittest.TestCase):
             elif args[0] == "import-ci-history" and "--preflight" in args:
                 ready = (Path(work) / "files/14.bin").exists()
                 counts = {"jobs": 1, "pipelines": 1, "new_pipelines": 1, "artifacts": 2,
-                          "unarchived_traces": 1, "locked_artifacts": 2}
+                          "unarchived_traces": 1, "locked_artifacts": 2, "variable_snapshots": 1}
                 report = {"passed": ready, "counts": counts, "blockers": {} if ready else {"missing_artifact": 1},
                           "examples": [] if ready else [missing_archive_example()]}
                 if not ready and fault == "extra_field":
@@ -438,6 +529,10 @@ class Capture(unittest.TestCase):
                 if listing:
                     return [saved]
                 return saved | {"id": 11 if phase == "restored" and fault == "job_detail" else 10}
+            if path == "/projects/8/pipelines/11/variables":
+                self.assertEqual(token, "owner")
+                unexpected = fault == ("variables", self.events[-1], self.events.count("matched"))
+                return [{"key": "unexpected"}] if unexpected else []
             if path.startswith("/projects/8/pipelines/11/test_report"):
                 self.assertEqual(token, "owner")
                 endpoint = path.rsplit("/", 1)[-1]
@@ -577,17 +672,29 @@ class Capture(unittest.TestCase):
         checkpoints = (("read-imported", 0), ("read-matched", 1), ("read-restored", 1),
                        ("read-matched", 2), ("trace-retained", 2), ("trace-retained", 3))
         for event, replays in checkpoints:
-            for endpoint in ("test_report", "test_report_summary"):
+            for endpoint in ("test_report", "test_report_summary", "variables"):
                 with self.subTest(endpoint=endpoint, event=event, replays=replays):
                     with self.assertRaises(ValueError):
                         self.exercise_target((endpoint, event, replays))
                     self.assertEqual(self.events[-1], event)
                     self.assertEqual(self.events.count("matched"), replays)
             for actor in ("outsider", "anonymous"):
-                for endpoint in ("jobs", "test_report", "test_report_summary"):
+                for endpoint in ("jobs", "test_report", "test_report_summary", "variables"):
                     with self.subTest(actor=actor, endpoint=endpoint, event=event, replays=replays):
                         with self.assertRaises(ValueError):
                             self.exercise_target((endpoint, actor, event, replays))
+
+    def test_empty_api_response_cannot_mask_a_lost_variable_snapshot(self):
+        for failure in ("lost_snapshot", "wrong_partition"):
+            with self.subTest(failure=failure), self.assertRaises(ValueError):
+                self.exercise_target(failure)
+            self.assertEqual(self.events.count("matched"), 1)
+            self.assertNotIn("read-restored", self.events)
+        with self.assertRaises(ValueError):
+            self.exercise_target("ci_pipeline_variables")
+        with self.assertRaises(ValueError):
+            self.exercise_target("premature_receipt")
+        self.assertEqual(self.events, [])
 
     def test_report_totals_require_integer_counts_and_clear_after_deletion(self):
         for fault, event in (("wrong_count_type", "read-imported"), ("stale_duration", "trace-retained")):

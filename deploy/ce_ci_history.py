@@ -64,6 +64,58 @@ def stage_files(source, folder, project, commit, job_id, archive, trace, *, juni
     return artifacts[1]["id"]
 
 
+def check_source_jobs(api, source, *, deleted=False, trace=None):
+    """Compare the CE job list and detail with the staged, completed tag job."""
+    job, = source["jobs"]
+    scope = f"/projects/{source['project_id']}"
+    names = {1: "archive", 2: "metadata", 3: "trace", 4: "junit"}
+    formats = {None: None, 1: "raw", 2: "zip", 3: "gzip"}
+    expected = {}
+    for file in job["artifacts"]:
+        name = names[file["type"]]
+        if name == "trace":
+            # The CE archiver writes job.log without setting the optional format.
+            require(file["format"] in (None, 1) and file["filename"] == "job.log")
+            trace = dict(file_type=name, file_format=formats[file["format"]], filename="job.log", size=len(TRACE))
+        elif not deleted:
+            require(file["format"] == (2 if name == "archive" else 3))
+            expected[name] = dict(file_type=name, file_format=formats[file["format"]],
+                                  filename=file["filename"], size=file["size"])
+
+    listed, = api(f"{scope}/pipelines/{source['id']}/jobs")
+    for saved in (listed, api(f"{scope}/jobs/{job['id']}")):
+        require(matches_id(saved["id"], job["id"]) and matches_id(saved["pipeline"]["id"], source["id"])
+                and saved["status"] == "success" and saved["tag"] is True)
+        files = saved.get("artifacts")
+        require(isinstance(files, list) and all(isinstance(file, dict) for file in files))
+        inventory = {file.get("file_type"): file for file in files}
+        require(len(inventory) == len(files))
+        # A live log can become an artifact between any two reads. Once present it survives DELETE.
+        if "trace" in inventory and trace is None:
+            fmt = inventory["trace"].get("file_format")
+            require(fmt in (None, "raw"))
+            trace = dict(file_type="trace", file_format=fmt, filename="job.log", size=len(TRACE))
+        require(same_payload(inventory.pop("trace", None), trace))
+        require(same_payload(inventory, expected))
+        if deleted:
+            require("artifacts_file" not in saved)
+        else:
+            legacy = {key: expected["archive"][key] for key in ("filename", "size")}
+            require(same_payload(saved.get("artifacts_file"), legacy))
+    return trace
+
+
+def capture_variables(directory, api, source):
+    # This tag was created without pipeline variables. A missing CE file can
+    # return 404, which provides no evidence that the original set was empty.
+    route = f"/projects/{source['project_id']}/pipelines/{source['id']}/variables"
+    require(api(route, expected=200) == [])
+    row = {key: source[key] for key in ("project_id", "partition_id", "sha")}
+    fd = os.open(directory / "variables.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as output:
+        json.dump([dict(row, pipeline_id=source["id"], variables=[])], output)
+
+
 def preflight_counts(job, codes):
     # The two expiring uploads belong to one tag pipeline. Decode its lock
     # against the pinned CE export, independently of the importer's report.
@@ -164,7 +216,8 @@ def check_private_reads(base, outsider, username, route, link, *extra):
     auth = "Bearer " + outsider
     status, profile = smoke.api(base, "/api/v4/user", auth)
     require(status == 200 and json.loads(profile)["username"] == username)
-    for path in (route, route + "/jobs", link, link + "/artifacts", link + JUNIT_PATH, link + "/trace", *extra):
+    for path in (route, route + "/jobs", route + "/variables", link, link + "/artifacts",
+                 link + JUNIT_PATH, link + "/trace", *extra):
         require(smoke.api(base, "/api/v4" + path, auth)[0] == 404)
         require(smoke.api(base, "/api/v4" + path)[0] in (401, 403, 404))
 
@@ -309,9 +362,6 @@ proof:
         junit = None
         if with_junit:
             junit = api(link + JUNIT_PATH, raw=True)
-            detail = api(link)
-            require(detail["id"] == job["id"] and detail["pipeline"]["id"] == pipeline["id"]
-                    and detail["status"] == "success")
             check_private_reads(base, private["QA_PEER_TOKEN"], private["QA_PEER_USERNAME"], path, link)
         else:
             require(smoke.api(base, "/api/v4" + archive_path)[0] in (401, 403, 404))
@@ -324,6 +374,9 @@ proof:
         require(source["id"] == pipeline["id"] and source["user_id"] == actor)
         archive_id = stage_files(source, files, project["id"], commit, job["id"], data, trace,
                                  junit=junit, upload_windows=upload_windows)
+        if with_junit:
+            source_trace = check_source_jobs(api, source)
+            capture_variables(directory, api, source)
         (directory / "ci.ndjson").write_text(json.dumps(source) + "\n")
         repository = directory / "mirror.git"
         remote = base + "/" + project["path_with_namespace"] + ".git"
@@ -337,6 +390,7 @@ proof:
             # Delete only after the isolated checkpoint and its files have been captured.
             api(archive_path, method="DELETE", expected=204)
             check_deleted(api, link)
+            check_source_jobs(api, source, deleted=True, trace=source_trace)
             check_private_reads(base, private["QA_PEER_TOKEN"], private["QA_PEER_USERNAME"], path, link)
             stage("ce.artifact-deletion", 1)
         return source, archive_id, data
@@ -355,6 +409,7 @@ def target(directory, env, source, archive_id, archive):
         # while the server is stopped, since a worker could already have sent an event.
         expected = {
             "ci_pipelines": imported, "ci_jobs": imported, "ci_pipeline_schedules": 0, "push_events": 0,
+            "ci_pipeline_variables": 0, "gitlab_ci_pipeline_imports": imported,
             "pipeline_webhook_deliveries": 0, "system_webhook_deliveries": 0, "integration_deliveries": 0,
             "project_webhook_events": 0, "system_webhook_events": 0, "integration_hook_logs": 0, "delivery_effects": 0,
         }
@@ -362,6 +417,13 @@ def target(directory, env, source, archive_id, archive):
         actual = smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1",
                            "-c", sql, env=env).stdout.strip()
         require(actual == "|".join(map(str, expected.values())).encode())
+        if imported:
+            # GET also returns [] if the snapshot was never attached.
+            rows = smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1", "-c",
+                             "SELECT source_project,source_partition,source_id,pipeline_id,"
+                             "encrypted_variable_snapshot IS NOT NULL FROM gitlab_ci_pipeline_imports",
+                             env=env).stdout
+            require(rows.strip() == f"{project}|{source['partition_id']}|{source['id']}|{source['id']}|t".encode())
 
     project = str(source["project_id"])
     job, = source["jobs"]
@@ -371,8 +433,10 @@ def target(directory, env, source, archive_id, archive):
 
     files = directory / "files"
     counts = preflight_counts(job, json.loads((files / "artifact-locks.json").read_text()))
+    counts["variable_snapshots"] = 1
 
     def inspect_reports(base, owner, outsider, *, deleted=False):
+        require(wire(base, owner, route + "/variables") == [])
         detail, summary = route + "/test_report", route + "/test_report_summary"
         check_reports(wire(base, owner, detail), wire(base, owner, summary), job, deleted=deleted)
         check_private_reads(base, outsider, "outsider", route, link, detail, summary)
@@ -436,7 +500,8 @@ def target(directory, env, source, archive_id, archive):
         root.mkdir()
         repos = root / "repos"
         history = ["import-ci-history", *name, "--source-project", project, "--source-instance", "ce-ci",
-                   "--source", directory / "ci.ndjson", "--files", files, "--repos", repos, "--preserve-source-ids"]
+                   "--source", directory / "ci.ndjson", "--files", files, "--repos", repos, "--preserve-source-ids",
+                   "--variables-snapshot", directory / "variables.json"]
         with smoke.cluster(root, env) as dsn:
             env["DATABASE_URL"] = dsn
             if phase == "converted":
@@ -505,6 +570,7 @@ def exercise():
             and not run("git", "status", "--porcelain"))
     print(json.dumps({"ce": VERSION[0], "revision": VERSION[1], "candidate": revision, "binary_sha256": binary,
                       "tag_pipelines": 1, "jobs": 1, "archives": 1, "junit": 1, "traces": 1, "replays": 3,
+                      "variable_snapshots": counts["variable_snapshots"],
                       "metadata_skipped": counts.get("skipped_metadata", 0),
                       "archived_traces": counts.get("archived_traces", 0),
                       "unarchived_traces": counts.get("unarchived_traces", 0),
