@@ -232,10 +232,11 @@ async fn list_in(
     };
     let direction = issues::direction(q.sort.as_deref())?;
     let mut tx = issues::snapshot(&app.db).await?;
-    let group = match group {
-        Some(group) => Some(super::groups::planning(&mut tx, actor, group).await?.id),
+    let namespace = match group {
+        Some(group) => Some(super::groups::planning(&mut tx, actor, group).await?),
         None => None,
     };
+    let group = namespace.as_ref().map(|ns| ns.id);
     if let Some((id, num)) = group.zip(q.group_milestone) {
         super::milestones::scoped_data(&mut tx, super::group_planning::Scope::Group(id), num)
             .await?;
@@ -259,12 +260,15 @@ async fn list_in(
         .await
         .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    page.response(
-        &app.origin,
-        uri,
-        rows.into_iter().map(|r| r.json(app)).collect(),
-        total as u64,
-    )
+    let group_scope = namespace.filter(|_| q.group_milestone.is_none());
+    let items = rows
+        .into_iter()
+        .map(|row| match &group_scope {
+            Some(ns) => row.group_json(app, &ns.full_path),
+            None => row.json(app),
+        })
+        .collect();
+    page.response(&app.origin, uri, items, total as u64)
 }
 async fn statistics(
     State(app): State<App>,
