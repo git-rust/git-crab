@@ -82,10 +82,12 @@ def check_source_jobs(api, source, *, deleted=False, trace=None):
             expected[name] = dict(file_type=name, file_format=formats[file["format"]],
                                   filename=file["filename"], size=file["size"])
 
-    listed, = api(f"{scope}/pipelines/{source['id']}/jobs")
+    listed, = api(f"{scope}/pipelines/{source['id']}/jobs?include_retried=true")
     for saved in (listed, api(f"{scope}/jobs/{job['id']}")):
         require(matches_id(saved["id"], job["id"]) and matches_id(saved["pipeline"]["id"], source["id"])
-                and saved["status"] == "success" and saved["tag"] is True)
+                and saved["status"] == "success" and saved["tag"] is True
+                and saved.get("tag_list") == job["tag_list"]
+                and isinstance(saved.get("runner"), dict) and matches_id(saved["runner"].get("id"), job["runner_id"]))
         files = saved.get("artifacts")
         require(isinstance(files, list) and all(isinstance(file, dict) for file in files))
         inventory = {file.get("file_type"): file for file in files}
@@ -372,7 +374,10 @@ proof:
         files.mkdir()
         (files / "artifact-locks.json").write_text(json.dumps(json.loads(locks)))
         source = snapshot(cid, project["id"], "")
-        require(source["id"] == pipeline["id"] and source["user_id"] == actor)
+        exported, = source["jobs"]
+        require(source["id"] == pipeline["id"] and source["user_id"] == actor
+                and exported.get("tag_list") == [label] and type(runner["id"]) is int and runner["id"] > 0
+                and matches_id(exported.get("runner_id"), runner["id"]))
         archive_id = stage_files(source, files, project["id"], commit, job["id"], data, trace,
                                  junit=junit, upload_windows=upload_windows)
         if with_junit:
@@ -446,6 +451,9 @@ def target(directory, env, source, archive_id, archive):
         pipeline = None if deleted else wire(base, owner, route)
         listed, = wire(base, owner, route + "/jobs")
         for saved in (listed, wire(base, owner, link)):
+            require(saved.get("tag_list") == job["tag_list"])
+            # CE runner IDs are local to the source instance and must never select a new runner here.
+            require(all(key in saved and saved[key] is None for key in ("runner", "runner_manager")))
             if deleted:
                 require(matches_id(saved["id"], job["id"]) and "artifacts_file" not in saved)
             else:

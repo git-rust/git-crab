@@ -786,6 +786,12 @@ PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 \
 
 Add `-v pipeline_id=5` to select one pipeline. This skips the project-wide link checks. Run the full export before evaluating the project for migration.
 
+Keep the exporter and importer at the same revision. Build records include runner tags from the job definition in `tag_list`. CE may have expanded variables into these names. Keep the file private and check who can view job metadata before import. A deleted definition instance has no recoverable tags. An inconsistent definition link stops the export with `invalid_ci_job_definition`.
+
+GitCrab accepts up to 50 stored strings and 50 distinct names per build. It splits unquoted comma-separated entries, trims ASCII whitespace and removes blank and repeated names in first-seen order. A leading quote, embedded control character or name longer than 255 UTF-8 bytes blocks import with `unsupported_job_tags`. GitCrab leaves variable references as stored. Compare the sorted list in REST and the original distinct order in GraphQL `project.jobs`. The separate `tag` flag identifies a Git tag.
+
+Older exports without `tag_list` still import with an empty list. Reuse the exact input files when resuming. A new export with additional tags changes the source fingerprint. Rehearse it on a fresh target.
+
 Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage ZIP archives (type 1), archived traces (type 3) and gzip JUnit reports (type 4) from `artifacts.tar.gz` as `<artifact ID>.bin`.
 
 | Payload | Import limits | Check after restore |

@@ -51,7 +51,7 @@ fn exported_bridges(db: &Postgres) -> Vec<Value> {
             created_at timestamptz, expire_at timestamptz);
         CREATE TEMP VIEW p_ci_stages AS
             SELECT 93 project_id, 100 partition_id, 10 pipeline_id, 1 id, 'test'::text name;
-        CREATE TEMP VIEW p_ci_job_definitions AS
+        CREATE TEMP TABLE p_ci_job_definitions AS
             SELECT 93 project_id, 100 partition_id, id,
                 jsonb_build_object('options',jsonb_build_object('trigger',
                     CASE WHEN jsonb_typeof(extra::jsonb) = 'object' THEN
@@ -70,7 +70,7 @@ fn exported_bridges(db: &Postgres) -> Vec<Value> {
                 (40,'{"include":[{"local":"child.yml","rules":[{"when":"never"}]}]}'),
                 (41,'{"include":[{"file":"child.yml","project":"other/project"}]}')
             ) AS options(id,extra);
-        CREATE TEMP VIEW p_ci_job_definition_instances AS
+        CREATE TEMP TABLE p_ci_job_definition_instances AS
             SELECT project_id, partition_id, id job_id, id job_definition_id FROM p_ci_job_definitions;
         CREATE TEMP TABLE p_ci_builds AS
             SELECT project_id, partition_id, id, 10 commit_id, 1 user_id, NULL::int runner_id,
@@ -97,6 +97,44 @@ fn exported_bridges(db: &Postgres) -> Vec<Value> {
         ]);
         command
     };
+    let builds = r#"
+        INSERT INTO p_ci_builds(project_id,partition_id,id,commit_id,type,tag)
+            SELECT 93,100,n,10,'Ci::Build',true FROM generate_series(61,64) n;
+        INSERT INTO p_ci_job_definitions VALUES
+            (93,100,71,'{"tag_list":["private-0123456789abcdef"],"options":{"script":["private-fixture"]}}'),
+            (93,100,72,'{"tag_list":[]}'), (93,100,73,'{}'),
+            (93,101,71,'{"tag_list":["private-fixture"]}');
+        INSERT INTO p_ci_job_definition_instances VALUES
+            (93,100,61,71), (93,100,62,72), (93,100,63,73), (93,101,61,71);"#;
+    let tagged = checked(&mut export(builds));
+    assert!(!String::from_utf8_lossy(&tagged).contains("private-fixture"));
+    let row: Value = serde_json::from_slice(&tagged).unwrap();
+    let jobs = row["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 15);
+    assert!(jobs[..11].iter().all(|job| job.get("tag_list").is_none()));
+    assert!(jobs[11]["tag_list"] == json!(["private-0123456789abcdef"]));
+    // An empty array, absent key and removed instance all read as an empty list on CE.
+    assert!(jobs[12..].iter().all(|job| job["tag_list"] == json!([])));
+    for change in [
+        "INSERT INTO p_ci_job_definition_instances VALUES (93,100,61,72);",
+        "INSERT INTO p_ci_job_definitions VALUES (93,100,71,'{}');",
+        "UPDATE p_ci_job_definition_instances SET project_id=94 WHERE job_id=61;",
+        "UPDATE p_ci_job_definitions SET project_id=94 WHERE id=71;",
+        "DELETE FROM p_ci_job_definitions WHERE id=71 AND partition_id=100;",
+        r#"UPDATE p_ci_job_definitions SET config='{"tag_list":null}' WHERE id=71;"#,
+        r#"UPDATE p_ci_job_definitions SET config='{"tag_list":[{"x":"private-fixture"}]}' WHERE id=71;"#,
+    ] {
+        for selector in ["pipeline_id=", "pipeline_id=10"] {
+            let failed = export(&format!("{builds} {change}"))
+                .args(["-v", selector])
+                .output()
+                .unwrap();
+            assert!(!failed.status.success() && failed.stdout.is_empty());
+            let error = String::from_utf8_lossy(&failed.stderr);
+            assert!(error.contains("invalid_ci_job_definition"));
+            assert!(!error.contains("private-fixture"));
+        }
+    }
     let output = checked(&mut export(""));
     let other = "
         INSERT INTO p_ci_pipelines(project_id,partition_id,id) VALUES (93,101,11);
@@ -1304,6 +1342,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     numeric["updated_at"] = numeric["finished_at"].clone();
     numeric["jobs"][0]["id"] = json!(91);
     numeric["jobs"][0]["tag"] = json!(true);
+    numeric["jobs"][0]["tag_list"] = json!(["runner-x, linux ", "", "runner-x"]);
     numeric["jobs"][0]["artifacts_expire_at"] = json!("2099-01-02T03:04:15Z");
     numeric["jobs"][0]["artifacts"][0]["expires_at"] = json!("2099-01-02T03:04:15Z");
     numeric["jobs"][0]["artifacts"][0]["locked"] = json!(77);
@@ -1416,9 +1455,21 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(preserved["skipped_metadata"], 1);
     assert_eq!(preserved["pipelines"][0]["target_id"], 81);
     assert_eq!(preserved["pipelines"][0]["jobs"]["91"], 91);
+    // A replay must not silently reuse an import with different runner tags.
+    let mut changed_tags = numeric.clone();
+    changed_tags["jobs"][0]["tag_list"] = json!(["private-tag-mismatch"]);
+    fs::write(&numeric_snapshot, format!("{changed_tags}\n")).unwrap();
+    let changed = preview(&mut preserve(), false);
+    assert_eq!(changed["blockers"]["source_pipeline_changed"], 1);
+    assert!(!changed.to_string().contains("private-tag-mismatch"));
+    let rejected = preserve().output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(!String::from_utf8_lossy(&rejected.stderr).contains("private-tag-mismatch"));
+    fs::write(&numeric_snapshot, format!("{numeric}\n")).unwrap();
     let replayed: Value = serde_json::from_slice(&checked(&mut import(&numeric_snapshot))).unwrap();
     assert_eq!(replayed["skipped_metadata"], 1);
     assert_eq!(replayed["pipelines"][0]["target_id"], 81);
+    assert_eq!(replayed["pipelines"][0]["jobs"]["91"], 91);
     assert_eq!(replayed["pipelines"][0]["action"], "matched");
     let next = checked(Command::new("psql").args([
         "-XAt",
@@ -1553,6 +1604,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         );
         let job = format!("{project}/jobs/{push_job}");
         let detail = json_get(base, &job, &reporter_auth);
+        assert_eq!(detail["tag_list"], json!([]));
         assert_eq!(detail["tag"], false);
         assert_eq!(detail["ref"], "artifact-proof");
         assert_eq!(detail["pipeline"]["id"], push_id);
@@ -1611,6 +1663,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
               project(fullPath: \"owner/history\") {
                 branch: pipeline(iid: \"18\") { sha refPath }
                 tag: pipeline(iid: \"41\") { sha refPath finishedAt queuedDuration }
+                jobs { nodes { id tags pipeline { iid } } }
               }
             }"
         })
@@ -1624,6 +1677,15 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         let response: Value = serde_json::from_str(&body).unwrap();
         assert!(response["errors"].is_null());
         let graph = &response["data"]["project"];
+        // The GraphQL inventory keeps the original order of the distinct runner tags.
+        let tagged = graph["jobs"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|job| job["id"] == "gid://gitlab/Ci::Build/91")
+            .unwrap();
+        assert_eq!(tagged["pipeline"]["iid"], "41");
+        assert!(tagged["tags"] == json!(["runner-x", "linux"]));
         // Compare historical rows with the restored Git refs. The annotated tag peels to the parent.
         for (kind, key, ref_path, expected) in [
             ("branches", "branch", "refs/heads/artifact-proof", sha),
@@ -1642,6 +1704,10 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         assert_eq!(jobs.as_array().unwrap().len(), 1);
         assert_eq!(jobs[0]["id"], 91);
         check_reports(base, &path, 91);
+        let tag_detail = json_get(base, &format!("{project}/jobs/91"), &reporter_auth);
+        for saved in [&jobs[0], &tag_detail] {
+            assert_eq!(saved["tag_list"], json!(["linux", "runner-x"]));
+        }
         assert_eq!(jobs[0]["tag"], true);
         assert_eq!(jobs[0]["artifacts_file"]["size"], archive.len());
         assert!(
@@ -1770,6 +1836,16 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(
         serde_json::from_slice::<Value>(&checked(&mut retry)).unwrap(),
         replay
+    );
+    expired();
+    // The tag has a separate receipt and variable snapshot. Its overdue ZIP is still locked.
+    let mut retry_tag = import_at(&restored, &fresh.join("repos"), &numeric_snapshot);
+    retry_tag
+        .args(["--preserve-source-ids", "--variables-snapshot"])
+        .arg(variable_file.path());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&checked(&mut retry_tag)).unwrap(),
+        replayed
     );
     expired();
     let (app, base) = serve(restored.forge(), &fresh);
