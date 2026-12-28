@@ -19,6 +19,17 @@ class Browser(unittest.TestCase):
             errors=0,
         )
 
+    def test_title_fragment_keeps_the_same_project_and_identity(self):
+        target = self.base + self.path
+        self.assertTrue(q.title_link([(target + "#top", "  Overview ")], target, "Overview"))
+        for bad in (
+            target.replace("/2", "/1"),
+            target + "?other=true",
+            "https://example.invalid" + self.path,
+        ):
+            self.assertFalse(q.title_link([(bad, "Overview")], target, "Overview"))
+        self.assertFalse(q.title_link([(target, "Another")], target, "Overview"))
+
     def test_resolved_link(self):
         self.assertTrue(q.reference([self.base + self.path], self.base, self.path))
         self.assertTrue(

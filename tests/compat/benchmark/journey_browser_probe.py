@@ -69,9 +69,11 @@ def snapshot(page, response, cfg, case, allowed, rest, errors):
         row["content"] = cfg["line"] in text and "Getting started" in text
         row["identity"] = identity and base + cfg["commit_path"] in links
         return row
-    links = main.locator("a[href]").evaluate_all("aa=>aa.map(a=>[a.href,a.innerText.trim()])")
+    links = main.locator("a[href]").evaluate_all("aa=>aa.map(a=>[a.href,a.textContent])")
     row["content"] = title in text and cfg["username"] in text
-    row["identity"] = identity and [base + path, title] in links
+    row["rest_identity"] = identity
+    row["title_link"] = q.title_link(links, base + path, title)
+    row["identity"] = identity and row["title_link"]
     if case == "mr":
         ref = cfg["ref"]
         description = page.get_by_test_id("description-content").first

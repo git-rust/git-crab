@@ -1,7 +1,7 @@
 """Shared UI observations. The child process imports the visual suite in isolation."""
 
 from html.parser import HTMLParser
-from urllib.parse import urljoin
+from urllib.parse import urldefrag, urljoin
 
 STATES = {"mr": "merge requests/detail", "issue": "issues/detail", "file": "repository/text"}
 SCHEDULE = {
@@ -28,6 +28,11 @@ def views(step, actor, page):
     if page == "file" and step in ("merged", "after_revoked"):
         return ("open", "reload")
     return ("open",)
+
+
+def title_link(links, expected, title):
+    # A same-page title link may point to a fragment on that same resource.
+    return any(urldefrag(url).url == expected and label.strip() == title for url, label in links)
 
 
 def reference(links, base, path):
