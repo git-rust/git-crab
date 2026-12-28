@@ -20,6 +20,7 @@ class ContractScope(unittest.TestCase):
         plan = scope.read(scope.HERE / "cases.json")
         self.runs = {name: {"phase": phase, "started": phase == "seed", "cases": {}}
                      for phase, targets in compare.PAIRS.items() for name in targets}
+        self.runs["C"]["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
         self.data = {"ce": lab.PIN, "image": lab.IMAGE, "version": "19.6.2", "source_dirty": False, "schemas": "offline",
                      "gitcrab": "a" * 40, "binary_sha256": "b" * 64, "expected": plan, "runs": self.runs}
 
@@ -302,7 +303,24 @@ class Regression(unittest.TestCase):
                         runs={target: {"metrics": dict(samples=100, failures=0, scope="PSS",
                                                       **dict.fromkeys(regression.MEASURES, 5))}
                               for target in compare.TARGETS})
+        complete["runs"]["C"]["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
         self.assertTrue(regression.compare_runs(complete, complete)["verified"])
+        # Older summaries could set passed despite an incomplete or failed Phase C diagnostic.
+        for probes in (None, {"read": ["transaction completed"], "write": ["probe error"]},
+                       {"read": ["SQLSTATE 42703"], "write": ["transaction completed"]}):
+            legacy = copy.deepcopy(complete)
+            if probes is None:
+                del legacy["runs"]["C"]["probes"]
+            else:
+                legacy["runs"]["C"]["probes"] = probes
+            for before, after in ((legacy, complete), (complete, legacy), (legacy, legacy)):
+                with self.subTest(probes=probes, baseline=before is legacy, candidate=after is legacy):
+                    report = regression.compare_runs(before, after)
+                    self.assertFalse(report["verified"])
+                    self.assertFalse(report["phases"]["replay"]["comparable"])
+                    self.assertIsNone(report["metrics"]["C"])
+                    self.assertTrue(report["phases"]["seed"]["comparable"])
+                    self.assertIsNotNone(report["metrics"]["rust"])
         for field, value in (("samples", -4), ("samples", 6), ("samples", True), ("samples", 4.0),
                              ("failures", False), ("scope", " "), ("rps", -1), ("rps", "5"), ("p95_ms", True),
                              ("p99_ms", float("nan")), ("rps", float("inf")), ("rps", 10**400), ("mean_mib", 6),

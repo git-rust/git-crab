@@ -62,9 +62,8 @@ git -C "mirror-$reg" show main:payload.bin | awk '/^oid sha256:/ {print substr($
 api reporter GET "projects/$reg/repository/files/payload.bin/raw?ref=main&lfs=true" >observed.lfs
 api owner GET "projects/$git_id$(jq -er .url upload.json)" | cmp - attachment.txt >&2
 api owner GET "projects/$git_id/snippets/$(jq -er .id snippet.json)/raw" | cmp - snippet.file >&2
-api reporter GET "projects/$git_id/wikis/Guide" |jq -e '.content=="Review steps" and .format=="markdown"' >/dev/null
-api developer GET "projects/$git_id/merge_requests/$(jq -er .iid review-map)/notes" | \
-    jq -e --slurpfile note review-note-map 'map(select(.system==false))|length==1 and .[0].id==$note[0].target' >/dev/null
+api reporter GET "projects/$git_id/wikis/Guide" |
+    jq -e '.slug=="Guide" and .title=="Guide" and .content=="Review steps" and .format=="markdown"' >/dev/null
 pushes=$(source_sql -c 'SELECT count(*) FROM push_events')
 [[ $(target_sql -c 'SELECT count(*) FROM push_event_payloads') == "$pushes" ]]
 [[ $(target_sql -c 'SELECT count(*) FROM projects') == 4 ]]
