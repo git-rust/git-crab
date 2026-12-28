@@ -240,6 +240,12 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual({case["role"] for case in profile}, {"reporter", "outsider", "anonymous"})
         self.assertEqual(sum(case["steps"][0]["kind"] == "write" for case in profile), 3)
 
+    def test_previous_wiki_driver_keeps_its_bindings(self):
+        data, rows = self.wiki()
+        data["implementation_sha256"] = links.adapters.PREVIOUS_WIKI_SHA
+        profile, indexed = links.wiki_profile(data, rows)
+        self.assertEqual(len(list(links.complete(profile, indexed))), 9)
+
     def test_wiki_unobserved_denial_never_counts_as_called(self):
         data, rows = self.wiki()
         rows[0][1].update(state="blocked")

@@ -180,6 +180,20 @@ class TestSelectors(unittest.TestCase):
         with self.assertRaises(ValueError):
             f.parse("users", users_data, review[:1])
 
+    def test_reviewed_wiki_clients_preserve_denial_observations(self):
+        client = Path(__file__).with_name("collaboration_wiki.py")
+        self.assertEqual(ledger.digest(client.read_bytes()), f.WIKI_SHA)
+        data = dict(selectors=list(f.WIKI))
+        for phase in ("initial", "revised", "restart"):
+            data[phase] = dict(reporter_post=403, private_outsider_get=404, anonymous_get=404)
+        for sha in (f.WIKI_SHA, f.PREVIOUS_WIKI_SHA):
+            data["implementation_sha256"] = sha
+            steps = f.parse("wiki", data)["steps"]
+            self.assertEqual(len(steps), 9)
+            self.assertEqual({row["state"] for row in steps}, {"called"})
+        data["implementation_sha256"] = "0" * 64
+        self.assertEqual(f.parse("wiki", data)["steps"], [])
+
     def test_wiki_declaration_vs_saved_status(self):
         data = dict(
             selectors=list(f.WIKI) + ["git-http .wiki.git"],
