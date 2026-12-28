@@ -99,7 +99,8 @@ class Sampling(unittest.TestCase):
         for change in ({'active': -1}, {'active': 0}, {'active': 1, 'blocked': 1},
                        {'active': 2, 'blocked': 3}, {'blocked': -1}, {'temp_bytes': 39999}, {'deadlocks': 4},
                        {'max_connections': 12}, {'active': 5}, {'epoch': [10, 'start', 'reset']},
-                       {'epoch': [10, 'restarted', None]}, {'epoch': []}, {'active': None}):
+                       {'epoch': [10, 'restarted', None]}, {'epoch': [10.0, 'start', None]},
+                       {'epoch': []}, {'active': None}):
             window = sample.Window(self.budget)
             window.observe(0, lambda: self.cg, dict.fromkeys(c.SIDES, session))
             with self.assertRaises(ValueError):

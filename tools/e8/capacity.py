@@ -558,12 +558,26 @@ def evaluate(source, observations, evaluator):
     return assess_input(source_data, report, record, source_sha)
 
 
+def resource_json(row):
+    # E8 adds total.cpu_seconds. Compare all measured fields, retaining JSON types.
+    total = {**row["total"]}
+    total.pop("cpu_seconds", None)
+    return json.dumps({**row, "total": total}, sort_keys=True, allow_nan=False)
+
+
 def assess_input(source_data, report, record, source_sha, *, direct=False):
     # Dict equality alone can equate JSON booleans with integer CPU IDs.
     require(browser_clients(source_data["environment"]) == report["environment"]["profile"]["ui_clients"],
             "different browser scheduling")
     check_queues(source_data, report)
     registry_ms = check_registry(source_data)
+    for label in "AB":
+        for window in WINDOWS:
+            raw = source_data["rounds"][label]["resources"][window]
+            measured = report["rounds"][label]["resources"][window]
+            for side in SIDES:
+                require(resource_json(raw[side]) == resource_json(measured[side]),
+                        f"{label}.{window}.{side} mismatched E8 resource samples")
     return assess(report, record, source_sha, direct=direct, registry_ms=registry_ms)
 
 
