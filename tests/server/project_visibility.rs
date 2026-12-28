@@ -281,6 +281,145 @@ fn project_title_template_is_exposed_only_in_full_authenticated_responses() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn private_group_project_has_no_import_for_owner_and_reporter() {
+    use super::{Api, GitAccount};
+
+    const KEY: &str = "import_status";
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    // Apply the schema before the HTTP listener timeout starts.
+    let token = checked(db.forge().args(["create-user", "owner"]));
+    let token = str::from_utf8(&token).expect("create-user must return a UTF-8 token");
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::with_token(root.path(), &base, "owner", token.trim());
+    let reporter = GitAccount::create(&db, root.path(), &base, "reporter");
+    let owner = Api::new(&base, &owner);
+    let reporter = Api::new(&base, &reporter);
+    let group = owner.post(
+        "/api/v4/groups",
+        json!({"name":"swap-lab","path":"swap-lab","visibility":"private"}),
+    );
+    assert_eq!(group["visibility"], "private");
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({
+            "name":"sample","path":"sample","namespace_id":group["id"],"description":"QA",
+            "visibility":"private","default_branch":"main","initialize_with_readme":false,
+            "auto_devops_enabled":false,"builds_access_level":"disabled"
+        }),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let check = |row: &Value| {
+        assert_eq!(row["id"], project["id"]);
+        assert_eq!(row["namespace"]["id"], group["id"]);
+        assert_eq!(row["visibility"], "private");
+        assert_eq!(row[KEY], "none");
+    };
+    check(&project);
+    let inherited = owner.get("/api/v4/projects/swap-lab%2Fsample");
+    check(&inherited);
+    assert_eq!(inherited["permissions"]["group_access"]["access_level"], 50);
+    assert_eq!(
+        inherited["permissions"].get("project_access"),
+        Some(&Value::Null)
+    );
+
+    reporter.expect("GET", &path, None, 404);
+    owner.post(
+        &format!("{path}/members"),
+        json!({"user_id":reporter.get("/api/v4/user")["id"],"access_level":20}),
+    );
+    let direct = reporter.get(&path);
+    check(&direct);
+    assert_eq!(direct["permissions"]["project_access"]["access_level"], 20);
+    assert_eq!(
+        direct["permissions"].get("group_access"),
+        Some(&Value::Null)
+    );
+    check(&owner.get(&path));
+    for actor in [owner, reporter] {
+        let simple = actor.get("/api/v4/projects?search=sample&simple=true");
+        assert_eq!(simple[0]["id"], project["id"]);
+        assert!(simple[0].get(KEY).is_none());
+    }
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn full_project_import_status_is_none_for_owner_and_reporter() {
+    use super::{deploy_keys::api, paired::with_project, wait_for};
+
+    with_project(
+        json!({
+            "visibility":"private","initialize_with_readme":false,
+            "auto_devops_enabled":false,"builds_access_level":"disabled"
+        }),
+        |base, owner, peer, project| {
+            let id = project["id"].as_i64().unwrap();
+            assert_eq!(project["import_status"], "none");
+            let path = format!("/api/v4/projects/{id}");
+            let full = project["path_with_namespace"]
+                .as_str()
+                .unwrap()
+                .replace('/', "%2F");
+            let by_path = format!("/api/v4/projects/{full}");
+            let list = format!(
+                "/api/v4/projects?search={}",
+                project["path"].as_str().unwrap()
+            );
+            let reporter = api(base, "/api/v4/user", peer, "GET", None, 200);
+            let member = api(
+                base,
+                &format!("{path}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":reporter["id"],"access_level":20})),
+                201,
+            );
+            assert_eq!(member["id"], reporter["id"]);
+            assert_eq!(member["access_level"], 20);
+            wait_for(15, "Reporter to see the private project", || {
+                let rows = api(base, &list, peer, "GET", None, 200);
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == id)
+                    .then_some(())
+            });
+            for actor in [owner, peer] {
+                for route in [&path, &by_path, &path] {
+                    let row = api(base, route, actor, "GET", None, 200);
+                    assert_eq!(row["id"], id);
+                    assert_eq!(row["import_status"], "none");
+                }
+                for simple in [false, true] {
+                    let rows = api(
+                        base,
+                        &format!("{list}&simple={simple}"),
+                        actor,
+                        "GET",
+                        None,
+                        200,
+                    );
+                    let row = rows
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|r| r["id"] == id)
+                        .unwrap();
+                    if simple {
+                        assert!(row.get("import_status").is_none());
+                    } else {
+                        assert_eq!(row["import_status"], "none");
+                    }
+                }
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn repository_object_format_matches_storage_for_projects_and_forks() {
     use super::deploy_keys::{api, auth_for};
 
@@ -344,6 +483,7 @@ fn repository_object_format_matches_storage_for_projects_and_forks() {
     assert_eq!(status, 200);
     let anonymous: Value = serde_json::from_str(&body).unwrap();
     assert!(anonymous.get("repository_object_format").is_none());
+    assert!(anonymous.get("import_status").is_none());
     for input in [
         json!({"name":"Full","path":"all-branches"}),
         json!({"name":"Main","path":"one-branch","branches":"main"}),
@@ -357,6 +497,16 @@ fn repository_object_format_matches_storage_for_projects_and_forks() {
             201,
         );
         verify(&fork, &peer);
+        assert_eq!(fork["import_status"], "finished");
+        let list = format!("/api/v4/projects?search={}", fork["path"].as_str().unwrap());
+        let rows = api(&base, &list, &peer, "GET", None, 200);
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == fork["id"])
+            .unwrap();
+        assert_eq!(row["import_status"], "finished");
     }
 }
 
