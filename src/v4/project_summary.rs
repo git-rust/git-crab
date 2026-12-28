@@ -305,6 +305,10 @@ pub(super) async fn page(
                 (true, None)
             } else {
                 let (visible, tip) = visible_ref(&repo, &branch).await?;
+                if !viewer.is_empty() {
+                    // The native pipeline reads .gitlab-ci.yml with no stored path override.
+                    row["ci_config_path"] = Value::Null;
+                }
                 row["empty_repo"] = json!(!visible);
                 (visible, tip)
             };
