@@ -121,6 +121,8 @@ compat.benchmark.registry_packages_local	tests/compat/benchmark/registry_package
 compat.benchmark.test_registry_packages	tests/compat/benchmark/test_registry_packages.py	pr	14	benchmark-packages	fixture	python	-	-
 compat.benchmark.git_content	tests/compat/benchmark/git_content.py	helper	0	benchmark-git-content	fixture	git,python	compat.benchmark.test_git_content	-
 compat.benchmark.git_content_local	tests/compat/benchmark/git_content_local.py	manual	1	benchmark-git-content	temp	local,ce-source,git,ssh,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
+compat.benchmark.protected_refs	tests/compat/benchmark/protected_refs.py	helper	0	benchmark-git-content	temp	local,ce-source,git,ssh,python	compat.benchmark.git_content_local	-
+compat.benchmark.test_protected_refs	tests/compat/benchmark/test_protected_refs.py	pr	11	benchmark-git-content	fixture	git,python	-	-
 compat.benchmark.test_git_content	tests/compat/benchmark/test_git_content.py	pr	19	benchmark-git-content	fixture	git,python	-	-
 compat.benchmark.reviews	tests/compat/benchmark/reviews.py	helper	0	benchmark-reviews	fixture	python	compat.benchmark.test_reviews	-
 compat.benchmark.reviews_local	tests/compat/benchmark/reviews_local.py	manual	1	benchmark-reviews	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
