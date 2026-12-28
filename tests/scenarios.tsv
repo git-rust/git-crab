@@ -313,6 +313,8 @@ compat.benchmark.samples_local	tests/compat/benchmark/samples_local.py	manual	1	
 compat.benchmark.test_samples_local	tests/compat/benchmark/test_samples_local.py	pr	8	benchmark-samples	fixture	python	-	-
 compat.benchmark.capacity_pairs	tests/compat/benchmark/capacity_pairs.py	manual	1	benchmark-budgets	files	python	-	review --plan <plan.json> --lock <digest> --series <directory> --receipt <digest> --out <new-file>
 compat.benchmark.test_capacity_pairs	tests/compat/benchmark/test_capacity_pairs.py	pr	22	benchmark-budgets	fixture	python	-	-
+compat.benchmark.timed_history	tests/compat/benchmark/timed_history.py	manual	1	benchmark-budgets	temp	local,git,curl,postgres,python	-	--profile <profile> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --out <new-file>
+compat.benchmark.test_timed_history	tests/compat/benchmark/test_timed_history.py	pr	14	benchmark-budgets	fixture	git,python	-	-
 compat.benchmark.serial_inputs	tests/compat/benchmark/serial_inputs.py	manual	1	benchmark-budgets	files	python	-	--baseline <before> <receipt> <source> <binary> --candidate <after> <receipt> <source> <binary> --out <new-file>
 compat.benchmark.test_serial_inputs	tests/compat/benchmark/test_serial_inputs.py	pr	8	benchmark-budgets	fixture	python	-	-
 compat.benchmark.workload_profiles	tests/compat/benchmark/workload_profiles.py	manual	1	benchmark-budgets	files	git,python	-	check --profile <id> --candidate <sha> --binary-sha256 <digest> --ce <plan> <digest> --forge <plan> <digest>
