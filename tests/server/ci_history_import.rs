@@ -346,7 +346,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     });
     fs::write(&live_path, live_trace).unwrap();
     let source = root.join("history.ndjson");
-    let import = |source: &Path| {
+    let import_at = |db: &Postgres, repos: &Path, source: &Path| {
         let mut command = db.forge();
         command
             .args([
@@ -361,13 +361,14 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
                 "93",
                 "--repos",
             ])
-            .arg(&repos)
+            .arg(repos)
             .arg("--source")
             .arg(source)
             .arg("--files")
             .arg(&files);
         command
     };
+    let import = |source: &Path| import_at(&db, &repos, source);
     fs::write(&source, format!("{pipeline}\n{push}\n{scheduled}\n")).unwrap();
     let refused = |command: &mut Command| {
         assert!(!command.output().unwrap().status.success());
@@ -724,6 +725,21 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         .unwrap();
     };
     write_locks(revision, 77, 1);
+    // The two valid JUnit files belong to separate jobs in the successful batch below.
+    let mut duplicate = pipeline.clone();
+    duplicate["jobs"][0]["artifacts"]
+        .as_array_mut()
+        .unwrap()
+        .push(push["jobs"][0]["artifacts"][2].clone());
+    fs::write(&blocked, format!("{duplicate}\n")).unwrap();
+    let report = preview(&mut import(&blocked), false);
+    assert_eq!(
+        report["blockers"],
+        json!({"invalid_or_duplicate_artifact": 1})
+    );
+    refused(&mut import(&blocked));
+    assert_eq!(before_import(), untouched);
+
     // A released branch build has different deadlines for its ZIP and JUnit.
     let zip_deadline = "2098-01-02T03:04:15Z";
     let junit_deadline = "2099-01-02T03:04:15Z";
@@ -1377,6 +1393,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(preserved["pipelines"][0]["target_id"], 81);
     assert_eq!(preserved["pipelines"][0]["jobs"]["91"], 91);
     let replayed: Value = serde_json::from_slice(&checked(&mut import(&numeric_snapshot))).unwrap();
+    assert_eq!(replayed["skipped_metadata"], 1);
     assert_eq!(replayed["pipelines"][0]["target_id"], 81);
     assert_eq!(replayed["pipelines"][0]["action"], "matched");
     let next = checked(Command::new("psql").args([
@@ -1387,7 +1404,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         "SELECT nextval('ci_pipelines_id_seq'),nextval('ci_jobs_id_seq')",
     ]));
     assert_eq!(std::str::from_utf8(&next).unwrap().trim(), "82|92");
-    let sql = |statement: &str| {
+    let sql = |db: &Postgres, statement: &str| {
         String::from_utf8(checked(Command::new("psql").args([
             "-XAt",
             "-d",
@@ -1401,7 +1418,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     };
     let path = repos.join(format!(
         "{}.git",
-        sql("SELECT id FROM projects WHERE api_id=93")
+        sql(&db, "SELECT id FROM projects WHERE api_id=93")
     ));
     let original = String::from_utf8(checked(
         git()
@@ -1658,6 +1675,24 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         checked(Command::new("psql").args(["-XqAt", "-d", restored.dsn.as_str(), "-c", age_tag])),
         b"archive\n"
     );
+    let (app, base) = serve(restored.forge(), &fresh);
+    observe(&base, &restored, false);
+
+    // Check both sides of replay with the worker stopped so it cannot mask a reinserted file.
+    drop(app);
+    check_history_absent(&fs::read_to_string(fresh.join("app.log")).unwrap());
+    let remaining = format!("SELECT count(*) FROM ci_job_artifacts WHERE job_id={push_job}");
+    let expired = || {
+        idle(&restored);
+        assert_eq!(sql(&restored, &remaining), "0");
+    };
+    expired();
+    let mut retry = import_at(&restored, &fresh.join("repos"), &source);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&checked(&mut retry)).unwrap(),
+        replay
+    );
+    expired();
     let (app, base) = serve(restored.forge(), &fresh);
     observe(&base, &restored, false);
 

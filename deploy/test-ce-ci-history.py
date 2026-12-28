@@ -108,12 +108,18 @@ class Capture(unittest.TestCase):
         steps = ["lab-ready", "actor-ready", "project-ready", "ref-created", "pipeline-found", "job-found",
                  "runner-created", "job-claimed", "trace-uploaded", "zip-uploaded", "junit-uploaded",
                  "completion-accepted", "tag"]
-        for junit, uploads, finish, last in (
-                (True, [400], 200, "trace-uploaded"), (True, [201, 400], 200, "zip-uploaded"),
-                (True, [201, 201], 400, "junit-uploaded"), (True, [201, 201], 202, "tag"),
-                (False, [201], 200, "tag")):
+        for case, junit, listed_id, assignment, uploads, finish, last in (
+                ("float job ID", True, 10.0, claim, [400], 200, "pipeline-found"),
+                ("zero job ID", True, 0, claim | {"id": 0}, [400], 200, "pipeline-found"),
+                ("float claim ID", True, 10, claim | {"id": 10.0}, [400], 200, "runner-created"),
+                ("branch SHA", True, 10, claim | {"git_info": {"sha": "b" * 40}}, [400], 200, "runner-created"),
+                ("ZIP rejected", True, 10, claim, [400], 200, "trace-uploaded"),
+                ("JUnit rejected", True, 10, claim, [201, 400], 200, "zip-uploaded"),
+                ("completion rejected", True, 10, claim, [201, 201], 400, "junit-uploaded"),
+                ("ZIP and JUnit", True, 10, claim, [201, 201], 202, "tag"),
+                ("ZIP only", False, 10, claim, [201], 200, "tag")):
             replies = iter([{"id": 5}, {"id": 8, "default_branch": "main", "visibility": "private"},
-                            {"commit": {"id": "b" * 40}}, {"id": sha}, {}, [{"id": 11}], [{"id": 10}],
+                            {"commit": {"id": "b" * 40}}, {"id": sha}, {}, [{"id": 11}], [{"id": listed_id}],
                             {"id": 12, "token": "fixture-runner"}, {"status": "success"}])
             retired = []
 
@@ -125,23 +131,32 @@ class Capture(unittest.TestCase):
                     raise RuntimeError("end of tag control")
                 return next(replies)
 
-            coordinator = SimpleNamespace(open=lambda *a, **k: nullcontext(SimpleNamespace(status=202)))
-            smoke = SimpleNamespace(api=lambda *a: (finish, b""))
+            coordinator = SimpleNamespace(open=Mock(return_value=nullcontext(SimpleNamespace(status=202))))
+            smoke = SimpleNamespace(api=Mock(return_value=(finish, b"")))
             modules = {
                 "ci_deployments": SimpleNamespace(wait_for=lambda read, _: read()),
                 "ci_job_protocol": SimpleNamespace(upload_archive=Mock(side_effect=uploads)),
                 "ci_migration_drain": SimpleNamespace(WIRE=coordinator, smoke=smoke, snapshot=None, wire=wire),
-                "runner_execution": SimpleNamespace(claim_job=Mock(return_value=claim)),
+                "runner_execution": SimpleNamespace(claim_job=Mock(return_value=assignment)),
             }
-            with self.subTest(junit=junit, last=last), tempfile.TemporaryDirectory() as work, \
+            with self.subTest(case), tempfile.TemporaryDirectory() as work, \
                     patch.dict(sys.modules, modules), patch.object(history, "run", return_value='{"id":5}'), \
                     patch("builtins.print") as output:
                 with self.assertRaises(RuntimeError if last == "tag" else ValueError):
                     history.capture(Path(work), private, "a" * 64, {}, with_junit=junit)
-                self.assertEqual(modules["runner_execution"].claim_job.call_args.kwargs, {
-                    "retry_conflict": True, "upload_multiple_artifacts": junit,
-                })
-                self.assertEqual(retired, [("/runners/12", 204)])
+                if last in ("pipeline-found", "runner-created"):
+                    coordinator.open.assert_not_called()
+                    modules["ci_job_protocol"].upload_archive.assert_not_called()
+                    smoke.api.assert_not_called()
+                claim_job = modules["runner_execution"].claim_job
+                if last == "pipeline-found":
+                    claim_job.assert_not_called()
+                    self.assertEqual(retired, [])
+                else:
+                    self.assertEqual(claim_job.call_args.kwargs, {
+                        "retry_conflict": True, "upload_multiple_artifacts": junit,
+                    })
+                    self.assertEqual(retired, [("/runners/12", 204)])
                 self.assertEqual([json.loads(call.args[0]) for call in output.call_args_list], [
                     {"stage": "ce." + name, "confirmed": 1}
                     for name in steps[:steps.index(last) + 1] if junit or name != "junit-uploaded"
@@ -241,6 +256,7 @@ class Capture(unittest.TestCase):
                 return Mock(side_effect=[[bad], good] if endpoint == "list" else [[good], bad])
 
             for artifacts in ([report, index, zip_file], [trace, report, zip_file], full["artifacts"] + [trace],
+                              [trace, index, zip_file], full["artifacts"] + [report],
                               [trace, report | {"size": len(gzip.decompress(history.JUNIT))}, index, zip_file],
                               [trace | {"size": float(len(history.TRACE))}, report, index, zip_file],
                               [trace, report | {"file_format": "zip"}, index, zip_file],

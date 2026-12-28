@@ -1415,6 +1415,17 @@ fn accepts_full_size_archives_and_traces_but_rejects_one_more_byte() {
             let mut check = Check::default();
             check.artifact(&mut BTreeSet::new(), &artifact, Some(&folder));
             if kind == 3 {
+                // A missing file matters only if the declared trace length is supported.
+                fs::remove_file(dir.path().join("1.bin")).unwrap();
+                let mut missing = Check::default();
+                missing.artifact(&mut BTreeSet::new(), &artifact, Some(&folder));
+                let reason = if extra == 0 {
+                    "missing_artifact"
+                } else {
+                    "artifact_too_large"
+                };
+                assert_eq!(missing.blockers, BTreeMap::from([(reason, 1)]));
+
                 fs::write(dir.path().join("7.log"), &data).unwrap();
                 let trace = UnarchivedTrace {
                     project_id: 93,
