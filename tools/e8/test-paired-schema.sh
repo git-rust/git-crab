@@ -21,7 +21,16 @@ done
 # Tree IDs let us test distinct candidate and driver histories without commits.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 git init -q --object-format=sha1
-touch migrations/0320_supported.sql
+# Mirror the real filenames up to 320, initially omitting just 315.
+for file in "$driver"/../../migrations/[0-9][0-9][0-9][0-9]_*.sql; do
+    name=${file##*/}
+    if (( 10#${name%%_*} <= 320 )) && [[ $name != 0315_* ]]; then
+        : > "migrations/$name"
+    fi
+done
+git add migrations
+sparse=$(git write-tree)
+touch migrations/0315_pipeline_names.sql
 git add migrations
 older=$(git write-tree)
 touch migrations/0321_later.sql
@@ -33,6 +42,10 @@ for mode in '' --from-checkpoint; do
     status=0
     E8_FORGE_SHA=$older bash "$driver/paired.sh" "${args[@]}" || status=$?
     [[ $status == 42 ]]
+    status=0
+    E8_FORGE_SHA=$sparse bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
+    [[ $status == 1 ]]
+    grep -q 'SQLx migration history does not match' error
     status=0
     E8_FORGE_SHA=$newer bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
     if [[ $status != 1 ]] || ! grep -q 'Unsupported SQLx migration 321' error; then
@@ -64,5 +77,6 @@ reject_candidate() {
 FLAG=--preflight-other reject_candidate
 FLAG=--dry-run reject_candidate
 HELP_STATUS=1 reject_candidate
+E8_FORGE_SHA=$sparse reject_candidate
 E8_FORGE_SHA=$newer reject_candidate
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate

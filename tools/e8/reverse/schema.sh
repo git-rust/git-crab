@@ -10,7 +10,7 @@ check_schema_version() {
 # The server embeds migrations from its own revision. A separate driver
 # checkout can be newer, or lack a previously built candidate's history.
 check_candidate_schema() {
-    local revision=$1 files version
+    local revision=$1 files version versions
     [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid E8_FORGE_SHA' >&2; return 1; }
     if ! files=$(GIT_NO_LAZY_FETCH=1 git ls-tree --name-only "$revision:migrations" 2>/dev/null); then
         if [[ ${2:-} == --require-local ]]; then
@@ -20,8 +20,25 @@ check_candidate_schema() {
         echo 'Candidate migrations unavailable locally. Schema check deferred to the restored checkpoint.' >&2
         return 0
     fi
-    version=$(awk -F_ '/^[0-9]+_.*[.]sql$/ && $1+0 > v {v=$1+0} END {print v}' <<<"$files")
-    check_schema_version "$version"
+    versions=$(awk -F_ '/^[0-9]+_.*[.]sql$/ {print $1+0}' <<<"$files") || return 1
+    version=$(awk '$1>v {v=$1} END {print v}' <<<"$versions") || return 1
+    check_schema_version "$version" || return 1
+    check_sqlx_prefix "$version" <<<"$versions" || {
+        echo 'SQLx migration history does not match the supported GitCrab schema' >&2
+        return 1
+    }
+}
+
+check_sqlx_prefix() {
+    local version=$1
+    # Pin the complete historical prefix even if both copies omit a file.
+    # 312–314 have no SQL files. Require each file from 315 through 320 in order.
+    local prefix=$((version < 311 ? version : 311))
+    local later_end=$((version < 320 ? version : 320))
+    awk -v count="$((258 + prefix - 284))" -v end="$later_end" '
+        $1<=311 {n++}
+        $1>311 && $1<=320 {if ($1 != 315 + later++) exit 1}
+        END {if (n!=count || (end>=315 && 314+later!=end)) exit 1}'
 }
 
 # SQLx stores a SHA-384 digest of the SQL bytes. Check the entire applied
@@ -96,15 +113,7 @@ check_sqlx_history() {
             END {if (last!=end) exit 1}') || return 1
     actual=$(source_sql -F ' ' -c "SELECT version,CASE WHEN success THEN encode(checksum,'hex') END
         FROM _sqlx_migrations ORDER BY version") || return 1
-    # Pin the complete historical prefix even if both copies omit a file.
-    # 312–314 have no SQL files. Require each file from 315 through 320 in order.
-    local prefix=$((version < 311 ? version : 311))
-    local later_end=$((version < 320 ? version : 320))
-    if [[ -z $expected || $actual != "$expected" ]] ||
-        ! awk -v count="$((258 + prefix - 284))" -v end="$later_end" '
-            $1<=311 {n++}
-            $1>311 && $1<=320 {if ($1 != 315 + later++) exit 1}
-            END {if (n!=count || (end>=315 && 314+later!=end)) exit 1}' <<<"$expected"; then
+    if [[ -z $expected || $actual != "$expected" ]] || ! check_sqlx_prefix "$version" <<<"$expected"; then
         echo 'SQLx migration history does not match the supported GitCrab schema' >&2
         return 1
     fi
