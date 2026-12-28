@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import ledger
@@ -31,6 +32,8 @@ class Retention(unittest.TestCase):
 
     def execute(self, args, *, receipt=None, at=1000, end=None, invalid=False):
         argv = ["issue"] if receipt is None else ["verify", "--manifest-sha256", receipt]
+        if "--metadata" in args:
+            argv[0] = "verify-store"
         for key, value in args.items():
             argv.extend([key, value])
         times = [at, at if end is None else end]
@@ -43,7 +46,104 @@ class Retention(unittest.TestCase):
             self.assertEqual(data, dict(current=False, release=False))
             return None
         self.assertTrue(data["current"])
+        self.assertIs(data.get("store_verified", False), "--metadata" in args)
         return data["manifest_sha256"]
+
+    def artifact(self, args):
+        home = Path(args["--ledger"]).parent
+        revision = ledger.decode((Path(args["--ledger"]) / "run.json").read_bytes())["gitcrab_sha"]
+        archive = home / "report.zip"
+        with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as bundle:
+            for file in Path(args["--report"]).iterdir():
+                bundle.write(file, file.name)
+        record = dict(id=29, name="http-report", expired=False, created_at="1970-01-01T00:16:40Z",
+                      expires_at="1970-01-01T00:33:20Z", size_in_bytes=archive.stat().st_size,
+                      digest="sha256:" + ledger.digest(archive.read_bytes()),
+                      workflow_run=dict(id=7, head_sha=revision, repository_id=42, head_repository_id=42))
+        metadata = home / "metadata.json"
+        metadata.write_bytes(ledger.encode(record))
+        return {**args, "--metadata": str(metadata), "--archive": str(archive), "--artifact-id": "29",
+                "--artifact-name": "http-report", "--repository-id": "42", "--workflow-run-id": "7",
+                "--archive-sha256": ledger.digest(archive.read_bytes())}
+
+    def test_artifact_store_round_trip_and_expiry(self):
+        args = self.prepare()
+        receipt = self.execute(args)
+        store = self.artifact(args)
+        self.assertEqual(self.execute(store, receipt=receipt, at=1999), receipt)
+        self.execute(store, receipt=receipt, at=1999, end=2000, invalid=True)
+        self.execute(store, receipt=receipt, at=2000, invalid=True)
+
+    def test_unrelated_workflow_cannot_supply_a_valid_archive(self):
+        args = self.prepare()
+        receipt = self.execute(args)
+        store = self.artifact(args)
+        path = Path(store["--metadata"])
+        data = ledger.decode(path.read_bytes())
+        for field, value in (("id", 8), ("head_sha", "f" * 40), ("repository_id", 99),
+                             ("head_repository_id", 99), ("id", 7.0)):
+            with self.subTest(field=field, value=value):
+                path.write_bytes(ledger.encode(data | {"workflow_run": data["workflow_run"] | {field: value}}))
+                self.execute(store, receipt=receipt, invalid=True)
+
+    def test_store_policy_and_identity_are_checked_separately(self):
+        args = self.prepare()
+        receipt = self.execute(args)
+        store = self.artifact(args)
+        path = Path(store["--metadata"])
+        data = ledger.decode(path.read_bytes())
+        for field, value in (("name", "older"), ("expired", True), ("expired", 0), ("id", 30),
+                             ("expires_at", "1970-01-01T00:33:21Z"), ("created_at", "1970-01-01T00:16:39Z"),
+                             ("expires_at", "1970-01-01T00:33:20"), ("size_in_bytes", 1),
+                             ("digest", "sha256:" + "f" * 64)):
+            with self.subTest(field=field):
+                path.write_bytes(ledger.encode(data | {field: value}))
+                self.execute(store, receipt=receipt, invalid=True)
+
+    def test_archive_digest_cannot_substitute_for_member_checks(self):
+        args = self.prepare()
+        receipt = self.execute(args)
+        store = self.artifact(args)
+        archive, metadata = (Path(store[key]) for key in ("--archive", "--metadata"))
+        original = ledger.decode(metadata.read_bytes())
+        report = Path(args["--report"])
+        for change in ("missing", "extra", "modified", "duplicate", "symlink", "corrupt"):
+            with self.subTest(change=change):
+                with zipfile.ZipFile(archive, "w") as bundle:
+                    for member in report.iterdir():
+                        if member.name != "summary.json":
+                            bundle.write(member, member.name)
+                    target = report / "summary.json"
+                    if change == "extra":
+                        bundle.writestr("../private.txt", "not a report")
+                    if change == "modified":
+                        bundle.writestr(target.name, b"x" * target.stat().st_size)
+                    elif change == "symlink":
+                        info = zipfile.ZipInfo(target.name)
+                        info.external_attr = 0o120777 << 16
+                        bundle.writestr(info, target.read_bytes())
+                    elif change != "missing":
+                        bundle.write(target, target.name)
+                        if change == "duplicate":
+                            with self.assertWarns(UserWarning):
+                                bundle.write(target, target.name)
+                if change == "corrupt":
+                    archive.write_bytes(b"not a zip")
+                updated = ledger.digest(archive.read_bytes())
+                metadata.write_bytes(ledger.encode(original | dict(size_in_bytes=archive.stat().st_size,
+                                                                  digest="sha256:" + updated)))
+                self.execute(store | {"--archive-sha256": updated}, receipt=receipt, invalid=True)
+
+    def test_store_check_requires_original_digest_and_direct_files(self):
+        args = self.prepare()
+        receipt = self.execute(args)
+        store = self.artifact(args)
+        self.execute(store | {"--archive-sha256": "c" * 64}, receipt=receipt, invalid=True)
+        for option in ("--archive", "--metadata"):
+            path = Path(store[option])
+            link = path.with_suffix(".link")
+            link.symlink_to(path)
+            self.execute(store | {option: str(link)}, receipt=receipt, invalid=True)
 
     def test_round_trip_lists_every_sanitized_member(self):
         args = self.prepare()
