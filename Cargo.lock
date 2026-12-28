@@ -1390,7 +1390,7 @@ dependencies = [
 
 [[package]]
 name = "forge-server"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "anstyle-parse",
  "anyhow",
