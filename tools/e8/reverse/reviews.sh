@@ -4,9 +4,10 @@ base=$(cd "$(dirname "$0")" && pwd)
 cd "$FBASE"
 mode=${1:-import}
 [[ $# -le 1 && ( $mode == import || $mode == verify ) ]]
-# Later receipts bind both IDs. A lost POST response can precede the first note map.
-if [[ ( -e review-note-map || -e queue-receipt || -e relations.json ) &&
-      ( ! -s review-map || ! -s review-note-map ) ]]; then
+# Estimates bind only the MR. Later receipts also require the note mapping.
+if [[ ( -e estimate-receipt.json && ! -s review-map ) ||
+      ( ( -e review-note-map || -e queue-receipt || -e relations.json ) &&
+        ( ! -s review-map || ! -s review-note-map ) ) ]]; then
     echo 'Missing merge request or note mapping during recovery' >&2
     exit 1
 fi

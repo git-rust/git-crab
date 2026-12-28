@@ -144,8 +144,19 @@ for fault in 'del(.[0])' '.[0].id=458'; do
     [[ ! -s $root/writes ]]
 done
 
-# The POST committed but its response never reached the importer.
-rm -f -- "$root/notes" "$root/review-note-map"
+# The estimate receipt binds the MR before the first note is created.
+jq '[. + {kind:"merge_requests",seconds:0}]' "$root/review-map" > "$root/estimate-receipt.json"
+rm -f -- "$root/notes" "$root/review-note-map" "$root/stored" "$root/review-map"
+: > "$root/estimate-actions"
+if bash "$root/reviews.sh" import >/dev/null 2>&1; then
+    echo 'Recreated a merge request already bound by the estimate receipt' >&2
+    exit 1
+fi
+[[ ! -e $root/stored && ! -e $root/review-map && ! -s $root/writes && ! -s $root/estimate-actions ]]
+
+# With the original MR and its map, a lost note POST response is recoverable.
+cp "$root/good" "$root/stored"
+cp "$root/mapping" "$root/review-map"
 status=0
 INTERRUPT_AFTER_NOTE=1 bash "$root/reviews.sh" import || status=$?
 [[ $status == 75 && -s $root/notes && ! -e $root/review-note-map ]]
@@ -171,6 +182,7 @@ bash "$root/reviews.sh" verify
 cmp "$root/note-mapping" "$root/review-note-map"
 [[ $(<"$root/writes") == 'POST projects/77/merge_requests/1/notes' ]]
 
+rm -f -- "$root/estimate-receipt.json"
 # A completed import already bound this ID. A lost map must stop retries
 # before any write, whether the target note still exists or was lost too.
 jq -n --slurpfile mr "$root/review-map" --slurpfile note "$root/review-note-map" \
