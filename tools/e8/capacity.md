@@ -50,6 +50,10 @@ cargo test --locked --example e8
 
 ## Observe a paired run
 
+[Check the server](exchange.md#check-the-server-before-changing-the-lab)
+before preparing the lab. Stop if the check fails. Round A alone cannot
+establish matched capacity after conversion.
+
 Use an isolated host, synthetic repositories and two disposable databases.
 Keep the record outside the checkout beside the lab's private inputs.
 Before round A, confirm that the shared cgroup exposes the `full` line
@@ -85,7 +89,8 @@ readable cgroup v2 pressure counters, the local Docker socket at
 `/var/run/docker.sock` and working PostgreSQL statistics on both sides.
 
 ```sh
-E8_CAPACITY=1 bash tools/e8/paired.sh
+bash tools/e8/paired.sh --check-candidate &&
+  E8_CAPACITY=1 bash tools/e8/paired.sh
 ```
 
 The observer opens one read-only psql session per instance before the E7
@@ -122,13 +127,20 @@ settings. The collector checks all four against the final input. Keep older
 window files without this digest for historical review. A new collection
 requires fresh measurements if those files lack the browser settings digest.
 
+Both evaluators match each CE and Forge resource record to its original
+round and idle or load window in `final.json`. Keep all measured fields
+and their JSON types. Only `total.cpu_seconds` is excluded from this
+comparison because E8 derives it from `total.cpu_ms`.
+
 The collector keeps the original `round` and `window` on all four
 observations and writes `windows_sha256` over the input digest and the
 four labeled observations. Both evaluators verify the labels and checksum
 to detect accidental changes or a mix of runs with identical durations.
 Keep the four original files for review. The checksum cannot authenticate
 the observer. If a labeled record lacks the checksum, collect it again
-from the original files. Older and manual records without labels remain
+from the original files. Both evaluators require `database_includes_observer`
+to be true in every labeled window. Leave `round`, `window` and
+`windows_sha256` out of manual records. Older unlabeled records remain
 readable without this check.
 
 ```sh
@@ -184,6 +196,11 @@ fields and input identity below and save the complete record as
   sessions reached that instance's connection limit. Use an empty object
   if no signal appeared. The earliest observed signal is a reason to
   investigate. An empty observation cannot establish spare capacity.
+  The automated observer records offsets as integer milliseconds. The
+  sample at 0 ms establishes the cgroup baseline, so only `ce.db_full`
+  or `forge.db_full` can appear then. The next poll starts at 1000 ms or
+  later. The final sample uses the shared `elapsed_ms`. Unlabeled manual
+  records can retain fractional offsets.
 - Measure `initial_copy_ms` and `rollback_ms` separately using the same
   monotonic clock. Start with the first storage copy and stop after its
   verification. For rollback start when the isolated trial is fenced and
@@ -213,6 +230,13 @@ It validates [E7 operation budgets](../../examples/e7/report.rs) and
 It retains nearest-rank p50, p95 and p99, successful throughput, pipeline
 queue p95, CPU, mean and peak PSS, disk and TCP counters, and database
 pressure. The [resource guide](../e7/resources.md) defines the IO boundary.
+
+When rechecking an older run, inspect `rounds.<round>.state.<side>.supplemental.lfs`
+in `final.json` and the recomputed E8 report. For both rounds on `ce` and
+`forge`, `passed` must be `true`. The `content_sha256` field must match the SHA-256
+of the 65,536-byte payload [lfs.sh](lfs.sh) generates for that `run_id` and round.
+Round B writes a new payload. If the original input lacks any of the four
+receipts, keep it for historical review and repeat the paired run.
 
 The evaluator checks each raw `ci.pipeline` row against the
 [client](../e7/ci.sh) contract. For each round and side it requires two
@@ -294,11 +318,15 @@ relay. CE must also include the Omnibus root, SSH forwarder, NGINX, SSH
 daemon, PostgreSQL, Gitaly, Puma and Sidekiq. GitCrab includes the server
 and PostgreSQL. All reported services count toward the totals, including
 additional Omnibus workers. Disk and TCP bytes must sum exactly. CPU time
-and mean PSS must agree with the integer clock ticks and KiB samples after
-E7 rounds down. Each peak must fit within the sum of the samples used
-to calculate its mean. The simultaneous PSS peak must be at least the largest
-service peak and at most the sum of service peaks. The summary cannot
-reconstruct the timing of short peaks between snapshots.
+must agree with the CPU ticks after E7 rounds down to whole milliseconds.
+For PSS, E7 includes the final snapshot, sums whole KiB samples and rounds
+each mean down to whole bytes. Keep the recorded total mean. Summing the
+rounded service means can give a smaller value.
+
+For each service and the total, at least one sample must reach the
+reported peak and none may exceed it. The simultaneous PSS peak must be
+at least the largest service peak and at most the sum of service peaks.
+The summary cannot reconstruct short peaks between snapshots.
 
 There is no tolerance for a slower p95, lower throughput, higher queue p95
 or higher idle or load CPU or PSS.
