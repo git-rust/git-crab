@@ -44,6 +44,22 @@ outside both checkouts and delegates seed, freeze, both replays, measurement and
 `db_swap/bench.py`. Each run requires a fresh destination below an existing caller-owned parent
 without group or public write access. Symlinks in the destination path are rejected.
 
+## Origin readiness
+
+Before creating workload identities each origin must present an SSH 2.0 identification
+on its own loopback port within five seconds. The driver discards the banner. For CE it
+also inspects Omnibus service states, requiring Gitaly, Workhorse, nginx, PostgreSQL,
+Puma, Redis and Sidekiq to be running. This checks daemon state. A delivered job and
+an authenticated Git exchange require their own workload observations.
+
+The private `runs.ce.runtime` and `runs.rust.runtime` records in `db_swap/results.json`
+include the observed PostgreSQL version number, encoding, collation, character type,
+timezone and installed extension versions. Each database must have a projects table and
+nonempty migration history. Rails supplies the count and latest version. SQLx also
+requires every migration to have succeeded. These checks do not compare migration
+checksums. Phase B and C reuse the exchanged stores and make no new origin claims.
+The supervisor checks both runtime records before accepting a passing report.
+
 ## Read the result
 
 * `plan.json` and `preflight.json` record the intended workload, client versions, source pins,

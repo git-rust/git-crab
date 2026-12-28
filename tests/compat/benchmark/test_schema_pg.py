@@ -1,9 +1,11 @@
 """Read-only checks on intentionally divergent disposable schemas."""
+import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
 
+from lab_driver import runtime_probe
 import schema
 from snapshot import cluster, sql
 
@@ -21,6 +23,23 @@ class PostgreSQL(unittest.TestCase):
             INSERT INTO projects DEFAULT VALUES;
             INSERT INTO issues VALUES (1,1,'one'),(2,1,'two');
         """)
+
+    def test_origin_inventory_uses_the_installed_migration_tables(self):
+        sql(self.env, """CREATE TABLE schema_migrations(version varchar);
+                         INSERT INTO schema_migrations VALUES ('20260101000000');
+                         CREATE TABLE _sqlx_migrations(version bigint, success boolean);
+                         INSERT INTO _sqlx_migrations VALUES (1,true),(2,false);""")
+        ce = json.loads(sql(self.env, runtime_probe.CE_QUERY))
+        rust = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
+        self.assertEqual((ce["migrations"], ce["latest"]), (1, "20260101000000"))
+        self.assertEqual((rust["migrations"], rust["latest"]), (2, "2"))
+        self.assertIn("plpgsql", rust["extensions"])
+        item = dict(origin="rust", postgres=rust, ssh=True, services={})
+        with self.assertRaises(ValueError):
+            runtime_probe.verify(item, "rust")
+        sql(self.env, "UPDATE _sqlx_migrations SET success=true WHERE version=2")
+        item["postgres"] = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
+        runtime_probe.verify(item, "rust")
 
     def test_sqlx_checksum_change_in_fixture(self):
         expected = {1: dict(sha384="01"*48)}
