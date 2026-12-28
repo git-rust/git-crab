@@ -29,7 +29,13 @@ includes variable type and default, fragment-expanded document digest,
 aliases, selected field types, referenced roots, and the enum and input
 object definitions. GraphQL.js validates projected selections independently
 against each available schema. `uncovered_roots` lists CE roots without a
-source selection. A selection does not imply execution or validation success.
+source selection. The `page_info` marker tracks the selected field name
+even when its response key is an alias. A selection does not imply execution
+or validation success.
+
+Quality runs the six Node projection tests with the same GraphQL package as
+the CE catalog. Keep the two TAP totals in the frontend job in sync when
+adding tests. A skipped case or empty collection fails the job.
 
 | CE source classification | Count | Required evidence |
 | --- | ---: | --- |
