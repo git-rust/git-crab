@@ -47,7 +47,8 @@ compat.benchmark.ingest	tests/compat/benchmark/ingest.py	manual	1	benchmark-evid
 compat.benchmark.ledger	tests/compat/benchmark/ledger.py	manual	1	benchmark-evidence	files	python	-	<bundle> --receipt <sha256>
 compat.benchmark.publication	tests/compat/benchmark/publication.py	manual	1	benchmark-publication	files	python	-	--help
 compat.benchmark.serial_report	tests/compat/benchmark/serial_report.py	helper	0	benchmark-publication	caller	python	-	-
-compat.benchmark.test_publication	tests/compat/benchmark/test_publication.py	pr	11	benchmark-publication	fixture	python	-	-
+compat.benchmark.report_history	tests/compat/benchmark/report_history.py	helper	0	benchmark-publication	caller	python	-	-
+compat.benchmark.test_publication	tests/compat/benchmark/test_publication.py	pr	16	benchmark-publication	fixture	python	-	-
 compat.benchmark.test_ingest	tests/compat/benchmark/test_ingest.py	pr	8	benchmark-evidence	fixture	python	-	-
 compat.benchmark.clients	tests/compat/benchmark/clients.py	manual	1	benchmark-clients	files	ce-source,git,python	-	--ce-source <checkout> --out <new-file>
 compat.benchmark.clients_git	tests/compat/benchmark/clients_git.py	manual	1	benchmark-clients	temp	local,ce-source,git,ssh,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>

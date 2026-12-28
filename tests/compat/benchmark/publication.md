@@ -52,7 +52,7 @@ The mixed control has seven matches, one difference, one invalid reference
 and one blocked case. It returns 70% confirmed, 80% resolved and 87.5%
 agreement among resolved outcomes. These are fixture values.
 
-Capacity, transfer integrity, recovery, previous-run comparison and
+Capacity, transfer integrity, recovery and
 a cross-client dashboard remain separate work. The exporter rejects
 unsupported profiles and never infers readiness from absent metrics.
 
@@ -87,3 +87,31 @@ malformed, incomplete or stale evidence. A successful serial decision grants
 no capacity or release approval. A failed transfer must also be represented
 as blocked behavior in its own ledger. These flags never award behavioral
 credit. See test_publication.py for a complete synthetic example.
+
+## Historical comparison
+
+Supply a complete second set of HTTP inputs to both write and verify.
+
+```sh
+--previous-ledger "$OLD_LEDGER" --previous-receipt "$OLD_RECEIPT" \
+--previous-scope "$OLD_SCOPE" --previous-rules "$OLD_RULES" --previous-lock "$OLD_LOCK"
+```
+
+The previous run is independently verified against its own rules, inventory,
+receipt and lock. A reused run ID or receipt is invalid. The report compares
+the union of stable behavioral keys. The candidate binary and GitCrab revision
+may change. CE, driver revision, runtime, clock, host, configuration, seed and
+fixture must agree for a comparable context. A provisional run is incomparable.
+The definition for a key binds its exact cases, steps, clients, policies and
+source rows. Changes here produce changed_scope. Added and removed keys remain
+visible even when a whole client or module disappears.
+
+The historical receipt, build, revision and transition counts appear in
+summary.json. Inspect history.csv for the old and current statuses and
+definition hashes. A current match resolves an earlier difference only when
+the definitions and contexts agree. A missing or unresolved result cannot
+supply a pass. No earlier vote enters the current numerator or denominator.
+With historical flags, exit 0 also requires a nonempty unchanged scope with
+only still_matching or resolved transitions. Scope changes require review
+even when every current check passes. This comparison covers HTTP behavior.
+Serial performance needs its own pinned alternating before-and-after trials.
