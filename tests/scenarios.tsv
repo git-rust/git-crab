@@ -185,6 +185,8 @@ compat.benchmark.test_rest_client	tests/compat/benchmark/test_rest_client.py	pr	
 compat.benchmark.users	tests/compat/benchmark/users.py	helper	0	benchmark-users	fixture	python	compat.benchmark.test_users	-
 compat.benchmark.users_local	tests/compat/benchmark/users_local.py	manual	1	benchmark-users	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-directory>
 compat.benchmark.test_users	tests/compat/benchmark/test_users.py	pr	11	benchmark-users	fixture	python	-	-
+compat.benchmark.admin_local	tests/compat/benchmark/admin_local.py	manual	1	benchmark-admin	temp	local,ce-source,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
+compat.benchmark.test_admin_local	tests/compat/benchmark/test_admin_local.py	pr	15	benchmark-admin	fixture	python	-	-
 compat.benchmark.test_oracle	tests/compat/benchmark/test_oracle.py	pr	13	benchmark-oracle	fixture	python	-	-
 compat.benchmark.test_samples	tests/compat/benchmark/test_samples.py	pr	13	benchmark-samples	fixture	python	-	-
 compat.benchmark.budgets	tests/compat/benchmark/budgets.py	helper	0	benchmark-budgets	fixture	python	compat.benchmark.test_budgets	-
