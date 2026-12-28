@@ -550,10 +550,27 @@ fn current_user_identities_for_local_accounts_only() {
         let own = current(actor);
         assert_eq!(own["username"], name);
         assert_eq!(own.get("identities"), Some(&json!([])));
+        assert_eq!(own.get("two_factor_enabled"), Some(&json!(false)));
     }
     let imported = current(&mapped);
     assert_eq!(imported["username"], "mapped");
     assert!(imported.get("identities").is_none());
+    assert!(imported.get("two_factor_enabled").is_none());
+
+    // Only the owner completed setup. The reader's pending row must still report false.
+    checked(Command::new("psql").args([
+        "-XAtqw",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-d",
+        db.dsn.as_str(),
+        "-c",
+        "INSERT INTO account_totp(id,secret,last_counter)
+         SELECT api_id,decode(repeat('00',48),'hex'),CASE WHEN username='owner' THEN 0 END
+         FROM accounts WHERE username IN ('owner','reader')",
+    ]));
+    assert_eq!(current(&owner)["two_factor_enabled"], true);
+    assert_eq!(current(&reader)["two_factor_enabled"], false);
     let id = current(&owner)["id"].as_i64().unwrap();
     let detail = api(
         &base,
@@ -565,6 +582,7 @@ fn current_user_identities_for_local_accounts_only() {
     );
     assert_eq!(detail["id"], id);
     assert!(detail.get("identities").is_none());
+    assert!(detail.get("two_factor_enabled").is_none());
     let directory = api(
         &base,
         "/api/v4/users?username=owner",
@@ -575,4 +593,5 @@ fn current_user_identities_for_local_accounts_only() {
     );
     assert_eq!(directory[0]["id"], id);
     assert!(directory[0].get("identities").is_none());
+    assert!(directory[0].get("two_factor_enabled").is_none());
 }
