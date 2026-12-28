@@ -29,6 +29,22 @@ Exit 0 means the scope was approved. Exit 1 means that the compiler wrote a scop
 * 601 rows carry `e8_assignment`. The remaining 3,400 have no E8 assignment. A registration identifies a client and intended predicate. The executable workload still needs a fixture and specific `scenario_ids`. Keep the 358 page entries and 21 capability gaps separate from the five E8 families.
 * `diff.json` lists added and removed keys, changed definitions under `remapped` and new exclusions of existing keys under `excluded`. Changing an anchor or its metadata can change a definition. None of these counters represents a compatibility percentage.
 
+## Route CE source declarations
+
+Declarations inherit the driver of their source file. REST API and controller methods use T02.
+The GraphQL controller, schema, application types and shared GraphQL infrastructure use T03.
+Upstream specs, QA and Jest stay on T01 even when the code they exercise uses another driver.
+
+A name that already identifies a product domain keeps its routing. For an unresolved source,
+the [component table](owners.py) checks whole path segments, starting with the narrowest
+reviewed root. For example, shared GraphQL loaders belong to W11 and GraphQL authorization
+to W01. The same rules cover matching Ruby specs and frontend tests. The `ce_component/`
+hint names the selected root. A missing root leaves the `unclassified` blocker in place.
+
+Explicit reviews can override a component. Routing never assigns cases, changes a disposition
+or certifies a feature. Rebuild the lock and any bound selector index after a routing change.
+Retain the original lock with historical evidence.
+
 ## Apply the CE 19.6.2 routing review
 
 The optional [routing review](ce-19.6.2-routing.jsonl) assigns the 21 previously unclassified service settings in `config/gitlab.yml.example`. It also records the pinned declarations of `gitaly_enforce_requests_limits` and `gitaly_mep_mep`. Both have type `undefined` and default to off. Keep the two flags in scope.
