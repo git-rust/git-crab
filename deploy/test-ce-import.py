@@ -1019,6 +1019,14 @@ class ReviewSource(unittest.TestCase):
                              [dict(merge_request_id=41, iid=1, version_id=i, field="head_commit_sha", sha=sha)
                               for i, sha in ((80, first), (81, last))])
             self.assertEqual(missing["counts"], dict(reviews=1, versions=2, unreachable=2, forks=0))
+            self.assertEqual(missing["version_reachability"],
+                             dict(both_reachable=0, missing_start_only=0, missing_head_only=2, missing_both=0))
+            # One missing SHA can affect several versions and both fields of one version.
+            shared = [versions[0] | {"start_commit_sha": last}, versions[1]]
+            mixed = check(row | {"inline_diffs": shared}, 1)
+            self.assertEqual(mixed["counts"]["unreachable"], 3)
+            self.assertEqual(mixed["version_reachability"],
+                             dict(both_reachable=0, missing_start_only=0, missing_head_only=1, missing_both=1))
             # Count an affected review once even if both heads and its fork are blocked.
             unknown = dict(merge_request_id=41, iid=1, version_ids=[80, 81], diff_notes=None, diff_threads=None)
             self.assertEqual(missing["blocked_history"], [unknown])
@@ -1047,12 +1055,18 @@ class ReviewSource(unittest.TestCase):
             retained = check(row, 0)
             self.assertEqual(retained["unreachable"], [])
             self.assertEqual(retained["blocked_history"], [])
-            self.assertEqual(check(fork, 1)["blocked_history"], [affected])
-            self.assertEqual(check(fork, 1)["unsupported_fork_inline_history"],
+            retained_fork = check(fork, 1)
+            self.assertEqual(retained_fork["blocked_history"], [affected])
+            self.assertEqual(retained_fork["version_reachability"],
+                             dict(both_reachable=2, missing_start_only=0, missing_head_only=0, missing_both=0))
+            self.assertEqual(retained_fork["unsupported_fork_inline_history"],
                              [dict(merge_request_id=41, iid=1, source_project_id=12)])
             absent = "c" * 40
             changed = row | {"inline_diffs": [versions[0] | {"start_commit_sha": absent}, versions[1]]}
-            self.assertEqual(check(changed, 1)["unreachable"],
+            result = check(changed, 1)
+            self.assertEqual(result["version_reachability"],
+                             dict(both_reachable=1, missing_start_only=1, missing_head_only=0, missing_both=0))
+            self.assertEqual(result["unreachable"],
                              [dict(merge_request_id=41, iid=1, version_id=80, field="start_commit_sha", sha=absent)])
             check(row | {"inline_diff_ids": [81], "inline_diffs": versions[1:]}, 2)
             for fields in ({"merge_request_id": 42}, {"project_id": 12}, {"head_commit_sha": "bad"},
