@@ -782,7 +782,7 @@ PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 \
 
 Add `-v pipeline_id=5` to select one pipeline. This skips the project-wide link checks. Run the full export before evaluating the project for migration.
 
-Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage ZIP archives (type 1), archived traces (type 3) and gzip JUnit reports (type 4) from `artifacts.tar.gz` as `<artifact ID>.bin`. The limit is 16 MiB per ZIP or gzip report and 8 MiB per trace. Keep the index metadata (type 2) in the NDJSON. The importer skips its payload, so you can omit the corresponding `.bin` file. Compare `skipped_metadata` in the import receipt with the number of type 2 records.
+Verify IDs, IIDs, commit SHA, state and timestamps against CE. Compare file hashes and keep job retention and file expiration separate. Stage ZIP archives (type 1), archived traces (type 3) and gzip JUnit reports (type 4) from `artifacts.tar.gz` as `<artifact ID>.bin`. The importer accepts up to 16 MiB per ZIP archive or compressed JUnit report and 8 MiB per trace. Each JUnit report must also fit within 16 MiB after decompression, counting all gzip members together. Keep the index metadata (type 2) in the NDJSON. The importer skips its payload, so you can omit the corresponding `.bin` file. Compare `skipped_metadata` in the import receipt with the number of type 2 records.
 
 For a ZIP or JUnit artifact with an expiration date, export the numeric lock mapping from the same pinned CE installation and include it in the checksummed snapshot. Run this read-only helper before stopping the disposable CE instance.
 
@@ -1095,14 +1095,17 @@ threads and all four notes under `not_imported`. No branch or tag
 retains the rewritten commits. The GitCrab import and restore counts
 exclude these histories.
 
-A separate third private project tests a supported case. CE creates
-`review-first` and `review-last` tags for the two commits while the
-source branch exists. After branch deletion the rehearsal fetches only
-`main` and those two tags into an empty repository. It checks all three
-commit IDs and runs `git fsck --strict --full` before creating the bundle.
+In a third private project the Developer pushes one commit, then replaces
+it with two commits in a single force-push. CE tags the two version tips
+as `review-first` and `review-last`. After branch deletion the rehearsal
+fetches only `main` and those tags into an empty repository. It verifies
+all three refs and runs `git fsck --strict --full` before creating the bundle.
 Before closing the MR, the reviewer approves the exact rewritten
 head. The check matches the SQL approval to the project, MR and final
 patch and compares the reviewer and timestamp with both CE readers.
+Before mapping users, the job checks the project ID, MR ID and IID,
+author and reviewer IDs, closure event ID, discussion ID and ordered
+note IDs against values captured independently from CE.
 After source cleanup a fresh GitCrab cluster imports the repository,
 closed MR, both versions, resolved discussion, historical approval and
 the manual closure event. Both readers compare the closing account,
@@ -1135,10 +1138,11 @@ versions, notes and approval again after replay, backup and restore,
 before any repairing write and after another replay. Both GitCrab
 approval endpoints must show the same reviewer and timestamp. Only the
 reviewer sees `user_has_approved: true`, and neither reader can approve
-the closed MR. Both readers compare each version's commit ID, title,
-author name and author and committer timestamps with the CE REST response
-kept separately from the import. They check the mapped account IDs of the
-MR author, note authors and resolver, and the original resolution time.
+the closed MR. Both readers compare each version's commits, newest first,
+with the separate CE REST capture. For every commit they check the ID,
+parent IDs, title, author name and both author and committer timestamps.
+They also check the mapped IDs of the MR author, note authors and
+resolver, and the original resolution time.
 On each server, both readers open the original discussion ID. The note
 list must match the two comments in the resolved thread, in order. Each
 direct GET must return the corresponding note using that server's note ID.
@@ -1214,7 +1218,8 @@ both checks. The workflow verifies one imported job, the original
 project, pipeline and job URLs, tag SHA, trace, ZIP and JUnit bytes,
 outsider denial and rejection of retries and manual execution. On both
 servers, a signed-in non-member must be able to read their own profile and
-receive 404 for the private pipeline, job list, job, ZIP, report and trace.
+receive 404 for the private pipeline, pipeline variables, job list, job,
+ZIP, report and trace.
 Anonymous reads of each must return 401, 403 or 404. The driver compares
 each file's expiry with the original SQL snapshot. The job must refer
 to the correct pipeline and retain its status, stage, timestamps and
@@ -1222,6 +1227,13 @@ artifact expiry. The driver reads the imported state before replay, then
 restarts the server to repeat the checks after replay. It performs both
 checks again on a fresh restore so reimport cannot hide lost data. The
 summary counts skipped index records separately.
+
+This tag pipeline has no pipeline variables. CE must return `200 OK` with
+`[]` when the owner reads them. A `404` stops the capture. Both preflight
+reports must count one variable snapshot. GitCrab can return `[]` even
+when the snapshot is missing, so the driver also checks for its encrypted
+fingerprint in the import receipt before and after replay, including
+after restore.
 
 On GitCrab, the owner also reads `test_report` and `test_report_summary`
 at each checkpoint. The single passing case must match the uploaded
@@ -1233,8 +1245,8 @@ job artifacts. The ZIP and JUnit report must both return 404 while the
 trace remains readable. A final replay on GitCrab must preserve this
 deletion. Both GitCrab report endpoints must show zero cases and empty
 suite lists after deletion and again after replay. These checks cover
-one synthetic tag pipeline. Bridges,
-variable snapshots and automatic cleanup at expiry need separate runs.
+one synthetic tag pipeline. Bridges, nonempty variable snapshots and
+automatic cleanup at expiry need separate runs.
 Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
 
 The [CE 19.6.2 rehearsal on GitCrab `15c89158`](https://github.com/git-rust/git-crab/actions/runs/51999307278/job/160775520060)
