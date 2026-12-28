@@ -1,4 +1,4 @@
-"""Find inline review revisions absent from one frozen target project's branch and tag histories."""
+"""Check inline review tips and merge bases against one frozen target project."""
 
 import argparse
 from hashlib import sha256
@@ -72,10 +72,10 @@ def read_versions(project, source, inventory):
                     and number(version["diff_type"]) == 1 and version["stored_externally"] is False)
             versions.add(key)
             identities.append(f"{review}:{key}")
-            for field in ("start_commit_sha", "head_commit_sha"):
-                sha = version[field]
+            refs = {field: version[field] for field in ("base_commit_sha", "start_commit_sha", "head_commit_sha")}
+            for sha in refs.values():
                 require(isinstance(sha, str) and re.fullmatch("[0-9a-f]{40}", sha) and sha != "0" * 40)
-                checks.append(dict(parent, version_id=key, field=field, sha=sha))
+            checks.append((dict(parent, version_id=key), refs))
     # scripts/export-review-versions.sql orders identities bytewise, before the newline.
     digest = sha256("".join(f"{key}\n" for key in sorted(identities)).encode()).hexdigest()
     require(type(inventory["records"]) is int and inventory == {
@@ -83,24 +83,40 @@ def read_versions(project, source, inventory):
     return checks, forks, reviews
 
 
-def unreachable(repo, checks):
+def check_commits(repo, checks):
     # Match archived_reviews::reachable. Object existence or a review-only ref is insufficient.
     env = dict(PATH=os.environ["PATH"], GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
-    git = ["git", "--git-dir", repo]
+    git = ["git", "--git-dir", repo, "-c", "core.commitGraph=false"]
     for path in ("commondir", "info/grafts", "objects/info/alternates"):
         require(not os.path.lexists(repo / path))
     info = subprocess.run([*git, "rev-parse", "--is-bare-repository", "--is-shallow-repository",
                            "--show-object-format"], env=env, capture_output=True, check=True)
     require(info.stdout.splitlines() == [b"true", b"false", b"sha1"])
     # Read actual commits once. A stale commit-graph can list missing objects.
-    missing = {check["sha"].encode() for check in checks}
-    with subprocess.Popen([*git, "-c", "core.commitGraph=false", "rev-list", "--branches", "--tags", "--"],
+    tips = ("start_commit_sha", "head_commit_sha")
+    absent = {refs[field].encode() for _, refs in checks for field in tips}
+    with subprocess.Popen([*git, "rev-list", "--branches", "--tags", "--"],
                           env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         for sha in process.stdout:
-            missing.discard(sha.rstrip())
+            absent.discard(sha.rstrip())
         require(process.wait() == 0)
-    return [check for check in checks if check["sha"].encode() in missing]
+    missing, mismatches = [], []
+    bases = {}
+    for identity, refs in checks:
+        unavailable = [field for field in tips if refs[field].encode() in absent]
+        if unavailable:
+            missing.extend(dict(identity, field=field, sha=refs[field]) for field in unavailable)
+            continue
+        pair = (refs["start_commit_sha"], refs["head_commit_sha"])
+        if pair not in bases:
+            # Match common_ancestor in the importer. Status 1 means unrelated histories.
+            result = subprocess.run([*git, "merge-base", *pair], env=env, capture_output=True)
+            require(result.returncode in (0, 1))
+            bases[pair] = result.stdout.decode("ascii").strip() if result.returncode == 0 else None
+        if refs["base_commit_sha"] != bases[pair]:
+            mismatches.append(dict(identity, expected=refs["base_commit_sha"], actual=bases[pair]))
+    return missing, mismatches
 
 
 def version_reachability(total, missing):
@@ -125,11 +141,12 @@ def main():
         inventory = json.loads(args.inventory.read_bytes(), object_pairs_hook=unique)
         with args.source.open("rb") as source:
             checks, forks, reviews = read_versions(number(args.project), source, inventory)
-        missing = unreachable(repo, checks)
-        blocked = {item["merge_request_id"] for group in (missing, forks) for item in group}
-        counts = dict(reviews=len(reviews), versions=inventory["records"], unreachable=len(missing), forks=len(forks))
+        missing, mismatches = check_commits(repo, checks)
+        blocked = {item["merge_request_id"] for group in (missing, mismatches, forks) for item in group}
+        counts = dict(reviews=len(reviews), versions=inventory["records"], unreachable=len(missing),
+                      base_mismatches=len(mismatches), forks=len(forks))
         report = dict(target_project_id=args.project, inventory=inventory, counts=counts, unreachable=missing,
-                      version_reachability=version_reachability(inventory["records"], missing),
+                      base_mismatches=mismatches, version_reachability=version_reachability(inventory["records"], missing),
                       unsupported_fork_inline_history=forks, blocked_history=[reviews[key] for key in sorted(blocked)])
         with open(args.report, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
             json.dump(report, out, indent=2)
@@ -138,7 +155,7 @@ def main():
         print("Cannot check the inline review export, inventory, bare repository or report path.", file=sys.stderr)
         return 2
     print(json.dumps(counts))
-    return int(bool(missing or forks))
+    return int(bool(blocked))
 
 
 if __name__ == "__main__":
