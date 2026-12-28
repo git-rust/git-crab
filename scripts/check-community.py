@@ -21,6 +21,10 @@ DOCUMENTS = (
 )
 FORMS = ("bug", "compatibility", "feature", "config")
 SKILLS = (
+    "antislop",
+    "antislop-code",
+    "antislop-human",
+    "antislop-ui",
     "gitcrab-contribute",
     "gitcrab-rust-change",
     "gitcrab-ce-ui",
