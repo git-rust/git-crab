@@ -31,6 +31,8 @@ compat.batch_commits	tests/compat/batch_commits.py	manual	1	batch-commits	temp	l
 compat.benchmark.ce_sources	tests/compat/benchmark/ce_sources.py	helper	0	benchmark-inventory	fixture	python	compat.benchmark.inventory	-
 compat.benchmark.inventory	tests/compat/benchmark/inventory.py	manual	1	benchmark-inventory	files	ce-source,git,python	-	--ce-source <checkout> --e8 <plan.tsv> --out <new-directory>
 compat.benchmark.owners	tests/compat/benchmark/owners.py	helper	0	benchmark-inventory	fixture	python	compat.benchmark.inventory	-
+compat.benchmark.graphql_inventory	tests/compat/benchmark/graphql_inventory.py	manual	1	benchmark-graphql	files	ce-source,git,node,python	-	--ce-source <checkout> --scope <inventory-dir> --graphql-module <graphql-js> --out <new-file>
+compat.benchmark.test_graphql_inventory	tests/compat/benchmark/test_graphql_inventory.py	pr	10	benchmark-graphql	fixture	python	-	-
 compat.benchmark.scoring	tests/compat/benchmark/scoring.py	helper	0	benchmark-scoring	fixture	python	compat.benchmark.test_scoring	-
 compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	18	benchmark-inventory	fixture	python	-	-
 compat.benchmark.test_scoring	tests/compat/benchmark/test_scoring.py	pr	17	benchmark-scoring	fixture	python	-	-

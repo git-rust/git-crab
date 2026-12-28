@@ -1,0 +1,80 @@
+# GraphQL source and execution evidence
+
+Use Python 3.12, Git, Node and the same local `graphql@16.11.0` installation
+as [the existing comparison suite](../graphql_catalog.cjs). Set
+`GRAPHQL_MODULE` to the absolute package directory. The importer requires
+the complete [F01 inventory](inventory.md) and Git objects for the
+GitLab FOSS CE 19.6.2 revision `1d622aeef067af01274e9569ac3760c8c15c7e1d`.
+Use a fresh output file outside the repository.
+
+```sh
+b=tests/compat/benchmark
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_inventory --timeout 90
+GRAPHQL_MODULE="$GRAPHQL_MODULE" node --test "$b/graphql_documents.test.cjs"
+python3 -B "$b/graphql_inventory.py" --scope "$SCOPE_DIR" --ce-source "$CE_CHECKOUT" \
+  --graphql-module "$GRAPHQL_MODULE" --out "$OUT/graphql-sources.json"
+```
+
+## Source mode
+
+The importer checks 991 unique operation IDs and 953 root IDs separately.
+It verifies the plan digest, per-kind counts, file blobs and declaration lines.
+The original CE source introspection has digest
+`1f17039d94992b390ad34a53d6b5a4e331fae8a0d25d9cc68edd812cb7fc84d9`.
+The archived control used by #42 has a different digest. Source validation
+cannot substitute for a fresh CE observation.
+
+The importer reuses #42's operation loader and root comparison. The report
+includes variable type and default, fragment-expanded document digest,
+aliases, selected field types, referenced roots, and the enum and input
+object definitions. GraphQL.js validates projected selections independently
+against each available schema. `uncovered_roots` lists CE roots without a
+source selection. A selection does not imply execution or validation success.
+
+| CE source classification | Count | Required evidence |
+| --- | ---: | --- |
+| Server | 875 | Actual operation and response on each required leg |
+| Local only | 109 | Browser interaction, local resolver and resulting state |
+| Mixed | 6 | Apollo state plus the captured network request and response |
+| Unresolved EE import | 1 | Review applicability of the `iteration` fragment |
+
+The text `@client` occurs in 115 operation files. `getSecurityTrackedRefs`
+mentions it in comments. `getStates` inherits local selections through a
+Terraform fragment. The AST determines the classification. `getPageInfo`
+stays local. A projected document describes a possible server request.
+Only an actual network observation can establish what Apollo sent.
+
+## Disposable candidate mode
+
+Add `--local` to the command with a new output file. Supply `FORGE_BIN`,
+PostgreSQL utilities in `PATH` and, when needed, `PGSHAREDIR`. This starts
+a local candidate and a temporary PostgreSQL cluster on a Unix socket.
+It queries the candidate schema once and sends the pinned `currentUser`
+operation as the fixture owner and anonymously. The record retains the
+binary and document digests, role, data shape and error paths. A missing
+field differs from a present null. The value of `scope_gitcrab_sha` identifies
+the inventory baseline. The executable is identified independently by its
+digest. This mode cannot certify a CE comparison.
+
+## Import a paired #42 run
+
+Use the complete browser capture procedure in the
+[compatibility guide](../README.md). Replace `--local` with the following
+arguments, taking the run ID and binary digest independently from the producer.
+
+```sh
+--pair "$OUT/ce-responses.json" "$OUT/forge-responses.json" "$RUN_ID" "$BINARY_SHA256"
+```
+
+The importer reconstructs all 66 browser queries and the sidebar mutation
+from pinned source. It checks CE and candidate pins, run ID and binary digest.
+The existing #42 comparator verifies the bundle digest, all roles, variables,
+pagination, individual writes and denied operations. The two-document fallback
+cannot establish a comparison. A failed operation stays in the output and
+causes a nonzero exit. Source validation never clears a failed write.
+
+The current adapter only imports the observations preserved by #42. Missing
+cursor follow-ups, complete error paths for legacy captures, subscription
+events, opposite-origin writes and fresh reads remain separate work.
+Root rows link regression issues #728, #729, #730, #769, #772, #792 and #825.
+Neither static rows nor individual request counts contribute behavioral votes.
