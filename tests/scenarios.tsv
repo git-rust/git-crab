@@ -114,6 +114,7 @@ compat.benchmark.test_contributor	tests/compat/benchmark/test_contributor.py	pr	
 compat.benchmark.contributor_publish	tests/compat/benchmark/contributor_publish.py	manual	1	benchmark-reviews	temp	local,ce-source,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file> --lfs
 compat.benchmark.test_ledger	tests/compat/benchmark/test_ledger.py	pr	8	benchmark-evidence	fixture	python	-	-
 compat.benchmark.shards	tests/compat/benchmark/shards.py	helper	0	benchmark-shards	fixture	python	compat.benchmark.test_shards	-
+compat.benchmark.test_pr_status	tests/compat/benchmark/test_pr_status.py	pr	5	benchmark-shards	fixture	python	-	-
 compat.benchmark.test_registration	tests/compat/benchmark/test_registration.py	pr	10	benchmark-shards	fixture	python	-	-
 compat.benchmark.test_shards	tests/compat/benchmark/test_shards.py	pr	10	benchmark-shards	fixture	python	-	-
 compat.benchmark.releases_contracts	tests/compat/benchmark/releases_contracts.py	helper	0	benchmark-releases	fixture	python	compat.benchmark.test_releases	-
