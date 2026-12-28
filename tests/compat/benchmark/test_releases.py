@@ -1,7 +1,7 @@
 """Offline checks for W09. No network, server, registry or deployment target."""
 
 import unittest
-from unittest import mock
+from unittest.mock import Mock, patch
 
 import ledger
 import releases_contracts as releases
@@ -162,12 +162,12 @@ class Releases(unittest.TestCase):
         self.assertEqual(releases.complete(rows, refs), "difference")
 
     def test_driver_does_not_follow_location_or_echo_body(self):
-        with mock.patch.object(releases_local.http.client, "HTTPConnection") as connect:
+        with patch.object(releases_local.http.client, "HTTPConnection") as connect:
             response = connect.return_value.getresponse.return_value
             response.status = 302
             response.getheader.return_value = "/never"
             response.read.return_value = b"ignored"
-            status, location, _ = releases_local.exchange(mock.Mock(poll=lambda: None), 9021, "fixture",
+            status, location, _ = releases_local.exchange(Mock(poll=lambda: None), 9021, "fixture",
                                                          "GET", "/api/v4/projects/3/releases/permalink/latest", None)
             self.assertEqual((status, location), (302, "/never"))
             connect.assert_called_once_with("127.0.0.1", 9021, timeout=15)
