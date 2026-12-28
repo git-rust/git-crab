@@ -54,13 +54,16 @@ def select(edges, bindings, selectors, issues, changed):
         linked = {k for k, b in bindings.items() if number in b["issues"]}
         ledger.require(type(number) is int and linked, "unknown issue")
         selected.update(linked)
+    full = False
     for name in changed:
         name = path(name)
+        if full:
+            continue
         affected = {k for k, b in bindings.items() if name in b["inputs"]}
         if not affected or name.startswith(SHARED) or name in GLOBAL:
-            return set(edges)
+            full = True
         selected.update(affected)
-    if not selected:
+    if full or not selected:
         return set(edges)
     # First invalidate all dependent consumers. Then add setup cases without
     # pulling in unrelated consumers just because they share a prerequisite.

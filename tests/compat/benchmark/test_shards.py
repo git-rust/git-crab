@@ -55,11 +55,22 @@ class Schedule(unittest.TestCase):
                 shards.finalize(self.out, *self.args, self.batches, parallel=3, trusted_plan=shards.digest(plan))
 
     def test_shared_or_unknown_path_reruns_everything(self):
-        for name in ("tests/compat/benchmark/oracle.py", "migrations/1.sql", "Cargo.lock", "unknown.json"):
-            self.assertTrue(shards.schedule(*self.args, changed=[name])["full"])
+        shared = ("tests/compat/benchmark/oracle.py", "tests/compat/benchmark/clients.tsv",
+                  "tests/compat/benchmark/ce-19.6.2-routing.jsonl", "tests/scenarios.tsv",
+                  "tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json", "tools/e8/coverage.json",
+                  "scripts/compat.py", "migrations/1.sql", "Cargo.lock")
+        # A mapped shared input must still invalidate more than its named consumer.
+        self.args[-1]["rest"]["inputs"].extend(shared)
+        for name in (*shared, "unknown.json"):
+            with self.subTest(path=name):
+                plan = shards.schedule(*self.args, selectors=["rest"], changed=[name])
+                self.assertTrue(plan["full"])
+                self.assertEqual(plan["omitted"], [])
+                self.assertFalse(plan["historical_accepted"])
 
     def test_reject_invalid_selectors_and_paths(self):
-        for focus in (dict(issues=[0]), dict(selectors=["unknown"]), dict(changed=["../outside"]), dict(parallel=True)):
+        for focus in (dict(issues=[0]), dict(selectors=["unknown"]), dict(changed=["../outside"]),
+                      dict(changed=["Cargo.lock", "../outside"]), dict(parallel=True)):
             with self.assertRaises(ValueError):
                 shards.schedule(*self.args, **focus)
 

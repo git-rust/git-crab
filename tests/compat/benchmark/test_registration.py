@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -35,7 +36,7 @@ rename reproduce rest rest_client reviews rollback rspec runner_protocol samples
 scoring seed selector_inventory shards snapshot ui users
 """.split())
 POSTGRES = {"test_schema_pg", "test_rollback_pg", "test_snapshot_pg"}
-GIT = {"test_clients", "test_git_content", "test_reviews", "test_migration"}
+GIT = {"test_clients", "test_git_content", "test_reviews", "test_migration", "test_registration"}
 
 
 def require(ok, message):
@@ -174,6 +175,71 @@ class Registration(unittest.TestCase):
         self.assertNotEqual(edited["bindings_sha256"], original["bindings_sha256"])
         with self.assertRaisesRegex(ValueError, "plan changed"):
             shards.reconcile(edited, incoming, trusted_plan=shards.digest(original))
+
+
+class BaseRegistration(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.matrix = self.root / "tests/scenarios.tsv"
+        self.source = self.root / DIRECTORY / "test_new_module.py"
+        self.source.parent.mkdir(parents=True)
+        self.source.write_text("raise AssertionError('check must not execute a module')\n")
+        self.row = dict(runner.inventory()[PREFIX + "test_registration"],
+                        name=PREFIX + self.source.stem, source=self.source.relative_to(self.root).as_posix())
+        self.write_rows(self.row)
+        self.git("init", "--quiet")
+        self.git("add", "tests")
+        self.base = self.git("write-tree")
+        self.enterContext(patch.object(runner, "ROOT", self.root))
+        self.enterContext(patch.object(runner, "MATRIX", self.matrix))
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
+
+    def write_rows(self, *rows):
+        with self.matrix.open("w", newline="", encoding="utf-8") as output:
+            writer = csv.DictWriter(output, fieldnames=self.row.keys(), delimiter="\t")
+            writer.writeheader()
+            writer.writerows(rows)
+
+    def check(self, *options):
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["compat.py", "check", *options]), redirect_stdout(output):
+            code = runner.main()
+        return code, output.getvalue()
+
+    def test_base_catches_joint_removal_and_unrelated_replacement(self):
+        self.source.unlink()
+        self.git("add", "-u", "tests")
+        self.write_rows()
+        self.assertEqual(self.check()[0], 0)
+        code, output = self.check("--base", self.base)
+        self.assertEqual(code, 1)
+        self.assertIn(self.row["source"], output)
+        other = self.source.with_name("test_other.py")
+        other.write_text("")
+        self.write_rows(dict(self.row, name=PREFIX + "test_other",
+                             source=other.relative_to(self.root).as_posix()))
+        self.assertEqual(self.check("--base", self.base)[0], 1)
+
+    def test_base_catches_demotion_and_selector_loss(self):
+        for change in (dict(tier="manual"), dict(name=PREFIX + "test_different")):
+            with self.subTest(change=change):
+                self.write_rows(dict(self.row, **change))
+                self.assertEqual(self.check("--base", self.base)[0], 1)
+
+    def test_base_accepts_additions_and_changed_collection_counts(self):
+        other = self.source.with_name("test_extra.py")
+        other.write_text("")
+        self.write_rows(dict(self.row, expected=self.row["expected"] + 1),
+                        dict(self.row, name=PREFIX + "test_extra",
+                             source=other.relative_to(self.root).as_posix()))
+        self.assertEqual(self.check("--base", self.base)[0], 0)
+
+    def test_bad_or_unavailable_base_fails_closed(self):
+        for value in ("HEAD", "", "a" * 39, "0" * 40):
+            with self.subTest(value=value):
+                self.assertEqual(self.check("--base", value)[0], 1)
 
 
 class Collection(unittest.TestCase):

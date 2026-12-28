@@ -30,9 +30,12 @@ LOCAL_TOOLS = ("git", "initdb", "postgres", "pg_isready", "psql", "pg_dump", "pg
 
 def inventory():
     with MATRIX.open(encoding="utf-8") as source:
-        rows = list(csv.DictReader(source, delimiter="\t"))
+        return parse_inventory(source)
+
+
+def parse_inventory(source):
     catalog = {}
-    for row in rows:
+    for row in csv.DictReader(source, delimiter="\t"):
         name = row["name"]
         if not re.fullmatch(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*", name) or name in catalog:
             raise SystemExit("Invalid or duplicate scenario name")
@@ -46,7 +49,33 @@ def inventory():
     return catalog
 
 
-def check(rows):
+def benchmark_tests(rows):
+    return {(r["source"], r["name"], r["tier"]) for r in rows
+            if r["source"].startswith("tests/compat/benchmark/test_")}
+
+
+def check_base(rows, base):
+    if not re.fullmatch(r"[0-9a-f]{40}", base):
+        print("Expected a full base SHA")
+        return False
+    result = subprocess.run(
+        ["git", "cat-file", "blob", f"{base}:tests/scenarios.tsv"], cwd=ROOT,
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode or not result.stdout.strip():
+        print("Cannot read the base scenario inventory")
+        return False
+    previous = parse_inventory(result.stdout.splitlines())
+    if not previous:
+        print("Empty base scenario inventory")
+        return False
+    removed = benchmark_tests(previous.values()) - benchmark_tests(rows)
+    for source, name, tier in sorted(removed):
+        print("lost benchmark registration", source, name, tier)
+    return not removed
+
+
+def check(rows, base=None):
     tracked = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "tests"],
         cwd=ROOT, text=True,
@@ -58,7 +87,7 @@ def check(rows):
     for group, files in [("unclassified", missing), ("missing source", stale)]:
         for path in sorted(files):
             print(group, json.dumps(path))
-    if missing or stale:
+    if missing or stale or (base is not None and not check_base(rows, base)):
         return 1
     print(f"PASS {len(paths)} Python files classified, {len(rows)} entries including variants")
     return 0
@@ -257,7 +286,8 @@ def execute(row, timeout, output=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("check", help="compare every tracked and untracked Python test with the inventory")
+    verify = commands.add_parser("check", help="compare Python tests with the inventory")
+    verify.add_argument("--base", help="also check benchmark registrations against a full base commit SHA")
     listing = commands.add_parser("list")
     listing.add_argument("--tier", choices=(*RUNNABLE, "manual", "helper"))
     run = commands.add_parser("run")
@@ -270,7 +300,7 @@ def main():
     catalog = inventory()
     args = parser.parse_args()
     if args.action == "check":
-        return check(catalog.values())
+        return check(catalog.values(), args.base)
     rows = [r for r in catalog.values() if not args.tier or r["tier"] == args.tier]
     if args.action == "list":
         display(rows)
