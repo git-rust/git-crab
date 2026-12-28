@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import signal
 import subprocess
+import sys
 
 import ledger
 import migration
@@ -165,7 +166,8 @@ def main():
         print(ledger.encode(report).decode().strip())
         return 0 if result["status"] == "met" else 1
     except (ValueError, KeyError, TypeError, IndexError, OSError, snapshot.CheckpointError):
-        cli.error("invalid D07 plan or evidence")
+        print("Invalid D07 plan or evidence", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
