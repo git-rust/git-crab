@@ -104,10 +104,14 @@ def validate(root, journey, remote, invoke, step):
     refs = invoke(c.OWNER, step+"_refs", root, "ls-remote", "--refs", remote)
     wanted = {b"refs/heads/main": journey.merged.encode(),
               ("refs/heads/"+journey.values["branch"]).encode(): journey.topic.encode()}
+    if "publication" in journey.result:
+        wanted[b"refs/tags/r00"] = journey.merged.encode()
     c.check(sorted(refs.splitlines()) == sorted(v+b"\t"+k for k, v in wanted.items()), "W03", "advertised_refs")
     repo = root/step
     invoke(c.OWNER, step+"_clone", root, "clone", "--no-checkout", remote, str(repo))
     t05.check_origin(repo, local, remote)
+    if "publication" in journey.result:
+        c.check(git._matches(repo, local, "refs/tags/r00", journey.merged, journey.content), "W09", "cloned_tag")
     source = "refs/remotes/origin/"+journey.values["branch"]
     c.check(git._matches(repo, local, source, journey.topic, journey.content)
             and git._matches(repo, local, "HEAD", journey.merged, journey.content)

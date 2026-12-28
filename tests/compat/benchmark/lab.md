@@ -75,3 +75,19 @@ integration are pending. The host supplies network isolation. The offline tests 
 and the child process, including two distinct launches, a failed B with C observed, a mid-create
 interrupt, a changed container label and an altered report. A live two-run interruption test
 remains necessary before using this driver for release decisions.
+
+### Diagnose a blocked preflight
+
+Free space and the shortfall for each checked location are bytes. Memory and
+scratch deficits are recorded independently even if the first one stops the
+port probe. A missing measurement is unknown. A zero shortfall means only
+that the checked minimum was available at that instant.
+
+`image_id` is set only when the local image matches the pinned ID.
+`docker_image_probe` and `docker_info_probe` identify failed Docker commands.
+`docker_storage_permission` means the runner cannot obtain space statistics
+for the Docker data root. `docker_storage_unavailable` means the location
+could not otherwise be measured. Neither permits startup. These results omit
+the storage path and raw command output. `ruby_json_schemer_probe` means
+the Ruby client could not load the exact validator inside the isolated
+environment. A successful `ruby --version` does not test the gem.

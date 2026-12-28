@@ -261,6 +261,49 @@ class Preflight(unittest.TestCase):
     def setUp(self):
         self.probe = self.enterContext(patch.object(driver, "probe"))
 
+    def test_private_docker_root_does_not_hide_verified_image(self):
+        facts = {}
+        self.probe.side_effect = [lab.DIGEST, "/private-storage"]
+        with patch.object(Path, "is_socket", return_value=True), patch.object(
+                driver.shutil, "disk_usage", side_effect=PermissionError("private-storage")):
+            self.assertEqual(driver.check_engine({}, facts), "docker_storage_permission")
+        self.assertEqual(facts["image_id"], lab.DIGEST)
+        self.assertNotIn("free_docker", facts)
+        self.assertNotIn("private-storage", str(facts))
+
+    def test_missing_storage_and_engine_failure_never_attest_space(self):
+        with patch.object(Path, "is_socket", return_value=True):
+            self.probe.side_effect = [lab.DIGEST, "/missing"]
+            with patch.object(driver.shutil, "disk_usage", side_effect=FileNotFoundError):
+                self.assertEqual(driver.check_engine({}, {}), "docker_storage_unavailable")
+            facts = {}
+            self.probe.side_effect = subprocess.CalledProcessError(1, ["docker"])
+            self.assertEqual(driver.check_engine({}, facts), "docker_image_probe")
+            self.assertNotIn("image_id", facts)
+
+    def test_gem_probe_failure_does_not_leak_client_output(self):
+        self.probe.side_effect = ["client 1.2"] * 6 + [
+            subprocess.CalledProcessError(1, ["ruby"], stderr=b"private-client-path")]
+        facts = {}
+        with patch.object(driver.shutil, "which", return_value="/tool"), patch.object(
+                driver.platform, "machine", return_value="x86_64"), patch.object(
+                os, "geteuid", return_value=1000), patch.object(driver.sys, "platform", "linux"), patch.object(
+                driver.sys, "version_info", (3, 12)):
+            self.assertEqual(driver.check_runtime({"PATH": "/bin"}, facts), "ruby_json_schemer_probe")
+        self.assertNotIn("json_schemer", facts["clients"])
+        self.assertNotIn("private-client-path", str(facts))
+
+    def test_separate_shortfalls_are_visible_without_opening_ports(self):
+        facts = {}
+        def source(path):
+            return "MemAvailable: 1 kB" if path.name == "meminfo" else "max"
+        with patch.object(Path, "read_text", source), patch.object(driver.shutil, "disk_usage",
+                return_value=SimpleNamespace(free=12)), patch.object(
+                driver.socket, "socket", side_effect=AssertionError):
+            self.assertEqual(driver.check_capacity({"TMPDIR": "/tmp"}, facts), "memory")
+        self.assertEqual(facts["memory_shortfall"], driver.MIN_MEMORY - 1024)
+        self.assertEqual(facts["scratch_shortfall"], driver.MIN_DISK - 12)
+
     def test_digest_mismatch_and_low_docker_space(self):
         with patch.object(Path, "is_socket", return_value=True):
             self.probe.return_value = "sha256:" + CID

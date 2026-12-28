@@ -100,7 +100,10 @@ def check_runtime(env, facts):
         if not match:
             return "version_" + tool
         versions[tool] = match[0]
-    probe(env, "ruby", "-e", "gem 'json_schemer', '= 2.4.0'; require 'json_schemer'")
+    try:
+        probe(env, "ruby", "-e", "gem 'json_schemer', '= 2.4.0'; require 'json_schemer'")
+    except (OSError, subprocess.SubprocessError):
+        return "ruby_json_schemer_probe"
     versions["json_schemer"] = "2.4.0"
     return None
 
@@ -114,6 +117,8 @@ def check_capacity(env, facts):
             available = min(available, int(limit) - int((cgroup / "memory.current").read_text()))
     facts["available_memory"] = available
     facts["free_scratch"] = shutil.disk_usage(env["TMPDIR"]).free
+    facts["memory_shortfall"] = max(0, MIN_MEMORY - available)
+    facts["scratch_shortfall"] = max(0, MIN_DISK - facts["free_scratch"])
     if available < MIN_MEMORY:
         return "memory"
     if facts["free_scratch"] < MIN_DISK:
@@ -128,13 +133,26 @@ def check_capacity(env, facts):
 def check_engine(env, facts):
     if not SOCKET.is_socket():
         return "docker_socket"
-    image = probe(env, "docker", "image", "inspect", "--format", "{{.Id}}", lab.IMAGE)
+    try:
+        image = probe(env, "docker", "image", "inspect", "--format", "{{.Id}}", lab.IMAGE)
+    except (OSError, subprocess.SubprocessError):
+        return "docker_image_probe"
     if image != lab.DIGEST:
         return "ce_image"
-    root = probe(env, "docker", "info", "--format", "{{.DockerRootDir}}")
+    facts["image_id"] = lab.DIGEST
+    try:
+        root = probe(env, "docker", "info", "--format", "{{.DockerRootDir}}")
+    except (OSError, subprocess.SubprocessError):
+        return "docker_info_probe"
     if not Path(root).is_absolute():
         return "docker_storage"
-    facts["free_docker"] = shutil.disk_usage(root).free
+    try:
+        facts["free_docker"] = shutil.disk_usage(root).free
+    except PermissionError:
+        return "docker_storage_permission"
+    except OSError:
+        return "docker_storage_unavailable"
+    facts["docker_shortfall"] = max(0, MIN_DISK - facts["free_docker"])
     if facts["free_docker"] < MIN_DISK:
         return "docker_space"
     return None
