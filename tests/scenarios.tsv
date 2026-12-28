@@ -36,6 +36,8 @@ compat.benchmark.test_graphql_inventory	tests/compat/benchmark/test_graphql_inve
 compat.benchmark.journey_graphql	tests/compat/benchmark/journey_graphql.py	helper	0	benchmark-graphql	fixture	python	compat.benchmark.journey_graphql_local	-
 compat.benchmark.journey_graphql_local	tests/compat/benchmark/journey_graphql_local.py	manual	1	benchmark-graphql	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_journey_graphql	tests/compat/benchmark/test_journey_graphql.py	pr	14	benchmark-graphql	fixture	python	-	-
+compat.benchmark.journey_compare	tests/compat/benchmark/journey_compare.py	manual	1	benchmark-graphql	temp	local,ce-source,git,postgres,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
+compat.benchmark.test_journey_compare	tests/compat/benchmark/test_journey_compare.py	pr	15	benchmark-graphql	fixture	python	-	-
 compat.benchmark.scoring	tests/compat/benchmark/scoring.py	helper	0	benchmark-scoring	fixture	python	compat.benchmark.test_scoring	-
 compat.benchmark.rspec	tests/compat/benchmark/rspec.py	manual	1	benchmark-rspec	files	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
 compat.benchmark.rspec_users	tests/compat/benchmark/rspec_users.py	helper	0	benchmark-rspec	fixture	python	compat.benchmark.rspec	-
