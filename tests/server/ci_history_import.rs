@@ -1031,6 +1031,84 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             .arg(variable_file.path());
         command
     };
+    // Export independent identities without joining children back to the nested snapshot.
+    let inventory = root.join("ci-inventory.json");
+    let export_inventory = |change: &str| {
+        let setup = format!(
+            "CREATE TEMP TABLE projects AS SELECT 93 AS id;
+             CREATE TEMP TABLE p_ci_pipelines(project_id int,partition_id int,id int,iid int,sha text);
+             INSERT INTO p_ci_pipelines VALUES (93,100,10,20,'{sha}'),(93,100,11,21,'{sha}');
+             CREATE TEMP TABLE p_ci_builds(project_id int,partition_id int,commit_id int,id int,type text);
+             INSERT INTO p_ci_builds VALUES (93,100,10,18,'Ci::Bridge'),(93,100,11,19,'Ci::Build');
+             CREATE TEMP TABLE p_ci_job_artifacts(project_id int,partition_id int,job_id int,id int,file_type int);
+             INSERT INTO p_ci_job_artifacts VALUES (93,100,19,40,3),(93,100,19,41,4),(94,100,19,42,1);
+             {change} SET default_transaction_read_only=on;"
+        );
+        let data = checked(Command::new("psql").args([
+            "-XAtqw",
+            "-d",
+            db.dsn.as_str(),
+            "-v",
+            "project_id=93",
+            "-c",
+            &setup,
+            "-f",
+            "scripts/export-ci-inventory.sql",
+        ]));
+        assert!(fs::write(&inventory, data).is_ok());
+    };
+    let strict = || {
+        let mut command = import_variables();
+        command.arg("--project-inventory").arg(&inventory);
+        command
+    };
+    let unchanged = before_import();
+    export_inventory("");
+    write_variables(&json!([snapshot[0]]));
+    assert_eq!(
+        preview(&mut strict(), false)["blockers"]["missing_variable_snapshot"],
+        1
+    );
+    refused(&mut strict());
+    let mut explicit_empty = snapshot.clone();
+    explicit_empty[1]["variables"] = json!([]);
+    write_variables(&explicit_empty);
+    assert_eq!(
+        preview(&mut strict(), true)["counts"]["variable_snapshots"],
+        2
+    );
+    for (change, reason) in [
+        (
+            "UPDATE p_ci_pipelines SET id=12 WHERE id=11;",
+            "pipeline_inventory_mismatch",
+        ),
+        (
+            "UPDATE p_ci_builds SET commit_id=10 WHERE id=19;",
+            "build_inventory_mismatch",
+        ),
+        (
+            "UPDATE p_ci_builds SET partition_id=101 WHERE id=18;",
+            "bridge_inventory_mismatch",
+        ),
+        (
+            "UPDATE p_ci_job_artifacts SET job_id=18 WHERE id=40;",
+            "artifact_inventory_mismatch",
+        ),
+        (
+            "INSERT INTO p_ci_job_artifacts VALUES (93,101,99,44,2);",
+            "artifact_inventory_mismatch",
+        ),
+    ] {
+        export_inventory(change);
+        assert_eq!(preview(&mut strict(), false)["blockers"][reason], 1);
+        refused(&mut strict());
+    }
+    assert!(fs::write(&inventory, b"{}").is_ok());
+    assert_eq!(
+        preview(&mut strict(), false)["blockers"]["invalid_project_inventory"],
+        1
+    );
+    assert_eq!(before_import(), unchanged);
     // Project variable flags must never be silently discarded on a pipeline snapshot.
     for flag in ["masked", "protected"] {
         let mut invalid = snapshot.clone();

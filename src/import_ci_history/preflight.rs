@@ -1,6 +1,7 @@
 //! Classify the whole snapshot before reserving IDs or loading encryption keys
 //! for writes. Only numeric identities and fixed reason codes leave this module.
 
+mod inventory;
 mod retention;
 
 use super::*;
@@ -1049,6 +1050,9 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
     check.retention(&mut batch);
     if let Some(path) = &options.variables_snapshot {
         check.variables(path, &mut batch);
+    }
+    if let Some(path) = &options.project_inventory {
+        check.project_inventory(path, options.target.source_project, &batch);
     }
     batch.skipped_metadata = check
         .counts
