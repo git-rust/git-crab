@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 
+import ledger
+
 ROOT = Path(__file__).resolve().parents[3]
 SWAP = ROOT / "tests/compat/db_swap"
 sys.path.insert(0, str(SWAP))
@@ -178,7 +180,7 @@ def journal_status(out):
     """Stop evidence needs the exact creator ID and the rechecked Docker identity."""
     path = out / "journal.jsonl"
     try:
-        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows = [ledger.decode(line) for line in path.read_bytes().splitlines()]
         cid = (out / "journal.jsonl.cid").read_text().strip()
         events = [row["event"] for row in rows]
         if (events in (["allocation", "owned", "ready", "stopped"], ["allocation", "owned", "stopped"])
@@ -221,19 +223,25 @@ def supervise(command, env, timeout):
 
 def evidence(args, scratch):
     out = args.out / "db_swap"
-    raw = json.loads((out / "results.json").read_text())
+    raw = ledger.decode((out / "results.json").read_bytes())
     if (raw["gitcrab"] != args.candidate or raw["binary_sha256"] != args.binary_sha256
             or raw["ce"] != lab.PIN or raw["version"] != "19.6.2" or raw["image"] != lab.IMAGE
             or raw["source_dirty"] is not False or raw["schemas"] != "CE 19.6.2 + projections"
             or raw["expected"] != plan(args.samples)["cases"]):
         raise ValueError("unmatched evidence")
     result = compare.report(raw, scratch / "recheck")
-    if (result != json.loads((out / "diff.json").read_text())
+    # Python equality treats True, 1 and 1.0 as interchangeable inside dictionaries.
+    saved = ledger.decode((out / "diff.json").read_bytes())
+    if (ledger.encode(result) != ledger.encode(saved)
             or digest(out / "compat_report.md") != digest(scratch / "recheck/compat_report.md")):
         raise ValueError("report mismatch")
-    if result["passed"] and any(run["metrics"].get("samples") != args.samples
-                                or not run["upstream_checks"] for run in result["runs"].values()):
-        raise ValueError("missing samples or upstream coverage")
+    if result["passed"]:
+        for run in result["runs"].values():
+            metrics = run["metrics"]
+            if (type(metrics.get("samples")) is not int or metrics["samples"] != args.samples
+                    or type(metrics.get("failures")) is not int or metrics["failures"] != 0
+                    or not run["upstream_checks"]):
+                raise ValueError("invalid samples or missing upstream coverage")
     legs = {name: dict(startup=run["startup"], errors=len(run["errors"]), counts=run["counts"])
             for name, run in result["runs"].items()}
     return legs, result["passed"]
