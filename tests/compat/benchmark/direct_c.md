@@ -22,6 +22,11 @@ SQLSTATE codes, counts and version identifiers. It omits arbitrary logs, payload
 
 1. Check the Rust seed and the UUID, SQLx, PostgreSQL and Git copy witness for the C
    receiver. Missing or wrong-origin evidence blocks every planned replay selector.
+   The current producer records `target=rust` on the seed and `target=C` on the
+   receiver. A contradictory label or one missing member of that pair prevents
+   attribution, even with passing probes and HTTP 200. Older archives without
+   either label remain diagnostic with `explicit_targets=false`. Labels describe
+   the intended handoff and cannot prove which database the service reached.
 2. The [ActiveRecord probes](../db_swap/exchange.py) run **before** the Rails restart.
    Both exact completion markers are required. The read probes `projects.path`. The write
    updates an existing issue, reloads it and rolls the update back. A successful write probe

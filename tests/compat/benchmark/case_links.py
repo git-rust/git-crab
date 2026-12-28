@@ -164,7 +164,7 @@ def admin_profile(data, calls):
 
 
 def wiki_profile(data, calls):
-    ledger.require(data["implementation_sha256"] == adapters.WIKI_SHA, "unknown wiki client")
+    ledger.require(data["implementation_sha256"] in adapters.WIKI_DRIVERS, "unknown wiki client")
     roles = {"anonymous_get": "anonymous", "private_outsider_get": "outsider", "reporter_post": "reporter"}
     phases = ("initial", "revised", "restart")
     expected = {(key, phase) for key in roles for phase in phases}

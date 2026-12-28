@@ -204,15 +204,17 @@ def extract(raw, receipt, candidate):
         for name, needed in MINIMUM.items():
             n = witness[name]
             counts[name] = "below_seed" if n < needed else "extra" if n > needed else "expected"
-    gate = next((name for name in ("rust_seed_workload", "copy", "read_probe", "write_probe",
-                                   "probe_pair", "rails_ready")
+    gate = next((name for name in ("seed_identity", "rust_seed_workload", "copy", "receiver_identity",
+                                   "read_probe", "write_probe", "probe_pair", "rails_ready")
                  if not base["stages"][name]), None)
-    if gate not in ("rust_seed_workload", "copy") and "below_seed" in counts.values():
+    if (gate not in ("seed_identity", "rust_seed_workload", "copy", "receiver_identity")
+            and "below_seed" in counts.values()):
         gate = "copy_count_shortfall"
     result = {}
     for obj in OBJECTS:
-        source = assess(seed, obj, False)
-        reason = "invalid_seed_projection" if source["state"] != "observed" else gate
+        source = (assess(seed, obj, False) if base["stages"]["seed_identity"]
+                  else dict(state="blocked", reason="seed_identity"))
+        reason = gate if gate == "seed_identity" or source["state"] == "observed" else "invalid_seed_projection"
         if not reason and obj in DISCUSSIONS and result[DISCUSSIONS[obj]]["receiver"]["state"] != "observed":
             reason = "unverified_parent"
         replay = (dict(state="blocked", reason=reason) if reason
@@ -223,6 +225,7 @@ def extract(raw, receipt, candidate):
                 and set(counts.values()) == {"expected"})
     return dict(version=1, kind="phase_c_objects", source=base["gitcrab"], ce=base["ce"], receipt=receipt,
                 binary_sha256=base["binary_sha256"], pinned_image=base["pinned_image"],
+                explicit_targets=base["explicit_targets"],
                 input_gate=base["first_failed_requirement"], receiver_gate=gate, copy_counts=counts,
                 read_probe=base["read_probe"], write_probe=base["write_probe"],
                 diagnostics=base["diagnostics"], replay_selectors=base["counts"],

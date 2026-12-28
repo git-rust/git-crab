@@ -6,7 +6,10 @@ import ledger
 import users
 
 
-WIKI_SHA = "971a0f7d49ee2962d87f0e9f681df5fe44c20c11422321fecd7cb2106bee907d"
+# d68f1347 changed the link rendering oracle, preserving the three denial probes.
+WIKI_SHA = "c44f48531a06572a781d9145163bb89e35dcc108db688831a0576fe7e9cb2616"
+PREVIOUS_WIKI_SHA = "971a0f7d49ee2962d87f0e9f681df5fe44c20c11422321fecd7cb2106bee907d"
+WIKI_DRIVERS = (WIKI_SHA, PREVIOUS_WIKI_SHA)
 WIKI = {
     "GET /projects/:id/wikis": (),
     "POST /projects/:id/wikis": ("reporter_post",),
@@ -82,7 +85,7 @@ def wiki(data):
     declared = set()
     steps = []
     non_rest = 0
-    known = data.get("implementation_sha256") == WIKI_SHA
+    known = data.get("implementation_sha256") in WIKI_DRIVERS
     for key in sorted(unique(data["selectors"])):
         if key == "git-http .wiki.git":
             non_rest += 1

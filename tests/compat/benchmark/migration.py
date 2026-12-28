@@ -307,7 +307,7 @@ def interrupt_each(env, binary, manifest):
 
 
 def execute(env, binary, ids, manifest):
-    cli(env, binary, "create-user", "bob")
+    actor = cli(env, binary, "create-user", "bob").decode().strip()
     before = state(env)
     plan(env, binary, manifest)
     snapshot.require(state(env) == before and not (manifest.parent/"repos").exists(), "plan changed target")
@@ -323,6 +323,7 @@ def execute(env, binary, ids, manifest):
     for action in ("retry", "verify"):
         report(env, binary, manifest, action, ["resumed"]*len(STEPS), verify=action == "verify")
         snapshot.require(reconcile(env, ids) == baseline and state(env) == stable, "unstable replay")
+    return actor
 
 
 def verify_binary(binary, expected):
@@ -330,7 +331,7 @@ def verify_binary(binary, expected):
         snapshot.require(hashlib.file_digest(stream, "sha256").hexdigest() == expected, "wrong executable")
 
 
-def run(binary, digest, native):
+def run(binary, digest, native, *, after_import=None):
     verify_binary(binary, digest)
     with tempfile.TemporaryDirectory(prefix="d06-") as directory:
         home = Path(directory)
@@ -347,13 +348,15 @@ def run(binary, digest, native):
                 env["DATABASE_URL"] = ("postgresql://lab_admin@localhost/postgres?host="
                                        + quote(pg["PGHOST"], safe="")+"&sslmode=disable")
                 try:
-                    execute(env, binary, ids, manifest)
+                    actor = execute(env, binary, ids, manifest)
                     result.update(database=snapshot.sql(env, "SHOW server_version_num").strip().decode(),
                                   interrupted=STEPS, resumed=len(STEPS), verify_only=True, dry_run_unchanged=True,
                                   changed_manifest_refused=True, repeated_target_unchanged=True, paths=PATHS,
                                   issues=[dict(project=e["project"], iid=e["iid"], source=e["source"],
                                                note=e["note"], system_note="unsupported") for e in EXPECTED],
                                   git=ids, fork_mr_label_verified=True)
+                    if after_import is not None:
+                        result["allocation"] = after_import(env, binary, ids, actor)
                 finally:
                     snapshot.sql(env, "CHECKPOINT")
     verify_binary(binary, digest)
