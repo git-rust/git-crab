@@ -215,6 +215,7 @@ compat.benchmark.planning_local	tests/compat/benchmark/planning_local.py	manual	
 compat.benchmark.test_planning	tests/compat/benchmark/test_planning.py	pr	20	benchmark-planning	fixture	python	-	-
 compat.benchmark.projects	tests/compat/benchmark/projects.py	helper	0	benchmark-projects	fixture	python	compat.benchmark.projects_local	-
 compat.benchmark.projects_access	tests/compat/benchmark/projects_access.py	helper	0	benchmark-projects	fixture	python	compat.benchmark.projects_local	-
+compat.benchmark.projects_shares	tests/compat/benchmark/projects_shares.py	helper	0	benchmark-projects	fixture	python	compat.benchmark.projects_local	-
 compat.benchmark.projects_local	tests/compat/benchmark/projects_local.py	manual	1	benchmark-projects	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.pipelines	tests/compat/benchmark/pipelines.py	helper	0	benchmark-pipelines	fixture	python	compat.benchmark.pipelines_local	-
 compat.benchmark.pipelines_contract	tests/compat/benchmark/pipelines_contract.py	helper	0	benchmark-pipelines	fixture	python	compat.benchmark.pipelines_local	-
@@ -226,6 +227,7 @@ compat.benchmark.runner_local	tests/compat/benchmark/runner_local.py	manual	1	be
 compat.benchmark.test_runner_protocol	tests/compat/benchmark/test_runner_protocol.py	pr	13	benchmark-runner-protocol	fixture	python	-	-
 compat.benchmark.test_projects	tests/compat/benchmark/test_projects.py	pr	21	benchmark-projects	fixture	python	-	-
 compat.benchmark.test_projects_access	tests/compat/benchmark/test_projects_access.py	pr	10	benchmark-projects	fixture	python	-	-
+compat.benchmark.test_projects_shares	tests/compat/benchmark/test_projects_shares.py	pr	10	benchmark-projects	fixture	python	-	-
 compat.benchmark.rename	tests/compat/benchmark/rename.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
 compat.benchmark.rename_clients	tests/compat/benchmark/rename_clients.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
 compat.benchmark.rename_data	tests/compat/benchmark/rename_data.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-

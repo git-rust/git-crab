@@ -32,7 +32,25 @@ ACCESS_ROUTES = {
     for kind in ("groups", "projects")
     for method, suffix in (("GET", ""), ("POST", ""), ("PUT", "/:user_id/approve"), ("DELETE", "/:user_id"))
 }
+SHARE_RECIPIENT = "w02-share-recipient"
+SHARE_LISTS = {
+    "GET /groups/:id/invited_groups",
+    "GET /groups/:id/groups/shared",
+    "GET /groups/:id/projects/shared",
+    "GET /projects/:id/invited_groups",
+    "GET /projects/:id/groups",
+    "GET /projects/:id/share_locations",
+}
+SHARE_ROUTES = {
+    *SHARE_LISTS,
+    "POST /groups/:id/share",
+    "DELETE /groups/:id/share/:group_id",
+    "POST /projects/:id/share",
+    "DELETE /projects/:id/share/:group_id",
+    "DELETE /groups/:id/shared_projects/:project_id",
+}
 ROUTES = {
+    *SHARE_ROUTES,
     *ACCESS_ROUTES,
     *MEMBER_ROUTES,
     GROUP,
@@ -127,7 +145,17 @@ def target(route, key=None, uid=None):
     if ":user_id" in url:
         ledger.require(identifier(uid), "bad user")
         url = url.replace(":user_id", str(uid))
-    if route in FILTERS:
+    if route in SHARE_ROUTES and route.startswith("DELETE "):
+        ledger.require(identifier(key) and identifier(uid), "missing share endpoint")
+        url = url.replace(":group_id", str(uid)).replace(":project_id", str(uid))
+    if route in SHARE_LISTS:
+        params = dict(page=1, per_page=1)
+        if route in ("GET /projects/:id/share_locations", "GET /projects/:id/groups"):
+            params["search"] = SHARE_RECIPIENT
+        if route == "GET /projects/:id/groups":
+            params["with_shared"] = "true"
+        url += "?" + urlencode(params)
+    elif route in FILTERS:
         ledger.require(identifier(uid), "bad user filter")
         url += "?" + urlencode({"user_ids[]": uid, "page": 1, "per_page": 1})
     elif route in ACCESS_ROUTES and route.startswith("GET "):
@@ -240,7 +268,7 @@ class Journey:
             actual = body.get("access_level") if isinstance(body, dict) else None
             row.update(expected_level=fields["access_level"],
                        actual_level=actual if type(actual) is int and 0 <= actual <= 50 else None)
-        if route in ACCESS_ROUTES and isinstance(fields, list):
+        if (route in ACCESS_ROUTES or route in SHARE_LISTS) and isinstance(fields, list):
             row.update(length=len(body) if isinstance(body, list) else None, expected_length=len(fields))
         if route in FILTERS:
             total = answer["headers"].get("x-total")

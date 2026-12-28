@@ -136,3 +136,34 @@ For example, GET returning an empty list and an unknown endpoint returning
 is a difference and dependent decisions stay blocked. A clean queue still
 allows an independent second applicant. Calling a route only establishes
 that a request was sent. The probe grants no paired or swap credit.
+
+## Optional sharing
+
+Use `--shares` for direct membership and sharing. Combine it with
+`--access-requests` for all three optional paths. Use a fresh output path.
+Exercise the extra offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_projects_shares`.
+
+The owner creates an independent private group and grants the synthetic
+`maintainer` account level 40 in that recipient group. A level 30 link with
+a fixed synthetic expiration grants indirect Developer access to each
+source in turn. The owner checks both the invited and receiving listings,
+duplicate conflicts, the direct and effective member APIs, and project
+group search. The recipient member separately attempts to read each
+private source.
+
+The driver removes the root group link, then shares and unshares the
+nested project from each side. The receiving owner is the separate
+synthetic `outsider` actor. The probe requires level 50 in the recipient
+and effective level 30 in the source before that actor can unlink it. A separate link to the private personal project remains
+active. Fresh reads on both processes must show this one shared project,
+no group or nested project access and unchanged level 40 in the recipient.
+DELETE is restricted to the synthetic links. All objects disappear with
+the disposable cluster.
+
+The `shares` subtotal includes dependent checks marked blocked on failed
+setup. Thirty-one source anchors cover linked access, share and invitation
+responses, pagination, projection of shared groups and link removal.
+An observed status and a successful exchange are separate counts. No
+jobs run. Runtime expiry, live CE, throughput
+and both swap directions remain untested here.
