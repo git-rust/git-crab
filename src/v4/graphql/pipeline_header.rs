@@ -286,7 +286,9 @@ pub(super) struct Header {
 
 pub(super) async fn load(db: &mut PgConnection, id: i64) -> Result<Header> {
     sqlx::query_as("SELECT c.created_at,c.updated_at,c.config_error,c.merge_request_ref,u.api_id user_id,u.username,
-            coalesce(u.display_name,u.username) display_name,s.emoji,s.message,s.availability,j.total_jobs,j.started_at,j.finished_at,
+            coalesce(u.display_name,u.username) display_name,s.emoji,s.message,s.availability,j.total_jobs,
+            CASE WHEN c.history_finished_at IS NOT NULL THEN c.history_started_at ELSE j.started_at END started_at,
+            coalesce(c.history_finished_at,j.finished_at) finished_at,
             (SELECT sum(extract(epoch FROM upper(period)-lower(period)))::double precision FROM unnest(j.periods) period) duration,
             coalesce(j.stuck,false) stuck, j.has_manual_actions,j.has_scheduled_actions,j.failed_jobs_count,
             (SELECT '/'||p.owner||'/'||p.name||'/-/pipelines/'||up.id FROM ci_jobs parent

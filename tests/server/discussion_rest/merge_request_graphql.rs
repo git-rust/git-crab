@@ -292,6 +292,123 @@ fn denied(api: Api<'_>, query: &str, input: Value) {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn create_note_inherits_the_diff_position_of_a_resolved_discussion() {
+    const REPLY: &str = "mutation($input: CreateNoteInput!) {
+        createNote(input: $input) {
+            errors
+            note { id resolved discussion { id } position { oldPath newPath oldLine newLine } }
+        }
+    }";
+    super::with_project_db(|api, peer, project, db| {
+        let mr = merge_request(api, project, "");
+        let details = api.get(&mr);
+        let iid = details["iid"].to_string();
+        let refs = &details["diff_refs"];
+        let position = json!({
+            "position_type":"text", "old_path":"guide", "new_path":"guide",
+            "base_sha":refs["base_sha"], "start_sha":refs["start_sha"],
+            "head_sha":refs["head_sha"], "new_line":1
+        });
+        let path = format!("{mr}/discussions");
+        let root = crate::wait_for(8, "the repository to accept a line note", || {
+            let input = json!({"body":"Review","position":position});
+            let (status, body) = api.send("POST", &path, Some(input));
+            if status == 409 && body.contains("Repository is busy") {
+                return None;
+            }
+            assert_eq!(status, 201);
+            Some(serde_json::from_str::<Value>(&body).unwrap())
+        });
+        let thread = format!("{path}/{}", root["id"].as_str().unwrap());
+        let resolved = api.put(&thread, json!({"resolved":true}));
+        let item = query_notes(api, &iid, json!({"first":10}));
+        let first = &item["notes"]["nodes"][0];
+        assert_eq!(
+            first["position"],
+            json!({"oldPath":"guide","newPath":"guide","oldLine":null,"newLine":1})
+        );
+        let input = json!({
+            "noteableId":item["id"], "discussionId":first["discussion"]["id"], "body":"Reply"
+        });
+        // Subscribe after creating the root. Hold deliveries inside this disposable
+        // database so the worker cannot contact a receiver or race the assertions.
+        let sql = |statement: &str| {
+            crate::checked(std::process::Command::new("psql").args([
+                "-XAtq",
+                "-v",
+                "ON_ERROR_STOP=1",
+                db.dsn.as_str(),
+                "-c",
+                statement,
+            ]))
+        };
+        sql(
+            "CREATE FUNCTION hold_note_event() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN NEW.available_at := 'infinity'; RETURN NEW; END $$;
+             CREATE TRIGGER hold_note_event BEFORE INSERT ON pipeline_webhook_deliveries
+             FOR EACH ROW EXECUTE FUNCTION hold_note_event();
+             INSERT INTO project_webhooks(project_id,url,pipeline_events,
+                                          enable_ssl_verification,extra_events)
+             SELECT id,'http://127.0.0.1:1/hooks',false,true,ARRAY['note'] FROM projects
+             WHERE name='thread-fixture'",
+        );
+        denied(peer, REPLY, input.clone());
+        let notes = format!("{thread}/notes");
+        peer.expect("POST", &notes, Some(json!({"body":"Reply"})), 404);
+        assert_eq!(crate::webhook_queue::queue_state(db), "0|0");
+        let peer_id = peer.get("/api/v4/user")["id"].clone();
+        assert_eq!(api.get(&thread), resolved);
+        api.post(
+            &format!("{project}/members"),
+            json!({"user_id":peer_id,"access_level":30}),
+        );
+        let result = data(peer, REPLY, json!({"input":input}));
+        assert_eq!(result["createNote"]["errors"], json!([]));
+        let reply = &result["createNote"]["note"];
+        assert_eq!(reply["discussion"]["id"], first["discussion"]["id"]);
+        assert_eq!(reply["resolved"], true);
+        assert_eq!(reply["position"], first["position"]);
+        let saved = api.get(&notes);
+        assert_eq!(saved.as_array().unwrap().len(), 2);
+        assert_eq!(saved[0], resolved["notes"][0]);
+        assert_eq!(saved[1]["type"], "DiffNote");
+        assert_eq!(saved[1]["position"], position);
+        assert_eq!(reply["id"], format!("gid://gitlab/Note/{}", saved[1]["id"]));
+        let current = query_notes(peer, &iid, json!({"first":10}));
+        assert_eq!(current["notes"]["nodes"][1]["position"], first["position"]);
+
+        assert_eq!(crate::webhook_queue::queue_state(db), "1|0");
+        let rest = peer.post(&notes, json!({"body":"REST reply"}));
+        assert_ne!(saved[1]["id"], rest["id"]);
+        assert_eq!(crate::webhook_queue::queue_state(db), "2|0");
+        let rows = sql("SELECT jsonb_agg(payload->'object_attributes' ORDER BY id)
+             FROM pipeline_webhook_deliveries WHERE event_type='note'
+             AND available_at='infinity' AND attempts=0");
+        let events: Vec<Value> = serde_json::from_slice(&rows).unwrap();
+        let mut expected = position.clone();
+        expected["old_line"] = Value::Null;
+        expected["line_range"] = Value::Null;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["note"], "Reply");
+        assert_eq!(events[1]["note"], "REST reply");
+        for (event, note) in events.iter().zip([&saved[1], &rest]) {
+            assert_eq!(event["action"], "create");
+            assert_eq!(event["type"], "DiffNote");
+            assert_eq!(event["noteable_type"], "MergeRequest");
+            assert_eq!(event["noteable_id"], details["id"]);
+            assert_eq!(event["note"], note["body"]);
+            assert_eq!(event["discussion_id"], root["id"]);
+            assert_eq!(event["id"], note["id"]);
+            assert_eq!(event["author_id"], note["author"]["id"]);
+            assert_eq!(event["author_id"], peer_id);
+            assert_eq!(event["position"], expected);
+            assert_eq!(event["original_position"], expected);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn create_note_uses_the_returned_merge_request_id_and_persists_in_rest() {
     with_project(|api, other, project| {
         let mr = merge_request(api, project, "");

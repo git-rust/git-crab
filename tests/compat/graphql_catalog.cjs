@@ -7,6 +7,8 @@ const { dirname, join, posix, resolve } = require('node:path');
 const { parseArgs, isDeepStrictEqual } = require('node:util');
 
 const PIN = '1d622aeef067af01274e9569ac3760c8c15c7e1d';
+// SHA-256 of JSON.stringify(graphql_operations) from tools/e8/contract-ids.sh.
+const OPERATION_IDS_SHA256 = 'dc6d574df0dd048163ffa4b4e4a75f690cce75a69e0a8f12da6477538875217d';
 const FRONTEND = 'app/assets/javascripts';
 const SHARED = 'app/graphql/queries';
 const SCHEMA = 'public/-/graphql/introspection_result.json';
@@ -418,10 +420,16 @@ function compareResponses(docs, ce, forge, run, candidate, { collectFailures = f
 // Runtime introspection is a fresh observation, independent of the byte-pinned
 // archived controls. Validate every selected document against both schemas.
 function pairedSchemas(gql, docs, ce, forge) {
-  const identities = require('../fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json').graphql_roots;
+  const { graphql_roots: identities, graphql_operations: catalog } =
+    require('../fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json');
   const { browser } = require('../fixtures/ce-19.6.2/ce-graphql-19.6.2.json');
   const expected = [...browser.observed_operations, SIDEBAR].map((row) => row.name);
   if (!isDeepStrictEqual(docs.map((row) => row.name), expected)) throw new Error('Incomplete browser bundle');
+  const selected = new Set(expected);
+  if (!Array.isArray(catalog) || digest(JSON.stringify(catalog)) !== OPERATION_IDS_SHA256
+    || selected.size !== expected.length || expected.some((name) => !catalog.includes(name))) {
+    throw new Error('Unexpected pinned GraphQL operation inventory');
+  }
   const diff = rootDiff(ce, forge);
   const names = Object.keys(diff.rows).filter((key) => diff.rows[key].ce).sort();
   if (!isDeepStrictEqual(names, identities)) throw new Error('Unexpected live CE root inventory');
@@ -447,6 +455,7 @@ function pairedSchemas(gql, docs, ce, forge) {
     return result;
   });
   return { upstream: PIN, bundle_sha256: digest(JSON.stringify(docs) + '\n'),
+    unselected_operations: catalog.filter((name) => !selected.has(name)),
     roots: diff, operations, documents_validated: { ce: operations.length, forge: operations.length },
     requests_executed: 0 };
 }

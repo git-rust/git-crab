@@ -24,6 +24,7 @@ def run():
 class Comparison(unittest.TestCase):
     def setUp(self):
         self.runs = {key: run() for key in ("ce", "rust", "B", "C")}
+        self.runs["C"]["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
         self.data = {"runs": self.runs, "gitcrab": "sample", "ce": "reference", "version": "19.6.2"}
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -241,6 +242,23 @@ class Comparison(unittest.TestCase):
     def test_seed_evidence_cannot_substitute_for_replay(self):
         self.runs["C"]["phase"] = "seed"
         self.assertFalse(self.evaluate()["passed"])
+
+    def test_matching_workload_requires_both_active_record_probes(self):
+        control = self.evaluate()
+        self.assertTrue(control["passed"])
+        good = self.runs["C"].pop("probes")
+        for probes in (None, {}, {"read": good["read"]}, {"write": good["write"]},
+                       {**good, "write": ["probe error"]}, {**good, "read": ["SQLSTATE 42703"]},
+                       {**good, "write": ["transaction completed", "probe error"]}):
+            with self.subTest(probes=probes):
+                if probes is not None:
+                    self.runs["C"]["probes"] = probes
+                result = self.evaluate()
+                self.assertFalse(result["passed"])
+                self.assertEqual(result["totals"], control["totals"])
+                self.assertEqual(result["runs"]["C"]["probes"], probes or {})
+                self.assertIn("ActiveRecord", self.markdown)
+                self.assertNotIn("Recorded cases passed", self.markdown)
 
     def test_failed_or_empty_sample_series_cannot_pass(self):
         for metrics in [{"samples": 1, "failures": 1}, {"samples": 0}]:
