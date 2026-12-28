@@ -93,3 +93,20 @@ cases only, even when the expected denial matches the recorded status.
   restart snapshots. These cover the recorded denials only. No observation
   is inferred for page listing or search. The old report did not record
   worktree cleanliness, which remains a limitation during review.
+
+### Include the contributor journey
+
+Supply `--journey <original-report> --journey-receipt <sha256>` on both
+commands. Reconstruct the [journey](journey_scope.md) from the original client
+report and the same independent build and inventory pins. The reviewed
+driver files must be present in Git history. Keep any browser differences
+with the original run. The supplement uses only the core REST observations
+for direct member removal and the two issue and merge request relationship
+directions. The private project contains linked and unlinked issues.
+
+The receipt and selector in each source record locate the request in the
+original journey. The one-based observation index addresses the reconstructed
+journey list. If the baseline already called a route, its focused fixture owns
+the binding. Browser probes, historical builds and repeated calls from a
+different leg cannot add votes. Replay the entire contributor scenario
+including removal and restart before evaluating these selectors.
