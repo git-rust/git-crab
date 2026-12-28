@@ -4,7 +4,7 @@ import re
 import subprocess
 from collections import Counter
 
-from owners import contract, domain
+from owners import contract, domain, source_component
 
 PIN = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 VERSION = "19.6.2"
@@ -164,24 +164,32 @@ def blobs(repo, entries):
             raise ValueError("failed to read CE sources")
 
 
+def source_suite(kind, path):
+    # A Ruby method or validation belongs to the same driver as its enclosing file.
+    area = family(path) or kind
+    if area in ("spec", "jest", "qa_file"):
+        return "T01"
+    if (
+        area == "graphql"
+        or path in (SCHEMA, "app/controllers/graphql_controller.rb")
+        or path.startswith("lib/gitlab/graphql/")
+    ):
+        return "T03"
+    if area in ("frontend", "view"):
+        return "T04"
+    if area in ("api", "api_route", "controller", "routes", "schema"):
+        return "T02"
+    return "T05"
+
+
 def source_row(kind, key, path, line):
     if kind in ("structure", "ddl", "migration", "post_migration") or path.startswith("db/"):
         owner, hint = "D02", "database"
     else:
         owner, hint = domain("source", path.split("/")[-1] if kind == "feature" else key, {})
-    suite = (
-        "T01"
-        if kind in ("spec", "jest", "qa_file")
-        else (
-            "T03"
-            if kind == "graphql" or path == SCHEMA
-            else "T04"
-            if kind in ("frontend", "view")
-            else "T02"
-            if kind in ("api", "api_route", "controller", "routes", "schema")
-            else "T05"
-        )
-    )
+        if hint == "unclassified":
+            owner, hint = source_component(path)
+    suite = source_suite(kind, path)
     row = contract("ce_" + kind, key, f"{path}#L{line}", owner, suite, hint)
     if path.rsplit("/", 1)[-1] in (".gitkeep", ".keep", ".gitignore", ".gitattributes"):
         row.update(disposition="support", routing_hint="repository_metadata", severity="P2")

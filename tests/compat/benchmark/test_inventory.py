@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import ce_sources as ce
 import inventory as inv
+import owners
 
 
 def export(entries):
@@ -55,6 +56,84 @@ class Inventory(unittest.TestCase):
         self.assertEqual(ce.family("app/services/groups/nested/transfer_service.rb"), "service")
         self.assertEqual(ce.family("spec/frontend/groups/test_spec.js"), "jest")
         self.assertEqual(ce.family("qa/qa/specs/features/api/issue_spec.rb"), "qa_file")
+
+    def test_declarations_inherit_the_driver_of_their_source(self):
+        for path, suite in (
+            ("lib/api/branches.rb", "T02"),
+            ("app/controllers/teams_controller.rb", "T02"),
+            ("app/graphql/types/base_field.rb", "T03"),
+            ("lib/gitlab/graphql/pagination/connection.rb", "T03"),
+            ("app/controllers/graphql_controller.rb", "T03"),
+            ("app/models/thing.rb", "T05"),
+        ):
+            with self.subTest(path=path):
+                data = b"class Example\n  def read!\n  end\nend"
+                with patch.object(ce, "blobs", return_value=[(path, data)]):
+                    rows = list(ce.discover(None, {path: "a" * 40}, {}, {}))
+                self.assertEqual([r["suite"] for r in rows], [suite, suite])
+                self.assertEqual(rows[1]["ce_source"], path + "#L2")
+                self.assertEqual(rows[1]["id"], path + "#read!@1")
+
+    def test_reviewed_components_resolve_only_unclassified_sources(self):
+        for path, area in (
+            ("lib/gitlab/graphql/authz/check.rb", "W01"),
+            ("lib/gitlab/graphql/loaders/batch.rb", "W11"),
+            ("lib/gitlab/checks/push_check.rb", "W03"),
+            ("lib/gitlab/config/entry/node.rb", "W07"),
+            ("lib/gitlab/slash_commands/base_command.rb", "W10"),
+            ("config/authz/permissions/storage/read.yml", "W01"),
+            ("lib/banzai/filter/clean.rb", "W06"),
+            ("lib/backup/manager.rb", "D01"),
+            ("lib/gitlab/sql/fragment.rb", "D02"),
+            ("app/assets/javascripts/content_editor/components/menu.vue", "W06"),
+        ):
+            with self.subTest(path=path):
+                row = ce.source_row(ce.family(path), path, path, 1)
+                self.assertEqual(row["domain"], area)
+                self.assertTrue(row["routing_hint"].startswith("ce_component/"))
+                self.assertEqual(inv.blockers(row), ["needs_disposition"])
+                self.assertEqual(row["required_legs"], [])
+                self.assertEqual(row["scenario_ids"], [])
+        path = "lib/gitlab/graphql/loaders/issues.rb"
+        specific = ce.source_row("library", path, path, 1)
+        self.assertEqual(specific["domain"], "W04")
+        self.assertFalse(specific["routing_hint"].startswith("ce_component/"))
+
+    def test_component_spec_mirrors_and_path_boundaries(self):
+        for path, area in (
+            ("spec/lib/backup/manager_spec.rb", "D01"),
+            ("spec/models/remote_mirror_spec.rb", "W03"),
+            ("spec/frontend/content_editor/menu_spec.js", "W06"),
+            ("spec/lib/gitlab/graphql/authorize/check_spec.rb", "W01"),
+        ):
+            with self.subTest(path=path):
+                row = ce.source_row(ce.family(path), path, path, 1)
+                self.assertEqual((row["domain"], row["suite"]), (area, "T01"))
+                self.assertEqual(inv.blockers(row), ["needs_disposition"])
+        for path in (
+            "app/lib/backup/unknown.rb",
+            "lib/backup_v2/check.rb",
+            "spec/lib/gitlab/graphqlish/authorize_spec.rb",
+            "lib/abc.rb",
+        ):
+            with self.subTest(path=path):
+                row = ce.source_row("method", path + "#backup@1", path, 1)
+                self.assertIn("unclassified", inv.blockers(row))
+
+    def test_component_roots_have_one_owner_and_allow_explicit_review(self):
+        roots = [root for group in owners.SOURCE_COMPONENTS.values() for root in group.split()]
+        self.assertEqual(len(roots), len(set(roots)))
+        for root, area in owners.SOURCE_OWNERS.items():
+            with self.subTest(root=root):
+                self.assertEqual(
+                    owners.source_component(root + "/item.rb"), (area, "ce_component/" + root)
+                )
+        path = "lib/gitlab/graphql/authorize/check.rb"
+        source = ce.source_row("library", path, path, 1)
+        reviewed = inv.review(source, {"domain": "W02"}, {})
+        self.assertEqual((reviewed["domain"], reviewed["routing_hint"]), ("W02", "reviewed"))
+        self.assertEqual(inv.blockers(reviewed), ["needs_disposition"])
+        self.assertEqual(source["domain"], "W01")
 
     def test_missing_method_and_new_path(self):
         path = "app/models/project.rb"

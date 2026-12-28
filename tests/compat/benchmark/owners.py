@@ -212,6 +212,75 @@ REVIEWED = {
 }
 
 
+# Reviewed CE source roots for otherwise unclassified declarations. A narrower
+# component (e.g. GraphQL authorization) takes precedence over its parent.
+SOURCE_COMPONENTS = {
+    "W01": """
+        app/models/authz app/models/doorkeeper app/services/authz app/services/webauthn
+        config/authz/permissions config/authz/roles lib/authn lib/authz lib/tasks/gitlab/permissions
+        lib/gitlab/external_authorization lib/gitlab/graphql/authorize lib/gitlab/graphql/authz
+        lib/gitlab/graphql/expose_permissions
+        lib/gitlab/middleware/internal_api_authenticator lib/gitlab/middleware/same_site_cookies
+        lib/gitlab/middleware/rack_attack_headers
+        lib/gitlab/rack_attack lib/gitlab/x509
+    """,
+    "W02": "lib/gitlab/org_mover lib/gitlab/visibility_level",
+    "W03": """
+        app/models/remote_mirror app/services/remote_mirrors lib/api/remote_mirrors
+        app/assets/javascripts/editor lib/gitlab/checks lib/gitlab/push_options
+    """,
+    "W04": """
+        app/models/concerns/relative_positioning app/models/concerns/time_trackable
+        app/models/concerns/timebox app/services/quick_actions lib/gitlab/quick_actions
+        lib/gitlab/relative_positioning
+    """,
+    "W06": """
+        app/assets/javascripts/content_editor app/assets/javascripts/highlight_js
+        app/controllers/banzai app/services/markup lib/banzai lib/kramdown lib/rouge
+        lib/gitlab/asciidoc lib/gitlab/gfm lib/gitlab/markup_helper lib/gitlab/reference_extractor
+    """,
+    "W07": "lib/gitlab/config/entry",
+    "W08": """
+        app/models/ml app/models/container_expiration_policy app/services/ml
+        app/services/container_expiration_policies lib/api/ml lib/api/go_proxy lib/gitlab/harbor
+    """,
+    "W09": "lib/gitlab/kas lib/gitlab/lets_encrypt app/services/cloud_seed",
+    "W10": """
+        lib/api/mobile_push_subscriptions lib/gitlab/mobile_push lib/gitlab/mail_room
+        lib/gitlab/chat lib/gitlab/slash_commands lib/gitlab/zentao lib/grafana lib/microsoft_teams lib/atlassian
+    """,
+    "W11": """
+        app/controllers/graphql_controller app/graphql/gitlab_schema app/models/appearance
+        app/services/click_house app/services/service_ping lib/click_house lib/service_ping
+        lib/system_check lib/gitlab/audit lib/gitlab/cache lib/gitlab/etag_caching
+        lib/gitlab/graphql lib/gitlab/health_checks lib/gitlab/instrumentation
+        lib/gitlab/memory lib/gitlab/middleware lib/gitlab/pagination lib/gitlab/redis
+        lib/gitlab/topology_service_client lib/gitlab/tracking lib/gitlab/usage
+        lib/gitlab/workhorse lib/peek
+    """,
+    "D01": "lib/backup lib/tasks/gitlab/backup lib/object_storage",
+    "D02": "lib/gitlab/sql lib/gitlab/query_limiting lib/unnested_in_filters lib/tasks/gitlab/db",
+}
+SOURCE_OWNERS = {root: area for area, roots in SOURCE_COMPONENTS.items() for root in roots.split()}
+
+
+def source_component(path):
+    if path.startswith("spec/") and path.endswith("_spec.rb"):
+        path = path.removesuffix("_spec.rb")
+    if path.startswith("spec/lib/"):
+        path = path.removeprefix("spec/")
+    elif path.startswith("spec/frontend/"):
+        path = "app/assets/javascripts/" + path.removeprefix("spec/frontend/")
+    elif path.startswith(("spec/models/", "spec/services/", "spec/controllers/", "spec/graphql/")):
+        path = "app/" + path.removeprefix("spec/")
+    path = path.removesuffix(".rb")
+    while path:
+        if path in SOURCE_OWNERS:
+            return SOURCE_OWNERS[path], "ce_component/" + path
+        path = path.rpartition("/")[0]
+    return "W11", "unclassified"
+
+
 def domain(kind, key, op_paths):
     if key in REVIEWED:
         return REVIEWED[key], "reviewed"
