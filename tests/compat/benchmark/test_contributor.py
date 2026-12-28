@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import contributor as c
 import contributor_local as local
+import contributor_publish as publish
 
 
 class Graph(unittest.TestCase):
@@ -115,6 +116,80 @@ class Completeness(unittest.TestCase):
         self.assertEqual([len(items) for items in stages.values()], [32, 24, 13])
         self.assertEqual(sum(items.count("merge") for items in stages.values()), 1)
         self.assertEqual(sum(items.count("remove") for items in stages.values()), 1)
+
+
+class Publication(unittest.TestCase):
+    def setUp(self):
+        self.merged = "d"*40
+        self.summary = dict(environment_id=17, deployment_id=29)
+        self.tag = dict(name=publish.TAG, commit=dict(id=self.merged))
+        self.release = dict(tag_name=publish.TAG, name=publish.RELEASE_NAME, commit=dict(id=self.merged))
+        last = dict(id=29, ref=publish.TAG, sha=self.merged, status="success", deployable=None)
+        self.environment = dict(id=17, name=publish.ENVIRONMENT, last_deployment=last)
+        self.deployment = dict(last, environment=dict(id=17, name=publish.ENVIRONMENT))
+
+    def verify_record(self):
+        publish.validate_record(self.merged, self.tag, self.release, self.environment, self.deployment, self.summary)
+
+    def test_exact_record(self):
+        self.verify_record()
+        publish.validate_link("guide", "guide", b"new", b"new")
+
+    def test_wrong_asset_after_valid_records(self):
+        self.verify_record()
+        for url, body in (("other", b"new"), ("guide", b"old"), ("other", b"old")):
+            with self.assertRaises(c.Handoff) as fault:
+                publish.validate_link("guide", url, b"new", body)
+            self.assertEqual((fault.exception.owner, fault.exception.step), ("W09", "release_to_package"))
+
+    def test_wrong_merge_tag_or_release(self):
+        self.tag["commit"]["id"] = "1"*40
+        with self.assertRaisesRegex(c.Handoff, "tag_to_merge"):
+            self.verify_record()
+        self.tag["commit"]["id"] = self.merged
+        self.release["commit"]["id"] = "2"*40
+        with self.assertRaisesRegex(c.Handoff, "release_to_tag"):
+            self.verify_record()
+
+    def test_other_env_with_same_name(self):
+        self.deployment["environment"]["id"] = 20
+        with self.assertRaisesRegex(c.Handoff, "deployment_to_tag"):
+            self.verify_record()
+
+    def test_stale_environment_last_deployment(self):
+        self.environment["last_deployment"]["id"] = 28
+        with self.assertRaisesRegex(c.Handoff, "environment_to_deployment"):
+            self.verify_record()
+
+    def test_reject_ci_backed_record(self):
+        self.deployment["deployable"] = {"id": 8}
+        with self.assertRaisesRegex(c.Handoff, "deployment_to_tag"):
+            self.verify_record()
+
+    def test_blocked_external_or_unregistered_asset(self):
+        with patch.object(publish.http.client, "HTTPConnection") as conn:
+            with self.assertRaises(ValueError):
+                publish.transfer("https://example.invalid", None, "", "GET", "/projects/1", None)
+            for name in ("other", "../guide.bin", "guide.bin?another"):
+                with self.assertRaises(ValueError):
+                    publish.upload_path(1, name)
+            conn.assert_not_called()
+
+    def test_incomplete_or_changed_asset_trace(self):
+        with self.assertRaisesRegex(c.Handoff, "missing_publication_slice"):
+            publish.complete(dict(steps=[], verified=["published"]))
+        with self.assertRaisesRegex(c.Handoff, "asset_digest_drift"):
+            publish.complete(dict(steps=[], verified=list(publish.PHASES), linked_sha256={}, sha256="d"*64))
+
+    def test_pin_survives_restarts(self):
+        journey = c.Journey(c.start("none"), set())
+        journey.values["id"] = 3
+        journey.merged = self.merged
+        observer = publish.Publication(journey, "fixture", b"new", b"old", "none")
+        observer.pin("package_file_id", 9)
+        observer.pin("package_file_id", 9)
+        with self.assertRaisesRegex(c.Handoff, "package_file_id"):
+            observer.pin("package_file_id", 10)
 
 
 if __name__ == "__main__":

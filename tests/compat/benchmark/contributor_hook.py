@@ -1,0 +1,275 @@
+"""R00. Follow a merged contribution into W10 issue callbacks on a private receiver."""
+import argparse
+from contextlib import chdir
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+import ce_sources
+import clients
+import contributor as c
+import contributor_local as local
+import effects
+import effects_local
+import effects_receiver as receiver
+import ledger
+import reviews
+import snapshot
+
+PHASES = ("merged", "reloaded", "after_restart", "after_revoked")
+ROUTES = {**effects.ROUTES, "edit": "PUT " + c.ISSUE}
+ACTIONS = {
+    "merged": ("create", "edit", "read", "hook", "history"),
+    "reloaded": ("failed", "resend", "read", "hook", "history"),
+    "after_restart": ("denied", "read", "hook", "history"),
+    "after_revoked": ("denied", "read", "hook", "history"),
+}
+
+
+def anchors(repo):
+    result = {}
+    for key in ("hook-filter", "hook-replay", "success", "reused-key"):
+        path, line, text = effects.RULES[key]
+        body = subprocess.check_output([*ce_sources.git(repo), "show", ledger.CE + ":" + path])
+        ledger.require(text in body.decode().splitlines()[line - 1], "changed CE spec")
+        result[key] = dict(path=path, line=line, sha256=ledger.digest(body))
+    return result
+
+
+def event(items, count, issue, project, developer, marker):
+    c.check(receiver.same(items, count), "W10", "delivery_identity")
+    c.check(issue["project_id"] == project, "W10", "target_project")
+    c.fields(items[0]["body"], dict(
+        object_kind="issue", event_type="issue", project=dict(id=project),
+        user=dict(id=developer),
+        object_attributes=dict(**issue, action="update", author_id=developer,
+                               updated_by_id=developer, confidential=False,
+                               title=c.TITLE, state="opened", description=marker),
+        changes=dict(description=dict(current=marker)),
+    ), "W10", "event_to_issue")
+
+
+def history(rows, first, statuses, durable):
+    c.check(effects.journal(rows, first, statuses), "W10", "delivery_order")
+    ids = [row["id"] for row in reversed(rows)]
+    c.check(ids[:len(durable)] == durable, "W10", "journal_identity")
+    return ids
+
+
+def start(fault):
+    if fault not in ("none", "wrong-issue"):
+        raise ValueError("unapproved callback control")
+    result = c.start("none")
+    result.update(mode="composed_contributor_hook", outcome="blocked",
+                  hooks=dict(fault=fault, steps=[], verified=[], requested_routes=[], checkpoints=[]))
+    return result
+
+
+def summarize(result):
+    for section in (result, result["hooks"]):
+        section["requested_routes"] = sorted({row["route"] for row in section["steps"]})
+
+
+class Observer:
+    def __init__(self, report, sink, counts):
+        self.report, self.sink, self.counts = report, sink, counts
+        self.durable = []
+
+    def request(self, kind, *, name=None, actor=c.OWNER, data=None, status=200, **ids):
+        method, path = ROUTES[kind].split()
+        row = self.api.call("W04" if kind in ("edit", "read") else "W10", name or kind,
+                            actor, method, path, data, status=status, **ids)
+        c.check(self.sink.token.encode() not in ledger.encode(row), "W10", "masked_receipt")
+        if status >= 400:
+            c.check(isinstance(row, dict) and bool(row.get("message") or row.get("error")),
+                    "W04", "denial_body")
+        return row
+
+    def receipts(self, count):
+        items = self.sink.await_count(count)
+        event(items, count, self.issue, self.pid, self.developer, self.marker)
+        return items[0]
+
+    def queue(self, expected):
+        for _ in range(41):
+            actual = self.counts()
+            if actual == expected:
+                return
+            time.sleep(0.1)
+        raise c.Handoff("W10", "delivery_queue")
+
+    def capture(self, journey):
+        self.issue = journey.issue.copy()
+        self.pid, self.developer = journey.values["id"], journey.actors[c.DEV]
+        self.marker = "Merged commit " + journey.merged
+        self.queue((0, 0))
+        opts = dict(url=self.sink.url, token=self.sink.token, issues_events=True, push_events=False)
+        row = self.request("create", data=opts, status=201)
+        c.check(isinstance(row, dict) and effects.positive(row.get("id")), "W10", "hook_id")
+        self.hook = row["id"]
+        self.api.values["hook_id"] = self.hook
+        chosen = journey.decoy if self.report["fault"] == "wrong-issue" else self.issue
+        edited = self.request("edit", actor=c.DEV, data=dict(description=self.marker),
+                              issue_iid=chosen["iid"])
+        c.fields(edited, dict(**chosen, description=self.marker), "W04", "edit_accepted")
+        self.receipts(1)
+
+    def resume(self):
+        first = self.receipts(2)
+        self.queue((0, 1))
+        rows = self.request("history", name="failed")
+        self.durable = history(rows, first, ["503"], self.durable)
+        receipt = self.request("resend", data={}, status=201, hook_log_id=self.durable[0])
+        c.fields(receipt, dict(response_status=200), "W10", "resend_ack")
+
+    def verify(self, label):
+        initial = label == "merged"
+        expected = (1, 0) if initial else (0, 2)
+        self.queue(expected)
+        issue = self.request("read")
+        c.fields(issue, dict(**self.issue, title=c.TITLE, description=self.marker, state="opened",
+                            author=dict(id=self.developer)), "W04", "effect_persistence")
+        hook = self.request("hook")
+        c.fields(hook, dict(id=self.hook, url=self.sink.url, issues_events=True, push_events=False),
+                 "W10", "recipient")
+        rows = self.request("history")
+        attempts = 1 if initial else 3
+        first = self.receipts(attempts)
+        statuses = [] if initial else ["200", "503"]
+        self.durable = history(rows, first, statuses, self.durable)
+        self.report["checkpoints"].append(dict(phase=label, attempts=attempts, pending=expected[0],
+                                               journal_oldest_first=list(reversed(statuses))))
+        self.report["verified"].append(label)
+
+    def __call__(self, label, journey, origin, tokens, proc, root):
+        c.check(self.report["verified"] + [label] == list(PHASES[:len(self.report["verified"])+1]),
+                "W10", "phase_order")
+        self.api = c.Journey(self.report, journey.routes)
+        self.api.phase("hook." + label, journey.request)
+        self.api.values = journey.values.copy()
+        if label == "merged":
+            self.capture(journey)
+        else:
+            c.check((journey.issue, journey.values["id"], journey.actors[c.DEV], "Merged commit " + journey.merged)
+                    == (self.issue, self.pid, self.developer, self.marker), "W10", "changed_target")
+            self.api.values["hook_id"] = self.hook
+            if label == "reloaded":
+                self.resume()
+            else:
+                self.request("edit", name="denied", actor=c.DEV,
+                             data=dict(description="Rejected " + label), status=404)
+        self.verify(label)
+        if label == "merged":
+            # W10 drops the first acknowledgement only after the verified sender has stopped.
+            proc.terminate()
+            proc.wait(timeout=5)
+            self.sink.release.set()
+
+
+def complete(result):
+    hooks = result["hooks"]
+    selectors = [f"hook.{phase}.{action}" for phase in PHASES for action in ACTIONS[phase]]
+    c.check([row["selector"] for row in hooks["steps"]] ==
+            [f"{key}.{i}" for i, key in enumerate(selectors, 1)], "W10", "callback_sequence")
+    c.check(hooks["verified"] == list(PHASES) and hooks["fault"] == "none", "W10", "missing_checkpoint")
+    c.finish(result)
+    result["remaining"].remove("webhook")
+    result["remaining"].append("other_webhooks")
+
+
+def run(args, result):
+    result["hooks"]["sources"] = anchors(args.ce_source)
+    ledger.hexadecimal(args.source_sha, 40)
+    ledger.hexadecimal(args.binary_sha256)
+    binary = args.binary.resolve(strict=True)
+    if clients.digest(binary) != args.binary_sha256:
+        raise ValueError("binary mismatch")
+    git_cli = ["git", "-C", ledger.ROOT]
+    driver = subprocess.check_output([*git_cli, "rev-parse", "HEAD"], text=True).strip()
+    dirty = subprocess.check_output([*git_cli, "status", "--porcelain", "--", "tests/compat/benchmark",
+                                     "tests/compat/db_swap", "tests/smoke.py", "tests/scenarios.tsv"])
+    matrix = clients.compile_matrix(args.ce_source)
+    if matrix["clients"]["git.http"]["state"] != "local_driver":
+        raise RuntimeError("unsupported Git client")
+    result["with_lfs"] = args.lfs
+    if args.lfs:
+        tool = matrix["tools"]["git-lfs"]
+        if not tool or tool["version"] != matrix["clients"]["git.lfs"]["tools"]["git-lfs"]:
+            raise RuntimeError("unsupported Git LFS client")
+        result["lfs_client"] = tool
+        result["remaining"].remove("LFS")
+        result["remaining"].append("isolated_transfer_LFS")
+    specs = reviews.catalog(args.ce_source)
+    review_anchors = {key: specs[key]["selector"] for key in ("create", "detail", "comment", "reply", "resolve", "merge")}
+    result.update(source_sha_declared=args.source_sha, binary_sha256=args.binary_sha256,
+                  driver_sha=driver, driver_dirty=bool(dirty), review_sources=review_anchors,
+                  client=matrix["tools"]["git"], verified=[], no_ci=[])
+    result["stage"] = "scratch"
+    if shutil.disk_usage(tempfile.gettempdir()).free < 655*1024**2:
+        raise ValueError("insufficient scratch")
+    result["stage"] = "database"
+    with tempfile.TemporaryDirectory(prefix="r00h-") as raw, chdir(raw):
+        root = Path(raw)
+        env = {k: os.environ[k] for k in ("PATH", "PGSHAREDIR") if k in os.environ}
+        env.update(HOME=raw, TMPDIR=raw, TZ="UTC", LC_ALL="C", FORGE_GRAVATAR_ENABLED="false",
+                   PGHOST=str(root/"socket"), PGDATABASE="postgres", PGCONNECT_TIMEOUT="2",
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+        with receiver.receiver() as sink, local.t05.smoke.cluster(root, env) as dsn:
+            env["FORGE_WEBHOOK_LOCAL_ORIGINS"] = sink.origin
+            query = "SELECT current_setting('data_directory'), current_setting('listen_addresses'), current_setting('server_version_num')"
+            metadata = snapshot.invoke(env, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", query).decode().strip()
+            data, listener, version = metadata.split("|")
+            if data != str(root/"pg") or listener or not 170000 <= int(version) < 180000:
+                raise ValueError("unexpected PostgreSQL")
+            result["postgres"] = version
+            env["DATABASE_URL"] = dsn
+
+            def counts():
+                return effects_local.queue(dsn, env)
+
+            observer = Observer(result["hooks"], sink, counts)
+            local.exercise(root, env, binary, result, observer=observer)
+            # Bound the no-extra-event assertion by the final application shutdown.
+            observer.queue((0, 2))
+        observer.receipts(3)
+    complete(result)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in ("binary", "ce-source", "out"):
+        parser.add_argument("--"+name, type=Path, required=True)
+    parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--binary-sha256", required=True)
+    parser.add_argument("--lfs", action="store_true", help="Include an inert attachment via the pinned git-lfs.")
+    parser.add_argument("--fault", choices=("none", "wrong-issue"), default="none")
+    args = parser.parse_args()
+    if (args.out.resolve().is_relative_to(ledger.ROOT) or args.out.resolve().is_relative_to(args.ce_source.resolve())
+            or args.out.exists() or args.out.is_symlink()
+            or any(name in os.environ for name in ("BASE_URL", "DATABASE_URL", "FORGE_REPOS"))):
+        parser.error("use an isolated process and fresh output outside both source trees")
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, local.interrupt)
+    result = start(args.fault)
+    with args.out.open("xb") as output:
+        try:
+            run(args, result)
+        except c.Handoff as exc:
+            result.update(outcome="difference", failure=dict(owner=exc.owner, step=exc.step))
+        except local.t05.Difference as exc:
+            result.update(outcome="difference", failure=dict(owner="W03", step=str(exc)))
+        except (Exception, KeyboardInterrupt) as exc:
+            result["lab_error"] = type(exc).__name__
+        summarize(result)
+        output.write(ledger.encode(result))
+    print("R00 contributor callback", result["stage"], result["outcome"], "paired legs blocked")
+    return {"local_match": 0, "difference": 1, "blocked": 2}[result["outcome"]]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
