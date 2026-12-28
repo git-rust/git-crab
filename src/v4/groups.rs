@@ -2,6 +2,7 @@ mod archive;
 mod lifecycle;
 pub(crate) mod mfa;
 mod settings;
+mod shared_runners;
 mod shares;
 mod transfer;
 use super::{Pagination, Project, VISIBLE_PROJECTS, bad_request, issues, project_page_sql};
@@ -167,6 +168,8 @@ pub(super) struct Namespace {
     two_factor_grace_period: i32,
     lfs_enabled: bool,
     allow_mfa_for_subgroups: bool,
+    shared_runners_enabled: bool,
+    allow_descendants_override_disabled_shared_runners: bool,
 }
 pub(super) fn web_url(app: &App, kind: &str, path: &str) -> String {
     if kind == "group" {
@@ -188,6 +191,7 @@ impl Namespace {
         if self.kind == "group" {
             value["created_at"] = json!(self.created_at);
             value["lfs_enabled"] = json!(self.lfs_enabled);
+            value["shared_runners_setting"] = json!(self.shared_runners_setting());
             value["archived"] = json!(self.archived);
             value["description"] = json!(self.description);
             value["marked_for_deletion_on"] =
@@ -204,6 +208,7 @@ impl Namespace {
     }
 }
 const SELECT:&str="SELECT n.id,n.path,n.name,n.full_path,n.kind,n.visibility,forge_group_archived(n.id) AS archived,n.created_at,n.parent_id,coalesce(a.access_level,0) AS access_level,n.project_creation_level,n.subgroup_creation_level,n.require_two_factor_authentication,n.two_factor_grace_period,n.lfs_enabled,n.allow_mfa_for_subgroups,
+    n.shared_runners_enabled,n.allow_descendants_override_disabled_shared_runners,
     n.description,n.deletion_marked_at,forge_group_pending_deletion(n.id) AS pending_deletion,
     (n.deletion_marked_at AT TIME ZONE 'UTC')::date+forge_deletion_days() AS permanent_deletion_date,
     (SELECT string_agg(p.name,' / ' ORDER BY k.ordinality) FROM unnest(n.traversal_ids) WITH ORDINALITY k(id,ordinality)
@@ -528,6 +533,9 @@ async fn detail(
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewGroup {
+    // CE accepts this parameter on creation but inherits both flags from the parent.
+    #[serde(rename = "shared_runners_setting")]
+    _shared_runners_setting: Option<serde::de::IgnoredAny>,
     #[serde(default, deserialize_with = "super::boolean")]
     require_two_factor_authentication: bool,
     two_factor_grace_period: Option<i32>,
@@ -547,6 +555,7 @@ struct NewGroup {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditGroup {
+    shared_runners_setting: Option<Value>,
     name: Option<String>,
     description: Option<String>,
     path: Option<String>,
@@ -666,7 +675,7 @@ async fn create(
     if super::resource_credentials::bot_account(&mut tx, &actor).await? {
         return Err(super::resource_credentials::ROLE_DENIED);
     }
-    if let Some(id) = input.parent_id {
+    let (runners_enabled, allow_override) = if let Some(id) = input.parent_id {
         let parent = lookup(&mut tx, &actor, &id.to_string(), true).await?;
         if parent.archived || parent.pending_deletion {
             return Err(lifecycle::forbidden());
@@ -692,11 +701,18 @@ async fn create(
         if input.require_two_factor_authentication {
             mfa::validate_parent(&mut tx, parent.id).await?;
         }
+        (
+            parent.shared_runners_enabled,
+            parent.allow_descendants_override_disabled_shared_runners,
+        )
     } else {
         super::admin_accounts::require_group_creation(&mut tx, &actor).await?;
-    }
+        (true, false)
+    };
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO namespaces(kind,path,name,parent_id,project_creation_level,subgroup_creation_level,visibility,setup_for_company,jobs_to_be_done,require_two_factor_authentication,two_factor_grace_period,description,lfs_enabled) VALUES('group',$1,$2,$3,coalesce($4,'maintainer'),coalesce($5,'owner'),$6,$7,$8,$9,coalesce($10,48),$11,coalesce($12,true)) RETURNING id",
+        "INSERT INTO namespaces(kind,path,name,parent_id,project_creation_level,subgroup_creation_level,visibility,setup_for_company,jobs_to_be_done,require_two_factor_authentication,two_factor_grace_period,description,lfs_enabled,
+            shared_runners_enabled,allow_descendants_override_disabled_shared_runners)
+         VALUES('group',$1,$2,$3,coalesce($4,'maintainer'),coalesce($5,'owner'),$6,$7,$8,$9,coalesce($10,48),$11,coalesce($12,true),$13,$14) RETURNING id",
     )
     .bind(input.path)
     .bind(input.name)
@@ -706,6 +722,7 @@ async fn create(
     .bind(visibility).bind(input.setup_for_company).bind(input.jobs_to_be_done)
     .bind(input.require_two_factor_authentication).bind(input.two_factor_grace_period)
     .bind(input.description).bind(input.lfs_enabled)
+    .bind(runners_enabled).bind(allow_override)
     .fetch_one(&mut *tx)
     .await
     .map_err(route_error)?;
@@ -745,6 +762,9 @@ async fn edit(
         && let Some(parent) = group.parent_id
     {
         mfa::validate_parent(&mut tx, parent).await?;
+    }
+    if let Some(setting) = input.shared_runners_setting {
+        shared_runners::edit(&mut tx, &group, setting).await?;
     }
     sqlx::query("UPDATE namespaces SET name=coalesce($2,name),project_creation_level=coalesce($3,project_creation_level),subgroup_creation_level=coalesce($4,subgroup_creation_level),require_two_factor_authentication=coalesce($5,require_two_factor_authentication),two_factor_grace_period=coalesce($6,two_factor_grace_period),description=coalesce($7,description),visibility=coalesce($8,visibility),lfs_enabled=coalesce($9,lfs_enabled) WHERE id=$1")
         .bind(group.id)
