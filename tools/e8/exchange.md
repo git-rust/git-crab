@@ -6,6 +6,11 @@ Run this on an isolated Linux test machine. Use only a **disposable, entirely sy
 
 ## Set up the lab
 
+For a new paired exchange, select the final server build and [check its
+migrations](#check-the-server-before-changing-the-lab) before creating users,
+issuing tokens or stopping clients. The direct probes alone do not require
+reverse conversion.
+
 Fetch the [CE helpers](../../tests/compat/README.md#set-up-the-ce-helpers) with `git submodule update --init tools/ce` before stopping any services.
 
 Export `CE_CHECKOUT` and point `E8_GRAPHQL_MODULE` at the directory containing GraphQL.js 16.11.0. The default is `$CE_CHECKOUT/node_modules/graphql`. Both rounds run the [pinned server queries](project-queries.json) with the project owner and an outsider. The client expands fragments from the CE git objects and drops client-only selections through the same loader as the schema inventory. It checks each document digest, compares selected private data with the fixture or REST response, then verifies the exact outsider response. Only statuses, verdicts and document digests enter the report. A missing client or a changed document fails its checks.
@@ -43,15 +48,6 @@ export E7_RUN=$lab/run E8_CHECKPOINT=$lab/checkpoint
 
 Record the commit that built the server in `E8_FORGE_SHA` if you use a previously built candidate. Both rounds must use the same server revision and executable digest. The driver checkout may differ from the server revision. Keep the driver at the same commit across rounds. The evaluator checks both identities before admitting writes and again when reading the final report.
 
-Before starting or resuming a paired run, the driver checks the highest SQLx
-migration in the local `E8_FORGE_SHA` tree. The [reverse converter](reverse/README.md)
-accepts versions 284 through 301. A server at migration 382 cannot complete this
-exchange. If the candidate history is unavailable locally, the driver warns and
-defers the check. The restored checkpoint must always pass the full migration
-checksum and data inventory checks.
-Run `bash tools/e8/test-paired-schema.sh` to check both startup paths with
-synthetic migration histories before preparing any instances.
-
 Put the measured databases and repositories on disk. A separate private tmpfs can hold `E8_CHECKPOINT` if it fits both dumps, the storage archives and the restored PostgreSQL clusters.
 
 For `--access-log`, select the exact server tested by the isolated access job
@@ -73,6 +69,48 @@ server="$PWD/target/debug/forge-server"
 [[ $(sha256sum < "$server" | cut -d' ' -f1) == "${APPROVED_BINARY_SHA256:?}" ]]
 export FORGE_BIN="$server" E8_FORGE_SHA="$APPROVED_REVISION"
 ```
+
+## Check the server before changing the lab
+
+Use the commit that built the selected server, including any `--access-log`
+override. The [reverse converter](reverse/README.md) accepts SQLx migrations
+284 through 311 or 315 through 320. From 302 onward, both migration state
+tables must exist and be empty. The converter guide lists additional
+empty tables from 303, CI fields that must stay null from 315 and the
+wiki and star checks for 318–320.
+A build at migration 383 cannot complete the exchange.
+
+The [original migration 320 build](https://github.com/git-rust/git-crab/commit/a71ff5052bbda0a63fd10941b22b51a9fdffa3ce)
+also fails the history check. It lacks migrations 311 and 315 through 319.
+The [direct probe](direct.sh) requires the [project ID check](https://github.com/git-rust/git-crab/commit/c49e1038fcde9a520c4f28d59d93cf165d234356)
+added at migration 322. [Forward conversion](forward-ci.sh) requires
+[`import-ci-history --preflight`](https://github.com/git-rust/git-crab/commit/d93dfaf53fb0909e210fd511f32733cb9a42a2d5)
+added at migration 351.
+
+Point `FORGE_BIN` at the trusted executable and `E8_FORGE_SHA` at its exact
+build revision. Verify the binary digest against the build record. Repeat
+this step if either value changes. Fetch the server revision in the driver
+checkout if needed. Keep the driver at its own commit.
+
+The check reads the migration tree and runs the server's
+`import-ci-history --help` without contacting CE. It cannot confirm the
+executable's provenance or exercise the direct probe. Stop on any error.
+
+```bash
+bash tools/e8/paired.sh --check-candidate
+```
+
+At startup and on `--from-checkpoint`, the driver checks the importer
+again. If its checkout lacks the server revision, it warns and defers
+only the schema check. To resume, use the driver commit recorded in
+round A. The driver checks this commit before contacting the lab on
+`--from-checkpoint` and again before round B. Keep the checkout clean
+because a commit ID cannot identify uncommitted changes.
+The restored checkpoint must always pass the full migration checksum and
+data inventory checks. Run `bash tools/e8/test-paired-schema.sh` to exercise
+both startup paths with synthetic migration histories.
+
+## Configure the workload
 
 On a shared host, set `E8_BROWSER_CPUS=0,1` to pin the two UI workload clients
 and their browsers to distinct available logical CPUs (CE first, Forge second).
@@ -99,7 +137,7 @@ Run `node --test tools/e7/ui-sample.test.cjs` to check those rules.
 
 You can keep the earlier checkpoints on a disposable Omnibus host. Give each run a new `E8_LAB_SLOT`. Keep that value through setup, both rounds and restoration. Only use this procedure after restoring the previous lab. Check that the old databases are parked with connections disabled and that there is room for two more databases and their repositories.
 
-Stop the external clients and proxies. Use the same private paths and container ID from setup. Save the original database IDs, storage checksums and Redis snapshot before creating any users.
+[Check the selected server](#check-the-server-before-changing-the-lab) before stopping the external clients and proxies. Once the check passes, stop them. Use the same private paths and container ID from setup. Save the original database IDs, storage checksums and Redis snapshot before creating any users.
 
 ```bash
 export CE_REVERSE_CONTAINER=$E8_DISPOSABLE_CE_ID CE_REVERSE_URL=http://127.0.0.1:3457
@@ -108,9 +146,10 @@ export E7_LABEL=$E8_LAB_SLOT CHECKPOINT=$E8_CHECKPOINT
 export FBASE=$lab/seed
 mkdir -m 700 "$FBASE"
 export E7_CE_CREDS=$FBASE/creds.json
-bash tools/e8/fence.sh --stop-synthetic "$lab/fence-original"
-bash tools/e8/reverse/fixture.sh --fresh-synthetic
-bash tools/e8/reverse/identities.sh --seed-pair
+bash tools/e8/paired.sh --check-candidate &&
+  bash tools/e8/fence.sh --stop-synthetic "$lab/fence-original" &&
+  bash tools/e8/reverse/fixture.sh --fresh-synthetic &&
+  bash tools/e8/reverse/identities.sh --seed-pair
 ```
 
 The slot holds the original stores until you run `fixture.sh --restore-synthetic` with the converted CE fenced. The benchmark assigns a separate random run ID. Never reuse the seed directory for a conversion. Keep its credentials private.
@@ -148,7 +187,7 @@ Keep credentials, requests, logs, dumps, screenshots, service configurations and
 3. **Supplemental checks.** Outside timing, wait for the reopening event in Activity and compare raw RGBA hashes for the same work item at 1450 × 940. The hash includes generated names, relative dates and loading indicators. Inspect both private PNGs before attributing a difference to a product defect. Run each additional [case](coverage.json) in parallel. The LFS client pushes a pointer on the Registry project's first branch and verifies the Reporter's checkout. A separate metadata check tests `lfs_enabled`. The hook receivers check the issue and the event history after delivery.
 4. **Fence.** Stop the clients, runners, proxies, native server and separate registries. The [write freeze](fence.sh) drains CE, records the ready, retry and scheduled queues, checks outstanding authorization events and compares two watermarks. Keep copies of PostgreSQL, Git, LFS, uploads, artifacts, packages, both registries, Redis and decryption material under the private checkpoint directory. Validate SHA-256 before and after the probes. The timing fields cover this lab's freeze, copy and conversion phases. They cannot establish production RTO or RPO.
 5. **Direct interchange.** [Restore](direct.sh) each database on a separate socket in a disposable cluster. Confirm the opposite origin title, project count and migration count. Try the Forge startup path on the CE copy. On the other copy, use CE's ActiveRecord migration context and execute the first pending migration SQL in a transaction. The current schema conflicts happen before either target can use application storage. A zero exit from this internal diagnostic means it reproduced both expected migration failures. The benchmark records both directions as blocked. An unexpected migration outcome aborts the driver.
-6. **Converted interchange.** After the schema probes, restore the frozen databases again on private sockets. [Convert CE to Forge](forward.md) and [convert Forge to CE](reverse/README.md) in parallel. Both conversions start with clean targets and separate credentials. Record both original SQL digests. Keep the first subset diagnostic separate from the converted results. The paired driver rejects a partial proof, a different database size or live trace recovery from another checkpoint.
+6. **Converted interchange.** After the schema probes, restore the frozen databases again on private sockets. [Convert CE to Forge](forward.md) and [convert Forge to CE](reverse/README.md) in parallel. Both conversions start with clean targets and separate credentials. Record both original SQL digests. Keep the first subset diagnostic separate from the converted results. The paired driver requires exactly four projects in each restored SQL copy. It rejects incomplete proofs and live traces recovered from another checkpoint. The direct probes compare project and migration counts. They do not compare database sizes in bytes.
 7. **Round B.** [Start new client connections](resume.sh) and require two opposite markers, both conversion reports, the original role denials and the inherited object reads. Only then issue keys and enroll runners. Update a marker and delete a snippet created by the other stack. Work on fresh branches and package versions, keep the inherited histories, and check that the issue timeline grows from 44 to 88 transitions. After restarting both applications, verify the changes, old and new deletions and exactly one new webhook response.
 
 Before enrolling runners or issuing keys for a direct swap, compare the

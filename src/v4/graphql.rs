@@ -331,6 +331,7 @@ impl Query {
         assignee_wildcard_id: Option<boards::label_lists::cards::AssigneeWildcard>,
         reviewer_username: Option<String>,
         reviewer_wildcard_id: Option<mr_list::ReviewerWildcard>,
+        #[graphql(default_with = "Some(false)")] include_archived: Option<bool>,
         author_username: Option<String>,
         draft: Option<bool>,
         label_name: Option<Vec<String>>,
@@ -376,7 +377,9 @@ impl Query {
         .list(
             ctx,
             None,
-            dashboard_merge_requests::Scope::Search,
+            dashboard_merge_requests::Scope::Search {
+                include_archived: include_archived.unwrap_or(false),
+            },
             mr_list::Pagination {
                 before,
                 after,
@@ -397,7 +400,12 @@ impl Query {
         boards::actions::detail(ctx, id, issue_filters).await
     }
 
-    async fn organization(&self, ctx: &Context<'_>) -> Result<Option<work_items::Organization>> {
+    async fn organization(
+        &self,
+        ctx: &Context<'_>,
+        // The scalar accepts only the current organization. Null and omission select it too.
+        #[graphql(name = "id")] _id: Option<project_topics::OrganizationId>,
+    ) -> Result<Option<work_items::Organization>> {
         let request = ctx.data::<ApiRequest>()?;
         Ok(
             (!request.actor.is_empty()).then(|| work_items::Organization {
@@ -418,6 +426,7 @@ impl Query {
         assignee_id: Option<String>,
         assignee_usernames: Option<Vec<String>>,
         assignee_wildcard_id: Option<boards::label_lists::cards::AssigneeWildcard>,
+        #[graphql(default_with = "Some(false)")] include_archived: Option<bool>,
         author_username: Option<String>,
         closed_after: Option<Time>,
         closed_before: Option<Time>,
@@ -487,6 +496,7 @@ impl Query {
             filters,
             IssuePage {
                 project: None,
+                include_archived: include_archived.unwrap_or(false),
                 after,
                 before,
                 first,

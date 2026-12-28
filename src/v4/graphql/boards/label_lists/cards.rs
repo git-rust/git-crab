@@ -694,6 +694,7 @@ impl IssueSort {
 
 #[derive(Default)]
 pub(in crate::v4::graphql) struct IssuePage {
+    pub(in crate::v4::graphql) include_archived: bool,
     pub(in crate::v4::graphql) project: Option<uuid::Uuid>,
     pub(in crate::v4::graphql) sort: Option<IssueSort>,
     pub(in crate::v4::graphql) after: Option<String>,
@@ -751,18 +752,25 @@ pub(in crate::v4::graphql) async fn issues(
                 .await
                 .map_err(graphql_error)?;
             let db_error = |error| graphql_error(internal(error));
-            let mut count = filters
-                .matching("SELECT count(*)", &request.actor, scope, true, true)
-                .map_err(graphql_error)?;
+            // Project-scoped lists keep showing their own archived project's issues.
+            let include_archived = scope.is_some() || page.include_archived;
+            let matching = |select: &'static str| {
+                let mut query = filters
+                    .matching(select, &request.actor, scope, true, include_archived)
+                    .map_err(graphql_error)?;
+                if !include_archived {
+                    query.push(" AND NOT forge_group_archived(p.namespace_id)");
+                }
+                Ok::<_, Error>(query)
+            };
+            let mut count = matching("SELECT count(*)")?;
             let total: i64 = count.build_query_scalar()
                 .fetch_one(&mut *tx).await.map_err(db_error)?;
             let (start, end) = window(total, after, before, first, last);
             let mut rows = vec![];
             if wants_data && start < end {
                 let order = page.sort.unwrap_or_default().order();
-                let mut query = filters
-                    .matching("WITH selected AS (SELECT i.*", &request.actor, scope, true, true)
-                    .map_err(graphql_error)?;
+                let mut query = matching("WITH selected AS (SELECT i.*")?;
                 query.push(format!(" ORDER BY {order},i.id DESC LIMIT "))
                     .push_bind(end - start)
                     .push(" OFFSET ")
