@@ -1118,6 +1118,9 @@ the closed MR. Both readers compare each version's commit ID, title,
 author name and author and committer timestamps with the CE REST response
 kept separately from the import. They check the mapped account IDs of the
 MR author, note authors and resolver, and the original resolution time.
+On each server, the note list under the discussion and each direct note
+response must match the two comments in the resolved thread, in order.
+Use each server's own note IDs for the direct reads.
 The outsider must still get 404 and the deleted branch
 must stay absent. The `tagged_control`
 result covers only this same-project case. It does not establish that
@@ -1126,8 +1129,8 @@ fork or unreferenced revisions can be migrated.
 After both account snapshots, CE creates a separate active user with
 a read-only API token. The check verifies the identity and empty project
 membership list before and after the private reads. The `ce.outsider`
-stage requires 403 or 404 for six issue endpoints and nineteen MR
-endpoints, including the tagged approval. A 401 fails the check. This
+stage requires 403 or 404 for six issue endpoints and 22 MR
+endpoints, including the tagged notes and approval. A 401 fails the check. This
 user stays on the disposable CE instance and outside the exported
 account inventory.
 
@@ -1156,7 +1159,7 @@ to the REST IDs and checks authors, closure origin, dates, outsider denial
 and package bytes by numeric project ID and renamed project path. Source
 and target issue database IDs can differ. The final report includes
 `active_restored` for the author check and `ce_outsider_denied_reads` for
-the 25 source denials. It requires all ten checkpoints and the complete
+the 28 source denials. It requires all ten checkpoints and the complete
 `tagged_control` result before printing the revisions and binary digest.
 The runner retains no raw fixture or credential artifacts.
 

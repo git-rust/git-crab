@@ -116,6 +116,19 @@ def same_payload(left, right):
     return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
 
 
+def thread_note_paths(endpoint, ids):
+    # CE and GitCrab assign different note IDs. Use each server's own pair.
+    require(len(ids) == 2 and all(type(n) is int and n > 0 for n in ids) and ids[0] != ids[1])
+    notes = endpoint + "/notes"
+    return [notes, f"{notes}/{ids[0]}", f"{notes}/{ids[1]}"]
+
+
+def check_thread_notes(read, paths, notes):
+    require(same_payload(read(paths[0]), notes))
+    for path, note in zip(paths[1:], notes, strict=True):
+        require(same_payload(read(path), note))
+
+
 def observe(base, token, scope, row, readers, commits, *, reviewer):
     from ce_package_import import api
 
@@ -156,7 +169,8 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
         for key in ("authored_date", "committed_date"):
             require(datetime.fromisoformat(commit[key]) == datetime.fromisoformat(expected[key]))
     address = row["notes"][0]["discussion_id"]
-    paths.append(path + "/discussions/" + address)
+    endpoint = path + "/discussions/" + address
+    paths.append(endpoint)
     thread = api(base, token, paths[-1])
     require(thread["id"] == address and thread["individual_note"] is False
             and thread["resolvable"] is True and thread["resolved"] is True)
@@ -175,7 +189,7 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
         for key in ("created_at", "updated_at", "resolved_at"):
             require(datetime.fromisoformat(note[key]) == datetime.fromisoformat(saved[key]))
     ids = [note["id"] for note in thread["notes"]]
-    require(len(set(ids)) == 2)
+    note_paths = thread_note_paths(endpoint, ids)
     paths.extend([path + "/imported_approvals", path + "/approvals"])
     history = api(base, token, paths[-2])
     status = api(base, token, paths[-1])
@@ -196,7 +210,8 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
             and datetime.fromisoformat(closure["created_at"]) == datetime.fromisoformat(source["created_at"]))
     paths.extend([events, events + f"/{closure['id']}"])
     require(same_payload(api(base, token, paths[-1]), closure))
-    return (review["id"], ids, closure["id"]), paths
+    check_thread_notes(lambda url: api(base, token, url), note_paths, thread["notes"])
+    return (review["id"], ids, closure["id"]), paths + note_paths
 
 
 def target(directory, env, binary):

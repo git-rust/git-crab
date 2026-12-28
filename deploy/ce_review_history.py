@@ -49,9 +49,9 @@ def milliseconds(value, *, sql_utc=False):
 
 
 def check_denied(paths, status):
-    # MR, events, versions, both version details, thread and optional approval.
+    # The tagged case also checks the thread's note list, both notes and approval.
     require(len(set(paths)) == len(paths) and (len(paths) == 6 or
-            (len(paths) == 7 and paths[-1] == paths[0] + "/approvals")))
+            (len(paths) == 10 and paths[6] == paths[5] + "/notes" and paths[-1] == paths[0] + "/approvals")))
     for path in paths:
         require(status(path) in (401, 403, 404))
 
@@ -212,7 +212,7 @@ def resolve_line(owner, peer, path, base, head):
     first, = discussion["notes"]
     endpoint = path + "/discussions/" + discussion["id"]
     reply = peer(endpoint + "/notes", "POST", {"body": COMMENTS[1]}, 201)
-    require(0 < first["id"] < reply["id"])
+    require(type(first["id"]) is int and type(reply["id"]) is int and 0 < first["id"] < reply["id"])
     resolved = owner(endpoint, "PUT", {"resolved": True})
     require(resolved["id"] == discussion["id"] and resolved["resolved"] is True)
     return endpoint, [first["id"], reply["id"]]
@@ -229,7 +229,8 @@ def check_thread(row, thread, created, actor, admin):
     previous = milliseconds(latest["created_at"])
     for saved, note, number, author, body in zip(row["notes"], thread["notes"], ids,
                                                  (admin, actor), COMMENTS, strict=True):
-        require(saved["id"] == note["id"] == number and saved["discussion_id"] == thread["id"]
+        require(control.matches_id(saved["id"], number) and control.matches_id(note["id"], number)
+                and saved["discussion_id"] == thread["id"]
                 and saved["project_id"] == note["project_id"] == row["target_project_id"]
                 and saved["noteable_id"] == note["noteable_id"] == row["id"] and note["noteable_iid"] == row["iid"]
                 and saved["noteable_type"] == note["noteable_type"] == "MergeRequest"
@@ -385,6 +386,8 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
     endpoints = [versions + f"/{item['id']}" for item in listing]
     paths = [path, events, versions, *endpoints, thread[0]]
     if retained:
+        note_paths = control.thread_note_paths(*thread)
+        paths.extend(note_paths)
         paths.append(path + "/approvals")
         require(milliseconds(approvals[0]["created_at"]) <= milliseconds(event["latest_closed_at"]))
     for api in (owner, peer):
@@ -392,6 +395,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
         discussion = api(thread[0])
         check_thread(row, discussion, thread, actor, admin)
         if retained:
+            control.check_thread_notes(api, note_paths, discussion["notes"])
             check_approval(row, approvals[0], api(paths[-1]), admin, api is owner)
         require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
     check_versions(row, listing, details, base, heads, author)
