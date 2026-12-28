@@ -30,7 +30,7 @@ Exit 2 means invalid inputs, an existing write destination or an inconsistent
 export. Never interpret these process codes as release approval. A boot
 refusal needs explicit blocked observations for both sides as applicable.
 
-The HTTP-only output contains five deterministic files. Keep it private
+The HTTP-only output contains seven deterministic files. Keep it private
 until disclosure review. Verification rejects missing, extra or altered files.
 
 * `summary.json` includes pins, lock and receipt, per-direction and per-domain
@@ -40,6 +40,8 @@ until disclosure review. Verification rejects missing, extra or altered files.
 * `cases.csv` lists every behavioral key and the status per planned leg.
 * `bindings.csv` maps each behavioral key to its driver case aliases.
 * `blockers.csv` lists failed steps, missing gates and review blockers.
+* `differences.csv` traces first failures and incomplete attempts to both artifacts.
+* `details.html` groups those diagnostics by outcome for offline review.
 
 Resolve an evidence key locally using `publication.alias(value)` with the
 original case ID, step, inventory kind or behavioral key. Free text and
