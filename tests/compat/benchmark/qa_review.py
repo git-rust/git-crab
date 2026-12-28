@@ -9,7 +9,6 @@ import case_links
 import coverage_audit
 import inventory
 import ledger
-from ledger import require
 import publication
 import rest_requests as rest
 import rspec
@@ -29,16 +28,16 @@ def check_ce(source):
     def read(*args):
         return rspec.command(["git", "--no-lazy-fetch", "--no-replace-objects", *args], source, None, "git")
 
-    require(read("rev-parse", "HEAD").decode().strip() == ledger.CE
+    ledger.require(read("rev-parse", "HEAD").decode().strip() == ledger.CE
             and read("rev-parse", ledger.CE + ":" + SPEC).decode().strip() == api.BLOB, "wrong CE revision or spec")
     lines = read("cat-file", "blob", api.BLOB).splitlines()
-    require(not api.MAPPING.keys() & PUSH.keys()
+    ledger.require(not api.MAPPING.keys() & PUSH.keys()
             and all(0 < line <= len(lines) and lines[line - 1].strip() == b") do" for line, _, _ in MAPPING.values()),
             "invalid RSpec declarations")
 
 
 def unbound(row):
-    require(row["disposition"] == "required" and row["exclusion"] is None
+    ledger.require(row["disposition"] == "required" and row["exclusion"] is None
             and row["required_legs"] == list(ledger.LEGS) and row["fixture"] is None
             and all(row[k] == [] for k in ("scenario_ids", "roles", "clients", "data_states")),
             "conflicting or non-executable inventory row")
@@ -47,28 +46,28 @@ def unbound(row):
 def scope_rows(args):
     lock = coverage_audit.pinned(args.scope, "scope.lock.json", args.scope_receipt)
     path = args.scope / "inventory.jsonl"
-    require(path.is_file() and not path.is_symlink() and lock["approved"] is False
+    ledger.require(path.is_file() and not path.is_symlink() and lock["approved"] is False
             and isinstance(lock["blockers"], dict) and lock["blockers"], "need an unapproved F01 scope")
-    require(ledger.encode(lock["behavioral_passes"]) == ledger.encode(0), "invalid scope credit")
+    ledger.require(ledger.encode(lock["behavioral_passes"]) == ledger.encode(0), "invalid scope credit")
     qa, routes, seen, bound, counts = {}, {}, set(), set(), Counter()
     for row in inventory.previous(args.scope):
         kind, key = inventory.key(row)
-        require((kind, key) not in seen, "duplicate inventory key")
+        ledger.require((kind, key) not in seen, "duplicate inventory key")
         seen.add((kind, key))
         counts[kind] += 1
         bound.update(row["scenario_ids"])
         if kind == "qa":
-            require(row["disposition"] == "required" and row["exclusion"] is None
+            ledger.require(row["disposition"] == "required" and row["exclusion"] is None
                     and row["ce_source"] == "qa/" + key[2:].split("[")[0] + "#L1", "invalid QA contract")
             qa[key] = row
         elif kind == "rest":
             routes[key] = row
-    require(ledger.encode(dict(counts)) == ledger.encode(lock["counts"]) and qa.keys() == rspec.pinned()
+    ledger.require(ledger.encode(dict(counts)) == ledger.encode(lock["counts"]) and qa.keys() == rspec.pinned()
             and {key for key in qa if key.startswith(api.SPEC + "[")} == MAPPING.keys(), "changed QA set")
     for key in MAPPING:
         row = qa[key]
         unbound(row)
-        require(row["ce_blob"] == api.BLOB and row["domain"] == "W01" and row["suite"] == "T01",
+        ledger.require(row["ce_blob"] == api.BLOB and row["domain"] == "W01" and row["suite"] == "T01",
                 "unexpected QA source or owner")
     return lock, qa, routes, bound
 
@@ -93,14 +92,14 @@ def observation(entry, line, actor, operation):
             missing = entry["push"]["decision"] == "missing_repository"
             status, label = (404, "missing_repository") if missing else (403, "denied")
             code = entry["push"]["exit"]
-            require(type(code) is int and (code == 128 if missing else code in (1, 128)), "wrong Git exit")
+            ledger.require(type(code) is int and (code == 128 if missing else code in (1, 128)), "wrong Git exit")
             discovery = dict(status=status, media="text/plain", body="not_found" if missing else "ce_exact")
             expected["receive_get"] = dict(before=discovery, restart=discovery)
             facts = dict(no_new_branch=True)
         expected["push"] = dict(exit=code, decision=label)
         for stage in ("initial", "restart"):
             expected[stage] = dict(facts, reads=READS, owner_heads=True, actor_heads=True)
-    require(ledger.encode(entry) == ledger.encode(expected), "unverified inherited observation")
+    ledger.require(ledger.encode(entry) == ledger.encode(expected), "unverified inherited observation")
     return status, label
 
 
@@ -119,10 +118,10 @@ def evidence(args, lock):
         data = coverage_audit.pinned(path.parent, path.name, receipt)
         if driver is api_local:
             extra = dict(mode="translated_api", main_unchanged=True)
-            require(re.fullmatch(r"17\.[0-9]+", data["postgres"]), "unexpected PostgreSQL")
+            ledger.require(re.fullmatch(r"17\.[0-9]+", data["postgres"]), "unexpected PostgreSQL")
             common["postgres"] = data["postgres"]
         else:
-            require(re.fullmatch(r"git version [0-9]+(?:\.[0-9]+)+", data["git"]), "unexpected Git")
+            ledger.require(re.fullmatch(r"git version [0-9]+(?:\.[0-9]+)+", data["git"]), "unexpected Git")
             extra = dict(mode="translated_cli_http", fixture_sha256=fixture, git=data["git"])
         cases = data["cases"]
         ledger.fields(cases, mapping)
@@ -135,7 +134,7 @@ def evidence(args, lock):
         outcome = outcomes[name] = driver.verdict(data)
         expected = dict(common, **extra, cases=cases, outcome=outcome,
                         driver_sha256=ledger.digest(Path(driver.__file__).read_bytes()))
-        require(outcome in ("difference", "local_match") and ledger.encode(data) == ledger.encode(expected),
+        ledger.require(outcome in ("difference", "local_match") and ledger.encode(data) == ledger.encode(expected),
                 "inconsistent driver result")
     return proof, outcomes
 
@@ -157,48 +156,48 @@ def base_draft(args, lock, routes):
     pins = (args.base_reviews, args.base_reviews_receipt, args.base_profile, args.base_profile_receipt)
     if all(value is None for value in pins):
         return b"", []
-    require(all(pins), "supply both pinned draft files")
+    ledger.require(all(pins), "supply both pinned draft files")
     raw = ledger.read_file(args.base_reviews.parent, args.base_reviews.name)
-    require(not args.base_reviews.parent.is_symlink() and ledger.digest(raw) == args.base_reviews_receipt
+    ledger.require(not args.base_reviews.parent.is_symlink() and ledger.digest(raw) == args.base_reviews_receipt
             and raw.endswith(b"\n"), "invalid base reviews")
     profile = coverage_audit.pinned(args.base_profile.parent, args.base_profile.name, args.base_profile_receipt)
     list(ledger.plan_steps(profile))
     active = {case["case_id"]: case for case in profile}
-    require(all(case["legs"] == list(ledger.LEGS) for case in profile), "incomplete draft legs")
+    ledger.require(all(case["legs"] == list(ledger.LEGS) for case in profile), "incomplete draft legs")
     t02 = {c["case_id"]: c for c in rest.profile()}
     used, prefix = set(), bytearray()
     for line in raw.splitlines(keepends=True):
         row = ledger.decode(line)
         key = inventory.key(row)
-        require(key not in used, "duplicate draft key")
+        ledger.require(key not in used, "duplicate draft key")
         used.add(key)
         if key[0] != "rest":
-            require(key[0] != "qa" and set(row) <= {"kind", "id", "domain", "flag_review"},
+            ledger.require(key[0] != "qa" and set(row) <= {"kind", "id", "domain", "flag_review"},
                     "only pinned routing reviews may precede the REST draft")
             prefix.extend(line)
             continue
         route = row["id"]
-        require(route in routes, "unknown route")
+        ledger.require(route in routes, "unknown route")
         original = routes[route]
         unbound(original)
         selected = []
         for name in row["scenario_ids"]:
-            require(name in active, "missing or reused case")
+            ledger.require(name in active, "missing or reused case")
             selected.append(active.pop(name))
         if route in rest.ROUTES:
-            require(original["domain"] == "W03" and row == rest.review(route)
+            ledger.require(original["domain"] == "W03" and row == rest.review(route)
                     and selected == [t02[name] for name in row["scenario_ids"]], "changed T02 mapping")
         else:
-            require(selected and case_links.propose(original, [(c, None) for c in selected])[0] == row,
+            ledger.require(selected and case_links.propose(original, [(c, None) for c in selected])[0] == row,
                     "inconsistent REST draft")
-    require(not active and raw.startswith(prefix)
+    ledger.require(not active and raw.startswith(prefix)
             and (ledger.digest(prefix) if prefix else None) == lock["inputs"].get("reviews.jsonl"),
             "changed routing prefix or unbound cases")
     return raw, profile
 
 
 def run(args):
-    require(not args.out.is_symlink() and (args.mode == "verify" or not args.out.exists())
+    ledger.require(not args.out.is_symlink() and (args.mode == "verify" or not args.out.exists())
             and not any(args.out.resolve().is_relative_to(root.resolve())
                         for root in (ledger.ROOT, args.scope, args.ce_source)), "invalid output")
     check_ce(args.ce_source)
@@ -214,7 +213,7 @@ def run(args):
         reviews += ledger.encode(dict(kind="qa", id=key, **patch))
         profile.append(case)
         proof[key]["case_id"] = case["case_id"]
-    require(not bound.intersection(c["case_id"] for c in profile), "case already bound by F01")
+    ledger.require(not bound.intersection(c["case_id"] for c in profile), "case already bound by F01")
     steps = sum(1 for _ in ledger.plan_steps(profile))
     files = {"reviews.jsonl": reviews, "profile.json": ledger.encode(profile),
              "bindings.jsonl": b"".join(ledger.encode(proof[key]) for key in sorted(proof))}
