@@ -16,6 +16,50 @@ import users
 TYPED = {"users", "content", "packages", "releases", "reviews"}
 
 
+# Pinned ordered plans, independent of HTTP results. See case_links.md.
+DIRECT = {
+    "projects": ("W02", "nested-and-personal", "private-hierarchy",
+                 "3f6b9fc86da8ecb705fed1e2b708e3e265747b1e19b7dfa5e9ce5f207b9040cd"),
+    "planning": ("W04", "two-projects", "private-planning",
+                 "3f7d8edd19817e17d182b6d9c4d9aecb370508abcb05d6ee138c3f4a509ca76e"),
+    "pipelines": ("W07", "before-runner", "private-ci",
+                  "fc3ffffe31f534d0d89d7d33e8ba516f90114edab7bbd2439ddc85178f2f58d4"),
+    "effects": ("W10", "loopback-receiver", "private-hooks",
+                "0292d9e5a07ad8caf439aeea0717360b7fb98828cc7796c57dfc1e661bba2ea5"),
+}
+SUPPLEMENTAL = {
+    "pipelines": {"GET /projects/:id/pipelines/:pipeline_id/jobs"},
+    "effects": {"POST /projects/:id/issues", "GET /projects/:id/issues/:issue_iid"},
+}
+
+
+def direct(module, data, calls):
+    """Match the whole ordered driver plan before deriving single-HTTP case IDs."""
+    domain, config, state, expected = DIRECT[module]
+    plan = [[row["selector"], row["role"], row["route"], row.get("expected_status")]
+            for row in data["steps"] if row["route"] is not None]
+    ledger.require(ledger.digest(ledger.encode(plan)) == expected, "changed direct plan")
+    ledger.require(len(calls) == len(plan), "incomplete direct index")
+    profile, indexed = [], []
+    for (selector, role, route, _), (line, row) in zip(plan, calls, strict=True):
+        ledger.require((row["selector"], row["id"], row["step"]) == (selector, route, "http"),
+                       "changed direct binding")
+        if route in SUPPLEMENTAL.get(module, ()):
+            continue
+        if module == "pipelines" and selector.startswith("fire."):
+            # No PAT, but the client sends the trigger token as a form field.
+            role = "trigger-token"
+        kind = "write"
+        if route.startswith("GET ") or route == "POST /projects/:id/ci/lint":
+            kind = "readback" if selector.startswith("restart.") else "read"
+        name = f"{domain.lower()}.{selector}"
+        profile.append(dict(case_id=name, domain=domain, config=config, data_state=state,
+                            client="rest-v4", role=role, driver="contract", legs=list(ledger.LEGS),
+                            steps=[dict(id="http", kind=kind)]))
+        indexed.append((line, dict(row, selector=name)))
+    return profile, indexed
+
+
 def complete(profile, calls):
     """Require each recorded step once on exactly one method/path in this adapter."""
     by_case = defaultdict(dict)
@@ -59,7 +103,7 @@ def propose(row, cases):
     return dict(kind="rest", id=row["id"], **patch), None
 
 
-def collect(summary, raw, snapshot, source, binary):
+def collect(summary, raw, snapshot, source, binary, include_direct=False):
     ledger.require((source, binary) == (summary["current_source_sha"], summary["current_binary_sha256"]),
                    "different index build")
     indexed = defaultdict(list)
@@ -68,13 +112,19 @@ def collect(summary, raw, snapshot, source, binary):
         indexed[row["name"]].append((line, row))
     cases, seen = defaultdict(list), set()
     for item in summary["reports"]:
-        if item["module"] not in TYPED or item["current"] is not True:
+        module = item["module"]
+        if item["current"] is not True or not (module in TYPED or include_direct and module in DIRECT):
             continue
         ledger.require(item["source_sha_declared"] == source and item["binary_sha256"] == binary,
                        "different profile build")
         data = ledger.decode(ledger.read_file(snapshot, item["name"]))
-        profile = users.profile() if item["module"] == "users" else data["profile"]
-        for key, spec, lines in complete(profile, indexed[item["name"]]):
+        calls = indexed[item["name"]]
+        if module in DIRECT:
+            ledger.require(item["plan_sha256"] == summary["scope_sha256"], "different direct scope")
+            profile, calls = direct(module, data, calls)
+        else:
+            profile = users.profile() if module == "users" else data["profile"]
+        for key, spec, lines in complete(profile, calls):
             name = spec["case_id"]
             ledger.require(name not in seen, "case belongs to more than one profile")
             seen.add(name)
@@ -126,7 +176,8 @@ def run(args):
         temp = Path(name)
         summary, clients, raw = audit.reproduce(args, temp, lock)
         index = audit.selectors(summary, clients, raw, args.source_sha, args.binary_sha256)
-        grouped = collect(summary, raw, temp / "snapshot", args.source_sha, args.binary_sha256)
+        grouped = collect(summary, raw, temp / "snapshot", args.source_sha, args.binary_sha256,
+                          args.include_direct)
         files = render(args, lock, grouped, index["live"])
     if args.mode == "write":
         args.out.mkdir(mode=0o700)
@@ -144,6 +195,7 @@ def main(argv=None):
         cli.add_argument("--" + name, type=Path, required=True)
     for name in ("scope-receipt", "selector-receipt", "source-sha", "binary-sha256"):
         cli.add_argument("--" + name, required=True)
+    cli.add_argument("--include-direct", action="store_true")
     args = cli.parse_args(argv)
     try:
         summary = run(args)
