@@ -99,6 +99,41 @@ pub(super) struct List {
     pagination: Pagination,
     query: Option<String>,
 }
+// CE's CommaSeparatedToIntegerArray accepts both a CSV string and repeated
+// array parameters. Read the original URI so repeated array entries survive.
+pub(super) fn user_ids(uri: &axum::http::Uri) -> Vec<i64> {
+    fn number(value: &str) -> i64 {
+        // Ruby String#to_i takes the decimal prefix. A non-number must not
+        // turn a present filter into an unrestricted list.
+        let s = value.trim_start();
+        let bytes = s.as_bytes();
+        let mut end = usize::from(s.starts_with(['+', '-']));
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+            if bytes.get(end) == Some(&b'_') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+            }
+        }
+        s[..end].replace('_', "").parse().unwrap_or_default()
+    }
+
+    let mut ids = Vec::new();
+    for (field, values) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
+        match field.as_ref() {
+            "user_ids" => ids.clear(),
+            "user_ids[]" => {}
+            _ => continue,
+        }
+        ids.extend(
+            values
+                .trim_end_matches(',')
+                .split_terminator(',')
+                .map(number),
+        );
+    }
+    ids
+}
+
 const FROM: &str = "FROM project_membership p JOIN accounts a ON a.username=p.actor";
 // Only an active direct grant can identify its creator. An inherited role
 // must never expose an expired grant or an invited group's membership.
@@ -148,25 +183,32 @@ pub(super) async fn list(
     let query = q.query.as_deref().unwrap_or("");
     let level = scope.level();
     let all = scope.0;
-    let filter = format!(
-        "WHERE p.id=$1 AND {level} IS NOT NULL
-         AND (strpos(lower(a.username),lower($2))>0 OR strpos(lower(a.display_name),lower($2))>0)"
-    );
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {FROM} {filter}"))
+    let ids = user_ids(&uri);
+    // select_members reserves $3 for the actor, unlike the count query.
+    let filter = |slot: &str| {
+        format!(
+            "WHERE p.id=$1 AND {level} IS NOT NULL
+         AND (strpos(lower(a.username),lower($2))>0 OR strpos(lower(a.display_name),lower($2))>0)
+         AND (cardinality({slot}::bigint[])=0 OR a.api_id=ANY({slot}))"
+        )
+    };
+    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {FROM} {}", filter("$3")))
         .bind(project.id)
         .bind(query)
+        .bind(&ids)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
     let sql = select_members(format_args!(
         "{CREATED_AT},{level} AS access_level,forge_project_member_expiry(p.id,p.actor,{all}) AS expires_at
-        {FROM} {DIRECT} {CREATOR} {filter}
-        ORDER BY a.username LIMIT $4 OFFSET $5"
+        {FROM} {DIRECT} {CREATOR} {}
+        ORDER BY a.username LIMIT $5 OFFSET $6", filter("$4")
     ));
     let members: Vec<Member> = sqlx::query_as(&sql)
         .bind(project.id)
         .bind(query)
         .bind(actor)
+        .bind(&ids)
         .bind(i64::from(page.size))
         .bind(page.offset() as i64)
         .fetch_all(&mut *tx)
