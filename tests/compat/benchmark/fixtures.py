@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate a synthetic tenant plan or provision it via two supervisor-owned REST clients."""
 import argparse
+import base64
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -10,7 +11,9 @@ from pathlib import Path
 import re
 import secrets
 import sys
+import time
 from typing import Callable
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tests/compat/db_swap"))
@@ -22,6 +25,8 @@ LEVELS = {"guest": 10, "reporter": 20, "developer": 30, "maintainer": 40, "owner
 USERS = ("owner", "outsider", "guest", "reporter", "developer", "maintainer")
 ROLES = ("anonymous", "admin", *USERS)
 SIDES = ("reference", "candidate")
+RECREATED = "проверка.bin"
+RETIRED = "retired"
 
 
 class FixtureError(Exception):
@@ -37,10 +42,43 @@ def checksum(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def binary(prefix, path, commit, size):
+    seed = f"{prefix}/{path}/{commit}".encode()
+    return b"\x00\xff" + hashlib.shake_256(seed).digest(size-2)
+
+
+def repository_plan(prefix, profile, capacity):
+    sizes = capacity["environment"]["git"] if profile == "capacity" else dict(
+        commits=3 if profile == "small" else 21, branches=2, file_bytes=1024)
+    count = sizes["commits"]
+    require(all(type(sizes[k]) is int for k in ("commits", "branches", "file_bytes"))
+            and 3 <= count < 100 and 2 <= sizes["branches"] <= count
+            and 2 <= sizes["file_bytes"] <= 1024**2, "unsupported repository shape")
+    if profile == "capacity":
+        require(count == capacity["fixture"]["git_files"]
+                and count*sizes["file_bytes"] == capacity["fixture"]["git_initial_bytes"],
+                "capacity file baseline changed")
+
+    def version(path, commit, size):
+        digest = hashlib.sha256(binary(prefix, path, commit, size)).hexdigest()
+        return dict(commit=commit, size=size, sha256=digest)
+
+    original = version(RECREATED, 0, 1024 if profile == "small" else 1024**2)
+    files = {RECREATED: version(RECREATED, 2, sizes["file_bytes"])}
+    for i in range(1, count):
+        path = f"part-{i:03d}.bin"
+        files[path] = version(path, i, sizes["file_bytes"])
+    tips = {f"point-{i:03d}": i for i in range(sizes["branches"]-1)}
+    tips["main"] = count-1
+    return dict(**sizes, project="private", tips=tips, stale_ref=RETIRED, files=files,
+                recreated_path=RECREATED, original=original,
+                titles=[f"{prefix} · История {i:03d}" for i in range(count)])
+
+
 def plan(seed, profile="small", shard=0):
     require(all(type(i) is int and 0 <= i < 2**32 for i in (seed, shard)), "invalid seed or shard")
     require(profile in PROFILES, "unknown profile")
-    key = dict(version=1, ce_version="19.6.2", ce_sha=client.upstream.PIN, seed=seed, profile=profile, shard=shard)
+    key = dict(version=2, ce_version="19.6.2", ce_sha=client.upstream.PIN, seed=seed, profile=profile, shard=shard)
     prefix = "lab" + checksum(key)[:12]
     users = {alias: prefix + alias for alias in USERS}
     groups = {"root": dict(path=prefix, parent=None, visibility="public"),
@@ -50,7 +88,7 @@ def plan(seed, profile="small", shard=0):
     projects = {"private": dict(namespace="team", visibility="private"),
                 "company": dict(namespace="root", visibility="internal"),
                 "open": dict(namespace="root", visibility="public"),
-                "personal": dict(namespace="owner", visibility="private")}
+                "personal": dict(namespace="owner", visibility="private", fork_of="private")}
     access = {}
     for role in ROLES:
         access[role] = dict(open=200, company=404 if role == "anonymous" else 200,
@@ -58,17 +96,15 @@ def plan(seed, profile="small", shard=0):
                             personal=200 if role in ("admin", "owner") else 404)
     titles = [f"{prefix} · Проверка {i:03d} 🦀" for i in range(1, PROFILES[profile]+1)]
     capacity = json.loads((ROOT / "tools/e8/capacity-v1.json").read_text())
-    git = capacity["environment"]["git"] if profile == "capacity" else dict(
-        commits=2 if profile == "small" else 21, branches=2, file_bytes=1024)
     require(capacity["environment"]["projects"] == len(projects), "capacity baseline changed")
     return dict(**key, users=users, groups=groups, projects=projects, roles=access, issues=titles,
                 grants={role: dict(level=level, scope="team" if role in ("developer", "owner") else "private")
                         for role, level in LEVELS.items()},
                 counts=dict(users=len(users), groups=len(groups), projects=len(projects), issues=len(titles)),
                 page_size=PAGE, state_checks=["direct", "inherited", "revoked"],
-                planned_only=dict(git=git, capacity_source_sha256=checksum(capacity),
-                                  relationships=["fork", "shared", "expired", "blocked", "bot", "service"],
-                                  content=["large", "binary", "stale_ref", "recreated_path"]))
+                git=repository_plan(prefix, profile, capacity), capacity_source_sha256=checksum(capacity),
+                planned_only=dict(relationships=["fork", "shared", "expired", "blocked", "bot", "service"],
+                                  content=["history", "large", "binary", "stale_ref", "recreated_path"]))
 
 
 @dataclass(frozen=True)
@@ -89,6 +125,10 @@ class Origin:
 
 def positive(value):
     return type(value) is int and value > 0
+
+
+def git_oid(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) and value != "0"*40
 
 
 def validate_pair(origins):
@@ -124,10 +164,11 @@ class Tenant:
         self.marker = checksum([side, graph["groups"]["root"]["path"]])
         self.tokens = dict(admin=origin.admin, anonymous="")
         self.ids = {family: {} for family in graph["counts"]}
+        self.commits = []
         self.paths = {"owner": graph["users"]["owner"]}
         self.latest_created = start
 
-    def request(self, role, method, path, body=None, *, status=200, shape=dict):
+    def _exchange(self, role, method, path, body=None):
         try:
             current = self.origin.verify()
             require(isinstance(current, Lease) and positive(current.admin_id)
@@ -135,6 +176,10 @@ class Tenant:
             code, _, data = client.request(self.origin.lease.base, self.tokens[role], method, path, body)
         except (OSError, ValueError, http.client.HTTPException):
             raise FixtureError("local REST unavailable") from None
+        return code, data
+
+    def request(self, role, method, path, body=None, *, status=200, shape=dict):
+        code, data = self._exchange(role, method, path, body)
         resource = path.split("/")[1].split("?")[0]
         require(code == status, f"{self.side} {role} {method} {resource} HTTP {code}, expected {status}")
         require(shape is None or isinstance(data, shape), self.side + " response shape")
@@ -165,10 +210,6 @@ class Tenant:
             uid = self.assign("users", role, user)
             require(uid != self.origin.lease.admin_id and user.get("username") == username
                     and user.get("is_admin") is False, "unexpected user")
-            created = parse_time(user.get("created_at"))
-            require(self.start-timedelta(seconds=5) <= created <= self.start+timedelta(seconds=605),
-                    "clock outside fixture window")
-            self.latest_created = max(self.latest_created, created)
             token = self.request("admin", "POST", f"/users/{uid}/personal_access_tokens",
                                  dict(name="lab-"+role, expires_at=self.expiry, scopes=["api"]), status=201)
             value = token.get("token")
@@ -180,6 +221,12 @@ class Tenant:
             require(positive(actor.get("id")) and actor["id"] == uid
                     and actor.get("username") == username and actor.get("is_admin", False) is False,
                     "swapped credential")
+            created = parse_time(actor.get("created_at"))
+            require(self.start-timedelta(seconds=5) <= created <= self.start+timedelta(seconds=605),
+                    "clock outside fixture window")
+            if "created_at" in user:
+                require(parse_time(user["created_at"]) == created, "creation time mismatch")
+            self.latest_created = max(self.latest_created, created)
 
     def topology(self):
         groups = self.ids["groups"]
@@ -193,16 +240,22 @@ class Tenant:
             self.paths[alias] = (self.paths[parent]+"/" if parent else "") + item["path"]
             data = self.request("owner", "POST", "/groups", body, status=201)
             self.assign("groups", alias, data)
-        projects = list(self.graph["projects"].items())
-        for alias, item in projects if self.side == "reference" else reversed(projects):
+        projects = self.graph["projects"]
+        # Vary every project ID while keeping the parent ahead of its fork.
+        for alias in projects if self.side == "reference" else ("open", "private", "personal", "company"):
+            item = projects[alias]
             parent = item["namespace"]
-            body = dict(name=alias, path=alias, visibility=item["visibility"], auto_devops_enabled=False,
-                        builds_access_level="disabled", initialize_with_readme=False)
-            if parent != "owner":
-                body["namespace_id"] = groups[parent]
             self.paths[alias] = self.paths[parent] + "/" + alias
+            if "fork_of" in item:
+                self.fork(alias, item)
+                continue
+            body = dict(name=alias, path=alias, visibility=item["visibility"], auto_devops_enabled=False,
+                        builds_access_level="disabled", initialize_with_readme=False, namespace_id=groups[parent])
             data = self.request("owner", "POST", "/projects", body, status=201)
             self.assign("projects", alias, data)
+            if alias == self.graph["git"]["project"]:
+                self.grants()
+                self.seed_repository()
 
     @property
     def project(self):
@@ -229,6 +282,135 @@ class Tenant:
             data = self.request("owner", "POST", self.project+"/issues", {"title": title}, status=201)
             self.assign("issues", index, data)
 
+    def seed_repository(self):
+        git = self.graph["git"]
+        repository = self.project+"/repository"
+        prefix = self.graph["groups"]["root"]["path"]
+        actions = [[] for _ in git["titles"]]
+        for path, version in [(RECREATED, git["original"]), *git["files"].items()]:
+            i = version["commit"]
+            data = binary(prefix, path, i, version["size"])
+            actions[i].append(dict(action="create", file_path=path, encoding="base64",
+                                   content=base64.b64encode(data).decode("ascii")))
+        actions[1].append(dict(action="delete", file_path=RECREATED))
+        for title, batch in zip(git["titles"], actions, strict=True):
+            body = dict(branch="main", commit_message=title, actions=batch)
+            row = self.request("owner", "POST", repository+"/commits", body, status=201)
+            oid = row.get("id")
+            require(git_oid(oid) and oid not in self.commits, "invalid or repeated commit id")
+            self.commits.append(oid)
+
+        for name, index in git["tips"].items():
+            if name != "main":
+                body = dict(branch=name, ref=self.commits[index])
+                self.request("owner", "POST", repository+"/branches", body, status=201)
+
+    def fork(self, alias, item):
+        source = item["fork_of"]
+        parent = self.ids["projects"][source]
+        body = dict(name=alias, path=alias, visibility=item["visibility"])
+        row = self.request("owner", "POST", f"/projects/{parent}/fork", body, status=201)
+        pid = self.assign("projects", alias, row)
+        for attempt in range(60):
+            if attempt:
+                time.sleep(1)
+            fork = self.request("owner", "GET", f"/projects/{pid}")
+            require(positive(fork.get("id")) and fork["id"] == pid
+                    and fork.get("path_with_namespace") == self.paths[alias], "wrong fork")
+            state = fork.get("import_status")
+            if state == "finished":
+                break
+            require(state in ("scheduled", "started"), "fork import failed")
+        else:
+            raise FixtureError("fork import timeout")
+        upstream = fork.get("forked_from_project")
+        require(isinstance(upstream, dict) and positive(upstream.get("id")) and upstream["id"] == parent
+                and upstream.get("path_with_namespace") == self.paths[source], "wrong fork parent")
+
+        branches = self.project+"/repository/branches"
+        self.request("owner", "POST", branches, dict(branch=RETIRED, ref=self.commits[0]), status=201)
+        path = branches+"/"+RETIRED
+        branch = self.request("reporter", "GET", path)
+        require(branch.get("name") == RETIRED and isinstance(branch.get("commit"), dict)
+                and branch["commit"].get("id") == self.commits[0], "temporary branch mismatch")
+        self.request("owner", "GET", f"/projects/{pid}/repository/branches/{RETIRED}", status=404)
+        self.request("owner", "DELETE", path, status=204, shape=None)
+
+    def verify_file(self, get, path, ref, tip, version):
+        row = get(f"/files/{quote(path)}?ref={ref}")
+        require(row.get("file_path") == path and row.get("ref") == ref
+                and row.get("commit_id") == tip and git_oid(row.get("blob_id"))
+                and row.get("last_commit_id") == self.commits[version["commit"]], "wrong repository file")
+        require(row.get("encoding") == "base64" and isinstance(row.get("content"), str),
+                "missing file content")
+        try:
+            data = base64.b64decode(row["content"], validate=True)
+        except ValueError:
+            raise FixtureError("invalid file content") from None
+        digest = hashlib.sha256(data).hexdigest()
+        require(positive(row.get("size")) and row["size"] == len(data) == version["size"]
+                and row.get("content_sha256") == digest == version["sha256"], "wrong file content")
+        return row["blob_id"], digest
+
+    def repository_readback(self, alias, reader, denied):
+        git = self.graph["git"]
+        repository = f"/projects/{self.ids['projects'][alias]}/repository"
+
+        def get(suffix, **options):
+            return self.request(reader, "GET", repository+suffix, **options)
+
+        self.request(denied, "GET", f"{repository}/files/{quote(RECREATED)}?ref=main", status=404)
+        history = get("/commits?ref_name=main&per_page=100", shape=list)
+        require(len(history) == len(self.commits), "wrong history length")
+        for i, row in enumerate(reversed(history)):
+            parents = [self.commits[i-1]] if i else []
+            require(isinstance(row, dict) and row.get("id") == self.commits[i]
+                    and row.get("title") == git["titles"][i]
+                    and row.get("parent_ids") == parents, "wrong history")
+
+        get("/branches/"+RETIRED, status=404)
+        get(f"/files/{quote(RECREATED)}?ref={RETIRED}", status=404)
+        rows = get("/branches?per_page=100", shape=list)
+        tips = {}
+        for row in rows:
+            require(isinstance(row, dict) and isinstance(row.get("name"), str)
+                    and row["name"] not in tips and isinstance(row.get("commit"), dict)
+                    and row["commit"].get("id") in self.commits, "invalid branch")
+            tips[row["name"]] = self.commits.index(row["commit"]["id"])
+        require(tips == git["tips"], "wrong branch tips")
+
+        old_blob, original = self.verify_file(get, RECREATED, self.commits[0], self.commits[0], git["original"])
+        get(f"/files/{quote(RECREATED)}?ref={self.commits[1]}", status=404)
+        tree = get("/tree?ref=main&per_page=100", shape=list)
+        require(len(tree) == len(git["files"]), "wrong tree size")
+        files = {}
+        blobs = {old_blob}
+        for row in tree:
+            require(isinstance(row, dict) and row.get("type") == "blob" and isinstance(row.get("path"), str)
+                    and row["path"] in git["files"] and row["path"] not in files, "invalid tree entry")
+            path = row["path"]
+            blob, files[path] = self.verify_file(get, path, "main", self.commits[-1], git["files"][path])
+            require(row.get("id") == blob and blob not in blobs, "wrong blob identity")
+            blobs.add(blob)
+        return dict(titles=[row["title"] for row in reversed(history)], tips=tips, original=original, files=files)
+
+    def project_access_differences(self):
+        differences = []
+        for role, access in self.graph["roles"].items():
+            for alias, expected in access.items():
+                pid = self.ids["projects"][alias]
+                code, row = self._exchange(role, "GET", f"/projects/{pid}")
+                if code != expected:
+                    differences.append(f"{self.side} {role} {alias} HTTP {code}, expected {expected}")
+                    continue
+                require(isinstance(row, dict), self.side + " response shape")
+                if expected == 200:
+                    require(positive(row.get("id")) and row["id"] == pid
+                            and row.get("path_with_namespace") == self.paths[alias]
+                            and row.get("visibility") == self.graph["projects"][alias]["visibility"],
+                            "wrong project")
+        return differences
+
     def readback(self):
         groups = self.ids["groups"]
         for alias, gid in groups.items():
@@ -239,15 +421,6 @@ class Tenant:
                 require(group.get("description") == self.marker, "origin marker mismatch")
         require(self.request("owner", "GET", f"/groups/{groups['empty']}/projects", shape=list) == [],
                 "nonempty namespace")
-        for role, access in self.graph["roles"].items():
-            for alias, expected in access.items():
-                pid = self.ids["projects"][alias]
-                row = self.request(role, "GET", f"/projects/{pid}", status=expected)
-                if expected == 200:
-                    require(positive(row.get("id")) and row["id"] == pid
-                            and row.get("path_with_namespace") == self.paths[alias]
-                            and row.get("visibility") == self.graph["projects"][alias]["visibility"],
-                            "wrong project")
         for suffix, scope in (("/members", "private"), ("/members/all", None)):
             rows = self.request("owner", "GET", self.project+suffix, shape=list)
             expected = {self.ids["users"][role]: grant["level"] for role, grant in self.graph["grants"].items()
@@ -270,7 +443,9 @@ class Tenant:
                 del remaining[index]
                 order.append(index)
         require(not remaining, "incomplete pagination")
-        return dict(paths=self.paths, grants=self.graph["grants"], issue_order=order)
+        git = self.repository_readback("private", "reporter", "outsider")
+        require(git == self.repository_readback("personal", "owner", "reporter"), "fork contents differ")
+        return dict(paths=self.paths, grants=self.graph["grants"], issue_order=order, git=git)
 
 
 def provision(reference, candidate, *, seed, profile="small", shard=0, clock=lambda: datetime.now(timezone.utc)):
@@ -290,7 +465,6 @@ def provision(reference, candidate, *, seed, profile="small", shard=0, clock=lam
             tenant.empty()
         tenant.users()
         tenant.topology()
-        tenant.grants()
         tenant.issues()
     left, right = pair
     require(set(left.tokens.values()).intersection(right.tokens.values()) == {""}, "cross-origin credential")
@@ -299,11 +473,14 @@ def provision(reference, candidate, *, seed, profile="small", shard=0, clock=lam
     different = {family: sum(i != right.ids[family][key] for key, i in ids.items())
                  for family, ids in left.ids.items()}
     require(different["users"] and different["projects"], "no physical id variation")
+    differences = [item for tenant in pair for item in tenant.project_access_differences()]
     end = clock()
     require(isinstance(end, datetime) and end.utcoffset() is not None
             and timedelta(0) <= end.astimezone(timezone.utc)-start <= timedelta(minutes=10), "fixture deadline")
     require(max(t.latest_created for t in pair) <= end+timedelta(seconds=5), "clock ahead of completion")
+    require(not differences, "project visibility mismatch ("+", ".join(differences)+")")
     return dict(graph=graph, plan_sha256=checksum(graph), observed_sha256=checksum(observed[0]),
+                repository_sha256=checksum(observed[0]["git"]),
                 different_ids=different, markers={t.side: t.marker for t in pair}, expires_at=left.expiry)
 
 

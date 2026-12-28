@@ -1,16 +1,120 @@
 """Two disposable in-process HTTP origins. No Docker or external service."""
+import base64
+from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+from pathlib import Path
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import fixtures
+import fixtures_local
 
 NOW = datetime(2026, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+
+
+class Repository:
+    def __init__(self, side):
+        self.side = side
+        self.history = []
+        self.trees = {}
+        self.refs = {}
+        self.removed = []
+
+    def request(self, method, keys, query, body, owner, reporter, fault):
+        missing = (404, {"message": "private-response-text"})
+        if not (owner or reporter and method == "GET" or fault == "git_visible"):
+            return missing
+        if keys == ["commits"] and method == "POST":
+            branch = body["branch"]
+            parent = self.refs.get(branch)
+            oid = hashlib.sha256(f"{self.side}/{len(self.history)}".encode()).hexdigest()[:40]
+            tree = self.trees.get(parent, {}).copy()
+            for action in body["actions"]:
+                path = action["file_path"]
+                if action["action"] == "delete" and path in tree:
+                    del tree[path]
+                elif action["action"] == "create" and path not in tree and action["encoding"] == "base64":
+                    raw = base64.b64decode(action["content"], validate=True)
+                    digest = hashlib.sha256(raw).hexdigest()
+                    tree[path] = dict(file_path=path, size=len(raw), content_sha256=digest, blob_id=digest[:40],
+                                      last_commit_id=oid, content=action["content"], encoding="base64")
+                else:
+                    return 400, {}
+            self.refs[branch] = oid
+            self.trees[oid] = tree
+            commit = dict(id=oid, title=body["commit_message"], parent_ids=[parent] if parent else [])
+            self.history.insert(0, commit)
+            return 201, dict(commit, id="bad") if fault == "bad_oid" else commit
+        if keys == ["commits"]:
+            if query.get("ref_name") != ["main"]:
+                return missing
+            rows = [dict(item) for item in self.history]
+            if fault == "wrong_parent":
+                rows[0]["parent_ids"] = []
+            if fault == "wrong_title":
+                rows[0]["title"] = "private-response-text"
+            if fault == "extra_commit":
+                rows.append(rows[0])
+            return 200, rows
+        if keys[0] == "branches":
+            if method == "POST":
+                name = body["branch"]
+                if name in self.refs or body["ref"] not in self.trees:
+                    return 400, {}
+                self.refs[name] = body["ref"]
+                return 201, dict(name=name, commit=dict(id=self.refs[name]))
+            if len(keys) == 1:
+                rows = [dict(name=name, commit=dict(id=tip)) for name, tip in self.refs.items()]
+                if fault == "wrong_tip":
+                    rows[0]["commit"]["id"] = self.history[-1]["id"]
+                return 200, rows
+            name = keys[1]
+            if name not in self.refs:
+                return missing
+            if method == "DELETE":
+                if fault != "retained_ref":
+                    self.removed.append(name)
+                    del self.refs[name]
+                return 204, None
+            return 200, dict(name=name, commit=dict(id=self.refs[name]))
+        ref = query["ref"][0]
+        oid = self.refs.get(ref, ref)
+        tree = self.trees.get(oid, {})
+        if keys == ["tree"]:
+            rows = [dict(path=path, type="blob", id=entry["blob_id"]) for path, entry in tree.items()]
+            if fault == "extra_file":
+                rows.append(dict(path="unexpected.bin", type="blob", id="0"*40))
+            if fault == "wrong_blob":
+                rows[0]["id"] = "a"*40
+            return 200, rows
+        if keys[0] == "files":
+            path = unquote(keys[1])
+            if path not in tree and ((fault == "retained_file" and ref in self.trees)
+                                     or (fault == "stale_resolves" and ref == "retired")):
+                tree = self.trees[self.refs["main"]]
+            if path not in tree:
+                return missing
+            row = dict(tree[path], ref=ref, commit_id=oid)
+            if fault == "corrupt_file" and ref == "main":
+                row["content"] = base64.b64encode(bytes(row["size"])).decode()
+            if fault == "bad_base64":
+                row["content"] += "!"
+            if fault == "wrong_digest":
+                row["content_sha256"] = "0"*64
+            if fault == "lost_original" and oid == self.history[-1]["id"]:
+                return missing
+            if fault == "wrong_last_commit":
+                row["last_commit_id"] = self.history[-1]["id"]
+            return 200, row
+        return missing
 
 
 class Store:
@@ -24,6 +128,9 @@ class Store:
         self.direct = {}
         self.inherited = {}
         self.issues = []
+        self.repository = Repository(side)
+        self.fork = None
+        self.fork_polls = 0
         self.calls = 0
 
     def request(self, method, path, body, token):
@@ -34,11 +141,17 @@ class Store:
         admin = actor == 1
         absent = (404, {"message": "private-response-text"})
         if keys == ["user"]:
+            if self.fault == "missing_time" and not admin:
+                return 200, dict(self.users[actor], created_at=None)
             return (200, self.users[actor]) if actor in self.users else absent
         if admin and keys == ["users"] and method == "POST":
             uid = len(self.users)+1
             date = NOW + timedelta(hours=2) if self.fault == "clock" else NOW
             self.users[uid] = dict(id=uid, username=body["username"], is_admin=False, created_at=date.isoformat())
+            if self.fault == "compact_creation":
+                return 201, dict(id=uid, username=body["username"], is_admin=False)
+            if self.fault == "time_disagreement":
+                return 201, dict(self.users[uid], created_at=(date+timedelta(seconds=1)).isoformat())
             return 201, self.users[uid]
         if admin and keys[0] == "users" and keys[2:] == ["personal_access_tokens"]:
             uid = int(keys[1])
@@ -76,10 +189,31 @@ class Store:
             return absent
         pid = int(keys[1])
         project = self.projects[pid]
+        if keys[2:] == ["fork"] and method == "POST" and actor == project["owner"] and self.repository.history:
+            fid = len(self.projects)+1
+            parent = dict(id=pid, path_with_namespace=project["path_with_namespace"])
+            if self.fault == "wrong_origin":
+                parent["id"] = fid
+            path = self.users[actor]["username"]+"/"+body["path"]
+            self.projects[fid] = dict(body, id=fid, path_with_namespace=path, owner=actor, forked_from_project=parent,
+                                      import_status="scheduled")
+            self.fork = self.repository if self.fault == "linked_refs" else deepcopy(self.repository)
+            return 201, self.projects[fid]
         if not keys[2:]:
+            if admin and self.fault == "non_member_admin" and project["visibility"] == "private":
+                return absent
+            if self.fault == "fork_visible_to_guest" and "forked_from_project" in project and self.direct.get(actor) == 10:
+                return 200, project
             if (admin or actor == project["owner"] or project["visibility"] == "public"
                     or actor and project["visibility"] == "internal" or project["path"] == "private"
                     and (actor in self.direct or actor in self.inherited or self.fault == "visible")):
+                if "import_status" in project:
+                    self.fork_polls += 1
+                    if self.fault == "fork_failed":
+                        return 200, dict(project, import_status="failed")
+                    if self.fault == "fork_stalled" or self.fault == "fork_delay" and self.fork_polls == 1:
+                        return 200, dict(project, import_status="started")
+                    return 200, dict(project, import_status="finished")
                 return 200, project
             return absent
         if keys[2] == "members":
@@ -104,6 +238,13 @@ class Store:
             if self.fault == "duplicate_page" and page == 2:
                 return 200, self.issues[:1]
             return 200, self.issues[(page-1)*size:page*size]
+        if keys[2] == "repository" and project["path"] == "private":
+            return self.repository.request(method, keys[3:], parse_qs(route.query), body,
+                                           actor == project["owner"], self.direct.get(actor) == 20, self.fault)
+        if keys[2] == "repository" and "forked_from_project" in project:
+            return self.fork.request(method, keys[3:], parse_qs(route.query), body,
+                                     actor == project["owner"], self.fault == "fork_visible",
+                                     "corrupt_file" if self.fault == "fork_corrupt" else None)
         return absent
 
 
@@ -144,28 +285,145 @@ class TestPair(unittest.TestCase):
     def run_pair(self, **args):
         return fixtures.provision(self.a, self.b, seed=35, clock=lambda: NOW, **args)
 
+    def reset_stores(self):
+        for server, side in zip(self.servers, ("a", "b"), strict=True):
+            server.store = Store(side)
+
     def test_seed_twice_then_another_seed(self):
-        first = self.run_pair()
-        self.assertEqual(first["expires_at"], "2027-01-02")
-        self.assertEqual(first["different_ids"]["projects"], 4)
-        self.assertEqual(first["different_ids"]["users"], 6)
-        self.assertNotEqual(first["markers"]["reference"], first["markers"]["candidate"])
-        for sensitive in ("private-pat-", "private-admin-", "private-response-text", "password", "@example.org"):
-            self.assertNotIn(sensitive, json.dumps(first) + repr(self.a))
-        for seed in (35, 36):
-            for server, side in zip(self.servers, ("a", "b"), strict=True):
-                server.store = Store(side)
-            result = fixtures.provision(self.a, self.b, seed=seed, clock=lambda: NOW)
-            if seed == 35:
-                self.assertEqual(first, result)
-            else:
-                self.assertNotEqual(first["plan_sha256"], result["plan_sha256"])
-                self.assertNotEqual(first["observed_sha256"], result["observed_sha256"])
+        for profile in fixtures.PROFILES:
+            with self.subTest(profile=profile):
+                self.reset_stores()
+                first = self.run_pair(profile=profile)
+                self.assertEqual(first["expires_at"], "2027-01-02")
+                self.assertEqual(first["different_ids"]["projects"], 4)
+                self.assertEqual(first["different_ids"]["users"], 6)
+                self.assertNotEqual(first["markers"]["reference"], first["markers"]["candidate"])
+                for sensitive in ("private-pat-", "private-admin-", "private-response-text", "password", "@example.org"):
+                    self.assertNotIn(sensitive, json.dumps(first) + repr(self.a))
+                self.reset_stores()
+                self.assertEqual(first, self.run_pair(profile=profile))
+                self.reset_stores()
+                changed = fixtures.provision(self.a, self.b, seed=36, profile=profile, clock=lambda: NOW)
+                for key in ("plan_sha256", "observed_sha256", "repository_sha256"):
+                    self.assertNotEqual(first[key], changed[key])
+
+    def test_local_diagnostic_never_credits_a_ce_pair(self):
+        binary = Path(__file__)
+        args = SimpleNamespace(binary=binary, binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+                               profile="small", seed=35, shard=0)
+        result = self.run_pair()
+        with patch.object(fixtures_local, "installation", side_effect=[nullcontext(self.a), nullcontext(self.b)]), \
+                patch.object(fixtures, "provision", return_value=result) as provision:
+            row = fixtures_local.run(args)
+        provision.assert_called_once_with(self.a, self.b, seed=35, profile="small", shard=0)
+        self.assertFalse(row["paired"])
+        self.assertEqual(row["behavioral_passes"], 0)
+        self.assertEqual(row["instances"], 2)
+        self.assertEqual(row["repository_sha256"], result["repository_sha256"])
+        self.assertNotIn("private-", json.dumps(row))
+
+    def test_local_binary_mismatch_refused_before_startup(self):
+        args = SimpleNamespace(binary=Path(__file__), binary_sha256="0"*64, profile="small", seed=35, shard=0)
+        with patch.object(fixtures_local, "installation", side_effect=AssertionError), \
+                self.assertRaisesRegex(fixtures.FixtureError, "binary mismatch"):
+            fixtures_local.run(args)
 
     def test_populated_pages(self):
         result = self.run_pair(profile="populated")
         self.assertEqual(result["graph"]["counts"]["issues"], 21)
         self.assertEqual(len(self.servers[1].store.issues), 21)
+
+    def test_creation_time_must_be_read_from_each_identity(self):
+        self.servers[1].store.fault = "compact_creation"
+        self.run_pair()
+        self.reject_faults({"missing_time": "creation time", "time_disagreement": "creation time"})
+
+    def test_git_readback_normalizes_only_physical_commit_ids(self):
+        result = self.run_pair()
+        git = result["graph"]["git"]
+        self.assertEqual(result["graph"]["version"], 2)
+        self.assertEqual(git["tips"], {"main": 2, "point-000": 0})
+        self.assertEqual(result["graph"]["projects"]["personal"]["fork_of"], "private")
+        self.assertNotEqual(git["original"]["sha256"], git["files"]["проверка.bin"]["sha256"])
+        expected = dict(titles=git["titles"], tips=git["tips"], original=git["original"]["sha256"],
+                        files={path: row["sha256"] for path, row in git["files"].items()})
+        self.assertEqual(result["repository_sha256"], fixtures.checksum(expected))
+        left, right = [server.store.repository for server in self.servers]
+        self.assertNotEqual(left.refs["main"], right.refs["main"])
+        for repository in (left, right):
+            self.assertEqual(repository.removed, ["retired"])
+            self.assertEqual(set(repository.refs), set(git["tips"]))
+            self.assertNotIn(repository.refs["main"], json.dumps(result))
+            new, deleted, original = [repository.trees[row["id"]] for row in repository.history]
+            self.assertNotIn("проверка.bin", deleted)
+            for tree, expected in ((original, git["original"]), (new, git["files"]["проверка.bin"])):
+                encoded = tree["проверка.bin"]["content"]
+                raw = base64.b64decode(encoded, validate=True)
+                self.assertEqual(len(raw), 1024)
+                self.assertIn(b"\x00", raw)
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), expected["sha256"])
+                self.assertNotIn(encoded, json.dumps(result))
+
+    def test_waits_for_async_personal_fork(self):
+        self.servers[0].store.fault = "fork_delay"
+        with patch("time.sleep") as sleep:
+            self.run_pair()
+        sleep.assert_called_once()
+        for server in self.servers:
+            self.assertEqual(server.store.fork.refs, server.store.repository.refs)
+            self.assertEqual(server.store.fork.removed, [])
+
+    def test_both_admin_denials_are_reported_without_reclassifying_them(self):
+        for server in self.servers:
+            server.store.fault = "non_member_admin"
+        with self.assertRaises(fixtures.FixtureError) as error:
+            self.run_pair()
+        for side in fixtures.SIDES:
+            for alias in ("private", "personal"):
+                self.assertIn(f"{side} admin {alias} HTTP 404, expected 200", str(error.exception))
+        for private in ("private-response-text", "private-admin-", "http:", "/projects/"):
+            self.assertNotIn(private, str(error.exception))
+
+    def test_one_unexpected_project_grant_blocks_the_pair(self):
+        self.servers[1].store.fault = "fork_visible_to_guest"
+        with self.assertRaisesRegex(fixtures.FixtureError, "candidate guest personal HTTP 200, expected 404"):
+            self.run_pair()
+
+    def test_fork_readback_rejects_wrong_parent_visibility_or_content(self):
+        self.reject_faults({"wrong_origin": "fork parent", "linked_refs": "HTTP", "fork_visible": "HTTP",
+                            "fork_failed": "fork import", "fork_corrupt": "content"})
+
+    def test_stalled_import_has_limited_polls(self):
+        self.servers[0].store.fault = "fork_stalled"
+        with patch("time.sleep"), self.assertRaisesRegex(fixtures.FixtureError, "fork import"):
+            self.run_pair()
+        self.assertEqual(self.servers[0].store.fork_polls, 60)
+        self.assertEqual(self.servers[1].store.projects, {})
+
+    def test_git_history_and_branch_failures(self):
+        self.reject_faults({"bad_oid": "commit id", "wrong_parent": "history", "wrong_title": "history",
+                            "extra_commit": "history", "retained_ref": "HTTP", "wrong_tip": "branch",
+                            "stale_resolves": "HTTP"})
+
+    def test_git_file_and_access_failures(self):
+        self.reject_faults({"retained_file": "HTTP", "lost_original": "HTTP", "extra_file": "tree",
+                            "wrong_blob": "blob", "corrupt_file": "content", "bad_base64": "content",
+                            "wrong_digest": "content", "wrong_last_commit": "file", "git_visible": "HTTP"})
+
+    def reject_faults(self, failures):
+        for fault, label in failures.items():
+            with self.subTest(fault=fault):
+                self.reset_stores()
+                self.servers[1].store.fault = fault
+                with self.assertRaisesRegex(fixtures.FixtureError, label) as error:
+                    self.run_pair(profile="populated" if fault == "duplicate_page" else "small")
+                self.assertNotIn("private-", str(error.exception))
+
+    def test_identical_git_corruption_is_rejected(self):
+        for server in self.servers:
+            server.store.fault = "corrupt_file"
+        with self.assertRaisesRegex(fixtures.FixtureError, "content"):
+            self.run_pair()
 
     def test_capacity_across_midnight(self):
         times = iter((NOW, NOW+timedelta(seconds=20)))
@@ -173,19 +431,19 @@ class TestPair(unittest.TestCase):
         self.assertEqual(result["expires_at"], "2027-01-02")
         self.assertEqual(result["graph"]["counts"]["issues"], 101)
         self.assertEqual([len(server.store.issues) for server in self.servers], [101, 101])
+        for server in self.servers:
+            repository = server.store.repository
+            self.assertEqual(len(repository.history), 64)
+            self.assertEqual(len(repository.refs), 32)
+            tree = repository.trees[repository.refs["main"]]
+            self.assertEqual(len(tree), 64)
+            self.assertEqual(sum(row["size"] for row in tree.values()), 524288)
+            self.assertEqual(repository.trees[repository.refs["point-000"]]["проверка.bin"]["size"], 1024**2)
 
     def test_failures_never_credited_or_echoed(self):
-        for fault, label in (("marker", "marker"), ("swapped", "swapped"), ("collision", "cross-origin"),
-                             ("missing_grant", "membership"), ("clock", "clock"),
-                             ("visible", "HTTP"), ("revoke", "HTTP"), ("author", "wrong issue"),
-                             ("duplicate_page", "wrong issue")):
-            with self.subTest(fault=fault):
-                for server, name in zip(self.servers, ("a", "b"), strict=True):
-                    server.store = Store(name)
-                self.servers[1].store.fault = fault
-                with self.assertRaisesRegex(fixtures.FixtureError, label) as error:
-                    self.run_pair(profile="populated" if fault == "duplicate_page" else "small")
-                self.assertNotIn("private-", str(error.exception))
+        self.reject_faults({"marker": "marker", "swapped": "swapped", "collision": "cross-origin",
+                            "missing_grant": "membership", "clock": "clock", "visible": "HTTP",
+                            "revoke": "HTTP", "author": "wrong issue", "duplicate_page": "wrong issue"})
 
     def test_shared_backend_refused(self):
         self.servers[0].store.auth[self.b.admin] = 1
@@ -232,7 +490,10 @@ class TestPair(unittest.TestCase):
     def test_profile_and_shard_boundaries(self):
         capacity = fixtures.plan(35, "capacity")
         self.assertEqual(capacity["counts"]["issues"], 101)
-        self.assertEqual(capacity["planned_only"]["git"], dict(commits=64, branches=32, file_bytes=8192))
+        git = capacity["git"]
+        self.assertEqual((git["commits"], git["branches"], git["file_bytes"]), (64, 32, 8192))
+        self.assertNotEqual(git["files"], fixtures.plan(35, "capacity", shard=1)["git"]["files"])
+        self.assertNotEqual(git["files"], fixtures.plan(36, "capacity")["git"]["files"])
         self.assertNotEqual(capacity["groups"]["root"], fixtures.plan(35, "capacity", shard=1)["groups"]["root"])
         for seed in (-1, True, 2**32, "13"):
             with self.assertRaisesRegex(fixtures.FixtureError, "invalid"):
