@@ -365,17 +365,25 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
             .git(&work)
             .args(["push", "origin", "--delete", "qa/topic", "light"]),
     );
-    check_canonical_repository_reads(&base, &work, &headers_file, &head, &owner, &outsider);
+    check_canonical_repository_reads(
+        &base,
+        &repo,
+        &work,
+        &headers_file,
+        &head,
+        [&owner, &reader, &outsider],
+    );
 }
 
 fn check_canonical_repository_reads(
     base: &str,
+    repo: &str,
     work: &Path,
     headers_file: &Path,
     initial: &str,
-    owner: &GitAccount,
-    outsider: &GitAccount,
+    accounts: [&GitAccount; 3],
 ) {
+    let [owner, reader, outsider] = accounts;
     const REF: &str = "unUsually/topic#1";
     const ENCODED_REF: &str = "unUsually/topic%231";
     const FILE: &str = "line #1 <note>.txt";
@@ -412,6 +420,25 @@ fn check_canonical_repository_reads(
 
     let branch = format!("refs/heads/{REF}");
     git(&["push", "origin", "main", &branch]);
+    let history =
+        format!("{repo}/commits?ref_name={ENCODED_REF}&path=docs%2F{ENCODED_FILE}&per_page=1");
+    for viewer in [owner, reader] {
+        for (page, expected) in [("1", &tip), ("2", &old)] {
+            let path = format!("{history}&page={page}");
+            let (status, headers, body) =
+                request_with_headers(base, &path, &["--header", &viewer.private], headers_file);
+            assert_eq!(status, 200, "{path}");
+            let commits: Vec<Value> = serde_json::from_str(&body).unwrap();
+            assert_eq!(commits.len(), 1, "{path}");
+            assert_eq!(commits[0]["id"], expected.as_str(), "{path}");
+            assert_eq!(header_value(&headers, "X-Page"), Some(page));
+            assert_eq!(header_value(&headers, "X-Per-Page"), Some("1"));
+            assert_eq!(header_value(&headers, "X-Total"), None);
+            assert_eq!(header_value(&headers, "X-Total-Pages"), None);
+            let links = header_value(&headers, "Link").unwrap();
+            assert!(!links.contains("rel=\"last\""));
+        }
+    }
     let file_tail = format!("{ENCODED_REF}/docs/{ENCODED_FILE}?ref_type=heads");
     let private = "/alice/demo/-";
     let owner_auth = ["--header", owner.basic.as_str()];
