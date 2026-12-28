@@ -201,6 +201,63 @@ JSON means the lab could not establish a complete result, including a changed
 identity, missing grant, failed revocation, altered membership or failed cleanup.
 The extra probes earn zero CE votes.
 
+## Check a shared project, blocked account and revoked link
+
+Use `--share-cycle` for format 3. Run this separately from `--admin-cycle`.
+It retains the 64 baseline reads and uses the existing outsider after the
+temporary Guest membership has been removed. The owner gives the outsider
+Developer (30) in the empty sibling group, then [shares the private team
+project](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/projects.rb#L1039-1087)
+with that group at Reporter (20). The administrator [blocks and unblocks
+the outsider](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/users.rb#L1046-1104)
+while the link remains active. The owner then revokes the link before
+removing the group membership. The outsider uses one credential throughout.
+
+| Phase | Account | Private project | Personal fork | Main branch | Effective project level |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| before | 200 | 404 | 404 | 404 | 404, absent |
+| shared | 200 | 200 | 404 | 200 | 20 |
+| blocked | 403 | 403 | 403 | 403 | Unmeasured |
+| restored | 200 | 200 | 404 | 200 | 20 |
+| revoked | 200 | 404 | 404 | 404 | 404, absent |
+
+These are local expectations. Account means the outsider's `GET /user`.
+The administrator independently reads the account state. The owner checks
+the project link, direct members and fork members in every phase. With an
+active account the owner also checks the sibling membership and probes
+`members/all/:id`. Both membership probes are omitted while blocked.
+Successful branch reads must identify the seeded tip of `main` and report
+`can_push=false`. The client does not push. The final group membership
+removal must be observable. All writes stay in the disposable installations.
+
+```sh
+work=$(mktemp -d)
+(
+  umask 077
+  test -n "$work" || exit 2
+  rc=0
+  python3 -B tests/compat/benchmark/fixtures_local.py --share-cycle \
+    --binary "$BIN" --binary-sha256 "$DIGEST" --profile small --seed 35 \
+    > "$work/share.json" || rc=$?
+  test -s "$work/share.json" || exit 2
+  sha256sum "$work/share.json" || exit 2
+  exit "$rc"
+)
+```
+
+Inspect `share_cycle[side][phase]`. Exit 0 requires the baseline and both
+cycles to match. Exit 1 preserves all phases and the original differences.
+Each extra difference identifies the side, phase, role, probe, expected and
+observed value. Exit 2 with no capture means the setup, identity, response
+shape or cleanup could not be verified. For offline replay set `RECEIPT`
+to the independently retained checksum of this capture.
+
+```sh
+python3 -B tests/compat/benchmark/fixtures_local.py --share-cycle \
+  --verify "$work/share.json" --sha256 "$RECEIPT" \
+  --binary-sha256 "$DIGEST" --profile small --seed 35
+```
+
 ## Replay the access decision
 
 Retain the printed file checksum independently as `RECEIPT`. Supply the original
@@ -236,5 +293,7 @@ changed stores, stalled or misdirected forks, shared refs, incorrect parents, st
 and identical content corruption on both sides. These controls test the client.
 
 Paired CE and GitCrab runs still need the [lab supervisor](lab.md) to supply verified
-leases. Checkpoint restore, grant expiry, shared groups, blocked actors, bots and service
-identities remain pending. The capacity profile supplies no performance evidence.
+leases. The share cycle checks project links to a sibling group on GitCrab only.
+Paired shared access and blocking, grant expiry, group-to-group links, bots,
+service identities and checkpoint restore remain pending. The capacity profile
+supplies no performance evidence.

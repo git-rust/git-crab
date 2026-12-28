@@ -129,6 +129,8 @@ class Store:
         self.projects = {}
         self.direct = {}
         self.inherited = {}
+        self.sibling = {}
+        self.share = None
         self.issues = []
         self.repository = Repository(side)
         self.fork = None
@@ -165,6 +167,8 @@ class Store:
         user = self.users.get(actor, {})
         admin = user.get("is_admin", False)
         absent = (404, {"message": "private-response-text"})
+        if user.get("state") == "blocked" and self.fault != "blocked_leak":
+            return 403, {"message": "private-response-text"}
         if keys == ["user"]:
             if self.fault == "missing_time" and not admin:
                 return 200, dict(self.users[actor], created_at=None)
@@ -184,6 +188,14 @@ class Store:
             pat = f"private-pat-{name}-{uid}"
             self.auth[pat] = 1 if self.fault == "swapped" else uid
             return 201, dict(token=pat, expires_at=body["expires_at"])
+        if admin and keys[0] == "users":
+            account = self.users[int(keys[1])]
+            if keys[2:] in (["block"], ["unblock"]) and method == "POST":
+                self.changes.append(keys[2])
+                if self.fault != "no_block":
+                    account["state"] = "blocked" if keys[2] == "block" else "active"
+                return 201, True
+            return 200, dict(account, state=account.get("state", "active"))
         if keys == ["groups"] and method == "POST":
             gid = len(self.groups)+1
             prefix = self.groups[body["parent_id"]]["full_path"] + "/" if "parent_id" in body else ""
@@ -194,6 +206,20 @@ class Store:
             if not keys[1].isdigit():
                 return next(((200, g) for g in self.groups.values() if g["full_path"] == keys[1]), absent)
             row = self.groups[int(keys[1])]
+            if row["path"] == "empty" and keys[2:3] == ["members"]:
+                if method == "POST":
+                    self.changes.append("join")
+                    self.sibling[body["user_id"]] = body["access_level"]
+                    return 201, body
+                uid = int(keys[3])
+                if method == "DELETE":
+                    self.changes.append("leave")
+                    if self.fault != "lost_cleanup":
+                        self.sibling.pop(uid)
+                    return 204, None
+                if uid in self.sibling:
+                    return 200, dict(self.users[uid], access_level=self.sibling[uid])
+                return absent
             if keys[2:] == ["members"] and method == "POST":
                 self.inherited[body["user_id"]] = body["access_level"]
                 return 201, body
@@ -214,6 +240,18 @@ class Store:
             return absent
         pid = int(keys[1])
         project = self.projects[pid]
+        if keys[2:] == ["share"] and method == "POST" and actor == project["owner"]:
+            self.changes.append("share")
+            group = self.groups[body["group_id"]]
+            cap = 30 if self.fault == "wrong_cap" else body["group_access"]
+            self.share = dict(group_id=group["id"], group_full_path=group["full_path"], group_access_level=cap)
+            return 201, body
+        if keys[2:3] == ["share"] and method == "DELETE" and int(keys[3]) == self.share["group_id"]:
+            self.changes.append("unshare")
+            self.share = None
+            return 204, None
+        granted = self.share is not None or self.fault == "stale_share" and "unshare" in self.changes
+        shared = actor in self.sibling and granted and project["path"] == "private"
         if keys[2:] == ["fork"] and method == "POST" and actor == project["owner"] and self.repository.history:
             fid = len(self.projects)+1
             parent = dict(id=pid, path_with_namespace=project["path_with_namespace"])
@@ -225,6 +263,10 @@ class Store:
             self.fork = self.repository if self.fault == "linked_refs" else deepcopy(self.repository)
             return 201, self.projects[fid]
         if not keys[2:]:
+            if actor == project["owner"] and project["path"] == "private":
+                return 200, dict(project, shared_with_groups=[self.share] if self.share else [])
+            if shared or self.fault == "share_fork" and granted and actor in self.sibling:
+                return 200, project
             if user.get("username") == "f04operator" and admin and self.fault == "wrong_probe":
                 return 200, dict(project, id=1000)
             if user.get("username") == "f04outsider" and self.fault == "cycle_leak":
@@ -249,6 +291,13 @@ class Store:
                 return 200, project
             return absent
         if keys[2] == "members":
+            if keys[3:4] == ["all"] and len(keys) == 5:
+                uid = int(keys[4])
+                if not granted or uid not in self.sibling:
+                    return absent
+                subject = self.users[uid]
+                member = 1 if self.fault == "lost_identity" else uid
+                return 200, dict(subject, id=member, access_level=30 if self.fault == "too_high" else 20)
             if method == "POST":
                 self.direct[body["user_id"]] = body["access_level"]
                 return 201, body
@@ -273,6 +322,9 @@ class Store:
                 return 200, self.issues[:1]
             return 200, self.issues[(page-1)*size:page*size]
         if keys[2] == "repository" and project["path"] == "private":
+            if shared and keys[3:] == ["branches", "main"]:
+                tip = "0"*40 if self.fault == "wrong_branch" else self.repository.refs["main"]
+                return 200, dict(name="main", commit=dict(id=tip), can_push=self.fault == "push_allowed")
             return self.repository.request(method, keys[3:], parse_qs(route.query), body,
                                            actor == project["owner"], self.direct.get(actor) == 20, self.fault)
         if keys[2] == "repository" and "forked_from_project" in project:
@@ -344,7 +396,7 @@ class TestPair(unittest.TestCase):
     def test_local_diagnostic_never_credits_a_ce_pair(self):
         binary = Path(__file__)
         args = SimpleNamespace(binary=binary, binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
-                               profile="small", seed=35, shard=0, admin_cycle=False)
+                               profile="small", seed=35, shard=0, admin_cycle=False, share_cycle=False)
         result = self.run_pair()
         with patch.object(fixtures_local, "installation", side_effect=[nullcontext(self.a), nullcontext(self.b)]), \
                 patch.object(fixtures, "provision", return_value=result) as provision:
@@ -374,17 +426,17 @@ class TestPair(unittest.TestCase):
             code = fixtures_local.main()
         return code, out.getvalue(), err.getvalue()
 
-    def replay(self, data, receipt=None, *, cycle=False):
+    def replay(self, data, receipt=None, *, cycle=False, share=False):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "visibility.json"
             path.write_bytes(data.encode())
             with patch.object(fixtures_local, "installation", side_effect=AssertionError) as install:
                 result = self.cli("--verify", str(path), "--sha256", receipt or hashlib.sha256(data.encode()).hexdigest(),
-                                  *(["--admin-cycle"] if cycle else []))
+                                  *(["--admin-cycle"] if cycle else []), *(["--share-cycle"] if share else []))
             install.assert_not_called()
             return result
 
-    def run_cycle(self):
+    def run_cycle(self, flag="--admin-cycle"):
         def invoke(store, binary, command, name):
             self.assertEqual(binary, str(Path(__file__).resolve()))
             return store.cli(command, name)
@@ -396,10 +448,93 @@ class TestPair(unittest.TestCase):
         with patch.object(fixtures_local, "installation", side_effect=origins), \
                 patch.object(fixtures_local.local.snapshot, "invoke", side_effect=invoke), \
                 patch.object(fixtures, "provision", side_effect=lambda *a, **k: original(*a, clock=lambda: NOW, **k)):
-            code, data, error = self.cli("--binary", __file__, "--admin-cycle")
+            code, data, error = self.cli("--binary", __file__, flag)
         for private in ("private-", "http:", "/projects/", "password", "@example.org"):
             self.assertNotIn(private, data + error)
         return code, data, error
+
+    def test_share_cycle_requires_effective_role_and_isolated_fork(self):
+        code, data, error = self.run_cycle("--share-cycle")
+        self.assertEqual((code, error), (0, ""))
+        row = json.loads(data)
+        self.assertEqual(row["format_version"], 3)
+        self.assertEqual(row["access"], dict.fromkeys(fixtures.SIDES, fixtures.plan(35)["roles"]))
+        self.assertEqual(row["behavioral_passes"], 0)
+        self.assertFalse(row["paired"])
+        denied = dict(account="active", group_level=30, share_level=None, effective=404,
+                      effective_level=None, user=200, private=404, personal=404, main=404, can_push=None)
+        allowed = dict(denied, share_level=20, private=200, main=200, can_push=False,
+                       effective=200, effective_level=20)
+        blocked = dict(account="blocked", group_level=None, share_level=20, effective=None,
+                       effective_level=None, user=403, private=403, personal=403, main=403, can_push=None)
+        for side, server in zip(fixtures.SIDES, self.servers, strict=True):
+            self.assertEqual(row["share_cycle"][side], dict(before=denied, shared=allowed,
+                             blocked=blocked, restored=allowed, revoked=denied))
+            self.assertEqual(server.store.sibling, {})
+            self.assertIsNone(server.store.share)
+            self.assertEqual(server.store.changes, ["join", "share", "block", "unblock", "unshare", "leave"])
+        self.assertEqual(self.replay(data, share=True)[0], 0)
+        self.assertEqual(self.replay(data, cycle=True)[0], 2)
+        self.assertEqual(self.replay(data)[0], 2)
+
+    def test_share_cycle_preserves_baseline_admin_differences(self):
+        for server in self.servers:
+            server.store.fault = "non_member_admin"
+        code, data, _ = self.run_cycle("--share-cycle")
+        self.assertEqual(code, 1)
+        row = json.loads(data)
+        self.assertEqual(len(row["differences"]), 4)
+        self.assertTrue(all(d["role"] == "admin" for d in row["differences"]))
+        self.assertEqual(set(row["share_cycle"]), set(fixtures.SIDES))
+        self.assertEqual(self.replay(data, share=True)[0], 1)
+
+    def test_share_cycle_detects_status_and_cap_regressions_even_on_both_origins(self):
+        for fault, phase, probe in (("too_high", "shared", "effective_level"),
+                                    ("push_allowed", "restored", "can_push"),
+                                    ("blocked_leak", "blocked", "user"),
+                                    ("stale_share", "revoked", "main"),
+                                    ("share_fork", "shared", "personal")):
+            with self.subTest(fault=fault):
+                self.reset_stores()
+                for server in self.servers:
+                    server.store.fault = fault
+                code, data, _ = self.run_cycle("--share-cycle")
+                self.assertEqual(code, 1)
+                row = json.loads(data)
+                self.assertEqual([e["side"] for e in row["differences"]
+                                  if e["phase"] == phase and e["probe"] == probe], list(fixtures.SIDES))
+                self.assertNotIn("observed_sha256", row)
+                self.assertEqual(self.replay(data, share=True)[0], 1)
+
+    def test_share_cycle_missing_setup_or_cleanup_blocks_evidence(self):
+        for fault in ("no_block", "lost_identity", "wrong_branch", "wrong_cap", "lost_cleanup"):
+            with self.subTest(fault=fault):
+                self.reset_stores()
+                store = self.servers[0].store
+                store.fault = fault
+                code, data, _ = self.run_cycle("--share-cycle")
+                self.assertEqual((code, data), (2, ""))
+                self.assertEqual(store.changes[-2:], ["unshare", "leave"])
+                if "block" in store.changes:
+                    self.assertIn("unblock", store.changes)
+
+    def test_share_cycle_replay_rejects_missing_or_inconsistent_controls(self):
+        data = self.run_cycle("--share-cycle")[1]
+        self.assertEqual(self.replay(data, receipt="b"*64, share=True)[0], 2)
+        for key, value in (("share_level", None), ("group_level", 30.0), ("account", "blocked"),
+                           ("main", 404), ("effective_level", 30), ("user", True), ("can_push", 0),
+                           ("secret", "private-response-text")):
+            with self.subTest(key=key):
+                row = json.loads(data)
+                row["share_cycle"]["reference"]["shared"][key] = value
+                code, out, error = self.replay(json.dumps(row), share=True)
+                self.assertEqual(code, 2)
+                self.assertNotIn("private-response-text", out + error)
+        row = json.loads(data)
+        del row["share_cycle"]["candidate"]["revoked"]
+        self.assertEqual(self.replay(json.dumps(row), share=True)[0], 2)
+        self.reset_stores()
+        self.assertEqual(self.replay(json.dumps(self.visibility_failure()), share=True)[0], 2)
 
     def test_admin_cycle_retains_original_matrix_and_checks_unrelated_nonmembers(self):
         code, data, error = self.run_cycle()
