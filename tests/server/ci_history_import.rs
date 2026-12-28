@@ -774,12 +774,11 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     fs::write(&topology, format!("{child}\n{parent}\n")).unwrap();
     let before_locks = before_import();
     let check_locks = |reason: &str| {
-        assert_eq!(
-            preview(&mut import(&topology), false)["blockers"][reason],
-            1
-        );
+        let report = preview(&mut import(&topology), false);
+        assert_eq!(report["blockers"][reason], 1);
         refused(&mut import(&topology));
         assert_eq!(before_import(), before_locks);
+        report
     };
     check_locks("missing_or_invalid_artifact_locks");
     write_locks("other-revision", 77, 1);
@@ -787,7 +786,12 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     write_locks(revision, 77, 77);
     check_locks("missing_or_invalid_artifact_locks");
     write_locks(revision, 77, 78);
-    check_locks("unverified_artifact_lock");
+    let unknown = check_locks("unverified_artifact_lock");
+    assert_eq!(
+        unknown["examples"],
+        json!([{"reason":"unverified_artifact_lock","source_id":41,
+            "artifact_type":4,"store":1,"access":0,"size":junit.len()}])
+    );
     write_locks(revision, 77, 1);
 
     let bridges = exported_bridges(&db);
@@ -1206,12 +1210,36 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let before_tag = before_import();
     let mut mixed = numeric.clone();
     mixed["jobs"][0]["artifacts"][2]["expires_at"] = json!("2099-01-02T03:04:15Z");
-    fs::write(&numeric_snapshot, format!("{mixed}\n")).unwrap();
+    // The first file establishes the root lock. Report the file that disagrees.
+    for (id, kind, size) in [(5, 4, junit.len()), (3, 1, archive.len())] {
+        fs::write(&numeric_snapshot, format!("{mixed}\n")).unwrap();
+        let report = preview(&mut preserve(), false);
+        assert_eq!(report["blockers"]["conflicting_artifact_locks"], 1);
+        assert_eq!(
+            report["examples"],
+            json!([{"reason":"conflicting_artifact_locks","source_id":id,
+                "artifact_type":kind,"store":1,"access":0,"size":size}])
+        );
+        refused(&mut preserve());
+        mixed["jobs"][0]["artifacts"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 2);
+    }
+    // A late conflict must count without annotating an unrelated last example.
+    let prefix = "{\"id\":123}\n".repeat(100);
+    fs::write(&numeric_snapshot, format!("{prefix}{mixed}\n")).unwrap();
+    let capped = preview(&mut preserve(), false);
+    assert_eq!(capped["blockers"]["conflicting_artifact_locks"], 1);
+    assert_eq!(capped["blockers"]["invalid_pipeline_record"], 100);
     assert_eq!(
-        preview(&mut preserve(), false)["blockers"]["conflicting_artifact_locks"],
-        1
+        capped["examples"],
+        Value::Array(vec![
+            json!({"reason":"invalid_pipeline_record","source_id":123});
+            100
+        ])
     );
-    refused(&mut preserve());
+    assert_eq!(before_import(), before_tag);
     let mut newer = push.clone();
     newer["id"] = json!(83);
     newer["iid"] = json!(42);
