@@ -9,7 +9,6 @@ import sys
 import ce_sources as ce
 import inventory
 import ledger
-from ledger import require
 
 SIZES = {"desktop": (1440, 900), "mobile": (390, 844)}
 CLIENTS = [
@@ -41,25 +40,26 @@ def entry(state):
 
 def bind(web, pages):
     mapping = {page: [] for page in sorted(pages)}
-    require(len(mapping) == len(pages), "duplicate page")
+    ledger.require(len(mapping) == len(pages), "duplicate page")
     for name, row in sorted(web.items()):
         page = entry(row)
         if page is not None:
-            require(page in mapping, "unbound page script")
+            ledger.require(page in mapping, "unbound page script")
             mapping[page].append(name)
     return mapping
 
 
 def validate(record, base, web, tree):
     kind, key = record["kind"], record["id"]
-    require(
+    ledger.require(
         key in base[kind] and record["suite"] == "T04" and record["exclusion"] is None,
         "unexpected UI ID",
     )
     if kind == "web_state":
         source = inventory.web_anchor(web[key], tree)
-        require(
-            record["disposition"] == "required" and record["required_legs"] == list(ledger.LEGS),
+        ledger.require(
+            record["disposition"] == "required"
+            and record["required_legs"] == list(ledger.LEGS),
             "web state demoted",
         )
     else:
@@ -68,7 +68,7 @@ def validate(record, base, web, tree):
             + key.removeprefix("pages.").replace(".", "/")
             + "/index.js"
         )
-    require(
+    ledger.require(
         source in tree
         and record["ce_source"] == source + "#L1"
         and record["ce_blob"] == tree[source],
@@ -78,7 +78,7 @@ def validate(record, base, web, tree):
 
 def load(directory, repo):
     scope = ledger.decode(ledger.read_file(directory, "scope.lock.json"))
-    require(
+    ledger.require(
         scope["ce_sha"] == ce.PIN
         and scope["ce_version"] == ce.VERSION
         and type(scope["format_version"]) is int
@@ -89,13 +89,13 @@ def load(directory, repo):
     ledger.hexadecimal(scope["gitcrab_sha"], 40)
     inputs = {}
     base, web = inventory.catalogs(inputs)
-    require(inputs.items() <= scope["inputs"].items(), "changed UI fixtures")
+    ledger.require(inputs.items() <= scope["inputs"].items(), "changed UI fixtures")
     tree = ce.tree(repo)
     selected = {kind: {} for kind in FAMILIES}
     counts = Counter()
     checksum = hashlib.sha256()
     path = directory / "inventory.jsonl"
-    require(path.is_file() and not path.is_symlink(), "missing scope")
+    ledger.require(path.is_file() and not path.is_symlink(), "missing scope")
     with path.open("rb") as stream:
         for raw in stream:
             checksum.update(raw)
@@ -105,15 +105,16 @@ def load(directory, repo):
             if kind not in selected:
                 continue
             validate(row, base, web, tree)
-            require(row["id"] not in selected[kind], "duplicate UI ID")
+            ledger.require(row["id"] not in selected[kind], "duplicate UI ID")
             selected[kind][row["id"]] = row
-    require(
-        checksum.hexdigest() == scope["plan_sha256"] and dict(counts) == scope["counts"],
+    ledger.require(
+        checksum.hexdigest() == scope["plan_sha256"]
+        and dict(counts) == scope["counts"],
         "scope drift",
     )
     for kind in selected:
-        require(set(base[kind]) == selected[kind].keys(), "missing UI IDs")
-    require(
+        ledger.require(set(base[kind]) == selected[kind].keys(), "missing UI IDs")
+    ledger.require(
         sum("e8_assignment" in row for row in selected["web_state"].values())
         == inventory.EXPECTED["web_state"][1],
         "missing web E8 assignment",
@@ -189,7 +190,14 @@ def failures(row, route, size):
     }.items():
         if row.get(k) != v:
             issues.append(k)
-    for k in ("target_visible", "keyboard", "route_matches", "readback", "content", "entry_loaded"):
+    for k in (
+        "target_visible",
+        "keyboard",
+        "route_matches",
+        "readback",
+        "content",
+        "entry_loaded",
+    ):
         if row.get(k) is not True:
             issues.append(k)
     if route["action"] in ("projects/blob/show", "projects/wikis/show"):
@@ -208,7 +216,9 @@ def expected(web):
         (key, role, variant, c["viewport"], c["locale"])
         for c in CLIENTS
         for key, variants in ADAPTERS.items()
-        for role in ([web[key]["role"], "owner"] if key == "wiki/page" else [web[key]["role"]])
+        for role in (
+            [web[key]["role"], "owner"] if key == "wiki/page" else [web[key]["role"]]
+        )
         for variant in variants
     }
 
@@ -218,7 +228,9 @@ def evaluate(data, web, scope):
     seen = set()
     for row in data["observations"]:
         key = tuple(row[k] for k in ("id", "role", "variant", "viewport", "locale"))
-        require(key in required and key not in seen, "unexpected or repeated UI observation")
+        ledger.require(
+            key in required and key not in seen, "unexpected or repeated UI observation"
+        )
         seen.add(key)
         route = web[row["id"]]
         row.update(
@@ -249,8 +261,10 @@ def evaluate(data, web, scope):
             view["entry_loaded"] = entry(route) in snapshot["scripts"]
             if step == "refreshed":
                 view["status"] = row.get("refresh_status")
-            row["issues"] += [step + ":" + name for name in failures(view, route, row["viewport"])]
-    require(seen == required, "missing UI observations")
+            row["issues"] += [
+                step + ":" + name for name in failures(view, route, row["viewport"])
+            ]
+    ledger.require(seen == required, "missing UI observations")
     return data
 
 
@@ -261,7 +275,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--local", action="store_true")
     args = parser.parse_args()
-    require(
+    ledger.require(
         not args.out.resolve().is_relative_to(inventory.ROOT),
         "captures must stay outside the checkout",
     )
