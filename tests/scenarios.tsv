@@ -35,6 +35,10 @@ compat.benchmark.scoring	tests/compat/benchmark/scoring.py	helper	0	benchmark-sc
 compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	18	benchmark-inventory	fixture	python	-	-
 compat.benchmark.test_scoring	tests/compat/benchmark/test_scoring.py	pr	17	benchmark-scoring	fixture	python	-	-
 compat.cancel_jobs	tests/compat/cancel_jobs.py	manual	1	cancel-jobs	runner	local,runner	-	-
+compat.benchmark.ingest	tests/compat/benchmark/ingest.py	manual	1	benchmark-evidence	files	python	-	--scope <lock-directory> --run <run.json> --profile <profile.json> --out <new-directory> <shard.json>
+compat.benchmark.ledger	tests/compat/benchmark/ledger.py	manual	1	benchmark-evidence	files	python	-	<bundle> --receipt <sha256>
+compat.benchmark.test_ingest	tests/compat/benchmark/test_ingest.py	pr	8	benchmark-evidence	fixture	python	-	-
+compat.benchmark.test_ledger	tests/compat/benchmark/test_ledger.py	pr	8	benchmark-evidence	fixture	python	-	-
 compat.ce_web_migrate_repository	tests/compat/ce_web_migrate_repository.py	manual	1	ce-web-migrate-repository	external	local	-	--gateway <gateway> --ce <ce> --fixture <fixture> --output <output> --revision <revision>
 compat.ce_web_performance	tests/compat/ce_web_performance.py	manual	1	ce-web-performance	external	python	-	--binary <binary> --ce <ce> --fixture <fixture> --assets <assets> --asset <asset> --output <output>
 compat.ci_allow_failure_exit_codes	tests/compat/ci_allow_failure_exit_codes.py	manual	1	ci/allow-failure-exit-codes	runner	ce-source,local,runner	-	--runner <runner> --upstream <upstream> --output <output>
