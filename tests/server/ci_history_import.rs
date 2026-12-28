@@ -285,9 +285,16 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     zip.write_all(b"CI history artifact proof\n").unwrap();
     let archive = zip.finish().unwrap().into_inner();
     let trace = b"CI history trace proof\n";
-    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
-    gzip.write_all(br#"<testsuite name="Import"><testcase classname="Probe" name="retained" time="0.125"/></testsuite>"#).unwrap();
-    let junit = gzip.finish().unwrap();
+    // Each gzip member carries a complete XML document for the same job.
+    let mut junit = Vec::new();
+    for xml in [
+        r#"<testsuite name="Import"><testcase classname="Probe" name="retained" time="0.125"/></testsuite>"#,
+        r#"<testsuite name="Other"><testcase name="second" time="0.25"/></testsuite>"#,
+    ] {
+        let mut gzip = GzEncoder::new(&mut junit, Compression::default());
+        gzip.write_all(xml.as_bytes()).unwrap();
+        gzip.finish().unwrap();
+    }
     let archive_file = files.join("3.bin");
     let junit_file = files.join("5.bin");
     fs::write(&archive_file, &archive).unwrap();
@@ -346,7 +353,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     });
     fs::write(&live_path, live_trace).unwrap();
     let source = root.join("history.ndjson");
-    let import = |source: &Path| {
+    let import_at = |db: &Postgres, repos: &Path, source: &Path| {
         let mut command = db.forge();
         command
             .args([
@@ -361,13 +368,14 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
                 "93",
                 "--repos",
             ])
-            .arg(&repos)
+            .arg(repos)
             .arg("--source")
             .arg(source)
             .arg("--files")
             .arg(&files);
         command
     };
+    let import = |source: &Path| import_at(&db, &repos, source);
     fs::write(&source, format!("{pipeline}\n{push}\n{scheduled}\n")).unwrap();
     let refused = |command: &mut Command| {
         assert!(!command.output().unwrap().status.success());
@@ -724,6 +732,21 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         .unwrap();
     };
     write_locks(revision, 77, 1);
+    // The two valid JUnit files belong to separate jobs in the successful batch below.
+    let mut duplicate = pipeline.clone();
+    duplicate["jobs"][0]["artifacts"]
+        .as_array_mut()
+        .unwrap()
+        .push(push["jobs"][0]["artifacts"][2].clone());
+    fs::write(&blocked, format!("{duplicate}\n")).unwrap();
+    let report = preview(&mut import(&blocked), false);
+    assert_eq!(
+        report["blockers"],
+        json!({"invalid_or_duplicate_artifact": 1})
+    );
+    refused(&mut import(&blocked));
+    assert_eq!(before_import(), untouched);
+
     // A released branch build has different deadlines for its ZIP and JUnit.
     let zip_deadline = "2098-01-02T03:04:15Z";
     let junit_deadline = "2099-01-02T03:04:15Z";
@@ -778,6 +801,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     fs::write(&junit_file, &changed_junit).unwrap();
     refused(&mut import(&source));
     fs::write(&junit_file, &junit).unwrap();
+    let before_replay = before_import();
     let replay: Value = serde_json::from_slice(&checked(&mut import(&source))).unwrap();
     assert_eq!(replay["pipelines"][0]["action"], "matched");
     assert_eq!(replay["pipelines"][0]["target_id"], local_pipeline);
@@ -791,6 +815,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(replay["pipelines"][2]["action"], "matched");
     assert_eq!(replay["pipelines"][2]["target_id"], scheduled_id);
     refused(import(&source).arg("--preserve-source-ids"));
+    assert_eq!(before_import(), before_replay);
 
     let topology = root.join("child-history.ndjson");
     let mut parent = push.clone();
@@ -934,6 +959,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     write_locks(revision, 77, 1);
     assert_eq!(results["pipelines"][0]["action"], "imported");
     assert_eq!(results["pipelines"][1]["action"], "imported");
+    let before_family_replay = before_import();
     let replayed: Value = serde_json::from_slice(&checked(&mut import(&topology))).unwrap();
     for index in 0..2 {
         assert_eq!(replayed["pipelines"][index]["action"], "matched");
@@ -1006,6 +1032,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     snapshot[0]["variables"][0]["value"] = json!(value);
     write_variables(&snapshot);
 
+    assert_eq!(before_import(), before_family_replay);
     // Check while the server is stopped so a delivery worker cannot consume outbox rows.
     let queued = checked(Command::new("psql").args([
         "-XAt",
@@ -1151,6 +1178,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(jobs.as_array().unwrap().len(), 1);
     assert_eq!(jobs[0]["id"], local_job);
     assert_eq!(jobs[0]["name"], "backup_artifact");
+    assert_eq!(jobs[0]["queued_duration"].as_f64(), Some(0.0));
+    assert_eq!(jobs[0]["duration"].as_f64(), Some(10.0));
     let job_api = format!("{project}/jobs/{local_job}");
     for (suffix, expected) in [
         ("artifacts", archive.as_slice()),
@@ -1164,20 +1193,28 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             assert!(denied != expected);
         }
     }
-    let test_report = json_get(base, &format!("{pipeline_api}/test_report"), &reporter_auth);
-    assert_eq!(test_report["success_count"], 1);
-    assert_eq!(test_report["total_time"], 0.125);
-    assert_eq!(
-        test_report["test_suites"][0]["test_cases"][0]["name"],
-        "retained"
-    );
-    let summary = json_get(
-        base,
-        &format!("{pipeline_api}/test_report_summary"),
-        &reporter_auth,
-    );
-    assert_eq!(summary["test_suites"][0]["build_ids"], json!([local_job]));
-    assert_eq!(summary["total"]["success"], 1);
+    let check_reports = |base: &str, pipeline: &str, job: i64| {
+        let read = |endpoint: &str| {
+            let path = format!("{pipeline}/{endpoint}");
+            assert_eq!(request(base, &path, &["-H", &outsider]).0, 404);
+            json_get(base, &path, &reporter_auth)
+        };
+        let detail = read("test_report");
+        let summary = read("test_report_summary");
+        assert_eq!(detail["total_count"], 2);
+        assert_eq!(detail["success_count"], 2);
+        assert_eq!(detail["total_time"], 0.375);
+        let suite = &detail["test_suites"][0];
+        assert_eq!(suite.get("suite_error"), Some(&Value::Null));
+        // The report orders successful cases by decreasing duration.
+        assert_eq!(suite["test_cases"][0]["name"], "second");
+        assert_eq!(suite["test_cases"][1]["name"], "retained");
+        assert_eq!(summary["test_suites"][0]["build_ids"], json!([job]));
+        assert_eq!(summary["total"].get("suite_error"), Some(&Value::Null));
+        assert_eq!(summary["total"]["success"], 2);
+        assert_eq!(summary["total"]["time"], 0.375);
+    };
+    check_reports(base, &pipeline_api, local_job);
     for path in [
         format!("{job_api}/retry"),
         format!("{pipeline_api}/retry"),
@@ -1200,6 +1237,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             .len(),
         1
     );
+    assert_eq!(before_import(), before_family_replay);
     assert_eq!(
         request(
             base,
@@ -1215,6 +1253,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         assert_eq!(status, expected);
     }
     drop(app);
+    let after_removal = before_import();
     assert_eq!(
         serde_json::from_slice::<Value>(&checked(&mut import(&source))).unwrap(),
         replay
@@ -1223,6 +1262,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(after_delete["pipelines"][0]["action"], "matched");
     assert_eq!(after_delete["pipelines"][1]["action"], "removed");
     assert!(after_delete["pipelines"][1]["target_id"].is_null());
+    assert_eq!(before_import(), after_removal);
     let (app, base) = serve_with_hooks();
     let bridge_after_delete = json_get(&base, &bridge_api, &reporter_auth);
     assert!(bridge_after_delete[0]["downstream_pipeline"].is_null());
@@ -1377,6 +1417,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert_eq!(preserved["pipelines"][0]["target_id"], 81);
     assert_eq!(preserved["pipelines"][0]["jobs"]["91"], 91);
     let replayed: Value = serde_json::from_slice(&checked(&mut import(&numeric_snapshot))).unwrap();
+    assert_eq!(replayed["skipped_metadata"], 1);
     assert_eq!(replayed["pipelines"][0]["target_id"], 81);
     assert_eq!(replayed["pipelines"][0]["action"], "matched");
     let next = checked(Command::new("psql").args([
@@ -1386,8 +1427,9 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         "-c",
         "SELECT nextval('ci_pipelines_id_seq'),nextval('ci_jobs_id_seq')",
     ]));
-    assert_eq!(std::str::from_utf8(&next).unwrap().trim(), "82|92");
-    let sql = |statement: &str| {
+    let next = std::str::from_utf8(&next).unwrap().trim();
+    assert_eq!(next, "82|92");
+    let sql = |db: &Postgres, statement: &str| {
         String::from_utf8(checked(Command::new("psql").args([
             "-XAt",
             "-d",
@@ -1401,7 +1443,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     };
     let path = repos.join(format!(
         "{}.git",
-        sql("SELECT id FROM projects WHERE api_id=93")
+        sql(&db, "SELECT id FROM projects WHERE api_id=93")
     ));
     let original = String::from_utf8(checked(
         git()
@@ -1511,6 +1553,11 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         );
         let job = format!("{project}/jobs/{push_job}");
         let detail = json_get(base, &job, &reporter_auth);
+        assert_eq!(detail["tag"], false);
+        assert_eq!(detail["ref"], "artifact-proof");
+        assert_eq!(detail["pipeline"]["id"], push_id);
+        assert_eq!(detail["pipeline"]["iid"], 18);
+        assert_eq!(detail["pipeline"]["sha"], sha);
         assert!(detail.get("artifacts_file").is_none());
         let mut kinds: Vec<_> = detail["artifacts"]
             .as_array()
@@ -1544,7 +1591,9 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         assert_eq!(schedule["active"], false);
         assert_eq!(schedule["next_run_at"], "2000-01-01T00:00:00.000Z");
         let run = json_get(base, &path, &reporter_auth);
+        assert_eq!(run["id"], 81);
         assert_eq!(run["iid"], 41);
+        assert_eq!(run["ref"], "artifact-proof");
         assert_eq!(run["tag"], true);
         assert_eq!(run["sha"], before);
         assert_eq!(run["status"], "success");
@@ -1555,9 +1604,44 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
                 .unwrap()
                 .starts_with("2026-01-02T03:04:16")
         );
+        // A job started, but the source pipeline has no start time and finished one second later.
+        assert_eq!(run["queued_duration"].as_f64(), Some(11.0));
+        let query = json!({
+            "query": "query ImportedTiming {
+              project(fullPath: \"owner/history\") {
+                branch: pipeline(iid: \"18\") { sha refPath }
+                tag: pipeline(iid: \"41\") { sha refPath finishedAt queuedDuration }
+              }
+            }"
+        })
+        .to_string();
+        let (status, body) = request(
+            base,
+            "/api/graphql",
+            &["-H", &reporter_auth, "--json", &query],
+        );
+        assert_eq!(status, 200);
+        let response: Value = serde_json::from_str(&body).unwrap();
+        assert!(response["errors"].is_null());
+        let graph = &response["data"]["project"];
+        // Compare historical rows with the restored Git refs. The annotated tag peels to the parent.
+        for (kind, key, ref_path, expected) in [
+            ("branches", "branch", "refs/heads/artifact-proof", sha),
+            ("tags", "tag", "refs/tags/artifact-proof", before),
+        ] {
+            let url = format!("{project}/repository/{kind}/artifact-proof");
+            let reference = json_get(base, &url, &reporter_auth);
+            assert_eq!(reference["commit"]["id"], expected);
+            assert_eq!(graph[key]["refPath"], ref_path);
+            assert_eq!(graph[key]["sha"], expected);
+        }
+        let timing = &graph["tag"];
+        assert_eq!(timing["finishedAt"], "2026-01-02T03:04:16Z");
+        assert_eq!(timing["queuedDuration"].as_f64(), Some(11.0));
         let jobs = json_get(base, &format!("{path}/jobs"), &reporter_auth);
         assert_eq!(jobs.as_array().unwrap().len(), 1);
         assert_eq!(jobs[0]["id"], 91);
+        check_reports(base, &path, 91);
         assert_eq!(jobs[0]["tag"], true);
         assert_eq!(jobs[0]["artifacts_file"]["size"], archive.len());
         assert!(
@@ -1603,6 +1687,9 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let idle = |db: &Postgres| {
         // The API, push, schedule, parent and tag remain. The child was deleted.
         // Scope the count to the imported project, excluding the external status fixture.
+        // A worker can drain an outbox before the count. In this isolated database
+        // no delivery ID should be allocated, and the two nextval probes above
+        // must remain the last pipeline and job allocations across restore.
         let statement = "SELECT count(DISTINCT p.id),count(j.id),
             bool_and(p.imported_history AND p.status='success' AND j.id IS NOT NULL AND j.status='success'),
             (SELECT count(*) FROM pipeline_webhook_deliveries),
@@ -1612,12 +1699,17 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             (SELECT count(*) FROM project_webhook_events),
             (SELECT count(*) FROM system_webhook_events),
             (SELECT count(*) FROM integration_hook_logs),
-            (SELECT count(*) FROM ci_pipeline_schedule_plays)
+            (SELECT count(*) FROM ci_pipeline_schedule_plays),
+            (SELECT is_called FROM pipeline_webhook_deliveries_id_seq),
+            (SELECT is_called FROM integration_deliveries_id_seq),
+            (SELECT is_called FROM system_webhook_deliveries_id_seq),
+            (SELECT last_value FROM ci_pipelines_id_seq WHERE is_called),
+            (SELECT last_value FROM ci_jobs_id_seq WHERE is_called)
             FROM ci_pipelines p JOIN projects r ON r.id=p.project_id
             LEFT JOIN ci_jobs j ON j.pipeline_id=p.id WHERE r.api_id=93";
         assert_eq!(
-            checked(Command::new("psql").args(["-XAt", "-d", db.dsn.as_str(), "-c", statement])),
-            b"5|5|t|0|0|0|0|0|0|0|0\n"
+            sql(db, statement),
+            format!("5|5|t|0|0|0|0|0|0|0|0|f|f|f|{next}")
         );
     };
     idle(&db);
@@ -1658,6 +1750,28 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         checked(Command::new("psql").args(["-XqAt", "-d", restored.dsn.as_str(), "-c", age_tag])),
         b"archive\n"
     );
+    // Every server start replaces app.log. Check it before starting another worker.
+    let stop_and_check_log = |app| {
+        drop(app);
+        check_history_absent(&fs::read_to_string(fresh.join("app.log")).unwrap());
+    };
+    let (app, base) = serve(restored.forge(), &fresh);
+    observe(&base, &restored, false);
+
+    // Check both sides of replay with the worker stopped so it cannot mask a reinserted file.
+    stop_and_check_log(app);
+    let remaining = format!("SELECT count(*) FROM ci_job_artifacts WHERE job_id={push_job}");
+    let expired = || {
+        idle(&restored);
+        assert_eq!(sql(&restored, &remaining), "0");
+    };
+    expired();
+    let mut retry = import_at(&restored, &fresh.join("repos"), &source);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&checked(&mut retry)).unwrap(),
+        replay
+    );
+    expired();
     let (app, base) = serve(restored.forge(), &fresh);
     observe(&base, &restored, false);
 
@@ -1690,6 +1804,79 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let claim = || request(&base, "/api/v4/jobs/request", &["--json", &body_file]);
     assert_eq!(claim().0, 204);
     idle(&restored);
+
+    // The importer refuses new history as soon as a live pipeline exists.
+    stop_and_check_log(app);
+    // A job can leave the queue without ever starting. Import those timestamps
+    // after the restore and ensure replay keeps the same terminal queue interval.
+    let mut canceled = pipeline.clone();
+    canceled["id"] = json!(101);
+    canceled["iid"] = json!(97);
+    canceled["status"] = json!("canceled");
+    canceled["started_at"] = Value::Null;
+    let queued = |id: i64, status: &str, queued_at: Option<&str>| {
+        let mut entry = pipeline["jobs"][0].clone();
+        entry["id"] = json!(id);
+        entry["name"] = json!(format!("never-started-{id}"));
+        entry["status"] = json!(status);
+        entry["queued_at"] = json!(queued_at);
+        entry["started_at"] = Value::Null;
+        entry["artifacts"] = json!([]);
+        entry
+    };
+    canceled["jobs"] = json!([
+        queued(1011, "canceled", Some("2026-01-02T03:04:13.765433Z")),
+        queued(1012, "canceled", Some(finished)),
+        queued(1013, "skipped", None),
+        queued(1014, "skipped", Some("2026-01-02T03:04:13Z")),
+    ]);
+    let waiting = root.join("waiting.ndjson");
+    fs::write(&waiting, format!("{canceled}\n")).unwrap();
+    let read_receipt = || {
+        let mut command = import_at(&restored, &fresh.join("repos"), &waiting);
+        let result: Value = serde_json::from_slice(&checked(&mut command)).unwrap();
+        result["pipelines"][0].clone()
+    };
+    let saved = read_receipt();
+    assert_eq!(saved["action"], "imported");
+    let check_queue_times = |base: &str| {
+        let path = format!("{project}/pipelines/{}/jobs", saved["target_id"]);
+        let listed = json_get(base, &path, &reporter_auth);
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), 4);
+        for (source_id, status, seconds) in [
+            ("1011", "canceled", Some(1.234567)),
+            ("1012", "canceled", Some(0.0)),
+            ("1013", "skipped", None),
+            ("1014", "skipped", Some(2.0)),
+        ] {
+            let id = &saved["jobs"][source_id];
+            let item = listed.iter().find(|entry| entry["id"] == *id).unwrap();
+            let detail = json_get(base, &format!("{project}/jobs/{id}"), &reporter_auth);
+            for row in [item, &detail] {
+                assert_eq!(row["status"], status);
+                assert_eq!(row.get("started_at"), Some(&Value::Null));
+                assert_eq!(row.get("duration"), Some(&Value::Null));
+                let wait = row.get("queued_duration").unwrap();
+                if let Some(seconds) = seconds {
+                    assert_eq!(wait.as_f64(), Some(seconds));
+                } else {
+                    assert!(wait.is_null());
+                }
+            }
+        }
+    };
+    let (app, base) = serve(restored.forge(), &fresh);
+    check_queue_times(&base);
+    stop_and_check_log(app);
+    let matched = read_receipt();
+    assert_eq!(matched["action"], "matched");
+    assert_eq!(matched["target_id"], saved["target_id"]);
+    assert_eq!(matched["jobs"], saved["jobs"]);
+    let (app, base) = serve(restored.forge(), &fresh);
+    check_queue_times(&base);
+    let claim = || request(&base, "/api/v4/jobs/request", &["--json", &body_file]);
+    assert_eq!(claim().0, 204);
 
     // Exercise both the tag commit and the exact branch and commit of the restored parent.
     let fresh_job = |reference: &str, expected_sha: &str, historical_id: i64| {
@@ -1758,6 +1945,5 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let trace = format!("{project}/jobs/{id}/trace");
     assert!(download(&base, &trace, &reporter_auth, 200) == b"fresh");
     download(&base, &trace, &outsider, 404);
-    drop(app);
-    check_history_absent(&fs::read_to_string(fresh.join("app.log")).unwrap());
+    stop_and_check_log(app);
 }

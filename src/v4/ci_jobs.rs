@@ -31,6 +31,7 @@ const JOB_SELECT: &str = "SELECT c.sha,coalesce(j.retry_actor,c.actor) actor,u.a
           'coverage',NULL,'created_at',j.created_at,'started_at',j.started_at,'finished_at',j.finished_at,'erased_at',j.erased_at,
           'duration',extract(epoch FROM (j.finished_at-j.started_at)),
           'queued_duration',CASE WHEN j.started_at IS NOT NULL THEN extract(epoch FROM (j.started_at-j.pending_at))
+                                  WHEN c.imported_history THEN extract(epoch FROM (j.finished_at-j.pending_at))
                                   WHEN j.status='pending' THEN extract(epoch FROM (now()-j.pending_at)) END,
           'allow_failure',j.allow_failure,'tag_list',j.tags,'archived',false,
           'project',jsonb_build_object('ci_job_token_scope_enabled',false),
