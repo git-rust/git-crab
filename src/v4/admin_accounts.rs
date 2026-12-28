@@ -114,6 +114,28 @@ pub(crate) async fn admin_transaction(
         .map(|(_, tx)| tx)
 }
 
+pub(super) async fn issue_user_agent_detail(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, iid)): Path<(String, i64)>,
+) -> WebResult<StatusCode> {
+    let (admin, mut tx) = actor(&app, &headers, Operation::Administer)
+        .await
+        .map_err(super::project_error)?;
+    let project = super::find_from_connection(&mut *tx, &admin.name, &id, super::VISIBLE_PROJECTS)
+        .await
+        .map_err(super::project_error)?;
+    let ctx = super::issues::Context::with_project(admin.name, project)?;
+    ctx.readable_issue_id(&mut tx, iid).await?;
+
+    // GitCrab stores no issue user agent details. CE distinguishes a missing
+    // detail on a readable issue from a missing issue.
+    Err(WebError(
+        StatusCode::NOT_FOUND,
+        "404 UserAgentDetail Not Found",
+    ))
+}
+
 pub(super) enum UserWriteError {
     Request(WebError),
     InvalidExternal,

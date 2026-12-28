@@ -1,5 +1,7 @@
 use super::{
-    Pagination, bad_request, issues, metadata, viewer,
+    Pagination, bad_request,
+    group_planning::Scope,
+    issues, metadata, viewer,
     visible_issue::{FIELDS, VISIBLE, Visible},
 };
 use crate::{
@@ -21,6 +23,7 @@ pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/issues", get(list))
         .route("/issues_statistics", get(statistics))
+        .route("/projects/{id}/issues_statistics", get(project_statistics))
         .route("/groups/{id}/issues", get(group_list))
         .route("/groups/{id}/milestones/{num}/issues", get(group_milestone))
         .route("/groups/{id}/issues_statistics", get(group_statistics))
@@ -60,18 +63,24 @@ impl Filter {
         projection: &str,
         actor: &'a str,
         filter_state: bool,
-        group: Option<i64>,
+        container: Option<Scope>,
     ) -> WebResult<QueryBuilder<'a, Postgres>> {
         let mut q = QueryBuilder::new(format!(
             "SELECT {projection} FROM issues raw {VISIBLE} WHERE p.actor="
         ));
         q.push_bind(actor);
-        if let Some(group) = group {
-            q.push(" AND forge_project_in_group(p.id,")
-                .push_bind(group)
-                .push(")");
+        match container {
+            Some(Scope::Group(group)) => {
+                q.push(" AND forge_project_in_group(p.id,")
+                    .push_bind(group)
+                    .push(")");
+            }
+            Some(Scope::Project(project)) => {
+                q.push(" AND p.id=").push_bind(project);
+            }
+            None => {}
         }
-        let scope = self.scope.as_deref().unwrap_or(if group.is_some() {
+        let scope = self.scope.as_deref().unwrap_or(if container.is_some() {
             "all"
         } else {
             "created_by_me"
@@ -236,10 +245,9 @@ async fn list_in(
         Some(group) => Some(super::groups::planning(&mut tx, actor, group).await?),
         None => None,
     };
-    let group = namespace.as_ref().map(|ns| ns.id);
-    if let Some((id, num)) = group.zip(q.group_milestone) {
-        super::milestones::scoped_data(&mut tx, super::group_planning::Scope::Group(id), num)
-            .await?;
+    let group = namespace.as_ref().map(|ns| Scope::Group(ns.id));
+    if let Some((scope, num)) = group.zip(q.group_milestone) {
+        super::milestones::scoped_data(&mut tx, scope, num).await?;
     }
     let total: i64 = q
         .query("count(*)", actor, true, group)?
@@ -276,7 +284,7 @@ async fn statistics(
     Query(q): Query<Filter>,
 ) -> WebResult<Json<Value>> {
     let actor = viewer(&app, &headers).await?;
-    stats_in(&app, &actor, q, None).await
+    stats_in(issues::snapshot(&app.db).await?, &actor, q, None).await
 }
 
 async fn group_statistics(
@@ -286,26 +294,37 @@ async fn group_statistics(
     Query(q): Query<Filter>,
 ) -> WebResult<Json<Value>> {
     let actor = viewer(&app, &headers).await?;
-    stats_in(&app, &actor, q, Some(&id)).await
+    let mut tx = issues::snapshot(&app.db).await?;
+    let group = super::groups::planning(&mut tx, &actor, &id).await?;
+    stats_in(tx, &actor, q, Some(Scope::Group(group.id))).await
+}
+
+async fn project_statistics(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<Filter>,
+) -> WebResult<Json<Value>> {
+    let actor = viewer(&app, &headers).await?;
+    let mut tx = issues::snapshot(&app.db).await?;
+    let project = super::find_from_connection(&mut *tx, &actor, &id, super::VISIBLE_PROJECTS)
+        .await
+        .map_err(super::project_error)?;
+    stats_in(tx, &actor, q, Some(Scope::Project(project.id))).await
 }
 
 async fn stats_in(
-    app: &App,
+    mut tx: sqlx::Transaction<'_, Postgres>,
     actor: &str,
     q: Filter,
-    group: Option<&str>,
+    container: Option<Scope>,
 ) -> WebResult<Json<Value>> {
-    let mut tx = issues::snapshot(&app.db).await?;
-    let group = match group {
-        Some(group) => Some(super::groups::planning(&mut tx, actor, group).await?.id),
-        None => None,
-    };
     let (all, closed): (i64, i64) = q
         .query(
             "count(*), count(*) FILTER (WHERE i.is_closed)",
             actor,
             false,
-            group,
+            container,
         )?
         .build_query_as()
         .fetch_one(&mut *tx)

@@ -562,6 +562,71 @@ fn root_merge_requests_include_archived_projects_only_when_requested() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_merge_request_iids_filter_before_pagination() {
+    fixture(|api, outsider, group, project| {
+        let list = format!("{project}/merge_requests");
+        let create = |branch: &str| {
+            api.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":branch, "start_branch":"main", "commit_message":branch,
+                    "actions":[{"action":"create","file_path":"topic.txt","content":branch}]
+                }),
+            );
+            api.post(
+                &list,
+                json!({"title":branch,"source_branch":branch,"target_branch":"main"}),
+            )
+        };
+        let first = create("first");
+        create("middle");
+        let last = create("last");
+        let (a, b) = (&first["iid"], &last["iid"]);
+        api.put(&format!("{list}/{b}"), json!({"state_event":"close"}));
+
+        let path = format!("{list}?iids%5B%5D={a}&iids%5B%5D={b}&per_page=1&view=simple");
+        outsider.expect("GET", &path, None, 404);
+        let (headers, body) = read(api, &path, 200);
+        assert_eq!(header_value(&headers, "x-total"), Some("2"));
+        assert_eq!(header_value(&headers, "x-total-pages"), Some("2"));
+        assert_eq!(header_value(&headers, "x-next-page"), Some("2"));
+        let page: Vec<Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0]["id"], last["id"]);
+        assert_eq!(page[0]["state"], "closed");
+        assert!(page[0].get("author").is_none());
+
+        let next = header_value(&headers, "link")
+            .unwrap()
+            .split(", ")
+            .find_map(|s| s.strip_suffix(">; rel=\"next\""))
+            .unwrap()
+            .strip_prefix('<')
+            .unwrap()
+            .strip_prefix(api.base)
+            .unwrap();
+        let (headers, body) = read(api, next, 200);
+        assert_eq!(header_value(&headers, "x-total"), Some("2"));
+        assert_eq!(header_value(&headers, "x-prev-page"), Some("1"));
+        let page: Vec<Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0]["id"], first["id"]);
+        assert_eq!(page[0]["state"], "opened");
+
+        let opened = api.get(&format!("{list}?iids={a},{b},{a}&state=opened"));
+        assert_eq!(opened.as_array().unwrap().len(), 1);
+        assert_eq!(opened[0]["id"], first["id"]);
+        assert_eq!(api.get(&format!("{list}?iids%5B%5D=99999")), json!([]));
+        assert_eq!(api.get(&list).as_array().unwrap().len(), 3);
+        for scope in [group, "/api/v4"] {
+            let other = format!("{scope}/merge_requests?scope=all&iids%5B%5D={a}");
+            assert_eq!(api.get(&other).as_array().unwrap().len(), 3);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_simple_view_is_scoped_to_the_three_collections() {
     fixture(|api, outsider, group, project| {
         let commit = api.post(
@@ -576,6 +641,21 @@ fn merge_request_simple_view_is_scoped_to_the_three_collections() {
             &list,
             json!({"title":"Cover","source_branch":"topic","target_branch":"main"}),
         );
+        for order in [
+            "created_at",
+            "label_priority",
+            "milestone_due",
+            "popularity",
+            "priority",
+            "title",
+            "updated_at",
+            "merged_at",
+        ] {
+            assert_eq!(
+                api.get(&format!("{list}?order_by={order}"))[0]["id"],
+                mr["id"]
+            );
+        }
         let simple = api.get(&format!("{list}?view=simple"));
         assert_eq!(simple[0]["id"], mr["id"]);
         assert_eq!(simple[0].as_object().unwrap().len(), 9);
@@ -591,6 +671,12 @@ fn merge_request_simple_view_is_scoped_to_the_three_collections() {
                 full[0].get("should_remove_source_branch"),
                 Some(&Value::Null),
                 "full collection {scope}"
+            );
+            let invalid = format!("{path}?order_by=closed_at");
+            let error = api.expect("GET", &invalid, None, 400);
+            assert_eq!(
+                serde_json::from_str::<Value>(&error).unwrap(),
+                json!({"error":"order_by does not have a valid value"})
             );
             for view in ["full", "Simple", ""] {
                 let url = format!("{path}?view={view}");
@@ -611,6 +697,7 @@ fn merge_request_simple_view_is_scoped_to_the_three_collections() {
             let full = api.get(path);
             assert_eq!(full[0]["id"], mr["id"]);
             assert!(full[0].get("author").is_some());
+            assert_eq!(api.get(&format!("{path}?order_by=closed_at")), full);
             for view in ["simple", "full"] {
                 assert_eq!(api.get(&format!("{path}?view={view}")), full);
             }
