@@ -32,6 +32,9 @@ class PairedPreflight(unittest.TestCase):
     def test_candidate_before_lab_setup(self):
         self.check_script("test-paired-schema.sh")
 
+    def test_forward_source_queries(self):
+        self.check_script("test-forward-source.sh")
+
     def test_reverse_review_receipts(self):
         self.check_script("test-review-options.sh")
         self.check_script("test-reverse-project-maps.sh")

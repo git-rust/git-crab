@@ -22,8 +22,8 @@ target_db() { psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
 
 # Reject unrelated or expanded synthetic workloads before populating staging.
 check_profile() {
-    local ids=$1
-    [[ $(ce -c "SELECT
+    local ids=$1 matches
+    matches=$(ce -c "SELECT
         (SELECT count(*) FROM issues WHERE project_id IN ($ids))=3
         AND (SELECT count(*) FROM notes WHERE project_id IN ($ids) AND NOT system)=1
         AND (SELECT count(*) FROM merge_requests WHERE target_project_id IN ($ids))=1
@@ -42,7 +42,8 @@ check_profile() {
         AND NOT EXISTS (SELECT FROM ci_variables)
         AND NOT EXISTS (SELECT FROM ci_triggers)
         AND NOT EXISTS (SELECT FROM ci_group_variables)
-        AND (SELECT count(*) FROM boards WHERE project_id IN ($ids))=1") == t ]]
+        AND (SELECT count(*) FROM boards WHERE project_id IN ($ids))=1")
+    [[ $matches == t ]]
 }
 
 forward_base() {
@@ -50,8 +51,11 @@ forward_base() {
     dir=$E8_CHECKPOINT
     manifest=$E8_MANIFEST
     (cd "$dir" && sha256sum --quiet -c SHA256SUMS && cd direct && sha256sum --quiet -c SHA256SUMS)
-    [[ $(ce -c 'SHOW transaction_read_only') == on ]]
-    [[ $(ce -c 'SELECT max(version) FROM schema_migrations') == 20261112221109 ]]
+    local read_only schema_version
+    read_only=$(ce -c 'SHOW transaction_read_only')
+    [[ $read_only == on ]]
+    schema_version=$(ce -c 'SELECT max(version) FROM schema_migrations')
+    [[ $schema_version == 20261112221109 ]]
     jq -e --arg label "$E7_LABEL" '.origin==$label+"-ce" and .marker.project_id==.projects.ui and
         ([.marker.id,.marker.iid,.marker.deleted,.work_item]|all(.[];type=="number" and .>0 and .==floor)) and
         ([.marker.iid,.marker.deleted,.work_item]|unique|length)==3 and
