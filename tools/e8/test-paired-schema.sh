@@ -5,21 +5,72 @@ umask 077
 driver=$PWD/tools/e8
 root=$(mktemp -d /tmp/e8-paired-schema.XXXXXXXX)
 trap 'rm -rf -- "$root"' EXIT
-cd "$root"
+export E8_LAB=$root/lab
+mkdir -p "$root/driver" "$E8_LAB/a/results" "$E8_LAB/checkpoint"
+cd "$root/driver"
 mkdir -p tools/e8/reverse migrations
 cp "$driver/reverse/schema.sh" tools/e8/reverse/
-: > tools/e8/exchange.sh
+cp "$driver/exchange.sh" tools/e8/
 echo 'exit 42' > tools/e8/require-ce.sh
 
-# Tree IDs let us test distinct candidate and driver histories without commits.
+# 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
+source tools/e8/reverse/schema.sh
+for version in 312 313 314 321 383; do
+    if check_schema_version "$version" 2>error; then exit 1; fi
+    grep -Fxq "Unsupported SQLx migration $version" error
+    grep -Fq '284-311 or 315-320' error
+done
+if check_schema_version '' 2>error; then exit 1; fi
+grep -Fxq 'No valid SQLx migration version found.' error
+
+# Use tree IDs for candidate histories and a separate commit for the driver.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 git init -q --object-format=sha1
-touch migrations/0301_supported.sql
+# Mirror the real filenames up to 320, initially omitting just 315.
+for file in "$driver"/../../migrations/[0-9][0-9][0-9][0-9]_*.sql; do
+    name=${file##*/}
+    if (( 10#${name%%_*} <= 320 )) && [[ $name != 0315_* ]]; then
+        : > "migrations/$name"
+    fi
+done
+# The original 320 tree also lacked 311 and 316-319.
+git add migrations ':!migrations/031[1-9]_*'
+legacy=$(git write-tree)
+if check_candidate_schema "$legacy" --require-local 2>error; then exit 1; fi
+grep -Fxq 'Expected 285 migrations through 311, found 284.' error
+grep -Fxq 'Expected SQLx migration 315, found 320.' error
+git add migrations
+sparse=$(git write-tree)
+touch migrations/0315_pipeline_names.sql
 git add migrations
 older=$(git write-tree)
-touch migrations/0302_later.sql
+# The count and highest version can match despite a missing migration.
+mv migrations/0094_*.sql migrations/0095_unexpected.sql
+git add migrations
+substituted=$(git write-tree)
+if check_candidate_schema "$substituted" --require-local 2>error; then
+    echo 'Accepted a tree with migration 95 in place of 94' >&2
+    exit 1
+fi
+grep -Fxq 'Expected SQLx migration 94, found 95.' error
+git restore --source="$older" --staged --worktree -- migrations
+touch migrations/0321_later.sql
 git add migrations
 newer=$(git write-tree)
+git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm driver
+saved=$E8_LAB/a/results/input.json
+printf '{"environment":{"driver_revision":"%s"}}\n' "$(git rev-parse HEAD)" > "$saved"
+
+# A fresh lab requires a known build and a CI importer with read-only preflight.
+export FORGE_BIN=$root/server
+cat >"$FORGE_BIN" <<'SH'
+#!/usr/bin/env bash
+[[ $# == 2 && $1 == import-ci-history && $2 == --help ]] || exit 2
+echo "  ${FLAG:---preflight}"
+exit "${HELP_STATUS:-0}"
+SH
+chmod 700 "$FORGE_BIN"
+
 for mode in '' --from-checkpoint; do
     args=()
     if [[ -n $mode ]]; then args+=("$mode"); fi
@@ -27,9 +78,14 @@ for mode in '' --from-checkpoint; do
     E8_FORGE_SHA=$older bash "$driver/paired.sh" "${args[@]}" || status=$?
     [[ $status == 42 ]]
     status=0
+    E8_FORGE_SHA=$sparse bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
+    [[ $status == 1 ]]
+    grep -Fxq 'Expected SQLx migration 315, found 316.' error
+    grep -Fq 'SQLx migration history does not match the supported GitCrab schema through 320' error
+    status=0
     E8_FORGE_SHA=$newer bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
-    if [[ $status != 1 ]] || ! grep -q 'Unsupported SQLx migration 302' error; then
-        echo "Expected schema 302 to stop before lab setup (status $status)" >&2
+    if [[ $status != 1 ]] || ! grep -q 'Unsupported SQLx migration 321' error; then
+        echo "Expected schema 321 to stop before lab setup (status $status)" >&2
         exit 1
     fi
 done
@@ -37,3 +93,93 @@ status=0
 E8_FORGE_SHA=0000000000000000000000000000000000000000 bash "$driver/paired.sh" 2>error || status=$?
 [[ $status == 42 ]]
 grep -q 'Schema check deferred' error
+
+export E8_FORGE_SHA=$older
+bash "$driver/paired.sh" --check-candidate
+reject_candidate() {
+    local status=0
+    bash "$driver/paired.sh" --check-candidate 2>error || status=$?
+    [[ $status == 1 ]]
+}
+FLAG=--preflight-other reject_candidate
+FLAG=--dry-run reject_candidate
+HELP_STATUS=1 reject_candidate
+E8_FORGE_SHA=$sparse reject_candidate
+E8_FORGE_SHA=$newer reject_candidate
+E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
+grep -Fq 'Candidate migrations unavailable locally. Fetch the server revision' error
+
+# A valid server revision cannot substitute for the driver that ran A.
+cp "$saved" original
+: > tools/e8/bridge.sh
+echo 'e8_check_ui_clients() { exit 42; }' > tools/e8/replay.sh
+for input in "{\"environment\":{\"driver_revision\":\"$older\"}}" '{}' "$(cat original original)"; do
+    printf '%s\n' "$input" > "$saved"
+    status=0
+    bash "$driver/paired.sh" --from-checkpoint 2>error || status=$?
+    if [[ $status != 1 ]] || ! grep -Fq 'driver revision' error; then
+        echo "Expected a driver mismatch to stop before lab setup (status $status)" >&2
+        exit 1
+    fi
+
+    # A direct restart must also reject the driver before checking clients.
+    status=0
+    E7_RUN=$E8_LAB/b E8_A=$saved E8_OUTPUT=$E8_LAB/converted FBASE=$E8_LAB/reverse \
+        bash "$driver/resume.sh" 2>error || status=$?
+    if [[ $status != 1 || -e $E8_LAB/b ]] || ! grep -Fq 'driver revision' error; then
+        echo "Expected a driver mismatch to stop round B before client checks (status $status)" >&2
+        exit 1
+    fi
+done
+mv original "$saved"
+
+# An in-place rebuild can replace the checked executable before launch.
+# Both entry points must refuse a server without CI preflight before lab setup.
+printf '%s\n' '#!/usr/bin/env bash' 'echo "  --dry-run"' > "$FORGE_BIN"
+for mode in '' --from-checkpoint; do
+    args=()
+    if [[ -n $mode ]]; then args+=("$mode"); fi
+    status=0
+    bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
+    if [[ $status != 1 ]] || ! grep -Fq 'import-ci-history --preflight' error; then
+        echo "Expected the changed server to stop before lab setup (status $status)" >&2
+        exit 1
+    fi
+done
+
+# A query can print the expected value before psql reports an error.
+# Stop the real reverse scripts at the next read, before any target work.
+cp "$driver"/reverse/{checkpoint,activity}.sh tools/e8/reverse/
+mkdir -p checkpoint/direct
+touch checkpoint/forge.tar checkpoint/direct/forge.sql
+(cd checkpoint && sha256sum forge.tar > SHA256SUMS && cd direct && sha256sum forge.sql > SHA256SUMS)
+sha256sum "$PWD/checkpoint/direct/forge.sql" "$PWD/checkpoint/forge.tar" > source.sha
+cat > tools/e8/reverse/env.sh <<'STUB'
+set -euo pipefail
+FBASE=$PWD CHECKPOINT=$PWD/checkpoint E7_LABEL=e712345678
+PGHOST=$PWD PGPORT=18559 PGUSER=bench PGDATABASE=postgres
+source tools/e8/reverse/schema.sh
+source_sql() {
+    case $2 in
+        'SHOW data_directory') check=directory; echo "$FBASE/db" ;;
+        'SELECT max(version) FROM _sqlx_migrations WHERE success') check=schema; echo 311 ;;
+        'SELECT count(*) FROM _sqlx_migrations WHERE NOT success') check=failed; echo 0 ;;
+        *'FROM push_events e') check=pushes; echo '[]' ;;
+        name=e712345678-git|*'FROM navigation_namespace_visits v') return 42 ;;
+        *) return 2 ;;
+    esac
+    if [[ $FAIL_QUERY == "$check" ]]; then return 3; fi
+}
+STUB
+errors=0
+for test in checkpoint:none checkpoint:directory checkpoint:failed activity:none activity:schema; do
+    status=0
+    FAIL_QUERY=${test#*:} bash "tools/e8/reverse/${test%:*}.sh" || status=$?
+    expected=3
+    if [[ $test == *:none ]]; then expected=42; fi
+    if [[ $status != "$expected" ]]; then
+        echo "Unexpected status $status for $test (expected $expected)" >&2
+        errors=1
+    fi
+done
+exit "$errors"

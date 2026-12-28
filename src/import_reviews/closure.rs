@@ -4,7 +4,7 @@ use crate::import_export::{
     fingerprint,
     records::{self, Actor},
 };
-use crate::import_outcomes::{Object, Skips};
+use crate::import_outcomes::{HistoryError, Object, Skips};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -64,10 +64,10 @@ pub(super) fn read(
         return Ok(None);
     }
     let [event] = row.resource_state_events.as_slice() else {
-        bail!(
-            "expected a single manual closure event for source merge request {}",
-            row.id
-        );
+        bail!(HistoryError::ManualClosureCount {
+            review: row.id,
+            count: row.resource_state_events.len(),
+        });
     };
     let id = event["id"]
         .as_i64()

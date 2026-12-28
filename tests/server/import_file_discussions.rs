@@ -35,6 +35,9 @@ fn restores_file_diff_discussions_with_source_identity() {
     git(&["commit", "-m", "Source history"]);
     let base_sha = git(&["rev-parse", "HEAD"]);
     git(&["switch", "-c", "feature"]);
+    fs::write(work.join("README.md"), "first draft\n").unwrap();
+    git(&["commit", "-am", "First draft"]);
+    let first_head = git(&["rev-parse", "HEAD"]);
     fs::write(work.join("README.md"), "change to review\n").unwrap();
     git(&["commit", "-am", "Review change"]);
     let head_sha = git(&["rev-parse", "HEAD"]);
@@ -102,11 +105,14 @@ fn restores_file_diff_discussions_with_source_identity() {
         "source_branch": "feature", "target_branch": "main", "source_branch_sha": head_sha,
         "target_branch_sha": base_sha, "created_at": date, "updated_at": date
     });
+    let mut original = position.clone();
+    original["head_sha"] = json!(first_head);
+    assert_ne!(original, position);
     let file_note = json!({
         "project_id": 8, "noteable_type": "MergeRequest", "type": "DiffNote", "system": false,
         "author_id": 2, "created_at": date, "updated_at": date,
         "discussion_id": discussion_id, "note": "Comment on the file", "position": position,
-        "original_position": position
+        "original_position": original
     });
     let reply = json!({
         "project_id": 8, "noteable_type": "MergeRequest", "type": "DiscussionNote", "system": false,
@@ -244,18 +250,19 @@ fn restores_file_diff_discussions_with_source_identity() {
     );
     assert_eq!(get_notes(&reader), notes);
 
-    let persisted = checked(Command::new("psql").args([
-        "-XAtq",
-        "-v",
-        "ON_ERROR_STOP=1",
-        db.dsn.as_str(),
-        "-c",
-        "SELECT original_position FROM review_comments WHERE position IS NOT NULL",
-    ]));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&persisted).unwrap(),
-        position
-    );
+    let check_original = |note: &Value| {
+        let persisted = checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            "SELECT jsonb_object_agg(id,original_position) FROM review_comments",
+        ]));
+        let positions: Value = serde_json::from_slice(&persisted).unwrap();
+        assert_eq!(positions[note["id"].to_string()], original);
+    };
+    check_original(file);
 
     let mut live_position = position.clone();
     live_position["new_line"] = json!(1);
@@ -270,4 +277,51 @@ fn restores_file_diff_discussions_with_source_identity() {
         serde_json::from_str::<Value>(&body).unwrap()["notes"][0]["position"],
         position
     );
+
+    // The older file note was imported second and has the larger local ID.
+    // Replies follow the chronological first note, leaving earlier replies intact.
+    let (status, body) = request(
+        &base,
+        &format!("{discussion}/notes"),
+        &["--header", &owner, "--json", r#"{"body":"Local reply"}"#],
+    );
+    assert_eq!(status, 201);
+    let local: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(local["type"], "DiffNote");
+    assert_eq!(local["position"], position);
+    checked(&mut import(&full));
+    let saved = get_notes(&reader);
+    assert_eq!(saved.len(), 3);
+    assert!(saved.contains(file));
+    assert!(saved.contains(&old[0]));
+    assert!(saved.contains(&local));
+    check_original(&local);
+
+    // Removing the anchor leaves a plain imported reply first. A subsequent
+    // reply follows that note, even though the local DiffNote still exists.
+    let remove = |note: &Value| {
+        request(
+            &base,
+            &format!("{discussion}/notes/{}", note["id"]),
+            &["--header", &reader, "--request", "DELETE"],
+        )
+        .0
+    };
+    assert_eq!(remove(&local), 403);
+    assert_eq!(get_notes(&reader), saved);
+    assert_eq!(remove(file), 204);
+    checked(&mut import(&full));
+    assert_eq!(get_notes(&reader), vec![old[0].clone(), local.clone()]);
+    check_original(&local);
+
+    let (status, body) = request(
+        &base,
+        &format!("{discussion}/notes"),
+        &["--header", &owner, "--json", r#"{"body":"After deletion"}"#],
+    );
+    assert_eq!(status, 201);
+    let next: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(next["type"], "DiscussionNote");
+    assert!(next.get("position").is_none());
+    assert_eq!(get_notes(&reader), vec![old[0].clone(), local, next]);
 }
