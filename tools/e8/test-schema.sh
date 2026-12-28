@@ -95,6 +95,81 @@ source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'
 if check_sqlx_history migrations 383 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
 echo 'Verified 332 SQLx rows through 0383 and rejected a missing 0363.'
+reject_snapshot() {
+    if check_schema migrations "$version" "${git_id:-}" 2>"$root/error"; then
+        echo "Accepted $version with $1" >&2
+        exit 1
+    fi
+    grep -Fq "${2:-Cannot replay additional project data}" "$root/error"
+}
+
+# 321 adds repository fetch counts with no CE replay yet.
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version>321'
+version=321
+reject_snapshot 'daily fetch schema' 'Unsupported SQLx migration 321'
+source_sql -c 'UPDATE _sqlx_migrations SET success=false WHERE version=321'
+version=320
+reject_snapshot 'failed 321' 'history does not match'
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=321'
+
+# Pin the one page that the round A wiki push and Reporter read exercise.
+unset E7_LABEL git_id
+source_sql <<'SQL'
+INSERT INTO accounts(username,token_digest) VALUES ('wikieditor',sha256(gen_random_uuid()::text::bytea));
+INSERT INTO projects(id,owner,name,ready)
+    VALUES (gen_random_uuid(),'tester','e7aabbccdd-git',true), (gen_random_uuid(),'tester','e7aabbccdd-ui',true);
+INSERT INTO wiki_commits(project_id,sha) SELECT id,repeat('a',40) FROM projects WHERE name='e7aabbccdd-git';
+INSERT INTO wiki_edits(seq,project_id,file_path,slug,page_id,title,format,content,front_matter,removed)
+    SELECT seq,project_id,'Guide.md','Guide',nextval('wiki_page_ids'),'Guide','markdown','Review steps','{}',false
+    FROM wiki_commits;
+SQL
+reject_snapshot 'no Git project' 'Missing Git project ID'
+git_id=$(source_sql -c "SELECT id FROM projects WHERE name='e7aabbccdd-git'")
+[[ $(check_schema migrations 320 "$git_id") == 291 ]]
+source_sql -c "INSERT INTO project_stars(project_id,username,starred_since) SELECT project_id,'tester',NULL FROM wiki_edits"
+reject_snapshot 'a star with unknown date'
+source_sql -c "UPDATE project_stars SET starred_since='2026-12-28 02:30:00.123456+03'"
+reject_snapshot 'a dated star'
+source_sql -c 'DELETE FROM project_stars; ALTER TABLE project_stars RENAME COLUMN starred_since TO held_since'
+reject_snapshot 'a missing star date column' 'starred_since'
+
+version=319
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=320'
+[[ $(check_schema migrations 319 "$git_id") == 290 ]]
+# Keep the real edit behind a copy so we can vary seq independently of its FK.
+source_sql -c 'ALTER TABLE wiki_edits RENAME TO held_edits;
+    CREATE TABLE wiki_edits AS TABLE held_edits WITH NO DATA'
+reject_snapshot 'a wiki commit without an edit' 'Cannot replay unexpected wiki page'
+source_sql -c 'INSERT INTO wiki_edits TABLE held_edits'
+[[ $(check_schema migrations 319 "$git_id") == 290 ]]
+source_sql -c 'INSERT INTO wiki_edits TABLE held_edits'
+reject_snapshot 'a duplicate wiki edit' 'Cannot replay unexpected wiki page'
+source_sql -c 'TRUNCATE wiki_edits; INSERT INTO wiki_edits TABLE held_edits'
+for change in "title='Other'" "slug='guide'" "file_path='Other.md'" "slug='Other',file_path='Other.md',title='Other'" \
+    "removed=true" "seq=seq+1" "project_id=(SELECT id FROM projects WHERE name='e7aabbccdd-ui')"; do
+    source_sql -c "UPDATE wiki_edits SET $change"
+    reject_snapshot "wiki edit $change" 'Cannot replay unexpected wiki page'
+    source_sql -c 'TRUNCATE wiki_edits; INSERT INTO wiki_edits TABLE held_edits'
+done
+source_sql -c "UPDATE wiki_commits SET project_id=(SELECT id FROM projects WHERE name='e7aabbccdd-ui');
+    UPDATE wiki_edits SET project_id=(SELECT project_id FROM wiki_commits)"
+reject_snapshot 'the right page on the wrong project' 'Cannot replay unexpected wiki page'
+source_sql -c "UPDATE wiki_commits SET project_id=(SELECT id FROM projects WHERE name='e7aabbccdd-git');
+    DROP TABLE wiki_edits; ALTER TABLE held_edits RENAME TO wiki_edits"
+[[ $(check_schema migrations 319 "$git_id") == 290 ]]
+
+unset git_id
+version=318
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=319'
+[[ $(check_schema migrations 318) == 289 ]]
+source_sql -c "INSERT INTO wiki_notes(project_id,page_id,discussion_id,author,body)
+    SELECT project_id,page_id,gen_random_uuid(),'tester','Original' FROM wiki_edits"
+reject_snapshot 'a wiki note without an editor'
+source_sql -c "UPDATE wiki_notes SET body='Edited',updated_at=now(),last_edited_by='wikieditor'"
+reject_snapshot 'an edited wiki note'
+source_sql -c 'DELETE FROM wiki_notes; ALTER TABLE wiki_notes RENAME COLUMN last_edited_by TO held_editor'
+reject_snapshot 'a missing editor column' 'last_edited_by'
+echo 'Verified SQLx prefixes 318 through 320 and rejected unrelated wiki data and stars.'
 # A failed 318 invalidates the last successful 317 snapshot.
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version>318;
     UPDATE _sqlx_migrations SET success=false WHERE version=318'
@@ -122,13 +197,6 @@ INSERT INTO ci_pipelines(iid,project_id,sha,branch,actor,status,source,checkout_
 INSERT INTO ci_jobs(pipeline_id,name,stage,stage_index,script,after_script,tags,status,finished_at)
     SELECT id,'probe','test',0,ARRAY['echo fixture'],'{}','{}','success',now() FROM ci_pipelines;
 SQL
-reject_ci() {
-    if check_schema migrations "$version" 2>"$root/error"; then
-        echo "Accepted $version with $1" >&2
-        exit 1
-    fi
-    grep -Fq "$2" "$root/error"
-}
 for version in 317 316 315; do
     source_sql -c "DELETE FROM _sqlx_migrations WHERE version > $version"
     count=$((version - 29))
@@ -136,10 +204,10 @@ for version in 317 316 315; do
     case $version in
         317)
             source_sql -c "INSERT INTO ci_resource_groups(project_id,key) SELECT project_id,'demo' FROM ci_pipelines"
-            reject_ci 'an unused group' 'Cannot replay additional project data'
+            reject_snapshot 'an unused group' 'Cannot replay additional project data'
             # Keep the real FK target but expose an empty group table to the guard.
             source_sql -c 'ALTER TABLE ci_resource_groups RENAME TO held_groups'
-            reject_ci 'a missing group table' 'ci_resource_groups'
+            reject_snapshot 'a missing group table' 'ci_resource_groups'
             source_sql -c 'CREATE TABLE ci_resource_groups (LIKE held_groups)'
             table=ci_jobs column=resource_group_id value='(SELECT id FROM held_groups)' ;;
         316) table=ci_jobs column=erased_at value='now()' ;;
@@ -148,11 +216,11 @@ for version in 317 316 315; do
     [[ $(check_schema migrations "$version") == "$count" ]]
     source_inventory >"$root/before"
     source_sql -c "UPDATE public.$table SET $column=$value"
-    reject_ci "$table.$column" 'Cannot replay additional project data'
+    reject_snapshot "$table.$column" 'Cannot replay additional project data'
     source_inventory >"$root/after"
     cmp "$root/before" "$root/after"
     source_sql -c "ALTER TABLE public.$table RENAME COLUMN $column TO held_$column"
-    reject_ci "a missing $column" "$column"
+    reject_snapshot "a missing $column" "$column"
     if [[ $version == 317 ]]; then source_sql -c 'DROP TABLE ci_resource_groups'; fi
 done
 echo 'Verified SQLx prefixes 315 through 317 and rejected missing or populated CI fields.'

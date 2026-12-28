@@ -2,7 +2,7 @@
 check_schema_version() {
     local version=$1
     case $version in
-        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-7]) ;;
+        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320) ;;
         *) echo "Unsupported SQLx migration $version" >&2; return 1 ;;
     esac
 }
@@ -54,6 +54,8 @@ check_schema() {
             [316]='SELECT FROM public.ci_jobs WHERE erased_at IS NOT NULL'
             [317]='SELECT 1 FROM public.ci_resource_groups
                    UNION ALL SELECT 1 FROM public.ci_jobs WHERE resource_group_id IS NOT NULL'
+            [318]='SELECT last_edited_by FROM public.wiki_notes'
+            [320]='SELECT starred_since FROM public.project_stars'
         )
         local i query='SELECT true'
         for i in "${!unmapped[@]}"; do
@@ -62,6 +64,22 @@ check_schema() {
         done
         empty=$(source_sql -c "$query") || return 1
         [[ $empty == t ]] || { echo 'Cannot replay additional project data on CE' >&2; return 1; }
+    fi
+    if (( version >= 319 )); then
+        # Migration 319 repairs slugs in place, leaving the table counts unchanged.
+        local page
+        [[ -n ${3:-} ]] || { echo 'Missing Git project ID for wiki verification' >&2; return 1; }
+        page=$(source_sql -v project="$3" <<'SQL'
+SELECT (SELECT count(*) FROM public.wiki_commits)=1
+   AND (SELECT count(*) FROM public.wiki_edits)=1
+   AND EXISTS (
+       SELECT FROM public.wiki_edits e JOIN public.wiki_commits c USING (seq,project_id)
+       WHERE e.project_id=:'project'::uuid AND e.file_path='Guide.md'
+           AND e.slug='Guide' AND e.title='Guide' AND NOT e.removed
+   );
+SQL
+        ) || return 1
+        [[ $page == t ]] || { echo 'Cannot replay unexpected wiki page on CE' >&2; return 1; }
     fi
     echo "$count"
 }
@@ -77,14 +95,14 @@ check_sqlx_history() {
     actual=$(source_sql -F ' ' -c "SELECT version,CASE WHEN success THEN encode(checksum,'hex') END
         FROM _sqlx_migrations ORDER BY version") || return 1
     # Pin the complete historical prefix even if both copies omit a file.
-    # 312–314 have no SQL files. Require 315, 316 and 317 in order as they appear.
+    # 312–314 have no SQL files. Require each file from 315 through 320 in order.
     local prefix=$((version < 311 ? version : 311))
-    local ci_end=$((version < 317 ? version : 317))
+    local later_end=$((version < 320 ? version : 320))
     if [[ -z $expected || $actual != "$expected" ]] ||
-        ! awk -v count="$((258 + prefix - 284))" -v end="$ci_end" '
+        ! awk -v count="$((258 + prefix - 284))" -v end="$later_end" '
             $1<=311 {n++}
-            $1>311 && $1<=317 {if ($1 != 315 + ci++) exit 1}
-            END {if (n!=count || (end>=315 && 314+ci!=end)) exit 1}' <<<"$expected"; then
+            $1>311 && $1<=320 {if ($1 != 315 + later++) exit 1}
+            END {if (n!=count || (end>=315 && 314+later!=end)) exit 1}' <<<"$expected"; then
         echo 'SQLx migration history does not match the supported GitCrab schema' >&2
         return 1
     fi

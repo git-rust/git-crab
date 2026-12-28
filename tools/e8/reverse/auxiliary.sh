@@ -13,7 +13,7 @@ wiki() {
     local wiki=$FBASE/repos/$git_uuid.git/forge-wiki.git
     local url=$CE_REVERSE_URL/$path.wiki.git
     local head
-    head=$(source_sql -c "SELECT sha FROM wiki_commits WHERE project_id='$git_uuid'")
+    head=$(source_sql -v project="$git_uuid" <<<"SELECT sha FROM wiki_commits WHERE project_id=:'project'::uuid")
     [[ $head == "$(git --git-dir="$wiki" rev-parse refs/heads/main)" ]]
     # Only export public Git refs. Forge hooks and settings never enter CE.
     if [[ -z $(git ls-remote --refs "$url" refs/heads/main) ]]; then
@@ -21,9 +21,13 @@ wiki() {
     fi
     [[ $(git ls-remote --refs "$url" refs/heads/main |cut -f1) == "$head" ]]
     local page
-    page=$(source_sql -c "SELECT json_build_object('content',content,'format',format,'title',title) FROM wiki_edits WHERE project_id='$git_uuid' AND file_path='Guide.md'")
+    page=$(source_sql -v project="$git_uuid" <<'SQL'
+SELECT json_build_object('content',content,'format',format,'title',title,'slug',slug)
+FROM wiki_edits WHERE project_id=:'project'::uuid AND file_path='Guide.md';
+SQL
+    )
     api reporter GET "projects/$git_id/wikis/Guide" |
-        jq -e --argjson page "$page" '{title,content,format}==$page' >/dev/null
+        jq -e --argjson page "$page" '{title,content,format,slug}==$page' >/dev/null
 }
 
 snippet() {
