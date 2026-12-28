@@ -377,13 +377,32 @@ def target(directory, env, source, archive_id, archive):
         check_reports(wire(base, owner, detail), wire(base, owner, summary), job, deleted=deleted)
         check_private_reads(base, outsider, "outsider", route, link, detail, summary)
 
+    def inspect_jobs(base, owner, *, deleted=False):
+        pipeline = None if deleted else wire(base, owner, route)
+        listed, = wire(base, owner, route + "/jobs")
+        for saved in (listed, wire(base, owner, link)):
+            if deleted:
+                require(matches_id(saved["id"], job["id"]) and "artifacts_file" not in saved)
+            else:
+                check_history(source, pipeline, saved)
+            # The trace download can survive a missing or stale job inventory.
+            files = saved.get("artifacts")
+            require(isinstance(files, list) and all(isinstance(file, dict) for file in files))
+            trace, = (file for file in files if file.get("file_type") == "trace")
+            require(trace.get("filename") == "job.log" and trace.get("file_format") == "raw"
+                    and type(trace.get("size")) is int and trace["size"] == len(TRACE))
+            if deleted:
+                require(len(files) == 1)
+
+    def inspect_deleted(base, owner, outsider):
+        check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
+        inspect_jobs(base, owner, deleted=True)
+        inspect_reports(base, owner, outsider, deleted=True)
+
     def inspect(root, owner, outsider):
         check_work(1)
         with smoke.application(root, env) as base:
-            saved = wire(base, owner, route)
-            saved_job, = wire(base, owner, route + "/jobs")
-            check_history(source, saved, saved_job)
-            check_history(source, saved, wire(base, owner, link))
+            inspect_jobs(base, owner)
             rows = smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1", "-c",
                              "SELECT json_agg(json_build_array(a.job_id,a.file_type,a.expires_at,"
                              "p.keep_latest_artifact,forge_ci_artifacts_released(p.id))) "
@@ -441,14 +460,12 @@ def target(directory, env, source, archive_id, archive):
             else:
                 with smoke.application(root, env) as base:
                     wire(base, owner, link + "/artifacts", method="DELETE", expected=204)
-                    check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
-                    inspect_reports(base, owner, outsider, deleted=True)
+                    inspect_deleted(base, owner, outsider)
                 check_work(1)
                 receipt(source, json.loads(cli(*history).stdout), "matched")
                 check_work(1)
                 with smoke.application(root, env) as base:
-                    check_deleted(lambda path, **kw: wire(base, owner, path, **kw), link)
-                    inspect_reports(base, owner, outsider, deleted=True)
+                    inspect_deleted(base, owner, outsider)
                 check_work(1)
                 stage("gitcrab.artifact-deletion", 1)
             stage("gitcrab." + phase, 1)
