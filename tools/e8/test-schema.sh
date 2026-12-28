@@ -48,19 +48,32 @@ PY
     grep -q 'history does not match' "$root/error"
     source_sql -c 'UPDATE _sqlx_migrations SET success=true WHERE version=302'
     [[ $(check_sqlx_history migrations 302) == 276 ]]
-    check_state() {
+    [[ $(source_inventory) == '_sqlx_migrations|276' ]]
+    [[ $(check_schema migrations 302) == 276 ]]
+    # An absent relation also looks empty in the populated-table inventory.
+    for table in migration_runs migration_checkpoints; do
+        source_sql -c "ALTER TABLE public.$table RENAME TO hidden_table"
+        if check_schema migrations 302 2>"$root/error"; then
+            echo "Accepted 302 without $table" >&2
+            exit 1
+        fi
+        source_sql -c "ALTER TABLE public.hidden_table RENAME TO $table"
+    done
+    reject_state() {
         source_inventory >"$root/inventory"
         cmp - "$root/inventory" <<<"$1"
-        if check_schema migrations 302 2>"$root/error"; then exit 1; fi
-        grep -q 'Unsupported SQLx migration 302' "$root/error"
+        if check_schema migrations 302 2>"$root/error"; then
+            echo 'Accepted a checkpoint with migration state' >&2
+            exit 1
+        fi
+        grep -q 'Cannot replay migration state' "$root/error"
     }
-    check_state '_sqlx_migrations|276'
     source_sql -c "INSERT INTO migration_runs(source_instance,manifest_sha256,build_sha256,storage)
         VALUES('fixture',repeat('a',64),repeat('b',64),'synthetic')"
-    check_state $'_sqlx_migrations|276\nmigration_runs|1'
+    reject_state $'_sqlx_migrations|276\nmigration_runs|1'
     source_sql -c "INSERT INTO migration_checkpoints(source_instance,object,stage,input_sha256)
         VALUES('fixture','project','repository',repeat('c',64))"
-    check_state $'_sqlx_migrations|276\nmigration_checkpoints|1\nmigration_runs|1'
+    reject_state $'_sqlx_migrations|276\nmigration_checkpoints|1\nmigration_runs|1'
     source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=302'
     [[ $(check_schema migrations 301) == 275 ]]
     # The version now looks supported. Both extra tables must still reach the checkpoint comparison.
@@ -69,7 +82,7 @@ PY
     source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=296'
     if check_schema migrations 301 2>"$root/error"; then exit 1; fi
     grep -q 'history does not match' "$root/error"
-    echo '0302 fixture verified. Conversion remains blocked.'
+    echo 'Verified the empty 0302 fixture and rejected missing tables and migration state.'
     exit 0
 fi
 DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
@@ -81,8 +94,10 @@ grep -q 'Unsupported SQLx migration 383' "$root/error"
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'
 if check_sqlx_history migrations 383 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
-source_sql -c 'DELETE FROM _sqlx_migrations WHERE version > 301'
 echo 'Verified 332 SQLx rows through 0383 and rejected a missing 0363.'
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version > 302'
+[[ $(check_schema migrations 302) == 276 ]]
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version = 302'
 [[ $(check_schema migrations 301) == 275 ]]
 [[ $(visit_table 301) == navigation_namespace_visits ]]
 [[ $(source_sql -c "SELECT to_regclass('$(visit_table 301)') IS NOT NULL") == t ]]

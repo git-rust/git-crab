@@ -74,18 +74,19 @@ export FORGE_BIN="$server" E8_FORGE_SHA="$APPROVED_REVISION"
 
 Use the commit that built the selected server, including any `--access-log`
 override. The [reverse converter](reverse/README.md) accepts SQLx migrations
-284 through 301. A build at migration 383 cannot complete the exchange.
+284 through 302. At 302 the restored database must have both migration
+state tables and both must be empty. A build at migration 383 cannot
+complete the exchange.
 
-Run this read-only check in a checkout with the candidate's migration tree.
-If the tree is missing, fetch the build revision or run the check where the
-server was built. Keep `E8_FORGE_SHA` unchanged. Stop on any error.
+Point `FORGE_BIN` at the trusted executable and `E8_FORGE_SHA` at its exact
+build revision. Fetch that revision in the current driver checkout if
+needed. Keep the driver at its own commit. The check reads the migration
+tree and runs the server's `import-ci-history --help` without contacting CE.
+Stop on any error. Older releases may pass the schema check but lack the
+`--preflight` option required by [forward conversion](forward-ci.sh).
 
 ```bash
-(
-  source tools/e8/reverse/schema.sh &&
-    GIT_NO_LAZY_FETCH=1 git ls-tree "${E8_FORGE_SHA:?}:migrations" >/dev/null &&
-    check_candidate_schema "$E8_FORGE_SHA"
-)
+bash tools/e8/paired.sh --check-candidate
 ```
 
 The driver repeats the version check at startup and on `--from-checkpoint`.
@@ -130,9 +131,10 @@ export E7_LABEL=$E8_LAB_SLOT CHECKPOINT=$E8_CHECKPOINT
 export FBASE=$lab/seed
 mkdir -m 700 "$FBASE"
 export E7_CE_CREDS=$FBASE/creds.json
-bash tools/e8/fence.sh --stop-synthetic "$lab/fence-original"
-bash tools/e8/reverse/fixture.sh --fresh-synthetic
-bash tools/e8/reverse/identities.sh --seed-pair
+bash tools/e8/paired.sh --check-candidate &&
+  bash tools/e8/fence.sh --stop-synthetic "$lab/fence-original" &&
+  bash tools/e8/reverse/fixture.sh --fresh-synthetic &&
+  bash tools/e8/reverse/identities.sh --seed-pair
 ```
 
 The slot holds the original stores until you run `fixture.sh --restore-synthetic` with the converted CE fenced. The benchmark assigns a separate random run ID. Never reuse the seed directory for a conversion. Keep its credentials private.

@@ -2,7 +2,7 @@
 check_schema_version() {
     local version=$1
     case $version in
-        28[4-9]|29[0-9]|30[01]) ;;
+        28[4-9]|29[0-9]|30[012]) ;;
         *) echo "Unsupported SQLx migration $version" >&2; return 1 ;;
     esac
 }
@@ -13,6 +13,10 @@ check_candidate_schema() {
     local revision=$1 files version
     [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid E8_FORGE_SHA' >&2; return 1; }
     if ! files=$(GIT_NO_LAZY_FETCH=1 git ls-tree --name-only "$revision:migrations" 2>/dev/null); then
+        if [[ ${2:-} == --require-local ]]; then
+            echo 'Fetch the server revision in the driver checkout before preparing the lab.' >&2
+            return 1
+        fi
         echo 'Candidate migrations unavailable locally. Schema check deferred to the restored checkpoint.' >&2
         return 0
     fi
@@ -23,9 +27,17 @@ check_candidate_schema() {
 # SQLx stores a SHA-384 digest of the SQL bytes. Check the entire applied
 # prefix before using a version number to interpret an offline checkpoint.
 check_schema() {
-    local dir=$1 version=$2
+    local dir=$1 version=$2 count empty
     check_schema_version "$version" || return 1
-    check_sqlx_history "$dir" "$version"
+    count=$(check_sqlx_history "$dir" "$version") || return 1
+    if (( version >= 302 )); then
+        # The inventory only lists populated tables. Require both new tables
+        # to exist, but never transfer a migration run or its resume state.
+        empty=$(source_sql -c 'SELECT NOT EXISTS (SELECT FROM public.migration_runs)
+            AND NOT EXISTS (SELECT FROM public.migration_checkpoints)') || return 1
+        [[ $empty == t ]] || { echo 'Cannot replay migration state on CE' >&2; return 1; }
+    fi
+    echo "$count"
 }
 
 # Every recorded migration counts, including failures above the last success.
@@ -40,9 +52,9 @@ check_sqlx_history() {
         FROM _sqlx_migrations ORDER BY version") || return 1
     # Pin the complete historical prefix even if both copies omit a file.
     # Later versions have gaps, so count the verified files for the inventory.
-    local prefix=$((version < 301 ? version : 301))
+    local prefix=$((version < 302 ? version : 302))
     if [[ -z $expected || $actual != "$expected" ]] ||
-        [[ $(awk '$1<=301 {n++} END {print n+0}' <<<"$expected") != "$((258 + prefix - 284))" ]]; then
+        [[ $(awk '$1<=302 {n++} END {print n+0}' <<<"$expected") != "$((258 + prefix - 284))" ]]; then
         echo 'SQLx migration history does not match the supported GitCrab schema' >&2
         return 1
     fi
