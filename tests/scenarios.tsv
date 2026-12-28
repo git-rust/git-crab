@@ -270,6 +270,8 @@ compat.benchmark.schema_receiver	tests/compat/benchmark/schema_receiver.py	manua
 compat.benchmark.test_schema_receiver	tests/compat/benchmark/test_schema_receiver.py	pr	10	database-exchange	fixture	python	-	-
 compat.benchmark.migration	tests/compat/benchmark/migration.py	manual	1	database-exchange	fixture	git,local,postgres,python	-	--binary <binary> --binary-sha256 <digest> --native
 compat.benchmark.test_migration	tests/compat/benchmark/test_migration.py	pr	8	database-exchange	fixture	git,python	-	-
+compat.benchmark.migration_allocation	tests/compat/benchmark/migration_allocation.py	manual	1	database-exchange	fixture	git,local,postgres,python	-	--candidate <sha> --binary <binary> --binary-sha256 <digest>
+compat.benchmark.test_migration_allocation	tests/compat/benchmark/test_migration_allocation.py	pr	10	database-exchange	fixture	python	-	-
 compat.benchmark.migration_relations	tests/compat/benchmark/migration_relations.py	manual	1	database-exchange	fixture	git,local,python	-	--candidate <sha> --binary <binary> --binary-sha256 <digest>
 compat.benchmark.test_migration_relations	tests/compat/benchmark/test_migration_relations.py	pr	10	database-exchange	fixture	python	-	-
 compat.benchmark.rollback	tests/compat/benchmark/rollback.py	manual	1	database-exchange	fixture	git,postgres,python	-	--synthetic
