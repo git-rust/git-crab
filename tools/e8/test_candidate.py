@@ -350,6 +350,9 @@ class Evidence(unittest.TestCase):
         # Use the capacity suite's full synthetic channels, including the raw
         # queue and Registry samples. The evaluator itself stays mocked.
         measured, observations = test_capacity.fixture(run_id=self.raw["run_id"])
+        driver = measured["environment"]["driver_revision"]
+        self.raw["exchange"]["resume"]["driver_revision"] = driver
+        self.report["exchange"]["resume"]["driver_revision"] = driver
         measured["exchange"] = self.raw["exchange"]
         measured["environment"]["forge"].update(self.raw["environment"]["forge"])
         client = test_capacity.client_input(measured)
