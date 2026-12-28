@@ -1261,6 +1261,8 @@ pub(super) async fn merge(
 
 #[derive(Default, Deserialize)]
 pub(super) struct List {
+    #[serde(skip)]
+    project_iids: Option<Vec<i64>>,
     view: Option<String>,
     pub(super) scope: Option<String>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
@@ -1519,9 +1521,22 @@ pub(super) async fn list(
     headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
     Path(id): Path<String>,
-    Query(q): Query<List>,
+    Query(mut q): Query<List>,
 ) -> WebResult<Response> {
     let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    // Only the project collection declares iids. Keep repeated array keys and comma lists.
+    let mut iids = Vec::new();
+    for (key, values) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
+        if matches!(key.as_ref(), "iids[]" | "iids") {
+            iids.extend(
+                values
+                    .trim_end_matches(',')
+                    .split_terminator(',')
+                    .map(|value| value.trim().parse::<i64>().unwrap_or_default()),
+            );
+        }
+    }
+    q.project_iids = (!iids.is_empty()).then_some(iids);
     list_for(&app, project, repo, &uri, q, None).await
 }
 pub(super) async fn for_commit(
@@ -1923,6 +1938,7 @@ pub(super) async fn load_list(
         AND ($19::text IS NULL OR lower(reviewer_user.username)=lower($19))
         AND ($22::timestamptz IS NULL OR r.created_at >= $22)
         AND ($25::uuid[] IS NULL OR r.id=ANY($25))
+        AND ($26::bigint[] IS NULL OR r.iid=ANY($26))
         AND ($23::text IS NULL OR EXISTS(
             SELECT 1 FROM review_awards a WHERE a.review_id=r.api_id AND a.username=$24 AND a.name=$23
         ))");
@@ -1956,6 +1972,7 @@ pub(super) async fn load_list(
         .bind(&q.graphql.reaction)
         .bind(actor)
         .bind(&q.graphql.matching_reviews)
+        .bind(&q.project_iids)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
@@ -1985,7 +2002,7 @@ pub(super) async fn load_list(
         Some("merged_at") => {
             "coalesce(h.merged_at,(SELECT created_at FROM review_activity WHERE review_id=r.id AND action='accepted'))"
         }
-        Some("closed_at") => "coalesce(h.closed_at,($28::jsonb->>r.id::text)::timestamptz)",
+        Some("closed_at") => "coalesce(h.closed_at,($29::jsonb->>r.id::text)::timestamptz)",
         Some("popularity") => {
             "(SELECT count(*) FROM review_awards WHERE review_id=r.api_id AND name='thumbsup')"
         }
@@ -1998,7 +2015,7 @@ pub(super) async fn load_list(
         _ => "r.iid",
     };
     let sql = format!(
-        "SELECT {COLUMNS} {FROM} {filter} ORDER BY {order} {direction} NULLS LAST, r.iid {direction}, r.id {direction} LIMIT $26 OFFSET $27"
+        "SELECT {COLUMNS} {FROM} {filter} ORDER BY {order} {direction} NULLS LAST, r.iid {direction}, r.id {direction} LIMIT $27 OFFSET $28"
     );
     let mut query = sqlx::query_as(&sql)
         .bind(&project_ids)
@@ -2026,6 +2043,7 @@ pub(super) async fn load_list(
         .bind(&q.graphql.reaction)
         .bind(actor)
         .bind(&q.graphql.matching_reviews)
+        .bind(&q.project_iids)
         .bind(limit)
         .bind(offset);
     if q.order_by.as_deref() == Some("closed_at") {
