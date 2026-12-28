@@ -15,10 +15,13 @@ echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 321; do
+for version in 312 313 314 321 383; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
+    grep -Fq '284-311 or 315-320' error
 done
+if check_schema_version '' 2>error; then exit 1; fi
+grep -Fxq 'No valid SQLx migration version found.' error
 
 # Use tree IDs for candidate histories and a separate commit for the driver.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
@@ -30,11 +33,27 @@ for file in "$driver"/../../migrations/[0-9][0-9][0-9][0-9]_*.sql; do
         : > "migrations/$name"
     fi
 done
+# The original 320 tree also lacked 311 and 316-319.
+git add migrations ':!migrations/031[1-9]_*'
+legacy=$(git write-tree)
+if check_candidate_schema "$legacy" --require-local 2>error; then exit 1; fi
+grep -Fxq 'Expected 285 migrations through 311, found 284.' error
+grep -Fxq 'Expected SQLx migration 315, found 320.' error
 git add migrations
 sparse=$(git write-tree)
 touch migrations/0315_pipeline_names.sql
 git add migrations
 older=$(git write-tree)
+# The count and highest version can match despite a missing migration.
+mv migrations/0094_*.sql migrations/0095_unexpected.sql
+git add migrations
+substituted=$(git write-tree)
+if check_candidate_schema "$substituted" --require-local 2>error; then
+    echo 'Accepted a tree with migration 95 in place of 94' >&2
+    exit 1
+fi
+grep -Fxq 'Expected SQLx migration 94, found 95.' error
+git restore --source="$older" --staged --worktree -- migrations
 touch migrations/0321_later.sql
 git add migrations
 newer=$(git write-tree)
@@ -61,7 +80,8 @@ for mode in '' --from-checkpoint; do
     status=0
     E8_FORGE_SHA=$sparse bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
     [[ $status == 1 ]]
-    grep -q 'SQLx migration history does not match' error
+    grep -Fxq 'Expected SQLx migration 315, found 316.' error
+    grep -Fq 'SQLx migration history does not match the supported GitCrab schema through 320' error
     status=0
     E8_FORGE_SHA=$newer bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
     if [[ $status != 1 ]] || ! grep -q 'Unsupported SQLx migration 321' error; then
@@ -87,6 +107,7 @@ HELP_STATUS=1 reject_candidate
 E8_FORGE_SHA=$sparse reject_candidate
 E8_FORGE_SHA=$newer reject_candidate
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
+grep -Fq 'Candidate migrations unavailable locally. Fetch the server revision' error
 
 # A valid server revision cannot substitute for the driver that ran A.
 cp "$saved" original
