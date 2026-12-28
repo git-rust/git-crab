@@ -5,29 +5,43 @@ set -euo pipefail
 umask 077
 source tools/e8/exchange.sh
 source tools/e8/reverse/schema.sh
+# A rebuild can replace the server between the initial check and either run.
+check_ci_importer() {
+    local ci_help
+    ci_help=$("${FORGE_BIN:?}" import-ci-history --help) || return 1
+    grep -Eq '^[[:space:]]*--preflight([[:space:]]|$)' <<<"$ci_help" || {
+        echo 'Paired conversion requires import-ci-history --preflight' >&2
+        return 1
+    }
+}
+
 if [[ ${1:-} == --check-candidate ]]; then
     [[ $# == 1 ]] || exit 2
     check_candidate_schema "${E8_FORGE_SHA:?}" --require-local
-    ci_help=$("${FORGE_BIN:?}" import-ci-history --help) || exit 1
-    grep -Eq '^[[:space:]]*--preflight([[:space:]]|$)' <<<"$ci_help" || {
-        echo 'Paired conversion requires import-ci-history --preflight' >&2
-        exit 1
-    }
+    check_ci_importer
     exit 0
 fi
 check_candidate_schema "${E8_FORGE_SHA:?}"
-bash tools/e8/require-ce.sh
-: "${E8_LAB:?fresh private directory outside the repository}" "${E7_CE_CONTAINER:?}" "${E8_DISPOSABLE_CE_ID:?}"
-: "${E7_CE_CREDS:?four confirmed fixture users}" "${E8_CI_EXE:?}" "${E8_EXE:?}"
+check_ci_importer
+: "${E8_LAB:?fresh private directory outside the repository}"
 [[ $E8_LAB =~ ^/[a-zA-Z0-9._/-]+$ && ! -L $E8_LAB && ${#E8_LAB} -lt 65 ]]
-[[ $(realpath -m "$E8_LAB")/ != "$PWD/"* && $E8_DISPOSABLE_CE_ID =~ ^[0-9a-f]{64}$ ]]
+[[ $(realpath -m "$E8_LAB")/ != "$PWD/"* ]]
+export E7_RUN=$E8_LAB/a E8_CHECKPOINT=${E8_CHECKPOINT:-$E8_LAB/checkpoint} E8_PAIRED=1
+[[ $E8_CHECKPOINT =~ ^/[a-zA-Z0-9._/-]+$ && ! -L $E8_CHECKPOINT ]]
+export E8_A=$E7_RUN/results/input.json CHECKPOINT=$E8_CHECKPOINT E8_MANIFEST=$E7_RUN/ce/manifest.json
+if (( $# )); then
+    [[ $# == 1 && $1 == --from-checkpoint ]]
+    [[ -O $E8_LAB && -O $E8_CHECKPOINT && $(stat -c %a "$E8_LAB") == 700 ]]
+    e8_check_driver_revision "$E8_A"
+fi
+bash tools/e8/require-ce.sh
+: "${E7_CE_CONTAINER:?}" "${E8_DISPOSABLE_CE_ID:?}"
+: "${E7_CE_CREDS:?four confirmed fixture users}" "${E8_CI_EXE:?}" "${E8_EXE:?}"
+[[ $E8_DISPOSABLE_CE_ID =~ ^[0-9a-f]{64}$ ]]
 [[ $(docker inspect -f '{{.Id}}' "$E7_CE_CONTAINER") == "$E8_DISPOSABLE_CE_ID" ]]
 [[ -x $E8_CI_EXE && -x $E8_EXE && -x $FORGE_BIN && -x $E7_EXE ]]
 export CE_REVERSE_CONTAINER=$E8_DISPOSABLE_CE_ID CE_REVERSE_URL=http://127.0.0.1:3457
 export E8_OUTPUT=$E8_LAB/converted FBASE=$E8_LAB/reverse E8_CE_HTTP_PORT=3457
-export E7_RUN=$E8_LAB/a E8_CHECKPOINT=${E8_CHECKPOINT:-$E8_LAB/checkpoint} E8_PAIRED=1
-[[ $E8_CHECKPOINT =~ ^/[a-zA-Z0-9._/-]+$ && ! -L $E8_CHECKPOINT ]]
-export E8_A=$E7_RUN/results/input.json CHECKPOINT=$E8_CHECKPOINT E8_MANIFEST=$E7_RUN/ce/manifest.json
 unset E8_TRACE_SUPPLEMENT E8_REPLAY PGOPTIONS E8_PAIR_ID
 source tools/e8/reverse/slot.sh
 docker exec "$E8_DISPOSABLE_CE_ID" test -f "/var/opt/gitlab/$e8_original/db.oid"
@@ -44,9 +58,8 @@ if [[ $# == 0 ]]; then
     status=0
     bash tools/e7/run.sh exchange || status=$?
     [[ $status == 1 ]]
+    e8_check_driver_revision "$E8_A"
 else
-    [[ $# == 1 && $1 == --from-checkpoint ]]
-    [[ -O $E8_LAB && -O $E8_CHECKPOINT && $(stat -c %a "$E8_LAB") == 700 ]]
     [[ ! -e $E8_OUTPUT && ! -e $FBASE && ! -e $E8_LAB/b && ! -e $E8_CHECKPOINT/reader ]]
     [[ $(docker exec "$E8_DISPOSABLE_CE_ID" gitlab-ctl status | awk -F'[: ]+' '/^run:/{print $2}' || true) == postgresql ]]
 fi
