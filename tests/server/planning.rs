@@ -76,6 +76,57 @@ fn work_item_links_follow_the_cursor_in_both_directions() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn root_merge_requests_require_a_filter_beyond_pagination() {
+    fixture(|api, _, _, project| {
+        api.post(
+            &format!("{project}/repository/commits"),
+            json!({"branch":"feature","start_branch":"main","commit_message":"Add feature",
+                   "actions":[{"action":"create","file_path":"topic.txt","content":"Topic"}]}),
+        );
+        api.post(
+            &format!("{project}/merge_requests"),
+            json!({"title":"Active","source_branch":"feature","target_branch":"main"}),
+        );
+
+        for query in [
+            r#"{ rows: mergeRequests(first: 1, authorUsername: "owner") { count } }"#,
+            r#"{ rows: mergeRequests(first: 1, draft: false) { count } }"#,
+            r#"{ rows: mergeRequests(state: opened, first: 1) { count } }"#,
+        ] {
+            let response = graphql(api, query, json!({}));
+            assert!(response.get("errors").is_none(), "{response}");
+            assert_eq!(response["data"]["rows"]["count"], 1);
+        }
+
+        for query in [
+            r#"{ currentUser { username } rows: mergeRequests(first: 1) { count } }"#,
+            r#"{ currentUser { username } rows: mergeRequests(includeArchived: true) { count } }"#,
+            r#"{ currentUser { username } rows: mergeRequests { count } }"#,
+            r#"{ currentUser { username } rows: mergeRequests(sort: CREATED_DESC, first: 1) { count } }"#,
+            r#"{ currentUser { username } rows: mergeRequests(authorUsername: "  ") { count } }"#,
+            r#"{ currentUser { username } rows: mergeRequests(assigneeUsernames: []) { count } }"#,
+            r#"query Missing($author: String) {
+                currentUser { username } rows: mergeRequests(authorUsername: $author) { count }
+            }"#,
+        ] {
+            let response = graphql(api, query, json!({}));
+            let errors = response["errors"].as_array().expect("filter error");
+            assert_eq!(errors.len(), 1);
+            assert_eq!(
+                errors[0]["message"],
+                "You must provide at least one filter argument for this query"
+            );
+            assert_eq!(errors[0]["path"], json!(["rows"]));
+            assert_eq!(
+                response["data"],
+                json!({"currentUser":{"username":"owner"},"rows":null})
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn work_item_fields_extend_the_four_default_keys() {
     fixture(|api, _, group, project| {
         for title in ["Beta", "Alpha"] {

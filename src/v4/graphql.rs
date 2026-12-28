@@ -348,7 +348,10 @@ impl Query {
         after: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<mr_list::MergeRequestConnection> {
+    ) -> Result<Option<mr_list::MergeRequestConnection>> {
+        if !has_issuable_filter(ctx)? {
+            return Ok(None);
+        }
         dashboard_merge_requests::Filters {
             sort,
             state,
@@ -385,6 +388,7 @@ impl Query {
             },
         )
         .await
+        .map(Some)
     }
 
     async fn board_list(
