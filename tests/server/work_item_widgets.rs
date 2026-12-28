@@ -1516,6 +1516,77 @@ async fn pending_note_rechecks_reporter_access_after_revocation() {
 
 #[test]
 #[ignore = "requires PostgreSQL, Git and curl"]
+fn work_item_template_content_accepts_omitted_namespace() {
+    const EXPLICIT: &str = r#"query Explicit($project: BigInt!, $path: String!) {
+        workItemDescriptionTemplateContent(
+            templateContentInput: {name: "Guide", projectId: $project, fromNamespace: $path}
+        ) { content }
+    }"#;
+    const OMITTED: &str = r#"query Omitted($project: BigInt!, $name: String!) {
+        workItemDescriptionTemplateContent(
+            templateContentInput: {name: $name, projectId: $project}
+        ) { content }
+    }"#;
+    const NULL: &str = r#"query NullPath($project: BigInt!) {
+        workItemDescriptionTemplateContent(
+            templateContentInput: {name: "Guide", projectId: $project, fromNamespace: null}
+        ) { content }
+    }"#;
+    const INVALID: &str = r#"query MissingId($path: String!) {
+        workItemDescriptionTemplateContent(
+            templateContentInput: {name: "Guide", fromNamespace: $path}
+        ) { content }
+    }"#;
+    with_project(
+        json!({"visibility":"private","default_branch":"main","initialize_with_readme":true}),
+        |base, owner, peer, project| {
+            let client = Client {
+                base,
+                auth: Some(owner),
+            };
+            client.post(
+                &format!("/api/v4/projects/{}/repository/commits",project["id"]),
+                json!({"branch":"main","commit_message":"Add template","actions":[{
+                    "action":"create","file_path":".gitlab/issue_templates/Guide.md","content":"Guide text"
+                }]}),
+            );
+            let id = project["id"].to_string();
+            let path = &project["path_with_namespace"];
+            let found = json!({"workItemDescriptionTemplateContent":{"content":"Guide text"}});
+            let missing = json!({"workItemDescriptionTemplateContent":null});
+            assert_eq!(
+                client.data(EXPLICIT, json!({"project":id,"path":path})),
+                found
+            );
+            let input = json!({"project":id,"name":"Guide"});
+            assert_eq!(client.data(OMITTED, input.clone()), found);
+            assert_eq!(client.data(NULL, json!({"project":id})), found);
+            assert_eq!(
+                client.data(OMITTED, json!({"project":id,"name":"Missing"})),
+                missing
+            );
+            assert_eq!(
+                client.data(OMITTED, json!({"project":"9000000004833","name":"Guide"})),
+                missing
+            );
+            let invalid = client.graphql(INVALID, json!({"path":path}));
+            assert!(invalid["errors"].as_array().unwrap().iter().any(|e| {
+                e["message"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("projectId"))
+            }));
+            let other = Client {
+                base,
+                auth: Some(peer),
+            }
+            .graphql(OMITTED, input);
+            assert!(other["data"]["workItemDescriptionTemplateContent"].is_null());
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
 fn work_item_template_groups_follow_default_branch_commits() {
     const LIST: &str = r#"
         query workItemDescriptionTemplatesList($fullPath: ID!) {

@@ -222,7 +222,7 @@ pub(in crate::v4::graphql) async fn templates(
 pub(in crate::v4::graphql) struct TemplateContentInput {
     name: String,
     project_id: BigInt,
-    from_namespace: String,
+    from_namespace: Option<String>,
 }
 
 #[derive(SimpleObject)]
@@ -235,10 +235,16 @@ pub(in crate::v4::graphql) async fn template_content(
     input: TemplateContentInput,
 ) -> Result<Option<DescriptionTemplateContent>> {
     let request = ctx.data::<ApiRequest>()?;
+    let by_id = input.from_namespace.is_none();
+    let target = input
+        .from_namespace
+        .unwrap_or_else(|| input.project_id.0.to_string());
     let (project, repo) =
-        v4::readable_repository(&request.app, &request.headers, &input.from_namespace)
-            .await
-            .map_err(graphql_error)?;
+        match v4::readable_repository(&request.app, &request.headers, &target).await {
+            Ok(found) => found,
+            Err(error) if by_id && error.0 == axum::http::StatusCode::NOT_FOUND => return Ok(None),
+            Err(error) => return Err(graphql_error(error)),
+        };
     if project.api_id as u64 != input.project_id.0 {
         return Err(Error::new(DENIED));
     }

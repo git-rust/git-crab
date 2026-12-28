@@ -198,6 +198,227 @@ fn full_project_exposes_the_object_format_before_the_first_push() {
 }
 
 #[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn project_title_template_is_exposed_only_in_full_authenticated_responses() {
+    use super::{deploy_keys::api, paired::with_project};
+
+    const FIELD: &str = "mr_default_title_template";
+    for visibility in ["private", "public"] {
+        with_project(
+            json!({"visibility":visibility,"initialize_with_readme":false,"default_branch":"main"}),
+            |base, owner, peer, project| {
+                let id = project["id"].as_i64().unwrap();
+                let path = format!("/api/v4/projects/{id}");
+                let list = format!(
+                    "/api/v4/projects?search={}",
+                    project["path"].as_str().unwrap()
+                );
+                assert_eq!(project["visibility"], visibility);
+                assert_eq!(project.get(FIELD), Some(&Value::Null), "create");
+                let check_list = |rows: &Value, full: bool| {
+                    let row = rows
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|row| row["id"] == id)
+                        .unwrap();
+                    assert_eq!(row.get(FIELD), full.then_some(&Value::Null), "list");
+                };
+                if visibility == "private" {
+                    let user = api(base, "/api/v4/user", peer, "GET", None, 200);
+                    let grant = api(
+                        base,
+                        &format!("{path}/members"),
+                        owner,
+                        "POST",
+                        Some(json!({"user_id":user["id"],"access_level":10})),
+                        201,
+                    );
+                    assert_eq!(grant["access_level"], 10);
+                    assert_eq!(grant["id"], user["id"].as_i64().unwrap());
+
+                    // CE refreshes project authorizations asynchronously. Poll visibility only.
+                    let probe = format!("{list}&simple=true&per_page=2");
+                    let start = std::time::Instant::now();
+                    loop {
+                        assert!(
+                            start.elapsed() < std::time::Duration::from_secs(5),
+                            "Guest project visibility did not converge"
+                        );
+                        let page = api(base, &probe, peer, "GET", None, 200);
+                        let rows = page.as_array().unwrap();
+                        if !rows.is_empty() {
+                            assert_eq!(rows.len(), 1);
+                            assert_eq!(rows[0]["id"], id);
+                            assert_eq!(rows[0]["visibility"], "private");
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                } else {
+                    let (status, body) = request(base, &path, &[]);
+                    assert_eq!(status, 200);
+                    let anonymous: Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(anonymous["id"], id);
+                    assert!(anonymous.get(FIELD).is_none());
+                    let (status, body) = request(base, &list, &[]);
+                    assert_eq!(status, 200);
+                    check_list(&serde_json::from_str(&body).unwrap(), false);
+                }
+                for actor in [owner, peer] {
+                    let detail = api(base, &path, actor, "GET", None, 200);
+                    assert_eq!(detail["id"], id);
+                    assert_eq!(detail.get(FIELD), Some(&Value::Null), "detail");
+                    for simple in [false, true] {
+                        let query = format!("{list}&simple={simple}");
+                        check_list(&api(base, &query, actor, "GET", None, 200), !simple);
+                    }
+                }
+            },
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn private_group_project_has_no_import_for_owner_and_reporter() {
+    use super::{Api, GitAccount};
+
+    const KEY: &str = "import_status";
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    // Apply the schema before the HTTP listener timeout starts.
+    let token = checked(db.forge().args(["create-user", "owner"]));
+    let token = str::from_utf8(&token).expect("create-user must return a UTF-8 token");
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::with_token(root.path(), &base, "owner", token.trim());
+    let reporter = GitAccount::create(&db, root.path(), &base, "reporter");
+    let owner = Api::new(&base, &owner);
+    let reporter = Api::new(&base, &reporter);
+    let group = owner.post(
+        "/api/v4/groups",
+        json!({"name":"swap-lab","path":"swap-lab","visibility":"private"}),
+    );
+    assert_eq!(group["visibility"], "private");
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({
+            "name":"sample","path":"sample","namespace_id":group["id"],"description":"QA",
+            "visibility":"private","default_branch":"main","initialize_with_readme":false,
+            "auto_devops_enabled":false,"builds_access_level":"disabled"
+        }),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let check = |row: &Value| {
+        assert_eq!(row["id"], project["id"]);
+        assert_eq!(row["namespace"]["id"], group["id"]);
+        assert_eq!(row["visibility"], "private");
+        assert_eq!(row[KEY], "none");
+    };
+    check(&project);
+    let inherited = owner.get("/api/v4/projects/swap-lab%2Fsample");
+    check(&inherited);
+    assert_eq!(inherited["permissions"]["group_access"]["access_level"], 50);
+    assert_eq!(
+        inherited["permissions"].get("project_access"),
+        Some(&Value::Null)
+    );
+
+    reporter.expect("GET", &path, None, 404);
+    owner.post(
+        &format!("{path}/members"),
+        json!({"user_id":reporter.get("/api/v4/user")["id"],"access_level":20}),
+    );
+    let direct = reporter.get(&path);
+    check(&direct);
+    assert_eq!(direct["permissions"]["project_access"]["access_level"], 20);
+    assert_eq!(
+        direct["permissions"].get("group_access"),
+        Some(&Value::Null)
+    );
+    check(&owner.get(&path));
+    for actor in [owner, reporter] {
+        let simple = actor.get("/api/v4/projects?search=sample&simple=true");
+        assert_eq!(simple[0]["id"], project["id"]);
+        assert!(simple[0].get(KEY).is_none());
+    }
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn full_project_import_status_is_none_for_owner_and_reporter() {
+    use super::{deploy_keys::api, paired::with_project, wait_for};
+
+    with_project(
+        json!({
+            "visibility":"private","initialize_with_readme":false,
+            "auto_devops_enabled":false,"builds_access_level":"disabled"
+        }),
+        |base, owner, peer, project| {
+            let id = project["id"].as_i64().unwrap();
+            assert_eq!(project["import_status"], "none");
+            let path = format!("/api/v4/projects/{id}");
+            let full = project["path_with_namespace"]
+                .as_str()
+                .unwrap()
+                .replace('/', "%2F");
+            let by_path = format!("/api/v4/projects/{full}");
+            let list = format!(
+                "/api/v4/projects?search={}",
+                project["path"].as_str().unwrap()
+            );
+            let reporter = api(base, "/api/v4/user", peer, "GET", None, 200);
+            let member = api(
+                base,
+                &format!("{path}/members"),
+                owner,
+                "POST",
+                Some(json!({"user_id":reporter["id"],"access_level":20})),
+                201,
+            );
+            assert_eq!(member["id"], reporter["id"]);
+            assert_eq!(member["access_level"], 20);
+            wait_for(15, "Reporter to see the private project", || {
+                let rows = api(base, &list, peer, "GET", None, 200);
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == id)
+                    .then_some(())
+            });
+            for actor in [owner, peer] {
+                for route in [&path, &by_path, &path] {
+                    let row = api(base, route, actor, "GET", None, 200);
+                    assert_eq!(row["id"], id);
+                    assert_eq!(row["import_status"], "none");
+                }
+                for simple in [false, true] {
+                    let rows = api(
+                        base,
+                        &format!("{list}&simple={simple}"),
+                        actor,
+                        "GET",
+                        None,
+                        200,
+                    );
+                    let row = rows
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|r| r["id"] == id)
+                        .unwrap();
+                    if simple {
+                        assert!(row.get("import_status").is_none());
+                    } else {
+                        assert_eq!(row["import_status"], "none");
+                    }
+                }
+            }
+        },
+    );
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn repository_object_format_matches_storage_for_projects_and_forks() {
     use super::deploy_keys::{api, auth_for};
@@ -262,6 +483,7 @@ fn repository_object_format_matches_storage_for_projects_and_forks() {
     assert_eq!(status, 200);
     let anonymous: Value = serde_json::from_str(&body).unwrap();
     assert!(anonymous.get("repository_object_format").is_none());
+    assert!(anonymous.get("import_status").is_none());
     for input in [
         json!({"name":"Full","path":"all-branches"}),
         json!({"name":"Main","path":"one-branch","branches":"main"}),
@@ -275,6 +497,16 @@ fn repository_object_format_matches_storage_for_projects_and_forks() {
             201,
         );
         verify(&fork, &peer);
+        assert_eq!(fork["import_status"], "finished");
+        let list = format!("/api/v4/projects?search={}", fork["path"].as_str().unwrap());
+        let rows = api(&base, &list, &peer, "GET", None, 200);
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == fork["id"])
+            .unwrap();
+        assert_eq!(row["import_status"], "finished");
     }
 }
 
@@ -329,6 +561,12 @@ fn full_project_reports_saved_update_time_after_description_and_visibility_chang
     let initial = check(&created);
     let (status, guest) = request(&base, &path, &[]);
     assert_eq!(status, 200);
+    assert!(
+        serde_json::from_str::<Value>(&guest)
+            .unwrap()
+            .get("ci_config_path")
+            .is_none()
+    );
     assert!(
         serde_json::from_str::<Value>(&guest)
             .unwrap()
@@ -417,6 +655,63 @@ fn guest_project_metadata_distinguishes_empty_and_seeded_repositories() {
 }
 
 #[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn full_project_exposes_the_unset_ci_config_path_only_with_code_access() {
+    use super::{deploy_keys::api, paired::with_project};
+
+    with_project(
+        json!({
+            "visibility":"private","initialize_with_readme":false,"default_branch":"main",
+            "builds_access_level":"disabled","repository_access_level":"enabled"
+        }),
+        |base, owner, peer, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            let check = |row: &Value, visible: bool| {
+                assert_eq!(row["id"], project["id"]);
+                assert_eq!(row.get("ci_config_path"), visible.then_some(&Value::Null));
+            };
+            check(project, true);
+            check(&api(base, &path, owner, "GET", None, 200), true);
+            let user = api(base, "/api/v4/user", peer, "GET", None, 200);
+            let members = format!("{path}/members");
+            let guest = api(
+                base,
+                &members,
+                owner,
+                "POST",
+                Some(json!({"user_id":user["id"],"access_level":10})),
+                201,
+            );
+            assert_eq!(guest["access_level"], 10);
+            check(&api(base, &path, peer, "GET", None, 200), false);
+            let reporter = api(
+                base,
+                &format!("{members}/{}", user["id"]),
+                owner,
+                "PUT",
+                Some(json!({"access_level":20})),
+                200,
+            );
+            assert_eq!(reporter["access_level"], 20);
+            check(&api(base, &path, peer, "GET", None, 200), true);
+
+            let slug = project["path"].as_str().unwrap();
+            for simple in [false, true] {
+                let list = format!("/api/v4/projects?search={slug}&simple={simple}");
+                let rows = api(base, &list, owner, "GET", None, 200);
+                let row = rows
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["id"] == project["id"])
+                    .unwrap();
+                check(row, !simple);
+            }
+        },
+    );
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn mixed_project_page_keeps_guest_markers_independent_when_one_repository_is_unavailable() {
     use super::deploy_keys::{api, auth_for};
@@ -477,6 +772,10 @@ fn mixed_project_page_keeps_guest_markers_independent_when_one_repository_is_una
             assert_eq!(rows.len(), ids.len());
             for (row, id) in rows.iter().zip(ids) {
                 assert_eq!(row["id"], id);
+                assert_eq!(
+                    row.get("ci_config_path"),
+                    (id == reporter && !simple).then_some(&Value::Null)
+                );
                 if id == reporter {
                     assert_eq!(row["default_branch"], "main");
                 } else {
@@ -781,5 +1080,139 @@ fn owner_updates_project_visibility_with_live_access_and_unchanged_refs() {
     assert_eq!(
         api(&restarted, owner, "GET", &scope, None, 200)["topics"],
         json!(["updated"])
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn private_group_project_allows_owner_and_reporter_to_target_merge_requests() {
+    use super::{Api, GitAccount};
+
+    const KEY: &str = "can_create_merge_request_in";
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reporter = GitAccount::create(&db, root.path(), &base, "reporter");
+    let owner = Api::new(&base, &owner);
+    let reporter = Api::new(&base, &reporter);
+    let group = owner.post(
+        "/api/v4/groups",
+        json!({"name":"swap-lab","path":"swap-lab","visibility":"private"}),
+    );
+    assert_eq!(group["visibility"], "private");
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({
+            "name":"sample","path":"sample","namespace_id":group["id"],"description":"QA",
+            "visibility":"private","default_branch":"main","initialize_with_readme":false,
+            "auto_devops_enabled":false,"builds_access_level":"disabled"
+        }),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let check = |row: &Value| {
+        assert_eq!(row["id"], project["id"]);
+        assert_eq!(row["namespace"]["id"], group["id"]);
+        assert_eq!(row["visibility"], "private");
+        assert_eq!(row[KEY], true);
+    };
+    check(&project);
+    let inherited = owner.get("/api/v4/projects/swap-lab%2Fsample");
+    check(&inherited);
+    assert_eq!(inherited["permissions"]["group_access"]["access_level"], 50);
+    assert_eq!(
+        inherited["permissions"].get("project_access"),
+        Some(&Value::Null)
+    );
+
+    reporter.expect("GET", &path, None, 404);
+    owner.post(
+        &format!("{path}/members"),
+        json!({"user_id":reporter.get("/api/v4/user")["id"],"access_level":20}),
+    );
+    let direct = reporter.get(&path);
+    check(&direct);
+    assert_eq!(direct["permissions"]["project_access"]["access_level"], 20);
+    assert_eq!(
+        direct["permissions"].get("group_access"),
+        Some(&Value::Null)
+    );
+    check(&owner.get(&path));
+    for actor in [owner, reporter] {
+        let simple = actor.get("/api/v4/projects?search=sample&simple=true");
+        assert_eq!(simple[0]["id"], project["id"]);
+        assert!(simple[0].get(KEY).is_none());
+    }
+    reporter.expect(
+        "POST",
+        &format!("{path}/repository/branches"),
+        Some(json!({"branch":"topic","ref":"main"})),
+        403,
+    );
+    for (action, allowed) in [("archive", false), ("unarchive", true)] {
+        let route = format!("/api/v4/groups/{}/{action}", group["id"]);
+        owner.expect("POST", &route, None, 200);
+        for actor in [owner, reporter] {
+            assert_eq!(actor.get(&path)[KEY], allowed);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn full_project_distinguishes_merge_request_target_access_from_push_access() {
+    use super::{deploy_keys::api, paired::with_project};
+
+    const KEY: &str = "can_create_merge_request_in";
+    with_project(
+        json!({
+            "visibility":"private","initialize_with_readme":false,
+            "auto_devops_enabled":false,"builds_access_level":"disabled",
+        }),
+        |base, owner, peer, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            assert_eq!(project[KEY], true);
+            let user = api(base, "/api/v4/user", peer, "GET", None, 200);
+            let members = format!("{path}/members");
+            api(
+                base,
+                &members,
+                owner,
+                "POST",
+                Some(json!({"user_id":user["id"],"access_level":10})),
+                201,
+            );
+            let detail = || api(base, &path, peer, "GET", None, 200);
+            assert_eq!(detail()[KEY], false);
+            api(
+                base,
+                &format!("{members}/{}", user["id"]),
+                owner,
+                "PUT",
+                Some(json!({"access_level":20})),
+                200,
+            );
+            let reporter = detail();
+            assert_eq!(
+                reporter["permissions"]["project_access"]["access_level"],
+                20
+            );
+            assert_eq!(reporter[KEY], true);
+            let name = project["path"].as_str().unwrap();
+            let list = format!("/api/v4/projects?search={name}&simple=true");
+            let simple = api(base, &list, owner, "GET", None, 200);
+            assert_eq!(simple[0]["id"], project["id"]);
+            assert!(simple[0].get(KEY).is_none());
+            let disabled = api(
+                base,
+                &path,
+                owner,
+                "PUT",
+                Some(json!({"merge_requests_access_level":"disabled"})),
+                200,
+            );
+            assert_eq!(disabled[KEY], false);
+            assert_eq!(detail()[KEY], false);
+        },
     );
 }

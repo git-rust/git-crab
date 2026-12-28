@@ -567,6 +567,51 @@ async fn create_for(
     Ok(Json(review))
 }
 
+// These links describe the text of an unmerged, same-project review. They
+// must never be treated as authorisation or input to a merge closure job.
+async fn record_closing_candidates(
+    conn: &mut PgConnection,
+    repo: &Repo,
+    review: &Review,
+    text: (&str, &str),
+    new: bool,
+) -> WebResult<()> {
+    if review.foreign_source || review.detached || review.imported_state.is_some() {
+        return Ok(());
+    }
+    let numbers = crate::issue_closures::candidates(repo, text.0, text.1, None).await?;
+    if numbers.is_empty() && new {
+        return Ok(());
+    }
+
+    // The caller holds the review lock. Resolve project-local IIDs as the
+    // current editor and protect just the matching issues from deletion.
+    sqlx::query(
+        "WITH visible AS MATERIALIZED (
+            SELECT i.id FROM reviews r
+            JOIN projects p ON p.id=r.project_id AND p.default_branch=r.target_branch
+            JOIN review_activity a ON a.review_id=r.id AND a.action='opened'
+            JOIN issues i ON i.project_id=p.id
+            WHERE r.id=$1 AND r.project_id=$2 AND i.iid=ANY($4)
+              AND i.id IN (SELECT id FROM forge_readable_issues($3,$2) WHERE iid=ANY($4))
+            ORDER BY i.id LIMIT 500 FOR KEY SHARE OF i
+         ), removed AS (
+            DELETE FROM review_closing_candidates
+            WHERE review_id=$1 AND issue_id NOT IN (SELECT id FROM visible)
+         )
+         INSERT INTO review_closing_candidates(review_id,issue_id)
+         SELECT $1,id FROM visible ON CONFLICT DO NOTHING",
+    )
+    .bind(review.id)
+    .bind(repo.id)
+    .bind(&repo.actor)
+    .bind(numbers)
+    .execute(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(())
+}
+
 async fn insert_record(
     app: &App,
     conn: &mut PgConnection,
@@ -606,6 +651,16 @@ async fn insert_record(
         .execute(&mut *conn)
         .await
         .map_err(internal)?;
+    if source_project == repo.id {
+        record_closing_candidates(
+            conn,
+            repo,
+            &review,
+            (&review.title, &review.description),
+            true,
+        )
+        .await?;
+    }
     q.metadata.apply(conn, repo.id, iid, &repo.actor).await?;
     if q.metadata.requested() || milestone.is_some() {
         crate::v4::resource_events::Assignments::default()
@@ -1899,6 +1954,35 @@ pub(crate) struct ReviewEdit {
     description: Option<String>,
 }
 impl ReviewEdit {
+    pub(crate) fn take_remove_source_branch(&mut self) -> Option<bool> {
+        self.remove_source_branch.take()
+    }
+
+    // Both REST and push options may retarget in the same edit. Refresh only
+    // after the transaction contains the final branch and approved text.
+    pub(crate) async fn refresh_closing_candidates(
+        &self,
+        conn: &mut PgConnection,
+        repo: &Repo,
+        review: &Review,
+        retargeted: bool,
+    ) -> WebResult<()> {
+        if retargeted || self.title.is_some() || self.description.is_some() {
+            record_closing_candidates(
+                conn,
+                repo,
+                review,
+                (
+                    self.title.as_deref().unwrap_or(&review.title),
+                    self.description.as_deref().unwrap_or(&review.description),
+                ),
+                false,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn requested(&self) -> bool {
         self.title.is_some()
             || self.description.is_some()
@@ -2056,6 +2140,8 @@ pub enum StateEvent {
 #[derive(Deserialize)]
 pub struct Edit {
     pub(crate) state_event: StateEvent,
+    #[serde(skip)]
+    pub(crate) close_preference: Option<(bool, [u8; 32])>,
 }
 
 pub async fn edit(
@@ -2100,6 +2186,12 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
             "Only the author or owner can change the review state",
         ));
     }
+    if input.close_preference.is_some() && review.foreign_source {
+        return Err(WebError(
+            StatusCode::BAD_REQUEST,
+            "Cannot change a fork preference when closing",
+        ));
+    }
     if review.detached {
         return match input.state_event {
             StateEvent::Close => Ok(StatusCode::NO_CONTENT),
@@ -2115,17 +2207,65 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
         return Err(WebError(StatusCode::CONFLICT, "Review already merged"));
     }
     let marker = object(repo, &closed).await?;
+    let changed = || WebError(StatusCode::CONFLICT, "The review changed; reload and retry");
+    let preference_only = matches!(input.state_event, StateEvent::Close) && marker.is_some();
     let mut reservation;
     let edit = match (input.state_event, marker) {
-        (StateEvent::Close, None) => {
+        (StateEvent::Close, marker) if marker.is_none() || input.close_preference.is_some() => {
             let mut tx = db.begin().await.map_err(internal)?;
+            if let Some((_, digest)) = input.close_preference {
+                let role = crate::push_access::lock_membership(
+                    &mut tx,
+                    repo.id,
+                    &repo.actor,
+                    repo.permission,
+                )
+                .await?;
+                if role < repo.permission || role < Permission::Write {
+                    return Err(WebError(StatusCode::FORBIDDEN, "Write access required"));
+                }
+                crate::access::lock_token(&mut tx, &repo.actor, &digest).await?;
+            }
             let locked = lock_review(&mut tx, repo.id, id).await?;
-            let tips = live(repo, &locked.source_ref(), &locked.target_branch).await?;
-            save_diff_snapshot(&mut tx, repo, id, tips.as_ref()).await?;
+            if input.close_preference.is_some() {
+                if locked.foreign_source || !may_edit(repo, &locked) {
+                    return Err(WebError(StatusCode::FORBIDDEN, "Cannot edit this review"));
+                }
+                guard_edit(&mut tx, id).await?;
+            }
+            let mut edit = if let Some(marker) = marker {
+                // A repeated close may edit the preference without closing again.
+                // Keep the original timestamp and guard against a concurrent reopen.
+                if input
+                    .close_preference
+                    .is_some_and(|(remove, _)| remove == locked.remove_source_branch)
+                {
+                    // The marker was read before we acquired the review lock.
+                    let check = format!(
+                        "start\nverify {merged}\nverify {closed} {marker}\nprepare\ncommit\n"
+                    );
+                    if ref_transaction(repo, &check).await? {
+                        return Ok(StatusCode::NO_CONTENT);
+                    }
+                    return Err(changed());
+                }
+                format!("verify {closed} {marker}\n")
+            } else {
+                let tips = live(repo, &locked.source_ref(), &locked.target_branch).await?;
+                save_diff_snapshot(&mut tx, repo, id, tips.as_ref()).await?;
+                let timestamp = format!("{CLOSED_AT_PREFIX}{}", Utc::now().to_rfc3339());
+                let marker = write_marker(repo, timestamp.as_bytes()).await?;
+                format!("create {closed} {marker}\n")
+            };
             reservation = (tx, None);
-            let timestamp = format!("{CLOSED_AT_PREFIX}{}", Utc::now().to_rfc3339());
-            let marker = write_marker(repo, timestamp.as_bytes()).await?;
-            format!("create {closed} {marker}\n")
+            if input.close_preference.is_some() {
+                // Invalidate a merge prepared with the previous preference even after reopening.
+                let generation = write_marker(repo, Uuid::new_v4().as_bytes()).await?;
+                edit.push_str(&format!(
+                    "update refs/forge/merge-generations/{id} {generation}\n"
+                ));
+            }
+            edit
         }
         (StateEvent::Reopen, Some(marker)) => {
             let source_ref = if let Some(source) = review_sources::lookup(db, id).await? {
@@ -2155,6 +2295,14 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
                 {
                     return Ok(StatusCode::NO_CONTENT);
                 }
+                record_closing_candidates(
+                    &mut tx,
+                    repo,
+                    &locked,
+                    (&locked.title, &locked.description),
+                    false,
+                )
+                .await?;
                 reservation = (tx, None);
                 format!("refs/heads/{}", review.source_branch)
             };
@@ -2171,26 +2319,36 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
         _ => return Ok(StatusCode::NO_CONTENT),
     };
     let (mut tx, _source_guard) = reservation;
-    let previous = webhook::before(app, &mut tx, repo, id).await?;
-    sqlx::query("UPDATE reviews SET updated_at=greatest(updated_at,clock_timestamp()) WHERE id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
-    let state = match input.state_event {
-        StateEvent::Close => "closed",
-        StateEvent::Reopen => "reopened",
+    let previous = if preference_only {
+        None
+    } else {
+        webhook::before(app, &mut tx, repo, id).await?
     };
-    crate::v4::resource_events::review_state(&mut tx, id, &repo.actor, state).await?;
-    crate::v4::notifications::state_change(
-        &mut tx,
-        repo.id,
-        crate::v4::metadata::Kind::Review,
-        review.iid,
-        &repo.actor,
-        matches!(input.state_event, StateEvent::Close),
+    sqlx::query(
+        "UPDATE reviews SET updated_at=greatest(updated_at,clock_timestamp()),
+            remove_source_branch=coalesce($2,remove_source_branch) WHERE id=$1",
     )
-    .await?;
+    .bind(id)
+    .bind(input.close_preference.map(|(remove, _)| remove))
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if !preference_only {
+        let state = match input.state_event {
+            StateEvent::Close => "closed",
+            StateEvent::Reopen => "reopened",
+        };
+        crate::v4::resource_events::review_state(&mut tx, id, &repo.actor, state).await?;
+        crate::v4::notifications::state_change(
+            &mut tx,
+            repo.id,
+            crate::v4::metadata::Kind::Review,
+            review.iid,
+            &repo.actor,
+            matches!(input.state_event, StateEvent::Close),
+        )
+        .await?;
+    }
     if let Some(previous) = previous {
         let change = match input.state_event {
             StateEvent::Close => webhook::Change::Close(previous),
@@ -2204,10 +2362,7 @@ pub async fn edit_for(app: &App, repo: &Repo, id: Uuid, input: Edit) -> WebResul
     )
     .await?
     {
-        return Err(WebError(
-            StatusCode::CONFLICT,
-            "The review changed; reload and retry",
-        ));
+        return Err(changed());
     }
     tx.commit().await.map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)

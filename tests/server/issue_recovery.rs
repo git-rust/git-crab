@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+#[track_caller]
 fn sql(db: &Postgres, statement: &str) -> String {
     String::from_utf8(checked(Command::new("psql").args([
         "-XAtq",
@@ -218,7 +219,7 @@ fn interrupted_merge_reconciles_closures_once_after_restart() {
     // A SHARE lock on issues allows the merge snapshot but blocks the closing
     // UPDATE; the Git receipt appears before the block.
     let mut locker = Command::new("psql")
-        .args(["-XAtq", postgres.dsn.as_str()])
+        .args(["-XAtq", "-v", "ON_ERROR_STOP=1", postgres.dsn.as_str()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -226,21 +227,12 @@ fn interrupted_merge_reconciles_closures_once_after_restart() {
     let mut locker_stdin = locker.stdin.take().unwrap();
     let mut locker_stdout = BufReader::new(locker.stdout.take().unwrap());
     locker_stdin
-        .write_all(b"BEGIN; LOCK TABLE issues IN SHARE MODE;\n\\echo READY\n")
+        .write_all(b"BEGIN; LOCK TABLE issues IN SHARE MODE; SELECT pg_backend_pid();\n")
         .unwrap();
     locker_stdin.flush().unwrap();
-    let mut ready = false;
-    for _ in 0..150 {
-        let mut line = String::new();
-        if locker_stdout.read_line(&mut line).unwrap() == 0 {
-            break;
-        }
-        if line.trim() == "READY" {
-            ready = true;
-            break;
-        }
-    }
-    assert!(ready, "the issues lock never reported READY");
+    let mut line = String::new();
+    locker_stdout.read_line(&mut line).unwrap();
+    let locker_pid: i32 = line.trim().parse().expect("the issues lock holder's PID");
     let merge_url = format!("{base}{path}/merge");
     let payload = json!({"sha": head}).to_string();
     let (tx, rx) = mpsc::channel();
@@ -266,7 +258,14 @@ fn interrupted_merge_reconciles_closures_once_after_restart() {
         let _ = tx.send(output);
     });
     let receipt = format!("refs/forge/merged/{review_uuid}/issues-*");
-    wait_for(20, "the merge to publish its Git receipt", || {
+    let waiting = format!(
+        "SELECT EXISTS(SELECT FROM pg_locks JOIN pg_stat_activity USING (pid)
+         WHERE datname=current_database() AND application_name='{}'
+         AND locktype='relation' AND relation='issues'::regclass
+         AND mode='RowExclusiveLock' AND NOT granted AND {locker_pid}=ANY(pg_blocking_pids(pid)))",
+        app.1.as_ref().unwrap().name
+    );
+    wait_for(20, "the Git receipt and blocked issue update", || {
         if let Ok(outcome) = rx.try_recv() {
             panic!("merge request returned before the closing update: {outcome:?}");
         }
@@ -278,7 +277,7 @@ fn interrupted_merge_reconciles_closures_once_after_restart() {
                 .args(["for-each-ref", "--format=%(refname)", &receipt]),
         ))
         .unwrap();
-        (!refs.trim().is_empty()).then_some(())
+        (!refs.trim().is_empty() && sql(&postgres, &waiting) == "t").then_some(())
     });
     assert_eq!(sql(&postgres, "SELECT count(*) FROM merge_issue_jobs"), "1");
     let (status, body) = request(&base, &format!("{issues}/1"), &["--header", &alice.private]);
@@ -299,7 +298,18 @@ fn interrupted_merge_reconciles_closures_once_after_restart() {
     call.join().unwrap();
     // Closing the locker stdin releases the held table lock.
     drop(locker_stdin);
-    let _ = locker.wait();
+    assert!(locker.wait().unwrap().success());
+    // The blocked backend can resume its UPDATE before it notices the client
+    // has died. Let it roll back before the operator touches the same issues.
+    wait_for(10, "the interrupted server's sessions to close", || {
+        let sessions = sql(
+            &postgres,
+            "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+             AND backend_type='client backend' AND pid<>pg_backend_pid()",
+        );
+        (sessions == "0").then_some(())
+    });
+    assert_eq!(sql(&postgres, "SELECT count(*) FROM merge_issue_jobs"), "1");
     // The operator closes and reopens issue 2 while the server is down; the
     // catalog transition guard must see both moves.
     sql(
@@ -408,4 +418,58 @@ fn interrupted_merge_reconciles_closures_once_after_restart() {
     assert_eq!(accepted["action_name"], json!("accepted"));
     assert_eq!(accepted["target_title"], main_mr["title"]);
     assert!(accepted.get("push_data").is_none());
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_count_tracks_an_unmerged_local_closing_reference() {
+    use super::Api;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (_server, base) = serve(db.forge(), root);
+    let author = GitAccount::create(&db, root, &base, "owner");
+    let api = Api::new(&base, &author);
+    let p = api.post(
+        "/api/v4/projects",
+        json!({
+            "name":"before-merge","visibility":"private","default_branch":"main",
+            "initialize_with_readme":true,"builds_access_level":"disabled"
+        }),
+    );
+    let scope = format!("/api/v4/projects/{}", p["id"]);
+    let target = api.post(&format!("{scope}/issues"), json!({"title":"Target"}));
+    let issue = format!("{scope}/issues/{}", target["iid"]);
+    assert_eq!(api.get(&issue)["merge_requests_count"], 0);
+    api.post(
+        &format!("{scope}/repository/commits"),
+        json!({
+            "branch":"topic","start_branch":"main","commit_message":"Add work",
+            "actions":[{"action":"create","file_path":"work","content":"one"}]
+        }),
+    );
+    let mr = api.post(
+        &format!("{scope}/merge_requests"),
+        json!({
+            "title":"Related work","source_branch":"topic","target_branch":"main",
+            "description":format!("Closes #{}",target["iid"])
+        }),
+    );
+    let path = format!("{scope}/merge_requests/{}", mr["iid"]);
+    let closes = format!("{path}/closes_issues");
+    let rows = api.get(&closes);
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], target["id"]);
+    let linked = api.get(&issue);
+    api.put(
+        &path,
+        json!({"description":format!("See #{}",target["iid"])}),
+    );
+    assert_eq!(api.get(&closes), json!([]));
+    let mentioned = api.get(&issue);
+    assert_eq!(linked["state"], "opened");
+    assert_eq!(mentioned["state"], "opened");
+    assert_eq!(mentioned["merge_requests_count"], 0);
+    assert_eq!(linked["merge_requests_count"], 1);
 }

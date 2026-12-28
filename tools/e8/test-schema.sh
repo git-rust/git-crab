@@ -87,10 +87,12 @@ PY
 fi
 DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
 # Test the real embedded SQLx history before simulating earlier prefixes.
-[[ $(source_sql -c 'SELECT max(version) FROM _sqlx_migrations') == 383 ]]
-[[ $(check_sqlx_history migrations 383) == 332 ]]
-if check_schema migrations 383 2>"$root/error"; then exit 1; fi
-grep -q 'Unsupported SQLx migration 383' "$root/error"
+current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
+[[ $current_version == 387 ]]
+current_count=$(check_sqlx_history migrations "$current_version")
+[[ $current_count == 336 ]]
+if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
+grep -Fxq 'Unsupported SQLx migration 387' "$root/error"
 
 # Compare the current source and dump before simulating older prefixes. Keep
 # these projects in a separate database so they cannot affect the wiki tests.
@@ -102,6 +104,7 @@ grep -q 'Unsupported SQLx migration 383' "$root/error"
 INSERT INTO projects(id,owner,name,ready,api_id) OVERRIDING SYSTEM VALUE
 SELECT gen_random_uuid(),'tester','e7ac0383b1-'||kind,true,api_id
 FROM (VALUES (711,'git'),(712,'registry'),(713,'ci'),(714,'ui')) AS p(api_id,kind);
+UPDATE projects SET shared_runners_enabled=false WHERE api_id=713;
 INSERT INTO project_daily_fetches(project_id,day,fetches)
 SELECT p.id,v.day,v.fetches FROM (VALUES
     (713,DATE '2026-02-01',9007199254740993),
@@ -110,12 +113,19 @@ SELECT p.id,v.day,v.fetches FROM (VALUES
     (711,DATE '2026-01-02',2),
     (711,DATE '2026-02-01',11)
 ) AS v(api_id,day,fetches) JOIN projects p USING (api_id);
+INSERT INTO ci_pipeline_triggers(project_id,owner,token_digest,encrypted_token,short_token,last_used)
+SELECT id,owner,sha256(gen_random_uuid()::text::bytea),'fixture'::bytea,'test','2026-01-01 00:00:00+00'
+FROM projects WHERE api_id=713;
+INSERT INTO ci_pipelines(iid,project_id,sha,branch,actor,status,source,checkout_id,trigger_id)
+SELECT 1,project_id,repeat('a',40),'main',owner,'success','trigger',gen_random_uuid(),id
+FROM ci_pipeline_triggers;
 -- Reject an incorrect source even if the dump restores it exactly.
 SELECT true AS valid_fetch_fixture
 WHERE (SELECT count(*) FROM projects p
        JOIN namespaces n ON n.id=p.namespace_id AND n.kind='user' AND n.personal_owner=p.owner
        JOIN namespace_routes r ON r.project_id=p.id AND r.full_path=p.owner||'/'||p.name
-       WHERE p.owner='tester' AND n.full_path=p.owner AND (p.api_id,r.full_path) IN (
+       WHERE p.owner='tester' AND n.full_path=p.owner
+       AND p.shared_runners_enabled=(p.api_id<>713) AND (p.api_id,r.full_path) IN (
            (711,'tester/e7ac0383b1-git'),(712,'tester/e7ac0383b1-registry'),
            (713,'tester/e7ac0383b1-ci'),(714,'tester/e7ac0383b1-ui'))) = 4
   AND (SELECT count(*) FROM project_daily_fetches f JOIN projects p ON p.id=f.project_id
@@ -124,23 +134,29 @@ WHERE (SELECT count(*) FROM projects p
            (712,DATE '2026-02-01',7),(713,DATE '2026-02-01',9007199254740993))) = 5
 \gset
 SQL
-    # A join from fetches misses the empty UI project. Read both ordered
+    # A join from fetches misses the empty UI project. Read the ordered
     # sets in one snapshot, keeping full bigint precision and older days.
     snapshot() {
         source_sql "$@" -c "SET LOCAL DateStyle='ISO, YMD'" \
-            -c 'SELECT p.id,p.api_id,p.namespace_id,r.full_path FROM projects p
+            -c 'SELECT p.id,p.api_id,p.namespace_id,r.full_path,p.shared_runners_enabled FROM projects p
                 LEFT JOIN namespace_routes r ON r.project_id=p.id ORDER BY p.api_id' \
             -c 'SELECT project_id,day,fetches FROM project_daily_fetches ORDER BY project_id,day' \
+            -c 'SELECT p.project_id,p.id,p.created_at,t.id,t.last_used FROM ci_pipelines p
+                JOIN ci_pipeline_triggers t ON (p.project_id,p.trigger_id)=(t.project_id,t.id)
+                ORDER BY p.id' \
             -c ROLLBACK
     }
     readback='BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'
     snapshot -c "$readback" >"$root/fetches"
-    [[ $(wc -l <"$root/fetches") == 9 ]]
+    [[ $(wc -l <"$root/fetches") == 10 ]]
     grep -Eq '[|]2026-02-01[|]9007199254740993$' "$root/fetches"
     source_inventory >"$root/fetch.counts"
     pg_dump --no-owner --no-acl -d fetch_source | source_sql -d fetch_copy >/dev/null
     export PGDATABASE=fetch_copy
-    [[ $(check_sqlx_history migrations 383) == 332 ]]
+    [[ $(check_sqlx_history migrations "$current_version") == "$current_count" ]]
+    [[ $(source_sql -c "SELECT to_regclass('public.review_closing_candidates') IS NOT NULL") == t ]]
+    [[ $(source_sql -c "SELECT shared_runners_enabled AND NOT allow_descendants_override_disabled_shared_runners
+        FROM namespaces WHERE kind='user' AND personal_owner='tester'") == t ]]
     source_inventory | cmp - "$root/fetch.counts"
     snapshot -c "$readback" | cmp - "$root/fetches"
 
@@ -154,6 +170,8 @@ SQL
     }
     drift 'UPDATE project_daily_fetches SET fetches=5-fetches WHERE fetches IN (2,3)'
     drift 'UPDATE project_daily_fetches SET fetches=12 WHERE fetches=11'
+    drift 'UPDATE ci_pipelines SET trigger_id=NULL'
+    drift 'UPDATE projects SET shared_runners_enabled=true WHERE api_id=713'
     drift "INSERT INTO project_daily_fetches(project_id,day,fetches)
         SELECT id,DATE '2026-02-02',1 FROM projects WHERE api_id=711"
     drift "DELETE FROM project_daily_fetches WHERE day=DATE '2026-01-02'"
@@ -164,12 +182,41 @@ SQL
         VALUES(gen_random_uuid(),'tester','e7ac0383b1-ui',true,714)"
     snapshot -c "$readback" | cmp - "$root/fetches"
 )
-echo 'Verified GitCrab dump recovery for four project identities and five daily fetch rows.'
+echo 'Verified GitCrab dump recovery for four project identities and runner settings, five daily fetch rows and a trigger link.'
 
+# Only the disposable ledger is changed to simulate earlier or invalid histories.
+source_sql -c 'UPDATE _sqlx_migrations SET success=false WHERE version=387'
+if check_sqlx_history migrations 386 2>"$root/error"; then exit 1; fi
+grep -q 'history does not match' "$root/error"
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=387'
+[[ $(check_sqlx_history migrations 386) == 335 ]]
+if check_schema migrations 386 2>"$root/error"; then exit 1; fi
+grep -Fxq 'Unsupported SQLx migration 386' "$root/error"
+source_sql -c 'UPDATE _sqlx_migrations SET success=false WHERE version=386'
+if check_sqlx_history migrations 385 2>"$root/error"; then exit 1; fi
+grep -q 'history does not match' "$root/error"
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=386'
+[[ $(check_sqlx_history migrations 385) == 334 ]]
+if check_schema migrations 385 2>"$root/error"; then exit 1; fi
+grep -Fxq 'Unsupported SQLx migration 385' "$root/error"
+source_sql -c 'UPDATE _sqlx_migrations SET success=false WHERE version=385'
+if check_sqlx_history migrations 384 2>"$root/error"; then exit 1; fi
+grep -q 'history does not match' "$root/error"
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=385'
+[[ $(check_sqlx_history migrations 384) == 333 ]]
+if check_schema migrations 384 2>"$root/error"; then exit 1; fi
+grep -Fxq 'Unsupported SQLx migration 384' "$root/error"
+source_sql -c 'UPDATE _sqlx_migrations SET checksum=(SELECT checksum FROM _sqlx_migrations WHERE version=383) WHERE version=384'
+if check_sqlx_history migrations 384 2>"$root/error"; then exit 1; fi
+grep -q 'history does not match' "$root/error"
+source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=384'
+[[ $(check_sqlx_history migrations 383) == 332 ]]
+if check_schema migrations 383 2>"$root/error"; then exit 1; fi
+grep -q 'Unsupported SQLx migration 383' "$root/error"
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'
 if check_sqlx_history migrations 383 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
-echo 'Verified 332 SQLx rows through 0383 and rejected a missing 0363.'
+echo 'Verified 336 SQLx rows through 0387, prefixes 0386, 0385, 0384 and 0383, and rejection of invalid histories.'
 reject_snapshot() {
     if check_schema migrations "$version" "${git_id:-}" "${wiki_head:-}" 2>"$root/error"; then
         echo "Accepted $version with $1" >&2

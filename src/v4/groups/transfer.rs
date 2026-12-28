@@ -1,6 +1,7 @@
 use super::{
     Filter, Namespace, SELECT, VISIBLE_GROUPS, bad_request, issues,
     lifecycle::{self, Tree},
+    shared_runners::Setting,
 };
 use crate::{
     App,
@@ -59,7 +60,7 @@ pub(super) async fn locations(
     page.response(
         &app.origin,
         &uri,
-        rows.iter().map(|n| n.json(&app)).collect(),
+        rows.iter().map(|n| n.summary_json(&app)).collect(),
         total as u64,
     )
 }
@@ -75,7 +76,7 @@ async fn validate(
     actor: &str,
     group: &Namespace,
     parent: Option<i64>,
-) -> WebResult<()> {
+) -> WebResult<Setting> {
     if group.archived || group.pending_deletion {
         return Err(lifecycle::forbidden());
     }
@@ -86,7 +87,7 @@ async fn validate(
             "Group is already a root group."
         }));
     }
-    if let Some(id) = parent {
+    let parent_setting = if let Some(id) = parent {
         let target =
             super::lookup_from(&mut tree.tx, actor, &id.to_string(), true, VISIBLE_GROUPS).await?;
         if target.archived
@@ -110,12 +111,14 @@ async fn validate(
         if depth > 20 {
             return Err(bad_request("Namespace depth exceeds 20"));
         }
+        target.shared_runners_setting()
     } else {
         crate::v4::admin_accounts::require_group_creation(&mut tree.tx, actor).await?;
         if !crate::namespaces::group_slug(&group.path, true) {
             return Err(bad_request("Invalid group path"));
         }
-    }
+        Setting::Enabled
+    };
     let conflict: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM namespace_routes
         WHERE full_path=coalesce((SELECT full_path||'/' FROM namespaces WHERE id=$1),'')||$2)",
@@ -152,7 +155,7 @@ async fn validate(
             "Group contains projects with NPM packages scoped to the current root level group.",
         ));
     }
-    Ok(())
+    Ok(parent_setting)
 }
 
 pub(super) async fn schedule(
@@ -207,11 +210,11 @@ async fn run(app: &App, id: i64) -> WebResult<()> {
             return Err(lifecycle::forbidden());
         }
         let group = lifecycle::owner(&mut tree.tx, &actor, &id.to_string()).await?;
-        validate(&mut tree, &actor, &group, parent).await?;
-        Ok(group)
+        let parent_setting = validate(&mut tree, &actor, &group, parent).await?;
+        Ok((group, parent_setting))
     }
     .await;
-    let group = match checked {
+    let (group, parent_setting) = match checked {
         Ok(group) => group,
         Err(crate::access::WebError(status, _)) if status.is_client_error() => {
             return tree.tx.commit().await.map_err(internal);
@@ -236,6 +239,9 @@ async fn run(app: &App, id: i64) -> WebResult<()> {
         AND EXISTS(SELECT FROM project_access a WHERE a.id=s.project_id AND a.actor=s.owner) ON CONFLICT DO NOTHING")
         .bind(&tree.projects).execute(&mut *tree.tx).await.map_err(internal)?;
     if let Some(destination) = parent {
+        if parent_setting.stricter_than(group.shared_runners_setting()) {
+            parent_setting.apply(&mut tree.tx, &group).await?;
+        }
         sqlx::query("UPDATE namespaces n SET visibility=forge_project_visibility_for(p.full_path,n.visibility),
             require_two_factor_authentication=n.require_two_factor_authentication AND root.allow_mfa_for_subgroups
             FROM namespaces p JOIN namespaces root ON root.id=p.traversal_ids[1] WHERE p.id=$2 AND $1=ANY(n.traversal_ids)")

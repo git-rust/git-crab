@@ -78,7 +78,7 @@ override. The [reverse converter](reverse/README.md) accepts SQLx migrations
 tables must exist and be empty. The converter guide lists additional
 empty tables from 303, CI fields that must stay null from 315 and the
 wiki and star checks for 318–320.
-A build at migration 383 cannot complete the exchange.
+Builds at migrations 383 through 387 cannot complete the exchange.
 
 The [original migration 320 build](https://github.com/git-rust/git-crab/commit/a71ff5052bbda0a63fd10941b22b51a9fdffa3ce)
 also fails the history check. It lacks migrations 311 and 315 through 319.
@@ -430,6 +430,10 @@ The raw capture decides the UI check. Inspect `rounds.A.ui_comparison` and `roun
 ## Interpret the verdict
 
 The [evaluator](../../examples/e8.rs) checks full sample counts, successful responses, unrounded per-operation p95 and throughput, CI queue p95, CPU time, mean and peak PSS. It reports disk and TCP counters separately. A failed series cannot yield valid throughput. Timeout counts include only explicit timeout records. If a client exits before writing the last sample, its incomplete series fails even when the exact timeout count is unknown.
+
+Each side must record at least 60 seconds. E8 also checks for a process observation in every full second before the final barrier. If an older capture lacks `periodic_offsets_ms`, collect a new pair. The final snapshot cannot fill a missing interval.
+
+Under load, both samplers must cover the timed work before the barrier. E8 sums the slower side’s active time for each workload family and truncates the total to whole milliseconds. The [capacity check](capacity.md) also includes the waits between paired Registry operations.
 
 Coverage credits only the explicitly mapped operations. The inventory counts form a lower bound. Passing a single wiki transaction, for example, leaves the rest of the wiki surface untested. The `missing` list names areas where full coverage still needs work. An omitted test, an observed incompatibility and a skipped round have distinct outcomes. Never approve a switch on a partial report.
 

@@ -254,3 +254,123 @@ fn directory_created_order_uses_public_ids_across_page_boundaries() {
         400
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn directory_without_projects_filters_members_before_paging_for_admins_only() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "operator");
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    let owner = auth_for(&db, "owner");
+    let reporter = auth_for(&db, "dirreporter");
+    let guest = auth_for(&db, "dirguest");
+    let outside = auth_for(&db, "dirz");
+    let _other = auth_for(&db, "dira");
+    // Keep the names tied across removal so the account ID determines each page.
+    checked(Command::new("psql").args([
+        "-Xq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        "UPDATE accounts SET display_name='Same' WHERE username IN ('dirreporter','dirz','dira')",
+    ]));
+    let (_app, base) = serve(db.forge(), root.path());
+    let get = |path: &str, user| api(&base, path, user, "GET", None, 200);
+    let create = |path: &str, body| api(&base, path, &owner, "POST", Some(body), 201);
+    assert_eq!(get("/api/v4/user", &admin)["is_admin"], true);
+    let group = create("/api/v4/groups", json!({"name":"Team", "path":"team"}));
+    let project = create(
+        "/api/v4/projects",
+        json!({"name":"sample", "namespace_id":group["id"]}),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let reporter_id = get("/api/v4/user", &reporter)["id"].as_i64().unwrap();
+    let guest_id = get("/api/v4/user", &guest)["id"].as_i64().unwrap();
+    for (scope, id, level) in [
+        (path.clone(), reporter_id, 20),
+        (format!("/api/v4/groups/{}", group["id"]), guest_id, 10),
+    ] {
+        create(
+            &format!("{scope}/members"),
+            json!({"user_id":id, "access_level":level}),
+        );
+        let member = get(&format!("{path}/members/all/{id}"), &owner);
+        assert_eq!(member["access_level"], level);
+    }
+    let public = create(
+        "/api/v4/projects",
+        json!({"name":"open", "visibility":"public"}),
+    );
+    get(&format!("/api/v4/projects/{}", public["id"]), &outside);
+
+    let fetch = |actor: &tempfile::NamedTempFile, query: &str, total: &str| {
+        let (status, headers, body) = super::request_with_headers(
+            &base,
+            &format!("/api/v4/users?{query}"),
+            &["--header", &format!("@{}", actor.path().display())],
+            &root.path().join("directory.headers"),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(super::header_value(&headers, "x-total"), Some(total));
+        (headers, serde_json::from_str::<Vec<Value>>(&body).unwrap())
+    };
+    let list = |actor, query: &str, total: &str| fetch(actor, query, total).1;
+    let reporter_query = "username=dirreporter&without_projects=true";
+    let guest_query = "username=dirguest&without_projects=true";
+    let regular = list(&reporter, "username=dirreporter", "1");
+    assert_eq!(regular[0]["state"], "active");
+    assert_eq!(list(&reporter, reporter_query, "1"), regular);
+    let all = list(&admin, "search=dir&order_by=id&sort=asc", "4");
+    assert_eq!(
+        list(
+            &admin,
+            "search=dir&order_by=id&sort=asc&without_projects=false",
+            "4"
+        ),
+        all
+    );
+    assert!(list(&admin, reporter_query, "0").is_empty());
+    assert!(list(&admin, guest_query, "0").is_empty());
+    let query = "search=dir&without_projects=true&order_by=name&sort=asc&per_page=1";
+    let check_pages = |expected: &[&str]| {
+        let total = expected.len().to_string();
+        for (index, &username) in expected.iter().enumerate() {
+            let page = (index + 1).to_string();
+            let (headers, users) = fetch(&admin, &format!("{query}&page={page}"), &total);
+            assert_eq!(
+                super::header_value(&headers, "x-total-pages"),
+                Some(total.as_str())
+            );
+            assert_eq!(super::header_value(&headers, "x-page"), Some(page.as_str()));
+            assert_eq!(users.len(), 1);
+            assert_eq!(users[0]["username"], username);
+        }
+    };
+    check_pages(&["dirz", "dira"]);
+
+    api(
+        &base,
+        &format!("{path}/members/{reporter_id}"),
+        &owner,
+        "DELETE",
+        None,
+        204,
+    );
+    api(
+        &base,
+        &format!("{path}/members/all/{reporter_id}"),
+        &owner,
+        "GET",
+        None,
+        404,
+    );
+    let inherited = get(&format!("{path}/members/all/{guest_id}"), &owner);
+    assert_eq!(inherited["access_level"], 10);
+    assert!(list(&admin, guest_query, "0").is_empty());
+    let restored = list(&admin, reporter_query, "1");
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0]["id"], reporter_id);
+    check_pages(&["dirreporter", "dirz", "dira"]);
+}

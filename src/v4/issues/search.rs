@@ -168,8 +168,15 @@ impl Filters {
                   'state',CASE WHEN u.blocked THEN 'blocked' ELSE 'active' END,
                   'avatar',EXISTS(SELECT FROM account_avatars a WHERE a.username=u.username)))
                FROM accounts u WHERE u.username IN (i.author,i.assignee_name,i.closed_by)) AS people,
-              (SELECT count(*) FROM merge_closing_links l JOIN reviews r ON r.id=l.review_id
-               WHERE l.issue_id=i.id AND forge_merge_requests_available(r.project_id,$1)) AS merge_requests_count
+              (SELECT count(*) FROM (
+                   SELECT l.review_id FROM merge_closing_links l WHERE l.issue_id=i.id
+                   UNION
+                   SELECT c.review_id FROM review_closing_candidates c
+                   WHERE c.issue_id=i.id AND forge_repository_code_readable(i.project_id,$1)
+                     AND NOT EXISTS (SELECT FROM review_activity a
+                                     WHERE a.review_id=c.review_id AND a.action='accepted')
+               ) links JOIN reviews r ON r.id=links.review_id
+               WHERE r.project_id=i.project_id AND forge_merge_requests_available(r.project_id,$1)) AS merge_requests_count
             FROM forge_readable_issues($1,$2) i JOIN issues raw ON raw.id=i.id
             WHERE ($3::boolean IS NULL OR i.is_closed=$3)
               AND ($4::boolean IS NULL OR i.confidential=$4)
