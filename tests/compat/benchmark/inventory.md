@@ -156,6 +156,10 @@ required operation from this path, has the same blob and owner, and has no
 `@client` marker. Changing a target to another known operation blocks the
 scope with `broken_link`.
 
+For documents that depend on fragments, use the separate
+[imported operation review](graphql_imports.md). It checks the full CE
+document against the browser loader and leaves the fragment files independent.
+
 ## Limits and offline checks
 
 File enumeration follows the selected CE tree in [ce_sources.py](ce_sources.py). Ruby declarations and DDL objects use lexical hints with line numbers. They can miss dynamic definitions and include nested declarations. RSpec, QA and Jest source files remain distinct from executed examples. REST anchors refer to the CE mount and the exact route capture. Web anchors use the entry, template or routes file. A GraphQL file containing `@client` requires separate analysis of client state and transmitted fields. No live behavior follows from static availability.
