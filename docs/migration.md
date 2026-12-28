@@ -472,6 +472,8 @@ For `closed` and `reopened` events, include the original `id` and `issue_id` und
 
 REST uses local event IDs. Map old event URLs and check ordering for equal timestamps. Backfill requires that the existing event IDs still match the old receipt and that nobody added local events. Verify that a replay avoids duplicates.
 
+Use the issue’s REST state events to verify the recorded `source_commit`. GitCrab shows `closed` in GraphQL activity for both manual and commit-driven closures. When imported state changes share a timestamp, work item discussions use the original event ID to order them. Check mixed pages of comments and state changes separately.
+
 ### Design annotations
 
 Pass `--design-archive` to `import-issues` with the extracted project export directory. Keep `project.design.bundle`, `lfs-objects.json`, `lfs-objects/` and the issue rows from a single snapshot. Include each design author, commenter, editor and resolver in the user map. The map assigns authorship. Grant project access separately and verify a confidential issue with both an authorized reader and a Guest.
@@ -1176,8 +1178,8 @@ the original CE discussion ID under the mapped project and issue IID.
 The author must see the same note until blocked. The outsider must never
 gain access. Before any replay can replace records,
 it checks the restored data directly. At each read, a strict
-`audit-project-export` compares the source issue, internal note, manual
-closure, label, milestone and both links to their live records. The REST
+`audit-project-export` compares the source issue, internal note, closure
+event, label, milestone and both links to their live records. The REST
 checks include label name and color, milestone IID, state and dates, and
 the current assignments on the issue. The test matches the private identity map
 to the REST IDs and checks authors, closure origin, dates, outsider denial

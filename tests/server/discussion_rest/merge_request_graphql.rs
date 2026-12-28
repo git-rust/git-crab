@@ -389,10 +389,14 @@ fn create_note_inherits_the_diff_position_of_a_resolved_discussion() {
         expected["old_line"] = Value::Null;
         expected["line_range"] = Value::Null;
         assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["note"], "Reply");
+        assert_eq!(events[1]["note"], "REST reply");
         for (event, note) in events.iter().zip([&saved[1], &rest]) {
             assert_eq!(event["action"], "create");
             assert_eq!(event["type"], "DiffNote");
             assert_eq!(event["noteable_type"], "MergeRequest");
+            assert_eq!(event["noteable_id"], details["id"]);
+            assert_eq!(event["note"], note["body"]);
             assert_eq!(event["discussion_id"], root["id"]);
             assert_eq!(event["id"], note["id"]);
             assert_eq!(event["author_id"], note["author"]["id"]);

@@ -257,7 +257,7 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
         sha: Value,
         issue_id: i64,
         note_id: i64,
-        event_ids: [i64; 3],
+        event_ids: [i64; 5],
     }
     let mut fixtures = Vec::new();
     for (name, project) in [("alpha", 41), ("beta", 42)] {
@@ -287,9 +287,10 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 "type":"DiscussionNote","discussion_id":"a".repeat(40),"resolved_at":date,"resolved_by_id":1,
                 "system":false,"internal":true,"created_at":date,"updated_at":date,"note":format!("{name} internal")}],
             "resource_state_events":[event(3,2,"closed",sha.clone()),event(1,1,"closed",Value::Null),
-                event(2,2,"reopened",Value::Null),event(5,2,"closed",json!("ambiguous"))]
+                event(2,2,"reopened",Value::Null),event(5,2,"closed",json!("ambiguous")),
+                event(6,1,"reopened",Value::Null),event(7,2,"closed",Value::Null)]
         });
-        // Upgrade the manual-only receipt without duplicating either earlier event.
+        // The commit closure belongs between two manual transitions, but is inserted last.
         let mut manual = data.clone();
         manual["resource_state_events"]
             .as_array_mut()
@@ -308,8 +309,9 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
             .as_i64()
             .unwrap();
         let events = api.get(&format!("{issue}/resource_state_events"));
-        assert_eq!(events.as_array().unwrap().len(), 3);
-        let event_ids = [0usize, 1, 2].map(|i| events[i]["id"].as_i64().unwrap());
+        assert_eq!(events.as_array().unwrap().len(), 5);
+        let event_ids = [0usize, 1, 2, 3, 4].map(|i| events[i]["id"].as_i64().unwrap());
+        assert!(event_ids[2] > event_ids[4]);
         fixtures.push(Fixture {
             name,
             source_project: project,
@@ -355,10 +357,12 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 assert_eq!(notes[0]["resolved"], true);
                 assert_eq!(notes[0]["resolved_by"]["username"], "owner");
                 let history = api.get(&events);
-                assert_eq!(history.as_array().unwrap().len(), 3);
+                assert_eq!(history.as_array().unwrap().len(), 5);
                 for (i, (user, state)) in [
                     ("owner", "closed"),
                     ("reviewer", "reopened"),
+                    ("reviewer", "closed"),
+                    ("owner", "reopened"),
                     ("reviewer", "closed"),
                 ]
                 .into_iter()
@@ -380,6 +384,37 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                     );
                     assert_eq!(&api.get(&format!("{events}/{}", event["id"])), event);
                 }
+            }
+        }
+        // One event per page isolates CE's (created_at, id) ordering at the cursor.
+        let query = r#"query($sort: WorkItemDiscussionsSort!, $after: String) {
+            namespace(fullPath: "owner/alpha") { workItem(iid: "7") { features { notes {
+                discussions(first: 1, after: $after, sort: $sort, filter: ONLY_ACTIVITY) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { notes { nodes { body author { username } } } }
+                }
+            } } } }
+        }"#;
+        for (sort, users) in [
+            ("CREATED_ASC", ["owner", "reviewer", "reviewer"]),
+            ("CREATED_DESC", ["reviewer", "owner", "reviewer"]),
+        ] {
+            let mut after = Value::Null;
+            for (user, state) in users.into_iter().zip(["closed", "reopened", "closed"]) {
+                let vars = json!({"sort":sort,"after":after});
+                let payload = Some(json!({"query":query,"variables":vars}));
+                let body = Api::new(base, &owner).expect("POST", "/api/graphql", payload, 200);
+                let result: Value = serde_json::from_str(&body).unwrap();
+                assert!(result.get("errors").is_none());
+                let item = &result["data"]["namespace"]["workItem"];
+                let page = &item["features"]["notes"]["discussions"];
+                assert_eq!(page["nodes"].as_array().unwrap().len(), 1);
+                let note = &page["nodes"][0]["notes"]["nodes"][0];
+                assert_eq!(note["author"]["username"], user);
+                assert!(note["body"].as_str().unwrap().starts_with(state));
+                assert_eq!(page["pageInfo"]["hasNextPage"], true);
+                after = page["pageInfo"]["endCursor"].clone();
+                assert!(after.is_string());
             }
         }
     };
@@ -523,9 +558,15 @@ fn guest_author_sees_only_ordinary_notes_after_backfill_and_restore() {
         let visible = author.get(&notes);
         assert_eq!(visible.as_array().unwrap().len(), 1);
         assert_eq!(visible[0]["body"], "Ordinary");
+        assert_eq!(visible[0]["internal"], false);
         let threads = author.get(&discussions);
         assert_eq!(threads.as_array().unwrap().len(), 1);
         assert_eq!(threads[0]["id"], ordinary);
+        let notes = threads[0]["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["id"], visible[0]["id"]);
+        assert_eq!(notes[0]["body"], "Ordinary");
+        assert_eq!(notes[0]["internal"], false);
         author.expect("GET", &detail, None, 404);
         author.expect("GET", &thread, None, 404);
     };
