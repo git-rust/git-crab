@@ -82,6 +82,7 @@ def check_sources(args, env, facts):
             or git(helper, "status", "--porcelain")):
         return "ce_validator_revision"
     facts["validator"] = expected
+    return None
 
 
 def check_runtime(env, facts):
@@ -101,6 +102,7 @@ def check_runtime(env, facts):
         versions[tool] = match[0]
     probe(env, "ruby", "-e", "gem 'json_schemer', '= 2.4.0'; require 'json_schemer'")
     versions["json_schemer"] = "2.4.0"
+    return None
 
 
 def check_capacity(env, facts):
@@ -120,6 +122,7 @@ def check_capacity(env, facts):
     with contextlib.ExitStack() as stack:
         for _ in range(4):
             stack.enter_context(socket.socket()).bind(("127.0.0.1", 0))
+    return None
 
 
 def check_engine(env, facts):
@@ -134,6 +137,7 @@ def check_engine(env, facts):
     facts["free_docker"] = shutil.disk_usage(root).free
     if facts["free_docker"] < MIN_DISK:
         return "docker_space"
+    return None
 
 
 def preflight(args, env):
@@ -164,7 +168,7 @@ def journal_status(out):
                 and all(row["cid"] == cid for row in rows[1:])):
             return "stopped" if "ready" in events else "stopped_before_ready"
     except ERRORS:
-        pass
+        return "unverified"
     return "unverified"
 
 

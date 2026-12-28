@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import patch
 
 import lab_driver as driver
-from lab_driver import compare, lab
+import compare
+import lab
 from test_compare import copy_witness
 
 
