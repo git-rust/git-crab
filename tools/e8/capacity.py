@@ -380,9 +380,13 @@ def resources(pair, obs, label, window, limits, misses):
     times = obs["first_ms"]
     require(isinstance(times, dict) and set(times) == signals, "incomplete first saturation evidence")
     # The observer uses the shared stop timestamp. E7 truncates its own elapsed times.
-    # Labeled windows come from the automated observer, which records whole milliseconds.
-    for offset in times.values():
-        require(number(offset, integer="round" in obs) <= barrier_ms, "signal outside observation window")
+    automated = "round" in obs
+    for signal, offset in times.items():
+        require(number(offset, integer=automated) <= barrier_ms, "signal outside observation window")
+        if automated:
+            # Only a full database can be observed at the baseline. Deltas need a later poll.
+            require(offset >= 1000 or (offset == 0 and signal.endswith(".db_full")),
+                    "signal before the first periodic sample")
     if times:
         offset, signal = min((v, k) for k, v in times.items())
         result["first_saturation"] = {"round": label, "window": window, "signal": signal, "offset_ms": offset}

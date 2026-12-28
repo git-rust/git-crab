@@ -184,6 +184,11 @@ fields and input identity below and save the complete record as
   sessions reached that instance's connection limit. Use an empty object
   if no signal appeared. The earliest observed signal is a reason to
   investigate. An empty observation cannot establish spare capacity.
+  The automated observer records offsets as integer milliseconds. The
+  sample at 0 ms establishes the cgroup baseline, so only `ce.db_full`
+  or `forge.db_full` can appear then. The next poll starts at 1000 ms or
+  later. The final sample uses the shared `elapsed_ms`. Unlabeled manual
+  records can retain fractional offsets.
 - Measure `initial_copy_ms` and `rollback_ms` separately using the same
   monotonic clock. Start with the first storage copy and stop after its
   verification. For rollback start when the isolated trial is fenced and
