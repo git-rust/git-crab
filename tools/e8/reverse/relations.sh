@@ -31,7 +31,8 @@ SELECT json_build_object(
  'version',(SELECT json_build_object('id',id,'review',review_id) FROM review_diff_versions)
 );
 SQL
-target_sql -v upload="$(jq -er .id upload.json)" -v sha="$(source_sql -c 'SELECT head_commit_sha FROM review_diff_versions')" >links.target <<'SQL'
+review_head=$(source_sql -c 'SELECT head_commit_sha FROM review_diff_versions')
+target_sql -v upload="$(jq -er .id upload.json)" -v sha="$review_head" >links.target <<'SQL'
 SELECT json_build_object(
  'users',(SELECT json_object_agg(u.username,json_build_object('id',u.id,'namespace',n.id))
           FROM users u JOIN namespaces n ON n.owner_id=u.id AND n.type='User'),

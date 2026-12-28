@@ -102,9 +102,17 @@ def reader_ids(base, owner, peer, outsider):
     return tuple(ids)
 
 
-def version_commit(version):
-    commit, = version["commits"]
-    return {key: commit[key] for key in ("id", "title", "author_name", "authored_date", "committed_date")}
+def version_commits(version):
+    keys = ("id", "parent_ids", "title", "author_name", "authored_date", "committed_date")
+    return [{key: commit[key] for key in keys} for commit in version["commits"]]
+
+
+def check_commits(version, expected):
+    for commit, saved in zip(version_commits(version), expected, strict=True):
+        for key in ("id", "parent_ids", "title", "author_name"):
+            require(commit[key] == saved[key])
+        for key in ("authored_date", "committed_date"):
+            require(datetime.fromisoformat(commit[key]) == datetime.fromisoformat(saved[key]))
 
 
 def matches_id(value, expected):
@@ -114,6 +122,19 @@ def matches_id(value, expected):
 def same_payload(left, right):
     # JSON booleans and floats can compare equal to integer IDs in Python.
     return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
+def thread_note_paths(endpoint, ids):
+    # CE and GitCrab assign different note IDs. Use each server's own pair.
+    require(len(ids) == 2 and all(type(n) is int and n > 0 for n in ids) and ids[0] != ids[1])
+    notes = endpoint + "/notes"
+    return [notes, f"{notes}/{ids[0]}", f"{notes}/{ids[1]}"]
+
+
+def check_thread_notes(read, paths, notes):
+    require(same_payload(read(paths[0]), notes))
+    for path, note in zip(paths[1:], notes, strict=True):
+        require(same_payload(read(path), note))
 
 
 def observe(base, token, scope, row, readers, commits, *, reviewer):
@@ -150,13 +171,10 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
         for key in ("id", "state", "real_size", "base_commit_sha", "start_commit_sha",
                     "head_commit_sha", "patch_id_sha"):
             require(actual[key] == version[key])
-        commit = version_commit(actual)
-        for key in ("id", "title", "author_name"):
-            require(commit[key] == expected[key])
-        for key in ("authored_date", "committed_date"):
-            require(datetime.fromisoformat(commit[key]) == datetime.fromisoformat(expected[key]))
+        check_commits(actual, expected)
     address = row["notes"][0]["discussion_id"]
-    paths.append(path + "/discussions/" + address)
+    endpoint = path + "/discussions/" + address
+    paths.append(endpoint)
     thread = api(base, token, paths[-1])
     require(thread["id"] == address and thread["individual_note"] is False
             and thread["resolvable"] is True and thread["resolved"] is True)
@@ -175,7 +193,7 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
         for key in ("created_at", "updated_at", "resolved_at"):
             require(datetime.fromisoformat(note[key]) == datetime.fromisoformat(saved[key]))
     ids = [note["id"] for note in thread["notes"]]
-    require(len(set(ids)) == 2)
+    note_paths = thread_note_paths(endpoint, ids)
     paths.extend([path + "/imported_approvals", path + "/approvals"])
     history = api(base, token, paths[-2])
     status = api(base, token, paths[-1])
@@ -196,7 +214,28 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
             and datetime.fromisoformat(closure["created_at"]) == datetime.fromisoformat(source["created_at"]))
     paths.extend([events, events + f"/{closure['id']}"])
     require(same_payload(api(base, token, paths[-1]), closure))
-    return (review["id"], ids, closure["id"]), paths
+    check_thread_notes(lambda url: api(base, token, url), note_paths, thread["notes"])
+    return (review["id"], ids, closure["id"]), paths + note_paths
+
+
+def source_users(directory, row):
+    """Check the original CE identities before the import file can supply its own mappings."""
+    ids = json.loads((directory / "review-identities.json").read_text())
+    author, reviewer = ids["author"], ids["reviewer"]
+    first, reply = ids["notes"]
+    event, = row["resource_state_events"]
+    vote, = row["approvals"]
+    require(all(type(n) is int and n > 0 for n in (ids["project"], ids["review"], ids["iid"], author,
+                                                   reviewer, first, reply, ids["event"]))
+            and author != reviewer and first < reply)
+    require(same_payload([row["source_project_id"], row["target_project_id"], row["id"], row["iid"], row["author_id"]],
+                         [ids["project"], ids["project"], ids["review"], ids["iid"], author]))
+    require(same_payload([event["id"], event["user_id"], row["metrics"]["latest_closed_by_id"], vote["user_id"]],
+                         [ids["event"], reviewer, reviewer, reviewer]))
+    for note, key, user in zip(row["notes"], (first, reply), (reviewer, author), strict=True):
+        require(same_payload([note["id"], note["discussion_id"], note["author_id"], note["resolved_by_id"]],
+                             [key, ids["discussion"], user, reviewer]))
+    return author, reviewer
 
 
 def target(directory, env, binary):
@@ -209,8 +248,9 @@ def target(directory, env, binary):
     row = json.loads(source.read_text())
     commits = json.loads((directory / "review-commits.json").read_text())
     project = row["target_project_id"]
+    author, reviewer = source_users(directory, row)
     users = directory / "review-users.tsv"
-    users.write_text(f"{row['author_id']}\trollbackpeer\n{row['notes'][0]['author_id']}\towner\n")
+    users.write_text(f"{author}\trollbackpeer\n{reviewer}\towner\n")
     name = ["--owner", "owner", "--name", "review-control"]
     args = [*name, "--source-project", str(project), "--users", users]
     tree = directory / "review-audit"
