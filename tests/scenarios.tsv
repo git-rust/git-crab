@@ -166,6 +166,8 @@ compat.benchmark.budgets	tests/compat/benchmark/budgets.py	helper	0	benchmark-bu
 compat.benchmark.test_budgets	tests/compat/benchmark/test_budgets.py	pr	11	benchmark-budgets	fixture	python	-	-
 compat.db_swap.bench	tests/compat/db_swap/bench.py	manual	1	database-exchange	external	ce,docker,git,ssh,local	-	--out <new-directory>
 compat.db_swap.client	tests/compat/db_swap/client.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
+compat.benchmark.direct_c	tests/compat/benchmark/direct_c.py	manual	1	database-exchange	files	python	-	<results.json> --sha256 <digest> --candidate <sha>
+compat.benchmark.test_direct_c	tests/compat/benchmark/test_direct_c.py	pr	11	database-exchange	fixture	python	-	-
 compat.db_swap.compare	tests/compat/db_swap/compare.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.contracts	tests/compat/db_swap/contracts.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.exchange	tests/compat/db_swap/exchange.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
