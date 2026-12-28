@@ -24,13 +24,30 @@ DIRECT = {
                  "3f7d8edd19817e17d182b6d9c4d9aecb370508abcb05d6ee138c3f4a509ca76e"),
     "pipelines": ("W07", "before-runner", "private-ci",
                   "fc3ffffe31f534d0d89d7d33e8ba516f90114edab7bbd2439ddc85178f2f58d4"),
+    "runner": ("W07R", "inert-protocol", "private-two-jobs",
+               "bb57364b51c61190c68283a9a53e29019e33e0dde5a5d385d4363a7e709b86f7"),
     "effects": ("W10", "loopback-receiver", "private-hooks",
                 "0292d9e5a07ad8caf439aeea0717360b7fb98828cc7796c57dfc1e661bba2ea5"),
 }
 SUPPLEMENTAL = {
+    "runner": {"GET /projects/:id/pipelines/:pipeline_id"},
     "pipelines": {"GET /projects/:id/pipelines/:pipeline_id/jobs"},
     "effects": {"POST /projects/:id/issues", "GET /projects/:id/issues/:issue_iid"},
 }
+
+
+def runner_actor(role, route):
+    """The HTTP transport skips the user PAT on both Runner and job requests."""
+    if route in {"POST /jobs/request", "POST /runners/verify"}:
+        actor = "runner-token"
+    elif route in {"GET /jobs/:id/artifacts", "POST /jobs/:id/artifacts",
+                   "PATCH /jobs/:id/trace", "PUT /jobs/:id"}:
+        actor = "job-token"
+    else:
+        ledger.require(role in ("owner", "reporter", "outsider"), "unknown runner actor")
+        return role
+    ledger.require(role == "anonymous", "conflicting runner actor")
+    return actor
 
 
 def direct(module, data, calls):
@@ -46,11 +63,13 @@ def direct(module, data, calls):
                        "changed direct binding")
         if route in SUPPLEMENTAL.get(module, ()):
             continue
+        if module == "runner":
+            role = runner_actor(role, route)
         if module == "pipelines" and selector.startswith("fire."):
             # No PAT, but the client sends the trigger token as a form field.
             role = "trigger-token"
         kind = "write"
-        if route.startswith("GET ") or route == "POST /projects/:id/ci/lint":
+        if route.startswith("GET ") or route in ("POST /projects/:id/ci/lint", "POST /runners/verify"):
             kind = "readback" if selector.startswith("restart.") else "read"
         name = f"{domain.lower()}.{selector}"
         profile.append(dict(case_id=name, domain=domain, config=config, data_state=state,
@@ -103,7 +122,7 @@ def propose(row, cases):
     return dict(kind="rest", id=row["id"], **patch), None
 
 
-def collect(summary, raw, snapshot, source, binary, include_direct=False):
+def collect(summary, raw, snapshot, source, binary, include_direct=False, include_runner=False):
     ledger.require((source, binary) == (summary["current_source_sha"], summary["current_binary_sha256"]),
                    "different index build")
     indexed = defaultdict(list)
@@ -113,7 +132,8 @@ def collect(summary, raw, snapshot, source, binary, include_direct=False):
     cases, seen = defaultdict(list), set()
     for item in summary["reports"]:
         module = item["module"]
-        if item["current"] is not True or not (module in TYPED or include_direct and module in DIRECT):
+        enabled = include_runner if module == "runner" else include_direct and module in DIRECT
+        if item["current"] is not True or not (module in TYPED or enabled):
             continue
         ledger.require(item["source_sha_declared"] == source and item["binary_sha256"] == binary,
                        "different profile build")
@@ -177,7 +197,7 @@ def run(args):
         summary, clients, raw = audit.reproduce(args, temp, lock)
         index = audit.selectors(summary, clients, raw, args.source_sha, args.binary_sha256)
         grouped = collect(summary, raw, temp / "snapshot", args.source_sha, args.binary_sha256,
-                          args.include_direct)
+                          args.include_direct, args.include_runner)
         files = render(args, lock, grouped, index["live"])
     if args.mode == "write":
         args.out.mkdir(mode=0o700)
@@ -196,6 +216,7 @@ def main(argv=None):
     for name in ("scope-receipt", "selector-receipt", "source-sha", "binary-sha256"):
         cli.add_argument("--" + name, required=True)
     cli.add_argument("--include-direct", action="store_true")
+    cli.add_argument("--include-runner", action="store_true")
     args = cli.parse_args(argv)
     try:
         summary = run(args)
