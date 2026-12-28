@@ -16,6 +16,7 @@ A separate process starts for each coordinator step and rechecks the binary.
 
 ```sh
 python3 -B scripts/compat.py run compat.benchmark.test_migration --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_migration_boundaries --timeout 90
 python3 -B tests/compat/benchmark/migration.py \
   --binary "$FORGE_BIN" --binary-sha256 "$APPROVED_BINARY_SHA256" --native
 ```
@@ -39,8 +40,8 @@ settings, target path or external snapshot.
 - A trigger on the disposable checkpoint table refuses the next checkpoint
   once the importer has returned successfully. Each invocation moves the
   fault one step later and restarts the coordinator process. The test
-  checks the committed checkpoint set, report progress and the actual issue
-  rows at both issue boundaries. It never removes or fabricates a checkpoint.
+  checks report progress, committed writes and the complete checkpoint set
+  at every boundary. It never removes or fabricates a checkpoint.
 - After the final restart the test checks preserved project IDs, canonical
   and old paths, SQL receipts, authors, note links, issue counters, fork and
   review relationships, label, event table counts, Git HEAD, refs, object
@@ -56,3 +57,34 @@ prerequisite. Exit 2 denotes invalid input or a lab failure. This is a
 controlled checkpoint failure with a live database. Power loss, receiver
 restart, full export round trips, deleted actors, CI artifacts and independent
 HTTP reads remain separate checks.
+
+## Verify durable writes before acknowledgement
+
+[The boundary audit](migration_boundaries.py) reads the target through one
+read-only PostgreSQL statement after each interrupted command and again after
+the final resume. For each of the first twelve observations, exactly one more
+stage must have committed its writes than has a checkpoint. At the final
+observation all twelve stages must be acknowledged.
+
+Each read joins source receipts to native accounts, group paths and grants,
+project routes, membership levels, labels, scoped issues and notes, the fork
+and its merge request. Unfiltered table counts catch extra rows. CI jobs,
+pipelines and delivery tables must remain empty. A changed native identity
+or replaced checkpoint timestamp on the next read fails even when all counts
+agree. Replacing the project 42 issue author or granting the wrong access
+level also fails before the coordinator can hide the error on a retry.
+
+The audit checks the run's manifest, executable and canonical storage path.
+It derives checkpoint inputs from the approved fixture files and results from
+the expected account map and Git snapshot bytes. The offline controls also
+clone each fixture bundle and recompute its result from Git's actual HEAD
+and ordered refs. A missing result or an unexpected result on a relation
+stage fails the check.
+
+Both the native run and [allocation follow-up](migration_allocation.md) emit
+`boundaries.observations`. Each entry includes stage counts, the number of
+verified object rows and a digest of the observed projection. The run path,
+timestamps and native identifiers stay in memory during the audit. Earlier
+summary-only reports lack these observations and require a new run. These
+checks cover committed database state at the observed boundaries. They do
+not measure effects created and removed between reads.
