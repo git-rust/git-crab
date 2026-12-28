@@ -4,6 +4,14 @@ default-members = [".", "interop/ce-web"]
 exclude = ["interop/gitaly", "interop/ce-work-items"]
 resolver = "3"
 
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "deny"
+
 [package]
 name = "forge-server"
 default-run = "forge-server"
@@ -13,6 +21,9 @@ publish = false
 description = "GitCrab, a self-hosted Git server"
 repository = "https://github.com/git-rust/git-crab"
 license = "MIT"
+
+[lints]
+workspace = true
 
 [lib]
 name = "gitcrab_schema"
