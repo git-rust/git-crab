@@ -385,6 +385,8 @@ class Paired(unittest.TestCase):
                  else "valid", "forge": "invalid", "error": "PRIVATE_TOKEN"} for name in names]
         report = {"upstream": profiles.UPSTREAM, "requests_executed": 0, "documents_validated": {"ce": 67, "forge": 67},
                   "operations": docs, "roots": {"rows": rows, "totals": totals}}
+        unselected = [name for name in roots["graphql_operations"] if name not in names]
+        report["unselected_operations"] = unselected
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             for key, file in (("ce", "ce-schema.json"), ("forge", "forge-schema.json"), ("bundle", "operations.json")):
@@ -396,6 +398,12 @@ class Paired(unittest.TestCase):
             self.assertNotIn("PRIVATE_TOKEN", json.dumps(summary))
             self.assertEqual(summary["roots"]["subscription"]["missing"], 44)
             self.assertEqual(summary["documents_validated_per_side"], 67)
+            self.assertEqual(summary["catalog_operations"], 991)
+            self.assertEqual(summary["unselected_operation_count"], 924)
+            self.assertNotIn(json.dumps(unselected[0]), json.dumps(summary))
+            for invalid in (None, unselected[1:], unselected[::-1], [names[0], *unselected[1:]]):
+                with self.assertRaises(ValueError):
+                    profiles.schema_evidence(report | {"unselected_operations": invalid}, root)
             auto = next(i for i, op in enumerate(docs) if op["name"] == "workspaceAutocompleteUsersSearch")
             reason = "autocomplete_identity_nullability"
             with patch.dict(docs[auto], ce="invalid", forge="valid", ce_reason=reason):

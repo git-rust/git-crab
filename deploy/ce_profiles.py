@@ -467,7 +467,8 @@ def schema_evidence(report, root):
     for key, file in (("ce", "ce-schema.json"), ("forge", "forge-schema.json"), ("bundle", "operations.json")):
         require(report[key + "_sha256"] == hashlib.sha256((root / file).read_bytes()).hexdigest())
     roots = report["roots"]
-    pinned = json.loads((ROOT / "tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json").read_bytes())["graphql_roots"]
+    inventory = json.loads((ROOT / "tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json").read_bytes())
+    pinned = inventory["graphql_roots"]
     require(sorted(name for name, row in roots["rows"].items() if row["ce"] is not None) == pinned)
     counts = {}
     for kind, size in (("Query", 176), ("Mutation", 733), ("Subscription", 44)):
@@ -486,6 +487,9 @@ def schema_evidence(report, root):
     require(sum(v["ce"] + v["additional"] for v in counts.values()) == len(roots["rows"]))
     names = [name for name, role in graphql_cases() if role == "owner"] + ["mergeRequestSetSubscription"]
     require([row["name"] for row in report["operations"]] == names)
+    catalog = inventory["graphql_operations"]
+    unselected = [name for name in catalog if name not in names]
+    require(len(catalog) == 991 and len(unselected) == 924 and report.get("unselected_operations") == unselected)
     outcomes = []
     for name, row in zip(names, report["operations"], strict=True):
         known = row["ce"] == "known_ce_missing_field" and name == "projectGenerateDescriptionPermissions"
@@ -497,6 +501,7 @@ def schema_evidence(report, root):
             item["ce_reason"] = row["ce_reason"]
         outcomes.append(item)
     return {"stage": "graphql.schemas", "roots": counts, "documents_validated_per_side": len(outcomes),
+            "catalog_operations": len(catalog), "unselected_operation_count": len(unselected),
             "introspection_requests_per_side": 1, "validation_requests": 0, "outcomes": outcomes,
             "root_signatures_equal": all(v["ce"] == v["forge"] == v["match"] for v in counts.values()),
             "documents_valid": all("invalid" not in (row["ce"], row["forge"]) for row in outcomes)}

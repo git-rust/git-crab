@@ -193,6 +193,10 @@ def _preparation(run):
     return [k for k in fields if early.get(k) != late.get(k)]
 
 
+def active_record_confirmed(run):
+    return run.get("probes") == {"read": ["transaction completed"], "write": ["transaction completed"]}
+
+
 def _run(run, phase):
     started = run.get("started")
     startup = "started" if started is True else "startup failed" if started is False else "blocked"
@@ -415,6 +419,8 @@ def report(data, outdir):
     differences = []
     raw = data["runs"]
     runs = {label: _run(raw.get(label, {}), phase) for phase, labels in PAIRS.items() for label in labels}
+    if runs["C"]["startup"] == "started" and not active_record_confirmed(raw["C"]):
+        runs["C"]["errors"].append("ActiveRecord read and write probes must both complete")
     pairs = {phase: _pair(phase, raw, data.get("expected", {}).get(phase, []), differences)
              for phase in PAIRS}
     totals = {key: sum(pair["counts"][key] for pair in pairs.values())

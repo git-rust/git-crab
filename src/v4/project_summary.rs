@@ -424,6 +424,8 @@ pub(super) async fn page(
             row["ci_forward_deployment_enabled"] = json!(meta.ci_forward_deployment_enabled);
             row["ci_forward_deployment_rollback_allowed"] =
                 json!(meta.ci_forward_deployment_rollback_allowed);
+            row["restrict_user_defined_variables"] =
+                json!(meta.pipeline_variable_role != crate::ci::OverrideRole::Developer);
             row["ci_pipeline_variables_minimum_override_role"] = json!(meta.pipeline_variable_role);
             row["build_timeout"] =
                 json!(meta.build_timeout.unwrap_or(crate::ci::DEFAULT_JOB_TIMEOUT));
