@@ -10,7 +10,7 @@ python3 -B tests/compat/benchmark/fixtures.py --profile populated --seed 35 --sh
 python3 -B scripts/compat.py run compat.benchmark.test_fixtures --timeout 90
 ```
 
-| Version 1 profile | New accounts | Groups | Projects | Issues | Nonempty pages at 20 |
+| Version 2 profile | New accounts | Groups | Projects | Issues | Nonempty pages at 20 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | small | 6 | 4 | 4 | 1 | 1 |
 | populated | 6 | 4 | 4 | 21 | 2 |
@@ -18,9 +18,39 @@ python3 -B scripts/compat.py run compat.benchmark.test_fixtures --timeout 90
 
 The tenant has a public root, an empty private subgroup and a private team nested under a
 division. The four projects are public and internal projects under the root, a private team
-project and a private personal project. Issue titles include Unicode. The client also checks
-one empty page after the last result, every issue's author and project, and the order of the
-logical issue aliases across origins.
+project and its private fork under the owner's personal namespace. Issue titles include
+Unicode. The client also checks one empty page after the last result, every issue's author
+and project, and the order of the logical issue aliases across origins.
+
+## Repository checks
+
+The owner commits synthetic binary files to the private team project. The first three
+commits create, delete and recreate `проверка.bin` with different bytes. The table counts
+files at the final `main` tip of **each** repository. The historical file remains available
+at the first commit and on `point-000`.
+
+| Profile | Commits | Branches | Files at tip | Bytes per file at tip | Original bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| small | 3 | 2 | 3 | 1,024 | 1,024 |
+| populated | 21 | 2 | 21 | 1,024 | 1,048,576 |
+| capacity | 64 | 32 | 64 | 8,192 | 1,048,576 |
+
+The [fork API](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/projects.rb#L655-720)
+copies all branches. The client polls the new project up to 60 times with a one-second
+delay between requests. It requires a finished import and the expected upstream ID and
+path. The owner then creates `retired` in the source only. The Reporter must see that
+branch in the source while the owner cannot see it in the fork. After deletion, branch
+and file lookups by that ref must return 404.
+
+The Reporter reads the source and the owner reads the fork. The outsider must receive
+404 for a private file and the Reporter must receive 404 for the same path in the fork.
+Both repositories must have the complete ordered history, exact parent links, branch
+tips and final tree. For each file, the client validates the tree's blob ID against the
+[file response](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/files.rb#L183-198),
+checks its commit and last change, decodes the base64 data and compares the byte count
+and SHA-256 with the independent plan. The original bytes must also match, and the path
+must be absent at the second commit. The two installations can produce different commit
+IDs. Cross-origin checks use the zero-based commit positions, titles and content hashes.
 
 ## Access matrix
 
@@ -54,26 +84,46 @@ object cannot prove ownership. The in-process tests simulate this interface.
 
 The two installations must have empty project lists, different endpoints, independent
 credentials and disjoint ownership and storage identities. The second origin must still
-be empty after the first is seeded. The client creates users and projects in opposite orders,
+be empty after the first is seeded. The client creates users and projects in different orders,
 checks that their physical IDs vary, and verifies distinct markers in each root description.
-Each generated token must resolve to its intended synthetic identity. Account creation times
-must fall within the measured UTC provisioning interval with five seconds of tolerance.
+Each generated token must resolve to its intended synthetic identity. The creation time
+read from `GET /user` must fall within the measured UTC provisioning interval with five seconds
+of tolerance and match any timestamp supplied by `POST /users`.
 Both sides use a single expiry two calendar days after the start. Runs longer than ten
 minutes fail the final clock check. Per-request timeouts remain active throughout.
 
 On success the return value contains synthetic aliases, counts, plan and observation digests,
 markers, expiry and counts of differing IDs. Keep this evidence private. The result excludes
-passwords, tokens, email addresses, physical ID values, storage paths and raw responses.
+passwords, tokens, email addresses, physical ID values, storage paths, file bodies and raw responses.
+The offline `graph` retains `planned_only` even in the result. Only a successful `provision`
+returns `repository_sha256`, the digest of the normalized, verified Git readback.
 On failure discard both disposable installations through their owner. Retrying in the same
 namespace is rejected. Never point the client at a shared installation.
 
+## Local GitCrab diagnostic
+
+On Linux with Python 3.11+, Git and PostgreSQL 17 tools on `PATH`, set `BIN` to a
+reviewed `forge-server` executable and `DIGEST` to its expected SHA-256. Run as a
+non-root user with room for two temporary PostgreSQL clusters.
+
+```sh
+python3 -B tests/compat/benchmark/fixtures_local.py \
+  --binary "$BIN" --binary-sha256 "$DIGEST" --profile small --seed 35
+```
+
+The diagnostic accepts no server address or credentials. It starts two copies of that
+binary with separate Unix-socket databases, repository directories and generated operator
+tokens. It runs the full provisioning checks, requires zero CI pipelines and jobs and
+removes both temporary installations. Its aggregate output reports `paired=false` and
+`behavioral_passes=0`. Use the same command with `populated` or `capacity` for larger fixtures.
+
 ## Evidence boundary
 
-The tests use two local HTTP fixtures, repeat a seed twice with clean in-memory stores and
-exercise a different seed. They cover altered credentials, a missing inherited grant, a lost
-revocation, clock drift, a shared backend and changed storage ownership. This tests the client.
-Real CE and GitCrab runs still need the [lab supervisor](lab.md) to supply verified leases.
-Checkpoint restore, grant expiry, shared groups, blocked actors, bots and service identities
-remain pending. Git history, large and binary files, stale references, forks and recreated paths
-are marked `planned_only`. The capacity profile exercises pagination only and supplies no
-performance evidence.
+Offline tests provision two in-memory HTTP fixtures with seeds 35, 35 and 36 for every
+profile. They reject altered credentials, missing grants, lost revocation, clock drift,
+changed stores, stalled or misdirected forks, shared refs, incorrect parents, stale files
+and identical content corruption on both sides. These controls test the client.
+
+Paired CE and GitCrab runs still need the [lab supervisor](lab.md) to supply verified
+leases. Checkpoint restore, grant expiry, shared groups, blocked actors, bots and service
+identities remain pending. The capacity profile supplies no performance evidence.
