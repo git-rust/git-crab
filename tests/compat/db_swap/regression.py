@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import sys
 
-from compare import PAIRS
+from compare import PAIRS, active_record_confirmed
 
 MEASURES = ("p50_ms", "p95_ms", "p99_ms", "rps", "mean_mib", "peak_mib")
 
@@ -26,10 +26,12 @@ def valid_metrics(row):
 def compare_runs(before, after):
     if any(not before.get(k) or before[k] != after.get(k) for k in ("ce", "version", "image", "schemas")):
         raise ValueError("CE versions, images and schema validation modes must match")
+    probes_ok = all(active_record_confirmed(d["runs"]["C"]) for d in (before, after))
     evidence = {}
     for phase in PAIRS:
         old, new = (d["pairs"][phase] for d in (before, after))
-        complete = (old["ready"] and new["ready"] and bool(old["cases"])
+        complete = ((phase != "replay" or probes_ok)
+                    and old["ready"] and new["ready"] and bool(old["cases"])
                     and old["cases"].keys() == new["cases"].keys()
                     and all(c["result"] in {"passed", "failed"} for group in (old, new)
                             for c in group["cases"].values()))
@@ -47,7 +49,7 @@ def compare_runs(before, after):
     metrics = {}
     for target in (side for pair in PAIRS.values() for side in pair):
         a, b = [d["runs"][target].get("metrics") for d in (before, after)]
-        if (not valid_metrics(a) or not valid_metrics(b)
+        if ((target == "C" and not probes_ok) or not valid_metrics(a) or not valid_metrics(b)
                 or a["samples"] != b["samples"] or a["scope"] != b["scope"]):
             metrics[target] = None
             continue
@@ -60,7 +62,8 @@ def compare_runs(before, after):
                               "worse": b[m] < a[m] if m == "rps" else b[m] > a[m]}
                            for m in MEASURES}
     return dict(before=before["gitcrab"], after=after["gitcrab"], phases=evidence, metrics=metrics,
-                verified=bool(after["passed"] and all(e["comparable"] for e in evidence.values())
+                verified=bool(after["passed"]
+                              and all(e["comparable"] for e in evidence.values())
                               and all(group and not any(m["worse"] for m in group.values())
                                       for group in metrics.values())))
 

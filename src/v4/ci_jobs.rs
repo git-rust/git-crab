@@ -22,15 +22,34 @@ struct JobView {
     sha: String,
     actor: String,
     actor_id: i64,
+    imported_history: bool,
+}
+
+enum JobFormat {
+    Rest,
+    Web,
+}
+
+impl JobFormat {
+    fn order_tags(&self, imported: bool, entity: &mut Value) {
+        // CE sorts Job.tag_list in REST only. Keep the stored order for the web UI.
+        if imported
+            && matches!(self, Self::Rest)
+            && let Some(tags) = entity.get_mut("tag_list").and_then(Value::as_array_mut)
+        {
+            tags.sort_unstable_by(|a, b| a.as_str().cmp(&b.as_str()));
+        }
+    }
 }
 
 // Keep the archival inventory until collection. The legacy artifacts_file field only
 // describes a ZIP that is still available under the member download retention rule.
-const JOB_SELECT: &str = "SELECT c.sha,coalesce(j.retry_actor,c.actor) actor,u.api_id actor_id,
+const JOB_SELECT: &str = "SELECT c.sha,c.imported_history,coalesce(j.retry_actor,c.actor) actor,u.api_id actor_id,
         jsonb_build_object('id',j.id,'status',j.status,'stage',j.stage,'name',j.name,'ref',coalesce(c.merge_request_ref,c.branch),'tag',c.tag,
           'coverage',NULL,'created_at',j.created_at,'started_at',j.started_at,'finished_at',j.finished_at,'erased_at',j.erased_at,
           'duration',extract(epoch FROM (j.finished_at-j.started_at)),
           'queued_duration',CASE WHEN j.started_at IS NOT NULL THEN extract(epoch FROM (j.started_at-j.pending_at))
+                                  WHEN c.imported_history THEN extract(epoch FROM (j.finished_at-j.pending_at))
                                   WHEN j.status='pending' THEN extract(epoch FROM (now()-j.pending_at)) END,
           'allow_failure',j.allow_failure,'tag_list',j.tags,'archived',false,
           'project',jsonb_build_object('ci_job_token_scope_enabled',false),
@@ -77,13 +96,19 @@ const JOB_SELECT: &str = "SELECT c.sha,coalesce(j.retry_actor,c.actor) actor,u.a
         LEFT JOIN ci_pipelines downstream ON downstream.id=j.downstream_pipeline_id
         LEFT JOIN projects target ON target.id=downstream.project_id";
 
-async fn entities(app: &App, repo: &Repo, jobs: Vec<JobView>) -> WebResult<Vec<Value>> {
+async fn entities(
+    app: &App,
+    repo: &Repo,
+    jobs: Vec<JobView>,
+    format: JobFormat,
+) -> WebResult<Vec<Value>> {
     let ids: BTreeSet<_> = jobs.iter().map(|job| job.sha.clone()).collect();
     let commits = refs::commits(repo, &ids.into_iter().collect::<Vec<_>>()).await?;
     Ok(jobs
         .into_iter()
         .map(|job| {
             let mut entity = job.entity;
+            format.order_tags(job.imported_history, &mut entity);
             entity["user"] = profiles::basic(app, job.actor_id, &job.actor);
             entity["commit"] = commits.get(&job.sha).cloned().unwrap_or(Value::Null);
             entity
@@ -120,7 +145,7 @@ async fn by_ids(
     .fetch_all(db)
     .await
     .map_err(internal)?;
-    Ok(entities(app, repo, rows)
+    Ok(entities(app, repo, rows, JobFormat::Rest)
         .await?
         .into_iter()
         .filter_map(|job| job["id"].as_i64().map(|id| (id, job)))
@@ -185,7 +210,9 @@ pub(super) async fn one(
     include_bridges: bool,
 ) -> WebResult<Json<Value>> {
     let (_, repo) = repository(app, headers, project).await?;
-    for_repo(app, &repo, id, include_bridges).await.map(Json)
+    load_job(app, &repo, id, include_bridges, JobFormat::Rest)
+        .await
+        .map(Json)
 }
 
 pub(super) async fn for_repo(
@@ -193,6 +220,16 @@ pub(super) async fn for_repo(
     repo: &Repo,
     id: i64,
     include_bridges: bool,
+) -> WebResult<Value> {
+    load_job(app, repo, id, include_bridges, JobFormat::Web).await
+}
+
+async fn load_job(
+    app: &App,
+    repo: &Repo,
+    id: i64,
+    include_bridges: bool,
+    format: JobFormat,
 ) -> WebResult<Value> {
     let job = sqlx::query_as(&format!(
         "{JOB_SELECT} WHERE j.id=$2 AND c.project_id=$3 AND ($4 OR j.bridge_includes IS NULL)"
@@ -205,7 +242,7 @@ pub(super) async fn for_repo(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    entities(app, repo, vec![job])
+    entities(app, repo, vec![job], format)
         .await?
         .pop()
         .ok_or_else(missing)
@@ -342,7 +379,23 @@ async fn list(
     page.response(
         &app.origin,
         uri,
-        entities(app, &repo, jobs).await?,
+        entities(app, &repo, jobs, JobFormat::Rest).await?,
         total as u64,
     )
+}
+
+#[test]
+fn only_imported_rest_jobs_sort_tags() {
+    use serde_json::json;
+
+    for (format, imported, expected) in [
+        (JobFormat::Rest, true, ["A", "beta", "z"]),
+        (JobFormat::Web, true, ["z", "A", "beta"]),
+        (JobFormat::Rest, false, ["z", "A", "beta"]),
+        (JobFormat::Web, false, ["z", "A", "beta"]),
+    ] {
+        let mut job = json!({"tag_list":["z","A","beta"],"tag":false});
+        format.order_tags(imported, &mut job);
+        assert_eq!(job, json!({"tag_list":expected,"tag":false}));
+    }
 }

@@ -125,3 +125,28 @@ paired() {
         fi
     done
 }
+
+e7_cleanup() {
+    local phase side name pid failed=0
+    set +e
+    for pid in "${monitors[@]}"; do kill -TERM "$pid" 2>/dev/null; done
+    for phase in "${active[@]}"; do
+        target "$phase"
+        for name in ci git ui registry; do
+            if [[ $name == ui && ! -s $E7_ROOT/ui.json ]]; then continue; fi
+            if ! client "$name" cleanup; then
+                echo "Check cleanup of $phase/$E7_LABEL-$name" >&2
+                failed=1
+            fi
+        done
+    done
+    stop_child "$E7_RUN/forge/forge.pid"
+    for side in ce forge; do
+        stop_child "$E7_RUN/$side/proxy.pid"
+        stop_child "$E7_RUN/$side/tcp.pid"
+    done
+    registry_stop
+    if [[ -s $E7_RUN/forge/postgres.pid ]]; then pg_ctl -D "$E7_RUN/forge/db" -m fast -w stop || failed=1; fi
+    if [[ -s $E7_RUN/ssh.id ]]; then docker stop "$(<"$E7_RUN/ssh.id")" >/dev/null || failed=1; fi
+    return "$failed"
+}
