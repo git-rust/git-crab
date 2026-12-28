@@ -126,7 +126,7 @@ def validate(root, journey, remote, invoke, step):
     journey.result["verified"].append(step)
 
 
-def exercise(root, env, binary, result):
+def exercise(root, env, binary, result, *, observer=None):
     tokens = {actor: snapshot.invoke(env, str(binary), "create-user", name).decode().strip()
               for actor, name in c.NAMES.items()}
     if not all(tokens.values()) or len(set(tokens.values())) != 2:
@@ -191,18 +191,24 @@ def exercise(root, env, binary, result):
                 journey.merge()
                 result["commits"]["merged"] = journey.merged
                 validate(root, journey, remote, invoke, "merged")
+                if observer is not None:
+                    observer("merged", journey, origin, tokens, proc, root)
             else:
                 if phase == "restart":
                     journey.private(c.DEV, remote)
                     validate(root, journey, remote, invoke, "reloaded")
+                    if observer is not None:
+                        observer("reloaded", journey, origin, tokens, proc, root)
                 journey.deny(revoke=phase == "restart")
                 invoke(c.DEV, "push_after_removal", repo, "push", "origin", "HEAD:refs/heads/denied", denied=True)
                 validate(root, journey, remote, invoke, "after_"+phase)
+                if observer is not None:
+                    observer("after_"+phase, journey, origin, tokens, proc, root)
             no_jobs(env)
             result["no_ci"].append(phase)
 
 
-def run(args, result):
+def run(args, result, *, observer=None):
     ledger.hexadecimal(args.source_sha, 40)
     ledger.hexadecimal(args.binary_sha256)
     binary = args.binary.resolve(strict=True)
@@ -246,7 +252,7 @@ def run(args, result):
                 raise ValueError("unexpected PostgreSQL")
             result["postgres"] = version
             env["DATABASE_URL"] = dsn
-            exercise(root, env, binary, result)
+            exercise(root, env, binary, result, observer=observer)
     c.finish(result)
 
 
