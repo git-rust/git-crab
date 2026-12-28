@@ -54,6 +54,9 @@ compat.benchmark.test_clients	tests/compat/benchmark/test_clients.py	pr	11	bench
 compat.benchmark.git_content	tests/compat/benchmark/git_content.py	helper	0	benchmark-git-content	fixture	git,python	compat.benchmark.test_git_content	-
 compat.benchmark.git_content_local	tests/compat/benchmark/git_content_local.py	manual	1	benchmark-git-content	temp	local,ce-source,git,ssh,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_git_content	tests/compat/benchmark/test_git_content.py	pr	13	benchmark-git-content	fixture	git,python	-	-
+compat.benchmark.reviews	tests/compat/benchmark/reviews.py	helper	0	benchmark-reviews	fixture	python	compat.benchmark.test_reviews	-
+compat.benchmark.reviews_local	tests/compat/benchmark/reviews_local.py	manual	1	benchmark-reviews	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
+compat.benchmark.test_reviews	tests/compat/benchmark/test_reviews.py	pr	14	benchmark-reviews	fixture	git,python	-	-
 compat.benchmark.test_ledger	tests/compat/benchmark/test_ledger.py	pr	8	benchmark-evidence	fixture	python	-	-
 compat.benchmark.shards	tests/compat/benchmark/shards.py	helper	0	benchmark-shards	fixture	python	compat.benchmark.test_shards	-
 compat.benchmark.test_shards	tests/compat/benchmark/test_shards.py	pr	10	benchmark-shards	fixture	python	-	-
