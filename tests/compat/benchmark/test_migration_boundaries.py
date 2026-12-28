@@ -81,18 +81,41 @@ class Boundaries(unittest.TestCase):
 
         def read(env, sql):
             self.assertEqual(sql, boundaries.SQL)
-            index = len(events) // 2
+            index = len(events) // 5
             events.append(("read", index))
             return self.capture(index)
+
+        def inject(env, sql):
+            if sql == "UPDATE d06_boundary SET stop_at=-1":
+                events.append(("disarm", len(events) // 5))
+
+        def verify(env, binary, manifest, checkpoint, index):
+            self.assertEqual(checkpoint, self.audit.checkpoints[index])
+            events.append(("verify", index))
+            return index
 
         def stop(env, binary, manifest, label, progress, *, interrupted):
             self.assertTrue(interrupted)
             events.append(("stop", int(label.split("-")[1])))
 
-        with (patch.object(snapshot, "sql"), patch.object(migration, "report", side_effect=stop),
+        with (patch.object(snapshot, "sql", side_effect=inject), patch.object(migration, "report", side_effect=stop),
+              patch.object(migration, "verify_interrupted", side_effect=verify),
               patch.object(migration, "records", side_effect=read)):
+            proof = migration.interrupt_each({}, "binary", self.manifest, self.audit)
+        self.assertEqual(proof, list(range(12)))
+        self.assertEqual(events, [(event, i) for i in range(12)
+                                  for event in ("stop", "read", "disarm", "verify", "read")])
+
+    def test_replaced_receipt_after_verify_stops_before_new_import(self):
+        actual = self.capture(0)
+        modified = copy.deepcopy(actual)
+        modified[-1]["target"] += "-changed"
+        with (patch.object(snapshot, "sql"), patch.object(migration, "report") as stop,
+              patch.object(migration, "verify_interrupted"),
+              patch.object(migration, "records", side_effect=[actual, modified]),
+              self.assertRaisesRegex(snapshot.CheckpointError, "changed receipts")):
             migration.interrupt_each({}, "binary", self.manifest, self.audit)
-        self.assertEqual(events, [(event, i) for i in range(12) for event in ("stop", "read")])
+        stop.assert_called_once()
 
     def test_skip_missing_write_and_premature_acknowledgement(self):
         self.advance(2)
