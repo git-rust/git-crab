@@ -231,6 +231,13 @@ It retains nearest-rank p50, p95 and p99, successful throughput, pipeline
 queue p95, CPU, mean and peak PSS, disk and TCP counters, and database
 pressure. The [resource guide](../e7/resources.md) defines the IO boundary.
 
+When rechecking an older run, inspect `rounds.<round>.state.<side>.supplemental.lfs`
+in `final.json` and the recomputed E8 report. For both rounds on `ce` and
+`forge`, `passed` must be `true`. The `content_sha256` field must match the SHA-256
+of the 65,536-byte payload [lfs.sh](lfs.sh) generates for that `run_id` and round.
+Round B writes a new payload. If the original input lacks any of the four
+receipts, keep it for historical review and repeat the paired run.
+
 The evaluator checks each raw `ci.pipeline` row against the
 [client](../e7/ci.sh) contract. For each round and side it requires two
 warm-ups and 20 timed pipelines. Each row must report the integer
@@ -311,11 +318,15 @@ relay. CE must also include the Omnibus root, SSH forwarder, NGINX, SSH
 daemon, PostgreSQL, Gitaly, Puma and Sidekiq. GitCrab includes the server
 and PostgreSQL. All reported services count toward the totals, including
 additional Omnibus workers. Disk and TCP bytes must sum exactly. CPU time
-and mean PSS must agree with the integer clock ticks and KiB samples after
-E7 rounds down. Each peak must fit within the sum of the samples used
-to calculate its mean. The simultaneous PSS peak must be at least the largest
-service peak and at most the sum of service peaks. The summary cannot
-reconstruct the timing of short peaks between snapshots.
+must agree with the CPU ticks after E7 rounds down to whole milliseconds.
+For PSS, E7 includes the final snapshot, sums whole KiB samples and rounds
+each mean down to whole bytes. Keep the recorded total mean. Summing the
+rounded service means can give a smaller value.
+
+For each service and the total, at least one sample must reach the
+reported peak and none may exceed it. The simultaneous PSS peak must be
+at least the largest service peak and at most the sum of service peaks.
+The summary cannot reconstruct short peaks between snapshots.
 
 There is no tolerance for a slower p95, lower throughput, higher queue p95
 or higher idle or load CPU or PSS.
