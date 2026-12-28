@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import sys
 
-from compare import PAIRS, active_record_confirmed
+from compare import PAIRS, TARGETS, active_record_confirmed
 
 MEASURES = ("p50_ms", "p95_ms", "p99_ms", "rps", "mean_mib", "peak_mib")
 
@@ -23,26 +23,67 @@ def valid_metrics(row):
             and row["mean_mib"] <= row["peak_mib"])
 
 
+def counts_match(actual, expected):
+    return actual == expected and all(type(value) is int for value in actual.values())
+
+
+def candidate_passed(report):
+    """Require the saved verdict and all underlying outcomes to agree."""
+    if report.get("passed") is not True or report.get("differences") != []:
+        return False
+    if report["pairs"].keys() != PAIRS.keys() or report["runs"].keys() != TARGETS.keys():
+        return False
+    total = 0
+    for phase, targets in PAIRS.items():
+        pair = report["pairs"][phase]
+        cases = pair["cases"]
+        if (pair.get("passed") is not True or pair.get("ready") is not True or not cases
+                or (pair.get("left"), pair.get("right")) != targets):
+            return False
+        counts = dict(passed=len(cases), failed=0, skipped=0)
+        if not counts_match(pair.get("counts"), dict(counts, missing=0, blocked=0)):
+            return False
+        for target in targets:
+            run = report["runs"][target]
+            if (run.get("startup") != "started" or run.get("errors") != []
+                    or not counts_match(run.get("counts"), counts)):
+                return False
+        for case in cases.values():
+            if (case.get("result") != "passed" or type(case.get("differences")) is not int
+                    or case["differences"] != 0):
+                return False
+            for target in targets:
+                observation = case.get(target)
+                if (not isinstance(observation, dict) or observation.get("result") != "passed"
+                        or observation.get("schema_errors", []) != []):
+                    return False
+        total += len(cases)
+    return counts_match(report.get("totals"), dict(passed=total, failed=0, skipped=0, missing=0,
+                                                   blocked=0, startup_failed=0, startup_blocked=0))
+
+
 def compare_runs(before, after):
     if any(not before.get(k) or before[k] != after.get(k) for k in ("ce", "version", "image", "schemas")):
         raise ValueError("CE versions, images and schema validation modes must match")
+    clean = all(d.get("source_dirty") is False for d in (before, after))
+    differences = [d.get("differences") for d in (before, after)]
     probes_ok = all(active_record_confirmed(d["runs"]["C"]) for d in (before, after))
     evidence = {}
     for phase in PAIRS:
         old, new = (d["pairs"][phase] for d in (before, after))
         complete = ((phase != "replay" or probes_ok)
-                    and old["ready"] and new["ready"] and bool(old["cases"])
+                    and all(isinstance(entries, list) for entries in differences)
+                    and old.get("ready") is True and new.get("ready") is True and bool(old["cases"])
                     and old["cases"].keys() == new["cases"].keys()
-                    and all(c["result"] in {"passed", "failed"} for group in (old, new)
+                    and all(c.get("result") in ("passed", "failed") for group in (old, new)
                             for c in group["cases"].values()))
         cases = {}
         for case in sorted(old["cases"].keys() | new["cases"].keys()):
             pair = [p["cases"].get(case, {}).get("result", "missing") for p in (old, new)]
             if pair[0] != pair[1]:
                 cases[case] = pair
-        paths = []
-        for d in (before, after):
-            paths.append({(e["case"], e["path"]) for e in d["differences"] if e["phase"] == phase})
+        paths = [{(e["case"], e["path"]) for e in entries if e["phase"] == phase}
+                 for entries in differences] if complete else []
         evidence[phase] = dict(comparable=complete, changes=cases,
                                removed=sorted(paths[0]-paths[1]) if complete else [],
                                added=sorted(paths[1]-paths[0]) if complete else [])
@@ -62,8 +103,7 @@ def compare_runs(before, after):
                               "worse": b[m] < a[m] if m == "rps" else b[m] > a[m]}
                            for m in MEASURES}
     return dict(before=before["gitcrab"], after=after["gitcrab"], phases=evidence, metrics=metrics,
-                verified=bool(after["passed"]
-                              and all(e["comparable"] for e in evidence.values())
+                verified=bool(clean and all(e["comparable"] for e in evidence.values()) and candidate_passed(after)
                               and all(group and not any(m["worse"] for m in group.values())
                                       for group in metrics.values())))
 
