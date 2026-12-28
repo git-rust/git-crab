@@ -39,14 +39,15 @@ check_candidate_schema() {
 check_sqlx_prefix() {
     local version=$1
     # Pin the complete historical prefix even if both copies omit a file.
-    # 312–314 have no SQL files. Require each file from 315 through 320 in order.
+    # Integrity checks include the current dump even when replay is unsupported.
     local prefix=$((version < 311 ? version : 311))
-    local later_end=$((version < 320 ? version : 320))
-    awk -v count="$((258 + prefix - 284))" -v prefix="$prefix" -v end="$later_end" '
+    awk -v count="$((258 + prefix - 284))" -v prefix="$prefix" -v end="$version" '
         BEGIN {
-            # These numbers never had SQL files in the supported prefix.
-            split("95 103 147 149 150 152 155 156 157 160 162 166 167 168 171 172 173 175 177 180 181 182 227 278 282 283", gaps)
-            for (i in gaps) absent[gaps[i]]=1
+            gaps = "95 103 147 149 150 152 155 156 157 160 162 166 167 168 171 172 173 175 177 180 181 182 227 278 282 283"
+            gaps = gaps " 312 313 314 329 333 334 335 336 337 342 343 344 345 346 347 348 349 352 353 354 358 359 375 379 380"
+            split(gaps, missing)
+            for (i in missing) absent[missing[i]]=1
+            later=311
         }
         $1<=311 {
             n++
@@ -57,9 +58,11 @@ check_sqlx_prefix() {
                 mismatch=1
             }
         }
-        $1>311 && $1<=320 {
-            if ($1 != 315 + later++) {
-                printf "Expected SQLx migration %d, found %d.\n", 314+later, $1
+        $1>311 {
+            later++
+            while (later in absent) later++
+            if ($1!=later) {
+                printf "Expected SQLx migration %d, found %d.\n", later, $1
                 exit 1
             }
         }
@@ -68,7 +71,7 @@ check_sqlx_prefix() {
                 printf "Expected %d migrations through %d, found %d.\n", count, prefix, n
                 exit 1
             }
-            if (mismatch || (end>=315 && 314+later!=end)) exit 1
+            if (mismatch || later!=(end>311 ? end : 311)) exit 1
         }' >&2
 }
 

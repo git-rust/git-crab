@@ -20,7 +20,9 @@ runner flags on the restored namespace. It rejects conversion for the
 335-row prefix through 386, the 334-row prefix through 385, the 333-row
 prefix through 384 and the 332-row prefix through 383.
 It also rejects failed migrations 387, 386 and 385, a wrong checksum for 384
-and a missing 363.
+and a missing 363, including when both the dump and the checkout omit it.
+The ordered list of migration numbers accounts for historical gaps through
+387. A successful integrity check leaves the replay boundary at 320.
 This checks GitCrab dump recovery only. CE replay remains unsupported
 for these schemas.
 
