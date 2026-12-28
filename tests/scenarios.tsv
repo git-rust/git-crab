@@ -143,6 +143,8 @@ compat.ci_webhook_history	tests/compat/ci_webhook_history.py	manual	1	ci/webhook
 compat.ci_webhook_resend	tests/compat/ci_webhook_resend.py	manual	1	ci/webhook-resend	runner	local,runner	-	-
 compat.commit_comments	tests/compat/commit_comments.py	manual	1	commit-comments	external	ce-source,ce-tools,local,requests	-	<upstream>
 compat.create_migration_fixture	tests/compat/create_migration_fixture.py	manual	1	create-migration-fixture	external	python	-	--base <base> --destination <destination>
+compat.benchmark.oracle	tests/compat/benchmark/oracle.py	helper	0	benchmark-oracle	fixture	python	compat.benchmark.test_oracle	-
+compat.benchmark.test_oracle	tests/compat/benchmark/test_oracle.py	pr	13	benchmark-oracle	fixture	python	-	-
 compat.db_swap.bench	tests/compat/db_swap/bench.py	manual	1	database-exchange	external	ce,docker,git,ssh,local	-	--out <new-directory>
 compat.db_swap.client	tests/compat/db_swap/client.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.compare	tests/compat/db_swap/compare.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
