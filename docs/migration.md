@@ -501,7 +501,9 @@ FORGE_SOURCE_PROJECT_ID=42 FORGE_EXTERNAL_DIFF_DIR=/path/to/external-diffs \
 
 Copy `external-diffs.ndjson` and all `external-diff-*.bin` files together. The exporter selects regular versions and excludes temporary merge heads. It accepts files up to 8 MiB, including existing empty objects. File slices must cover the object in order, without gaps or overlaps. A zero-length slice can share its offset with the next file. Missing objects, incomplete reads and inconsistent slices stop the export.
 
-CE reads the object again to render individual patches. The exporter stops if an empty change or a plain ASCII hunk differs between reads. It skips this comparison for binary, collapsed, oversized or potentially transcoded patches. Keep the database and diff storage frozen together throughout the export. Discard any partial output and retry in a new directory.
+CE reads the object again to render individual patches. The exporter stops if an empty change or a plain ASCII hunk differs between reads. It skips this comparison for binary, collapsed, oversized or potentially transcoded patches. Discard any partial output and retry in a new directory.
+
+Freeze the repositories, database and diff storage together. Before importing, compare the number and order of commit IDs in each exported version with an independent inventory from CE. A complete set of version IDs alone cannot detect a missing commit.
 
 Prepare the repositories and user map. For forked reviews, map source project IDs to GitCrab namespace/project paths in `projects.tsv`. The actor needs Owner access to the target and read access to the mapped sources.
 
