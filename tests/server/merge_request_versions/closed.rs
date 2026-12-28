@@ -231,12 +231,33 @@ fn preserves_closed_versions_without_recreating_a_deleted_branch() {
         .unwrap()
         .insert(0, earlier);
     reject(&ambiguous, "single manual closure event");
-    let report = reconcile(&db, dir, &ambiguous);
-    assert_eq!(report["passed"], false);
-    assert_eq!(
-        report["relations"]["merge_request_state_events"]["source"],
-        "unreadable"
-    );
+    let mut missing = row.clone();
+    missing["resource_state_events"] = json!([]);
+    for (record, reason) in [
+        (&ambiguous, "ambiguous_manual_closure"),
+        (&missing, "missing_manual_closure_event"),
+    ] {
+        let report = reconcile(&db, dir, record);
+        assert_eq!(report["passed"], false);
+        assert_eq!(
+            report["relations"]["merge_request_state_events"]["source"],
+            "unreadable"
+        );
+        let problems = report["problems"].as_array().unwrap();
+        assert!(problems.iter().any(|p| {
+            p["relation"] == "merge_request_state_events"
+                && p["problem"] == "source_unreadable"
+                && p["reason"] == reason
+        }));
+        assert_eq!(
+            problems
+                .iter()
+                .filter(|p| p.get("reason").is_some())
+                .count(),
+            1
+        );
+        assert!(!report.to_string().contains("single manual closure event"));
+    }
     let mut unmapped = row.clone();
     unmapped["metrics"]["latest_closed_by_id"] = json!(77);
     unmapped["resource_state_events"][0]["user_id"] = json!(77);

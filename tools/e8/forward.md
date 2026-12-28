@@ -1,6 +1,10 @@
 # Convert the E8 CE fixture to a private Forge instance
 
-[Exchange](exchange.md) records two separate experiments. The direct migration hits an existing table. Version 1 of [the offline converter](forward.sh) reads a disposable copy of the CE 19.6.2 checkpoint and creates a fresh Forge database. It covers the four benchmark users and their four private personal projects. The original instance had 758 other projects outside this scope. Do not use this script on a production backup or an untrusted archive.
+[Exchange](exchange.md) records two separate experiments. The [direct probe](direct.sh)
+expects GitCrab to reject CE's `bigint` project IDs before SQLx runs any
+migration. GitCrab requires UUIDs.
+
+Version 1 of [the offline converter](forward.sh) reads a disposable copy of the CE 19.6.2 checkpoint and creates a fresh Forge database. It covers the four benchmark users and their four private personal projects. The original instance had 758 other projects outside this scope. Do not use this script on a production backup or an untrusted archive.
 
 ## Prepare a reader
 
@@ -33,6 +37,14 @@ export E8_SOURCE="postgresql://observer@localhost/postgres?host=$reader&port=185
 ## Restore and check
 
 Set `FORGE_BIN`, `FORGE_STOCK_ASSETS_DIR`, `E8_CI_EXE` and `E7_REGISTRY_BIN` to absolute paths. The registry must be the pinned GitLab Registry v4.43.0-gitlab binary. Set `E8_OUTPUT` to a new short absolute path under a private directory outside the checkout. The converter needs loopback ports 18452 for PostgreSQL, 18558 for HTTP, 18451 for SSH and 18568 for the registry.
+
+Keep earlier import directories intact. Running `verify` replaces `proof.json`
+even on failure. The verifier requires a checksum for `initial-db` in
+`SHA256SUMS` and a PostgreSQL start time later than the one recorded at
+import in integer microseconds since the Unix epoch. For older imports
+with a formatted timestamp or no checksum, repeat the import from the
+unchanged checkpoint in a new `E8_OUTPUT` directory. If the paired driver
+revision changes, start a new exchange from round A.
 
 ```bash
 bash tools/e8/forward.sh import
