@@ -129,6 +129,59 @@ fn shared_runner_settings_follow_group_ancestry() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
+fn shared_runner_retry_after_grandparent_disable() {
+    const FIELD: &str = "shared_runners_setting";
+    const OVERRIDABLE: &str = "disabled_and_overridable";
+    const STRICT: &str = "disabled_and_unoverridable";
+    let root = tempfile::tempdir().expect("group test directory");
+    let db = Postgres::start(root.path());
+    let token = checked(db.forge().args(["create-user", "owner"]));
+    let token = str::from_utf8(&token).expect("create-user must return a UTF-8 token");
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::with_token(root.path(), &base, "owner", token.trim());
+    let api = Api::new(&base, &owner);
+    let create = |path: &str, parent: Option<i64>| {
+        let mut data = json!({"name": path, "path": path, "visibility": "private"});
+        if let Some(id) = parent {
+            data["parent_id"] = json!(id);
+        }
+        let group = api.post("/api/v4/groups", data);
+        assert_eq!(group[FIELD], "enabled");
+        let id = group["id"].as_i64().expect("group ID");
+        (id, format!("/api/v4/groups/{id}"))
+    };
+    let (top_id, top) = create("runner-top", None);
+    let (middle_id, middle) = create("runner-middle", Some(top_id));
+    let (_, leaf) = create("runner-leaf", Some(middle_id));
+    let settings = || [&top, &middle, &leaf].map(|path| api.get(path)[FIELD].clone());
+    let set = |path: &str, value: &str| {
+        assert_eq!(api.put(path, json!({(FIELD): value}))[FIELD], value);
+    };
+
+    set(&leaf, OVERRIDABLE);
+    set(&top, OVERRIDABLE);
+    let inherited = settings();
+    assert_eq!(
+        inherited,
+        [json!(OVERRIDABLE), json!(STRICT), json!(OVERRIDABLE)]
+    );
+    set(&leaf, OVERRIDABLE);
+    assert_eq!(settings(), inherited);
+
+    set(&leaf, STRICT);
+    let error = api.expect("PUT", &leaf, Some(json!({(FIELD): OVERRIDABLE})), 400);
+    let body: Value = serde_json::from_str(&error).expect("group validation error");
+    let field = "allow_descendants_override_disabled_shared_runners";
+    assert!(body["message"][field][0].is_string());
+    assert!(body["message"]["update_shared_runners"][0].is_string());
+    assert_eq!(
+        settings(),
+        [json!(OVERRIDABLE), json!(STRICT), json!(STRICT)]
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
 fn group_lifecycle_moves_routes_and_permissions_together() {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
