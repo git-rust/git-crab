@@ -422,10 +422,16 @@ def check_checkpoint(report):
     require(proof["verified_manifest_sql_sha256"] == manifests, "different source checkpoints")
     require(manifests["ce_to_forge"] != manifests["forge_to_ce"], "same SQL dump for both origins")
     start = number(fence["fence_start_ms"], minimum=1, integer=True)
+    # The four sequential phases finish before both targets pass the read checks.
+    # The observed interval also includes waits, so the sum is only a lower bound.
+    phases = number(resume["conversion_and_restart_ms"], minimum=1, integer=True)
+    for key in ("freeze_and_storage_ms", "dump_and_direct_ms", "conversion_ms"):
+        phases += number(fence[key], minimum=1, integer=True)
     for operation in ("reads", "writes"):
         verified = number(resume[f"{operation}_verified_ms"], minimum=1, integer=True)
         require(proof["interval"][f"fence_to_{operation}_ms"] == verified - start,
                 "recovery interval differs from observed timestamps")
+    require(phases <= proof["interval"]["fence_to_reads_ms"], "recovery shorter than transfer phases")
 
 
 def recovery_trial(report, record, misses):

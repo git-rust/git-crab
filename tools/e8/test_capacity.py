@@ -45,8 +45,10 @@ def fixture(*, max_connections=40):
               "transfer_modes": dict.fromkeys(c.DIRECTIONS, "converted"),
               "recovery": {"interval": {"fence_to_reads_ms": 1000, "fence_to_writes_ms": 1200},
                            "verified_manifest_sql_sha256": {k: str(i) * 64 for i, k in enumerate(c.DIRECTIONS, 1)}},
-              "exchange": {"checkpoint": {"freeze_and_storage_ms": 300, "fence_start_ms": 3100, "attempt": "a" * 32},
-                           "resume": {"reads_verified_ms": 4100, "writes_verified_ms": 4300, "attempt": "a" * 32},
+              "exchange": {"checkpoint": {"freeze_and_storage_ms": 300, "fence_start_ms": 3100, "attempt": "a" * 32,
+                                          "dump_and_direct_ms": 120, "conversion_ms": 80},
+                           "resume": {"reads_verified_ms": 4100, "writes_verified_ms": 4300, "attempt": "a" * 32,
+                                      "conversion_and_restart_ms": 500},
                            "round_b": "completed"}, "rounds": {}, "budgets": {}}
     for name, sha in report["recovery"]["verified_manifest_sql_sha256"].items():
         report["exchange"][name] = {"direct": {"source_sha256": sha}}
@@ -299,6 +301,19 @@ class Capacity(unittest.TestCase):
             self.report["exchange"] = exchange | change
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.evaluate()
+
+    def test_verified_reads_must_follow_all_transfer_phases(self):
+        exchange = self.report["exchange"]
+        # At the boundary the four phases exactly fill the first 1000 ms.
+        self.assertEqual(self.evaluate()["recovery"]["downtime"], "met")
+        for section, key in (("checkpoint", "freeze_and_storage_ms"), ("checkpoint", "dump_and_direct_ms"),
+                             ("checkpoint", "conversion_ms"), ("resume", "conversion_and_restart_ms")):
+            row = exchange[section]
+            # One extra clock tick still fits the 1200 ms write interval.
+            for duration in (row[key] + 10, 0, False, None, 1.0):
+                with (self.subTest(key=key, duration=duration), patch.dict(row, {key: duration}),
+                      self.assertRaises(ValueError)):
+                    self.evaluate()
 
     def test_one_sql_dump_cannot_prove_both_origins(self):
         manifests = self.report["recovery"]["verified_manifest_sql_sha256"]

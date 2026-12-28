@@ -150,6 +150,8 @@ class Evidence(unittest.TestCase):
         for field, change in (
             ("checkpoint", {"attempt": "z" * 32}),
             ("checkpoint", {"fence_start_ms": 999}),
+            ("checkpoint", {"conversion_ms": 2}),
+            ("resume", {"conversion_and_restart_ms": 2}),
             ("resume", {"attempt": "f" * 32}),
             ("resume", {"reads_verified_ms": 1006}),
             ("resume", {"writes_verified_ms": 1011}),
