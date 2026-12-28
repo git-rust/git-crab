@@ -28,6 +28,10 @@ commit_history_browser	tests/commit_history_browser.py	manual	1	commit-history-b
 compare	tests/compare.py	manual	1	compare	temp	local,python-gitlab	-	-
 compat.assignment_todos	tests/compat/assignment_todos.py	manual	1	assignment-todos	temp	local	-	-
 compat.batch_commits	tests/compat/batch_commits.py	manual	1	batch-commits	temp	local	-	-
+compat.benchmark.ce_sources	tests/compat/benchmark/ce_sources.py	helper	0	benchmark-inventory	fixture	python	compat.benchmark.inventory	-
+compat.benchmark.inventory	tests/compat/benchmark/inventory.py	manual	1	benchmark-inventory	files	ce-source,git,python	-	--ce-source <checkout> --e8 <plan.tsv> --out <new-directory>
+compat.benchmark.owners	tests/compat/benchmark/owners.py	helper	0	benchmark-inventory	fixture	python	compat.benchmark.inventory	-
+compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	18	benchmark-inventory	fixture	python	-	-
 compat.cancel_jobs	tests/compat/cancel_jobs.py	manual	1	cancel-jobs	runner	local,runner	-	-
 compat.ce_web_migrate_repository	tests/compat/ce_web_migrate_repository.py	manual	1	ce-web-migrate-repository	external	local	-	--gateway <gateway> --ce <ce> --fixture <fixture> --output <output> --revision <revision>
 compat.ce_web_performance	tests/compat/ce_web_performance.py	manual	1	ce-web-performance	external	python	-	--binary <binary> --ce <ce> --fixture <fixture> --assets <assets> --asset <asset> --output <output>
