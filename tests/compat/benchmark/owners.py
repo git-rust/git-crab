@@ -223,31 +223,77 @@ SOURCE_COMPONENTS = {
         lib/gitlab/middleware/internal_api_authenticator lib/gitlab/middleware/same_site_cookies
         lib/gitlab/middleware/rack_attack_headers
         lib/gitlab/rack_attack lib/gitlab/x509
+        app/policies/authz app/policies/concerns/authz app/views/devise app/views/doorkeeper
+        lib/gitlab/doorkeeper_secret_storing lib/api/helpers/authz
+        spec/support/shared_examples/authz spec/support/helpers/authn spec/fixtures/authz
+        app/graphql/types/permission_types app/models/concerns/authz
     """,
-    "W02": "lib/gitlab/org_mover lib/gitlab/visibility_level",
+    "W02": """
+        lib/gitlab/org_mover lib/gitlab/visibility_level app/assets/javascripts/visibility_level
+        app/services/routes app/models/concerns/gitlab/tenant_container_lifecycle
+        app/components/onboarding app/controllers/onboarding app/services/onboarding lib/onboarding
+        lib/gitlab/current app/controllers/concerns/onboarding
+    """,
     "W03": """
         app/models/remote_mirror app/services/remote_mirrors lib/api/remote_mirrors
         app/assets/javascripts/editor lib/gitlab/checks lib/gitlab/push_options
+        app/assets/javascripts/code_navigation app/assets/javascripts/mirrors app/assets/javascripts/sourcegraph
+        app/models/remote_mirrors app/workers/object_pool app/models/network lib/gitlab/internal_post_receive lib/gitlab/shell
+        lib/api/entities/internal_post_receive app/assets/javascripts/vue_shared/components/code_dropdown
     """,
     "W04": """
         app/models/concerns/relative_positioning app/models/concerns/time_trackable
         app/models/concerns/timebox app/services/quick_actions lib/gitlab/quick_actions
         lib/gitlab/relative_positioning
+        app/assets/javascripts/sidebar/components/assignees app/assets/javascripts/sidebar/components/confidential
+        app/assets/javascripts/sidebar/components/time_tracking app/assets/javascripts/sidebar/components/date
+        app/assets/javascripts/sidebar/components/severity
     """,
+    "W05": "app/assets/javascripts/merge_conflicts",
     "W06": """
         app/assets/javascripts/content_editor app/assets/javascripts/highlight_js
         app/controllers/banzai app/services/markup lib/banzai lib/kramdown lib/rouge
         lib/gitlab/asciidoc lib/gitlab/gfm lib/gitlab/markup_helper lib/gitlab/reference_extractor
+        lib/gitlab/help lib/gitlab/dependency_linker lib/gitlab/collaborative_editing
+        lib/gitlab/sanitizers/svg app/models/concerns/mentionable app/channels/collaborative_editing
+        app/assets/javascripts/collaborative_editing app/assets/javascripts/pdf app/assets/javascripts/drawio
+        app/assets/javascripts/homepage app/assets/javascripts/whats_new app/assets/javascripts/sidebar/components/participants
+        app/assets/javascripts/vue_shared/components/content_viewer app/assets/javascripts/vue_shared/components/help_page_link
+        app/assets/stylesheets/highlight app/views/help app/views/dashboard app/views/kaminari
+        lib/sidebars/your_work lib/sidebars/explore spec/fixtures/lib/kramdown spec/fixtures/lib/elasticsearch
+        spec/fixtures/whats_new
+        spec/support/shared_examples/lib/banzai app/controllers/concerns/autocomplete_sources
+        app/assets/javascripts/vue_shared/components/resource_lists
+        app/assets/javascripts/vue_shared/components/pagination app/assets/javascripts/vue_shared/components/pagination_bar
     """,
-    "W07": "lib/gitlab/config/entry",
+    "W07": "lib/gitlab/config/entry app/assets/javascripts/vue_shared/security_configuration",
+    "W07R": """
+        spec/fixtures/junit spec/fixtures/cobertura spec/fixtures/jacoco spec/fixtures/trace
+        spec/fixtures/security_reports app/assets/javascripts/vue_shared/security_reports
+        app/graphql/types/security/codequality_reports_comparer
+    """,
     "W08": """
         app/models/ml app/models/container_expiration_policy app/services/ml
         app/services/container_expiration_policies lib/api/ml lib/api/go_proxy lib/gitlab/harbor
+        app/graphql/types/ml app/graphql/resolvers/ml app/graphql/mutations/container_expiration_policies
+        lib/api/entities/ml lib/supply_chain lib/api/supply_chain lib/api/entities/supply_chain
+        app/uploaders/supply_chain app/models/supply_chain spec/fixtures/supply_chain
+        app/presenters/ml spec/fixtures/api/schemas/ml app/validators/json_schemas/slsa
     """,
-    "W09": "lib/gitlab/kas lib/gitlab/lets_encrypt app/services/cloud_seed",
+    "W09": """
+        lib/gitlab/kas lib/gitlab/lets_encrypt app/services/cloud_seed lib/gitlab/slug
+        app/assets/javascripts/google_cloud app/assets/javascripts/deploy_freeze app/workers/google_cloud
+        lib/gitlab/changelog spec/fixtures/dns
+        lib/google_api/cloud_platform app/controllers/google_api app/serializers/evidences spec/fixtures/api/schemas/evidences
+    """,
     "W10": """
         lib/api/mobile_push_subscriptions lib/gitlab/mobile_push lib/gitlab/mail_room
         lib/gitlab/chat lib/gitlab/slash_commands lib/gitlab/zentao lib/grafana lib/microsoft_teams lib/atlassian
+        lib/gitlab/octokit lib/gitlab/faraday lib/gitlab/url_blockers lib/gitlab/observability
+        lib/observability app/controllers/concerns/observability app/assets/javascripts/observability
+        app/assets/javascripts/sentry app/assets/javascripts/sidebar/components/subscriptions
+        app/views/notify spec/fixtures/sentry spec/fixtures/grafana
+        spec/fixtures/api/schemas/unleash app/presenters/observability app/assets/javascripts/vue_shared/components/metric_images
     """,
     "W11": """
         app/controllers/graphql_controller app/graphql/gitlab_schema app/models/appearance
@@ -257,28 +303,375 @@ SOURCE_COMPONENTS = {
         lib/gitlab/memory lib/gitlab/middleware lib/gitlab/pagination lib/gitlab/redis
         lib/gitlab/topology_service_client lib/gitlab/tracking lib/gitlab/usage
         lib/gitlab/workhorse lib/peek
+        lib/gitlab/pdf/security lib/gitlab/i18n lib/gitlab/fp lib/gitlab/grape_logging
+        lib/gitlab/content_security_policy lib/gitlab/counters lib/gitlab/background_operation
+        lib/gitlab/config/loader lib/gitlab/view/presenter lib/gitlab/action_cable lib/gitlab/webpack
+        lib/gitlab/performance_bar lib/gitlab/spamcheck lib/gitlab/circuit_breaker lib/gitlab/doctor
+        lib/gitlab/rest_api lib/gitlab/robots_txt lib/gitlab/endpoint_attributes lib/gitlab/exclusive_lease_helpers
+        lib/gitlab/process_memory_cache lib/gitlab/serializer lib/gitlab/consul lib/gitlab/form_builders
+        lib/gitlab/http_router lib/gitlab/bullet lib/gitlab/puma lib/gitlab/logging lib/gitlab/json
+        lib/gitlab/lograge lib/gitlab/puma_logging lib/support/systemd lib/support/nginx lib/support/init.d
+        lib/api/validations/types lib/api/validations/validators lib/feature
+        lib/generators/gitlab/click_house lib/tasks/gitlab/siphon lib/tasks/gitlab/openapi bin/lib/feature_generator
+        app/models/dev_ops_report app/models/service_ping app/models/concerns/enums/abuse
+        app/models/concerns/redis_cacheable app/services/captcha app/services/custom_attributes
+        app/controllers/concerns/spammable_actions app/controllers/external_redirect
+        app/workers/click_house app/workers/chaos app/workers/concurrency_limit app/workers/pause_control
+        app/workers/concerns/limited_capacity app/workers/gitlab/version app/workers/counters
+        app/presenters/dev_ops_report app/helpers/nav
+        app/components/pajamas app/components/layouts app/views/layouts app/views/sandbox
+        app/assets/stylesheets/framework app/assets/stylesheets/layouts lib/sidebars/concerns
+        app/assets/javascripts/security_configuration app/assets/javascripts/contributors
+        app/assets/javascripts/performance_bar app/assets/javascripts/usage_quotas
+        app/assets/javascripts/captcha app/assets/javascripts/tracking app/assets/javascripts/performance
+        app/assets/javascripts/gitlab_version_check app/assets/javascripts/locale app/assets/javascripts/pinia
+        app/assets/javascripts/lib/utils/vue3compat app/assets/javascripts/lib/utils/datetime
+        app/assets/javascripts/lib/utils/path_helpers app/assets/javascripts/lib/apollo app/assets/javascripts/lib/logger
+        app/assets/javascripts/vue_shared/spa
+        app/assets/javascripts/vue_shared/components/confirm_danger app/assets/javascripts/vue_shared/components/entity_select
+        app/assets/javascripts/vue_shared/components/resizable_chart app/assets/javascripts/vue_shared/components/color_picker
+        app/assets/javascripts/vue_shared/components/expandable_rows app/assets/javascripts/vue_shared/components/datetime
+        app/assets/javascripts/vue_shared/components/dropdown app/assets/javascripts/vue_shared/components/listbox_input
+        app/assets/javascripts/vue_shared/components/focus_carousel app/assets/javascripts/vue_shared/components/wizard_stepper
+        app/assets/javascripts/vue_shared/components/list_selector app/assets/javascripts/vue_shared/components/list_actions
+        app/assets/javascripts/vue_shared/directives app/assets/javascripts/super_sidebar/components
+        spec/frontend/vue3migration spec/frontend/scripts/infection_scanner spec/frontend/scripts/frontend
+        spec/frontend/__helpers__/dom_shims spec/frontend/__helpers__/matchers spec/frontend/__helpers__/fake_date
+        spec/rubocop/cop/gitlab spec/rubocop/cop/api spec/rubocop/cop/rspec spec/rubocop/cop/graphql
+        spec/rubocop/cop/code_reuse spec/rubocop/cop/performance spec/rubocop/cop/qa spec/rubocop/cop/scalability
+        spec/rubocop/cop/gettext spec/rubocop/cop/rails spec/rubocop/cop/rake spec/rubocop/cop/style
+        spec/tooling/lib/tooling spec/tooling/danger spec/tooling/graphql/docs spec/tooling/frontend/eslint-config
+        spec/tooling/ai_harness spec/tooling/quality spec/support/shared_examples/redis
+        spec/support/helpers/graphql spec/support/helpers/redis_commands spec/support_specs/graphql
     """,
-    "D01": "lib/backup lib/tasks/gitlab/backup lib/object_storage",
-    "D02": "lib/gitlab/sql lib/gitlab/query_limiting lib/unnested_in_filters lib/tasks/gitlab/db",
+    "D01": """
+        lib/backup lib/tasks/gitlab/backup lib/object_storage lib/gitlab/cleanup lib/gitlab/verify
+        app/uploaders/object_storage app/models/storage
+    """,
+    "D02": """
+        lib/gitlab/sql lib/gitlab/query_limiting lib/unnested_in_filters lib/tasks/gitlab/db
+        lib/gitlab/reflections app/models/postgresql
+    """,
 }
 SOURCE_OWNERS = {root: area for area, roots in SOURCE_COMPONENTS.items() for root in roots.split()}
 
 
-def source_component(path):
-    if path.startswith("spec/") and path.endswith("_spec.rb"):
-        path = path.removesuffix("_spec.rb")
-    if path.startswith("spec/lib/"):
-        path = path.removeprefix("spec/")
-    elif path.startswith("spec/frontend/"):
-        path = "app/assets/javascripts/" + path.removeprefix("spec/frontend/")
-    elif path.startswith(("spec/models/", "spec/services/", "spec/controllers/", "spec/graphql/")):
-        path = "app/" + path.removeprefix("spec/")
-    path = path.removesuffix(".rb")
+# Standalone Ruby units must not claim similarly named directories or helpers elsewhere.
+RUBY_UNITS = {
+    "bin": {"W11": "dedicated-feature saas-feature"},
+    "lib": {"W11": "gitlab gitlab_edition static_model"},
+    "lib/security": {"W07R": "report_schema_version_matcher", "W11": "policy_availability"},
+    "lib/gitlab/data_builder": {"W03": "push", "W07R": "archive_trace"},
+    "lib/gitlab/pdf": {"W11": "header"},
+    "lib/gitlab/security": {"W07": "scan_configuration"},
+    "lib/gitlab/scheduling": {"W11": "task_executor"},
+    "lib/gitlab": {
+        "W01": """
+            access jwt_authenticatable request_forgery_protection crypto_helper
+            identifier allowable devise_failure gl_id base_doorkeeper_controller
+        """,
+        "W02": "visibility_level_checker path_regex resource_lookup update_path_error",
+        "W03": """
+            changes_list code_navigation_path repo_path protocol_access reference_counter shell_adapter contributor
+        """,
+        "W04": "time_tracking_formatter",
+        "W06": """
+            asset_proxy encoding_helper highlight other_markup render_timeout hotlinking_detector
+            tab_width contributions_calendar heading_slug kroki plantuml string_placeholder_replacer unicode
+        """,
+        "W08": "golang",
+        "W09": "route_map",
+        "W10": "http_io http_response_parser http url_sanitizer zoom_link_extractor encrypted_smtp_command",
+        "W11": """
+            instrumentation_helper process_supervisor exclusive_lease task_helpers encrypted_configuration
+            color setup_helper daemon js_routes pagination_delegate multi_destination_logger
+            process_management set_cache encrypted_command_base request_context runtime telemetry_endpoint
+            themes throttle color_schemes chaos logger multi_collection_paginator
+            safe_request_loader bootsnap_cache_store click_house color_modes feature_categories json_logger
+            profiler request_cost routing safe_csv_validator safe_request_purger shard_health_cache
+            resource_usage_limiter seeder silent_mode tcp_checker temporarily_allow background_task
+            batch_worker_context exception_log_formatter exceptions_app favicon popen polling_interval
+            encrypted_redis_command mimir_client request_endpoints stack_prof app_logger backtrace_cleaner
+            gon_helper reactive_cache_set_cache recaptcha reloadable_subscribers subscription_portal
+            source global_anonymous_id global_id path_traversal abuse app_text_logger config_helper console
+            fips log_timestamp_formatter no_cache_headers qa rack_load_balancing_helpers safe_device_detector
+            url_helpers url_builder app_json_logger audit_json_logger deprecation_json_logger graphql_logger
+            loggable pdf regex class_attributes lazy abstract_method_error filter_evaluator sentence relative_date
+        """,
+        "D01": "externally_stored_field backup_logger hashed_path",
+        "D02": "object_hierarchy optimistic_locking query_logs timeless",
+    },
+    "lib/gitlab/ai": {"W11": "custom_instructions_resolver software_factory"},
+    "lib/gitlab/active_context": {"W11": "logger"},
+    "lib/gitlab/assets": {"W11": "js_compressor"},
+    "lib/gitlab/backup": {"D01": "json_logger"},
+    "lib/gitlab/elasticsearch": {"W06": "logger"},
+    "lib/gitlab/faker": {"W11": "internet"},
+    "lib/gitlab/global_id": {"W11": "deprecations"},
+    "lib/gitlab/nav": {"W11": "top_nav_menu_item"},
+    "lib/gitlab/regex": {"W11": "sem_ver"},
+    "lib/gitlab/services": {"W11": "logger"},
+    "lib/gitlab/patch": {
+        "D02": "postgresql_adapter_returning_values",
+        "W11": """
+            action_cable_subscription_adapter_identifier connection_pool_extended_stat global_id
+            redis_cache_store redis_client redis_store_factory uri puma_io_thread_exit
+        """,
+    },
+    "lib/gitlab/sanitizers": {"W06": "exif", "W11": "exception_message"},
+    "lib/gitlab/utils": {"W11": "measuring redis_throttle", "W06": "mime_type"},
+    "lib/sidebars": {
+        "W11": "menu panel menu_item nil_menu_item uncategorized_menu context static_menu",
+    },
+    "lib/api": {
+        "W01": "api_guard scope",
+        "W04": "time_tracking_endpoints", "W10": "unleash subscriptions",
+        "W11": "helpers base api appearance custom_attributes_endpoints pagination_params",
+    },
+    "lib/api/helpers": {
+        "W09": "kas_helpers",
+        "W11": """
+            internal_helpers pagination_strategies caching common_helpers version
+            related_resources_helpers headers_helpers performance_bar_helpers custom_attributes
+            custom_attributes_helpers graphql_helpers pagination presentable rate_limiter
+        """,
+    },
+    "lib/api/internal": {
+        "W02": "org_mover", "W03": "shellhorse", "W10": "mail_room", "W11": "base workhorse service_ping",
+    },
+    "lib/api/entities": {
+        "W01": "granular_scope x509_certificate x509_issuer x509_signature",
+        "W02": "access_requester", "W03": "pull_mirror changed_path remote_mirror contributor",
+        "W04": "list", "W08": "go_module_version", "W08O": "container_expiration_policy", "W09": "changelog",
+        "W10": "metric_image mobile_push_subscription unleash_feature unleash_legacy_strategy unleash_strategy",
+        "W11": """
+            entity_helpers appearance basic_success batched_background_operation custom_attribute
+            feature feature_gate license license_basic
+        """,
+    },
+    "lib/generators/gitlab": {"W11": "usage_metric_definition_generator usage_metric_generator"},
+    "app/models": {
+        "W01": "ability x509_certificate x509_issuer term_agreement system_access",
+        "W02": "route redirect_route current",
+        "W03": "protectable_dropdown", "W04": "list", "W06": "description_version",
+        "W10": "chat_name chat_team zoom_meeting observability subscription",
+        "W11": "instance_configuration vulnerability",
+        "D02": "internal_id shard",
+    },
+    "app/models/concerns": {
+        "W01": "x509_serial_number_attribute signature_type",
+        "W02": "routable featurable access_requestable update_highest_role",
+        "W04": "milestoneish taskable linkable_item",
+        "W05": "approvable",
+        "W06": """
+            referable awardable participable noteable pg_full_text_searchable
+            editable sanitizable versioned_description
+        """,
+        "W10": "subscribable metric_image_uploading",
+        "W11": """
+            reactive_caching cacheable_attributes spammable schedulable cron_schedulable
+            vulnerability_finding_helpers vulnerability_finding_signature_helpers feature_gate
+            limitable ttl_expirable safe_url usage_statistics
+        """,
+        "D02": """
+            counter_attribute atomic_internal_id bulk_insert_safe sha_attribute reportable_changes
+            bulk_insertable_associations case_sensitivity chronic_duration_attribute fast_destroy_all
+            enum_inheritance has_check_constraints shardable transactions each_batch ignorable_columns
+            partitioned_table strip_attribute where_composite batch_delete_dependent_associations
+            batch_destroy_dependent_associations batch_nullify_dependent_associations
+            blocks_unsafe_serialization loose_index_scan nullify_if_blank
+            as_cte delete_with_limit from_set_operator legacy_bulk_insert manual_inverse_association
+            safely_change_column_default skip_load_balancer subquery throttled_touch valid_attribute
+            closed_at_filterable created_at_filterable updated_at_filterable
+        """,
+        "D06": "deprecated_assignee exportable",
+    },
+    "app/models/concerns/enums": {
+        "W11": "vulnerability sbom security data_visualization_palette", "D02": "internal_id",
+    },
+    "app/models/concerns/gitlab": {
+        "D02": "encrypted_attribute sensitive_serializable_hash sensitive_attributes",
+    },
+    "app/policies": {
+        "W01": "global_policy base_policy", "W04": "timebox_policy list_policy",
+        "W06": "description_version_policy", "W10": "zoom_meeting_policy", "W11": "custom_attribute_policy",
+    },
+    "app/policies/concerns": {"W01": "policy_actor"},
+    "app/services": {
+        "W01": "gravatar_service x509_certificate_revoke_service", "W02": "base_container_service",
+        "W03": "post_receive_service", "W06": "task_list_toggle_service base_renderer",
+        "W11": "service_response base_count_service cohorts_service base_service",
+    },
+    "app/services/security": {"W07R": "merge_reports_service", "W11": "vulnerability_uuid"},
+    "app/services/concerns": {
+        "W02": "update_visibility_level", "W05": "suggestible",
+        "W11": "exclusive_lease_guard rate_limited_service base_service_utility akismet_methods",
+    },
+    "app/controllers": {
+        "W01": "jwt_controller jwks_controller confirmations_controller",
+        "W06": "help_controller whats_new_controller dashboard_controller root_controller",
+        "W09": "acme_challenges_controller",
+        "W11": "chaos_controller sandbox_controller health_controller pwa_controller base_action_controller",
+    },
+    "app/controllers/concerns": {
+        "W01": "jwt_authenticatable", "W02": "routable_actions", "W03": "sourcegraph_decorator",
+        "W09": "kas_cookie", "W10": "toggle_subscription_action",
+        "W11": """
+            internal_redirect paginated_collection requires_allowlisted_monitoring_client render_service_results
+            with_performance_bar workhorse_authorization continue_params floc_opt_out gitlab_recaptcha
+            hotlink_interceptor static_object_external_storage check_initial_setup
+            params_backward_compatibility request_payload_logger strong_pagination_params workhorse_authenticatable
+        """,
+    },
+    "app/workers": {
+        "W01": "x509_issuer_crl_check_worker x509_certificate_revoke_worker",
+        "W02": "update_highest_role_worker", "W03": "post_receive", "W05": "merge_worker",
+        "W08O": "container_expiration_policy_worker",
+        "W11": "gitlab_service_ping_worker gitlab_performance_bar_stats_worker flush_counter_increments_worker",
+    },
+    "app/workers/concerns": {
+        "W11": """
+            worker_attributes worker_context reenqueuer each_shard_worker click_house_worker
+            reactive_cacheable_worker cronjob_queue loop_with_runtime_limit
+        """,
+    },
+    "app/helpers/routing": {"W11": "pseudonymization_helper"},
+    "app/helpers": {
+        "W01": "x509_helper cookies_helper", "W02": "visibility_level_helper",
+        "W03": "mirror_helper graph_helper sourcegraph_helper", "W04": "timeboxes_helper",
+        "W06": "sorting_titles_values_helper sorting_helper markup_helper whats_new_helper dashboard_helper explore_helper",
+        "W08O": "container_expiration_policies_helper",
+        "W11": """
+            sidebars_helper appearances_helper page_layout_helper icons_helper tab_helper breadcrumbs_helper
+            dropdowns_helper ai_context_helper button_helper dev_ops_report_helper webpack_helper
+            form_helper instance_configuration_helper nav_helper pagination_helper time_zone_helper
+            vite_helper workhorse_helper startupjs_helper stat_anchors_helper version_check_helper
+            numbers_helper terms_helper time_helper tracking_helper
+            colors_helper components_helper external_link_helper favicon_helper keyset_helper license_helper
+            performance_bar_helper recaptcha_helper safe_params_helper url_helper
+        """,
+    },
+    "app/graphql": {"W11": "cached_introspection_query"},
+    "app/finders": {"W06": "uploader_finder", "D02": "union_finder"},
+    "app/finders/autocomplete": {"W06": "routes_finder"},
+    "app/finders/concerns": {
+        "W05": "merged_at_filter",
+        "W06": "finder_methods time_frame_filter created_at_filter updated_at_filter valid_or_default",
+        "W11": "custom_attributes_filter",
+    },
+    "app/serializers": {"W11": "base_serializer entity_date_helper entity_request request_aware_entity"},
+    "app/presenters": {
+        "W09": "clusterable_presenter instance_clusterable_presenter",
+        "W10": "sentry_error_presenter",
+    },
+    "app/graphql/types/security": {
+        "W02": "configuration_type preferred_license_source_configuration_enum",
+        "W07": "feature_type scan_feature_type secondary_feature_type",
+        "W07R": "codequality_reports_comparer_type report_type_enum",
+    },
+    "app/graphql/types": {
+        "W01": "access_level_type",
+        "W06": "noteable_type todoable_interface",
+        "W11": """
+            base_field base_argument base_object base_enum countable_connection_type global_id_type
+            query_type color_type date_type duration_type limited_countable_connection_type
+            mutation_operation_mode_enum range_input_type time_type untrusted_regexp
+            base_interface base_union countable_connection_helper query_complexity_type
+            resolvable_interface timestamp_range_input_type
+        """,
+    },
+    "app/graphql/resolvers": {
+        "W06": "down_votes_count_resolver up_votes_count_resolver",
+        "W07R": "codequality_reports_comparer_resolver",
+        "W11": "base_resolver echo_resolver nil_resolver",
+    },
+    "app/graphql/resolvers/concerns": {
+        "W10": "sentry_field_call_limit",
+        "W11": "caching_array_resolver looks_ahead time_frame_helpers resolves_ids time_frame_arguments",
+    },
+    "app/graphql/mutations": {"W11": "base_mutation echo"},
+    "app/graphql/mutations/concerns/mutations": {
+        "W02": "resolves_resource_parent", "W04": "assignable validate_time_estimate",
+        "W10": "resolves_subscription",
+    },
+    "app/channels": {"W11": "graphql_channel"},
+    "app/uploaders": {
+        "W06": "gitlab_uploader content_type_whitelist uploader_helper",
+        "W10": "metric_image_uploader", "W11": "favicon_uploader", "D01": "deleted_object_uploader",
+    },
+    "app/validators": {
+        "W01": "certificate_fingerprint_validator certificate_validator",
+        "W03": "sha_validator", "W05": "line_code_validator", "W06": "html_safety_validator",
+        "W11": """
+            addressable_url_validator ip_cidr_validator ip_address_validator ip_cidr_array_validator
+            cron_timezone_validator cron_validator public_url_validator untrusted_regexp_validator
+        """,
+        "D02": """
+            json_schema_validator custom_uniqueness_validator exactly_one_present_validator
+            abstract_path_validator nested_attributes_duplicates_validator any_field_validator
+            bytesize_validator color_validator duration_validator future_date_validator iso8601_date_validator
+        """,
+    },
+}
+GITLAB_TASKS = {
+    "W01": "bulk_add_permission",
+    "W03": "keep_around praefect shell",
+    "W06": "banzai",
+    "W10": "smtp",
+    "W11": """
+        assets check cleanup color_schemes exclusive_lease feature_categories graphql
+        graphql_introspection helpers info js_routes redis seed setup tcp_check workhorse
+    """,
+    "D01": "backup",
+    "D02": "db",
+}
+FILE_OWNERS = {
+    f"{directory}/{name}.rb": area
+    for directory, groups in RUBY_UNITS.items()
+    for area, names in groups.items()
+    for name in names.split()
+}
+FILE_OWNERS.update({
+    f"lib/tasks/gitlab/{task}.rake": area
+    for area, tasks in GITLAB_TASKS.items()
+    for task in tasks.split()
+})
+APP_SPECS = {
+    "channels", "components", "controllers", "finders", "graphql", "helpers", "models", "policies",
+    "presenters", "serializers", "services", "uploaders", "validators", "views", "workers",
+}
+
+
+def component_root(path):
     while path:
         if path in SOURCE_OWNERS:
             return SOURCE_OWNERS[path], "ce_component/" + path
         path = path.rpartition("/")[0]
-    return "W11", "unclassified"
+    return None
+
+
+def source_component(path):
+    spec = path.startswith("spec/")
+    exact = not spec or path.endswith("_spec.rb")
+    if spec:
+        # A Jest helper or development tool can have its own root with no implementation mirror.
+        if direct := component_root(path):
+            return direct
+        if path.startswith("spec/tasks/gitlab/"):
+            path = "lib/" + path.removeprefix("spec/")
+            if path.endswith("_rake_spec.rb"):
+                path = path.removesuffix("_rake_spec.rb") + ".rake"
+        elif path.startswith("spec/lib/"):
+            path = path.removeprefix("spec/")
+        elif path.startswith("spec/frontend/"):
+            path = "app/assets/javascripts/" + path.removeprefix("spec/frontend/")
+        elif path.split("/")[1] in APP_SPECS:
+            path = "app/" + path.removeprefix("spec/")
+        if path.endswith("_spec.rb"):
+            path = path.removesuffix("_spec.rb") + ".rb"
+    if exact and path in FILE_OWNERS:
+        return FILE_OWNERS[path], "ce_file/" + path
+    return component_root(path.removesuffix(".rb")) or ("W11", "unclassified")
 
 
 def domain(kind, key, op_paths):
