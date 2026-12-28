@@ -19,6 +19,8 @@ export FORGE_PUBLIC_URL=$E8_URL FORGE_SSH_PUBLIC_PORT=${FORGE_SSH_LISTEN##*:}
 
 ce() { psql -XqAt -v ON_ERROR_STOP=1 "$E8_SOURCE" "$@"; }
 target_db() { psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
+# Use integer microseconds so DateStyle changes cannot simulate a restart.
+db_start_us() { target_db -c 'SELECT (extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint'; }
 
 # Reject unrelated or expanded synthetic workloads before populating staging.
 check_profile() {
@@ -217,7 +219,11 @@ prepare() {
     start_server
     api owner "projects/$ui_id/integrations/external-wiki" 200 -X PUT --json "@$source/integration"
     jq -e --slurpfile config "$source/integration" '.active and .properties==$config[0]' "$work/response" >/dev/null
-    target_db -c "SELECT pg_postmaster_start_time()" > "$work/initial-db"
+    local initial_db
+    initial_db=$(db_start_us)
+    [[ $initial_db =~ ^[1-9][0-9]{0,17}$ ]]
+    echo "$initial_db" > "$work/initial-db"
+    (cd "$work" && sha256sum initial-db >> SHA256SUMS)
     cp "$work/server.pid" "$work/initial-server"
     cp "$work/registries/forge/registry.pid" "$work/initial-registry"
     stop_server

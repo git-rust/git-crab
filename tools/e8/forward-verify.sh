@@ -1,21 +1,25 @@
 # shellcheck shell=bash
 # All inputs are local to the conversion. Do not fetch a missing object from CE.
-manifest=$work/manifest.json
-git_id=$(jq -er .projects.git "$manifest")
-ui_id=$(jq -er .projects.ui "$manifest")
-registry_id=$(jq -er .projects.registry "$manifest")
-owner=$(jq -er .owner.username "$work/credentials.json")
 status=$work/proof.json
 failure=restart
 failed() {
     jq -n --arg error "$failure" '{version:1,complete:false,failed:$error}' > "$status"
 }
 trap 'if (($?)); then failed; fi' EXIT
-(cd "$work" && sha256sum --quiet -c SHA256SUMS)
-[[ $(<"$work/initial-db") != "$(target_db -c 'SELECT pg_postmaster_start_time()')" ]]
+(cd "$work" && grep -Eq '^[0-9a-f]{64}  initial-db$' SHA256SUMS && sha256sum --quiet -c SHA256SUMS)
+manifest=$work/manifest.json
+git_id=$(jq -er .projects.git "$manifest")
+ui_id=$(jq -er .projects.ui "$manifest")
+registry_id=$(jq -er .projects.registry "$manifest")
+owner=$(jq -er .owner.username "$work/credentials.json")
+initial_db=$(<"$work/initial-db")
+current_db=$(db_start_us)
+[[ $initial_db =~ ^[1-9][0-9]{0,17}$ && $current_db =~ ^[1-9][0-9]{0,17}$ ]]
+(( current_db > initial_db ))
 [[ $(<"$work/initial-server") != "$(<"$work/server.pid")" ]]
 [[ $(<"$work/initial-registry") != "$(<"$work/registries/forge/registry.pid")" ]]
-[[ $(target_db -c 'SHOW data_directory') == "$work/db" ]]
+data_directory=$(target_db -c 'SHOW data_directory')
+[[ $data_directory == "$work/db" ]]
 source tools/e8/snippet-sequence.sh
 snippet_sequence target_db | cmp "$work/snippet-sequence.json" -
 source tools/e8/project-sequence.sh
