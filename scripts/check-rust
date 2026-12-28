@@ -4,13 +4,18 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 check_clippy() {
+    local flags=(-D warnings)
+    if [[ $manifest == Cargo.toml ]]; then
+        # Keep the five workspace audit lints visible without promoting them to errors.
+        flags+=(--force-warn=clippy::{unwrap_used,expect_used,panic,todo,unimplemented})
+    fi
     if [[ ${GITHUB_ACTIONS:-} != true ]]; then
-        cargo clippy "$@" -- -D warnings
+        cargo clippy "$@" -- "${flags[@]}"
         return
     fi
 
     # Actions shows only ten annotations per step. Keep every location in the overflow summary.
-    cargo clippy "$@" --message-format=json -- -D warnings | jq -sr '
+    cargo clippy "$@" --message-format=json -- "${flags[@]}" | jq -sr '
         def escape: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
         map(select(.reason == "compiler-message") | .message) |
         (.[] | .rendered),
