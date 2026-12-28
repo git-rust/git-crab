@@ -149,6 +149,58 @@ installations use GitCrab. All reports have `paired=false` and `behavioral_passe
 * A failed setup, lost lease, incomplete probe or failed teardown emits no JSON.
   Discard an empty file. Never interpret a missing report as a complete matrix.
 
+## Check an instance administrator grant and revocation
+
+Add `--admin-cycle` to capture and replay to require format version 2. This retains
+the 64 reads above and adds 24 more. After the regular reads, each installation
+creates two fresh accounts through the local CLI. The probe operator is separate
+from the administrator used for setup. The probe outsider has never had the Guest
+grant. Neither probe receives project or group membership.
+
+| Phase | Operator on private and personal | Outsider on private and personal |
+| --- | ---: | ---: |
+| Before granting instance administration | 404 | 404 |
+| Grant active | 200 | 404 |
+| After revocation | 404 | 404 |
+
+These expectations assume CE's [default instance setting](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/db/structure.sql#L14655).
+When the instance enables Admin Mode, the [base policy](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/policies/base_policy.rb#L10-19)
+also requires the administrator to activate it. Confirm the setting in a paired lab.
+
+Each phase checks both identities and their admin flags via `GET /user` with
+unchanged credentials. The owner verifies the complete effective member lists
+of both projects. The operator and outsider then read both projects by numeric ID.
+The driver attempts revocation even if an active probe fails, provided it still
+owns the installation. It discards the disposable installation on exit.
+
+Use the prerequisites above. Keep the checksum independently for replay.
+
+```sh
+work=$(mktemp -d)
+(
+  umask 077
+  test -n "$work" || exit 2
+  rc=0
+  python3 -B tests/compat/benchmark/fixtures_local.py --admin-cycle \
+    --binary "$BIN" --binary-sha256 "$DIGEST" --profile small --seed 35 \
+    > "$work/cycle.json" || rc=$?
+  test -s "$work/cycle.json" || exit 2
+  sha256sum "$work/cycle.json" || exit 2
+  exit "$rc"
+)
+```
+
+In `cycle[side][phase][role]`, each row includes `is_admin`, `member`, `private`
+and `personal`. The latter two fields are HTTP statuses. Phases are `before`,
+`granted` and `revoked`. Roles are `operator` and `outsider`. The original tenant
+counts exclude these two additional accounts. Cycle differences include `phase`.
+
+Exit 0 requires all 88 statuses to match. Exit 1 preserves all 88 observations
+even when both installations deny the same administrator reads. Exit 2 with no
+JSON means the lab could not establish a complete result, including a changed
+identity, missing grant, failed revocation, altered membership or failed cleanup.
+The extra probes earn zero CE votes.
+
 ## Replay the access decision
 
 Retain the printed file checksum independently as `RECEIPT`. Supply the original
@@ -158,6 +210,14 @@ binary or a database.
 ```sh
 python3 -B tests/compat/benchmark/fixtures_local.py \
   --verify "$work/access.json" --sha256 "$RECEIPT" \
+  --binary-sha256 "$DIGEST" --profile small --seed 35
+```
+
+For the grant check, set `RECEIPT` to the checksum of `cycle.json` and run
+
+```sh
+python3 -B tests/compat/benchmark/fixtures_local.py --admin-cycle \
+  --verify "$work/cycle.json" --sha256 "$RECEIPT" \
   --binary-sha256 "$DIGEST" --profile small --seed 35
 ```
 

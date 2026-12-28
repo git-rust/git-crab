@@ -134,13 +134,36 @@ class Store:
         self.fork = None
         self.fork_polls = 0
         self.calls = 0
+        self.changes = []
+
+    def cli(self, command, name):
+        self.changes.append((command, name))
+        if command == "create-user":
+            uid = len(self.users)+1
+            self.users[uid] = dict(id=uid, username=name)
+            token = "private-cli-" + self.side + name
+            self.auth[token] = uid
+            return token.encode()
+        user = next(row for row in self.users.values() if row["username"] == name)
+        if command == "grant-instance-admin":
+            user["is_admin"] = True
+            if self.fault == "secret_membership":
+                self.direct[user["id"]] = 10
+            if self.fault == "changed_identity":
+                user["id"] += 100
+            if self.fault == "cli_error":
+                raise RuntimeError("private-control-failure")
+        elif command == "revoke-instance-admin" and self.fault != "failed_revoke":
+            user.pop("is_admin")
+        return b""
 
     def request(self, method, path, body, token):
         self.calls += 1
         route = urlsplit(path)
         keys = route.path.removeprefix("/api/v4/").split("/")
         actor = self.auth.get(token)
-        admin = actor == 1
+        user = self.users.get(actor, {})
+        admin = user.get("is_admin", False)
         absent = (404, {"message": "private-response-text"})
         if keys == ["user"]:
             if self.fault == "missing_time" and not admin:
@@ -202,6 +225,13 @@ class Store:
             self.fork = self.repository if self.fault == "linked_refs" else deepcopy(self.repository)
             return 201, self.projects[fid]
         if not keys[2:]:
+            if user.get("username") == "f04operator" and admin and self.fault == "wrong_probe":
+                return 200, dict(project, id=1000)
+            if user.get("username") == "f04outsider" and self.fault == "cycle_leak":
+                return 200, project
+            if (user.get("username") == "f04operator" and self.fault == "cycle_leak"
+                    and ("revoke-instance-admin", "f04operator") in self.changes):
+                return 200, project
             if admin and self.fault == "non_member_admin" and project["visibility"] == "private":
                 return absent
             if self.fault == "fork_visible_to_guest" and "forked_from_project" in project and self.direct.get(actor) == 10:
@@ -227,6 +257,8 @@ class Store:
                     del self.direct[int(keys[3])]
                 return 204, None
             levels = self.direct | self.inherited if keys[3:] == ["all"] else self.direct
+            if "forked_from_project" in project:
+                levels = {project["owner"]: 50}
             return 200, [dict(id=uid, access_level=level) for uid, level in levels.items()
                          if self.fault != "missing_grant" or level != 30]
         if keys[2:] == ["issues"]:
@@ -312,7 +344,7 @@ class TestPair(unittest.TestCase):
     def test_local_diagnostic_never_credits_a_ce_pair(self):
         binary = Path(__file__)
         args = SimpleNamespace(binary=binary, binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
-                               profile="small", seed=35, shard=0)
+                               profile="small", seed=35, shard=0, admin_cycle=False)
         result = self.run_pair()
         with patch.object(fixtures_local, "installation", side_effect=[nullcontext(self.a), nullcontext(self.b)]), \
                 patch.object(fixtures, "provision", return_value=result) as provision:
@@ -342,14 +374,110 @@ class TestPair(unittest.TestCase):
             code = fixtures_local.main()
         return code, out.getvalue(), err.getvalue()
 
-    def replay(self, data, receipt=None):
+    def replay(self, data, receipt=None, *, cycle=False):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "visibility.json"
             path.write_bytes(data.encode())
             with patch.object(fixtures_local, "installation", side_effect=AssertionError) as install:
-                result = self.cli("--verify", str(path), "--sha256", receipt or hashlib.sha256(data.encode()).hexdigest())
+                result = self.cli("--verify", str(path), "--sha256", receipt or hashlib.sha256(data.encode()).hexdigest(),
+                                  *(["--admin-cycle"] if cycle else []))
             install.assert_not_called()
             return result
+
+    def run_cycle(self):
+        def invoke(store, binary, command, name):
+            self.assertEqual(binary, str(Path(__file__).resolve()))
+            return store.cli(command, name)
+
+        original = fixtures.provision
+        origins = [nullcontext(fixtures_local.LocalOrigin(origin.lease, origin.verify, origin.admin,
+                                                          server.store, Path(__file__).resolve()))
+                   for origin, server in zip((self.a, self.b), self.servers, strict=True)]
+        with patch.object(fixtures_local, "installation", side_effect=origins), \
+                patch.object(fixtures_local.local.snapshot, "invoke", side_effect=invoke), \
+                patch.object(fixtures, "provision", side_effect=lambda *a, **k: original(*a, clock=lambda: NOW, **k)):
+            code, data, error = self.cli("--binary", __file__, "--admin-cycle")
+        for private in ("private-", "http:", "/projects/", "password", "@example.org"):
+            self.assertNotIn(private, data + error)
+        return code, data, error
+
+    def test_admin_cycle_retains_original_matrix_and_checks_unrelated_nonmembers(self):
+        code, data, error = self.run_cycle()
+        self.assertEqual((code, error), (0, ""))
+        row = json.loads(data)
+        self.assertEqual(row["format_version"], 2)
+        self.assertEqual(row["access"], dict.fromkeys(fixtures.SIDES, fixtures.plan(35)["roles"]))
+        self.assertEqual(row["outcome"], "local_match")
+        self.assertEqual(row["behavioral_passes"], 0)
+        self.assertFalse(row["paired"])
+        denied = dict(is_admin=False, member=False, private=404, personal=404)
+        allowed = dict(is_admin=True, member=False, private=200, personal=200)
+        for side, server in zip(fixtures.SIDES, self.servers, strict=True):
+            self.assertEqual(row["cycle"][side], {
+                phase: dict(operator=allowed if phase == "granted" else denied, outsider=denied)
+                for phase in ("before", "granted", "revoked")})
+            self.assertEqual(server.store.changes, [("create-user", "f04operator"), ("create-user", "f04outsider"),
+                                                    ("grant-instance-admin", "f04operator"),
+                                                    ("revoke-instance-admin", "f04operator")])
+        self.assertEqual(self.replay(data, cycle=True)[0], 0)
+        self.assertEqual(self.replay(data)[0], 2)
+
+    def test_cycle_collects_both_denials_even_when_original_access_fails(self):
+        for server in self.servers:
+            server.store.fault = "non_member_admin"
+        code, data, _ = self.run_cycle()
+        self.assertEqual(code, 1)
+        row = json.loads(data)
+        self.assertEqual(row["outcome"], "difference")
+        self.assertEqual(len(row["differences"]), 8)
+        self.assertEqual([d for d in row["differences"] if "phase" in d], [
+            dict(side=side, role="operator", phase="granted", project=project, status=404, expected=200)
+            for side in fixtures.SIDES for project in ("private", "personal")])
+        self.assertEqual(self.replay(data, cycle=True)[0], 1)
+
+    def test_cycle_alone_can_block_when_outsider_or_revoked_admin_can_read(self):
+        self.servers[1].store.fault = "cycle_leak"
+        code, data, _ = self.run_cycle()
+        self.assertEqual(code, 1)
+        row = json.loads(data)
+        self.assertEqual(len(row["differences"]), 8)
+        self.assertTrue(all(d["side"] == "candidate" and d["expected"] == 404 and d["status"] == 200
+                            for d in row["differences"]))
+        self.assertNotIn("repository_sha256", row)
+        self.assertEqual(self.replay(data, cycle=True)[0], 1)
+
+    def test_cycle_invalid_states_and_lost_control_are_lab_errors(self):
+        for fault in ("secret_membership", "wrong_probe", "failed_revoke", "changed_identity", "cli_error"):
+            with self.subTest(fault=fault):
+                self.reset_stores()
+                self.servers[0].store.fault = fault
+                code, data, _ = self.run_cycle()
+                self.assertEqual((code, data), (2, ""))
+                self.assertEqual(self.servers[0].store.changes[-1], ("revoke-instance-admin", "f04operator"))
+
+    def test_cycle_rechecks_lease_before_local_grant(self):
+        origin = fixtures_local.LocalOrigin(self.a.lease, self.b.verify, self.a.admin, {}, Path(__file__))
+        with patch.object(fixtures_local.local.snapshot, "invoke") as invoke:
+            with self.assertRaisesRegex(fixtures.FixtureError, "lease changed"):
+                origin.cli("grant-instance-admin", "f04operator")
+            invoke.assert_not_called()
+
+    def test_cycle_cannot_replay_legacy_evidence(self):
+        row = self.visibility_failure()
+        self.assertEqual(self.replay(json.dumps(row), cycle=True)[0], 2)
+
+    def test_cycle_replay_requires_all_phases_and_verified_grant_state(self):
+        row = json.loads(self.run_cycle()[1])
+        for key, value in (("is_admin", False), ("is_admin", 1), ("member", True), ("private", 404),
+                           ("personal", 200.0), ("extra", "private-response-text")):
+            with self.subTest(key=key):
+                changed = deepcopy(row)
+                changed["cycle"]["reference"]["granted"]["operator"][key] = value
+                code, out, err = self.replay(json.dumps(changed), cycle=True)
+                self.assertEqual(code, 2)
+                self.assertNotIn("private-response-text", out + err)
+        del row["cycle"]["candidate"]["revoked"]
+        self.assertEqual(self.replay(json.dumps(row), cycle=True)[0], 2)
 
     def visibility_failure(self):
         for server in self.servers:

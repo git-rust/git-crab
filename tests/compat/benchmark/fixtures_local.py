@@ -1,6 +1,7 @@
 """F04 diagnostic using two fresh copies of the same GitCrab and PostgreSQL 17."""
 import argparse
 from contextlib import chdir, contextmanager
+from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
@@ -11,6 +12,20 @@ import tempfile
 import fixtures
 import ledger
 import admin_local as local
+
+PHASES = ("before", "granted", "revoked")
+PROBES = {"operator": "f04operator", "outsider": "f04outsider"}
+PROJECTS = ("private", "personal")
+
+
+@dataclass(frozen=True)
+class LocalOrigin(fixtures.Origin):
+    env: dict = field(repr=False)
+    binary: Path = field(repr=False)
+
+    def cli(self, command, name):
+        fixtures.require(self.verify() == self.lease, "lease changed")
+        return local.snapshot.invoke(self.env, str(self.binary), command, name).decode().strip()
 
 
 def identity(path):
@@ -41,7 +56,7 @@ def installation(binary):
                                      "lost fixture process")
                     return fixtures.Lease(base, uid, identity(root), identity(root/"pg"), identity(root/"repos"))
 
-                origin = fixtures.Origin(verify(), verify, admin)
+                origin = LocalOrigin(verify(), verify, admin, env, binary)
                 try:
                     yield origin
                 finally:
@@ -50,12 +65,80 @@ def installation(binary):
                     fixtures.require(counts == b"0|0", "unexpected CI activity")
 
 
-def report(graph, access, binary_sha256):
+def observe(tenant, phase, identities):
+    rows = {}
+    roles = {}
+    for role, name in PROBES.items():
+        user = tenant.request(name, "GET", "/user")
+        uid = user.get("id")
+        admin = user.get("is_admin", False)
+        fixtures.require(fixtures.positive(uid) and user.get("username") == name
+                         and uid not in tenant.ids["users"].values() and uid != tenant.origin.lease.admin_id,
+                         "wrong probe identity")
+        if phase == "before":
+            identities[role] = uid
+        fixtures.require(identities[role] == uid, "changed probe identity")
+        fixtures.require(admin is (phase == "granted" and role == "operator"), "wrong instance grant")
+        rows[role] = dict(is_admin=admin)
+        roles[name] = dict.fromkeys(PROJECTS, 200 if admin else 404)
+    fixtures.require(len(set(identities.values())) == len(PROBES), "shared probe identity")
+    for alias in PROJECTS:
+        tenant.check_members(alias, inherited=True)
+    statuses = tenant.project_access(roles)
+    return {role: dict(rows[role], member=False, **statuses[name]) for role, name in PROBES.items()}
+
+
+def admin_cycle(pair, cycle):
+    credentials = set().union(*(tenant.tokens.values() for tenant in pair))
+    for tenant in pair:
+        for name in PROBES.values():
+            token = tenant.origin.cli("create-user", name)
+            fixtures.require(token and token not in credentials, "shared probe credential")
+            credentials.add(token)
+            tenant.tokens[name] = token
+        identities = {}
+        phases = cycle[tenant.side] = {}
+        phases["before"] = observe(tenant, "before", identities)
+        try:
+            tenant.origin.cli("grant-instance-admin", PROBES["operator"])
+            phases["granted"] = observe(tenant, "granted", identities)
+        finally:
+            tenant.origin.cli("revoke-instance-admin", PROBES["operator"])
+        phases["revoked"] = observe(tenant, "revoked", identities)
+
+
+def cycle_differences(cycle):
+    ledger.fields(cycle, fixtures.SIDES)
+    differences = []
+    for side in fixtures.SIDES:
+        ledger.fields(cycle[side], PHASES)
+        for phase in PHASES:
+            roles = cycle[side][phase]
+            ledger.fields(roles, PROBES)
+            for role in PROBES:
+                row = roles[role]
+                ledger.fields(row, ("is_admin", "member", *PROJECTS))
+                active = phase == "granted" and role == "operator"
+                ledger.require(row["is_admin"] is active and row["member"] is False, "invalid grant evidence")
+                expected = 200 if active else 404
+                for alias in PROJECTS:
+                    status = row[alias]
+                    ledger.require(type(status) is int and 200 <= status <= 599, "invalid probe status")
+                    if status != expected:
+                        differences.append(dict(side=side, phase=phase, role=role, project=alias,
+                                                status=status, expected=expected))
+    return differences
+
+
+def report(graph, access, binary_sha256, cycle=None):
     differences = fixtures.access_differences(graph, access)
-    return dict(format_version=1, paired=False, behavioral_passes=0, engine="gitcrab", instances=2,
-                binary_sha256=binary_sha256, profile=graph["profile"], seed=graph["seed"], shard=graph["shard"],
-                plan_sha256=fixtures.checksum(graph), access=access, differences=differences,
-                outcome="difference" if differences else "local_match")
+    record = dict(format_version=1, paired=False, behavioral_passes=0, engine="gitcrab", instances=2,
+                  binary_sha256=binary_sha256, profile=graph["profile"], seed=graph["seed"], shard=graph["shard"],
+                  plan_sha256=fixtures.checksum(graph), access=access)
+    if cycle is not None:
+        differences.extend(cycle_differences(cycle))
+        record.update(format_version=2, cycle=cycle)
+    return dict(record, differences=differences, outcome="difference" if differences else "local_match")
 
 
 def success(graph, result):
@@ -71,7 +154,10 @@ def verify(args):
     ledger.require(ledger.digest(raw) == args.sha256, "unexpected access receipt")
     record = ledger.decode(raw)
     graph = fixtures.plan(args.seed, args.profile, args.shard)
-    expected = report(graph, record["access"], args.binary_sha256)
+    cycle = record["cycle"] if args.admin_cycle else None
+    if args.admin_cycle:
+        ledger.require(isinstance(cycle, dict), "missing admin cycle")
+    expected = report(graph, record["access"], args.binary_sha256, cycle)
     if not expected["differences"]:
         ledger.hexadecimal(record["observed_sha256"])
         ledger.hexadecimal(record["repository_sha256"])
@@ -91,10 +177,20 @@ def run(args):
     with binary.open("rb") as stream:
         fixtures.require(hashlib.file_digest(stream, "sha256").hexdigest() == args.binary_sha256,
                          "binary mismatch")
-    with installation(binary) as left, installation(binary) as right:
-        result = fixtures.provision(left, right, seed=args.seed, profile=args.profile, shard=args.shard)
+    cycle = {} if args.admin_cycle else None
+    options = {} if cycle is None else {"after_access": lambda pair: admin_cycle(pair, cycle)}
+    try:
+        with installation(binary) as left, installation(binary) as right:
+            result = fixtures.provision(left, right, seed=args.seed, profile=args.profile, shard=args.shard, **options)
+    except fixtures.AccessMismatch as error:
+        if cycle is None:
+            raise
+        return report(error.graph, error.access, args.binary_sha256, cycle)
     graph = result["graph"]
-    return report(graph, result["access"], args.binary_sha256) | success(graph, result)
+    record = report(graph, result["access"], args.binary_sha256, cycle)
+    if not record["differences"]:
+        record.update(success(graph, result))
+    return record
 
 
 def main():
@@ -104,6 +200,7 @@ def main():
     mode.add_argument("--verify", type=Path)
     parser.add_argument("--sha256")
     parser.add_argument("--binary-sha256", required=True)
+    parser.add_argument("--admin-cycle", action="store_true", help="require fresh nonmember grant and revocation probes")
     parser.add_argument("--profile", choices=tuple(fixtures.PROFILES), default="small")
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--shard", type=int, default=0)
@@ -116,14 +213,18 @@ def main():
             record = verify(args)
             print("F04 access", record["outcome"], "differences", len(record["differences"]))
             return 1 if record["differences"] else 0
-        print(json.dumps(run(args), sort_keys=True))
+        record = run(args)
+        print(json.dumps(record, sort_keys=True))
+        if record["differences"]:
+            print("GitCrab-only fixture blocked (project access difference)", file=sys.stderr)
+            return 1
     except fixtures.AccessMismatch as error:
         print(json.dumps(report(error.graph, error.access, args.binary_sha256), sort_keys=True))
         print(f"GitCrab-only fixture blocked ({error})", file=sys.stderr)
         return 1
     except fixtures.FixtureError as error:
         print(f"GitCrab-only fixture blocked ({error})", file=sys.stderr)
-        return 2 if args.verify else 1
+        return 2 if args.verify or args.admin_cycle else 1
     except (Exception, KeyboardInterrupt) as error:
         print(f"GitCrab-only lab blocked ({type(error).__name__})", file=sys.stderr)
         return 2

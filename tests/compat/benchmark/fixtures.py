@@ -405,9 +405,9 @@ class Tenant:
             blobs.add(blob)
         return dict(titles=[row["title"] for row in reversed(history)], tips=tips, original=original, files=files)
 
-    def project_access(self):
+    def project_access(self, roles=None):
         observed = {}
-        for role, access in self.graph["roles"].items():
+        for role, access in (self.graph["roles"] if roles is None else roles).items():
             observed[role] = {}
             for alias, expected in access.items():
                 pid = self.ids["projects"][alias]
@@ -423,6 +423,19 @@ class Tenant:
                             "wrong project")
         return observed
 
+    def check_members(self, alias, *, inherited):
+        path = f"/projects/{self.ids['projects'][alias]}/members"
+        rows = self.request("owner", "GET", path + ("/all" if inherited else ""), shape=list)
+        grants = self.graph["grants"]
+        if alias == "personal":
+            expected = {self.ids["users"]["owner"]: grants["owner"]["level"]}
+        else:
+            expected = {self.ids["users"][role]: grant["level"] for role, grant in grants.items()
+                        if inherited or grant["scope"] == alias}
+        require(len(rows) == len(expected) and all(isinstance(row, dict) and positive(row.get("id"))
+                and positive(row.get("access_level")) for row in rows)
+                and {row["id"]: row["access_level"] for row in rows} == expected, "membership mismatch")
+
     def readback(self):
         groups = self.ids["groups"]
         for alias, gid in groups.items():
@@ -433,13 +446,8 @@ class Tenant:
                 require(group.get("description") == self.marker, "origin marker mismatch")
         require(self.request("owner", "GET", f"/groups/{groups['empty']}/projects", shape=list) == [],
                 "nonempty namespace")
-        for suffix, scope in (("/members", "private"), ("/members/all", None)):
-            rows = self.request("owner", "GET", self.project+suffix, shape=list)
-            expected = {self.ids["users"][role]: grant["level"] for role, grant in self.graph["grants"].items()
-                        if scope is None or grant["scope"] == scope}
-            require(len(rows) == len(expected) and all(isinstance(row, dict) and positive(row.get("id"))
-                    and positive(row.get("access_level")) for row in rows)
-                    and {row["id"]: row["access_level"] for row in rows} == expected, "membership mismatch")
+        self.check_members("private", inherited=False)
+        self.check_members("private", inherited=True)
         remaining = dict(self.ids["issues"])
         order = []
         for page in range(1, (len(remaining)+PAGE-1)//PAGE + 2):
@@ -478,7 +486,8 @@ def access_differences(graph, access):
     return differences
 
 
-def provision(reference, candidate, *, seed, profile="small", shard=0, clock=lambda: datetime.now(timezone.utc)):
+def provision(reference, candidate, *, seed, profile="small", shard=0, clock=lambda: datetime.now(timezone.utc),
+              after_access=None):
     """Provision only freshly leased installations. The supervisor owns all teardown."""
     graph = plan(seed, profile, shard)
     origins = (reference, candidate)
@@ -504,6 +513,8 @@ def provision(reference, candidate, *, seed, profile="small", shard=0, clock=lam
                  for family, ids in left.ids.items()}
     require(different["users"] and different["projects"], "no physical id variation")
     access = {tenant.side: tenant.project_access() for tenant in pair}
+    if after_access is not None:
+        after_access(pair)
     end = clock()
     require(isinstance(end, datetime) and end.utcoffset() is not None
             and timedelta(0) <= end.astimezone(timezone.utc)-start <= timedelta(minutes=10), "fixture deadline")
