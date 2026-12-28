@@ -48,6 +48,16 @@ def differences(row):
     if action == "back":
         # A same-document traversal may have no network response. Require actual
         # restored history, screen, session and identity rather than invent a 200.
+        start, before, after = row["history"]
+        entries = row["entries"]
+        ledger.require(
+            all(type(n) is int and 0 <= n < len(entries) for n in (start, before, after))
+            and entries[start] == "mr"
+            and entries[before] == "issue"
+            and row["history_advanced"] is (before > start)
+            and row["history_restored"] is (after == start),
+            "inconsistent history",
+        )
         checks = {
             "focused",
             "in_view",

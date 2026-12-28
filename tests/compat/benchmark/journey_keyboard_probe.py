@@ -59,7 +59,9 @@ def navigate(page, link, row, cfg):
         ) as arrived:
             page.keyboard.press("Enter")
         response = arrived.value
-        page.wait_for_load_state("load", timeout=45000)
+        # The response event can precede document commit. Wait for the
+        # destination actually reached, then verify it against the target.
+        page.wait_for_url(response.url, wait_until="load", timeout=45000)
     except ui.TimeoutError as exc:
         raise NavigationError("missing_document_navigation") from exc
     row["enter"] = True
@@ -129,6 +131,7 @@ def history(ctx, page, cfg, link, start, errors):
         history_restored=info["index"] == start,
         history=[start, before, info["index"]],
         entries=info["entries"],
+        body_focused=page.evaluate("document.activeElement===document.body"),
         errors=len(errors),
         asset=info["asset"] == cfg["pages"]["mr"] and info["scripts"] > 0,
         content=cfg["title"] in content and cfg["username"] in content and "Merged" in content,

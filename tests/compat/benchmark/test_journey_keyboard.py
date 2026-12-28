@@ -26,7 +26,12 @@ def step(key):
         if action == "mr":
             row.update(tabs=3, enter=True)
         else:
-            row.update(history_advanced=True, history_restored=True)
+            row.update(
+                history_advanced=True,
+                history_restored=True,
+                history=[0, 1, 0],
+                entries=["mr", "issue"],
+            )
     else:
         row.update(active_status=200, active_target=True)
     return row
@@ -109,10 +114,23 @@ class Navigation(unittest.TestCase):
     def test_history_can_return_without_a_new_document(self):
         row = self.steps[3] | dict(status=None)
         self.assertEqual(nav.differences(row), [])
-        for key in ("history_advanced", "history_restored", "route", "dom_reference"):
+        for key in ("route", "dom_reference"):
             self.assertIn(key, nav.differences(row | {key: False}))
+        self.assertIn(
+            "history_restored",
+            nav.differences(row | dict(history=[0, 1, 1], history_restored=False)),
+        )
         with self.assertRaises(ValueError):
             nav.differences(self.steps[2] | {"status": None})
+
+    def test_inconsistent_history_is_not_a_restored_page(self):
+        for edit in (
+            dict(history=[0, 0, 0]),
+            dict(history=[0, 1, 1]),
+            dict(entries=["issue", "mr"]),
+        ):
+            with self.subTest(edit), self.assertRaises(ValueError):
+                nav.differences(self.steps[3] | edit)
 
     def test_api_identifies_all_three_dimensions(self):
         target = dict(id=183, iid=2, project_id=4)
