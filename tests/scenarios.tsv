@@ -36,6 +36,9 @@ compat.benchmark.rspec	tests/compat/benchmark/rspec.py	manual	1	benchmark-rspec	
 compat.benchmark.rspec_users	tests/compat/benchmark/rspec_users.py	helper	0	benchmark-rspec	fixture	python	compat.benchmark.rspec	-
 compat.benchmark.test_rspec	tests/compat/benchmark/test_rspec.py	pr	13	benchmark-rspec	fixture	python	-	-
 compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	18	benchmark-inventory	fixture	python	-	-
+compat.benchmark.ui	tests/compat/benchmark/ui.py	manual	1	benchmark-ui	files	ce-source,git,python	-	--scope <lock-directory> --ce-source <checkout> --out <new-directory>
+compat.benchmark.ui_browser	tests/compat/benchmark/ui_browser.py	helper	0	benchmark-ui	temp	browser,local	compat.benchmark.ui	-
+compat.benchmark.test_ui	tests/compat/benchmark/test_ui.py	pr	13	benchmark-ui	fixture	python	-	-
 compat.benchmark.test_scoring	tests/compat/benchmark/test_scoring.py	pr	17	benchmark-scoring	fixture	python	-	-
 compat.cancel_jobs	tests/compat/cancel_jobs.py	manual	1	cancel-jobs	runner	local,runner	-	-
 compat.benchmark.ingest	tests/compat/benchmark/ingest.py	manual	1	benchmark-evidence	files	python	-	--scope <lock-directory> --run <run.json> --profile <profile.json> --out <new-directory> <shard.json>
