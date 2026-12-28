@@ -63,8 +63,7 @@ compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	26	b
 compat.benchmark.test_source_owners	tests/compat/benchmark/test_source_owners.py	pr	9	benchmark-inventory	fixture	python	-	-
 compat.benchmark.ui	tests/compat/benchmark/ui.py	manual	1	benchmark-ui	files	ce-source,git,python	-	--scope <lock-directory> --ce-source <checkout> --out <new-directory>
 compat.benchmark.ui_browser	tests/compat/benchmark/ui_browser.py	helper	0	benchmark-ui	temp	browser,local	compat.benchmark.ui	-
-compat.benchmark.ui_topics	tests/compat/benchmark/ui.py	manual	1	benchmark-ui	temp	browser,local,ce-source,git,python	-	--scope <lock-directory> --ce-source <checkout> --out <new-directory> --local-topics
-compat.benchmark.ui_topic	tests/compat/benchmark/ui_topic.py	helper	0	benchmark-ui	temp	browser,local	compat.benchmark.ui_topics	-
+compat.benchmark.ui_topic	tests/compat/benchmark/ui_topic.py	helper	0	benchmark-ui	temp	browser,local	compat.benchmark.ui	-
 compat.benchmark.test_ui_topic	tests/compat/benchmark/test_ui_topic.py	pr	9	benchmark-ui	fixture	python	-	-
 compat.benchmark.test_ui	tests/compat/benchmark/test_ui.py	pr	13	benchmark-ui	fixture	python	-	-
 compat.benchmark.journey_browser	tests/compat/benchmark/journey_browser.py	helper	0	benchmark-ui	fixture	python	compat.benchmark.journey_browser_local	-
