@@ -1735,10 +1735,27 @@ async fn list_across(
     fixed: Option<i64>,
     group: Option<i64>,
 ) -> WebResult<Response> {
-    // Only the project, group and global collections declare CE's view parameter.
-    // Commit and milestone relations ignore it, even for an unknown value.
+    // Only the project, group and global REST collections declare these parameters.
+    // GraphQL also supports closed_at and calls load_list directly.
+    let collection = fixed.is_none() && q.graphql.matching_reviews.is_none();
+    if collection
+        && let Some(order) = q.order_by.as_deref()
+        && !matches!(
+            order,
+            "created_at"
+                | "label_priority"
+                | "milestone_due"
+                | "popularity"
+                | "priority"
+                | "title"
+                | "updated_at"
+                | "merged_at"
+        )
+    {
+        return Ok(super::parameter_error("order_by does not have a valid value").into_response());
+    }
     let simple = match q.view.as_deref() {
-        _ if fixed.is_some() || q.graphql.matching_reviews.is_some() => false,
+        _ if !collection => false,
         None => false,
         Some("simple") => true,
         Some(_) => {
