@@ -173,8 +173,24 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
         json!([])
     );
     api(&base, &revoke, &member, "DELETE", None, 403);
+    let check_embedded = |base: &str| {
+        let detail = get(base, &member, &tools, 200);
+        assert_eq!(detail["id"], child["id"]);
+        assert_eq!(detail.get("projects"), Some(&json!([])));
+        let rows = detail["shared_projects"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], project["id"]);
+        assert_eq!(rows[0]["namespace"]["id"], project["namespace"]["id"]);
+        assert_eq!(
+            rows[0]["path_with_namespace"],
+            project["path_with_namespace"]
+        );
+        assert!(rows[0].get("permissions").is_none());
+    };
+    check_embedded(&base);
     drop(app);
     let (_app, base) = serve(db.forge(), root.path());
+    check_embedded(&base);
     assert_eq!(get(&base, &member, &branch, 200)["can_push"], false);
     api(
         &base,
@@ -189,6 +205,10 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
     api(&base, &revoke, &owner, "DELETE", None, 404);
     get(&base, &member, &path, 404);
     assert_eq!(get(&base, &member, &shared, 200), json!([]));
+    assert_eq!(
+        get(&base, &member, &tools, 200).get("shared_projects"),
+        Some(&json!([]))
+    );
     api(&base, &share, &owner, "POST", Some(input), 201);
     api(
         &base,
@@ -220,6 +240,10 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
     ]));
     get(&base, &member, &path, 404);
     get(&base, &owner, &effective, 404);
+    assert_eq!(
+        get(&base, &owner, &tools, 200).get("shared_projects"),
+        Some(&json!([]))
+    );
     assert_eq!(
         get(&base, &owner, &path, 200)["shared_with_groups"],
         json!([])
