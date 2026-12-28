@@ -31,7 +31,7 @@ def sampled_services(side):
             "total": {key: sum(row[key] for row in services.values()) for key in c.COUNTERS}}
 
 
-def fixture(*, max_connections=40):
+def fixture(*, max_connections=40, run_id="e7aa123456"):
     limits = {"cpu_max": "400000 100000", "memory_max": "8589934592", "cpus": "0-3", "shared": True}
     clients = dict.fromkeys(("git", "lfs", "node", "chromium", "playwright"), "fixture-1")
     clients.update(runner="19.6.0", registry="v4.43.0-gitlab", qa={"revision": c.CE, "mode": "upstream_qa",
@@ -40,7 +40,7 @@ def fixture(*, max_connections=40):
            "forge": {"revision": "b" * 40, "sha256": "c" * 64, "require_ce_assets": True},
            "ce": {"revision": c.CE, "image": c.IMAGE, "version": "19.6.2"}}
     env["profile"]["ui_clients"] = {"affinity": "inherited", "nice_adjustment": 0}
-    candidate = {"run_id": "e7aa123456", "revision": "b" * 40, "binary_sha256": "c" * 64}
+    candidate = {"run_id": run_id, "revision": "b" * 40, "binary_sha256": "c" * 64}
     report = {"run_id": candidate["run_id"], "environment": env, "error": "", "passed": False,
               "transfer_modes": dict.fromkeys(c.DIRECTIONS, "converted"),
               "recovery": {"interval": {"fence_to_reads_ms": 1000, "fence_to_writes_ms": 1200},
@@ -60,7 +60,13 @@ def fixture(*, max_connections=40):
         record["acknowledgments"][name] = {key: ["f" * 64] for key in ("accepted", "recovered", "rolled_back")}
     for label in "AB":
         report["budgets"][label] = {"passed": True, "misses": []}
-        data = report["rounds"][label] = {"warm": {}, "load": {}, "resources": {}}
+        data = report["rounds"][label] = {"warm": {}, "load": {}, "resources": {}, "state": {}}
+        seed = f"{run_id}-lfs" + ("-b" if label == "B" else "")
+        payload = hashlib.shake_256((seed + "\n").encode()).digest(65536)
+        for side in c.SIDES:
+            lfs = {"passed": True, "statuses": [200, 200], "commit": label.lower() * 40,
+                   "content_sha256": hashlib.sha256(payload).hexdigest()}
+            data["state"][side] = {"supplemental": {"lfs": lfs}}
         for window in c.WINDOWS:
             observation = record["rounds"][label][window]
             observation["limits"] = {side: limits.copy() for side in c.SIDES}
@@ -105,6 +111,7 @@ def client_input(report):
     source = ci_input(report)
     for label in "AB":
         source["rounds"][label]["resources"] = report["rounds"][label]["resources"]
+        source["rounds"][label]["state"] = report["rounds"][label]["state"]
     for label, side, stage in product("AB", c.SIDES, ("warm", "load")):
         rows = source["rounds"][label]["raw"][side][stage]
         count = 2 if stage == "warm" else 100
@@ -321,6 +328,28 @@ class Capacity(unittest.TestCase):
         self.report["exchange"]["forge_to_ce"]["direct"]["source_sha256"] = manifests["ce_to_forge"]
         with self.assertRaisesRegex(ValueError, "same SQL dump"):
             self.evaluate()
+
+    def test_lfs_replay_requires_the_new_profile_payload_on_both_sides(self):
+        # Match lfs.sh, including the newline from Bash's here-string.
+        size = c.PROFILE["fixture"]["lfs_new_bytes_per_round"]
+        seeds = [f"{self.report['run_id']}-lfs{suffix}\n".encode() for suffix in ("", "-b")]
+        self.assertEqual(self.evaluate()["status"], "within_profile")
+        for seed, count in ((seeds[0], size), (seeds[1], size - 1)):
+            wrong = hashlib.sha256(hashlib.shake_256(seed).digest(count)).hexdigest()
+            for side in c.SIDES:
+                self.report["rounds"]["B"]["state"][side]["supplemental"]["lfs"]["content_sha256"] = wrong
+            with self.subTest(seed=seed, count=count), self.assertRaises(ValueError):
+                self.evaluate()
+
+    def test_valid_replay_cannot_replace_missing_or_wrong_lfs_evidence(self):
+        data = json.loads(json.dumps(client_input(self.report)))
+        for label, side in product("AB", c.SIDES):
+            for source in (data, self.report):
+                row = source["rounds"][label]["state"][side]["supplemental"]["lfs"]
+                for change in ({}, row | {"passed": False}, row | {"content_sha256": "0" * 64}):
+                    with self.subTest(label=label, side=side, raw=source is data, change=change), \
+                            patch.dict(row, change, clear=True), self.assertRaisesRegex(ValueError, "LFS"):
+                        c.assess_input(data, self.report, self.record, "e" * 64)
 
     def test_each_generic_package_has_the_profile_payload(self):
         data = client_input(self.report)

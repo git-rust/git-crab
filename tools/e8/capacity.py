@@ -478,6 +478,20 @@ def recovery(report, record, misses):
     return timing
 
 
+def check_lfs(data, run_id, label):
+    # lfs.sh feeds OpenSSL a Bash here-string, including its trailing newline.
+    seed = f"{run_id}-lfs{'-b' if label == 'B' else ''}\n".encode()
+    payload = hashlib.shake_256(seed).digest(PROFILE["fixture"]["lfs_new_bytes_per_round"])
+    expected = hashlib.sha256(payload).hexdigest()
+    for side in SIDES:
+        try:
+            receipt = data["state"][side]["supplemental"]["lfs"]
+            require(receipt["passed"] is True and receipt["content_sha256"] == expected,
+                    f"{label}.{side} wrong LFS payload")
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"{label}.{side} missing LFS evidence") from error
+
+
 def round_skipped(budget):
     # E8 omits the flag for measured rounds.
     skipped = budget.get("skipped", False)
@@ -498,6 +512,7 @@ def assess(report, record, source_sha, *, direct=False, registry_ms=None):
             require(data and not round_skipped(budget), "missing round")
             if budget["passed"] is not True or budget["misses"] != []:
                 misses.add(f"{label}.e8_budget")
+            check_lfs(data, report["run_id"], label)
             measured.extend(operations(data, label, misses))
             # E7 waits for both sides after each family. API active_ms is
             # the wall time of the entire group at one concurrency level.
@@ -579,6 +594,7 @@ def assess_input(source_data, report, record, source_sha, *, direct=False):
     check_queues(source_data, report)
     registry_ms = check_registry(source_data)
     for label in "AB":
+        check_lfs(source_data["rounds"][label], report["run_id"], label)
         for window in WINDOWS:
             raw = source_data["rounds"][label]["resources"][window]
             measured = report["rounds"][label]["resources"][window]
