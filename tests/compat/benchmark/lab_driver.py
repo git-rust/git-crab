@@ -268,8 +268,14 @@ def execute(args, scratch):
 
 
 def validate(args):
+    if args.timeout < 1:
+        raise ValueError("invalid input")
+    validate_inputs(args)
+
+
+def validate_inputs(args):
     if (not re.fullmatch("[0-9a-f]{40}", args.candidate)
-            or not re.fullmatch("[0-9a-f]{64}", args.binary_sha256) or args.timeout < 1):
+            or not re.fullmatch("[0-9a-f]{64}", args.binary_sha256)):
         raise ValueError("invalid input")
     if (os.getenv("DOCKER_HOST", LOCAL) != LOCAL or any(os.getenv(v) for v in
             ("BASE_URL", "DATABASE_URL", "DOCKER_CONTEXT", "FORGE_REPOS", "SWAP_LAB_JOURNAL"))):
