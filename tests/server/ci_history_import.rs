@@ -626,6 +626,16 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let schedule_id = schedule_report["schedules"][0]["schedule_id"]
         .as_i64()
         .unwrap();
+    // The importer sets next_run_at in the future. Move the disabled schedule
+    // past its deadline so an idle worker cannot pass just by being early.
+    let overdue = format!(
+        "UPDATE ci_pipeline_schedules SET next_run_at='2000-01-01T00:00:00Z'
+         WHERE id={schedule_id} AND NOT active RETURNING id"
+    );
+    assert_eq!(
+        checked(Command::new("psql").args(["-XqAt", "-d", db.dsn.as_str(), "-c", &overdue])),
+        format!("{schedule_id}\n").as_bytes()
+    );
     // A successful build without an archived trace needs evidence of
     // pending log bytes. Never synthesize an empty trace or attach another job.
     let bad_trace = |run: &Value, reason: &str| {
@@ -1361,6 +1371,10 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             .arg("--variables-snapshot")
             .arg(variable_file.path()),
     );
+    // Observe the scheduler separately from the accounts exercising project permissions.
+    let operator = credentials(&db, "operator");
+    checked(db.forge().args(["grant-instance-admin", "operator"]));
+    let operator_auth = header(&operator);
     let observe = |base: &str, database: &Postgres| {
         let retention = "SELECT p.keep_latest_artifact,forge_ci_artifacts_released(p.id),
             a.expires_at='2099-01-02T03:04:15Z'::timestamptz
@@ -1385,7 +1399,26 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         assert!(json_get(base, &historical, &owner) == variables);
         assert_eq!(request(base, &historical, &["-H", &reporter_auth]).0, 403);
         assert_eq!(request(base, &historical, &["-H", &outsider]).0, 404);
-        assert!(json_get(base, &schedule_api, &owner)["active"] == false);
+        wait_for(15, "a completed schedule worker cycle", || {
+            let (code, body) =
+                request(base, "/api/v4/admin/worker_status", &["-H", &operator_auth]);
+            // Worker sampling has a separate, bounded timeout.
+            if code == 503 {
+                return None;
+            }
+            assert_eq!(code, 200);
+            let status: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(status["phase"], "serving");
+            assert_eq!(status["workers_paused"], false);
+            let queue = &status["queues"]["schedule"];
+            assert_eq!(queue["depth"], 0);
+            queue["last_success_unix_seconds"]
+                .as_i64()
+                .filter(|t| *t > 0)
+        });
+        let schedule = json_get(base, &schedule_api, &owner);
+        assert_eq!(schedule["active"], false);
+        assert_eq!(schedule["next_run_at"], "2000-01-01T00:00:00.000Z");
         let run = json_get(base, &path, &reporter_auth);
         assert_eq!(run["iid"], 41);
         assert_eq!(run["tag"], true);
@@ -1417,8 +1450,19 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             assert_eq!(download(base, &url, &reporter_auth, 200), bytes);
             download(base, &url, &outsider, 404);
         }
-        for url in [format!("{project}/jobs/91/retry"), format!("{path}/retry")] {
-            assert_eq!(request(base, &url, &["-H", &owner, "-X", "POST"]).0, 403);
+        for url in [
+            format!("{project}/jobs/91/retry"),
+            format!("{path}/retry"),
+            format!("{project}/pipelines/{scheduled_id}/retry"),
+            format!("{project}/jobs/{scheduled_job}/retry"),
+            format!("{project}/jobs/{scheduled_job}/play"),
+        ] {
+            let (status, body) = request(base, &url, &["-H", &owner, "-X", "POST"]);
+            assert_eq!(status, 403, "{url}");
+            assert!(
+                body.contains("Imported CI history cannot be executed"),
+                "{url}"
+            );
         }
     };
     let idle = |db: &Postgres| {
@@ -1429,12 +1473,16 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             (SELECT count(*) FROM pipeline_webhook_deliveries),
             (SELECT count(*) FROM integration_deliveries),
             (SELECT count(*) FROM system_webhook_deliveries),
-            (SELECT count(*) FROM delivery_effects)
+            (SELECT count(*) FROM delivery_effects),
+            (SELECT count(*) FROM project_webhook_events),
+            (SELECT count(*) FROM system_webhook_events),
+            (SELECT count(*) FROM integration_hook_logs),
+            (SELECT count(*) FROM ci_pipeline_schedule_plays)
             FROM ci_pipelines p JOIN projects r ON r.id=p.project_id
             LEFT JOIN ci_jobs j ON j.pipeline_id=p.id WHERE r.api_id=93";
         assert_eq!(
             checked(Command::new("psql").args(["-XAt", "-d", db.dsn.as_str(), "-c", statement])),
-            b"5|5|t|0|0|0|0\n"
+            b"5|5|t|0|0|0|0|0|0|0|0\n"
         );
     };
     idle(&db);
@@ -1471,6 +1519,8 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     assert!(json_get(&base, &history, &owner) == variables);
     assert_eq!(request(&base, &history, &["-H", &reporter_auth]).0, 403);
     assert_eq!(request(&base, &history, &["-H", &outsider]).0, 404);
+    // Deleting the hook also deletes its delivery history.
+    idle(&restored);
     let hook = format!("{project}/hooks/{hook_id}");
     assert_eq!(
         request(&base, &hook, &["-H", &owner, "-X", "DELETE"]).0,
