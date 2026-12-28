@@ -35,6 +35,43 @@ fn read(api: Api<'_>, path: &str, status: u16) -> (String, String) {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_issue_references_use_the_requested_namespace() {
+    fixture(|api, outsider, parent, project| {
+        api.post(&format!("{project}/issues"), json!({"title":"Other"}));
+        let child = api.post(
+            "/api/v4/groups",
+            json!({"name":"Delivery","path":"delivery","parent_id":api.get(parent)["id"],"visibility":"private"}),
+        );
+        let nested = api.post(
+            "/api/v4/projects",
+            json!({"name":"parcel","namespace_id":child["id"],"visibility":"private"}),
+        );
+        let issues = format!("/api/v4/projects/{}/issues", nested["id"]);
+        let issue = api.post(&issues, json!({"title":"Shipment"}));
+        let short = format!("#{}", issue["iid"]);
+        let full = format!("almanac/delivery/parcel{short}");
+        let direct = format!("/api/v4/groups/{}", child["id"]);
+        for (group, relative) in [
+            (direct.as_str(), format!("parcel{short}")),
+            (parent, full.clone()),
+        ] {
+            let path = format!("{group}/issues?search=Shipment&per_page=1");
+            outsider.expect("GET", &path, None, 404);
+            let rows = api.get(&path);
+            assert_eq!(rows[0]["id"], issue["id"]);
+            assert_eq!(
+                rows[0]["references"],
+                json!({"short":short, "relative":relative, "full":full}),
+                "{path}"
+            );
+        }
+        let item = api.get(&format!("{issues}/{}", issue["iid"]));
+        assert_eq!(item["references"]["relative"], short);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn work_item_links_follow_the_cursor_in_both_directions() {
     fixture(|api, outsider, group, project| {
         for title in ["Zebra", "Amber", "North"] {
