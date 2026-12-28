@@ -56,6 +56,8 @@ compat.cancel_jobs	tests/compat/cancel_jobs.py	manual	1	cancel-jobs	runner	local
 compat.benchmark.ingest	tests/compat/benchmark/ingest.py	manual	1	benchmark-evidence	files	python	-	--scope <lock-directory> --run <run.json> --profile <profile.json> --out <new-directory> <shard.json>
 compat.benchmark.ledger	tests/compat/benchmark/ledger.py	manual	1	benchmark-evidence	files	python	-	<bundle> --receipt <sha256>
 compat.benchmark.publication	tests/compat/benchmark/publication.py	manual	1	benchmark-publication	files	python	-	--help
+compat.benchmark.retention	tests/compat/benchmark/retention.py	manual	1	benchmark-publication	files	python	-	--help
+compat.benchmark.test_retention	tests/compat/benchmark/test_retention.py	pr	9	benchmark-publication	fixture	python	-	-
 compat.benchmark.serial_report	tests/compat/benchmark/serial_report.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.report_history	tests/compat/benchmark/report_history.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.test_publication	tests/compat/benchmark/test_publication.py	pr	16	benchmark-publication	fixture	python	-	-
