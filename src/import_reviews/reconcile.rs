@@ -56,6 +56,7 @@ struct Row {
     /// Path of the fork that holds the source branch.
     fork: Option<String>,
     description: Option<String>,
+    description_is_null: Option<bool>,
     author: Option<String>,
     source_branch: Option<String>,
     target_branch: Option<String>,
@@ -86,6 +87,7 @@ impl Row {
             && self.imported_state.as_ref() == review.archive.as_ref().map(|archive| &archive.state)
             && self.squash == Some(review.squash.unwrap_or(review.archived_squash))
             && self.description.as_ref() == Some(&review.description)
+            && self.description_is_null == Some(review.description_is_null)
             && self.author.as_ref() == Some(&review.author.username)
             && self.source_branch.as_ref() == Some(&review.source_branch)
             && self.target_branch.as_ref() == Some(&review.target_branch)
@@ -160,16 +162,20 @@ pub(crate) async fn reconcile(
     let mut votes = votes(db, target, project).await?;
     for ((id, mut review), title) in batch.rows.into_iter().zip(titles) {
         let row = rows.remove(&id);
-        let digest = fingerprint(&review)?;
+        let digest = review.receipt_fingerprint()?;
         let fork = review
             .source_project
             .and_then(|id| projects.and_then(|projects| projects.path(id)));
-        let receipt = row.as_ref().map(|row| Receipt {
-            source_matches: row.fingerprint == digest,
-            live: row
-                .target()
-                .map(|target| (target, row.matches(&review, &title, fork))),
-        });
+        let receipt = if let Some(row) = &row {
+            Some(Receipt {
+                source_matches: review.matches_receipt(&row.fingerprint, &digest)?,
+                live: row
+                    .target()
+                    .map(|target| (target, row.matches(&review, &title, fork))),
+            })
+        } else {
+            None
+        };
         // The content check consumes each snapshot. Keep the source IDs for
         // an independent inventory even if the first import has not run yet.
         let version_ids = input.version_inventory.then(|| versions.version_ids(id));
@@ -328,7 +334,7 @@ async fn reviews(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BT
                 (SELECT p.owner||'/'||p.name FROM review_sources s
                  JOIN projects p ON p.id=s.source_project_id
                  WHERE s.review_id=r.id AND NOT s.detached) AS fork,
-                r.description,r.author,r.source_branch,r.target_branch,r.created_at,r.updated_at,
+                r.description,r.description_is_null,r.author,r.source_branch,r.target_branch,r.created_at,r.updated_at,
                 r.milestone_id IS NOT NULL AS has_milestone,
                 ARRAY(SELECT x.source_label FROM review_labels l
                       LEFT JOIN gitlab_label_imports x ON x.label_id=l.label_id
