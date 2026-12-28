@@ -1095,14 +1095,17 @@ threads and all four notes under `not_imported`. No branch or tag
 retains the rewritten commits. The GitCrab import and restore counts
 exclude these histories.
 
-A separate third private project tests a supported case. CE creates
-`review-first` and `review-last` tags for the two commits while the
-source branch exists. After branch deletion the rehearsal fetches only
-`main` and those two tags into an empty repository. It checks all three
-commit IDs and runs `git fsck --strict --full` before creating the bundle.
+In a third private project the Developer pushes one commit, then replaces
+it with two commits in a single force-push. CE tags the two version tips
+as `review-first` and `review-last`. After branch deletion the rehearsal
+fetches only `main` and those tags into an empty repository. It verifies
+all three refs and runs `git fsck --strict --full` before creating the bundle.
 Before closing the MR, the reviewer approves the exact rewritten
 head. The check matches the SQL approval to the project, MR and final
 patch and compares the reviewer and timestamp with both CE readers.
+Before mapping users, the job checks the project ID, MR ID and IID,
+author and reviewer IDs, closure event ID, discussion ID and ordered
+note IDs against values captured independently from CE.
 After source cleanup a fresh GitCrab cluster imports the repository,
 closed MR, both versions, resolved discussion, historical approval and
 the manual closure event. Both readers compare the closing account,
@@ -1135,10 +1138,11 @@ versions, notes and approval again after replay, backup and restore,
 before any repairing write and after another replay. Both GitCrab
 approval endpoints must show the same reviewer and timestamp. Only the
 reviewer sees `user_has_approved: true`, and neither reader can approve
-the closed MR. Both readers compare each version's commit ID, title,
-author name and author and committer timestamps with the CE REST response
-kept separately from the import. They check the mapped account IDs of the
-MR author, note authors and resolver, and the original resolution time.
+the closed MR. Both readers compare each version's commits, newest first,
+with the separate CE REST capture. For every commit they check the ID,
+parent IDs, title, author name and both author and committer timestamps.
+They also check the mapped IDs of the MR author, note authors and
+resolver, and the original resolution time.
 On each server, both readers open the original discussion ID. The note
 list must match the two comments in the resolved thread, in order. Each
 direct GET must return the corresponding note using that server's note ID.
