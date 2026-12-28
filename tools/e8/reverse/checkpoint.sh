@@ -23,9 +23,11 @@ if [[ ${1:-} == restore ]]; then
     mv source.sha.new source.sha
 fi
 if [[ ${1:-} != restore ]]; then cmp source.sha.new source.sha >&2; fi
-[[ $(source_sql -c 'SHOW data_directory') == "$FBASE/db" ]]
+data_directory=$(source_sql -c 'SHOW data_directory')
+[[ $data_directory == "$FBASE/db" ]]
 schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
-[[ $(source_sql -c 'SELECT count(*) FROM _sqlx_migrations WHERE NOT success') == 0 ]]
+failed_migrations=$(source_sql -c 'SELECT count(*) FROM _sqlx_migrations WHERE NOT success')
+[[ $failed_migrations == 0 ]]
 git_id=$(source_sql -v name="$E7_LABEL-git" <<<"SELECT id FROM public.projects WHERE name=:'name'")
 [[ $git_id =~ ^[0-9a-f-]{36}$ ]]
 wiki_head=
