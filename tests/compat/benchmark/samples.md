@@ -100,8 +100,8 @@ the underlying transfer or approve a performance budget.
 
 Keep this diagnostic separate from `tools/e8/capacity-v1.json`. Additional
 drivers need explicit profiles for Git, OCI, artifacts, browser interaction,
-database, queue wait and job completion. The resource collector still needs
-process identity across restarts, whole-stack CPU, RSS, cgroup memory and
-peak, swap, OOM, I/O deltas with reset handling, database pressure and queue
-depth. Concurrent scheduling, cold starts, repeated matched runs, statistical
+database, queue wait and job completion. The [periodic stack meter](stack_trace.md)
+checks fixed process trees, cgroup, network and database observations. Binding
+it to paired workloads and handling dynamic service membership remain open.
+Concurrent scheduling, cold starts, repeated matched runs, statistical
 uncertainty and per-operation acceptance budgets require separate validation.

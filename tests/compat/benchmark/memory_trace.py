@@ -54,14 +54,18 @@ def identity(process):
 
 
 def read_child(process, expected, token):
+    return read_process(lambda: identity(process), expected, token)
+
+
+def read_process(inspect, expected, token):
     start_ns = time.perf_counter_ns()
-    before, initial_ticks = identity(process)
+    before, initial_ticks = inspect()
     require(before == expected, "process changed before sample")
     directory, _ = before
     mem = counters((directory / "smaps_rollup").read_bytes(),
                    (b"Pss", b"Rss", b"Swap", b"SwapPss"), (b"kB",))
     disk = counters((directory / "io").read_bytes(), (b"read_bytes", b"write_bytes"))
-    after, ticks = identity(process)
+    after, ticks = inspect()
     require(after == before and ticks >= initial_ticks, "process changed during sample")
     return dict(member=token, start_ns=start_ns, end_ns=time.perf_counter_ns(),
                 **dict(zip(MEMORY, (n * 1024 for n in mem))), **dict(zip(COUNTERS, (ticks, *disk))))
@@ -106,6 +110,11 @@ def summarize(raw, *, roles, max_gap_ns):
     require(raw["profile"] == PROFILE and raw["clock"] == "perf_counter_ns"
             and samples.natural(hz) and hz > 0, "invalid clock or profile")
     require(isinstance(frames, list) and len(frames) == SLOTS, "incomplete series")
+    return process_summary(frames, roles, hz, max_gap_ns)
+
+
+def process_summary(frames, roles, hz, max_gap_ns):
+    """Callers check their profile, tick rate, required slots and roles before sharing this reducer."""
     timeline = {role: [] for role in roles}
     sums, starts, spans = [], [], []
     previous_end = 0
@@ -131,7 +140,7 @@ def summarize(raw, *, roles, max_gap_ns):
             timeline[role].append(row)
         require(len({r["member"] for r in members.values()}) == len(roles), "duplicate member")
         sums.append({k: sum(row[k] for row in members.values()) for k in MEMORY + COUNTERS})
-        starts.append(members["app"]["start_ns"])
+        starts.append(members[roles[0]]["start_ns"])
         spans.append(previous_end - starts[-1])
     gap = max(b - a for a, b in zip(starts, starts[1:]))
     require(max(gap, *spans) <= max_gap_ns, "sampling gap exceeds plan")

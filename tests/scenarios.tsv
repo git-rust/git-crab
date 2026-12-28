@@ -278,6 +278,9 @@ compat.benchmark.test_oracle	tests/compat/benchmark/test_oracle.py	pr	13	benchma
 compat.benchmark.test_samples	tests/compat/benchmark/test_samples.py	pr	13	benchmark-samples	fixture	python	-	-
 compat.benchmark.memory_trace	tests/compat/benchmark/memory_trace.py	manual	1	benchmark-samples	temp	local,git,python	-	--out <new-file>
 compat.benchmark.test_memory_trace	tests/compat/benchmark/test_memory_trace.py	pr	13	benchmark-samples	fixture	python	-	-
+compat.benchmark.stack_linux	tests/compat/benchmark/stack_linux.py	helper	0	benchmark-samples	fixture	python	compat.benchmark.stack_trace	-
+compat.benchmark.stack_trace	tests/compat/benchmark/stack_trace.py	manual	1	benchmark-samples	temp	local,git,python	-	--out <new-file>
+compat.benchmark.test_stack_trace	tests/compat/benchmark/test_stack_trace.py	pr	15	benchmark-samples	fixture	python	-	-
 compat.benchmark.samples_local	tests/compat/benchmark/samples_local.py	manual	1	benchmark-samples	temp	local,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --out <new-file>
 compat.benchmark.test_samples_local	tests/compat/benchmark/test_samples_local.py	pr	8	benchmark-samples	fixture	python	-	-
 compat.benchmark.serial_inputs	tests/compat/benchmark/serial_inputs.py	manual	1	benchmark-budgets	files	python	-	--baseline <before> <receipt> <source> <binary> --candidate <after> <receipt> <source> <binary> --out <new-file>
