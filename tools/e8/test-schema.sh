@@ -87,8 +87,10 @@ PY
 fi
 DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
 # Test the real embedded SQLx history before simulating earlier prefixes.
-[[ $(source_sql -c 'SELECT max(version) FROM _sqlx_migrations') == 384 ]]
-[[ $(check_sqlx_history migrations 384) == 333 ]]
+current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
+[[ $current_version == 384 ]]
+current_count=$(check_sqlx_history migrations "$current_version")
+[[ $current_count == 333 ]]
 if check_schema migrations 384 2>"$root/error"; then exit 1; fi
 grep -q 'Unsupported SQLx migration 384' "$root/error"
 
@@ -140,7 +142,7 @@ SQL
     source_inventory >"$root/fetch.counts"
     pg_dump --no-owner --no-acl -d fetch_source | source_sql -d fetch_copy >/dev/null
     export PGDATABASE=fetch_copy
-    [[ $(check_sqlx_history migrations 383) == 332 ]]
+    [[ $(check_sqlx_history migrations "$current_version") == "$current_count" ]]
     source_inventory | cmp - "$root/fetch.counts"
     snapshot -c "$readback" | cmp - "$root/fetches"
 
