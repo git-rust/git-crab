@@ -182,6 +182,13 @@ impl Namespace {
         }
     }
 
+    async fn path(&self) -> &str {
+        match self {
+            Self::Project(project) => &project.name,
+            Self::Group(group) | Self::Personal(group) => &group.path,
+        }
+    }
+
     async fn full_path(&self) -> String {
         match self {
             Self::Project(project) => format!("{}/{}", project.owner, project.name),

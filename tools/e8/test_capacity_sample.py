@@ -99,7 +99,8 @@ class Sampling(unittest.TestCase):
         for change in ({'active': -1}, {'active': 0}, {'active': 1, 'blocked': 1},
                        {'active': 2, 'blocked': 3}, {'blocked': -1}, {'temp_bytes': 39999}, {'deadlocks': 4},
                        {'max_connections': 12}, {'active': 5}, {'epoch': [10, 'start', 'reset']},
-                       {'epoch': [10, 'restarted', None]}, {'epoch': []}, {'active': None}):
+                       {'epoch': [10, 'restarted', None]}, {'epoch': [10.0, 'start', None]},
+                       {'epoch': []}, {'active': None}):
             window = sample.Window(self.budget)
             window.observe(0, lambda: self.cg, dict.fromkeys(c.SIDES, session))
             with self.assertRaises(ValueError):
@@ -314,6 +315,75 @@ ssh() { [[ $* == "-V" ]] && echo 'OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1' >&2; }
         final.write_text(json.dumps(self.report))
         return self.record | {key: c.template()[key] for key in ('candidate', 'input_sha256', 'rounds')}
 
+    def test_collection_matches_e7_counter_types_independently_of_key_order(self):
+        manual = self.write_windows()
+        results = self.root / 'b/results'
+        source = results / 'forge-load.json'
+        sidecar = results / 'capacity-load.json'
+        window = json.loads(sidecar.read_bytes())
+        row = json.loads(source.read_bytes())
+
+        # Keep the sidecar digest valid while changing a nested value in the E7 file alone.
+        def replace_offset(value):
+            row['periodic_offsets_ms'][0] = value
+            raw = json.dumps(row, sort_keys=True, indent=2).encode()
+            source.write_bytes(raw)
+            window['e7_sha256']['forge'] = hashlib.sha256(raw).hexdigest()
+            sidecar.write_text(json.dumps(window))
+
+        expected = sample.collect(self.root, manual)
+        replace_offset(0)
+        self.assertEqual(sample.collect(self.root, manual), expected)
+        for value in (False, 0.0):
+            replace_offset(value)
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'mismatched E7 resource samples'):
+                sample.collect(self.root, manual)
+
+    def test_collection_requires_a_blank_observer_flag(self):
+        manual = self.write_windows()
+        for value in (0, 0.0):
+            manual['rounds']['B']['load']['database_includes_observer'] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'overwrite'):
+                sample.collect(self.root, manual)
+
+    def test_automated_signals_require_a_possible_sample_time(self):
+        obs = self.record['rounds']['B']['load']
+        obs['cgroup']['cpu_throttled'] = 1
+        obs['database']['ce']['peak_active'] = obs['database']['ce']['max_connections']
+        # The baseline can see a full database. Cgroup deltas need a second sample.
+        baseline = {'ce.db_full': 0, 'cpu_throttled': 1000}
+        obs['first_ms'] = baseline
+        record = sample.collect(self.root, self.write_windows())
+        sha = record['input_sha256']
+        self.assertEqual(c.assess(self.report, record, sha)['status'], 'within_profile')
+        for signal, offset in (('cpu_throttled', 0), ('cpu_throttled', 999), ('ce.db_full', 1)):
+            times = baseline | {signal: offset}
+            obs['first_ms'] = times
+            with self.subTest(signal=signal, offset=offset, step='collect'), self.assertRaises(ValueError):
+                sample.collect(self.root, self.write_windows())
+            record['rounds']['B']['load']['first_ms'] = times
+            record['windows_sha256'] = c.windows_digest(sha, record['rounds'])
+            with self.subTest(signal=signal, offset=offset, step='assess'), self.assertRaises(ValueError):
+                c.assess(self.report, record, sha)
+
+    def test_only_labeled_windows_require_integer_saturation_offsets(self):
+        obs = self.record['rounds']['B']['load']
+        obs['cgroup']['cpu_throttled'] = 1
+        obs['first_ms'] = {'cpu_throttled': 1000}
+        record = sample.collect(self.root, self.write_windows())
+        sha = record['input_sha256']
+        self.assertEqual(c.assess(self.report, record, sha)['first_saturation']['offset_ms'], 1000)
+        for offset in (1000.0, 1000.5):
+            obs['first_ms']['cpu_throttled'] = offset
+            manual = c.assess(self.report, self.record, self.record['input_sha256'])
+            self.assertEqual(manual['first_saturation']['offset_ms'], offset)
+            with self.subTest(offset=offset, step='collect'), self.assertRaisesRegex(ValueError, 'invalid counter'):
+                sample.collect(self.root, self.write_windows())
+            record['rounds']['B']['load']['first_ms']['cpu_throttled'] = offset
+            record['windows_sha256'] = c.windows_digest(sha, record['rounds'])
+            with self.subTest(offset=offset, step='assess'), self.assertRaisesRegex(ValueError, 'invalid counter'):
+                c.assess(self.report, record, sha)
+
     def test_collection_rejects_reassigned_browser_cpus(self):
         clients = {'affinity': 'per_client', 'cpus': [0, 1], 'nice_adjustment': 10}
         self.report['environment']['profile']['ui_clients'] = clients
@@ -362,7 +432,7 @@ ssh() { [[ $* == "-V" ]] && echo 'OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1' >&2; }
 
     def test_same_window_from_a_different_run_cannot_hide_an_oom(self):
         clean = sample.collect(self.root, self.write_windows())
-        self.report['run_id'] = 'e7bb123456'
+        self.report, self.record = fixture(max_connections=session()['max_connections'], run_id='e7bb123456')
         self.record['rounds']['B']['load']['cgroup']['oom_kill'] = 1
         record = sample.collect(self.root, self.write_windows())
         sha = record['input_sha256']

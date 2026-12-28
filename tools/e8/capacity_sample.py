@@ -35,6 +35,11 @@ def read_json(raw):
     return json.loads(raw, object_pairs_hook=c.unique)
 
 
+def sample_json(row):
+    # Keep integer identifiers and counters distinct from floats and booleans.
+    return json.dumps(row, sort_keys=True, allow_nan=False)
+
+
 def limits(lines):
     cpu, memory, cpus = lines
     c.require(re.fullmatch(r'(?:[1-9]\d*|max) [1-9]\d*', cpu)
@@ -107,7 +112,7 @@ class Window:
             blocked = c.number(sample['blocked'], integer=True)
             # The read-only observer is active and cannot be waiting for another client here.
             c.require(blocked < active <= maximum and previous['max_connections'] == maximum
-                      and previous['epoch'] == epoch, 'database changed')
+                      and sample_json(previous['epoch']) == sample_json(epoch), 'database changed')
             for key in ('temp_bytes', 'deadlocks'):
                 delta = c.number(sample[key], integer=True) - previous[key]
                 c.require(delta >= 0, 'database counter reset')
@@ -295,7 +300,7 @@ def collect(lab, record):
     blank = c.template()
     c.require('windows_sha256' not in record, 'refusing to overwrite existing measurements')
     for key in ('rounds', 'input_sha256', 'candidate'):
-        c.require(record[key] == blank[key], 'refusing to overwrite existing measurements')
+        c.require(sample_json(record[key]) == sample_json(blank[key]), 'refusing to overwrite existing measurements')
     for label in 'AB':
         results = lab / label.lower() / 'results'
         for name in c.WINDOWS:
@@ -312,7 +317,7 @@ def collect(lab, record):
             for side in c.SIDES:
                 source = (results / f'{side}-{name}.json').read_bytes()
                 c.require(hashlib.sha256(source).hexdigest() == item['e7_sha256'][side]
-                          and read_json(source) == pair[side],
+                          and sample_json(read_json(source)) == sample_json(pair[side]),
                           'mismatched E7 resource samples')
             # finish_window renames all three files only after the workload succeeds.
             for prefix in ('capacity', *c.SIDES):

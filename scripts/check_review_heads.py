@@ -103,6 +103,14 @@ def unreachable(repo, checks):
     return [check for check in checks if check["sha"].encode() in missing]
 
 
+def version_reachability(total, missing):
+    # Version IDs are unique within the checked project. A SHA can recur across versions.
+    starts = {item["version_id"] for item in missing if item["field"] == "start_commit_sha"}
+    heads = {item["version_id"] for item in missing if item["field"] == "head_commit_sha"}
+    return dict(both_reachable=total - len(starts | heads), missing_start_only=len(starts - heads),
+                missing_head_only=len(heads - starts), missing_both=len(starts & heads))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, type=int, help="Numeric target project ID on CE")
@@ -121,6 +129,7 @@ def main():
         blocked = {item["merge_request_id"] for group in (missing, forks) for item in group}
         counts = dict(reviews=len(reviews), versions=inventory["records"], unreachable=len(missing), forks=len(forks))
         report = dict(target_project_id=args.project, inventory=inventory, counts=counts, unreachable=missing,
+                      version_reachability=version_reachability(inventory["records"], missing),
                       unsupported_fork_inline_history=forks, blocked_history=[reviews[key] for key in sorted(blocked)])
         with open(args.report, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
             json.dump(report, out, indent=2)

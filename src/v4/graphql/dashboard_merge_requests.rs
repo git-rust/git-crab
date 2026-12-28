@@ -25,7 +25,7 @@ use uuid::Uuid;
 pub(super) enum Scope {
     Authored(bool),
     Requested,
-    Search,
+    Search { include_archived: bool },
     Source(Uuid),
     Group { id: i64, include_subgroups: bool },
 }
@@ -108,7 +108,7 @@ impl Filters {
                 id,
                 include_subgroups: false,
             } => query.push(" AND p.namespace_id=").push_bind(id),
-            Scope::Search => &mut *query,
+            Scope::Search { .. } => &mut *query,
         };
         if let Some(search) = self
             .search
@@ -421,7 +421,16 @@ impl Filters {
              LEFT JOIN gitlab_review_history h ON h.review_id=r.id
              LEFT JOIN review_activity merged ON merged.review_id=r.id AND merged.action='accepted'
              WHERE forge_merge_requests_available(p.id,$1) AND forge_repository_code_readable(p.id,$1)
-               AND NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)");
+               AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)");
+        query.push(match scope {
+            Scope::Search {
+                include_archived: true,
+            } => "",
+            Scope::Search {
+                include_archived: false,
+            } => " AND NOT p.archived AND NOT forge_group_archived(p.namespace_id)",
+            _ => " AND NOT p.archived",
+        });
         self.append(&mut query, scope)?;
         let candidates = query
             .build_query_as::<Candidate>()

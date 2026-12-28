@@ -37,7 +37,7 @@ The [direct exchange baseline](../tests/compat/db_swap/compat_report.md) tested 
 | Clean CE fixture | 126 passed, 1 failed, 0 skipped | Investigate the failed reference assertion |
 | Clean GitCrab fixture | 124 passed, 3 failed, 0 skipped | Keep failing cases in the next run |
 | Paired clean observations | 89 matched, 38 differed | Passing side-specific checks can still hide differences |
-| Direct CE to GitCrab | Startup failed | The [schema guard](https://github.com/git-rust/git-crab/pull/256) prevents a write on refusal |
+| Direct CE to GitCrab | Startup failed after [creating `_sqlx_migrations` on the CE copy](../tests/compat/db_swap/compat_report.md#database-copies) | [#256](https://github.com/git-rust/git-crab/pull/256) later added a project ID check before SQLx runs |
 | Direct GitCrab to CE | Startup failed | CE could not load its settings |
 | After direct exchange | 0 of 118 planned replay cases ran per side | All replay results remain blocked |
 | Candidate conversion, rollback and downtime | Missing | No switchover decision can rely on these results |

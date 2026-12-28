@@ -253,17 +253,47 @@ pub(super) async fn read_page(
         .await
         .map_err(internal)?;
     let direction = if descending { "DESC" } else { "ASC" };
-    let ids: Vec<String> = sqlx::query_scalar(&format!(
-        "SELECT {key} {from}{filter} GROUP BY {key}
-         ORDER BY min(n.created_at) {direction}, min(n.id) {direction} LIMIT $3 OFFSET $4"
-    ))
-    .bind(ctx.project.id)
-    .bind(iid)
-    .bind(size)
-    .bind(offset)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(internal)?;
+    // A page can cut across a set of comments and state changes with the same
+    // timestamp. Keep the whole boundary group until we compare the source IDs.
+    // Restrict receipt lookups to the visible notes in this prefix.
+    let mixed = matches!(scope, ReadScope::All);
+    let (columns, window, source_note) = if mixed {
+        (
+            ", min(n.issue_id) AS issue_id, array_agg(n.id) FILTER (WHERE NOT n.system) AS note_ids",
+            format!("ORDER BY started {direction} FETCH FIRST ($5) ROWS WITH TIES"),
+            "ELSE (SELECT min(source_note) FROM (
+                SELECT min(r.source_note) AS source_note FROM gitlab_issue_note_imports r
+                JOIN gitlab_issue_imports i USING (target_project,source_project,source_issue)
+                WHERE r.target_project=$1 AND r.note_id=ANY(roots.note_ids) AND i.issue_id=roots.issue_id
+                GROUP BY r.note_id HAVING count(*)=1 AND min(r.source_note)>0
+            ) receipts)",
+        )
+    } else {
+        ("", String::new(), "")
+    };
+    // State events have negative synthetic IDs. Keep the local keys as
+    // deterministic fallbacks for equal, missing or ambiguous source IDs.
+    let sql = format!(
+        "SELECT discussion FROM (
+             SELECT {key} AS discussion, min(n.created_at) AS started, min(n.id) AS root_id{columns}
+             {from}{filter} GROUP BY {key}
+             {window}
+         ) roots
+         ORDER BY started {direction},
+             CASE WHEN root_id < 0 THEN
+                 (SELECT e.gitlab_source_id FROM issue_state_events e WHERE e.id = -root_id)
+             {source_note} END {direction},
+             (root_id >= 0) {direction}, abs(root_id) {direction} LIMIT $3 OFFSET $4"
+    );
+    let mut page = sqlx::query_scalar(&sql)
+        .bind(ctx.project.id)
+        .bind(iid)
+        .bind(size)
+        .bind(offset);
+    if mixed {
+        page = page.bind(offset.saturating_add(size));
+    }
+    let ids: Vec<String> = page.fetch_all(&mut *tx).await.map_err(internal)?;
     let groups = read_groups(&mut tx, ctx, iid, &ids, &from, scope).await?;
     tx.commit().await.map_err(internal)?;
     Ok((groups, total as u64))

@@ -22,13 +22,13 @@ stop_child() {
 edge() {
     target "$1"
     node tools/e7/edge.cjs "$1" >> "$E7_ROOT/edge.log" 2>&1 &
-    local pid=$!
+    local pid=$! status
     echo "$pid" > "$E7_ROOT/proxy.pid"
     for _ in {1..100}; do
         kill -0 "$pid" || return 1
         # Probe only the local TLS edge. Backends may still be offline.
-        if [[ $(curl -qs --noproxy '*' --cacert "$E7_CA" --max-time 1 -o /dev/null \
-                -H 'Host: edge.invalid' -w '%{http_code}' "$E7_BASE/") == 403 ]]; then return; fi
+        if status=$(curl -qs --noproxy '*' --cacert "$E7_CA" --max-time 1 -o /dev/null \
+                -H 'Host: edge.invalid' -w '%{http_code}' "$E7_BASE/") && [[ $status == 403 ]]; then return; fi
         sleep 0.1
     done
     return 1
