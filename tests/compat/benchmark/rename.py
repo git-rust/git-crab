@@ -9,9 +9,12 @@ import rename_data as d
 
 
 class Journey:
-    def __init__(self, client, ids):
+    def __init__(self, client, ids, *, with_lfs=False, fault="none"):
+        ledger.require(fault == "none" or (with_lfs and fault == "wrong-fork-lfs"), "bad control")
         self.client = client
         self.ids = ids
+        self.with_lfs = with_lfs
+        self.fault = fault
         self.rows = []
         self.prefix = "seed"
         self.tracked = {}
@@ -242,6 +245,48 @@ class Journey:
     def pinned(self, key, value):
         self.check(stable=d.positive(value) and self.tracked.setdefault(key, value) == value)
 
+    def snapshots(self, graph, path):
+        for key, project, repo in (("clone", "project", path), ("fork.clone", "fork", d.FORK)):
+            wrong = (
+                self.fault == "wrong-fork-lfs"
+                and self.prefix == "restart.verify"
+                and project == "fork"
+            )
+            options = dict(lfs_head=self.head, wrong_lfs=wrong) if self.with_lfs else {}
+            snapshot = graph[key] = self.client.clone(repo, **options)
+            self.record(key, "W03", "observed")
+            self.check(
+                snapshot=d.matches(
+                    snapshot,
+                    dict(head=self.head, content_sha256=ledger.digest(d.PROOF), pointer=True),
+                )
+            )
+            if not self.with_lfs:
+                continue
+            label = project + ".lfs.client"
+            fetch = snapshot.get("lfs")
+            if fetch is None:
+                self.record(label, "W03", "blocked")
+                continue
+            ledger.fields(fetch, ("repository", "fetch", "fsck", "size", "sha256"))
+            self.record(label, "W03", "observed")
+            self.rows[-1].update(fetch, head=snapshot["head"])
+            actual = fetch["repository"]
+            self.check(
+                fetch=d.matches(fetch, dict(fetch=0)),
+                fsck=d.matches(fetch, dict(fsck=0)),
+                bytes=d.matches(fetch, dict(size=len(d.BLOB), sha256=ledger.digest(d.BLOB))),
+                project=d.matches(
+                    graph[project],
+                    dict(
+                        id=self.copy if project == "fork" else self.pid,
+                        path_with_namespace=repo,
+                        http_url_to_repo=f"{self.client.base}/{repo}.git",
+                    ),
+                ),
+                repository=d.matches(graph[project], dict(path_with_namespace=actual)),
+            )
+
     def verify(self, prefix, index):
         self.prefix = prefix
         path = d.PATHS[index]
@@ -295,15 +340,7 @@ class Journey:
         )
         listing = self.one(self.api("forks", "W03", "forks", pid))
         self.check(copy=d.matches(listing, dict(id=self.copy, path_with_namespace=d.FORK)))
-        for key, repo in (("clone", path), ("fork.clone", d.FORK)):
-            graph[key] = self.client.clone(repo)
-            self.record(key, "W03", "observed")
-            self.check(
-                snapshot=d.matches(
-                    graph[key],
-                    dict(head=self.head, content_sha256=ledger.digest(d.PROOF), pointer=True),
-                )
-            )
+        self.snapshots(graph, path)
         self.lfs(path, "download")
         for key, name, domain in (("pipeline", "pipelines", "W07"), ("job", "jobs", "W07R")):
             item = graph[key] = self.one(self.api(name, domain, name, pid))

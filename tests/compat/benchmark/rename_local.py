@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 import ce_sources as ce
+import clients
 import ledger
 import pipelines_local as lab
 import rename as p
@@ -19,6 +20,30 @@ import rename_data as c
 import rest
 import rest_client as client
 import rest_local as local
+
+
+def lfs_control(rows):
+    """Require the complete schedule even if both processes missed the same probe."""
+    probes = [row for row in rows if row["selector"].endswith((".clone", ".lfs.client"))]
+    expected = [
+        f"{stage}.{label}"
+        for stage in ("before", "moved", "initial.verify", "restart.verify")
+        for label in ("clone", "project.lfs.client", "fork.clone", "fork.lfs.client")
+    ]
+    ledger.require([row["selector"] for row in probes] == expected, "incomplete LFS schedule")
+    ledger.require(
+        all(
+            row["role"] == "owner" and row["domain"] == "W03" and row["route"] is None
+            for row in probes
+        ),
+        "unbound LFS owner",
+    )
+    failures = [(row["selector"], row["differences"]) for row in probes if row["differences"]]
+    return (
+        all(row["status"] == "observed" for row in probes)
+        and failures == [("restart.verify.fork.lfs.client", ["repository"])]
+        and probes[-1]["repository"] == c.FINAL
+    )
 
 
 def register(repo, directory):
@@ -120,7 +145,12 @@ def run(output, binary):
                     if stage == "initial":
                         port = client.endpoint(origin)
                         previous = child.pid
-                        journey = p.Journey(transport.Client(origin, tokens, root), ids)
+                        journey = p.Journey(
+                            transport.Client(origin, tokens, root),
+                            ids,
+                            with_lfs=output["with_lfs"],
+                            fault=output["control"],
+                        )
                         output["steps"] = journey.rows
                         journey.seed()
                         journey.verify("before", 0)
@@ -137,6 +167,12 @@ def run(output, binary):
                         journey.client = transport.Client(origin, tokens, root)
                     journey.verify(stage + ".verify", 2)
                 ledger.require(child.poll() is not None, "child alive")
+    if output["with_lfs"]:
+        output["stage"] = "lfs_check"
+        detected = lfs_control(output["steps"])
+        if output["control"] == "wrong-fork-lfs":
+            output["lfs_control_matched"] = detected
+            ledger.require(detected, "requested LFS control was not isolated")
     output.update(
         stage="finished",
         summary=lab.summarize(output["steps"]),
@@ -157,7 +193,13 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("source-sha", "binary-sha256"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument(
+        "--lfs", action="store_true", help="fetch the source and fork objects with Git LFS"
+    )
+    parser.add_argument("--fault", choices=("none", "wrong-fork-lfs"), default="none")
     args = parser.parse_args()
+    if args.fault != "none" and not args.lfs:
+        parser.error("--fault wrong-fork-lfs requires --lfs")
     if (
         args.out.exists()
         or args.out.is_symlink()
@@ -174,6 +216,9 @@ def main():
         ce_version=ce.VERSION,
         paired=False,
         behavioral_passes=0,
+        component_votes=0,
+        with_lfs=args.lfs,
+        control=args.fault,
         blocked_legs=list(ledger.LEGS),
         stage="pins",
     )
@@ -195,6 +240,12 @@ def main():
             driver_dirty=bool(dirty),
         )
         output.update(register(args.ce_source, args.scope))
+        if args.lfs:
+            matrix = clients.compile_matrix(args.ce_source)
+            for name, version in matrix["clients"]["git.lfs"]["tools"].items():
+                tool = matrix["tools"][name]
+                ledger.require(tool and tool["version"] == version, "unapproved Git LFS client")
+            output.update(client=matrix["tools"]["git"], lfs_client=matrix["tools"]["git-lfs"])
         run(output, binary)
     except Exception as exc:
         output["fault"] = type(exc).__name__
