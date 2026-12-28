@@ -229,6 +229,42 @@ fn invite(base: &str, owner: &NamedTempFile, scope: &str, target: i64) {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn shared_runner_setting_is_only_in_full_group_responses() {
+    const FIELD: &str = "shared_runners_setting";
+    with_shares(|base, owner, _, source, target, project| {
+        let get = |path: &str| api(base, &format!("/api/v4/{path}"), owner, "GET", None, 200);
+        let summary = |row: &Value, id: i64| {
+            assert_eq!(row["id"], id);
+            assert!(row.get(FIELD).is_none());
+        };
+        let group = format!("groups/{source}");
+        let project = format!("projects/{project}");
+        summary(&get("namespaces/source-team"), source);
+        summary(&get("namespaces?search=source-team")[0], source);
+        summary(
+            &get(&format!("{group}/transfer_locations?search=target-team"))[0],
+            target,
+        );
+        summary(&get(&format!("{project}/groups"))[0], source);
+        summary(
+            &get(&format!("{project}/share_locations?search=target-team"))[0],
+            target,
+        );
+
+        invite(base, owner, &project, target);
+        summary(&get(&format!("{project}/invited_groups"))[0], target);
+        invite(base, owner, &group, target);
+        assert_eq!(get("groups?search=source-team")[0][FIELD], "enabled");
+        assert_eq!(get(&format!("{group}/invited_groups"))[0][FIELD], "enabled");
+        assert_eq!(
+            get(&format!("groups/{target}/groups/shared"))[0][FIELD],
+            "enabled"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_ancestors_only_include_shares_on_request() {
     with_shares(|base, owner, other, source, target, project| {
         let path = format!("/api/v4/projects/{project}/groups");

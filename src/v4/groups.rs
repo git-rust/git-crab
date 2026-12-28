@@ -186,12 +186,17 @@ impl Namespace {
     }
 
     fn json(&self, app: &App) -> Value {
+        let mut group = self.summary_json(app);
+        group["shared_runners_setting"] = json!(self.shared_runners_setting());
+        group
+    }
+
+    fn summary_json(&self, app: &App) -> Value {
         let mut value = json!({"id":self.id,"name":self.name,"path":self.path,"full_path":self.full_path,"full_name":self.full_name,"kind":self.kind,
             "parent_id":self.parent_id,"visibility":self.visibility,"web_url":web_url(app,&self.kind,&self.full_path),"access_level":self.access_level});
         if self.kind == "group" {
             value["created_at"] = json!(self.created_at);
             value["lfs_enabled"] = json!(self.lfs_enabled);
-            value["shared_runners_setting"] = json!(self.shared_runners_setting());
             value["archived"] = json!(self.archived);
             value["description"] = json!(self.description);
             value["marked_for_deletion_on"] =
@@ -485,7 +490,15 @@ async fn listing(
     page.response(
         &app.origin,
         &uri,
-        rows.iter().map(|n| n.json(app)).collect(),
+        rows.iter()
+            .map(|n| {
+                if groups {
+                    n.json(app)
+                } else {
+                    n.summary_json(app)
+                }
+            })
+            .collect(),
         total as u64,
     )
 }
@@ -528,7 +541,7 @@ async fn detail(
     if groups {
         return shares::detail(&app, &mut tx, &actor, &ns).await;
     }
-    Ok(Json(ns.json(&app)))
+    Ok(Json(ns.summary_json(&app)))
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]

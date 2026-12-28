@@ -60,7 +60,7 @@ pub(super) async fn locations(
     page.response(
         &app.origin,
         &uri,
-        rows.iter().map(|n| n.json(&app)).collect(),
+        rows.iter().map(|n| n.summary_json(&app)).collect(),
         total as u64,
     )
 }

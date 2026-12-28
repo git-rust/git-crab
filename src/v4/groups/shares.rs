@@ -190,7 +190,15 @@ async fn list(
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
-    let items = rows.iter().map(|n| n.json(&app)).collect();
+    let items = rows
+        .iter()
+        .map(|n| match collection {
+            Collection::Invitations | Collection::Received => n.json(&app),
+            Collection::Ancestors | Collection::Destinations | Collection::ProjectInvitations => {
+                n.summary_json(&app)
+            }
+        })
+        .collect();
     page.response(&app.origin, &uri, items, total as u64)
 }
 
