@@ -1,0 +1,44 @@
+# Frozen run scheduling
+
+Use `python3 -B scripts/compat.py run compat.benchmark.test_shards --timeout 90`
+to exercise dependency scheduling and the [F02 ledger](ledger.md) without a server.
+The [fixture](test_shards.py) demonstrates the five-case graph and the
+private input and output types.
+
+The scheduler takes one validated run, scope, profile and case dependency map.
+Each case needs a list of prerequisite case IDs, exact repository input paths,
+positive GitHub issue numbers, a fixed number of attempts for each leg and a
+positive integer timeout in seconds for the whole case. Use the same attempt
+counts as the frozen scoring rules. A case stays on one worker with both
+sides, every required leg and all its retries. Never split the state of a
+partially executed case between workers.
+
+1. Before starting, call `shards.schedule(run, scope, profile, bindings, parallel=3)`.
+   Keep the returned plan and `shards.digest(plan)` in independent custody.
+   Changes to any pin, environment, case, prerequisite or resource setting
+   invalidate this schedule. Every wave is a barrier. Launch one disposable
+   job per case, capped at the requested parallelism. Give capacity cases
+   their own wave on dedicated hardware. The deadline is the sum of the
+   maximum declared job durations in each wave. A runner must enforce these
+   limits and carry out cleanup. The scheduler itself starts no processes.
+2. Use `selectors`, `issues` or `changed` for focused diagnosis. Affected cases
+   invalidate their consumers. Their prerequisites are restored to the plan.
+   Shared and unmapped changes trigger a full rerun. Report omitted cases
+   explicitly. An omitted case cannot inherit a pass from another build.
+3. For each job collect every observation in an `ingest.shard` and return
+   `shards.envelope(plan, case_id, batch)`. Include blocked attempts. Send
+   data through the private artifact channel, retaining all original outputs.
+4. Call `shards.reconcile(plan, envelopes, trusted_plan=expected_hash)` to
+   identify absent jobs. Reconciliation checks scheduling metadata and
+   attempts. It cannot certify completeness or validity of observations alone.
+5. Call `shards.finalize(out, run, scope, profile, bindings, envelopes,
+   parallel=3, trusted_plan=expected_hash)` to rebuild the full schedule and
+   produce one ledger receipt in a fresh directory. It enforces all required
+   sides, steps, legs and attempts. A focused subset, stale job, duplicate,
+   changed environment or hidden retry fails before a valid receipt is issued.
+   Preserve the receipt separately. Run the independent comparison and
+   [score](scoring.md) only after verification.
+
+This library provides no release authorization. Trusted metadata, artifact
+retention, driver ownership, service supervision, timeouts and protected
+execution remain obligations of the calling runner.
