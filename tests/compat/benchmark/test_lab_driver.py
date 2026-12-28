@@ -1,0 +1,309 @@
+"""Offline, deterministic checks. No sockets, Docker daemon or lab processes."""
+from contextlib import redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import signal
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import lab_driver as driver
+import compare
+import lab
+from test_compare import copy_witness
+
+
+CID = "b" * 64
+REV = "a" * 40
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(directory).resolve()
+        self.out = self.root / "one"
+        self.ce = self.root / "ce"
+        self.enterContext(patch.dict(os.environ, {"PATH": "/usr/bin"}, clear=True))
+        self.docker = self.enterContext(patch.object(lab, "docker", side_effect=self.engine))
+        self.enterContext(patch.object(lab, "free_port", side_effect=[12001, 12002, 12003, 12004]))
+        self.enterContext(patch.object(lab.Lab, "wait"))
+        self.enterContext(patch.object(lab.secrets, "token_hex", side_effect=["2" * 24, "3" * 24]))
+        self.popen = self.enterContext(patch.object(subprocess, "Popen", side_effect=AssertionError))
+        self.lab = lab.Lab()
+        self.interrupt = False
+        self.foreign = False
+        self.args = ["--candidate", REV, "--binary", str(self.root / "binary"), "--binary-sha256",
+                     CID, "--ce-source", str(self.ce)]
+        self.enterContext(patch.object(driver, "check_capacity", return_value=None))
+        self.enterContext(patch.object(driver, "check_runtime", return_value=None))
+        self.enterContext(patch.object(driver, "check_engine", return_value=None))
+        self.sources = self.enterContext(patch.object(driver, "check_sources", return_value=None))
+
+    def engine(self, command, *args, **kwargs):
+        if command == "run":
+            if "--cidfile" in args:
+                Path(args[args.index("--cidfile") + 1]).write_text(CID)
+            if self.interrupt:
+                signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            return CID.encode()
+        if command == "inspect":
+            self.assertEqual(args, (CID,))
+            ports = {"8080/tcp": [dict(HostIp="127.0.0.1", HostPort=str(self.lab.port))],
+                     "22/tcp": [dict(HostIp="127.0.0.1", HostPort=str(self.lab.ssh))]}
+            labels = {"org.gitcrab.swap": "other" if self.foreign else self.lab.label}
+            return json.dumps([dict(Id=CID, Image=lab.DIGEST, Config=dict(Labels=labels),
+                                    HostConfig=dict(AutoRemove=True, PortBindings=ports))]).encode()
+        self.assertEqual((command, args), ("stop", ("--timeout", "45", CID)))
+        return CID.encode()
+
+    def cli(self, mode="run", *, out=None):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            command = [mode]
+            if mode != "plan":
+                command.extend([*self.args, "--out", str(out or self.out)])
+            if mode == "run":
+                command.append("--disposable")
+            code = driver.main(command)
+        return code, json.loads(output.getvalue())
+
+    def child(self, command, env, timeout):
+        self.assertEqual(command[2], str(driver.SWAP / "bench.py"))
+        self.assertEqual(timeout, 3600)
+        self.assertEqual(env["HOME"], env["TMPDIR"])
+        self.assertNotIn("HTTPS_PROXY", env)
+        self.assertNotIn("PGPASSWORD", env)
+        self.assertEqual(env["DOCKER_HOST"], driver.LOCAL)
+        evidence = Path(command[command.index("--out") + 1])
+        evidence.mkdir()
+        with patch.dict(os.environ, env, clear=True), self.lab.clean():
+            cases = driver.plan(100)["cases"]
+            runs = {}
+            for phase, labels in compare.PAIRS.items():
+                response = dict(kind="rest", status=200, ok=True, body={}, headers={},
+                                upstream_schema="public_api/v4/branch.json")
+                for name in labels:
+                    runs[name] = dict(started=True, phase=phase, cases=dict.fromkeys(cases[phase], response),
+                                      metrics=dict(samples=100, failures=0))
+                    if phase == "replay":
+                        runs[name]["witness"] = copy_witness(name)
+            runs["C"]["probes"] = dict(read=["transaction completed"], write=["transaction completed"])
+            raw = dict(gitcrab=REV, binary_sha256=CID, ce=lab.PIN, image=lab.IMAGE, version="19.6.2",
+                       expected=cases, source_dirty=False, schemas="CE 19.6.2 + projections", runs=runs)
+            driver.save(evidence / "results.json", raw)
+            result = compare.report(raw, evidence)
+        return int(not result["passed"]), False
+
+    def test_plan_and_preflight_never_start_a_lab(self):
+        with patch.object(driver.socket, "socket", side_effect=AssertionError) as create_socket:
+            self.assertEqual(self.cli("plan"), self.cli("plan"))
+            self.assertEqual(self.cli("preflight")[0], 0)
+            create_socket.assert_not_called()
+        self.assertFalse(self.out.exists())
+        self.popen.assert_not_called()
+        self.docker.assert_not_called()
+
+    def test_preflight_blockers_are_preserved_without_raw_output(self):
+        self.sources.side_effect = ValueError("private-local-config")
+        driver.check_runtime.return_value = "missing_postgres"
+        code, result = self.cli()
+        self.assertEqual(code, 2)
+        self.assertEqual(result["blockers"], ["missing_postgres", "sources_probe"])
+        self.assertEqual(result, json.loads((self.out / "status.json").read_text()))
+        self.assertNotIn("private-local-config", (self.out / "preflight.json").read_text())
+        self.assertEqual(self.out.stat().st_mode & 0o777, 0o700)
+        self.popen.assert_not_called()
+        self.docker.assert_not_called()
+
+    def test_refuse_external_targets_before_probes(self):
+        for key in ("BASE_URL", "DATABASE_URL", "DOCKER_CONTEXT", "DOCKER_HOST",
+                    "FORGE_REPOS", "SWAP_LAB_JOURNAL"):
+            with self.subTest(key=key), patch.dict(os.environ, {key: "private"}):
+                self.assertEqual(self.cli()[0], 2)
+                self.assertFalse(self.out.exists())
+        self.sources.assert_not_called()
+
+    def test_never_reuse_existing_paths_or_links(self):
+        self.out.mkdir()
+        link = self.root / "link"
+        link.symlink_to(self.root)
+        for out in (self.out, link / "two", driver.ROOT / "new", self.root / "ce" / "new"):
+            self.assertEqual(self.cli(out=out)[0], 2)
+        self.assertFalse(list(self.out.iterdir()))
+        self.sources.assert_not_called()
+
+    def test_two_runs_keep_distinct_identity_and_artifacts(self):
+        with patch.dict(os.environ, {"HTTPS_PROXY": "private", "PGPASSWORD": "private"}), \
+                patch.object(driver, "supervise", side_effect=self.child):
+            code, status = self.cli()
+            self.assertEqual(code, 0, status)
+            self.assertEqual(status["container"], "stopped")
+            self.assertEqual(set(status["legs"]), {"ce", "rust", "B", "C"})
+            first = (self.out / "journal.jsonl").read_text()
+            self.lab = lab.Lab()
+            other = self.root / "other"
+            self.assertEqual(self.cli(out=other)[0], 0)
+            self.assertEqual(first, (self.out / "journal.jsonl").read_text())
+            self.assertNotEqual(first, (other / "journal.jsonl").read_text())
+            self.assertEqual((self.out / "plan.json").read_bytes(), (other / "plan.json").read_bytes())
+            self.assertEqual(self.cli()[0], 2)
+        self.assertEqual([call.args[0] for call in self.docker.call_args_list],
+                         ["run", "inspect", "inspect", "stop"] * 2)
+        self.assertIn("never", self.docker.call_args_list[0].args)
+
+    def test_failed_b_preserves_independent_c(self):
+        def blocked(*args):
+            self.child(*args)
+            out = self.out / "db_swap"
+            raw = json.loads((out / "results.json").read_text())
+            raw["runs"]["B"] = dict(phase="replay", started=False, errors=["startup failed"])
+            (out / "results.json").write_text(json.dumps(raw))
+            self.assertFalse(compare.report(raw, out)["passed"])
+            return 1, False
+
+        with patch.object(driver, "supervise", side_effect=blocked):
+            code, status = self.cli()
+        self.assertEqual(code, 1)
+        self.assertEqual(status["legs"]["B"]["startup"], "startup failed")
+        self.assertEqual(status["legs"]["C"]["startup"], "started")
+
+    def test_mismatched_cid_is_inconclusive_even_on_exit_zero(self):
+        def stale(*args):
+            self.child(*args)
+            (self.out / "journal.jsonl.cid").write_text("f" * 64)
+            return 0, False
+
+        with patch.object(driver, "supervise", side_effect=stale):
+            code, status = self.cli()
+        self.assertEqual(code, 2)
+        self.assertIn("container_unverified", status["blockers"])
+
+    def test_never_credit_changed_candidate_or_diff(self):
+        for file in ("results.json", "diff.json", "compat_report.md"):
+            def altered(*args):
+                self.child(*args)
+                target = self.out / "db_swap" / file
+                target.write_text("changed" if file.endswith(".md") else target.read_text().replace(REV, "f" * 40))
+                return 0, False
+
+            with self.subTest(file=file), patch.object(driver, "supervise", side_effect=altered):
+                self.out = self.root / file
+                code, status = self.cli()
+                self.assertEqual(code, 2)
+                self.assertIn("incomplete_evidence", status["blockers"])
+
+    def test_missing_evidence_and_forced_shutdown(self):
+        with patch.object(driver, "supervise", return_value=(124, True)):
+            code, status = self.cli()
+        self.assertEqual(code, 124)
+        self.assertEqual(status["blockers"], ["child_cleanup_unverified", "container_unverified",
+                                              "incomplete_evidence", "deadline"])
+
+    def test_recheck_identity_before_teardown(self):
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        with self.assertRaisesRegex(RuntimeError, "foreign container"), self.lab.clean():
+            self.foreign = True
+        self.assertEqual([call.args[0] for call in self.docker.call_args_list], ["run", "inspect", "inspect"])
+        self.assertEqual(driver.journal_status(self.root), "unverified")
+
+    def test_interrupt_during_docker_run_rechecks_and_stops_before_readiness(self):
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        previous = signal.getsignal(signal.SIGTERM)
+        self.interrupt = True
+        with self.assertRaises(KeyboardInterrupt), self.lab.clean():
+            self.fail("unexpected readiness")
+        self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+        self.assertEqual(driver.journal_status(self.root), "stopped_before_ready")
+        self.assertEqual([call.args[0] for call in self.docker.call_args_list],
+                         ["run", "inspect", "inspect", "stop"])
+
+    def test_original_entry_point_without_journal(self):
+        os.environ["DOCKER_HOST"] = driver.LOCAL
+        with self.lab.clean():
+            pass
+        self.assertEqual([call.args[0] for call in self.docker.call_args_list], ["run", "inspect", "stop"])
+        self.assertNotIn("--cidfile", self.docker.call_args_list[0].args)
+        self.assertNotIn("--pull", self.docker.call_args_list[0].args)
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_signal_forwarded_only_to_child(self):
+        def interrupted(timeout):
+            if timeout < 1:
+                signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+                raise subprocess.TimeoutExpired("owned", timeout)
+            return -15
+
+        self.popen.side_effect = None
+        self.popen.return_value.wait.side_effect = interrupted
+        saved = signal.getsignal(signal.SIGINT)
+        with patch.object(os, "killpg", side_effect=AssertionError):
+            self.assertEqual(driver.supervise(["mock"], {}, 5), (130, False))
+        self.assertIs(signal.getsignal(signal.SIGINT), saved)
+        self.assertTrue(self.popen.call_args.kwargs["start_new_session"])
+        self.popen.return_value.terminate.assert_called_once_with()
+
+    def test_deadline_kills_only_unreaped_session(self):
+        self.popen.side_effect = None
+        proc = self.popen.return_value
+        proc.pid = 1234567
+        proc.wait.side_effect = [subprocess.TimeoutExpired("owned", 1600), -9]
+        with patch.object(os, "killpg") as kill:
+            self.assertEqual(driver.supervise(["mock"], {}, 0), (124, True))
+        kill.assert_called_once_with(proc.pid, signal.SIGKILL)
+        proc.terminate.assert_called_once_with()
+
+
+class Preflight(unittest.TestCase):
+    def setUp(self):
+        self.probe = self.enterContext(patch.object(driver, "probe"))
+
+    def test_digest_mismatch_and_low_docker_space(self):
+        with patch.object(Path, "is_socket", return_value=True):
+            self.probe.return_value = "sha256:" + CID
+            self.assertEqual(driver.check_engine({}, {}), "ce_image")
+            self.probe.side_effect = [lab.DIGEST, "/isolated-storage"]
+            with patch.object(driver.shutil, "disk_usage", return_value=SimpleNamespace(free=0)):
+                self.assertEqual(driver.check_engine({}, {}), "docker_space")
+        for call in self.probe.call_args_list:
+            self.assertIn(call.args[2], ("image", "info"))
+
+    def test_clean_pin_and_binary_required_before_schema_access(self):
+        args = SimpleNamespace(candidate=REV, binary_sha256=CID, binary=Path("/fixture"))
+        with patch.object(os, "access", return_value=True), patch.object(driver, "digest", return_value="0" * 64):
+            self.probe.side_effect = [REV, "local edits", "f" * 40, REV, ""]
+            self.assertEqual(driver.check_sources(args, {}, {}), "candidate_revision")
+            self.assertEqual(driver.check_sources(args, {}, {}), "candidate_revision")
+            self.assertEqual(driver.check_sources(args, {}, {}), "candidate_binary")
+
+    def test_ce_submodule_pin_and_missing_schema(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(candidate=REV, binary_sha256=CID, binary=root / "binary", ce_source=root / "ce")
+            migration = root / "migrations/example.sql"
+            validator = root / "tools/ce/api/schemas.rb"
+            schema_dir = args.ce_source / "spec/fixtures/api/schemas/public_api/v4"
+            for file in (migration, validator):
+                file.parent.mkdir(parents=True)
+                file.touch()
+            with (patch.object(driver, "ROOT", root), patch.object(os, "access", return_value=True),
+                  patch.object(driver, "digest", return_value=CID)):
+                sequence = [REV, "", "blob\tmigrations/example.sql", REV, lab.PIN, ""]
+                self.probe.side_effect = sequence
+                self.assertEqual(driver.check_sources(args, {}, {}), "ce_revision_or_schemas")
+                schema_dir.mkdir(parents=True)
+                for name in driver.upstream.SCHEMAS.values():
+                    (schema_dir / (name + ".json")).touch()
+                self.probe.side_effect = sequence + [REV, "f" * 40]
+                self.assertEqual(driver.check_sources(args, {}, {}), "ce_validator_revision")
+                self.probe.side_effect = sequence + [REV, REV, ""]
+                facts = {}
+                self.assertIsNone(driver.check_sources(args, {}, facts))
+                self.assertEqual(facts["migrations"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Plan, check or supervise a new disposable direct DB Swap run on Linux."""
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[3]
+SWAP = ROOT / "tests/compat/db_swap"
+sys.path.insert(0, str(SWAP))
+import compare  # noqa: E402
+import lab  # noqa: E402
+import upstream  # noqa: E402
+
+SOCKET = Path("/var/run/docker.sock")
+LOCAL = "unix://" + str(SOCKET)
+GIB = 1 << 30
+MIN_DISK = 12 * GIB
+MIN_MEMORY = 8 * GIB
+ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, subprocess.SubprocessError)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def plan(samples):
+    return dict(driver="db_swap", version="19.6.2", ce=lab.PIN, image=lab.IMAGE,
+                image_id=lab.DIGEST, samples=samples, cases_sha256=digest(SWAP / "cases.json"),
+                cases=json.loads((SWAP / "cases.json").read_text()),
+                stages=["seed.ce", "seed.rust", "freeze", "B.ce_to_rust", "C.rust_to_ce",
+                        "report", "teardown"], min_disk_bytes=MIN_DISK, min_memory_bytes=MIN_MEMORY)
+
+
+def environment(args, scratch):
+    # No inherited client configuration, endpoints, Git credentials or tokens.
+    carry = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
+    return dict(carry, HOME=str(scratch), TMPDIR=str(scratch), LC_ALL="C", LANG="C", TZ="UTC",
+                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1",
+                GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", DOCKER_HOST=LOCAL,
+                SWAP_CE_SOURCE=str(args.ce_source), FORGE_SOURCE=str(ROOT), FORGE_BIN=str(args.binary),
+                SWAP_LAB_JOURNAL=str(args.out / "journal.jsonl"))
+
+
+def probe(env, *command):
+    return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, timeout=30, check=True).stdout.strip()
+
+
+def check_sources(args, env, facts):
+    def git(path, *command):
+        return probe(env, "git", "-C", path, *command)
+
+    if git(ROOT, "rev-parse", "HEAD") != args.candidate or git(ROOT, "status", "--porcelain"):
+        return "candidate_revision"
+    if not os.access(args.binary, os.X_OK) or digest(args.binary) != args.binary_sha256:
+        return "candidate_binary"
+    migrations = git(ROOT, "ls-tree", "-r", "HEAD", "migrations").splitlines()
+    if not migrations or not all((ROOT / line.split("\t")[1]).is_file() for line in migrations):
+        return "migrations"
+    facts.update(migrations=len(migrations), migrations_tree=git(ROOT, "rev-parse", "HEAD:migrations"))
+    ce = args.ce_source
+    schemas = ce / "spec/fixtures/api/schemas/public_api/v4"
+    if (git(ce, "rev-parse", "HEAD") != lab.PIN or git(ce, "status", "--porcelain")
+            or not all((schemas / (name + ".json")).is_file() for name in upstream.SCHEMAS.values())):
+        return "ce_revision_or_schemas"
+    helper = ROOT / "tools/ce"
+    expected = git(ROOT, "rev-parse", "HEAD:tools/ce")
+    if (not (helper / "api/schemas.rb").is_file() or git(helper, "rev-parse", "HEAD") != expected
+            or git(helper, "status", "--porcelain")):
+        return "ce_validator_revision"
+    facts["validator"] = expected
+    return None
+
+
+def check_runtime(env, facts):
+    if (os.geteuid() == 0 or sys.version_info < (3, 12) or sys.platform != "linux"
+            or platform.machine() != "x86_64"):
+        return "requires_nonroot_linux_amd64_python312"
+    tools = ("git", "ssh", "ssh-keygen", "docker", "bash", "initdb", "postgres", "pg_dump",
+             "psql", "pg_isready", "ruby", "tar", "sha256sum")
+    missing = [tool for tool in tools if not shutil.which(tool, path=env["PATH"])]
+    if missing:
+        return "missing_" + "_".join(missing)
+    versions = facts["clients"] = {"python": platform.python_version()}
+    for tool in ("git", "docker", "postgres", "pg_dump", "psql", "ruby"):
+        match = re.search(r"\b\d+(?:\.\d+)+", probe(env, tool, "--version"))
+        if not match:
+            return "version_" + tool
+        versions[tool] = match[0]
+    probe(env, "ruby", "-e", "gem 'json_schemer', '= 2.4.0'; require 'json_schemer'")
+    versions["json_schemer"] = "2.4.0"
+    return None
+
+
+def check_capacity(env, facts):
+    available = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) * 1024
+    cgroup = Path("/sys/fs/cgroup")
+    if (cgroup / "memory.max").is_file():
+        limit = (cgroup / "memory.max").read_text().strip()
+        if limit != "max":
+            available = min(available, int(limit) - int((cgroup / "memory.current").read_text()))
+    facts["available_memory"] = available
+    facts["free_scratch"] = shutil.disk_usage(env["TMPDIR"]).free
+    if available < MIN_MEMORY:
+        return "memory"
+    if facts["free_scratch"] < MIN_DISK:
+        return "scratch_space"
+    # Check simultaneous capacity. Docker and the native server bind their own ports later.
+    with contextlib.ExitStack() as stack:
+        for _ in range(4):
+            stack.enter_context(socket.socket()).bind(("127.0.0.1", 0))
+    return None
+
+
+def check_engine(env, facts):
+    if not SOCKET.is_socket():
+        return "docker_socket"
+    image = probe(env, "docker", "image", "inspect", "--format", "{{.Id}}", lab.IMAGE)
+    if image != lab.DIGEST:
+        return "ce_image"
+    root = probe(env, "docker", "info", "--format", "{{.DockerRootDir}}")
+    if not Path(root).is_absolute():
+        return "docker_storage"
+    facts["free_docker"] = shutil.disk_usage(root).free
+    if facts["free_docker"] < MIN_DISK:
+        return "docker_space"
+    return None
+
+
+def preflight(args, env):
+    facts = dict(gitcrab=args.candidate, binary_sha256=args.binary_sha256, arch=platform.machine(),
+                 locale=env["LC_ALL"], timezone=env["TZ"])
+    blockers = []
+    for label, check in (("runtime", lambda: check_runtime(env, facts)),
+                         ("sources", lambda: check_sources(args, env, facts)),
+                         ("capacity", lambda: check_capacity(env, facts)),
+                         ("engine", lambda: check_engine(env, facts))):
+        try:
+            if reason := check():
+                blockers.append(reason)
+        except ERRORS:
+            blockers.append(label + "_probe")
+    return dict(facts=facts, blockers=blockers)
+
+
+def journal_status(out):
+    """Stop evidence needs the exact creator ID and the rechecked Docker identity."""
+    path = out / "journal.jsonl"
+    try:
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        cid = (out / "journal.jsonl.cid").read_text().strip()
+        events = [row["event"] for row in rows]
+        if (events in (["allocation", "owned", "ready", "stopped"], ["allocation", "owned", "stopped"])
+                and re.fullmatch("[0-9a-f]{24}", rows[0]["label"]) and re.fullmatch("[0-9a-f]{64}", cid)
+                and all(row["cid"] == cid for row in rows[1:])):
+            return "stopped" if "ready" in events else "stopped_before_ready"
+    except ERRORS:
+        return "unverified"
+    return "unverified"
+
+
+def supervise(command, env, timeout):
+    pending = []
+    with contextlib.ExitStack() as stack:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            previous = signal.signal(sig, lambda signum, _: pending.append(signum))
+            stack.callback(signal.signal, sig, previous)
+        proc = subprocess.Popen(command, env=env, cwd=ROOT, start_new_session=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + timeout
+        while not pending and time.monotonic() < deadline:
+            try:
+                code = proc.wait(timeout=0.25)
+                return (128 + pending[0], False) if pending else (code, False)
+            except subprocess.TimeoutExpired:
+                continue
+        # The child has a SIGTERM handler. Give docker run + inspect + stop their bounded grace.
+        code = 128 + pending[0] if pending else 124
+        proc.terminate()
+        try:
+            proc.wait(timeout=1600)
+            return code, False
+        except subprocess.TimeoutExpired:
+            # Only the unreaped session leader and its own process group. Never look up PIDs by name.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=30)
+            return code, True
+
+
+def evidence(args, scratch):
+    out = args.out / "db_swap"
+    raw = json.loads((out / "results.json").read_text())
+    if (raw["gitcrab"] != args.candidate or raw["binary_sha256"] != args.binary_sha256
+            or raw["ce"] != lab.PIN or raw["version"] != "19.6.2" or raw["image"] != lab.IMAGE
+            or raw["source_dirty"] is not False or raw["schemas"] != "CE 19.6.2 + projections"
+            or raw["expected"] != plan(args.samples)["cases"]):
+        raise ValueError("unmatched evidence")
+    result = compare.report(raw, scratch / "recheck")
+    if (result != json.loads((out / "diff.json").read_text())
+            or digest(out / "compat_report.md") != digest(scratch / "recheck/compat_report.md")):
+        raise ValueError("report mismatch")
+    if result["passed"] and any(run["metrics"].get("samples") != args.samples
+                                or not run["upstream_checks"] for run in result["runs"].values()):
+        raise ValueError("missing samples or upstream coverage")
+    legs = {name: dict(startup=run["startup"], errors=len(run["errors"]), counts=run["counts"])
+            for name, run in result["runs"].items()}
+    return legs, result["passed"]
+
+
+def save(path, data):
+    with path.open("x", encoding="utf-8") as file:
+        json.dump(data, file, sort_keys=True, indent=2, allow_nan=False)
+        file.write("\n")
+
+
+def execute(args, scratch):
+    env = environment(args, scratch)
+    run = args.mode == "run"
+    if run:
+        args.out.mkdir(mode=0o700)
+        save(args.out / "plan.json", plan(args.samples))
+    checks = preflight(args, env)
+    if not run:
+        return (2 if checks["blockers"] else 0), checks
+    save(args.out / "preflight.json", checks)
+    status = dict(blockers=checks["blockers"], container="not_requested", legs={}, exit=2)
+    if not status["blockers"]:
+        command = [sys.executable, "-B", str(SWAP / "bench.py"), "--out", str(args.out / "db_swap"),
+                   "--samples", str(args.samples)]
+        try:
+            code, forced = supervise(command, env, args.timeout)
+        except ERRORS:
+            code, forced = 2, True
+        status["container"] = journal_status(args.out)
+        if forced:
+            status["blockers"].append("child_cleanup_unverified")
+        if status["container"] != "stopped":
+            status["blockers"].append("container_" + status["container"])
+        try:
+            status["legs"], passed = evidence(args, scratch)
+            if code in (0, 1) and passed is not (code == 0):
+                status["blockers"].append("inconsistent_exit")
+        except ERRORS:
+            status["blockers"].append("incomplete_evidence")
+        if code in (124, 130, 143):
+            status["blockers"].append("deadline" if code == 124 else "interrupted")
+            status["exit"] = code
+        elif code not in (0, 1):
+            status["blockers"].append("child_error")
+        elif not status["blockers"]:
+            status["exit"] = code
+    save(args.out / "status.json", status)
+    return status["exit"], status
+
+
+def validate(args):
+    if (not re.fullmatch("[0-9a-f]{40}", args.candidate)
+            or not re.fullmatch("[0-9a-f]{64}", args.binary_sha256) or args.timeout < 1):
+        raise ValueError("invalid input")
+    if (os.getenv("DOCKER_HOST", LOCAL) != LOCAL or any(os.getenv(v) for v in
+            ("BASE_URL", "DATABASE_URL", "DOCKER_CONTEXT", "FORGE_REPOS", "SWAP_LAB_JOURNAL"))):
+        raise ValueError("external configuration")
+    parent = args.out.parent
+    if (parent.stat().st_uid != os.getuid() or parent.stat().st_mode & 0o022 or args.out.is_symlink()
+            or args.out.exists() or parent.resolve() != parent
+            or any(args.out.is_relative_to(path) for path in (ROOT, args.ce_source))):
+        raise ValueError("unsafe output")
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    modes = cli.add_subparsers(dest="mode", required=True)
+    for mode in ("plan", "preflight", "run"):
+        parser = modes.add_parser(mode)
+        parser.add_argument("--samples", type=int, default=100)
+        if mode == "plan":
+            continue
+        parser.add_argument("--out", type=Path, required=True)
+        parser.add_argument("--ce-source", type=Path, required=True)
+        parser.add_argument("--candidate", required=True)
+        parser.add_argument("--binary", type=Path, required=True)
+        parser.add_argument("--binary-sha256", required=True)
+        parser.add_argument("--timeout", type=int, default=3600)
+        if mode == "run":
+            parser.add_argument("--disposable", action="store_true", required=True)
+    args = cli.parse_args(argv)
+    if args.samples < 4 or args.samples % 4:
+        cli.error("--samples needs a positive multiple of four")
+    if args.mode == "plan":
+        print(json.dumps(plan(args.samples), sort_keys=True))
+        return 0
+    try:
+        args.out = args.out.absolute()
+        args.ce_source = args.ce_source.resolve()
+        args.binary = args.binary.resolve()
+        validate(args)
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="swap-lab-") as directory:
+            code, status = execute(args, Path(directory))
+    except ERRORS:
+        code, status = 2, {"blockers": ["invalid_inputs_or_io"]}
+    print(json.dumps(status, sort_keys=True))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
