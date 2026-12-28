@@ -1,0 +1,65 @@
+# F03 repeatability and scoped stop evidence
+
+Use [lab_isolation.py](lab_isolation.py) after two completed [direct runs](lab.md)
+and one separate interruption before CE readiness. The verifier reads private
+files and regenerates comparison reports in disposable scratch space. It does
+not call Docker, start a service, attach to a fixture or perform cleanup.
+
+## Offline controls
+
+```sh
+python3 -B scripts/compat.py run compat.benchmark.test_lab_driver --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_lab_isolation --timeout 90
+```
+
+The simulated runs exercise the supervisor, journal and report writers with
+a Docker double. The second keeps a failed B startup alongside a started C.
+The third interrupts allocation before readiness. Reusing the first ID in
+the third journal and creator file fails verification even with a new hash.
+
+## Keep independent receipts
+
+On a dedicated, isolated host follow the [driver prerequisites](lab.md).
+Use the same clean candidate, executable, CE pins and sample count each time.
+Use new private output directories. For the third run interrupt the supervisor
+with SIGINT or SIGTERM after ownership and before readiness. Wait for its
+bounded cleanup. Preserve failed attempts separately. Never reuse their paths.
+
+Record each receipt **before starting the next run**. Keep the hashes outside
+the directories. The two completed runs use this ordered GNU SHA-256 manifest.
+
+```bash
+set -eo pipefail
+(cd "$RUN" && sha256sum plan.json preflight.json journal.jsonl journal.jsonl.cid status.json \
+  db_swap/results.json db_swap/diff.json db_swap/compat_report.md) | sha256sum
+```
+
+The interrupted run must have an empty `db_swap/` and no readiness event.
+
+```bash
+(cd "$INTERRUPTED" && sha256sum plan.json preflight.json journal.jsonl journal.jsonl.cid status.json) | sha256sum
+
+python3 -B tests/compat/benchmark/lab_isolation.py \
+  --candidate "$CANDIDATE_SHA" --binary-sha256 "$APPROVED_BINARY_SHA256" --samples 100 \
+  --first "$FIRST" "$FIRST_SHA256" --second "$SECOND" "$SECOND_SHA256" \
+  --interrupted "$INTERRUPTED" "$INTERRUPTED_SHA256"
+```
+
+## Interpretation
+
+Exit 0 confirms consistent evidence. The verifier requires the reviewed plan,
+client versions and source pins across all three preflights. Only available
+memory and free scratch and Docker space can vary, each above or at its minimum.
+Both completed runs must agree on origin runtime metadata, including locale,
+services, extensions and migrations. Native history length must match the source
+count. The two direct verdicts can differ. The summary retains each leg.
+
+Exit 2 means inconclusive evidence. Reused labels, IDs, ports or files,
+symlinks, changed receipts, missing stop evidence and forced termination all
+prevent confirmation. A sequential port reuse also fails this strict comparison.
+Only interruption exits 130 and 143 with a scoped stop before readiness qualify.
+
+The receipt checks detect changes to the captured files between observations.
+A hash calculated later cannot establish their original state. A scoped stop
+does not certify volume reclamation, database isolation or unrelated host
+writes. The verifier assigns zero behavioral passes and cannot authorize resume.

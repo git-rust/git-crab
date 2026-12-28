@@ -22,7 +22,7 @@ CID = "b" * 64
 REV = "a" * 40
 
 
-class Fixture(unittest.TestCase):
+class Laboratory(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(directory).resolve()
@@ -80,7 +80,7 @@ class Fixture(unittest.TestCase):
         self.assertNotIn("PGPASSWORD", env)
         self.assertEqual(env["DOCKER_HOST"], driver.LOCAL)
         evidence = Path(command[command.index("--out") + 1])
-        evidence.mkdir()
+        evidence.mkdir(mode=0o700)
         with patch.dict(os.environ, env, clear=True), self.lab.clean():
             cases = driver.plan(100)["cases"]
             runs = {}
@@ -95,12 +95,15 @@ class Fixture(unittest.TestCase):
                     if phase == "replay":
                         runs[name]["witness"] = copy_witness(name)
             runs["C"]["probes"] = dict(read=["transaction completed"], write=["transaction completed"])
-            raw = dict(gitcrab=REV, binary_sha256=CID, ce=lab.PIN, image=lab.IMAGE, version="19.6.2",
+            raw = dict(gitcrab=REV, binary_sha256=self.args[self.args.index("--binary-sha256")+1],
+                       origin_label=self.lab.label, ce=lab.PIN, image=lab.IMAGE, version="19.6.2",
                        expected=cases, source_dirty=False, schemas="CE 19.6.2 + projections", runs=runs)
             driver.save(evidence / "results.json", raw)
             result = compare.report(raw, evidence)
         return int(not result["passed"]), False
 
+
+class Fixture(Laboratory):
     def test_plan_and_preflight_never_start_a_lab(self):
         with patch.object(driver.socket, "socket", side_effect=AssertionError) as create_socket:
             self.assertEqual(self.cli("plan"), self.cli("plan"))
@@ -311,6 +314,86 @@ class Fixture(unittest.TestCase):
         self.assertEqual(driver.journal_status(self.root), "stopped_before_ready")
         self.assertEqual([call.args[0] for call in self.docker.call_args_list],
                          ["run", "inspect", "inspect", "stop"])
+
+    def test_changed_creator_file_prevents_stop_before_any_teardown(self):
+        journal = self.root / "journal.jsonl"
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(journal))
+        with self.assertRaisesRegex(RuntimeError, "creator"), self.lab.clean():
+            (self.root / "journal.jsonl.cid").write_text("f"*64)
+        self.assertNotIn("stop", [call.args[0] for call in self.docker.call_args_list])
+        self.assertEqual(driver.journal_status(self.root), "unverified")
+
+    def test_foreign_allocation_cannot_reach_readiness_or_stop(self):
+        def changed(command, *args, **kwargs):
+            result = self.engine(command, *args, **kwargs)
+            if command == "run":
+                self.lab.label = "f"*24
+            return result
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        self.docker.side_effect = changed
+        with self.assertRaisesRegex(RuntimeError, "allocation"), self.lab.clean():
+            self.fail("unexpected readiness")
+        lab.Lab.wait.assert_not_called()
+        self.assertNotIn("stop", [call.args[0] for call in self.docker.call_args_list])
+
+    def test_no_stop_after_failed_inspection_without_journal(self):
+        os.environ["DOCKER_HOST"] = driver.LOCAL
+        self.foreign = True
+        with self.assertRaisesRegex(RuntimeError, "foreign container"), self.lab.clean():
+            self.fail("unexpected readiness")
+        self.assertNotIn("stop", [call.args[0] for call in self.docker.call_args_list])
+
+    def test_wrong_stop_response_cannot_confirm_cleanup(self):
+        def wrong(command, *args, **kwargs):
+            result = self.engine(command, *args, **kwargs)
+            return b"f"*64 if command == "stop" else result
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        self.docker.side_effect = wrong
+        with self.assertRaisesRegex(RuntimeError, "stop response"), self.lab.clean():
+            pass
+        self.assertEqual(driver.journal_status(self.root), "unverified")
+
+    def test_symlink_to_matching_creator_file_cannot_authorize_stop(self):
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        with self.assertRaises(OSError), self.lab.clean():
+            original = self.root / "journal.jsonl.cid"
+            moved = original.rename(self.root / "unrelated")
+            original.symlink_to(moved)
+        self.assertNotIn("stop", [call.args[0] for call in self.docker.call_args_list])
+
+    def test_changed_label_and_matching_inspect_cannot_retarget_cleanup(self):
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        with self.assertRaisesRegex(RuntimeError, "allocation"), self.lab.clean():
+            self.lab.label = "f"*24
+        self.assertNotIn("stop", [call.args[0] for call in self.docker.call_args_list])
+
+    def test_malformed_binding_or_ambiguous_inspect_never_confirms_ownership(self):
+        self.lab.cid = CID
+        for change in ("extra_binding", "retyped", "multiple"):
+            objects = json.loads(self.engine("inspect", CID))
+            host = objects[0]["HostConfig"]
+            if change == "extra_binding":
+                host["PortBindings"]["9000/tcp"] = host["PortBindings"]["8080/tcp"]
+            elif change == "retyped":
+                host["AutoRemove"] = 1
+            else:
+                objects *= 2
+            with self.subTest(change=change), patch.object(lab, "docker", return_value=json.dumps(objects)):
+                with self.assertRaises(RuntimeError):
+                    self.lab.verify()
+
+    def test_changed_allocation_cannot_confirm_cleanup(self):
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        with self.lab.clean():
+            pass
+        path = self.root / "journal.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for change in (dict(http=True), dict(ssh=0), dict(ssh=65536), dict(http=self.lab.ssh),
+                       dict(http=12345), dict(label="8"*24), dict(unexpected=True)):
+            with self.subTest(change=change):
+                edited = [dict(rows[0], **change), *rows[1:]]
+                path.write_text("".join(json.dumps(value)+"\n" for value in edited))
+                self.assertEqual(driver.journal_status(self.root), "unverified")
 
     def test_original_entry_point_without_journal(self):
         os.environ["DOCKER_HOST"] = driver.LOCAL

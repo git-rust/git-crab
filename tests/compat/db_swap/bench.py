@@ -258,6 +258,8 @@ def main():
     result = None
     try:
         with lab.Lab().clean() as ce:
+            if os.environ.get("SWAP_LAB_JOURNAL"):
+                data["origin_label"] = ce.label
             stage = "CE runtime"
             data["runs"]["ce"]["runtime"] = runtime_probe.omnibus(ce)
             stage = "CE admin bootstrap"

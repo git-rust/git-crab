@@ -1,0 +1,182 @@
+"""Simulate two F03 runs and an interruption with a private, in-memory Docker double."""
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+from unittest.mock import patch
+import unittest
+
+import lab_driver as driver
+import lab_isolation as isolation
+import ledger
+import test_lab_driver as fixture
+import compare
+import lab
+
+
+def receipt(root, interrupted=False):
+    names = ["plan.json", "preflight.json", "journal.jsonl", "journal.jsonl.cid", "status.json"]
+    if not interrupted:
+        names.extend(["db_swap/results.json", "db_swap/diff.json", "db_swap/compat_report.md"])
+    manifest = "".join(f"{driver.digest(root / name)}  {name}\n" for name in names)
+    return ledger.digest(manifest.encode())
+
+
+class Isolation(fixture.Laboratory):
+    def setUp(self):
+        super().setUp()
+        lab.free_port.side_effect = [12003, 12004, 12005, 12006]
+        lab.secrets.token_hex.side_effect = ["3"*24, "4"*24]
+        clients = dict(python="3.12.0", git="2.40", docker="27.0", postgres="17.1",
+                       pg_dump="17.1", psql="17.1", ruby="3.3", json_schemer="2.4.0")
+        facts = dict(gitcrab=fixture.REV, binary_sha256=fixture.CID, arch="x86_64", locale="C",
+                     timezone="UTC", clients=clients, migrations=3, migrations_tree="c"*40,
+                     validator="d"*40, image_id=lab.DIGEST, available_memory=driver.MIN_MEMORY,
+                     free_scratch=driver.MIN_DISK, free_docker=driver.MIN_DISK, memory_shortfall=0,
+                     scratch_shortfall=0, docker_shortfall=0)
+        self.roots = [self.out, self.root / "other", self.root / "interrupted"]
+        self.args_cli = ["--candidate", fixture.REV, "--binary-sha256", fixture.CID]
+        self.hashes = []
+        for i, (role, directory) in enumerate(zip(("first", "second", "interrupted"), self.roots)):
+            if i:
+                self.lab = lab.Lab()
+            self.interrupt = role == "interrupted"
+            facts["free_scratch"] += i
+            with (patch.object(fixture, "CID", "bcd"[i]*64),
+                  patch.object(driver, "preflight", return_value=dict(facts=facts, blockers=[])),
+                  patch.object(driver, "supervise", side_effect=self.provision)):
+                code, status = self.cli(out=directory)
+            self.assertEqual(code, (0, 1, 143)[i], status)
+            self.args_cli.extend(["--"+role, str(directory), receipt(directory, self.interrupt)])
+            self.hashes.append(len(self.args_cli)-1)
+
+    def provision(self, command, env, timeout):
+        try:
+            outcome = self.child(command, env, timeout)
+        except KeyboardInterrupt:
+            self.assertTrue(self.interrupt)
+            return 143, False
+        root = Path(env["SWAP_LAB_JOURNAL"]).parent
+        if root == self.out:
+            return outcome
+        out = root / "db_swap"
+        raw = json.loads((out / "results.json").read_text())
+        raw["runs"]["B"] = dict(phase="replay", started=False, errors=["startup failed"])
+        (out / "results.json").write_bytes(ledger.encode(raw))
+        self.assertFalse(compare.report(raw, out)["passed"])
+        return 1, False
+
+    def audit(self, code=2):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(isolation.main(self.args_cli), code)
+        result = json.loads(output.getvalue())
+        if code:
+            self.assertEqual(result, dict(kind="lab_isolation", error="inconclusive_evidence"))
+        return result
+
+    def alter(self, index, name, mutate):
+        root = self.roots[index]
+        path = root / name
+        raw = path.read_bytes()
+        original = self.args_cli[self.hashes[index]]
+        try:
+            if name.endswith(".jsonl"):
+                rows = [ledger.decode(row) for row in raw.splitlines()]
+                mutate(rows)
+                path.write_bytes(b"".join(map(ledger.encode, rows)))
+            else:
+                value = ledger.decode(raw)
+                mutate(value)
+                path.write_bytes(ledger.encode(value))
+            self.args_cli[self.hashes[index]] = receipt(root, index == 2)
+            self.audit()
+        finally:
+            path.write_bytes(raw)
+            self.args_cli[self.hashes[index]] = original
+
+    def test_receipts_survive_subsequent_runs_and_preserve_b_and_c(self):
+        before = list(self.docker.call_args_list)
+        result = self.audit(0)
+        self.assertEqual(result["behavioral_passes"], 0)
+        self.assertEqual(result["interrupted"], dict(exit=143, container="stopped_before_ready"))
+        self.assertEqual([r["exit"] for r in result["completed"]], [0, 1])
+        self.assertEqual(result["completed"][1]["legs"]["B"]["startup"], "startup failed")
+        self.assertEqual(result["completed"][1]["legs"]["C"]["startup"], "started")
+        self.assertEqual(before, self.docker.call_args_list)
+        self.assertEqual([c.args[-1] for c in before if c.args[0] == "stop"], [c*64 for c in "bcd"])
+        self.assertNotIn("b"*64, json.dumps(result))
+        self.popen.assert_not_called()
+
+    def test_three_distinct_outputs_required(self):
+        self.args_cli[self.hashes[1]-1:self.hashes[1]+1] = self.args_cli[self.hashes[0]-1:self.hashes[0]+1]
+        self.audit()
+
+    def test_unrelated_label_port_or_creator_cannot_be_reused(self):
+        root = self.roots[2]
+        for field, value in (("label", "2"*24), ("ssh", 12001), ("cid", "b"*64)):
+            def rewrite(rows):
+                for row in rows:
+                    if field in row:
+                        row[field] = value
+            if field == "cid":
+                (root / "journal.jsonl.cid").write_text(value)
+            with self.subTest(field=field):
+                self.alter(2, "journal.jsonl", rewrite)
+
+    def test_changed_files_require_the_original_receipt(self):
+        (self.out / "plan.json").write_bytes((self.out / "plan.json").read_bytes()+b" ")
+        self.audit()
+
+    def test_unrelated_reports_or_mixed_revisions_cannot_be_rehashed_into_the_set(self):
+        self.alter(1, "db_swap/results.json", lambda row: row.update(origin_label="2"*24))
+        self.alter(0, "plan.json", lambda row: row.update(samples=4))
+        for change in (dict(gitcrab="e"*40), dict(migrations_tree="e"*40), dict(validator="e"*40),
+                       dict(binary_sha256="1"*64), dict(image_id="sha256:"+"e"*64)):
+            self.alter(2, "preflight.json", lambda row: row["facts"].update(change))
+
+    def test_two_matching_native_histories_must_still_agree_with_sources(self):
+        for i in (0, 1):
+            root = self.roots[i]
+            path = root / "db_swap/results.json"
+            raw = ledger.decode(path.read_bytes())
+            raw["runs"]["rust"]["runtime"]["postgres"]["migrations"] = 2
+            path.write_bytes(ledger.encode(raw))
+            compare.report(raw, path.parent)
+            self.args_cli[self.hashes[i]] = receipt(root)
+        self.audit()
+
+    def test_every_run_must_independently_meet_capacity_with_no_blockers(self):
+        for name, threshold in (("free_scratch", driver.MIN_DISK), ("free_docker", driver.MIN_DISK),
+                                ("available_memory", driver.MIN_MEMORY)):
+            self.alter(2, "preflight.json", lambda row: row["facts"].update({name: threshold-1}))
+        self.alter(1, "preflight.json", lambda row: row.update(blockers=["private-engine-error"]))
+
+    def test_fake_interruption_or_forced_cleanup_is_inconclusive(self):
+        for change in (dict(exit=124), dict(container="stopped"), dict(blockers=["interrupted"]),
+                       dict(blockers=["child_cleanup_unverified", "container_stopped_before_ready",
+                                      "incomplete_evidence", "interrupted"])):
+            self.alter(2, "status.json", lambda row: row.update(change))
+        (self.roots[2] / "db_swap/results.json").write_text("{}")
+        self.audit()
+
+    def test_forged_complete_status_never_replaces_observations(self):
+        self.alter(1, "status.json", lambda row: row.update(exit=0))
+        self.alter(0, "status.json", lambda row: row.update(exit=False))
+        self.alter(1, "db_swap/diff.json", lambda row: row.update(passed=True))
+
+    def test_indirect_capture_is_rejected_without_path_output(self):
+        link = self.root / "private-link"
+        link.symlink_to(link)
+        self.args_cli[self.hashes[0]-1] = str(link)
+        self.audit()
+
+    def test_identical_contents_cannot_hide_shared_storage(self):
+        target = self.roots[1] / "plan.json"
+        target.rename(target.with_suffix(".backup"))
+        target.hardlink_to(self.out / "plan.json")
+        self.audit()
+
+
+if __name__ == "__main__":
+    unittest.main()
