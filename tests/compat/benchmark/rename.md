@@ -44,5 +44,44 @@ Project search is supplementary to the pinned route capture. Git, LFS and
 image reads have no REST vote. Exit 1 signals a difference, blockage or restart
 drift. Exit 2 signals an incomplete run. A clean run is still single-engine
 evidence. The source SHA is declared, and the executable digest is checked
-on both starts. CE runtime, DB swap, conversion, UI, real Runner, external LFS
-client, isolated versus composed timing and crash recovery remain unverified.
+on both starts. CE runtime, DB swap, conversion, UI, real Runner, isolated versus
+composed timing and crash recovery remain unverified.
+
+## Bind Git LFS downloads to the transferred project and its fork
+
+Add `--lfs` to use the [T05 client pins](clients.tsv) for Git 2.56.1 and Git LFS
+3.6.1. Without this option the driver keeps its original owner HTTP download
+and Git pointer checks. For the two runs below, set `OUT_DIR` to an empty private
+directory outside the source and lock directories. Use the same trusted inputs
+as above.
+
+```sh
+run_handoff() {
+  python3 -B tests/compat/benchmark/rename_local.py \
+    --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+    --binary-sha256 "$DIGEST" --source-sha "$SOURCE" \
+    --lfs --fault "$1" --out "$OUT_DIR/$1.json"
+}
+run_handoff none
+run_handoff wrong-fork-lfs
+```
+
+At each of the four checkpoints the owner uses the two fresh clones to run
+`git lfs fetch origin HEAD`. A changed commit or pointer blocks the fetch.
+The driver checks the origin, the endpoint from `git lfs env` and the absence
+of a cached object before handing the LFS client an owner credential. It checks
+the downloaded bytes by size and SHA-256 and runs `git lfs fsck --objects HEAD`.
+Each REST project ID, current path and HTTP clone URL must identify the
+repository used by the LFS client.
+
+The eight W03 selectors end in `project.lfs.client` or `fork.lfs.client`.
+Each records the synthetic repository path, commit, fetch and fsck exit codes,
+size and digest. They add no REST keys, component votes or CE passes.
+
+The control changes only the fork's LFS endpoint for the last fetch after
+restart. The renamed source has the same commit, pointer and bytes. Both
+fetch and fsck must still succeed. Expect exit 1, `lfs_control_matched=true`
+and a `repository` difference at `restart.verify.fork.lfs.client` owned by W03.
+An incomplete schedule or a different failure in the clone and LFS checks
+invalidates the control with exit 2. Unrelated journey differences remain in
+the report. Compare them with the run using `--fault none`.

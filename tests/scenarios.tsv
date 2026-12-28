@@ -261,7 +261,7 @@ compat.benchmark.rename	tests/compat/benchmark/rename.py	helper	0	benchmark-rena
 compat.benchmark.rename_clients	tests/compat/benchmark/rename_clients.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
 compat.benchmark.rename_data	tests/compat/benchmark/rename_data.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
 compat.benchmark.rename_local	tests/compat/benchmark/rename_local.py	manual	1	benchmark-rename	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
-compat.benchmark.test_rename	tests/compat/benchmark/test_rename.py	pr	12	benchmark-rename	fixture	python	-	-
+compat.benchmark.test_rename	tests/compat/benchmark/test_rename.py	pr	21	benchmark-rename	fixture	python	-	-
 compat.benchmark.collaboration_wiki	tests/compat/benchmark/collaboration_wiki.py	manual	1	benchmark-rest	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout>
 compat.benchmark.test_collaboration_wiki	tests/compat/benchmark/test_collaboration_wiki.py	pr	10	benchmark-rest	fixture	python	-	-
 compat.benchmark.wiki_follow	tests/compat/benchmark/wiki_follow.py	helper	0	benchmark-ui	fixture	python	compat.benchmark.wiki_follow_local	-
