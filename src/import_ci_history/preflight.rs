@@ -321,6 +321,23 @@ impl Check {
         }
     }
 
+    fn bridge(
+        &mut self,
+        id: Option<i64>,
+        trigger: &SourceTrigger,
+        parent: Option<&SourceParent>,
+        runner: Option<i64>,
+        has_artifacts: bool,
+    ) {
+        if parent.is_some()
+            || runner.is_some()
+            || has_artifacts
+            || crate::ci::historical_child_include(&trigger.include.local).is_err()
+        {
+            self.block("unsupported_bridge", id);
+        }
+    }
+
     fn jobs(&mut self, pipeline: &Pipeline, batch: &mut Batch, preserve: bool) {
         let mut names = BTreeSet::new();
         let mut job_ids = BTreeSet::new();
@@ -339,13 +356,14 @@ impl Check {
                 self.block("invalid_or_duplicate_job", id);
             }
             self.job_kind(id, &job.kind, job.trigger.is_some());
-            if let Some(trigger) = &job.trigger
-                && (pipeline.parent.is_some()
-                    || job.runner_id.is_some()
-                    || !job.artifacts.is_empty()
-                    || crate::ci::historical_child_include(&trigger.include.local).is_err())
-            {
-                self.block("unsupported_bridge", id);
+            if let Some(trigger) = &job.trigger {
+                self.bridge(
+                    id,
+                    trigger,
+                    pipeline.parent.as_ref(),
+                    job.runner_id,
+                    !job.artifacts.is_empty(),
+                );
             }
             if job.user_id != pipeline.user_id
                 || job.reference != pipeline.reference
@@ -416,8 +434,9 @@ impl Check {
             self.block("wrong_source_project", id);
         }
         let partition = raw["partition_id"].as_i64();
+        let parent = SourceParent::deserialize(&raw["parent"]).ok();
         if raw["source"] == 12
-            && let (Some(project), Ok(link)) = (project, SourceParent::deserialize(&raw["parent"]))
+            && let (Some(project), Some(link)) = (project, parent.as_ref())
         {
             self.incomplete_children
                 .insert((project, link.partition_id, link.id, link.bridge_id));
@@ -444,17 +463,23 @@ impl Check {
             }
             if let Some(kind) = job["type"].as_str() {
                 let is_bridge = kind == "Ci::Bridge";
-                let defined = if is_bridge {
-                    SourceTrigger::deserialize(&job["trigger"]).is_ok()
+                let trigger = if is_bridge {
+                    SourceTrigger::deserialize(&job["trigger"]).ok()
                 } else {
-                    !job["trigger"].is_null()
+                    None
                 };
+                let defined = trigger.is_some() || (!is_bridge && !job["trigger"].is_null());
                 self.job_kind(job_id, kind, defined);
-                if is_bridge && defined && job["runner_id"].as_i64().is_some() {
-                    self.block("unsupported_bridge", job_id);
+                if let Some(trigger) = &trigger {
+                    self.bridge(
+                        job_id,
+                        trigger,
+                        parent.as_ref(),
+                        job["runner_id"].as_i64(),
+                        job["artifacts"].as_array().is_some_and(|a| !a.is_empty()),
+                    );
                 }
-                if is_bridge
-                    && defined
+                if trigger.is_some()
                     && let (Some(project), Some(partition), Some(parent), Some(bridge)) =
                         (project, partition, id, job_id)
                     && [project, partition, parent, bridge]
@@ -1689,18 +1714,24 @@ fn incomplete_pipelines_keep_staged_identity_conflicts() {
     }
 }
 
-#[test]
-fn incomplete_bridges_require_a_readable_runner_id_to_report_assignment() {
+#[cfg(test)]
+fn bridge_record() -> Value {
     let stamp = "2026-01-02T03:04:05Z";
-    let mut row = json!({
+    json!({
         "project_id":93,"partition_id":100,"id":10,"iid":20,"source":5,"user_id":1,
         "status":"success","sha":"a".repeat(40),"ref":"main","tag":false,"protected":false,
         "created_at":stamp,"updated_at":stamp,"finished_at":stamp,
         "jobs":[{"id":18,"ref":"main","tag":false,"name":"private job","type":"Ci::Bridge",
-            "when":"on_success","stage":"test","stage_index":2,"status":"success","runner_id":7,
+            "when":"on_success","stage":"test","stage_index":2,"status":"success",
             "retried":false,"user_id":1,"allow_failure":false,"created_at":stamp,
             "finished_at":stamp,"artifacts":[],"trigger":{"include":{"local":"private.yml"}}}]
-    });
+    })
+}
+
+#[test]
+fn incomplete_bridges_require_a_readable_runner_id_to_report_assignment() {
+    let mut row = bridge_record();
+    row["jobs"][0]["runner_id"] = json!(7);
     let pipeline: Pipeline = serde_json::from_value(row.clone()).unwrap();
     let mut full = Check::default();
     full.jobs(&pipeline, &mut Batch::default(), false);
@@ -1729,6 +1760,45 @@ fn incomplete_bridges_require_a_readable_runner_id_to_report_assignment() {
         );
         assert!(!serde_json::to_string(&partial).unwrap().contains("private"));
     }
+}
+
+#[test]
+fn incomplete_bridges_report_unsupported_settings_once_per_job() {
+    let mut nested = bridge_record();
+    nested["source"] = json!(12);
+    nested["parent"] = json!({"partition_id":100,"id":9,"bridge_id":17});
+    let mut files = bridge_record();
+    files["jobs"][0]["artifacts"] = json!([{
+        "id":24,"type":2,"format":3,"store":1,"accessibility":0,"size":1,
+        "filename":"private.gz","sha256":"a".repeat(64),"created_at":files["created_at"]
+    }]);
+    let mut include = bridge_record();
+    include["jobs"][0]["trigger"]["include"]["local"] = json!("private-*.yml");
+    let mut all = nested.clone();
+    all["jobs"] = include["jobs"].clone();
+    all["jobs"][0]["runner_id"] = json!(7);
+    all["jobs"][0]["artifacts"] = files["jobs"][0]["artifacts"].clone();
+    for mut row in [nested, files, include, all] {
+        let pipeline: Pipeline = serde_json::from_value(row.clone()).unwrap();
+        let mut full = Check::default();
+        full.jobs(&pipeline, &mut Batch::default(), false);
+        assert_eq!(full.blockers, BTreeMap::from([("unsupported_bridge", 1)]));
+        row["jobs"][0]["stage"] = Value::Null;
+        let mut partial = Check::default();
+        partial.malformed(&serde_json::to_vec(&row).unwrap(), None, 93);
+        assert_eq!(partial.blockers.remove("invalid_pipeline_record"), Some(1));
+        assert_eq!(partial.blockers.remove("missing_job_stage"), Some(1));
+        assert_eq!(partial.blockers, full.blockers);
+        assert_eq!(partial.counts, full.counts);
+        assert!(!serde_json::to_string(&partial).unwrap().contains("private"));
+    }
+    let mut unreadable = bridge_record();
+    unreadable["source"] = json!(12);
+    unreadable["parent"] = json!("private");
+    unreadable["jobs"][0]["artifacts"] = json!({"private":1});
+    let mut check = Check::default();
+    check.malformed(&serde_json::to_vec(&unreadable).unwrap(), None, 93);
+    assert!(!check.blockers.contains_key("unsupported_bridge"));
 }
 
 #[test]

@@ -786,7 +786,7 @@ gitcrab import-ci-history \
   --source ci-history.ndjson --files ./ci-history-files
 ```
 
-Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
+Add `--preflight` to this command first. It requires the current schema, reads the source and staged payloads, and opens a read-only database transaction. It does not initialize keys or allocate IDs. Review the JSON counts, blockers and up to 100 numeric examples. One incomplete record can explain several blockers. For example, a missing stage and an unsupported bridge on the same job each count once. A nonzero exit means the batch cannot proceed. The normal import repeats these checks before making changes and rechecks mutable inputs while applying the batch.
 
 For a missing or invalid staged artifact, match the example's `source_id` to the artifact in the export. Check `artifact_type`, `store`, `access` and `size` (bytes) before restaging it. A malformed record can have null values. Use the blocker counts for totals even when the report reaches its 100-example limit.
 
@@ -799,6 +799,8 @@ Compare source and target IDs and IIDs, trigger type, owner, SHA, job results, p
 ### Pipeline variables and schedule recovery
 
 For historical variables, take `GET /api/v4/projects/:id/pipelines/:pipeline_id/variables` from the same snapshot. Create a mode `0600` JSON array of `project_id`, `partition_id`, `pipeline_id`, `sha` and `variables`. Each variable contains `key`, `value`, `variable_type` and `raw`. Pass the file via `--variables-snapshot` together with the original NDJSON. Include only pipelines in that batch.
+
+Record `"variables": []` only when an authorized request returns `200 OK` with `[]`. A missing file or a `404` response leaves the variables unknown. Preflight checks only the snapshots you supply. Reconcile pipeline IDs and response statuses against the export without logging keys or values.
 
 GitCrab encrypts values and import records with the CI key. Back up that key and test rotation and restore. Confirm that an unchanged replay succeeds and a changed snapshot fails. Test REST read permissions. Historical values must stay out of Runner jobs and scheduler inputs.
 
