@@ -4,7 +4,7 @@ pub(super) mod web_assets;
 mod webhook;
 use super::{
     Pagination, Project, VISIBLE_PROJECTS, bad_request, ci_visibility::Level, find_from, issues,
-    open_repository, refs, repository_for, viewer,
+    open_repository, refs, repository_for, viewer, web_repository::stock_shell,
 };
 use crate::{
     App,
@@ -82,6 +82,17 @@ struct ReleaseView<'a> {
     milestones: Vec<Value>,
 }
 impl Release {
+    fn add_paths(&self, app: &App, project: &Project, data: &mut Value) -> WebResult<()> {
+        let path = format!("{}/{}", project.owner, project.name);
+        let tag = stock_shell::with_path(
+            &app.origin,
+            path.split('/').chain(["-", "tags", &self.tag_name]),
+        )?;
+        data["commit_path"] = json!(format!("/{path}/-/commit/{}", self.commit_sha));
+        data["tag_path"] = json!(tag.path());
+        Ok(())
+    }
+
     fn view(
         &self,
         app: &App,
@@ -218,8 +229,9 @@ async fn one(
     let (project, repo) = readable_release_repository(&app, &headers, &id).await?;
     let mut tx = issues::snapshot(&app.db).await?;
     let release = lookup(&mut tx, project.id, &tag, false).await?;
-    let result = release.detail(&app, &project, &repo, &mut tx).await?;
+    let mut result = release.detail(&app, &project, &repo, &mut tx).await?;
     tx.commit().await.map_err(internal)?;
+    release.add_paths(&app, &project, &mut result.data)?;
     Ok(Json(result.data))
 }
 
@@ -416,6 +428,7 @@ async fn list(
             order: &format!("{field} {dir}"),
             updated_before: q.updated_before,
             updated_after: q.updated_after,
+            render_paths: true,
             ..Default::default()
         },
         |_| {
@@ -439,6 +452,7 @@ pub(super) struct ReleaseFilter<'a> {
     pub(super) updated_before: Option<DateTime<Utc>>,
     pub(super) updated_after: Option<DateTime<Utc>>,
     pub(super) edit_links: bool,
+    pub(super) render_paths: bool,
 }
 
 pub(super) struct PublishedRelease {
@@ -507,6 +521,9 @@ pub(super) async fn read_page(
             &commits,
             related.remove(&r.id).unwrap_or_default(),
         )?;
+        if filter.render_paths {
+            r.add_paths(app, &project, &mut view.data)?;
+        }
         view.editable = policy
             .as_ref()
             .is_some_and(|p| p.can_create(r.tag_name.as_bytes(), repo.permission.level()));
