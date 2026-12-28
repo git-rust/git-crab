@@ -30,6 +30,41 @@ check_http_artifact verify --manifest-sha256 "$TRUSTED_MANIFEST_SHA256"
 
 Exit 0 confirms a current, reproducible artifact. A current report can describe blocked or failed comparisons. The tool always reports `release=false`. Missing evidence, an expired interval, mixed receipts or unrecognized public files give exit 2. A stale report and its own authentic manifest still fail against a different current attempt, even if both use the same source revision. Digest checks rely on trusted external custody of the expected values.
 
+## Check a GitHub Actions artifact
+
+Use `verify-store` for a report uploaded as a flat ZIP by a workflow in the
+same repository, with the candidate revision as its head. Store only the
+seven generated public files at the archive root. Keep the report manifest
+and the private ledger outside it.
+
+Record the repository ID, workflow run ID, head revision, artifact ID, name
+and archive SHA-256 from the trusted publishing job. Keep a distinct artifact
+ID and planned run digest on a retry. Pin the store's original `created_at`
+and `expires_at` as UTC seconds for the issue step above. Make sure the window
+satisfies the project's retention policy before issuing the manifest.
+
+Obtain the single-artifact JSON from the GitHub Actions artifacts API in a
+trusted job. Save the original ZIP from its download endpoint without
+unpacking or recompressing it. Use a fresh metadata snapshot when checking
+current retention. Supply the original pins independently of these two files.
+
+```bash
+check_http_artifact verify-store --manifest-sha256 "$TRUSTED_MANIFEST_SHA256" \
+  --repository-id "$REPOSITORY_ID" --workflow-run-id "$WORKFLOW_RUN_ID" \
+  --artifact-id "$ARTIFACT_ID" --artifact-name "$ARTIFACT_NAME" \
+  --metadata "$ARTIFACT_JSON" --archive "$ARTIFACT_ZIP" \
+  --archive-sha256 "$TRUSTED_ARCHIVE_SHA256"
+```
+
+The check binds both repository IDs, workflow, revision, archive receipt,
+size, expiry status and UTC timestamps. It compares every ZIP member to the
+reconstructed report without extracting files. It accepts stored and deflated
+files, up to 1 MiB of overhead beyond the uncompressed report, and at most
+64 KiB of metadata. A missing, extra, duplicate, indirect or changed member
+fails verification. Only this mode returns `store_verified=true`. The result
+describes the supplied snapshot. It cannot prove deletion, continued availability
+or release readiness.
+
 ## Local controls
 
 ```sh
