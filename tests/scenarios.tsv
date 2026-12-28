@@ -261,6 +261,8 @@ compat.benchmark.test_fixtures	tests/compat/benchmark/test_fixtures.py	pr	11	dat
 compat.benchmark.lab_driver	tests/compat/benchmark/lab_driver.py	manual	1	database-exchange	files	python	-	plan
 compat.benchmark.direct_b	tests/compat/benchmark/direct_b.py	manual	1	database-exchange	fixture	ce-source,git,local,python	-	--ce-source <checkout> --candidate <sha> --binary <binary> --binary-sha256 <digest>
 compat.benchmark.test_direct_b	tests/compat/benchmark/test_direct_b.py	pr	9	database-exchange	fixture	python	-	-
+compat.benchmark.direct_b_objects	tests/compat/benchmark/direct_b_objects.py	manual	1	database-exchange	files	python	-	<results.json> --sha256 <digest> --candidate <sha>
+compat.benchmark.test_direct_b_objects	tests/compat/benchmark/test_direct_b_objects.py	pr	12	database-exchange	fixture	python	-	-
 compat.benchmark.conversion	tests/compat/benchmark/conversion.py	manual	1	database-exchange	fixture	ce-source,git,local,python	-	--ce-source <checkout> --candidate <sha> --binary <binary> --binary-sha256 <digest> --d02 <directory>
 compat.benchmark.test_conversion	tests/compat/benchmark/test_conversion.py	pr	9	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_checkpoint	tests/compat/benchmark/conversion_checkpoint.py	manual	1	database-exchange	temp	git,local,python	-	--candidate <sha>
