@@ -143,6 +143,16 @@ fn admin_can_change_the_default_syntax_highlighting_theme_for_new_users() {
     let new_user = auth_for(&db, "new-user");
     assert_eq!(me(&new_user)["color_scheme_id"], 2);
     assert_eq!(me(&existing)["color_scheme_id"], 1);
+
+    let limits = update(&admin, json!({"default_projects_limit":3}), 200);
+    assert_eq!(limits["default_projects_limit"], 3);
+    assert_eq!(limits[theme], 2);
+    assert_eq!(settings(), limits);
+
+    let upper = update(&admin, json!({(theme):7}), 200);
+    assert_eq!(upper[theme], 7);
+    assert_eq!(upper["default_projects_limit"], 3);
+    assert_eq!(settings(), upper);
 }
 
 #[test]
