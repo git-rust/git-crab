@@ -15,6 +15,7 @@ import oracle
 import rest
 import rest_branches as adapter
 import rest_client as client
+import rest_requests as plan
 
 TESTS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TESTS))
@@ -24,7 +25,8 @@ import smoke
 
 OWNER = "swap-lab"
 NAMES = {"owner": OWNER, "reporter": "reporter", "outsider": "outsider", "maintainer": "labmaint"}
-KNOWN_ERRORS = [adapter.DENIED, *({"error": message} for _, message in adapter.INVALID.values()),
+KNOWN_ERRORS = [plan.DENIED, {"message": "404 Branch Not Found"}, {"message": "404 Commit Not Found"},
+                {"message": "The branch refname is invalid"}, *({"error": message} for _, message in plan.INVALID.values()),
                 {"message": "Not found"}, {"message": "Invalid per_page"},
                 {"message": "page must be positive; per_page must be between 1 and 100"}]
 
@@ -54,7 +56,7 @@ def api(origin, token, target, payload=None):
 
 
 def check_actors(origin, credentials):
-    client.validate_tokens({k: credentials[k] for k in adapter.ROLES})
+    client.validate_tokens({k: credentials[k] for k in plan.ROLES})
     ids = {}
     for role, name in NAMES.items():
         user = api(origin, credentials[role], "/user")
@@ -80,7 +82,7 @@ def seed(origin, credentials, root):
                        auto_devops_enabled=False, builds_access_level="disabled", initialize_with_readme=False))
     pid = project["id"]
     require(type(pid) is int and pid > 0 and project["visibility"] == "private"
-            and project["path_with_namespace"] == adapter.PROJECT.lstrip("/"))
+            and project["path_with_namespace"] == plan.PROJECT.lstrip("/"))
     api(origin, owner, f"/projects/{pid}/members", dict(user_id=ids["reporter"], access_level=20))
     api(origin, owner, f"/projects/{pid}/members", dict(user_id=ids["maintainer"], access_level=40))
     env = git_ops._environment(root)
@@ -89,7 +91,7 @@ def seed(origin, credentials, root):
     git_ops._local(root, env, "branch", "zulu")
     commit = git_ops._local(root, env, "rev-parse", "HEAD").decode("ascii").strip()
     ledger.hexadecimal(commit, 40)
-    remote(origin, owner, root, "push", "--atomic", origin.base + adapter.PROJECT + ".git", "main", "zulu")
+    remote(origin, owner, root, "push", "--atomic", origin.base + plan.PROJECT + ".git", "main", "zulu")
     return ids, pid, commit
 
 
@@ -99,19 +101,21 @@ def check_fixture(origin, credentials, root, fixture):
     owner = credentials["owner"]
     info = api(origin, owner, f"/projects/{pid}")
     require(info["visibility"] == "private" and info["default_branch"] == "main"
-            and info["path_with_namespace"] == adapter.PROJECT.lstrip("/") and info["id"] == pid)
+            and info["path_with_namespace"] == plan.PROJECT.lstrip("/") and info["id"] == pid)
     members = api(origin, owner, f"/projects/{pid}/members/all")
     levels = {m["id"]: m["access_level"] for m in members}
     require(levels.get(ids["reporter"]) == 20 and levels.get(ids["maintainer"]) == 40
             and ids["outsider"] not in levels)
-    heads = remote(origin, owner, root, "ls-remote", "--refs", "--heads", origin.base + adapter.PROJECT + ".git")
+    heads = remote(origin, owner, root, "ls-remote", "--refs", "--heads", origin.base + plan.PROJECT + ".git")
     require(sorted(heads.splitlines()) == [commit + "\trefs/heads/" + name for name in ("main", "zulu")])
 
 
-def inspect(response, step, base, target):
+def inspect(response, step, base, target, case_id):
     """Check individual assertions without manufacturing a CE side or a side-effect trace."""
-    raw = dict(response, request=target)
-    _, data = adapter.project(({"side": "candidate", "state": "observed"}, raw), {"candidate": base})
+    route, _ = plan.CASES[case_id]
+    raw = dict(response, request=target, method=route.split()[0])
+    event = {"side": "candidate", "state": "observed", "case_id": case_id}
+    _, data = adapter.project((event, raw), {"candidate": base})
     differences = []
     headers = data["headers"]
     data["headers"] = {name.lower(): value for name, value in headers.items()}
@@ -126,23 +130,28 @@ def inspect(response, step, base, target):
         except oracle.Failure:
             differences.append(path)
     row = {"step": step["id"], "status": data["status"], "differences": differences,
-           "schema_valid": data["schema_valid"] if step["id"] in adapter.PAGES else None}
+           "schema_valid": data["schema_valid"] if "/schema_valid" in step["fields"] else None}
     if data["status"] >= 400:
         row["observed_error"] = next((error for error in KNOWN_ERRORS if data["body"] == error), "other")
     return row
 
 
 def requests(commit, pid):
-    for case in adapter.profile():
-        role = case["role"]
-        targets = adapter.targets(role)
+    for case in plan.profile():
+        name = case["case_id"]
+        route, role = plan.CASES[name]
+        targets = plan.targets(role, route)
         for step in adapter.policy(case, commit)["steps"]:
             target = targets[step["id"]]
-            yield role, target, step, "path"
+            if "/body/project_id" in step["fields"]:
+                step["fields"]["/body/project_id"] = {"op": "expect", "value": pid}
+            yield name, role, target, step, "path"
+            if route != plan.ROUTE:
+                continue
             # CE's explicit error examples use a numeric ID, a Maintainer and an anonymous visitor.
             if step["id"] == "malformed":
                 extra_role = "maintainer"
-                yield extra_role, target, step, "path"
+                yield name, extra_role, target, step, "path"
             elif role == "anonymous":
                 extra_role = role
             else:
@@ -150,14 +159,15 @@ def requests(commit, pid):
             numeric = target.replace("swap-lab%2Fsample", str(pid))
             fields = dict(step["fields"])
             fields["/request"] = {"op": "expect", "value": numeric}
-            yield extra_role, numeric, dict(step, fields=fields), "id"
+            yield name, extra_role, numeric, dict(step, fields=fields), "id"
 
 
 def read(origin, credentials, commit, pid):
     rows, responses = [], []
-    for role, target, step, route in requests(commit, pid):
-        response = client.exchange(origin, credentials[role], target)
-        rows.append(dict(role=role, route=route, **inspect(response, step, origin.base, target)))
+    for name, role, target, step, addressing in requests(commit, pid):
+        route, _ = plan.CASES[name]
+        response = client.exchange(origin, credentials[role], target, head=route == plan.HEAD)
+        rows.append(dict(role=role, route=addressing, id=route, **inspect(response, step, origin.base, target, name)))
         responses.append(response)
     return rows, responses
 
@@ -215,7 +225,7 @@ def main():
             or any(os.environ.get(k) for k in ("DATABASE_URL", "BASE_URL", "FORGE_REPOS"))):
         parser.error("use an isolated process and fresh output outside both source trees")
     os.umask(0o077)
-    output = dict(mode="single_engine", stage="pins", outcome="blocked", route=adapter.ROUTE,
+    output = dict(mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
     try:
         binary = args.binary.resolve(strict=True)
