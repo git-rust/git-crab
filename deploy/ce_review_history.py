@@ -385,7 +385,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
                          owner(scope + "/repository/tags?per_page=100"), target, base,
                          retained=heads if retained else None)
     events = path + "/resource_state_events"
-    wait_for(lambda: owner(events), "manual CE review closure")
+    closure, = wait_for(lambda: owner(events), "manual CE review closure")
     # Each fixture project has one incoming review. Check its complete source
     # inventory separately from the export used to populate the target.
     inventory = run(*sql, "-v", f"project_id={project}", data=VERSION_INVENTORY.read_bytes())
@@ -416,6 +416,10 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
                   retained=retained, review_line=lines[0], inventory=inventory)
     if retained:
         control.save_versions(directory, listing)
+        # Pin the authenticated CE users and REST creation IDs before preparing SQL for import.
+        captured = dict(project=project, review=created["id"], iid=created["iid"], author=actor, reviewer=admin,
+                        event=closure["id"], discussion=thread[0].rsplit("/", 1)[1], notes=thread[1])
+        (directory / "review-identities.json").write_text(json.dumps(captured))
         record = control.prepare(row, event, discussion)
         record["approvals"] = approvals
         # Keep independent CE REST expectations outside the input to the importer.

@@ -702,16 +702,23 @@ class ReviewSource(unittest.TestCase):
         from types import SimpleNamespace
 
         listing = [dict(merge_request_id=41, id=i) for i in (81, 80)]
-        row = dict(id=41, iid=7, target_project_id=5, author_id=6, notes=[{"id": 31, "author_id": 8}, {"id": 32}],
-                   approvals=[{"user_id": 8}], resource_state_events=[{"id": 19}], inline_diff_ids=[80, 81],
-                   inline_diffs=[item | {"head_commit_sha": str(item["id"]) * 20} for item in reversed(listing)])
+        captured = dict(project=5, review=41, iid=7, author=6, reviewer=8, event=19,
+                        discussion="d" * 40, notes=[31, 32])
         relation = "merge_request_diff_versions"
         expected = dict(records=2, identities_sha256=sha256(b"41:80\n41:81\n").hexdigest())
 
         remaining = dict(records=1, identities_sha256=sha256(b"41:81\n").hexdigest(), source="present",
                          outcomes={"changed": {"diff_version_set_differs": 1}})
 
-        def exercise(*, lost_receipt=None, bad_summary=False, missing_problem=False, partial=remaining):
+        def exercise(*, lost_receipt=None, bad_summary=False, missing_problem=False, partial=remaining,
+                     author=6, reviewer=8, discussion="d" * 40):
+            # All input roles and receipts agree even when a CE identity has been replaced.
+            notes = [dict(id=key, discussion_id=discussion, author_id=user, resolved_by_id=reviewer)
+                     for key, user in ((31, reviewer), (32, author))]
+            row = dict(id=41, iid=7, target_project_id=5, source_project_id=5, author_id=author, notes=notes,
+                       metrics={"latest_closed_by_id": reviewer}, approvals=[{"user_id": reviewer}],
+                       resource_state_events=[{"id": 19, "user_id": reviewer}], inline_diff_ids=[80, 81],
+                       inline_diffs=[item | {"head_commit_sha": str(item["id"]) * 20} for item in reversed(listing)])
             phases, omissions = [], []
 
             def run(binary, command, *args, env, check):
@@ -734,6 +741,7 @@ class ReviewSource(unittest.TestCase):
                 else:
                     phases.append(env["DATABASE_URL"])
                     saved = self.tagged_receipts()
+                    saved[3]["source_id"] = f"41:user:{reviewer}"
                     if lost_receipt == len(phases):
                         saved.pop()
                     details = args[args.index("--details") + 1]
@@ -756,6 +764,7 @@ class ReviewSource(unittest.TestCase):
                     patch.object(control, "observe", return_value=((14, [11, 10], 51), ["/fixture"])) as observe:
                 directory = Path(work)
                 control.save_versions(directory, listing)
+                (directory / "review-identities.json").write_text(json.dumps(captured))
                 (directory / "review.ndjson").write_text(json.dumps(row))
                 commits = [[{"id": item["head_commit_sha"]}] for item in row["inline_diffs"]]
                 commits[1].append({"id": "d" * 40})
@@ -770,7 +779,8 @@ class ReviewSource(unittest.TestCase):
             return omissions
 
         omissions = exercise()
-        for change in (dict(missing_problem=True), dict(bad_summary=True), dict(partial=None),
+        for change in (dict(reviewer=9), dict(author=7), dict(discussion="e" * 40),
+                       dict(missing_problem=True), dict(bad_summary=True), dict(partial=None),
                        dict(partial=remaining | {"identities_sha256": sha256(b"41:80\n").hexdigest()}),
                        dict(partial=remaining | {"outcomes": {"verified": {"matched": 1}}}),
                        dict(partial=remaining | {"records": True}),

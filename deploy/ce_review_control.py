@@ -218,6 +218,26 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
     return (review["id"], ids, closure["id"]), paths + note_paths
 
 
+def source_users(directory, row):
+    """Check the original CE identities before the import file can supply its own mappings."""
+    ids = json.loads((directory / "review-identities.json").read_text())
+    author, reviewer = ids["author"], ids["reviewer"]
+    first, reply = ids["notes"]
+    event, = row["resource_state_events"]
+    vote, = row["approvals"]
+    require(all(type(n) is int and n > 0 for n in (ids["project"], ids["review"], ids["iid"], author,
+                                                   reviewer, first, reply, ids["event"]))
+            and author != reviewer and first < reply)
+    require(same_payload([row["source_project_id"], row["target_project_id"], row["id"], row["iid"], row["author_id"]],
+                         [ids["project"], ids["project"], ids["review"], ids["iid"], author]))
+    require(same_payload([event["id"], event["user_id"], row["metrics"]["latest_closed_by_id"], vote["user_id"]],
+                         [ids["event"], reviewer, reviewer, reviewer]))
+    for note, key, user in zip(row["notes"], (first, reply), (reviewer, author), strict=True):
+        require(same_payload([note["id"], note["discussion_id"], note["author_id"], note["resolved_by_id"]],
+                             [key, ids["discussion"], user, reviewer]))
+    return author, reviewer
+
+
 def target(directory, env, binary):
     """Restore a private project independently of the issue rehearsal."""
     from ci_migration_drain import smoke
@@ -228,8 +248,9 @@ def target(directory, env, binary):
     row = json.loads(source.read_text())
     commits = json.loads((directory / "review-commits.json").read_text())
     project = row["target_project_id"]
+    author, reviewer = source_users(directory, row)
     users = directory / "review-users.tsv"
-    users.write_text(f"{row['author_id']}\trollbackpeer\n{row['notes'][0]['author_id']}\towner\n")
+    users.write_text(f"{author}\trollbackpeer\n{reviewer}\towner\n")
     name = ["--owner", "owner", "--name", "review-control"]
     args = [*name, "--source-project", str(project), "--users", users]
     tree = directory / "review-audit"
