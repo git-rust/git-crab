@@ -343,11 +343,13 @@ class Evidence(unittest.TestCase):
     def attach_capacity(self):
         # Use the capacity suite's full synthetic channels, including the raw
         # queue and Registry samples. The evaluator itself stays mocked.
-        measured, observations = test_capacity.fixture()
-        measured.update(run_id=self.raw["run_id"], exchange=self.raw["exchange"])
+        measured, observations = test_capacity.fixture(run_id=self.raw["run_id"])
+        measured["exchange"] = self.raw["exchange"]
         measured["environment"]["forge"].update(self.raw["environment"]["forge"])
         client = test_capacity.client_input(measured)
         for key in "AB":
+            for side, state in self.raw["rounds"][key]["state"].items():
+                client["rounds"][key]["state"][side].update(state)
             self.raw["rounds"][key].update(client["rounds"][key])
         self.raw["environment"] = measured["environment"]
         self.report.update(rounds=measured["rounds"], environment=deepcopy(self.raw["environment"]))

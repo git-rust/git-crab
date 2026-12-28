@@ -432,7 +432,7 @@ ssh() { [[ $* == "-V" ]] && echo 'OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1' >&2; }
 
     def test_same_window_from_a_different_run_cannot_hide_an_oom(self):
         clean = sample.collect(self.root, self.write_windows())
-        self.report['run_id'] = 'e7bb123456'
+        self.report, self.record = fixture(max_connections=session()['max_connections'], run_id='e7bb123456')
         self.record['rounds']['B']['load']['cgroup']['oom_kill'] = 1
         record = sample.collect(self.root, self.write_windows())
         sha = record['input_sha256']

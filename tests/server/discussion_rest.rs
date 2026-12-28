@@ -131,6 +131,10 @@ fn native_merge_user_is_the_actor_who_accepted_the_request() {
 }
 
 fn with_project(run: impl FnOnce(Api, Api, &str)) {
+    with_project_db(|api, other, project, _| run(api, other, project));
+}
+
+fn with_project_db(run: impl FnOnce(Api, Api, &str, &Postgres)) {
     let dir = tempfile::tempdir().unwrap();
     let db = Postgres::start(dir.path());
     let (_server, base) = serve(db.forge(), dir.path());
@@ -144,6 +148,7 @@ fn with_project(run: impl FnOnce(Api, Api, &str)) {
         api,
         Api::new(&base, &other),
         &format!("/api/v4/projects/{}", project["id"]),
+        &db,
     );
 }
 
