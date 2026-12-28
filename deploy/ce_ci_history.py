@@ -316,6 +316,7 @@ proof:
     stage("ce.pipeline-found", 1)
     path = scope + f"/pipelines/{pipeline['id']}"
     job, = wait_for(lambda: api(path + "/jobs"), "pending job")
+    require(type(job["id"]) is int and job["id"] > 0)
     stage("ce.job-found", 1)
     runner = provision("/user/runners", "POST", {"runner_type": "project_type", "project_id": project["id"],
                                                 "tag_list": [label], "run_untagged": False}, 201)
@@ -324,7 +325,7 @@ proof:
         # Only the coordinator protocol runs. Never execute the returned script.
         claimed = claim_job(base, runner["token"], "s_" + secrets.token_hex(6),
                             retry_conflict=True, upload_multiple_artifacts=with_junit)
-        require(claimed["id"] == job["id"] and claimed["git_info"]["sha"] == commit)
+        require(matches_id(claimed["id"], job["id"]) and claimed["git_info"]["sha"] == commit)
         stage("ce.job-claimed", 1)
         endpoint = f"/api/v4/jobs/{job['id']}"
         headers = {"JOB-TOKEN": claimed["token"], "Content-Range": f"0-{len(TRACE)-1}", "Content-Type": "text/plain"}
