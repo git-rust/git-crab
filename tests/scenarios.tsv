@@ -41,6 +41,8 @@ compat.benchmark.rspec	tests/compat/benchmark/rspec.py	manual	1	benchmark-rspec	
 compat.benchmark.rspec_users	tests/compat/benchmark/rspec_users.py	helper	0	benchmark-rspec	fixture	python	compat.benchmark.rspec	-
 compat.benchmark.test_rspec	tests/compat/benchmark/test_rspec.py	pr	13	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_inherited	tests/compat/benchmark/rspec_inherited.py	manual	1	benchmark-rspec	files	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
+compat.benchmark.rspec_push	tests/compat/benchmark/rspec_push.py	manual	1	benchmark-rspec	temp	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
+compat.benchmark.test_rspec_push	tests/compat/benchmark/test_rspec_push.py	pr	7	benchmark-rspec	fixture	python	-	-
 compat.benchmark.test_rspec_inherited	tests/compat/benchmark/test_rspec_inherited.py	pr	7	benchmark-rspec	fixture	python	-	-
 compat.benchmark.selector_inventory	tests/compat/benchmark/selector_inventory.py	manual	1	benchmark-inventory	files	python	-	--scope <lock-directory> --evidence <reports> --source-sha <commit> --binary-sha256 <digest> --out <new-directory>
 compat.benchmark.selector_inventory_formats	tests/compat/benchmark/selector_inventory_formats.py	helper	0	benchmark-inventory	fixture	python	compat.benchmark.selector_inventory	-

@@ -53,14 +53,14 @@ def controls(qa, env, report):
         check(mode, process.returncode, ledger.decode(ledger.read_file(out.parent, out.name)))
 
 
-def execute(source, plan, report):
+def execute(source, plan, report, *, mapping=MAPPING, run_controls=controls):
     def git(*args):
         return rspec.command(["git", "--no-lazy-fetch", "--no-replace-objects", *args], source, None, "git")
 
     report["stage"] = "source"
     ledger.require(git("rev-parse", "HEAD").decode().strip() == ledger.CE
                    and git("rev-parse", ledger.CE + ":qa/" + SPEC[2:]).decode().strip() == BLOB
-                   and all(plan[name]["ce_blob"] == BLOB for name in MAPPING), "source drift")
+                   and all(plan[name]["ce_blob"] == BLOB for name in mapping), "source drift")
     with tempfile.TemporaryDirectory() as work:
         root = Path(work).resolve()
         data = git("archive", "--format=tar", ledger.CE, *rspec.INPUTS)
@@ -79,7 +79,7 @@ def execute(source, plan, report):
                        .removeprefix("Bundler version ") == rspec.BUNDLER, "dependency drift")
         report["stage"] = "locked_gems"
         rspec.command(["bundle", "check"], qa, env, "locked gems")
-        controls(qa, env, report)
+        run_controls(qa, env, report)
 
 
 def summary(scope):
