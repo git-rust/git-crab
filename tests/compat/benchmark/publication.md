@@ -139,3 +139,39 @@ Only fixed vocabulary is shown for roles, owners, clients, reasons and field fam
 Nested field names remain masked. The path key identifies the sanitized oracle path.
 No arbitrary driver strings, URLs or response values are included. These diagnostics locate a
 failed check. They do not assign a root cause or issue number without independent evidence.
+
+## Audit all exported views offline
+
+Run the five synthetic controls from the repository root.
+
+```sh
+python3 -B scripts/compat.py run compat.benchmark.test_publication_export --timeout 90
+```
+
+The test builds temporary sealed inputs from `test_publication_export.py`. Each
+run has four client cases across three behavioral keys, two planned legs and
+a single read per side. The two W02 clients share one key. D01 exercises a
+public data domain. The third domain has a private label. All views use the
+same public domain codes, including D01 through D07. Regenerate older JSON and
+Markdown views that used aliases for these codes before verifying them again.
+
+| Input | Matched | Different | Unresolved | Exit |
+| --- | ---: | ---: | ---: | ---: |
+| Passing HTTP, history and serial series | 3 | 0 | 0 | 0 |
+| Divergence, invalid reference and blocked leg | 1 | 1 | 1 | 1 |
+| Candidate startup refused | 0 | 0 | 3 | 1 |
+| Serial C blocked with matching HTTP checks | 3 | 0 | 0 | 1 |
+| Changed observation after sealing | — | — | — | 2 |
+
+The reader recomputes counts and percentages from CSV without calling the
+scorer or renderer. In the mixed case the confirmed, resolved and conditional
+agreement values are 33.33%, 66.66% and 50%. The reader compares the JSON,
+Markdown, HTML diagnostic fields and counts, historical transitions, serial
+metrics and actual `write` and `verify` process results. A changed observation
+invalidates an existing report and prevents a fresh export.
+
+Synthetic email, phone, bearer, cookie and private label values must occur in
+the sealed inputs and stay out of all nine exported files and CLI output.
+The negative controls inject a leak and independently alter each file and the
+exit status. This covers the HTTP exporter and its two optional supplements.
+The controls use no live service and supply no compatibility or release vote.

@@ -19,6 +19,10 @@ def alias(value):
     return "key-" + scoring.digest(value)
 
 
+def public_domain(domain):
+    return domain if re.fullmatch(r"W[0-9]{2}[A-Z]?|D0[1-7]", domain) else alias(domain)
+
+
 def safe(value, approved):
     return value if value in approved else alias(value)
 
@@ -71,8 +75,7 @@ class Capture:
                 label = safe(first.get("reason", "unknown"), REASONS)
             else:
                 ledger.require(reason in scoring.UNRESOLVED, "missing comparison evidence")
-            domain = spec["domain"]
-            owner = domain if re.fullmatch(r"W[0-9]{2}[A-Z]?|D0[1-7]", domain) else alias(domain)
+            owner = public_domain(spec["domain"])
             evidence = [artifacts.get((*key, step, side), "unavailable") for side in ledger.SIDES]
             selector = alias([run["profile_sha256"], name, leg, attempt, step])
             rows.append([outcomes[name], alias(name), owner, safe(spec["role"], ROLES),

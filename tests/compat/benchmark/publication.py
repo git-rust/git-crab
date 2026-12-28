@@ -4,7 +4,6 @@ import csv
 import io
 import json
 from pathlib import Path
-import re
 import sys
 
 import ingest
@@ -34,8 +33,7 @@ def public_summary(report, receipt):
                 "execution", "full", "directions", "decisions")
     summary = {k: report[k] for k in approved}
     summary.update(receipt=receipt, review={alias(k): v for k, v in report["review"].items()},
-                   domains={k if re.fullmatch("W[0-9]{2}[A-Z]?", k) else alias(k): v
-                            for k, v in report["domains"].items()},
+                   domains={report_details.public_domain(k): v for k, v in report["domains"].items()},
                    performance="not_evaluated", transfer_integrity="not_evaluated",
                    blockers=len(report["blockers"]))
     ledger.require(summary["decisions"]["release"] is False, "HTTP evidence cannot grant release")
