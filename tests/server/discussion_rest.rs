@@ -1714,6 +1714,34 @@ fn context_commits_are_ordered_and_can_be_removed_idempotently() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn replacing_an_issue_milestone_records_only_the_new_assignment() {
+    with_project(|api, other, project| {
+        let path = issue(api, project);
+        let milestones = format!("{project}/milestones");
+        let first = api.post(&milestones, json!({"title":"Alpha"}));
+        let second = api.post(&milestones, json!({"title":"Beta"}));
+        api.put(&path, json!({"milestone_id":first["id"]}));
+        let replace = json!({"milestone_id":second["id"]});
+        other.expect("PUT", &path, Some(replace.clone()), 404);
+        assert_eq!(api.get(&path)["milestone"]["id"], first["id"]);
+        api.put(&path, replace.clone());
+        api.put(&path, replace);
+        assert_eq!(api.get(&path)["milestone"]["id"], second["id"]);
+
+        let rows = events(api, &path, "Issue", "milestone");
+        assert_eq!(rows.len(), 2);
+        for (row, milestone) in rows.iter().zip([first, second]) {
+            assert_eq!(row["action"], "add");
+            assert_eq!(row["milestone"]["id"], milestone["id"]);
+            assert_eq!(row["state"], "opened");
+        }
+        let page = format!("{path}/resource_milestone_events?page=2&per_page=1");
+        assert_eq!(api.get(&page), json!([rows[1]]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_resource_history_preserves_add_remove_and_restricts_confidential_items() {
     with_project(|api, other, project| {
         let path = issue(api, project);
