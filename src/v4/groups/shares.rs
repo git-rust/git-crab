@@ -77,7 +77,7 @@ async fn requests(
     let mut tx = issues::snapshot(&app.db).await?;
     let allowed = match scope {
         Scope::Group => {
-            super::lookup(&mut tx, &actor, &id, true)
+            super::lookup_from(&mut tx, &actor, &id, true, super::READABLE)
                 .await?
                 .access_level
                 >= 40
