@@ -84,11 +84,25 @@ def history(ctx, page, cfg, link, start, errors):
     progress("back.index")
     before = page.evaluate("navigation.currentEntry.index")
     progress("back.navigate")
-    response = page.go_back(wait_until="load", timeout=45000)
-    progress("back.ready")
     target = cfg["base"] + cfg["path"]["mr"]
-    if page.url == target:
+    documents = []
+
+    def track(response):
+        if response.request.is_navigation_request() and response.url == target:
+            documents.append(response.status)
+
+    page.on("response", track)
+    try:
+        # A previous document can be restored without any HTTP request. Observe
+        # the URL and the visible MR instead of treating go_back(None) as ready.
+        page.evaluate("window.history.back()")
+        progress("back.wait")
+        page.wait_for_url(target, wait_until="load", timeout=45000)
         page.get_by_test_id("description-content").first.wait_for()
+    except ui.TimeoutError as exc:
+        raise NavigationError("mr_not_restored") from exc
+    finally:
+        page.remove_listener("response", track)
     progress("back.read")
     info = page.evaluate(
         """([mr,issue])=>({
@@ -107,7 +121,7 @@ def history(ctx, page, cfg, link, start, errors):
     visible = link.count() == 1 and link.is_visible()
     title = web.q.title_link(info["anchors"], target, cfg["title"])
     return dict(
-        status=None if response is None else response.status,
+        status=documents[-1] if documents else None,
         api=status,
         authorized=True,
         route=page.url == target,
@@ -176,9 +190,17 @@ def inspect(ctx, cfg, actor, size, rows):
             ledger.require("Other work item" in page.locator("main").inner_text(), "wrong decoy")
             return wrong
         return None
+    except ui.Error as exc:
+        reason = (
+            "changed_document"
+            if "Execution context was destroyed" in str(exc)
+            else type(exc).__name__
+        )
+        progress("playwright." + reason)
+        raise
     finally:
-        progress("close")
-        page.close()
+        # The owner closes the entire context, including pending asset routes.
+        progress("page.complete")
 
 
 def run(cfg):
@@ -202,8 +224,11 @@ def run(cfg):
                 except NavigationError as exc:
                     return dict(failure=str(exc), role=actor, viewport=size, steps=rows)
                 finally:
+                    progress("context.close")
                     ctx.close()
+                    progress("context.closed")
         finally:
+            progress("browser.close")
             browser.close()
     progress("finish")
     ledger.require(not blocked, "unexpected origin")
