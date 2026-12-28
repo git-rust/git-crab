@@ -197,6 +197,11 @@ fn valid_state(name: &str, s: &Value) -> bool {
 fn manifest(s: &Value) -> bool {
     let m = &s["marker"];
     let p = &s["pipelines"];
+    // Two warm-ups and 20 timed pipelines use increasing global IDs. Gaps are valid.
+    let full_series = p["first"]
+        .as_i64()
+        .zip(p["last"].as_i64())
+        .is_some_and(|(first, last)| first > 0 && last.saturating_sub(first) >= 21);
     let distinct = |ids: &[&Value]| {
         let unique = ids
             .iter()
@@ -212,7 +217,7 @@ fn manifest(s: &Value) -> bool {
             &s["projects"]["ui"],
         ])
         && distinct(&[&s["work_item"], &m["iid"], &m["deleted"]])
-        && distinct(&[&p["first"], &p["last"]])
+        && full_series
         && s["events"]
             .as_u64()
             .is_some_and(|n| n >= 44 && n.is_multiple_of(2))
@@ -751,6 +756,16 @@ fn transfer(input: &Value, src: &str, dst: &str) -> Result<&'static str> {
                 .iter()
                 .all(|&(name, ..)| valid_state(name, &s[name]))),
         "missing or invalid source or target objects"
+    );
+    // Both converters preserve pipeline IDs. The B client submits against
+    // the inherited commit and starts after the source's last pipeline.
+    ensure!(
+        a[src]["ci"]["sha"] == b[dst]["ci"]["sha"]
+            && a[src]["pipelines"]["last"]
+                .as_i64()
+                .zip(b[dst]["pipelines"]["first"].as_i64())
+                .is_some_and(|(last, first)| first > last),
+        "round B did not continue the inherited CI history"
     );
     ensure!(
         a[src]["events"] == 44
@@ -1306,6 +1321,8 @@ mod tests {
             };
             let b = &mut input["rounds"]["B"]["state"][dst];
             b["origin"] = json!(src);
+            b["pipelines"]["first"] = json!(145);
+            b["pipelines"]["last"] = json!(166);
             b["new_deleted_iid"] = json!(4);
             b["delivery_count"] = json!(1);
             b["events"] = json!(88);
@@ -1887,6 +1904,62 @@ mod tests {
                 changed["exchange"][&name]["proof"]["namespace_ids"] = invalid;
                 assert!(preflight(&changed, src, dst).is_err(), "{dst}");
             }
+        }
+    }
+
+    #[test]
+    fn ci_manifest_requires_room_for_all_pipelines() {
+        let mut input = fixture();
+        let state = &mut input["rounds"]["A"]["state"]["ce"];
+        assert!(manifest(state));
+        for (first, last) in [(0, 144), (144, 123), (123, 143)] {
+            state["pipelines"]["first"] = json!(first);
+            state["pipelines"]["last"] = json!(last);
+            assert!(!manifest(state), "{first}..{last}");
+        }
+    }
+
+    #[test]
+    fn ci_pipeline_ids_must_fit_postgres_bigint() {
+        let mut input = fixture();
+        input["exchange"]["forge_to_ce"]["direct"]["passed"] = json!(false);
+        input["exchange"]["forge_to_ce"]["converted"]["passed"] = json!(true);
+        let max = i64::MAX as u64;
+        for (src, dst) in TRANSFERS {
+            for (last, valid) in [(max, true), (max + 1, false)] {
+                let state = &mut input["rounds"]["B"]["state"][dst];
+                state["pipelines"]["first"] = json!(max - 21);
+                state["pipelines"]["last"] = json!(last);
+                assert_eq!(manifest(state), valid, "{dst} last={last}");
+                assert_eq!(
+                    transfer(&input, src, dst).is_ok(),
+                    valid,
+                    "{dst} last={last}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ci_replay_continues_the_opposite_history() {
+        let mut input = fixture();
+        // Distinct high-water marks catch comparisons to the same side.
+        input["rounds"]["A"]["state"]["forge"]["pipelines"]["first"] = json!(1);
+        input["rounds"]["A"]["state"]["forge"]["pipelines"]["last"] = json!(22);
+        input["rounds"]["B"]["state"]["ce"]["pipelines"]["first"] = json!(23);
+        input["rounds"]["B"]["state"]["ce"]["pipelines"]["last"] = json!(52);
+        input["exchange"]["forge_to_ce"]["direct"]["passed"] = json!(false);
+        input["exchange"]["forge_to_ce"]["converted"]["passed"] = json!(true);
+        for (src, dst) in TRANSFERS {
+            assert!(transfer(&input, src, dst).is_ok());
+            let mut changed = input.clone();
+            changed["rounds"]["B"]["state"][dst]["pipelines"]["first"] =
+                input["rounds"]["A"]["state"][src]["pipelines"]["last"].clone();
+            assert!(preflight(&changed, src, dst).is_ok());
+            assert!(transfer(&changed, src, dst).is_err());
+            let mut changed = input.clone();
+            changed["rounds"]["B"]["state"][dst]["ci"]["sha"] = json!("f".repeat(40));
+            assert!(transfer(&changed, src, dst).is_err());
         }
     }
 
