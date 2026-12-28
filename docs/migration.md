@@ -1199,10 +1199,17 @@ restarts the server to repeat the checks after replay. It performs both
 checks again on a fresh restore so reimport cannot hide lost data. The
 summary counts skipped index records separately.
 
+On GitCrab, the owner also reads `test_report` and `test_report_summary`
+at each checkpoint. The single passing case must match the uploaded
+JUnit fixture, and the summary must identify the original job. Both
+endpoints must deny the signed-in non-member and anonymous reader.
+
 After capture on CE and after restore on GitCrab, the owner deletes the
 job artifacts. The ZIP and JUnit report must both return 404 while the
 trace remains readable. A final replay on GitCrab must preserve this
-deletion. These checks cover one synthetic tag pipeline. Bridges,
+deletion. Both GitCrab report endpoints must show zero cases and empty
+suite lists after deletion and again after replay. These checks cover
+one synthetic tag pipeline. Bridges,
 variable snapshots and automatic cleanup at expiry need separate runs.
 Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
 
