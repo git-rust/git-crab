@@ -306,6 +306,8 @@ compat.benchmark.serial_inputs	tests/compat/benchmark/serial_inputs.py	manual	1	
 compat.benchmark.test_serial_inputs	tests/compat/benchmark/test_serial_inputs.py	pr	8	benchmark-budgets	fixture	python	-	-
 compat.benchmark.budgets	tests/compat/benchmark/budgets.py	helper	0	benchmark-budgets	fixture	python	compat.benchmark.test_budgets	-
 compat.benchmark.test_budgets	tests/compat/benchmark/test_budgets.py	pr	11	benchmark-budgets	fixture	python	-	-
+compat.benchmark.serial_trends	tests/compat/benchmark/serial_trends.py	manual	1	benchmark-budgets	files	python	-	--help
+compat.benchmark.test_serial_trends	tests/compat/benchmark/test_serial_trends.py	pr	15	benchmark-budgets	fixture	python	-	-
 compat.benchmark.capacity_profile	tests/compat/benchmark/capacity_profile.py	manual	1	benchmark-budgets	files	python	-	--input <input.json> --report <e8-report.json> --report-sha256 <digest> --observations <capacity.json> --observations-sha256 <digest> --mode <converted-or-direct> --out <new-file>
 compat.benchmark.test_capacity_profile	tests/compat/benchmark/test_capacity_profile.py	pr	15	benchmark-budgets	fixture	python	-	-
 compat.db_swap.bench	tests/compat/db_swap/bench.py	manual	1	database-exchange	external	ce,docker,git,ssh,local	-	--out <new-directory>
