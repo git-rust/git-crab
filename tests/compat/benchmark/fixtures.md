@@ -99,8 +99,11 @@ Both sides use a single expiry two calendar days after the start. Runs longer th
 minutes fail the final clock check. Per-request timeouts remain active throughout.
 
 On success the return value contains synthetic aliases, counts, plan and observation digests,
-markers, expiry and counts of differing IDs. Keep this evidence private. The result excludes
-passwords, tokens, email addresses, physical ID values, storage paths, file bodies and raw responses.
+markers, expiry, the access matrix and counts of differing IDs. A complete matrix with any
+status mismatch raises `AccessMismatch`, a `FixtureError` with `graph` and `access` attributes.
+Use `access_differences(error.graph, error.access)` to identify every mismatch. Keep
+this evidence private. The result excludes passwords, tokens, email addresses,
+physical ID values, storage paths, file bodies and raw responses.
 The offline `graph` retains `planned_only` even in the result. Only a successful `provision`
 returns `repository_sha256`, the digest of the normalized, verified Git readback.
 On failure discard both disposable installations through their owner. Retrying in the same
@@ -110,20 +113,60 @@ namespace is rejected. Never point the client at a shared installation.
 
 On Linux with Python 3.11+, Git and PostgreSQL 17 tools on `PATH`, set `BIN` to a
 reviewed `forge-server` executable and `DIGEST` to its expected SHA-256. Run as a
-non-root user with room for two temporary PostgreSQL clusters.
+non-root user with room for two temporary PostgreSQL clusters. Keep the report
+outside the checkout. Use a fresh directory for each run.
 
 ```sh
-python3 -B tests/compat/benchmark/fixtures_local.py \
-  --binary "$BIN" --binary-sha256 "$DIGEST" --profile small --seed 35
+work=$(mktemp -d)
+(
+  umask 077
+  test -n "$work" || exit 2
+  rc=0
+  python3 -B tests/compat/benchmark/fixtures_local.py \
+    --binary "$BIN" --binary-sha256 "$DIGEST" --profile small --seed 35 \
+    > "$work/access.json" || rc=$?
+  test -s "$work/access.json" || exit 2
+  sha256sum "$work/access.json" || exit 2
+  exit "$rc"
+)
 ```
 
 The diagnostic accepts no server address or credentials. It starts two copies of that
 binary with separate Unix-socket databases, repository directories and generated operator
 tokens. It checks each database for existing projects independently of API visibility.
 It runs the full provisioning checks, requires zero CI pipelines and jobs even on a
-visibility mismatch and removes both temporary installations. A mismatch exits with
-status 1 without emitting a success record. Successful runs report `paired=false` and
-`behavioral_passes=0`. Use the same command with `populated` or `capacity` for larger fixtures.
+visibility mismatch and removes both temporary installations. Use the same command
+with `populated` or `capacity` for larger fixtures.
+
+A completed diagnostic emits one JSON object on stdout. Keep stderr separate. Format
+version 1 stores 64 HTTP statuses in `access[side][role][project]`. The `differences`
+list gives `side`, `role`, `project`, `status` and `expected` for each mismatch. Both
+installations use GitCrab. All reports have `paired=false` and `behavioral_passes=0`.
+
+* Exit 0 means `outcome=local_match`. Only this record includes Git readback digests.
+* Exit 1 with `outcome=difference` blocks provisioning. Identical mismatches on both
+  installations remain separate.
+* A failed setup, lost lease, incomplete probe or failed teardown emits no JSON.
+  Discard an empty file. Never interpret a missing report as a complete matrix.
+
+## Replay the access decision
+
+Retain the printed file checksum independently as `RECEIPT`. Supply the original
+binary digest, profile, seed and shard. Verification runs offline without a server
+binary or a database.
+
+```sh
+python3 -B tests/compat/benchmark/fixtures_local.py \
+  --verify "$work/access.json" --sha256 "$RECEIPT" \
+  --binary-sha256 "$DIGEST" --profile small --seed 35
+```
+
+The verifier reconstructs the plan and all expected project statuses. It rejects
+missing roles, changed labels, malformed statuses and contradictory outcomes.
+Exit 0 confirms a local match. Exit 1 reproduces a difference. Exit 2 indicates
+invalid evidence or a setup error. Replay checks the structure of the success
+metadata. It cannot authenticate the original capture or recover project content
+from its digests.
 
 ## Evidence boundary
 
