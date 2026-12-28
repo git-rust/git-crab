@@ -952,23 +952,27 @@ async fn members(
     } else {
         String::new()
     };
+    let ids = super::members::user_ids(&uri);
     let filter = format!(
         "{} AND (strpos(lower(u.username),lower($2))>0
-            OR strpos(lower(u.display_name),lower($2))>0{email_match})",
+            OR strpos(lower(u.display_name),lower($2))>0{email_match})
+            AND (cardinality($3::bigint[])=0 OR u.api_id=ANY($3))",
         member_from(all)
     );
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
         .bind(ns.id)
         .bind(&search)
+        .bind(&ids)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
     let rows: Vec<Member> = sqlx::query_as(&format!(
-        "{} {filter} ORDER BY u.username LIMIT $3 OFFSET $4",
+        "{} {filter} ORDER BY u.username LIMIT $4 OFFSET $5",
         member_select(all)
     ))
     .bind(ns.id)
     .bind(search)
+    .bind(&ids)
     .bind(i64::from(page.size))
     .bind(page.offset() as i64)
     .fetch_all(&mut *tx)

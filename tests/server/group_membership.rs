@@ -3,6 +3,93 @@ use serde_json::{Value, json};
 use std::{fs, process::Command};
 
 #[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_member_user_ids_filter_before_pagination() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reader = GitAccount::create(&db, root.path(), &base, "reader");
+    let api = Api::new(&base, &owner);
+    let peer = Api::new(&base, &reader);
+    let owner_id = api.get("/api/v4/user")["id"].as_i64().unwrap();
+    let reader_id = peer.get("/api/v4/user")["id"].as_i64().unwrap();
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Team","path":"team","visibility":"private"}),
+    );
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"sample","namespace_id":group["id"],"visibility":"private"}),
+    );
+    let roster = format!("/api/v4/projects/{}/members", project["id"]);
+    peer.expect("GET", &format!("{roster}?user_ids={reader_id}"), None, 404);
+    api.post(&roster, json!({"user_id":reader_id,"access_level":20}));
+    let direct = format!("/api/v4/groups/{}/members", group["id"]);
+    let all = format!("{direct}/all");
+    peer.expect("GET", &format!("{all}?user_ids={owner_id}"), None, 403);
+    let file = root.path().join("headers");
+    let check = |path: &str, query: &str, page: u32, total: &str, expected: &[i64]| {
+        let (status, headers, body) = super::request_with_headers(
+            &base,
+            &format!("{path}?per_page=1&page={page}{query}"),
+            &["--header", &owner.private],
+            &file,
+        );
+        assert_eq!(status, 200);
+        assert_eq!(super::header_value(&headers, "X-Total"), Some(total));
+        let rows: Vec<Value> = serde_json::from_str(&body).unwrap();
+        let ids: Vec<_> = rows.iter().map(|row| row["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, expected);
+        if total == "2" && page == 1 {
+            let links = super::header_value(&headers, "Link").unwrap();
+            assert!(links.contains("rel=\"next\""));
+            assert!(links.contains("user_ids%5B%5D="));
+        } else {
+            assert_eq!(super::header_value(&headers, "X-Next-Page"), Some(""));
+        }
+    };
+    for path in [&direct, &all] {
+        check(path, "", 1, "1", &[owner_id]);
+        check(path, &format!("&user_ids%5B%5D={reader_id}"), 1, "0", &[]);
+        check(
+            path,
+            &format!("&user_ids={reader_id},{reader_id}"),
+            1,
+            "0",
+            &[],
+        );
+    }
+    let child = api.post(
+        "/api/v4/groups",
+        json!({"name":"Child","path":"child","parent_id":group["id"],"visibility":"private"}),
+    );
+    let inherited = format!("/api/v4/groups/{}/members/all", child["id"]);
+    api.post(&direct, json!({"user_id":reader_id,"access_level":20}));
+    for path in [&direct, &all, &inherited] {
+        check(
+            path,
+            &format!("&user_ids={reader_id},0"),
+            1,
+            "1",
+            &[reader_id],
+        );
+        check(
+            path,
+            &format!("&user_ids={reader_id}&query=owner"),
+            1,
+            "0",
+            &[],
+        );
+        let both = format!(
+            "&user_ids%5B%5D={reader_id}&user_ids%5B%5D={owner_id}&user_ids%5B%5D={reader_id}"
+        );
+        check(path, &both, 1, "2", &[owner_id]);
+        check(path, &both, 2, "2", &[reader_id]);
+    }
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
 fn group_members_expose_only_the_selected_public_email() {
     let root = tempfile::tempdir().unwrap();
