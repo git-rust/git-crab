@@ -4,7 +4,9 @@ base=$(cd "$(dirname "$0")" && pwd)
 cd "$FBASE"
 mode=${1:-import}
 [[ $# -le 1 && ( $mode == import || $mode == verify ) ]]
-[[ $(source_sql -c 'SELECT count(*) FROM reviews') == 1 && $(source_sql -c 'SELECT count(*) FROM review_comments') == 1 ]]
+review_count=$(source_sql -c 'SELECT count(*) FROM reviews')
+comment_count=$(source_sql -c 'SELECT count(*) FROM review_comments')
+[[ $review_count == 1 && $comment_count == 1 ]]
 review=$(source_sql -c "SELECT json_build_object('uuid',r.project_id,'author',r.author,'id',r.id,'iid',r.iid,
     'source_branch',r.source_branch,'target_branch',r.target_branch,'title',r.title,'description',r.description,
     'remove_source_branch',r.remove_source_branch,'squash',r.squash,
