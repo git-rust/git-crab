@@ -35,15 +35,39 @@ Declarations inherit the driver of their source file. REST API and controller me
 The GraphQL controller, schema, application types and shared GraphQL infrastructure use T03.
 Upstream specs, QA and Jest stay on T01 even when the code they exercise uses another driver.
 
-A name that already identifies a product domain keeps its routing. For an unresolved source,
-the [component table](owners.py) checks whole path segments, starting with the narrowest
-reviewed root. For example, shared GraphQL loaders belong to W11 and GraphQL authorization
-to W01. The same rules cover matching Ruby specs and frontend tests. The `ce_component/`
-hint names the selected root. A missing root leaves the `unclassified` blocker in place.
+A product name in a path or declaration has priority. For a remaining source the
+[owner table](owners.py) tries an exact Ruby or Rake file, then the narrowest
+reviewed component by whole path segments. The routing hint records the file
+(`ce_file/`) or root (`ce_component/`). For example, `lib/gitlab.rb` provides
+version information for W11. That assignment does not extend to files under
+`lib/gitlab/`. The schema reflection helpers in `lib/gitlab/reflections/` belong
+to D02. The general YAML loader is instance infrastructure in W11. The CI
+configuration entry definitions stay in W07.
 
-Explicit reviews can override a component. Routing never assigns cases, changes a disposition
-or certifies a feature. Rebuild the lock and any bound selector index after a routing change.
-Retain the original lock with historical evidence.
+For specs, check reviewed test-only roots before looking for a corresponding
+source file. A Jest DOM shim belongs to the test infrastructure owner. A
+`spec/workers/merge_worker_spec.rb` row keeps its own T01 anchor while pointing
+at `app/workers/merge_worker.rb` in W05. The GitLab task mirror maps
+`spec/tasks/gitlab/backup_rake_spec.rb` to `lib/tasks/gitlab/backup.rake` in D01.
+API schema fixtures keep their original T02 driver.
+
+When extending the table, inspect a pinned source unit and its specs. Use an
+exact file for mixed directories and a component only for a coherent subtree.
+Keep an unknown sibling as a negative control. Run the focused checks from the
+repository root.
+
+```sh
+python3 -B scripts/compat.py run compat.benchmark.test_source_owners --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_inventory --timeout 90
+```
+
+Recompile with the same review inputs and `--previous` as above. For an
+ownership-only update, check that only previously unclassified rows were
+remapped. Counts, dispositions, scenario bindings and exclusions must be
+unchanged. An explicit review still overrides the table. An unknown sibling
+still blocks approval, and a routed discovery still needs a disposition.
+Rebuild any bound selector index after a routing change. Retain the original
+lock with historical evidence.
 
 ## Apply the CE 19.6.2 routing review
 
