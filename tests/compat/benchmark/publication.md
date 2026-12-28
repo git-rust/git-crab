@@ -221,3 +221,14 @@ above. Each row inherits its root diagnosis only. Groups cannot remove
 blocked attempts or change scores. Template creation returns 0. Write and
 verify return 0 for HTTP compatibility, 1 for a reproducible nonpassing
 result and 2 for invalid evidence. None of these commands approves a release.
+
+### Check the run identity
+
+`summary.json` includes a `provenance` object. The Markdown report lists
+the same keys under Run and environment. The driver is the HTTP contract
+driver accepted by this publisher. Compare the driver revision and image,
+machine, configuration, fixture and plan digests with the sealed run.
+The run ID, runtime, clock and fixture seed use `publication.alias` to keep
+private labels out of both views. Look them up using the original input
+values. Rebuild previous exports with the updated publisher before comparing
+file receipts. A shared environment digest alone gives no compatibility credit.
