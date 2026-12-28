@@ -530,9 +530,12 @@ e8_exit() {
         # The local Forge is disposable. Keep its stopped source storage closed after the dump.
         active=(ce)
     fi
-    cleanup
     if (( code )); then e8_step='CE recovery failed'; fi
     if (( status )) && [[ -z $e8_step ]]; then e8_step='driver failed'; fi
+    if ! e7_cleanup; then
+        code=1
+        if [[ -z $e8_step ]]; then e8_step='round A cleanup'; fi
+    fi
     e8_collect > "$e8_results/a.json" || exit 1
     [[ -s $e8_results/exchange.json ]] || echo '{}' > "$e8_results/exchange.json"
     jq -n --arg error "$e8_step" --arg id "$E7_LABEL" --slurpfile environment "$e8_results/environment.json" \
