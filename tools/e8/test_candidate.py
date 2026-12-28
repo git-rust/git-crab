@@ -5,6 +5,7 @@ import hashlib
 import io
 from itertools import product
 import json
+import os
 import runpy
 import subprocess
 import sys
@@ -17,6 +18,16 @@ import candidate
 import registry_checkpoint as registry
 import test_capacity
 import test_capacity_sample
+
+
+class PairedPreflight(unittest.TestCase):
+    def test_candidate_before_lab_setup(self):
+        run = subprocess.run(
+            ["bash", "tools/e8/test-paired-schema.sh"], cwd=Path(__file__).resolve().parents[2],
+            env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
 
 
 def access_evidence(bound):
@@ -287,6 +298,12 @@ class Evidence(unittest.TestCase):
                     self.assertEqual(result["verdict"], "NO-GO")
                     self.assertFalse(result["checks"]["recovery"])
                     self.assertEqual(result["recovery"], {"downtime": "unverified"})
+
+    def test_invalid_skip_flag_cannot_credit_recovery(self):
+        for label, flag in product("AB", (0, 1, 0.0, "true", None)):
+            with self.subTest(label=label, flag=flag), patch.dict(self.report["budgets"][label], skipped=flag):
+                with self.assertRaisesRegex(ValueError, "invalid round skip flag"):
+                    self.verdict()
 
     def test_unrecognized_evaluator_data_cannot_enter_the_summary(self):
         for section, change in [(self.report["transfer_modes"], {"ce_to_forge": "private detail"}),

@@ -380,8 +380,9 @@ def resources(pair, obs, label, window, limits, misses):
     times = obs["first_ms"]
     require(isinstance(times, dict) and set(times) == signals, "incomplete first saturation evidence")
     # The observer uses the shared stop timestamp. E7 truncates its own elapsed times.
+    # Labeled windows come from the automated observer, which records whole milliseconds.
     for offset in times.values():
-        require(number(offset) <= barrier_ms, "signal outside observation window")
+        require(number(offset, integer="round" in obs) <= barrier_ms, "signal outside observation window")
     if times:
         offset, signal = min((v, k) for k, v in times.items())
         result["first_saturation"] = {"round": label, "window": window, "signal": signal, "offset_ms": offset}
@@ -466,6 +467,13 @@ def recovery(report, record, misses):
     return timing
 
 
+def round_skipped(budget):
+    # E8 omits the flag for measured rounds.
+    skipped = budget.get("skipped", False)
+    require(type(skipped) is bool, "invalid round skip flag")
+    return skipped
+
+
 def assess(report, record, source_sha, *, direct=False, registry_ms=None):
     misses, measured, windows = set(), [], []
     try:
@@ -476,7 +484,7 @@ def assess(report, record, source_sha, *, direct=False, registry_ms=None):
         for label in "AB":
             data = report["rounds"][label]
             budget = report["budgets"][label]
-            require(data and budget.get("skipped") is not True, "missing round")
+            require(data and not round_skipped(budget), "missing round")
             if budget["passed"] is not True or budget["misses"] != []:
                 misses.add(f"{label}.e8_budget")
             measured.extend(operations(data, label, misses))

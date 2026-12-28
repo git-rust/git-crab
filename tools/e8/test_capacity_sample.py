@@ -338,6 +338,31 @@ ssh() { [[ $* == "-V" ]] && echo 'OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1' >&2; }
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'mismatched E7 resource samples'):
                 sample.collect(self.root, manual)
 
+    def test_collection_requires_a_blank_observer_flag(self):
+        manual = self.write_windows()
+        for value in (0, 0.0):
+            manual['rounds']['B']['load']['database_includes_observer'] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'overwrite'):
+                sample.collect(self.root, manual)
+
+    def test_only_labeled_windows_require_integer_saturation_offsets(self):
+        obs = self.record['rounds']['B']['load']
+        obs['cgroup']['cpu_throttled'] = 1
+        obs['first_ms'] = {'cpu_throttled': 1000}
+        record = sample.collect(self.root, self.write_windows())
+        sha = record['input_sha256']
+        self.assertEqual(c.assess(self.report, record, sha)['first_saturation']['offset_ms'], 1000)
+        for offset in (1000.0, 1000.5):
+            obs['first_ms']['cpu_throttled'] = offset
+            manual = c.assess(self.report, self.record, self.record['input_sha256'])
+            self.assertEqual(manual['first_saturation']['offset_ms'], offset)
+            with self.subTest(offset=offset, step='collect'), self.assertRaisesRegex(ValueError, 'invalid counter'):
+                sample.collect(self.root, self.write_windows())
+            record['rounds']['B']['load']['first_ms']['cpu_throttled'] = offset
+            record['windows_sha256'] = c.windows_digest(sha, record['rounds'])
+            with self.subTest(offset=offset, step='assess'), self.assertRaisesRegex(ValueError, 'invalid counter'):
+                c.assess(self.report, record, sha)
+
     def test_collection_rejects_reassigned_browser_cpus(self):
         clients = {'affinity': 'per_client', 'cpus': [0, 1], 'nice_adjustment': 10}
         self.report['environment']['profile']['ui_clients'] = clients
