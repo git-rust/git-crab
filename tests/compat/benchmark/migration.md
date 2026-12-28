@@ -132,3 +132,6 @@ uses canonical serialization. The comparison excludes filesystem timestamps
 and permissions. The [offline controls](test_migration_verify.py) include
 a changed database with a plausible refusal report and an unexpected file
 in the alternate storage. Both must fail.
+
+The separate [manifest and dry-run checks](migration_manifest.md) add a restricted
+historical author, overlapping numeric identities and explicit planner refusals.
