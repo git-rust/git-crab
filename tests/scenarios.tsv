@@ -232,6 +232,8 @@ compat.benchmark.direct_c	tests/compat/benchmark/direct_c.py	manual	1	database-e
 compat.benchmark.test_direct_c	tests/compat/benchmark/test_direct_c.py	pr	11	database-exchange	fixture	python	-	-
 compat.benchmark.direct_c_objects	tests/compat/benchmark/direct_c_objects.py	manual	1	database-exchange	files	python	-	<results.json> --sha256 <digest> --candidate <sha>
 compat.benchmark.test_direct_c_objects	tests/compat/benchmark/test_direct_c_objects.py	pr	12	database-exchange	fixture	python	-	-
+compat.benchmark.swap_report	tests/compat/benchmark/swap_report.py	manual	1	benchmark-publication	files	python	-	<write|verify> --results <file> --receipt <digest> --source <sha> --binary <digest> --requested-source <sha> --requested-binary <digest>
+compat.benchmark.test_swap_report	tests/compat/benchmark/test_swap_report.py	pr	8	benchmark-publication	fixture	python	-	-
 compat.db_swap.compare	tests/compat/db_swap/compare.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.contracts	tests/compat/db_swap/contracts.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.exchange	tests/compat/db_swap/exchange.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
