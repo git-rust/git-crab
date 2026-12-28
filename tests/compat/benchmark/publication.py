@@ -9,7 +9,7 @@ import sys
 
 import ingest
 import ledger
-import oracle
+import report_details
 import report_history
 import scoring
 import serial_report
@@ -62,15 +62,16 @@ def markdown(data):
                      + " | ".join(scores) + " |")
     lines.extend(["", "Confirmed counts matches over all required outcomes. Resolved also counts differences.",
                   "Agreement among resolved outcomes excludes inconclusive results. Never add direction totals.",
-                  "", f"Blocker records — {data['blockers']}. See the CSV tables for stable evidence keys.", ""])
+                  "", f"Blocker records — {data['blockers']}. [Inspect HTTP attempts](details.html) or open [differences.csv](differences.csv).", ""])
     extra = b"" if data["performance"] == "not_evaluated" else serial_report.markdown(data["performance"])
     history = report_history.markdown(data["history"]) if "history" in data else b""
     return "\n".join(lines).encode() + extra + history
 
 
-def render(report, receipt, performance=None, comparison=None):
+def render(report, receipt, performance=None, comparison=None, *, details):
     summary = public_summary(report, receipt)
-    extra = {}
+    extra = {"differences.csv": table(report_details.COLUMNS, details),
+             "details.html": report_details.page(details)}
     if comparison is not None:
         summary["history"], rows = comparison
         extra["history.csv"] = table(report_history.COLUMNS, rows)
@@ -115,16 +116,18 @@ def audited(directory, receipt, scope, rules, lock):
                     anchors[name].append(scoring.digest(row))
             yield row
 
+    capture = report_details.Capture()
     with (scope / "inventory.jsonl").open("rb") as stream:
-        report = scoring.recompute(verified, rules, oracle.compare_events, lock_sha256=lock,
+        report = scoring.recompute(verified, rules, capture.compare, lock_sha256=lock,
                                    inventory=inventory(stream))
     ledger.require(run["gitcrab_sha"] == report["gitcrab_sha"], "wrong revision")
-    return run, report, report_history.index(run, profile, rules, report, anchors, receipt)
+    history = report_history.index(run, profile, rules, report, anchors, receipt)
+    return run, report, history, capture.rows(verified, report)
 
 
 def rebuild(directory, receipt, scope, rules, lock, *, serial=None, serial_lock=None, serial_receipt=None,
             previous=None):
-    run, report, current = audited(directory, receipt, scope, rules, lock)
+    run, report, current, details = audited(directory, receipt, scope, rules, lock)
     comparison = None
     if previous is not None:
         comparison = report_history.compare(audited(*previous)[2], current)
@@ -133,7 +136,7 @@ def rebuild(directory, receipt, scope, rules, lock, *, serial=None, serial_lock=
     if any(v is not None for v in inputs):
         ledger.require(all(inputs), "missing serial input")
         performance = serial_report.evaluate(run, ingest.read(serial), serial_lock, serial_receipt)
-    return render(report, receipt, performance, comparison)
+    return render(report, receipt, performance, comparison, details=details)
 
 
 def check(directory, files):

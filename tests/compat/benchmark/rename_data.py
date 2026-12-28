@@ -1,0 +1,163 @@
+"""Private R00 namespace transfer fixture and independent graph constraints."""
+
+import base64
+import re
+
+import ledger
+import pipelines_contract as contract
+
+SOURCE = "qa-source"
+TARGET = "qa-target"
+OLD = SOURCE + "/origin"
+MOVED = TARGET + "/origin"
+FINAL = TARGET + "/renamed"
+FORK = "swap-lab/private-copy"
+TITLE = "Pending R00needle"
+PROOF = b"R00-needle\n"
+BLOB = b"R00\x00byte integrity\n"
+POINTER = (
+    f"version https://git-lfs.github.com/spec/v1\noid sha256:{ledger.digest(BLOB)}\nsize {len(BLOB)}\n"
+).encode()
+IMAGE = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="
+)
+FILES = {
+    "proof.txt": PROOF,
+    "proof.bin": POINTER,
+    ".gitattributes": b"*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    ".gitlab-ci.yml": b"pending:\n  script: ':'\n",
+}
+PROJECTS = "spec/requests/api/projects_spec.rb"
+RULES = {
+    "transfer": (PROJECTS, 7318, "PUT /projects/:id/transfer"),
+    "alias": (PROJECTS, 3511, "have_gitlab_http_status(:moved_permanently)"),
+    "absolute": (PROJECTS, 3514, "::Settings.gitlab.url"),
+    "query": (PROJECTS, 3515, "'license' => ['true']"),
+    "fork": (PROJECTS, 6817, "POST /projects/:id/fork"),
+    "members": ("spec/requests/api/members_spec.rb", 202, "/members/all"),
+}
+matches = contract.matches
+positive = contract.positive
+
+
+def content(row):
+    if not matches(row, dict(content_sha256=ledger.digest(PROOF), encoding="base64")):
+        return False
+    try:
+        return base64.b64decode(row.get("content", ""), validate=True) == PROOF
+    except (ValueError, TypeError):
+        return False
+
+
+def upload_path(value):
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"uploads/[a-zA-Z0-9_-]+/image\.png", value) is not None
+    )
+
+
+def resolves(base, location, project):
+    path = f"/api/v4/projects/{project}?license=true"
+    return location in (base + path, path)
+
+
+def ordered(rows, pid):
+    return (
+        isinstance(rows, list)
+        and bool(rows)
+        and all(matches(r, dict(project_id=pid)) and positive(r.get("id")) for r in rows)
+        and all(a["id"] > b["id"] for a, b in zip(rows, rows[1:]))
+    )
+
+
+def edges(g):
+    """Check joins independently after each component has been observed."""
+    required = {
+        "project",
+        "fork",
+        "issue",
+        "search",
+        "job",
+        "pipeline",
+        "file",
+        "clone",
+        "image",
+        "wiki",
+    }
+    if not all(isinstance(g.get(k), dict) for k in required):
+        return ["R00.incomplete"]
+    try:
+        project = g["project"]["id"]
+        head = g["clone"]["head"]
+        checks = {
+            "W03.fork": matches(
+                g["fork"].get("forked_from_project"),
+                dict(id=project, path_with_namespace=g["project"]["path_with_namespace"]),
+            ),
+            "W04.issue": matches(g["issue"], dict(project_id=project)),
+            "W06.search": matches(
+                g["search"], dict(project_id=project, id=g["issue"]["id"], iid=g["issue"]["iid"])
+            ),
+            "W07.pipeline": matches(g["pipeline"], dict(project_id=project, sha=head)),
+            "W07.job": matches(g["job"].get("pipeline"), dict(id=g["pipeline"]["id"], sha=head)),
+            "W03.clone": matches(
+                g["file"], dict(commit_id=head, content_sha256=g["clone"]["content_sha256"])
+            ),
+            "W06.wiki": matches(g["image"], dict(sha256=ledger.digest(IMAGE)))
+            and upload_path(g["image"]["path"])
+            and f"![image]({g['image']['path']})" in g["wiki"]["content"],
+        }
+    except (KeyError, TypeError):
+        return ["R00.incomplete"]
+    return sorted(label for label, valid in checks.items() if not valid)
+
+
+PATHS = (OLD, MOVED, FINAL)
+PREFIX = "This resource has been moved permanently to "
+RULES.update(
+    body=(PROJECTS, 3519, "MovedPermanentlyError::MSG_PREFIX"),
+    media=(PROJECTS, 3520, "media_type).to be_nil"),
+    prefix=("lib/api/api.rb", 24, "MSG_PREFIX = '" + PREFIX.strip() + "'"),
+)
+ROUTES = {
+    "group": "POST /groups",
+    "member": "POST /groups/:id/members",
+    "project": "POST /projects",
+    "read": "GET /projects/:id",
+    "rename": "PUT /projects/:id",
+    "transfer": "PUT /projects/:id/transfer",
+    "inherited": "GET /projects/:id/members/all/:user_id",
+    "file": "GET /projects/:id/repository/files/:file_path",
+    "issue": "POST /projects/:id/issues",
+    "remove": "DELETE /projects/:id/issues/:issue_iid",
+    "get": "GET /projects/:id/issues/:issue_iid",
+    "wiki": "POST /projects/:id/wikis",
+    "attach": "POST /projects/:id/wikis/attachments",
+    "edit": "PUT /projects/:id/wikis/:slug",
+    "home": "GET /projects/:id/wikis/:slug",
+    "fork": "POST /projects/:id/fork",
+    "forks": "GET /projects/:id/forks",
+    "jobs": "GET /projects/:id/jobs",
+    "pipelines": "GET /projects/:id/pipelines",
+    "events": "GET /projects/:id/events",
+}
+
+
+def redirect(base, pid, reply):
+    location = reply["location"]
+    return {
+        "target": resolves(base, location, pid),
+        "absolute-location": location == base + f"/api/v4/projects/{pid}?license=true",
+        "bare-message": isinstance(location, str) and reply["raw"] == (PREFIX + location).encode(),
+        "no-content-type": reply["type"] is None,
+    }
+
+
+def history(events, pid, start, head):
+    return (
+        ordered(events, pid)
+        and len(events) == 2
+        and start != head
+        and matches(events[0].get("push_data"), dict(ref="main", commit_from=start, commit_to=head))
+        and matches(events[1].get("push_data"), dict(ref="main", commit_from=None, commit_to=start))
+    )
