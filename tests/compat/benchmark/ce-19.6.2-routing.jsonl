@@ -1,0 +1,23 @@
+{"kind":"ce_feature","id":"config/feature_flags/undefined/gitaly_enforce_requests_limits.yml","flag_review":{"review":"#853","evidence":"config/feature_flags/undefined/gitaly_enforce_requests_limits.yml#L6","ce_blob":"cfa9c73321199435ba19f097ef17e0d11fe38feb","reason":"CE declares an undefined flag, off by default. See the production-like environment check in lib/gitlab/gitaly_client.rb#L639."}}
+{"kind":"ce_feature","id":"config/feature_flags/undefined/gitaly_mep_mep.yml","flag_review":{"review":"#853","evidence":"config/feature_flags/undefined/gitaly_mep_mep.yml#L6","ce_blob":"5d2f55ed8d747773563048b4acade3a97a609ae0","reason":"CE declares an undefined flag, off by default. See the project-specific metadata in spec/lib/gitlab/workhorse_spec.rb#L557 and the global stub in spec/requests/api/internal/base_spec.rb#L824."}}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#backup@1","domain":"D01"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#cell@1","domain":"W11"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#consul@1","domain":"W11"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#elasticsearch@1","domain":"W06"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#forti_authenticator@1","domain":"W01"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#gitlab_kas@1","domain":"W09"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#gitlab_shell@1","domain":"W03"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#gravatar@1","domain":"W01"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#kerberos@1","domain":"W01"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#mfe@1","domain":"W11"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#monitoring@1","domain":"W11"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#nats@1","domain":"W10"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#observability@1","domain":"W10"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#orbit@1","domain":"W11"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#org_mover@1","domain":"W02"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#rack_attack@1","domain":"W01"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#sentry@1","domain":"W10"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#service_ping@1","domain":"W11"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#smartcard@1","domain":"W01"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#snowplow_micro@1","domain":"W11"}
+{"kind":"ce_optional_service","id":"config/gitlab.yml.example#workhorse@1","domain":"W11"}
