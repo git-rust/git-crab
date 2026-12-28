@@ -14,11 +14,13 @@ import tarfile
 import tempfile
 
 import ledger
+import rspec_controls as controls
 import rspec_users as users
 
 
 FIXTURES = ledger.ROOT / "tests/fixtures/ce-19.6.2"
 FAMILIES = ("api", "browser_ui")
+SELECTIONS = ("ready", "pending", "skipped", "filtered")
 SPEC = r"\./qa/specs/features/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.rb"
 INPUTS = (
     "qa",
@@ -85,6 +87,14 @@ def read_plan(directory):
     return scope, qa
 
 
+def source_family(name):
+    ledger.require(isinstance(name, str) and re.fullmatch(SPEC + r"\[[1-9]\d*(?::[1-9]\d*)*\]", name),
+                   "invalid QA ID")
+    family = name.split("/")[4]
+    ledger.require(family in FAMILIES, "unknown QA family")
+    return family
+
+
 def resolve(rows, expected):
     ledger.require(rows, "zero examples collected or selected")
     ledger.require(
@@ -94,14 +104,13 @@ def resolve(rows, expected):
     resolved = []
     for row in sorted(rows, key=lambda item: item["id"]):
         name = row["id"]
-        family = name.split("/")[4]
+        family = source_family(name)
         ledger.require(
-            family in FAMILIES
-            and re.fullmatch(SPEC, row["file"])
+            re.fullmatch(SPEC, row["file"])
             and type(row["line"]) is int
             and row["line"] > 0
             and all(re.fullmatch(SPEC + r":[1-9][0-9]*", site) for site in row["included"])
-            and row["selection"] in ("ready", "pending", "skipped", "filtered")
+            and row["selection"] in SELECTIONS
             and row["title"],
             "invalid RSpec metadata",
         )
@@ -132,21 +141,70 @@ def resolve(rows, expected):
     return resolved
 
 
-def totals(rows):
+def reconcile(collected, *, translated=(), attempted=(), skipped=()):
+    """Partition identities independently by translation and execution for this adapter."""
+    catalog = {name: source_family(name) for name in collected}
+    ledger.require(catalog and len(catalog) == len(collected), "empty or duplicate QA collection")
+
+    def subset(keys):
+        names = set(keys)
+        ledger.require(len(keys) == len(names) and names <= catalog.keys(),
+                       "unknown or repeated QA example")
+        return names
+
+    mapped, tried, excluded = subset(translated), subset(attempted), subset(skipped)
+    ledger.require(tried.isdisjoint(excluded), "skipped QA example counted as attempted")
     result = {}
     for family in FAMILIES:
-        selected = [row for row in rows if row["family"] == family]
-        translated = sum(row["translated_case"] is not None for row in selected)
+        names = {name for name, kind in catalog.items() if kind == family}
         result[family] = dict(
-            collected=len(selected),
-            attempted=0,
-            translated=translated,
+            collected=len(names), translated=len(names & mapped), unassigned=len(names - mapped),
+            attempted=len(names & tried), skipped=len(names & excluded),
+            not_run=len(names - tried - excluded),
+        )
+    return result
+
+
+def totals(rows):
+    ledger.require(all(row["result"] == "not_run" and row["family"] == source_family(row["id"])
+                       and row["selection"] in SELECTIONS for row in rows), "invalid discovery result")
+    result = reconcile(
+        [row["id"] for row in rows],
+        translated=[row["id"] for row in rows if row["translated_case"] is not None],
+        skipped=[row["id"] for row in rows if row["selection"] != "ready"],
+    )
+    for family in FAMILIES:
+        selected = [row for row in rows if row["family"] == family]
+        result[family].update(
             e8_assigned=sum(bool(row.get("e8_assignment")) for row in selected),
-            skipped=sum(row["selection"] != "ready" for row in selected),
-            unassigned=len(selected) - translated,
             selection=dict(Counter(row["selection"] for row in selected)),
         )
     return result
+
+
+def sources(counts, families=None):
+    """Keep the F01 file inventory separate from native example counts."""
+    inventory = {kind: dict(files=counts[kind], status="not_collected", examples=None)
+                 for kind in ("ce_spec", "ce_jest", "ce_qa_file")}
+    qa = inventory["ce_qa_file"]
+    if families is None:
+        qa["status"] = "blocked"
+        return inventory
+    ledger.fields(families, FAMILIES)
+    declared = Counter(map(source_family, pinned()))
+    fields = ("collected", "attempted", "translated", "skipped", "not_run", "unassigned")
+    for family, row in families.items():
+        ledger.require(
+            all(type(row[key]) is int and row[key] >= 0 for key in fields)
+            and declared[family] == row["collected"] == row["translated"] + row["unassigned"]
+            == row["attempted"] + row["skipped"] + row["not_run"]
+            and row["attempted"] == 0,
+            "inconsistent QA discovery totals",
+        )
+    examples = {key: sum(row[key] for row in families.values()) for key in fields}
+    ledger.require(examples["collected"] == counts["qa"], "QA source count drift")
+    qa.update(status="collected", examples=examples)
+    return inventory
 
 
 def command(args, cwd, env, stage):
@@ -216,6 +274,8 @@ def discover(source, plan, tag=None):
             "Bundler drift",
         )
         command(["bundle", "check"], qa, env, "locked QA gems")
+        controls.missing(qa, env, command)
+        shared = controls.shared(qa, env, command)
         out = root / "examples.json"
         args = [
             "bundle",
@@ -225,7 +285,7 @@ def discover(source, plan, tag=None):
             "--seed",
             "20261",
             "--require",
-            str(Path(__file__).with_name("rspec_export.rb").resolve()),
+            str(controls.EXPORT),
             "--format",
             "GitCrabDeclarations",
             "--out",
@@ -256,7 +316,7 @@ def discover(source, plan, tag=None):
                 scenario_ids=upstream["scenario_ids"],
                 required_legs=upstream["required_legs"],
             )
-        return rows
+        return rows, dict(shared=shared, missing_dependency="blocked_as_expected")
 
 
 def main():
@@ -283,10 +343,12 @@ def main():
         behavioral_passes=0,
     )
     try:
-        rows = discover(args.ce_source, plan, args.tag)
-        report.update(status="collected", families=totals(rows), examples=rows)
+        rows, checks = discover(args.ce_source, plan, args.tag)
+        families = totals(rows)
+        report.update(status="collected", controls=checks, families=families, examples=rows,
+                      sources=sources(scope["counts"], families))
     except ValueError as error:
-        report.update(status="blocked", blocker=str(error))
+        report.update(status="blocked", blocker=str(error), sources=sources(scope["counts"]))
     with args.out.open("xb") as stream:
         stream.write(ledger.encode(report))
     print(

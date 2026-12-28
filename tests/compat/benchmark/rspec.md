@@ -28,6 +28,7 @@ b=tests/compat/benchmark
 python3 -B "$b/rspec.py" --ce-source "$CE_CHECKOUT" --scope "$SCOPE_DIR" --out "$OUT/all.json"
 python3 -B "$b/rspec.py" --ce-source "$CE_CHECKOUT" --scope "$SCOPE_DIR" --out "$OUT/smoke.json" --tag smoke
 python3 -B scripts/compat.py run compat.benchmark.test_rspec --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_rspec_controls --timeout 90
 ```
 
 The runner uses native RSpec with seed 20261, C.UTF-8, UTC and QA dry-run
@@ -38,24 +39,38 @@ locations, expectation name, flags, dependency tags and E8 assignments.
 `ready` means selected for discovery. The real QA instance runner can add
 filters for service availability, credentials, feature flags or quarantine.
 
-The unfiltered catalog has 93 API and 275 browser declarations. Count
-`translated` and `unassigned` as a partition of declarations for this adapter.
-The 12 E8 assignments and the selection counters overlap that partition.
-One behavior can have multiple upstream links. Never sum them as passes.
+The unfiltered catalog has 93 API and 275 browser declarations. Each
+`families` entry reconciles two partitions of the same upstream IDs.
+
+* `translated + unassigned = collected` for this adapter. Three Users
+  API IDs carry translations, independently of selection.
+* `attempted + skipped + not_run = collected`. Discovery attempts zero
+  examples. Skipped here includes filtered, skipped and pending entries.
+  Ready entries stay in `not_run`.
+
+The 12 E8 assignments overlap these partitions. The [local inherited
+Developer review](qa_review.md) counts its own attempted IDs separately.
+Never add those counts as passes or combine reports as independent votes.
+`sources` records F01 file counts for QA, Rails specs and Jest. Only
+successful QA discovery supplies example totals. A blocked QA run and
+families without a collector have null example counts.
 
 ## Native shared example control
 
-Run this in a temporary QA archive with its prepared bundle. Set
-`BENCHMARK` to the absolute path of this directory and `OUT` outside the checkout.
+Before collecting upstream QA, the command runs the local
+[shared fixture](rspec_fixture.rb) twice in the temporary archive.
+`controls.shared.examples` records the owner and guest identities, the
+common definition on line 4 and their inclusion site on line 10. The
+second run adds `--tag selected`. Both identities must remain ready while
+the skipped and pending examples become filtered. Missing records,
+renumbering between runs and selection drift block discovery. None of the
+four fixture entries enters the upstream catalog.
 
-```sh
-bundle exec rspec --options /dev/null --dry-run --require "$BENCHMARK/rspec_export.rb" \
-  --format GitCrabDeclarations --out "$OUT/shared.json" "$BENCHMARK/rspec_fixture.rb"
-```
-
-The two parameterized contexts share a definition and keep distinct IDs.
-The other two entries are skipped and pending. Repeat with `--tag selected`
-and a new output file to see both other entries marked filtered.
+The [missing dependency fixture](rspec_missing.rb) deliberately requires
+an absent local module with gems disabled. Only a LoadError for that
+module yields the expected exit 43. Missing Ruby, other failures and
+unexpected success block collection. This control runs after the locked
+bundle checks. An unavailable real gem still blocks the run.
 
 ## Three translated Users API checks
 
@@ -78,7 +93,10 @@ shard = users.produce(run, scope, profile, side, read, owner, unused_name)
 
 Collect both shards through F02, seal the evidence and verify its receipt.
 Pass the verified events and `users.policy(name)` to F05 for leg A, attempt 1.
-The tests demonstrate a changed candidate response and a broken CE control.
+The offline tests compare synthetic replies through a sealed F02 ledger.
+A changed candidate yields `difference`. A 500 or empty response for the
+known user on the CE side yields `invalid_oracle` whether the candidate
+returns the correct user or repeats the error.
 These translated checks use their own client identity. They leave native
 client execution and all transfer legs pending. The F01 plan remains unchanged.
 

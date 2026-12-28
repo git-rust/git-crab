@@ -221,6 +221,8 @@ def run(args):
                    scope_gitcrab_sha=lock["gitcrab_sha"], source_sha=args.source_sha, binary_sha256=args.binary_sha256,
                    base_reviews_receipt=args.base_reviews_receipt, base_profile_receipt=args.base_profile_receipt,
                    qa_bindings=len(proof), outcomes=outcomes, cases=len(profile), planned_steps=steps,
+                   local_families=rspec.reconcile(rows, translated=MAPPING, attempted=proof,
+                                                  skipped=rows.keys() - MAPPING.keys()),
                    outputs={key: ledger.digest(value) for key, value in files.items()},
                    approved=False, paired=False, blocked_legs=list(ledger.LEGS), behavioral_passes=0)
     files["summary.json"] = ledger.encode(summary)

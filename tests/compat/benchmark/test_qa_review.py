@@ -129,6 +129,10 @@ class QaReview(unittest.TestCase):
         self.assertEqual(summary["behavioral_passes"], 0)
         self.assertEqual(summary["blocked_legs"], list(ledger.LEGS))
         self.assertEqual(summary["outcomes"], {"inherited": "difference", "push": "difference"})
+        self.assertEqual(summary["local_families"], {
+            "api": dict(collected=93, attempted=6, translated=6, skipped=87, unassigned=87, not_run=0),
+            "browser_ui": dict(collected=275, attempted=0, translated=0, skipped=275, unassigned=275, not_run=0),
+        })
         bindings = [ledger.decode(x) for x in (self.args.out / "reviews.jsonl").read_bytes().splitlines()]
         self.assertEqual({row["id"] for row in bindings}, set(api.MAPPING) | set(git.MAPPING))
         profile = ledger.decode((self.args.out / "profile.json").read_bytes())

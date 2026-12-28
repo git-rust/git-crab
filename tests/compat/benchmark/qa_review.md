@@ -24,6 +24,14 @@ drivers, the pinned Git object and declaration lines, the scope's inventory
 digest, QA ID set and each observation including both readbacks.
 The command runs no services, CE code or benchmark legs.
 
+`summary.json` includes `local_families` for this six-ID selection. Its
+denominator is the F01 QA catalog, independent of [native discovery](rspec.md).
+The six API translations each count once as attempted when the local
+observations verify, including a confirmed difference. The remaining
+87 API and 275 browser IDs count as skipped by this selection and unassigned
+by this adapter. Readbacks, including those after restart, add no attempts.
+Regenerate older drafts before verification because the summary changed.
+
 ```bash
 set -eu
 umask 077
