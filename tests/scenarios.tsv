@@ -37,6 +37,8 @@ compat.benchmark.test_scoring	tests/compat/benchmark/test_scoring.py	pr	17	bench
 compat.cancel_jobs	tests/compat/cancel_jobs.py	manual	1	cancel-jobs	runner	local,runner	-	-
 compat.benchmark.ingest	tests/compat/benchmark/ingest.py	manual	1	benchmark-evidence	files	python	-	--scope <lock-directory> --run <run.json> --profile <profile.json> --out <new-directory> <shard.json>
 compat.benchmark.ledger	tests/compat/benchmark/ledger.py	manual	1	benchmark-evidence	files	python	-	<bundle> --receipt <sha256>
+compat.benchmark.publication	tests/compat/benchmark/publication.py	manual	1	benchmark-publication	files	python	-	--help
+compat.benchmark.test_publication	tests/compat/benchmark/test_publication.py	pr	8	benchmark-publication	fixture	python	-	-
 compat.benchmark.test_ingest	tests/compat/benchmark/test_ingest.py	pr	8	benchmark-evidence	fixture	python	-	-
 compat.benchmark.test_ledger	tests/compat/benchmark/test_ledger.py	pr	8	benchmark-evidence	fixture	python	-	-
 compat.ce_web_migrate_repository	tests/compat/ce_web_migrate_repository.py	manual	1	ce-web-migrate-repository	external	local	-	--gateway <gateway> --ce <ce> --fixture <fixture> --output <output> --revision <revision>
