@@ -572,14 +572,20 @@ python3 -B "$CHECKOUT/scripts/check_review_heads.py" --project 42 \
   --report private-review-check.json
 ```
 
-The check walks only local branch and tag history. It prints counts and
-creates a new private report. Exit 1 lists each unreachable start or head
-by MR ID, IID, version ID, field and SHA. A shared missing commit appears
-once per use. The report also lists incoming fork reviews separately under
-`unsupported_fork_inline_history`, even if all commits are reachable.
-Only the target project is inspected. Exit 2 means the check could not
+Run the check separately for each target project. It walks only local
+branch and tag history. Exit 1 means a start or head is unreachable or
+the project has an incoming fork review. The private report lists each
+missing field under `unreachable` with its MR ID, IID, version ID and SHA.
+It lists incoming fork reviews under `unsupported_fork_inline_history`.
+Exit 2 means the check could not
 complete. Discard any partial report, verify the input and retry with a
 new report path. Use the external diff procedure for mixed storage.
+
+The console reports the number of missing start and head fields as `unreachable`.
+The private `version_reachability` summary counts each version once under
+`both_reachable`, `missing_start_only`, `missing_head_only` or `missing_both`.
+Two versions missing the same head count separately. A fork still blocks
+import even when both commits are reachable for every version.
 
 The private report lists each affected MR once under `blocked_history`,
 including all version IDs that must stay together. For the SQL export it
@@ -1120,7 +1126,10 @@ the closed MR. Both readers compare each version's commit ID, title,
 author name and author and committer timestamps with the CE REST response
 kept separately from the import. They check the mapped account IDs of the
 MR author, note authors and resolver, and the original resolution time.
-The outsider must still get 404 and the deleted branch
+On each server, both readers open the original discussion ID. The note
+list must match the two comments in the resolved thread, in order. Each
+direct GET must return the corresponding note using that server's note ID.
+On GitCrab the outsider must still get 404 and the deleted branch
 must stay absent. The `tagged_control`
 result covers only this same-project case. It does not establish that
 fork or unreferenced revisions can be migrated.
@@ -1128,8 +1137,8 @@ fork or unreferenced revisions can be migrated.
 After both account snapshots, CE creates a separate active user with
 a read-only API token. The check verifies the identity and empty project
 membership list before and after the private reads. The `ce.outsider`
-stage requires 403 or 404 for six issue endpoints and nineteen MR
-endpoints, including the tagged approval. A 401 fails the check. This
+stage requires 403 or 404 for six issue endpoints and 22 MR
+endpoints, including the tagged notes and approval. A 401 fails the check. This
 user stays on the disposable CE instance and outside the exported
 account inventory.
 
@@ -1158,7 +1167,7 @@ to the REST IDs and checks authors, closure origin, dates, outsider denial
 and package bytes by numeric project ID and renamed project path. Source
 and target issue database IDs can differ. The final report includes
 `active_restored` for the author check and `ce_outsider_denied_reads` for
-the 25 source denials. It requires all ten checkpoints and the complete
+the 28 source denials. It requires all ten checkpoints and the complete
 `tagged_control` result before printing the revisions and binary digest.
 The runner retains no raw fixture or credential artifacts.
 
@@ -1201,10 +1210,17 @@ restarts the server to repeat the checks after replay. It performs both
 checks again on a fresh restore so reimport cannot hide lost data. The
 summary counts skipped index records separately.
 
+On GitCrab, the owner also reads `test_report` and `test_report_summary`
+at each checkpoint. The single passing case must match the uploaded
+JUnit fixture, and the summary must identify the original job. Both
+endpoints must deny the signed-in non-member and anonymous reader.
+
 After capture on CE and after restore on GitCrab, the owner deletes the
 job artifacts. The ZIP and JUnit report must both return 404 while the
 trace remains readable. A final replay on GitCrab must preserve this
-deletion. These checks cover one synthetic tag pipeline. Bridges,
+deletion. Both GitCrab report endpoints must show zero cases and empty
+suite lists after deletion and again after replay. These checks cover
+one synthetic tag pipeline. Bridges,
 variable snapshots and automatic cleanup at expiry need separate runs.
 Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
 
