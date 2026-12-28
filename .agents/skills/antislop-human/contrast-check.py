@@ -7,7 +7,7 @@ Usage:
     python3 contrast-check.py --selftest
 
 Prints the contrast ratio and a PASS/FAIL verdict for normal text (4.5:1)
-and large text (3:1, 18px+ per antislop R-25). Exit code 0 only when both
+and large text (3:1, at least 18 pt regular or 14 pt bold). Exit code 0 only when both
 verdicts pass, so scripts can chain on it.
 
 --selftest parses the reference table out of the SKILL.md next to this script

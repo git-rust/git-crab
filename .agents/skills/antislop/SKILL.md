@@ -40,7 +40,9 @@ Skills load when a session starts, so the session asking the question keeps the 
 
 ## Two Usage Modes
 
-On the first antislop activation for UI, web, copy, or code comment work in each session, resolve the mode in this order. For a task with no UI, copy, interface, or comment surface, do not activate antislop, do not ask the mode question, and continue the task.
+For existing GitCrab code comments, use `after` mode as required by [AGENTS.md](../../../AGENTS.md#audit-and-anti-slop). A saved preference for `during` does not apply to these comments. List the findings and wait for approval of specific items before editing them. Apply the mode selection below to other work.
+
+On the first antislop activation for other work in each session, resolve the mode in this order. For a task with no UI, copy, interface, or comment surface, do not activate antislop, do not ask the mode question, and continue the task.
 
 This order is strict. An explicit session instruction always wins over a saved preference. Do not let the settings file replace a mode the user selected in the current conversation.
 
@@ -290,7 +292,7 @@ These rules protect honesty, function, and accessibility. Breaking any of them i
 
 - **REQUIRED**: all text must meet the minimum WCAG AA contrast standard
   - Normal text: minimum contrast ratio of 4.5:1
-  - Large text (18px+): minimum contrast ratio of 3:1
+  - [Large text](https://www.w3.org/TR/WCAG22/#dfn-large-scale) (at least 18 pt regular or 14 pt bold, equivalent to 24 or 18⅔ CSS px respectively): minimum contrast ratio of 3:1
 - **FORBIDDEN**: light grey text on a grey background
 - **FORBIDDEN**: white text on a gradient that is light in some areas
 - Always test contrast across the entire area the text passes over, not just at a single point
