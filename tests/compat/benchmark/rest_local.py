@@ -162,6 +162,11 @@ def requests(commit, pid):
             yield name, extra_role, numeric, dict(step, fields=fields), "id"
 
 
+def request_plan_sha256():
+    """Bind the ordered target and assertion plan independently of fixture IDs."""
+    return ledger.digest(ledger.encode(list(requests("1" * 40, 1))))
+
+
 def read(origin, credentials, commit, pid):
     rows, responses = [], []
     for name, role, target, step, addressing in requests(commit, pid):
@@ -225,7 +230,8 @@ def main():
             or any(os.environ.get(k) for k in ("DATABASE_URL", "BASE_URL", "FORGE_REPOS"))):
         parser.error("use an isolated process and fresh output outside both source trees")
     os.umask(0o077)
-    output = dict(mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
+    output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
+                  mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
     try:
         binary = args.binary.resolve(strict=True)
