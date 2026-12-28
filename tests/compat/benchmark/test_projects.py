@@ -65,7 +65,7 @@ class Contracts(unittest.TestCase):
 
     def test_authorized_scope(self):
         base, _ = inventory.catalogs({})
-        self.assertTrue(p.ROUTES <= set(base["rest"]))
+        self.assertLessEqual(p.ROUTES, set(base["rest"]))
 
     def test_aborted_create(self):
         seen = []
