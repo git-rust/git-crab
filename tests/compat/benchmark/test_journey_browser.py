@@ -82,6 +82,8 @@ class Browser(unittest.TestCase):
             self.assertEqual(q.differences(valid | {key: False}), [key])
 
     def test_phase_count(self):
+        self.assertEqual(q.views("merged", "owner", "issue"), ["open"])
+        self.assertEqual(q.views("merged", "developer", "issue"), ["open", "reload"])
         keys = q.selectors()
         self.assertEqual(len(keys), len(set(keys)))
         self.assertEqual(len(keys), 32)

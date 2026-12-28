@@ -23,11 +23,13 @@ def selectors():
 
 
 def views(step, actor, page):
-    if page == "mr" or (page == "issue" and actor == "developer"):
-        return ("open", "reload")
-    if page == "file" and step in ("merged", "after_revoked"):
-        return ("open", "reload")
-    return ("open",)
+    if (
+        page == "mr"
+        or (page == "issue" and actor == "developer")
+        or (page == "file" and step in ("merged", "after_revoked"))
+    ):
+        return ["open", "reload"]
+    return ["open"]
 
 
 def title_link(links, expected, title):
