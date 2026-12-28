@@ -443,14 +443,23 @@ impl Check {
                 self.block("missing_job_stage", job_id);
             }
             if let Some(kind) = job["type"].as_str() {
-                self.job_kind(job_id, kind, !job["trigger"].is_null());
-                if kind == "Ci::Bridge"
+                let is_bridge = kind == "Ci::Bridge";
+                let defined = if is_bridge {
+                    SourceTrigger::deserialize(&job["trigger"]).is_ok()
+                } else {
+                    !job["trigger"].is_null()
+                };
+                self.job_kind(job_id, kind, defined);
+                if is_bridge && defined && job["runner_id"].as_i64().is_some() {
+                    self.block("unsupported_bridge", job_id);
+                }
+                if is_bridge
+                    && defined
                     && let (Some(project), Some(partition), Some(parent), Some(bridge)) =
                         (project, partition, id, job_id)
                     && [project, partition, parent, bridge]
                         .into_iter()
                         .all(|n| n > 0)
-                    && SourceTrigger::deserialize(&job["trigger"]).is_ok()
                 {
                     self.incomplete_bridges
                         .insert((project, partition, parent, bridge));
@@ -1681,6 +1690,48 @@ fn incomplete_pipelines_keep_staged_identity_conflicts() {
 }
 
 #[test]
+fn incomplete_bridges_require_a_readable_runner_id_to_report_assignment() {
+    let stamp = "2026-01-02T03:04:05Z";
+    let mut row = json!({
+        "project_id":93,"partition_id":100,"id":10,"iid":20,"source":5,"user_id":1,
+        "status":"success","sha":"a".repeat(40),"ref":"main","tag":false,"protected":false,
+        "created_at":stamp,"updated_at":stamp,"finished_at":stamp,
+        "jobs":[{"id":18,"ref":"main","tag":false,"name":"private job","type":"Ci::Bridge",
+            "when":"on_success","stage":"test","stage_index":2,"status":"success","runner_id":7,
+            "retried":false,"user_id":1,"allow_failure":false,"created_at":stamp,
+            "finished_at":stamp,"artifacts":[],"trigger":{"include":{"local":"private.yml"}}}]
+    });
+    let pipeline: Pipeline = serde_json::from_value(row.clone()).unwrap();
+    let mut full = Check::default();
+    full.jobs(&pipeline, &mut Batch::default(), false);
+    let reason = "unsupported_bridge";
+    assert_eq!(full.blockers, BTreeMap::from([(reason, 1)]));
+
+    // Only the stage join failed. Do not infer an assignment from an unreadable ID.
+    row["jobs"][0]["stage"] = Value::Null;
+    for (runner, assigned) in [(json!(7), true), (json!("7"), false), (Value::Null, false)] {
+        row["jobs"][0]["runner_id"] = runner;
+        let line = serde_json::to_vec(&row).unwrap();
+        assert!(serde_json::from_slice::<Pipeline>(&line).is_err());
+        let mut partial = Check::default();
+        partial.malformed(&line, None, 93);
+        assert_eq!(partial.counts, full.counts);
+        assert_missing_stage(&partial, 18);
+        assert_eq!(partial.blockers.remove("invalid_pipeline_record"), Some(1));
+        assert_eq!(partial.blockers.remove("missing_job_stage"), Some(1));
+        assert_eq!(partial.blockers.remove(reason), assigned.then_some(1));
+        assert!(partial.blockers.is_empty());
+        assert_eq!(
+            partial
+                .examples
+                .contains(&json!({"reason":reason,"source_id":18})),
+            assigned
+        );
+        assert!(!serde_json::to_string(&partial).unwrap().contains("private"));
+    }
+}
+
+#[test]
 fn incomplete_bridges_report_only_absent_children() {
     fn inspect(rows: &[&Value], edges: usize) -> Check {
         let mut check = Check::default();
@@ -1738,6 +1789,31 @@ fn incomplete_bridges_report_only_absent_children() {
 
     let missing = "missing_child_pipeline";
     let invalid = "invalid_pipeline_record";
+    let definition = "missing_or_unexpected_bridge_definition";
+    for trigger in [
+        json!({"include":{"local":42}}),
+        json!({"include":{"local":"private.yml"},"strategy":"depend"}),
+    ] {
+        // A bridge needs a decodable definition. A build cannot have one at all.
+        let mut broken = parent.clone();
+        broken["jobs"][0]["trigger"] = trigger.clone();
+        let mut build = child["jobs"][0].clone();
+        build["name"] = json!("private build");
+        build["trigger"] = trigger;
+        broken["jobs"].as_array_mut().unwrap().push(build);
+        let check = inspect(&[&broken], 0);
+        assert_eq!(
+            check.blockers,
+            BTreeMap::from([(invalid, 1), (definition, 2)])
+        );
+        for id in [18, 19] {
+            assert!(
+                check
+                    .examples
+                    .contains(&json!({"reason":definition,"source_id":id}))
+            );
+        }
+    }
     let alone = inspect(&[&incomplete], 0);
     assert_eq!(alone.blockers.get(missing), Some(&1));
     assert_eq!(alone.blockers[invalid], 1);
@@ -1914,4 +1990,37 @@ fn incomplete_variable_snapshots_keep_pipeline_blockers_without_values() {
     assert_eq!(batch.variable_snapshots.len(), 1);
     assert_eq!(batch.variable_snapshots[&(100, 8)].sha, sha);
     assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+
+    // A bad optional field must not hide the other mismatch or the pipeline link.
+    let mut records = [
+        rows[0].clone(),
+        json!({"partition_id":100,"pipeline_id":8,"project_id":"private","sha":"b".repeat(40),"variables":[]}),
+        json!({"partition_id":100,"pipeline_id":8,"project_id":94,"sha":{"private":1},"variables":[]}),
+        json!({"partition_id":101,"pipeline_id":8,"project_id":93,"sha":false,"variables":[]}),
+        json!({"partition_id":"100","pipeline_id":8,"project_id":94,"sha":sha,"variables":[]}),
+        json!({"partition_id":100,"pipeline_id":"8","project_id":94,"sha":sha,"variables":[]}),
+    ];
+    for _ in 0..2 {
+        batch.variable_snapshots.clear();
+        std::fs::write(file.path(), serde_json::to_vec(&records).unwrap()).unwrap();
+        let mut check = Check::default();
+        check.variables(file.path(), &mut batch);
+        assert_eq!(check.counts["variable_snapshots"], 6);
+        assert_eq!(check.blockers["invalid_variable_snapshot"], 5);
+        assert_eq!(check.blockers["duplicate_variable_snapshot"], 2);
+        assert_eq!(check.blockers["variable_pipeline_mismatch"], 2);
+        assert_eq!(check.blockers["variable_pipeline_missing"], 1);
+        let unknown = json!({"reason":"invalid_variable_snapshot","source_id":null});
+        assert_eq!(check.examples.iter().filter(|e| **e == unknown).count(), 2);
+        assert!(
+            check
+                .examples
+                .iter()
+                .all(|e| *e == unknown || e["source_id"] == 8)
+        );
+        assert_eq!(batch.variable_snapshots.len(), 1);
+        assert_eq!(batch.variable_snapshots[&(100, 8)].sha, sha);
+        assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+        records.reverse();
+    }
 }
