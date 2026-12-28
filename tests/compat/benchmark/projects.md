@@ -101,3 +101,38 @@ and its RSpec examples, including update status and level, nested member
 lookup, invalid level rejection and delete effects. The original group
 and project records are checked via REST. A direct database swap, CE HTTP
 comparison, token expiry and performance remain outside this diagnostic.
+
+## Optional access requests
+
+Append `--access-requests` to the local driver command above with a new
+output file. This includes `--membership`. Run the additional offline
+controls with `python3 -B scripts/compat.py run compat.benchmark.test_projects_access`.
+
+The driver creates a public top-level group and a separate public personal
+project inside the same disposable loopback instance. Both applicants start
+outside these objects. The fixture labels `outsider` and `maintainer`
+identify accounts across the run. Only the second applicant should obtain
+level 40 after approval. No grants are reapplied at restart.
+
+For both resources the owner tries to decline and approve absent requests
+before either user applies. The owner checks the requester's identity,
+state and nonempty request timestamp against the single pending row and
+the pagination headers. A duplicate request should return 400. The owner
+declines the first application with an empty 204, then approves the second
+with 201. Only the first applicant's request on the two newly bound IDs
+can be deleted in this phase. Repeat reads on both processes check the
+final empty queue, direct memberships and access to public and private
+queues. The report omits timestamps, user identifiers and raw responses.
+
+The 21 additional source anchors use
+`spec/requests/api/access_requests_spec.rb` in the same pinned CE tree.
+For POST the expectation follows line 115 (201). The endpoint description
+in `lib/api/access_requests.rb` advertises 200. A live CE comparison remains
+outstanding.
+
+Consult the `access_requests` subtotal together with individual selectors.
+For example, GET returning an empty list and an unknown endpoint returning
+404 cannot demonstrate a successful decline or approval. A failed POST
+is a difference and dependent decisions stay blocked. A clean queue still
+allows an independent second applicant. Calling a route only establishes
+that a request was sent. The probe grants no paired or swap credit.
