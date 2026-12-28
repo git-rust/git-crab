@@ -13,6 +13,12 @@ counts as the frozen scoring rules. A case stays on one worker with both
 sides, every required leg and all its retries. Never split the state of a
 partially executed case between workers.
 
+Version 2 of the private schedule includes the run ID, the legs of each
+case and its ordered step IDs. Before collecting a new run, regenerate and
+pin the schedule from the original profile and bindings. Version 1 lacks
+the information needed to diagnose an absent leg during collection. Keep
+old schedules with their original verifier for historical analysis.
+
 1. Before starting, call `shards.schedule(run, scope, profile, bindings, parallel=3)`.
    Keep the returned plan and `shards.digest(plan)` in independent custody.
    Changes to any pin, environment, case, prerequisite or resource setting
@@ -29,8 +35,12 @@ partially executed case between workers.
    `shards.envelope(plan, case_id, batch)`. Include blocked attempts. Send
    data through the private artifact channel, retaining all original outputs.
 4. Call `shards.reconcile(plan, envelopes, trusted_plan=expected_hash)` to
-   identify absent jobs. Reconciliation checks scheduling metadata and
-   attempts. It cannot certify completeness or validity of observations alone.
+   identify absent jobs. A missing job appears in the returned list. A
+   delivered job must include one record for each planned leg, attempt,
+   side and step. Blocked observations still need a body. A job that loses
+   an entire leg or duplicates a record fails at collection even when its
+   remaining attempt numbers look complete. The ledger and comparison
+   still need to validate the evidence and its meaning.
 5. Call `shards.finalize(out, run, scope, profile, bindings, envelopes,
    parallel=3, trusted_plan=expected_hash)` to rebuild the full schedule and
    produce one ledger receipt in a fresh directory. It enforces all required
