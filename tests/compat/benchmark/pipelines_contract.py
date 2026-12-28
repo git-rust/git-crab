@@ -158,7 +158,7 @@ def stamp(value):
                 microsecond=parsed.microsecond // 1000 * 1000
             )
     except (ValueError, OverflowError):
-        pass
+        return None
     return None
 
 
