@@ -13,10 +13,11 @@ with the corresponding file in this checkout. Matching version numbers alone
 cannot identify a schema.
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
 against a build of this revision. It creates an isolated database, checks all
-332 SQLx rows through 383, rejects conversion and exercises a missing 363.
-It also restores a synthetic GitCrab dump and compares all four project identities
-and daily fetch counts before simulating earlier histories. This checks dump
-recovery only. CE replay of the counters remains unsupported.
+333 SQLx rows through 384 and rejects conversion. It restores a synthetic
+GitCrab dump and compares all four project identities and daily fetch counts.
+It then checks the 332-row prefix through 383, rejects conversion there too
+and exercises a missing 363 before simulating earlier histories. This checks
+dump recovery only. CE replay of the counters remains unsupported.
 
 Migration 302 adds resumable migration state. With PostgreSQL 17 and Python 3 on PATH,
 run `bash tools/e8/test-schema.sh --fixture-302` from the repository root.
