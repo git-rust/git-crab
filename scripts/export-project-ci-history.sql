@@ -32,6 +32,28 @@ DO $$ BEGIN RAISE EXCEPTION 'unlinked_ci_artifact'; END $$;
 \endif
 \endif
 
+-- A build may outlive its definition instance. If one exists, require exactly
+-- one same-project definition in the job's partition before writing any rows.
+SELECT EXISTS (
+    SELECT FROM p_ci_builds b
+    WHERE b.project_id = :'project_id'::bigint AND b.type = 'Ci::Build'
+        AND (nullif(:'pipeline_id', '') IS NULL OR b.commit_id = nullif(:'pipeline_id', '')::bigint)
+        AND EXISTS (
+            SELECT FROM p_ci_job_definition_instances i
+            LEFT JOIN p_ci_job_definitions d ON d.partition_id = i.partition_id AND d.id = i.job_definition_id
+                AND d.project_id = i.project_id AND i.project_id = b.project_id
+            WHERE i.partition_id = b.partition_id AND i.job_id = b.id
+            HAVING count(*) > 1 OR bool_or(d.id IS NULL
+                OR jsonb_typeof(d.config) IS DISTINCT FROM 'object'
+                OR jsonb_typeof(coalesce(d.config->'tag_list', '[]'::jsonb)) <> 'array'
+                OR jsonb_path_exists(d.config, '$.tag_list[*] ? (@.type() != "string")'))
+        )
+) AS invalid_ci_job_definition
+\gset
+\if :invalid_ci_job_definition
+DO $$ BEGIN RAISE EXCEPTION 'invalid_ci_job_definition'; END $$;
+\endif
+
 SELECT CASE WHEN ancestry.parent IS NULL THEN snapshot.entry
     ELSE (snapshot.entry::jsonb || jsonb_build_object('parent', ancestry.parent))::json END
 FROM p_ci_pipelines p
@@ -68,7 +90,13 @@ CROSS JOIN LATERAL (
         'erased_at', b.erased_at AT TIME ZONE 'UTC',
         'artifacts_expire_at', b.artifacts_expire_at AT TIME ZONE 'UTC',
         'artifacts', coalesce(artifacts.entries, '[]'::jsonb)
-    ) || coalesce(bridge.trigger, '{}'::jsonb) ORDER BY b.id) AS entries
+    ) || CASE WHEN b.type = 'Ci::Build' THEN jsonb_build_object('tag_list', coalesce((
+        SELECT d.config->'tag_list'
+        FROM p_ci_job_definition_instances i
+        JOIN p_ci_job_definitions d ON d.project_id = i.project_id AND d.partition_id = i.partition_id
+            AND d.id = i.job_definition_id
+        WHERE i.project_id = b.project_id AND i.partition_id = b.partition_id AND i.job_id = b.id
+    ), '[]'::jsonb)) ELSE coalesce(bridge.trigger, '{}'::jsonb) END ORDER BY b.id) AS entries
     FROM p_ci_builds b
     LEFT JOIN p_ci_stages s ON s.partition_id = b.partition_id
         AND s.id = b.stage_id AND s.project_id = b.project_id AND s.pipeline_id = p.id

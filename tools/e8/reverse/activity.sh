@@ -3,7 +3,8 @@ source "$(dirname "$0")/env.sh"
 base=$(cd "$(dirname "$0")" && pwd)
 cd "$FBASE"
 pushes=$(source_sql -c 'SELECT json_agg(e ORDER BY id) FROM push_events e')
-visits=$(visit_table "$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')")
+schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
+visits=$(visit_table "$schema")
 visit=$(source_sql -c "SELECT json_agg(v ORDER BY username, project_id, visited_at) FROM $visits v")
 ci=$(source_sql -c "SELECT id FROM projects WHERE name='$E7_LABEL-ci'")
 git_id=$(source_sql -c "SELECT id FROM projects WHERE name='$E7_LABEL-git'")
