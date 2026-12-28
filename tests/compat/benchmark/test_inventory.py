@@ -1,0 +1,265 @@
+"""Offline regression checks for the benchmark scope compiler."""
+
+import csv
+import hashlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import ce_sources as ce
+import inventory as inv
+
+
+def export(entries):
+    buf = io.StringIO(newline="")
+    out = csv.writer(buf, delimiter="\t")
+    out.writerow(inv.HEADER)
+    for kind, key in entries:
+        out.writerow([kind, key, "open", "owner", "HTTP 200", "client", "required"])
+    return buf.getvalue().encode()
+
+
+def probe(key="GET /projects/:id"):
+    return inv.contract("rest", key, "lib/api/api.rb#L1", "W02")
+
+
+class Inventory(unittest.TestCase):
+    def test_exact_route_identity(self):
+        keys = {("rest", "GET /projects/:id"), ("rest", "GET /tree/*file")}
+        self.assertEqual(set(inv.assignments(export(keys), keys)), keys)
+        for replacement in ("GET /projects/:name", "GET /projects/*id", "GET /projects/:id/extra"):
+            with self.subTest(replacement), self.assertRaises(ValueError):
+                inv.assignments(export([("rest", replacement), ("rest", "GET /tree/*file")]), keys)
+
+    def test_duplicate_assignment_and_disappearance(self):
+        key = ("rest", "GET /tree/*path")
+        for rows in ([key, key], []):
+            with self.assertRaises(ValueError):
+                inv.assignments(export(rows), {key})
+
+    def test_declarations_include_methods_relations_and_validators(self):
+        code = b"class Project\n  has_many :issues\n  validates :title, presence: true\n  def archive!\n  end\nend"
+        out = list(ce.declarations("app/models/project.rb", code))
+        self.assertEqual([x[0] for x in out], ["relation", "validation", "method"])
+        self.assertIn("archive!", out[-1][1])
+
+    def test_unknown_flag_is_unresolved(self):
+        code = b"name: unseen\ntype: new_kind\ndefault_enabled: false\n"
+        self.assertEqual(ce.flag(code)["review"], "unknown_flag")
+        self.assertEqual(ce.flag(code.replace(b"new_kind", b"beta"))["default"], False)
+
+    def test_generated_sources_include_nested_paths(self):
+        self.assertEqual(ce.family("app/services/groups/nested/transfer_service.rb"), "service")
+        self.assertEqual(ce.family("spec/frontend/groups/test_spec.js"), "jest")
+        self.assertEqual(ce.family("qa/qa/specs/features/api/issue_spec.rb"), "qa_file")
+
+    def test_missing_method_and_new_path(self):
+        path = "app/models/project.rb"
+
+        def scan(files):
+            with patch.object(ce, "blobs", return_value=files.items()):
+                return list(ce.discover(None, dict.fromkeys(files, "a" * 40), {}, {}))
+
+        old = scan({path: b"class Project\n  def archive!\n  end\nend"})
+        nested = "app/services/groups/nested/move.rb"
+        new = scan({path: b"class Project\nend", nested: b"class Move\nend"})
+        diff = inv.diff(old, new)
+        self.assertEqual(diff["removed"], [["ce_method", path + "#archive!@1"]])
+        self.assertEqual(diff["added"], [["ce_service", nested]])
+
+    def test_remap_and_reviewed_exclusion_are_distinct(self):
+        row = probe()
+        changed = dict(row, domain="W03")
+        excluded = dict(row, exclusion={"reason": "EE-only", "evidence": "code#L2"})
+        self.assertEqual(inv.diff([row], [changed])["remapped"], [["rest", row["id"]]])
+        self.assertEqual(inv.diff([row], [excluded])["excluded"], [["rest", row["id"]]])
+
+    def test_review_cannot_award_passes_or_suppress_missing_input(self):
+        for bad in (
+            {"implementation": "passed"},
+            {"scenario_ids": ["a", "a"]},
+            {"roles": [None]},
+            {"domain": "W00"},
+            {"required_legs": []},
+            {"exclusion": {"reason": "EE-only"}},
+            {"fixture": " "},
+            {"exclusion": {"reason": "EE-only", "evidence": "missing#L4", "review": "#4"}},
+        ):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                inv.review(probe(), bad, {})
+        row = inv.review(
+            probe(),
+            {"exclusion": {"reason": "EE-only", "evidence": "app/example.rb#L1", "review": "#4"}},
+            {"app/example.rb": "a" * 40},
+        )
+        self.assertEqual(inv.blockers(row), [])
+        self.assertEqual(
+            inv.blockers({**row, "flag": {"review": "unknown_flag"}}), ["unknown_flag"]
+        )
+
+    def test_duplicate_inventory_key_blocks_completion(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "scope"
+            with self.assertRaises(ValueError):
+                inv.freeze(path, [probe(), probe()], "a" * 40, {})
+            self.assertFalse((path / "scope.lock.json").exists())
+
+    def test_assignment_metadata_is_not_an_executable_case(self):
+        row = {**probe(), "e8_assignment": {"scenario": "group"}}
+        self.assertIn("missing_case", inv.blockers(row))
+        with tempfile.TemporaryDirectory() as temp:
+            lock = inv.freeze(Path(temp) / "scope", [row], "b" * 40, {})
+            self.assertEqual(lock["assigned_e8"], {"rest": 1})
+            self.assertFalse(lock["approved"])
+
+    def test_repo_inventory_types_and_representative_owners(self):
+        base, web = inv.catalogs({})
+        self.assertEqual(len(web), 145)
+        self.assertEqual(len(base["page_entry"]), 358)
+        self.assertEqual(len(base["gap"]), 21)
+        self.assertEqual(
+            sum(len(rows) for k, rows in base.items() if k not in ("gap", "page_entry")), 4001
+        )
+        for key, owner in [
+            ("GET /projects/:id/remote_mirrors", "W03"),
+            ("GET /feature_flags/unleash/:project_id/features", "W10"),
+            ("POST /projects/:id/ml/mlflow/artifacts", "W08"),
+        ]:
+            self.assertEqual(inv.domain("rest", key, {})[0], owner)
+        self.assertEqual(inv.domain("graphql_operations", "getPageInfo", {})[0], "W09")
+
+    def test_source_discovery_is_not_a_workflow(self):
+        support = ce.source_row("app", "app/assets/builds/.keep", "app/assets/builds/.keep", 1)
+        self.assertEqual(inv.blockers(support), [])
+        self.assertEqual(support["required_legs"], [])
+        method = ce.source_row(
+            "method", "app/models/project.rb#archive!", "app/models/project.rb", 3
+        )
+        self.assertEqual(method["required_legs"], [])
+        self.assertIn("needs_disposition", inv.blockers(method))
+        self.assertNotIn("missing_case", inv.blockers(method))
+        promoted = inv.review(method, {"disposition": "required"}, {})
+        self.assertEqual(promoted["required_legs"], probe()["required_legs"])
+        self.assertIn("missing_case", inv.blockers(promoted))
+        reviewed = {
+            "disposition": "support",
+            "reason": "Internal helper used only by the fixture",
+            "review": "#45",
+        }
+        self.assertEqual(inv.blockers(inv.review(method, reviewed, {})), [])
+        for row, policy in [(probe(), reviewed), (method, {"disposition": "support"})]:
+            with self.assertRaises(ValueError):
+                inv.review(row, policy, {})
+
+    def test_link_must_target_an_existing_required_contract(self):
+        row = ce.source_row("model", "app/models/project.rb", "app/models/project.rb", 1)
+        linked = inv.review(row, {"disposition": "linked", "target": ["rest", probe()["id"]]}, {})
+        self.assertEqual(linked["required_legs"], [])
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            self.assertEqual(
+                inv.freeze(path / "none", [linked], "a" * 40, {})["blockers"]["broken_link"], 1
+            )
+            self.assertNotIn(
+                "broken_link", inv.freeze(path / "ok", [linked, probe()], "a" * 40, {})["blockers"]
+            )
+
+    def test_review_uses_runner_and_oci_owners(self):
+        for owner, key, expected in (
+            ("W07", "GET /projects/:id/jobs", "W07R"),
+            ("W08", "GET /registry/repositories/:id/tags", "W08O"),
+        ):
+            row = inv.contract("rest", key, "lib/api/api.rb#L4", owner)
+            self.assertEqual(row["domain"], expected)
+            self.assertEqual(inv.review(probe(), {"domain": expected}, {})["domain"], expected)
+        self.assertEqual(
+            inv.contract("rest", "GET /packages/npm", "lib/api/api.rb#L4", "W08")["domain"], "W08"
+        )
+
+    def test_flag_review_requires_pinned_evidence(self):
+        path = "config/feature_flags/undefined/example.yml"
+        row = ce.source_row("feature", path, path, 1)
+        row.update(
+            ce_blob="a" * 40,
+            flag=ce.flag(b"name: example\ntype: undefined\ndefault_enabled: false\n"),
+        )
+        note = {
+            "review": "#42",
+            "evidence": path + "#L2",
+            "reason": "Pinned example has no declared stage",
+            "ce_blob": "a" * 40,
+        }
+        self.assertIn("unknown_flag", inv.blockers(row))
+        reviewed = inv.review(row, {"flag_review": note}, {path: "a" * 40})
+        self.assertNotIn("unknown_flag", inv.blockers(reviewed))
+        self.assertIn("needs_disposition", inv.blockers(reviewed))
+        for bad in (
+            {"review": ""},
+            {"evidence": path + "#L9"},
+            {"reason": ""},
+            {"ce_blob": "b" * 40},
+        ):
+            with self.assertRaises(ValueError):
+                inv.review(row, {"flag_review": note | bad}, {path: "a" * 40})
+
+    def test_previous_run_requires_the_reference_pin(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "old"
+            lock = inv.freeze(path, [probe()], "a" * 40, {})
+            for bad in (
+                {"ce_sha": "a" * 40},
+                {"ce_version": "0.0.0"},
+                {"gitcrab_sha": "main"},
+                {"format_version": True},
+            ):
+                with self.subTest(bad), self.assertRaises(ValueError):
+                    (path / "scope.lock.json").write_bytes(inv.dumps(lock | bad))
+                    list(inv.previous(path))
+
+    def test_inventory_never_awards_a_pass(self):
+        row = probe()
+        self.assertIn("missing_case", inv.blockers(row))
+        self.assertIn("unclassified", inv.blockers(dict(row, routing_hint="unclassified")))
+        complete = dict(
+            row,
+            scenario_ids=["group.read"],
+            roles=["member"],
+            clients=["REST"],
+            fixture="tiny",
+            data_states=["private"],
+        )
+        self.assertEqual(inv.blockers(complete), [])
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            before = inv.freeze(path / "a", [complete], "a" * 40, {"plan": "1" * 64})
+            after = inv.freeze(path / "b", [complete], "a" * 40, {"plan": "1" * 64})
+            self.assertEqual(before, after)
+            self.assertTrue(before["approved"])
+            self.assertEqual(before["behavioral_passes"], 0)
+            for name in ("inventory.jsonl", "scope.lock.json"):
+                self.assertEqual((path / "a" / name).read_bytes(), (path / "b" / name).read_bytes())
+            self.assertEqual(
+                before["plan_sha256"],
+                hashlib.sha256((path / "a/inventory.jsonl").read_bytes()).hexdigest(),
+            )
+
+    def test_incomplete_plan_and_tampering(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "scope"
+            lock = inv.freeze(target, [probe()], "b" * 40, {})
+            self.assertFalse(lock["approved"])
+            self.assertEqual(lock["behavioral_passes"], 0)
+            self.assertEqual(list(inv.previous(target)), [probe()])
+            with self.assertRaises(FileExistsError):
+                inv.freeze(target, [probe()], "b" * 40, {})
+            payload = target / "inventory.jsonl"
+            payload.write_text(json.dumps(dict(probe(), domain="W04")) + "\n")
+            with self.assertRaises(ValueError):
+                list(inv.previous(target))
+
+
+if __name__ == "__main__":
+    unittest.main()

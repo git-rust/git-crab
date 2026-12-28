@@ -1,0 +1,229 @@
+"""Read data from the pinned Git object database, never executing CE code."""
+
+import re
+import subprocess
+from collections import Counter
+
+from owners import contract, domain
+
+PIN = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
+VERSION = "19.6.2"
+SCHEMA = "public/-/graphql/introspection_result.json"
+CONFIG = "config/gitlab.yml.example"
+FAMILIES = {
+    "app/models/": "model",
+    "app/validators/": "validator",
+    "app/services/": "service",
+    "app/controllers/": "controller",
+    "app/policies/": "policy",
+    "app/workers/": "worker",
+    "app/mailers/": "mailer",
+    "app/graphql/": "graphql",
+    "lib/api/": "api",
+    "app/assets/javascripts/": "frontend",
+    "app/views/": "view",
+    "app/": "app",
+    "lib/gitlab/ci/": "ci",
+    "lib/tasks/": "cli",
+    "bin/": "cli",
+    "lib/": "library",
+    "db/migrate/": "migration",
+    "db/post_migrate/": "post_migration",
+    "db/gitlab_schemas/": "schema",
+    "config/feature_flags/": "feature",
+    "config/routes": "routes",
+    "config/authz/": "authorization",
+    "spec/fixtures/api/schemas/": "schema",
+    "spec/frontend/": "jest",
+    "spec/": "spec",
+    "qa/qa/specs/": "qa_file",
+}
+STRUCTURES = (
+    "db/structure.sql",
+    "db/ci_structure.sql",
+    "db/mr_diff_structure.sql",
+    "db/sec_structure.sql",
+)
+FLAGS = {"beta", "development", "experiment", "gitlab_com_derisk", "ops", "wip", "worker"}
+RUBY = {
+    "method": r"def\s+([^\s(;]+)",
+    "relation": r"(?:has_many|has_one|belongs_to|has_and_belongs_to_many)\s*\(?\s*:?(\w+)",
+    "validation": r"(?:validates?\w*)\s*\(?\s*:?(\w+)",
+    "policy_rule": r"(?:condition|rule|enable|prevent)\b(.*)",
+    "api_route": r"(?:get|put|post|patch|delete|head)\s+(['\"][^'\"]+['\"])",
+}
+LEXICAL = {k: re.compile(v) for k, v in RUBY.items()}
+SQL = re.compile(r"^CREATE (?:UNIQUE )?(TABLE|VIEW|INDEX|SEQUENCE|FUNCTION|TRIGGER|TYPE) (\S+)")
+GRAPH = re.compile(r"^\s*(?:mutation|query|subscription)\s+(\w+)", re.MULTILINE)
+
+
+def family(path):
+    if path in STRUCTURES:
+        return "structure"
+    if path == CONFIG:
+        return "service_config"
+    if path.startswith("config/feature_flags/") and not path.endswith(".yml"):
+        return "feature_support"
+    if path == SCHEMA:
+        return "schema"
+    return next((area for prefix, area in FAMILIES.items() if path.startswith(prefix)), None)
+
+
+def flag(data):
+    fields = dict(re.findall(rb"^(type|name|default_enabled):\s*([\w-]+)", data, re.MULTILINE))
+    mode = fields.get(b"type", b"").decode()
+    default = fields.get(b"default_enabled")
+    known = mode in FLAGS and default in (b"true", b"false") and b"name" in fields
+    return {
+        "name": fields.get(b"name", b"").decode(),
+        "type": mode,
+        "default": {b"true": True, b"false": False}.get(default),
+        "review": "declared" if known else "unknown_flag",
+        "type_line": next(
+            (n for n, s in enumerate(data.splitlines(), 1) if s.startswith(b"type:")), None
+        ),
+    }
+
+
+def declarations(path, data):
+    if path in STRUCTURES:
+        for i, line in enumerate(data.decode().splitlines(), 1):
+            if match := SQL.match(line):
+                yield "ddl", " ".join(match.groups()), i
+        return
+    if path == CONFIG:
+        for i, line in enumerate(data.decode().splitlines(), 1):
+            if line.startswith("development:"):
+                break
+            if (match := re.match(r"^  (\w+):", line)) and match[1] not in {
+                "gitlab",
+                "shared",
+                "extra",
+                "shutdown",
+                "repositories",
+                "encrypted_settings",
+                "git",
+                "webpack",
+            }:
+                yield "optional_service", match[1], i
+        return
+    if not path.endswith(".rb") or path.startswith(("qa/", "spec/")):
+        return
+    for i, line in enumerate(data.decode(errors="replace").splitlines(), 1):
+        for kind, pattern in LEXICAL.items():
+            if kind == "policy_rule" and not path.startswith("app/policies/"):
+                continue
+            if kind == "api_route" and not path.startswith("lib/api/"):
+                continue
+            if match := pattern.match(line.lstrip()):
+                yield (
+                    kind,
+                    match[0].strip() if kind in {"policy_rule", "api_route"} else match[1],
+                    i,
+                )
+                break
+
+
+def git(repo):
+    return ["git", "-C", str(repo), "--no-lazy-fetch"]
+
+
+def tree(repo):
+    def read(*args):
+        return subprocess.check_output([*git(repo), *args], text=True).strip()
+
+    if read("rev-parse", "HEAD") != PIN or read("show", PIN + ":VERSION") != VERSION:
+        raise ValueError("unexpected GitLab version or revision")
+    entries = {}
+    for line in read("ls-tree", "-r", PIN).splitlines():
+        details, path = line.split("\t", 1)
+        if details.split()[1] == "blob" and family(path):
+            entries[path] = details.split()[2]
+    required = {"app/models/project.rb", "lib/api/api.rb", CONFIG, SCHEMA, *STRUCTURES}
+    if not required <= entries.keys():
+        raise ValueError("missing CE source files")
+    return entries
+
+
+def blobs(repo, entries):
+    with subprocess.Popen(
+        [*git(repo), "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as proc:
+        for path, oid in entries.items():
+            proc.stdin.write((oid + "\n").encode())
+            proc.stdin.flush()
+            info = proc.stdout.readline().decode().split()
+            if len(info) != 3 or info[:2] != [oid, "blob"]:
+                raise ValueError(f"unavailable pinned CE object for {path}")
+            data = proc.stdout.read(int(info[2]))
+            if proc.stdout.read(1) != b"\n":
+                raise ValueError(f"truncated CE object for {path}")
+            yield path, data
+        proc.stdin.close()
+        if proc.wait() != 0:
+            raise ValueError("failed to read CE sources")
+
+
+def source_row(kind, key, path, line):
+    if kind in ("structure", "ddl", "migration", "post_migration") or path.startswith("db/"):
+        owner, hint = "D02", "database"
+    else:
+        owner, hint = domain("source", path.split("/")[-1] if kind == "feature" else key, {})
+    suite = (
+        "T01"
+        if kind in ("spec", "jest", "qa_file")
+        else (
+            "T03"
+            if kind == "graphql" or path == SCHEMA
+            else "T04"
+            if kind in ("frontend", "view")
+            else "T02"
+            if kind in ("api", "api_route", "controller", "routes", "schema")
+            else "T05"
+        )
+    )
+    row = contract("ce_" + kind, key, f"{path}#L{line}", owner, suite, hint)
+    if path.rsplit("/", 1)[-1] in (".gitkeep", ".keep", ".gitignore", ".gitattributes"):
+        row.update(disposition="support", routing_hint="repository_metadata", severity="P2")
+    return row
+
+
+def discover(repo, entries, operations, roots):
+    for path, data in blobs(repo, entries):
+        kind = family(path)
+        row = source_row(kind, path, path, 1)
+        row["ce_blob"] = entries[path]
+        if kind == "feature" and path.endswith(".yml"):
+            row["flag"] = flag(data)
+        yield row
+        if path == SCHEMA:
+            parent = None
+            for n, line in enumerate(data.decode().splitlines(), 1):
+                if line.startswith('          "name": "'):
+                    parent = line.split('"')[3]
+                if line.startswith('              "name": "') and parent in (
+                    "Query",
+                    "Mutation",
+                    "Subscription",
+                ):
+                    name = parent + "." + line.split('"')[3]
+                    if name in roots:
+                        raise ValueError("duplicate CE root " + name)
+                    roots[name] = f"{path}#L{n}"
+        if path.endswith(".graphql") and path.startswith(
+            ("app/assets/javascripts/", "app/graphql/queries/")
+        ):
+            text = data.decode()
+            for match in GRAPH.finditer(text):
+                if match[1] in operations:
+                    raise ValueError("duplicate CE operation " + match[1])
+                operations[match[1]] = (
+                    path,
+                    text.count("\n", 0, match.start(1)) + 1,
+                    "@client" in text,
+                )
+        seen = Counter()
+        for category, symbol, line in declarations(path, data):
+            seen[category, symbol] += 1
+            key = f"{path}#{symbol}@{seen[category, symbol]}"
+            yield source_row(category, key, path, line)
