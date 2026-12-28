@@ -232,31 +232,72 @@ def summarize(data, routes, lock, source, binary, baseline):
     )
 
 
+# Review the request builders against these Git objects before extending this list.
+CORE = "3ce6f3f7befdd431d756a17ed111c0a789ec878b"
+OBSERVER = "f5ee3046c41676d64019afd5fe01bd9b2d1a3cb4"
+TAG_READBACK = "c2029a84f6a936c697e4c5acaf56c43c2ff0318d"
+BROWSER = "fead86634f0238120443c1376d352b56c2197446"
+UNIFORM_VIEWS = "505451859b3648675f8593c3798dcc458b3b4557"
+REVIEWED = {
+    "contributor.py": {
+        "fa42c161310aa7ef21a4b622b84867f25610cdc2a52d52abe26c048769276965": CORE,
+    },
+    "contributor_local.py": {
+        "41486b1d11100c914d367d2bb6ac74649db3865bac9f43c7ecc25c6965f0698a": CORE,
+        "599d4ad1710484fd5ea4d0fd1f7218e70ef50bf4c3578e3f8375fabe855d4558": OBSERVER,
+        "9e6bd89f8bd806b494b4aa978ed3a6198b3ae0fc48696f46df1cd5719a2c4c47": TAG_READBACK,
+    },
+    "reviews.py": {
+        "1043bffcbab5e3a03d2787bf091092eb0c55862cfbd0dc3935c2425d30ab8577": CORE,
+    },
+    "journey_browser.py": {
+        "d5a6f2c80c8b550c14d1b9de184f246d40561e6280cea61948edc9e23fd67616": BROWSER,
+        "d6fa59bec81149e10f4beef7b3c5d8f7b0a3df2dfdc2e384ea5199aefca2b90a": UNIFORM_VIEWS,
+    },
+    "journey_browser_local.py": {
+        "189e8379a44c2cad4fbc2082b28cad4ab0a2f00ee146c8a0d164fdb1fd01364f": BROWSER,
+    },
+    "journey_browser_probe.py": {
+        "1dc7a36a6df2252137261eef5970faaa938eb5ac55f12992645db6bd333832c1": BROWSER,
+    },
+}
+
+
+def reviewed(name, digest, with_browser):
+    anchor = REVIEWED[name].get(digest)
+    ledger.require(anchor is not None, "unreviewed driver binding")
+    if name == "contributor_local.py" and with_browser:
+        ledger.require(anchor != CORE, "missing browser observer")
+    return anchor
+
+
 def verify_driver(sha, with_browser):
     # The browser envelope contains selector and API status but not a route.
-    # Require the exact audited request builders, including the case-to-URL map.
-    names = ["contributor.py", "contributor_local.py", "reviews.py"]
-    if with_browser:
-        names.extend(["journey_browser.py", "journey_browser_local.py", "journey_browser_probe.py"])
+    # Require exact request builders and a separately pinned copy in Git.
+    ledger.hexadecimal(sha, 40)
     directory = Path(__file__).resolve().parent
     prefix = directory.relative_to(ledger.ROOT).as_posix()
-    hashes = {}
-    for name in names:
-        body = subprocess.check_output(
-            [*ce_sources.git(ledger.ROOT), "show", f"{sha}:{prefix}/{name}"]
+
+    def read(revision, name):
+        return subprocess.check_output(
+            [
+                *ce_sources.git(ledger.ROOT),
+                "--no-replace-objects",
+                "show",
+                f"{revision}:{prefix}/{name}",
+            ]
         )
-        hashes[name] = ledger.digest(body)
-        if name == "contributor_local.py":
-            # The observer and tag readback did not change contributor REST requests.
-            known = {
-                "599d4ad1710484fd5ea4d0fd1f7218e70ef50bf4c3578e3f8375fabe855d4558",
-                "9e6bd89f8bd806b494b4aa978ed3a6198b3ae0fc48696f46df1cd5719a2c4c47",
-            }
-            if not with_browser:
-                known.add("41486b1d11100c914d367d2bb6ac74649db3865bac9f43c7ecc25c6965f0698a")
-            ledger.require(hashes[name] in known, "unreviewed contributor transport")
-        else:
-            ledger.require(body == ledger.read_file(directory, name), "unreviewed driver binding")
+
+    hashes = {}
+    for name in REVIEWED:
+        if not with_browser and name.startswith("journey_browser"):
+            continue
+        body = read(sha, name)
+        digest = ledger.digest(body)
+        anchor = reviewed(name, digest, with_browser)
+        ledger.require(read(anchor, name) == body, "driver disagrees with Git anchor")
+        reviewed(name, ledger.digest(ledger.read_file(directory, name)), with_browser)
+        hashes[name] = dict(sha256=digest, reviewed_at=anchor)
     return hashes
 
 

@@ -11,7 +11,15 @@ Retain independent SHA-256 receipts for the F01 lock, the individual report
 and optionally the W-domain selector summary. Keep the report in a private
 directory. Supply the server revision and executable digest of the target build
 separately. The checkout needs the pinned CE 19.6.2 route fixture and the local
-Git objects for the recorded driver. No application services are used.
+Git objects for the recorded driver and the source anchors listed in
+`journey_scope.py`. No application services are used.
+
+Each of the six request and schedule files is bound by filename, SHA-256
+and a reviewed Git revision. The two accepted schedules at `fead8663` and
+`50545185` emit the same 32 ordered selectors. Only the return container of
+the page view sequence changed. The driver snapshot must reproduce each
+reviewed blob. Unrecognized or missing files fail the audit. The original
+contributor transport without an observer cannot attest browser reads.
 
 ```sh
 python3 -B tests/compat/benchmark/journey_scope.py \

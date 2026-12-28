@@ -271,6 +271,30 @@ class JourneyScope(unittest.TestCase):
         self.run_report(data)
         self.assertEqual(data, original)
 
+    def test_only_reviewed_browser_variants_can_share_an_endpoint_map(self):
+        old = "fead86634f0238120443c1376d352b56c2197446"
+        new = "505451859b3648675f8593c3798dcc458b3b4557"
+        old_digest = "d5a6f2c80c8b550c14d1b9de184f246d40561e6280cea61948edc9e23fd67616"
+        new_digest = "d6fa59bec81149e10f4beef7b3c5d8f7b0a3df2dfdc2e384ea5199aefca2b90a"
+        self.assertEqual(scope.reviewed("journey_browser.py", old_digest, True), old)
+        self.assertEqual(scope.reviewed("journey_browser.py", new_digest, True), new)
+        for name, digest in (
+            ("journey_browser.py", "f" * 64),
+            ("journey_browser_probe.py", new_digest),
+            (
+                "contributor_local.py",
+                "41486b1d11100c914d367d2bb6ac74649db3865bac9f43c7ecc25c6965f0698a",
+            ),
+        ):
+            with self.subTest(name), self.assertRaises(ValueError):
+                scope.reviewed(name, digest, True)
+
+    def test_historical_blob_must_match_retained_git_anchor(self):
+        body = ledger.read_file(Path(__file__).parent, "contributor.py")
+        with patch.object(scope.subprocess, "check_output", side_effect=[body, b"unexpected"]):
+            with self.assertRaisesRegex(ValueError, "Git anchor"):
+                scope.verify_driver("4" * 40, True)
+
     def test_driver_bytes_must_match_the_audited_route_builders(self):
         with patch.object(scope.subprocess, "check_output", return_value=b"changed"):
             with self.assertRaisesRegex(ValueError, "unreviewed driver"):
