@@ -212,6 +212,7 @@ def exercise(root, env, binary, out):
                     )
                 out["stage"] = phase + ".git"
                 out["git"][phase] = git_read(root, env, reader, phase)
+                out["stage"] = phase + ".browser"
                 wiki_follow_probe.probe(out, reader, path, ids, phase)
             pid = proc.pid
         ledger.require(proc.poll() is not None, "process not stopped")

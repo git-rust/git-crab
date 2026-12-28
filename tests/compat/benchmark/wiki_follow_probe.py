@@ -137,7 +137,7 @@ def probe(out, reader, path, ids, phase):
                     page.set_default_timeout(12000)
                     page.set_default_navigation_timeout(35000)
                     errors = []
-                    page.on("pageerror", errors.append)
+                    page.on("pageerror", lambda _error, log=errors: log.append(True))
                     for step in wiki.steps(phase):
                         out["stage"] = f"{phase}.{size}.{step}"
                         item = check(page, base, path, ids, phase, size, step, errors)
