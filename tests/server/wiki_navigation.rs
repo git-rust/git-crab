@@ -564,3 +564,40 @@ fn wiki_rest_reads_resolve_a_slug_at_the_requested_revision() {
         assert_eq!(viewer.get(&format!("{pages}/Guide%2FInstall")), moved);
     }
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn missing_wiki_pages_offer_creation_only_to_writers() {
+    let dir = tempfile::tempdir().expect("wiki fixture");
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (_app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let reader = GitAccount::create(&db, root, &base, "reader");
+    let api = Api::new(&base, &owner);
+    let reporter = Api::new(&base, &reader);
+    let project = api.post("/api/v4/projects", json!({"name":"manual"}));
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    api.post(
+        &format!("{project}/members"),
+        json!({"user_id":reporter.get("/api/v4/user")["id"], "access_level":20}),
+    );
+    let browser = Browser { api, root };
+    let missing = "/owner/manual/-/wikis/Unknown/Not-Here";
+    let create = format!("{missing}?view=create");
+    assert_eq!(browser.location(missing, &[], 307), create);
+    api.post(
+        &format!("{project}/wikis"),
+        json!({"title":"home","content":"start"}),
+    );
+    let link = format!(r#"href="{create}""#);
+    for (viewer, writer) in [(api, true), (reporter, false)] {
+        let page = viewer.expect("GET", missing, None, 404);
+        assert!(article(&page).is_none());
+        assert_eq!(page.contains(&link), writer);
+    }
+    let editor = article(&browser.open(&create)).expect("editor");
+    assert_eq!(editor["slug"], "Unknown/Not-Here");
+    assert_eq!(editor["persisted"], false);
+    reporter.expect("GET", &create, None, 403);
+}

@@ -319,6 +319,7 @@ pub(crate) async fn show(
     let mut page_kind = "projects:wikis:show";
     let mut entry = "pages.projects.wikis.show";
     let mut extra_styles = "";
+    let mut missing_article = false;
     let content = match slug {
         None => {
             let (title, usage) = if can_write {
@@ -403,7 +404,7 @@ pub(crate) async fn show(
                 .await?
             }
         }
-        Some(slug) => {
+        Some(slug) => 'article: {
             let revision =
                 history::Revision::load(&mut db, repo.id, slug, selected.as_deref()).await?;
             let historical = revision.as_ref().is_some_and(history::Revision::historical);
@@ -433,14 +434,17 @@ pub(crate) async fn show(
                     )
                         .into_response());
                 }
-                if !can_write {
-                    return Err(missing());
+                let create = format!("{}?view=create", article_path(app, owner, name, slug)?);
+                if rows.is_empty() && can_write {
+                    return Ok(Redirect::temporary(&create).into_response());
                 }
-                return Ok(Redirect::temporary(&format!(
-                    "{}?view=create",
-                    article_path(app, owner, name, slug)?
-                ))
-                .into_response());
+                missing_article = true;
+                heading = "Wiki page not found".into();
+                break 'article empty_state(
+                    &heading,
+                    "The wiki page you requested does not exist.",
+                    can_write.then_some(("Create page", create.as_str())),
+                );
             }
             let persisted = row.is_some();
             let sha = revision.as_ref().map(|r| r.latest.as_str());
@@ -574,7 +578,7 @@ pub(crate) async fn show(
         stock_shell::scripts(&["pages.projects.wikis", entry])
     );
     let wikis = format!("/{owner}/{name}/-/autocomplete_sources/wikis");
-    stock_shell::render(
+    let mut response = stock_shell::render(
         app,
         &p,
         &repo.actor,
@@ -590,7 +594,11 @@ pub(crate) async fn show(
             globals: Some(json!({"GfmAutoComplete":{"dataSources":{"wikis":wikis}}})),
         },
     )
-    .await
+    .await?;
+    if missing_article {
+        *response.status_mut() = StatusCode::NOT_FOUND;
+    }
+    Ok(response)
 }
 
 #[derive(Deserialize)]
