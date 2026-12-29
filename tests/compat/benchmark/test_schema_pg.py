@@ -5,8 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import lab_driver
-from lab_driver import runtime_probe
+from lab_driver import runtime_probe, sqlx_digest
 import schema
 from snapshot import cluster, sql
 
@@ -49,7 +48,7 @@ class PostgreSQL(unittest.TestCase):
         values = ",".join(f"({v},true,decode('{expected[v]['sha384']}','hex'))" for v in sorted(expected, reverse=True))
         sql(self.env, "CREATE TABLE _sqlx_migrations(version bigint PRIMARY KEY, success boolean, checksum bytea);"
             + "INSERT INTO _sqlx_migrations VALUES " + values)
-        pin = lab_driver.sqlx_digest(revision)
+        pin = sqlx_digest(revision)
         pg = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
         self.assertEqual(pg["sqlx_sha256"], pin)
         sql(self.env, "UPDATE _sqlx_migrations SET checksum=decode(repeat('ff',48),'hex') WHERE version=1")
