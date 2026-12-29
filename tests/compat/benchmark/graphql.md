@@ -274,3 +274,35 @@ Verify the new review file against the original inputs before compiling
 the next draft. Check that the profile is byte-identical. These links show
 source locations only. They do not execute a request, check dynamic Ruby
 dispatch or complete a behavioral contract.
+
+## Trace reviewed Query resolvers to CE specs
+
+First recompile the F01 draft with the reviewed Query links. Use its
+scope, receipts, reviews and profile as inputs. Point the output at a
+fresh private directory.
+
+```bash
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --reviews "$REVIEWS" --e8 "$E8" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/query-spec-links")
+python3 -B "$b/graphql_query_specs.py" write "${args[@]}"
+python3 -B "$b/graphql_query_specs.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_query_specs --timeout 90
+```
+
+The pass replays each eligible Query field against CE introspection, its
+resolver declaration and the reviewed line of `def resolve`. For a spec in
+`spec/graphql/resolvers` it requires a matching path and RSpec owner, the
+pinned GraphqlHelpers import and a direct `resolve(described_class)` call.
+It traces a restricted set of expectations through direct receivers,
+local results, subjects and single-expression helpers. Every accepted
+resolver call needs a corresponding example in the same lexical scope or
+a child context. Ambiguous owners, shared contexts, substitute schemas
+and untraced calls remain pending.
+
+Inspect `source-links.jsonl` for the two source blobs, mount, method, call
+and example lines. A proposed link identifies a file's source owner only.
+Some examples in the file may use other assertion styles. Run T01 to
+enumerate and execute examples, and T03 to check the actual wire response.
+The profile and all six required legs stay unchanged. These links add
+zero votes and cannot establish authorization or dynamic Ruby dispatch.

@@ -67,8 +67,12 @@ def mounts(tree):
 
 def declarations(repo, sources, entry):
     files = {ROOT: entry, **sources}
+    return parsed_declarations(ruby_sources.trees(repo, files))
+
+
+def parsed_declarations(trees):
     found, mounted = {}, {}
-    for path, tree in ruby_sources.trees(repo, files):
+    for path, tree in trees:
         if path == ROOT:
             mounted = mounts(tree)
             continue
