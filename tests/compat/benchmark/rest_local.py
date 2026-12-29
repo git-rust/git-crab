@@ -195,9 +195,41 @@ def read(origin, credentials, commit, pid):
     return rows, responses
 
 
+def group_reader(origin, credentials, users):
+    """Use two private groups with the same grants to isolate upload ownership."""
+    owner = credentials["owner"]
+    groups = {}
+    for name in ("t02-files", "t02-empty"):
+        row = api(origin, owner, "/groups", dict(name=name, path=name, visibility="private"))
+        gid = row["id"]
+        require(type(gid) is int and gid > 0 and gid not in groups)
+        groups[gid] = name
+        for role, level in (("maintainer", 40), ("reporter", 20)):
+            api(origin, owner, f"/groups/{gid}/members", dict(user_id=users[role], access_level=level))
+
+    def verify_groups(app):
+        for gid, name in groups.items():
+            row = api(app, owner, f"/groups/{gid}")
+            require(row["id"] == gid and row["full_path"] == name and row["visibility"] == "private")
+            members = api(app, owner, f"/groups/{gid}/members/all")
+            levels = {item["id"]: item["access_level"] for item in members}
+            require(len(members) == len(levels) and levels == {
+                users["reporter"]: 20, users["maintainer"]: 40, users["owner"]: 50})
+
+    handles = {}
+
+    def read_groups(app, tokens, commit, pid):
+        verify_groups(app)
+        result = uploads.read(app, tokens, commit, pid, actor=users["reporter"], files=handles, groups=tuple(groups))
+        verify_groups(app)
+        return result
+
+    return read_groups
+
+
 def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False,
-               commit_statuses=False, markdown_uploads=False):
-    require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads)) <= 1)
+               commit_statuses=False, markdown_uploads=False, group_uploads=False):
+    require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -222,6 +254,8 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 port = client.endpoint(origin)
                 output["stage"] = "seed"
                 fixture = seed(origin, credentials, source, file_head=file_head)
+                if group_uploads:
+                    reader = group_reader(origin, credentials, fixture[0])
                 if markdown_uploads:
                     reader = partial(uploads.read, actor=fixture[0]["reporter"], files={})
                 if commit_statuses:
@@ -258,6 +292,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--group-uploads", action="store_true", help="exercise Markdown uploads in two groups")
     mode.add_argument("--markdown-uploads", action="store_true", help="upload, retrieve and delete private files")
     mode.add_argument("--commit-statuses", action="store_true", help="read external status retries")
     mode.add_argument("--file-head", action="store_true", help="compare private file and blame metadata")
@@ -272,7 +307,10 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.markdown_uploads:
+    if args.group_uploads:
+        output.update(request_plan_sha256=uploads.digest(group=True), mode=uploads.GROUP_MODE,
+                      routes=list(uploads.GROUP_ROUTES))
+    elif args.markdown_uploads:
         output.update(request_plan_sha256=uploads.digest(), mode=uploads.MODE, routes=list(uploads.ROUTES))
     elif args.commit_statuses:
         output.update(request_plan_sha256=statuses.digest(), mode=statuses.MODE, routes=[statuses.ROUTE])
@@ -302,11 +340,11 @@ def main():
             files.check_ce(args.ce_source)
         if args.commit_statuses:
             statuses.check_ce(args.ce_source)
-        if args.markdown_uploads:
-            uploads.check_ce(args.ce_source)
+        if args.markdown_uploads or args.group_uploads:
+            uploads.check_ce(args.ce_source, group=args.group_uploads)
         diagnostic(output, binary, tag_pages=args.tag_pages, unsigned=args.unsigned_refs,
                    file_head=args.file_head, commit_statuses=args.commit_statuses,
-                   markdown_uploads=args.markdown_uploads)
+                   markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__

@@ -58,6 +58,34 @@ class Uploads(unittest.TestCase):
             uploads.exchange(origin, "", "GET", "/api/v4/projects/9/uploads", None)
         connect.assert_not_called()
 
+    def test_early_rejection_reads_the_actual_reply_without_retransmission(self):
+        with patch.object(uploads.rest_client, "endpoint", return_value=10011), patch("http.client.HTTPConnection") as conn:
+            peer = conn.return_value
+            peer.request.side_effect = BrokenPipeError
+            reply = peer.getresponse.return_value
+            reply.status, reply.length = 404, 0
+            reply.read.return_value = b'{"message":"missing"}'
+            reply.getheader.return_value = "application/json"
+            result = uploads.exchange(None, "", "POST", "/api/v4/groups/9/uploads", self.filename)
+            self.assertEqual(result, (404, "application/json", reply.read.return_value))
+            peer.request.assert_called_once()
+            peer.getresponse.assert_called_once()
+            peer.close.assert_called_once()
+
+    def test_partial_write_cannot_become_a_success_or_truncated_denial(self):
+        with patch.object(uploads.rest_client, "endpoint", return_value=10011), patch("http.client.HTTPConnection") as conn:
+            peer = conn.return_value
+            peer.request.side_effect = BrokenPipeError
+            reply = peer.getresponse.return_value
+            for reply.status, reply.length in ((201, 0), (404, 1)):
+                with self.assertRaises(ValueError):
+                    uploads.exchange(None, "", "POST", "/api/v4/groups/9/uploads", self.filename)
+            peer.getresponse.side_effect = ConnectionResetError
+            with self.assertRaises(ConnectionResetError):
+                uploads.exchange(None, "", "POST", "/api/v4/groups/9/uploads", self.filename)
+            with self.assertRaises(BrokenPipeError):
+                uploads.exchange(None, "", "GET", "/api/v4/groups/9/uploads", self.filename)
+
     def test_plan_coverage(self):
         first, second = list(uploads.requests(False)), list(uploads.requests(True))
         self.assertEqual({r["id"] for r in first}, set(uploads.ROUTES))
@@ -79,6 +107,75 @@ class Uploads(unittest.TestCase):
 
     def replay(self, data):
         return bindings.replay(data, "3"*40, "4"*64, "2"*40, markdown_uploads=True)
+
+    def group_capture(self):
+        data = self.capture()
+        data.update(mode=uploads.GROUP_MODE, routes=list(uploads.GROUP_ROUTES),
+                    request_plan_sha256=uploads.digest(group=True))
+        for phase in ("initial", "reloaded"):
+            data[phase] = [uploads.project(req, req["expected"], True, True)
+                           for req in uploads.requests(phase == "reloaded", group=True)]
+        return data
+
+    def replay_group(self, data):
+        return bindings.replay(data, "3"*40, "4"*64, "2"*40, group_uploads=True)
+
+    def test_distinct_group_routes_and_selectors(self):
+        cases, links = self.replay_group(self.group_capture())
+        self.assertEqual((len(cases), len(links)), (19, 56))
+        self.assertEqual({item["route"] for item in links}, set(uploads.GROUP_ROUTES))
+        self.assertTrue(all(item["case_id"].startswith("t02.markdown.group.") for item in cases))
+        self.assertEqual({item["config"] for item in cases}, {uploads.GROUP_FIXTURE})
+        self.assertEqual(bindings.GROUP_UPLOADS, uploads.digest(group=True))
+        self.assertNotEqual(uploads.digest(), uploads.digest(group=True))
+        self.assertEqual(len(list(ledger.plan_steps(cases))), 56*len(ledger.LEGS))
+
+    def test_reject_mixed_project_and_group_plans(self):
+        with self.assertRaises(ValueError):
+            self.replay(self.group_capture())
+        with self.assertRaises(ValueError):
+            self.replay_group(self.capture())
+        for key in ("routes", "initial", "mode", "request_plan_sha256", "reloaded"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.replay_group(self.group_capture() | {key: self.capture()[key]})
+
+    def test_group_path_cannot_name_a_project_or_sibling(self):
+        request = next(r for r in uploads.requests(False, group=True) if r["expected"] == 201)
+        for prefix in ("/-/project/9", "/-/group/10", "/-/group/9"):
+            data = ledger.encode(self.item | dict(full_path=prefix+self.url))
+            self.assertEqual(uploads.body_ok(request, data, self.files, 9, 33), prefix == "/-/group/9")
+
+    def test_both_sibling_downloads_and_deletes_are_denied(self):
+        for restart in (True, False):
+            steps = list(uploads.requests(restart, group=True))
+            denied = [r for r in steps if r["step"] == "sibling" and r["expected"] == 404]
+            self.assertEqual(len(denied), 2 if restart else 4)
+            self.assertEqual(len({r["id"] for r in denied}), len(denied))
+            self.assertTrue(all(r["file"] == uploads.KEEP and r["role"] == uploads.ADMIN for r in denied))
+            empty = next(r for r in steps if r["step"] == "sibling" and r["expected"] == 200)
+            self.assertTrue(uploads.body_ok(empty, b"[]", self.files, 10, 33))
+            self.assertFalse(uploads.body_ok(empty, b"[{}]", self.files, 10, 33))
+
+    def test_one_sibling_read_succeeds_unexpectedly(self):
+        data = self.group_capture()
+        row = next(r for r in data["reloaded"] if r["step"] == "sibling" and r["status"] == 404)
+        row.update(status=200, differences=["status"])
+        with self.assertRaises(ValueError):
+            self.replay_group(data)
+        data.update(unchanged=False, outcome="difference")
+        _, links = self.replay_group(data)
+        self.assertEqual([x["differences"] for x in links if x["differences"]], [["status"]])
+
+    def test_group_proposals_require_their_own_fixture(self):
+        cases, _ = self.replay_group(self.group_capture())
+        for route, alias in uploads.GROUP_ROUTES.items():
+            row = dict(id=route, kind="rest", domain="W06", suite="T02", route_catalog=bindings.rest.CAPTURE,
+                       disposition="required", exclusion=None, required_legs=list(ledger.LEGS), fixture=None,
+                       scenario_ids=[], clients=[], data_states=[], roles=[])
+            group = [c for c in cases if c["case_id"].startswith("t02.markdown."+alias+".")]
+            self.assertEqual(bindings.bind(row.copy(), group, route)["roles"], sorted(c["role"] for c in group))
+            with self.assertRaises(ValueError):
+                bindings.bind(row.copy(), [dict(c, config=uploads.FIXTURE) for c in group], route)
 
     def test_binding_keeps_roles_and_writes(self):
         data = self.capture()

@@ -367,8 +367,36 @@ fixture operations. Preserve both phases when reviewing the 48 selectors.
 CE 19.6.2 sources include `lib/api/markdown_uploads.rb` lines 83–221
 and `spec/requests/api/markdown_uploads_spec.rb` lines 181–489.
 Repeated deletion, denial envelopes and binary media types are hypotheses
-for paired testing. Workhorse authorization and group uploads are separate.
+for paired testing. Workhorse authorization remains separate.
 
 ```bash
 python3 -B scripts/compat.py run compat.benchmark.test_rest_uploads --timeout 90
 ```
+
+## Group Markdown uploads and isolation
+
+Select `--group-uploads` in the same local and review commands. The group
+plan has its own digest, six REST routes, 19 case IDs and a distinct
+fixture. It does not accept the project report or project proposal IDs.
+The driver creates two private groups with the same Owner, Maintainer
+and Reporter. It checks their paths, visibility and complete memberships
+before and after each phase. Only the first group receives files.
+
+Run the same byte, metadata, role and deletion checks with group routes
+and the `/-/group/<id>/uploads/` prefix. The Maintainer also attempts to
+read and delete the surviving file through the empty sibling group by
+both addresses. Expect 404 for each and an empty list in the sibling.
+Check the original file again. Repeat the last 19 of 37 requests across
+restart, including both sibling reads and the empty list. The two sibling
+deletes occur only in the first phase.
+
+A server may refuse an anonymous or unauthorized multipart request before
+reading all bytes. If the write breaks, inspect the actual response on the
+same connection. Never resend the upload. Missing or incomplete replies
+and successful statuses after a broken write block the run.
+
+Review all 56 observations against CE 19.6.2
+`lib/api/markdown_uploads.rb` lines 232–415 and
+`spec/requests/api/markdown_uploads_spec.rb` lines 535–806. The sibling
+checks are local isolation expectations. A passing capture gives no CE
+or transfer credit.
