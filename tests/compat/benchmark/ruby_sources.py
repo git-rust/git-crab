@@ -56,6 +56,31 @@ def classes(nodes, prefix=""):
             yield name, node[2], node[3][1]
 
 
+def identifiers(node):
+    if isinstance(node, list) and node:
+        if node[0] == "@ident":
+            yield node[1]
+        for child in node:
+            yield from identifiers(child)
+
+
+def calls(node):
+    """Only unqualified positional calls within the handler's own lexical scope."""
+    if not isinstance(node, list) or not node:
+        return
+    match node:
+        case ["method_add_block" | "lambda" | "def" | "defs" | "class" | "sclass" | "module", *_]:
+            return
+        case ["vcall", ["@ident", name, [line, _]]] | ["method_add_arg", ["fcall", ["@ident", name, [line, _]]], []]:
+            yield (name, 0), line
+        case (["method_add_arg", ["fcall", ["@ident", name, [line, _]]], ["arg_paren", ["args_add_block", args, False]]]
+              | ["command", ["@ident", name, [line, _]], ["args_add_block", args, False]]):
+            if all(isinstance(arg, list) and arg and arg[0] in ("var_ref", "vcall", "aref") for arg in args):
+                yield (name, len(args)), line
+    for child in node:
+        yield from calls(child)
+
+
 def draft(args, kinds):
     ledger.require(not args.out.is_symlink() and (args.mode == "verify" or not args.out.exists())
                    and not any(args.out.resolve().is_relative_to(root.resolve())
