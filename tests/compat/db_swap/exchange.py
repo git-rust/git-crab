@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 
-from lab import DB, PG, REPOS, SOCKET, docker
+from lab import DB, PG, REPOS, SOCKET, docker, readiness_timer
 
 
 # An inherited Unix socket would require a host volume. Instead, bridge each
@@ -251,13 +251,16 @@ def restart_ce(lab, request):
     step(lab, "start", "gitaly", "sshd", "puma", "gitlab-workhorse", "nginx")
     deadline = time.monotonic()+120
     code = 0
-    while time.monotonic() < deadline:
+    while (remaining := deadline - time.monotonic()) > 0:
+        timeout = min(5, remaining)
         try:
-            code = request(lab.url, "", "GET", "/projects", timeout=5)[0]
+            with readiness_timer("restart", timeout):
+                code = request(lab.url, "", "GET", "/projects", timeout=timeout)[0]
             if code not in (0, 502, 503, 504):
-                break
+                return code if time.monotonic() < deadline else 0
         except OSError:
             # The restarted web server may not be listening yet.
             code = 0
-        time.sleep(3)
+        if (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(3, remaining))
     return code

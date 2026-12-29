@@ -65,8 +65,34 @@ def fetch_status(base, origin, *, admin=None, timeout=5):
         conn.close()
 
 
+class TimerInUse(ValueError):
+    """The lab child must own the real-time timer before it probes an origin."""
+
+
+@contextlib.contextmanager
+def readiness_timer(kind, seconds):
+    # A socket timeout resets on every read, including partial HTTP headers.
+    if any(signal.getitimer(signal.ITIMER_REAL)):
+        raise TimerInUse(f"{kind} timer already in use")
+
+    def expired(_signal, _frame):
+        raise TimeoutError(f"{kind} readiness expired")
+
+    deadline = time.monotonic() + seconds
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield deadline
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{kind} readiness expired")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def check_application(base, origin):
-    data = fetch_status(base, origin)
+    with readiness_timer("application", 5):
+        data = fetch_status(base, origin)
     checks = READINESS[origin][1]
     if origin == "ce":
         if not isinstance(data, list):
@@ -165,6 +191,8 @@ class Lab:
             try:
                 check_application(self.url, "ce")
                 break
+            except TimerInUse:
+                raise
             except (OSError, ValueError) as exc:
                 # During bootstrap the proxy may return HTML before Rails is ready.
                 last_error = exc

@@ -117,10 +117,19 @@ Before issuing the CE admin token, repeat the startup check against
 `/api/v4/projects` on the allocated loopback listener. Require a 200 JSON
 list. Before creating native workload tokens, require a 200 JSON response
 from `/health/ready` with both `database` and `storage` set to true.
-The probes use a five-second socket timeout, ignore proxy settings and
-reject redirects, duplicate fields and oversized bodies. Store only the
-successful checks under each origin's `runtime.readiness`. Earlier captures
-without these checks cannot establish origin readiness.
+Each application check has five seconds for the whole HTTP exchange,
+including headers and the JSON body. A peer sending partial data cannot
+extend the deadline. The probes ignore proxy settings and reject redirects,
+duplicate fields and oversized bodies. Store only the successful checks
+under each origin's `runtime.readiness`. Earlier captures without these
+checks cannot establish origin readiness.
+
+On Phase C restart, each HTTP attempt gets at most five seconds. Shorten
+the last attempt and retry delay to fit the 120-second polling window.
+A response arriving after expiry cannot start replay. The lab child uses
+its real-time alarm for each application or restart probe and restores
+the previous handler on success, error or interruption. An already active
+timer blocks the probe before opening a connection.
 
 Before creating workload identities each origin must present an SSH 2.0 identification
 on its own loopback port within five seconds. The driver discards the banner. For CE it
