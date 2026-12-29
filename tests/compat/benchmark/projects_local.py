@@ -17,6 +17,7 @@ import ledger
 import projects as p
 import projects_access as access
 import projects_shares as share
+import projects_policy as policy
 import rest
 import rest_client as client
 import rest_local as local
@@ -83,7 +84,7 @@ def exchange(origin, tokens, *, member_id=None, requests=None, shares=None):
     return send
 
 
-def register(repo, directory, *, membership=False, access_requests=False, shares=False):
+def register(repo, directory, *, membership=False, access_requests=False, shares=False, runner_policy=False):
     scope = ledger.decode(ledger.read_file(directory, "scope.lock.json"))
     ledger.require(
         scope["ce_sha"] == ce.PIN
@@ -102,6 +103,8 @@ def register(repo, directory, *, membership=False, access_requests=False, shares
         anchors = anchors | access.RULES
     if shares:
         anchors = anchors | share.RULES
+    if runner_policy:
+        anchors = anchors | policy.RULES
     for rule, (path, line, token) in anchors.items():
         raw = rest.git_blob(repo, ce.PIN, path)
         ledger.require(token in raw.decode().splitlines()[line - 1], "changed CE spec")
@@ -110,6 +113,7 @@ def register(repo, directory, *, membership=False, access_requests=False, shares
     ledger.require(ledger.digest(capture) == rest.CAPTURE_SHA, "changed REST fixture")
     routes = {" ".join(pair) for pair in ledger.decode(capture)["routes"]}
     ids = {}
+    borrowed = {}
     counts = Counter()
     checksum = hashlib.sha256()
     path = directory / "inventory.jsonl"
@@ -120,10 +124,14 @@ def register(repo, directory, *, membership=False, access_requests=False, shares
             row = ledger.decode(raw)
             kind = row["kind"]
             counts[kind] += 1
-            if row["domain"] != "W02":
-                continue
             key = row["id"]
-            group = ids.setdefault(kind, {})
+            if runner_policy and kind == "rest" and key in p.RUNNER_ROUTES:
+                ledger.require(row["domain"] == "W07R", "lost W07R dependency")
+                group = borrowed
+            elif row["domain"] == "W02":
+                group = ids.setdefault(kind, {})
+            else:
+                continue
             ledger.require(key not in group, "duplicate W02 identity")
             if kind == "rest":
                 ledger.require(
@@ -137,12 +145,14 @@ def register(repo, directory, *, membership=False, access_requests=False, shares
     ledger.require(
         dict(counts) == scope["counts"]
         and checksum.hexdigest() == scope["plan_sha256"]
-        and p.ROUTES <= ids["rest"].keys(),
+        and p.ROUTES <= ids["rest"].keys()
+        and (not runner_policy or p.RUNNER_ROUTES == borrowed.keys()),
         "incomplete F01 plan",
     )
     return dict(
         assigned=ids,
         rules=rules,
+        **({"supplemental_w07r": borrowed} if runner_policy else {}),
         scope_approved=scope["approved"],
         scope_gitcrab_sha=scope["gitcrab_sha"],
         plan_sha256=checksum.hexdigest(),
@@ -154,7 +164,7 @@ def binary_digest(binary):
         return hashlib.file_digest(fp, "sha256").hexdigest()
 
 
-def run(output, binary, *, membership=False, access_requests=False, shares=False):
+def run(output, binary, *, membership=False, access_requests=False, shares=False, runner_policy=False):
     membership = membership or access_requests or shares
     env = {
         k: os.environ[k]
@@ -218,6 +228,9 @@ def run(output, binary, *, membership=False, access_requests=False, shares=False
                             links = share.Shares(journey, local.NAMES["maintainer"])
                             journey.http = exchange(origin, tokens, shares=links)
                             links.seed()
+                        if runner_policy:
+                            runner = policy.Policy(journey)
+                            runner.seed()
                     else:
                         ledger.require(
                             port == client.endpoint(origin)
@@ -233,6 +246,8 @@ def run(output, binary, *, membership=False, access_requests=False, shares=False
                         queues.verify(stage + ".verify")
                     if shares:
                         links.verify(stage + ".verify")
+                    if runner_policy:
+                        runner.verify(stage + ".verify")
                 ledger.require(child.poll() is not None, "child alive")
     if membership:
         rows = [r for r in output["steps"] if "membership" in r["selector"].split(".")]
@@ -243,6 +258,10 @@ def run(output, binary, *, membership=False, access_requests=False, shares=False
     if shares:
         rows = [r for r in output["steps"] if "shares" in r["selector"].split(".")]
         output["shares"] = summarize(rows)
+    if runner_policy:
+        rows = [r for r in output["steps"] if "policy" in r["selector"].split(".")]
+        output["runner_policy"] = summarize(rows)
+        output["instance_assignment"] = "unverified"
     output.update(
         stage="finished",
         summary=summarize(output["steps"]),
@@ -294,6 +313,7 @@ def main():
     parser.add_argument("--membership", action="store_true", help="extend W02 with direct and inherited role changes")
     parser.add_argument("--access-requests", action="store_true", help="include --membership and access-request decisions")
     parser.add_argument("--shares", action="store_true", help="include --membership and shared group and project access")
+    parser.add_argument("--runner-policy", action="store_true", help="probe disabled builds and runner type filters")
     args = parser.parse_args()
     if (
         args.out.exists()
@@ -331,7 +351,8 @@ def main():
             driver_sha=driver,
             driver_dirty=bool(dirty),
         )
-        options = dict(membership=args.membership, access_requests=args.access_requests, shares=args.shares)
+        options = dict(membership=args.membership, access_requests=args.access_requests,
+                       shares=args.shares, runner_policy=args.runner_policy)
         output.update(register(args.ce_source, args.scope, **options))
         run(output, binary, **options)
     except Exception as exc:

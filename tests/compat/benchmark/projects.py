@@ -65,6 +65,8 @@ ROUTES = {
     "PUT /groups/:id",
     "PUT /projects/:id",
 }
+RUNNERS = "GET /projects/:id/runners"
+RUNNER_ROUTES = {RUNNERS, "POST /user/runners", "POST /runners/verify"}
 ROOT = "w02-root"
 CHILD = ROOT + "/child"
 NESTED = CHILD + "/sample"
@@ -134,8 +136,12 @@ def value(body, key):
     return "invalid"
 
 
-def target(route, key=None, uid=None):
-    ledger.require(route in ROUTES, "unexpected W02 route")
+def target(route, key=None, uid=None, *, runner_type=None):
+    ledger.require(route in ROUTES | RUNNER_ROUTES, "unexpected W02 route")
+    ledger.require(
+        runner_type in ("project_type", "instance_type") if route == RUNNERS else runner_type is None,
+        "unexpected W02 runner filter",
+    )
     url = route.split()[1]
     if ":id" in url:
         ledger.require(
@@ -148,7 +154,9 @@ def target(route, key=None, uid=None):
     if route in SHARE_ROUTES and route.startswith("DELETE "):
         ledger.require(identifier(key) and identifier(uid), "missing share endpoint")
         url = url.replace(":group_id", str(uid)).replace(":project_id", str(uid))
-    if route in SHARE_LISTS:
+    if route == RUNNERS:
+        url += "?" + urlencode(dict(type=runner_type, page=1, per_page=1))
+    elif route in SHARE_LISTS:
         params = dict(page=1, per_page=1)
         if route in ("GET /projects/:id/share_locations", "GET /projects/:id/groups"):
             params["search"] = SHARE_RECIPIENT
@@ -237,8 +245,9 @@ class Journey:
         status=200,
         fields=None,
         blocked=False,
+        runner_type=None,
     ):
-        ledger.require(label not in self.names and route in ROUTES, "unexpected or repeated step")
+        ledger.require(label not in self.names and route in ROUTES | RUNNER_ROUTES, "unexpected or repeated step")
         self.names.add(label)
         setting = POLICY if "/groups" in route else SWITCH
         row = dict(
@@ -253,10 +262,12 @@ class Journey:
             status="blocked",
             differences=[],
         )
+        if route == RUNNERS:
+            row["runner_type"] = runner_type
         self.rows.append(row)
         if blocked or ":id" in route and key is None:
             return {}
-        answer = self.http(role, route.split()[0], target(route, key, uid), data)
+        answer = self.http(role, route.split()[0], target(route, key, uid, runner_type=runner_type), data)
         body = answer["body"]
         issues = (
             compare(answer, status, fields if fields is not None else {})
@@ -268,6 +279,13 @@ class Journey:
             actual = body.get("access_level") if isinstance(body, dict) else None
             row.update(expected_level=fields["access_level"],
                        actual_level=actual if type(actual) is int and 0 <= actual <= 50 else None)
+        if route == RUNNERS and isinstance(body, list):
+            row["length"] = len(body)
+            if any(isinstance(item, dict) and "token" in item for item in body):
+                issues.append("unexpected_token")
+            if len(body) == 1 and isinstance(body[0], dict):
+                actual = body[0].get("runner_type")
+                row["listed_type"] = actual if actual in ("instance_type", "group_type", "project_type") else "unknown"
         if (route in ACCESS_ROUTES or route in SHARE_LISTS) and isinstance(fields, list):
             row.update(length=len(body) if isinstance(body, list) else None, expected_length=len(fields))
         if route in FILTERS:

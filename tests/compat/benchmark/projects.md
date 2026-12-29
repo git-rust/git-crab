@@ -170,3 +170,50 @@ responses, pagination, projection of shared groups and link removal.
 An observed status and a successful exchange are separate counts. No
 jobs run. Runtime expiry, live CE, throughput
 and both swap directions remain untested here.
+
+## Optional runner policy
+
+Run a separate nested group in the same disposable lab with
+`--runner-policy`. The builds feature must stay disabled on every project.
+This option can run independently of the membership and sharing extensions.
+
+```sh
+python3 -B tests/compat/benchmark/projects_local.py --runner-policy \
+  --binary "$FORGE_BIN" --binary-sha256 "$EXPECTED_SHA256" \
+  --source-sha "$SOURCE_SHA" --scope "$SCOPE" --ce-source "$CE" \
+  --out "$WORK/w02-policy.json"
+python3 -B scripts/compat.py run compat.benchmark.test_projects_policy
+```
+
+The `policy` selectors start with a project that omits the switch and
+two more that explicitly request true or false. The owner disables the
+switch on the control, updates only its description, then enables it.
+Check a fresh encoded-path GET after each write. An omitted setting must
+preserve the previous value. A separate project receives an explicit
+null. Keep this response and its readback under review, since the nil
+case in the CE create service omits the parameter entirely. Unexpected
+HTTP statuses still count as differences.
+
+The group switches to `disabled_and_overridable`. Confirm the write by
+path before testing the disabled default and explicit override on two new
+projects. A failed transition blocks both creations. A missing setting
+stays a difference while an independently verified project identity can
+still support role and runner checks. Repeat group and project reads by
+ID and path after restarting GitCrab.
+
+The inherited Reporter must have level 20, cannot change the switch or
+register a project runner, and cannot list runners. The non-admin owner
+must be denied instance registration. The owner registers a synthetic
+project runner and verifies its registration with the coordinator. A
+fresh private cluster has no instance runners. Both before and after the
+restart the project filter must return exactly that registration and
+the instance filter must return an empty page. Compare IDs, type, scope,
+paused state and pagination by both project addresses. A project runner
+returned for `type=instance_type` is a difference. The report stores only
+the type from an allowlist and omits the registration credential.
+
+See the `runner_policy` subtotal and `supplemental_w07r` for the three
+borrowed REST routes. No job is requested and no executor runs. The
+filter and registration controls establish visibility only. Actual
+assignment to an instance runner, paired CE behavior and database swaps
+remain unverified.
