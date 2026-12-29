@@ -26,19 +26,24 @@ class AccountReplay(unittest.TestCase):
         self.e8 = ledger.encode(self.raw)
         self.plan = probe.expected(self.source/"ce", self.raw)
         self.observed = dict(self.plan, ids=["a", "b", "c"])
+        key = self.plan["keys"][0]
+        self.revoked = dict(self.plan, counts=[5, 4, 2, 3], keys=self.plan["keys"][1:],
+                            removed=[[key[0], key[1], key[2], key[6]]], ids=[None, "b", "c"])
         self.cluster = self.enterContext(patch.object(probe.lab, "cluster", return_value=nullcontext((self.home, {}))))
         self.enterContext(patch.object(probe.lab_driver, "sqlx_digest", return_value="1"*64))
         self.enterContext(patch.object(probe.lab.local, "create", return_value="private"))
-        self.enterContext(patch.object(probe.lab.local, "verify_database"))
+        self.verify = self.enterContext(patch.object(probe.lab.local, "verify_database"))
         self.run_cli = self.enterContext(patch.object(probe.snapshot, "invoke"))
         self.pg = self.enterContext(patch.object(probe.lab.local, "pg"))
         self.history = dict(sqlx_sha256="1"*64, successful=True)
 
-    def exercise(self, first=None, second=None):
-        self.pg.side_effect = list(map(ledger.encode, [self.history, first or self.observed, second or self.observed]))
+    def exercise(self, first=None, second=None, *, count=b"1", deleted=None, retried=None):
+        baseline = [self.history, first or self.observed, second or self.observed]
+        self.pg.side_effect = [*map(ledger.encode, baseline), count, ledger.encode(deleted or self.revoked),
+                               ledger.encode(retried or self.revoked)]
         return probe.exercise(self.source, self.binary, (self.e8, ledger.digest(self.e8)), **self.pins)
 
-    def test_two_verified_imports_consume_only_disposable_copies(self):
+    def test_verified_imports_consume_only_disposable_copies(self):
         paths = []
 
         def inspect(env, executable, action, _, run, option, path):
@@ -52,14 +57,64 @@ class AccountReplay(unittest.TestCase):
 
         self.run_cli.side_effect = inspect
         result = self.exercise()
-        self.assertEqual([p.name for p in paths], ["accounts", "keys", "keys"])
+        self.assertEqual([p.name for p in paths], ["accounts", "keys", "keys", "keys"])
         self.assertTrue(all(not p.exists() for p in paths))
-        self.assertEqual(result["key_imports"], 2)
+        self.assertEqual(result["key_imports"], 3)
+        self.assertTrue(result["removal_preserved"])
+        self.assertEqual(result["removed_keys"], 1)
         self.assertTrue(result["stable_ids"])
         self.assertFalse(result["release"] or result["conversion_verified"] or result["paired"])
         self.assertEqual(result["behavioral_passes"], 0)
         self.assertNotIn("private", str(result))
         self.assertNotIn("SHA256:", str(result))
+
+    def test_wrong_cluster_blocks_removal(self):
+        self.verify.side_effect = [None, ValueError("different lab")]
+        with self.assertRaisesRegex(ValueError, "different lab"):
+            self.exercise()
+        self.assertEqual(self.pg.call_count, 3)
+        self.assertEqual(self.run_cli.call_count, 3)
+
+    def test_remove_exactly_one_live_key(self):
+        for count in (b"0", b"2", b"1.0"):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "removal"):
+                self.exercise(count=count)
+
+    def test_removal_observed_before_replay(self):
+        with self.assertRaises(ValueError):
+            self.exercise(deleted=self.observed)
+        self.assertEqual(self.run_cli.call_count, 3)
+
+    def test_retry_must_not_resurrect_removed_key(self):
+        with self.assertRaises(ValueError):
+            self.exercise(retried=self.observed)
+        self.assertEqual(self.run_cli.call_count, 4)
+
+    def test_retry_requires_exact_source_and_fingerprint_of_removed_key(self):
+        for i in range(4):
+            bad = copy.deepcopy(self.revoked)
+            bad["removed"][0][i] = "private"
+            with self.subTest(index=i), self.assertRaises(ValueError) as error:
+                self.exercise(retried=bad)
+            self.assertNotIn("private", str(error.exception))
+
+    def test_retry_preserves_the_other_keys_and_ids(self):
+        for change in (dict(ids=[None, "c", "b"]), dict(ids=["a", None, "c"]),
+                       dict(ids=[None, None, "c"]), dict(keys=self.plan["keys"][:2]),
+                       dict(removed=[]), dict(counts=[5, 4, 2.0, 3])):
+            with self.assertRaises(ValueError):
+                self.exercise(retried=self.revoked | change)
+
+    def test_changed_export_blocks_retry_after_removal(self):
+        def alter(env, binary, action, flag, run, option, path):
+            if self.run_cli.call_count == 3:
+                path.chmod(0o600)
+                path.write_bytes(b"changed")
+
+        self.run_cli.side_effect = alter
+        with self.assertRaises(ValueError):
+            self.exercise()
+        self.assertEqual(self.run_cli.call_count, 3)
 
     def test_wrong_executable_before_initialization(self):
         self.binary.write_bytes(b"changed")
