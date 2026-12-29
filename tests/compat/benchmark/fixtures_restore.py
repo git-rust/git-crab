@@ -15,6 +15,7 @@ import admin_local
 import fixtures
 import fixtures_local as local
 import fixtures_repeat as repeat
+import fixtures_restore_git as cycle
 import ledger
 import snapshot
 
@@ -247,7 +248,16 @@ def transitions(source, restored):
                 restored_restart=phase(True, True, True), source_restart=phase(False, False, False))
 
 
-def exercise(binary, seed_value, profile, binary_sha256):
+def exercise(binary, seed_value, profile, binary_sha256, *, git_cycle=False):
+    observations = {}
+    measurements = {} if git_cycle else None
+    histories = {BRANCH: {}, RESTORED: {}}
+
+    def record(phase, tenant, iid, marker):
+        observations[phase] = observe(tenant, iid, marker)
+        if measurements is not None:
+            measurements[phase] = cycle.probe(tenant, phase, marker, histories[marker])
+
     graphs = [fixtures.plan(seed_value, profile, i) for i in (0, 1)]
     with (local.installation(binary) as sibling_left, local.installation(binary) as sibling_right,
           local.installation(binary) as reference, local.cluster() as (root, env),
@@ -267,10 +277,10 @@ def exercise(binary, seed_value, profile, binary_sha256):
             ledger.require(storage(root, env) == receipt["volume"], "switched source before mutation")
             ledger.require(sample(changed) == before[TARGET], "wrong source before mutation")
             iid = change(changed, BRANCH)
-            observations = dict(written=observe(changed, iid, BRANCH))
+            record("written", changed, iid, BRANCH)
             for role, phase in (("reporter", "direct_removed"), ("developer", "both_removed")):
                 changed.request("owner", "DELETE", grant_path(changed, role), status=204, shape=None)
-                observations[phase] = observe(changed, iid, BRANCH)
+                record(phase, changed, iid, BRANCH)
             ledger.require(all(sample(t) == before[k] for k, t in tenants.items() if k != TARGET),
                            "mutation escaped its shard")
         ledger.require(check_origin(changing, root, env, before[TARGET]["system"]) == receipt["volume"],
@@ -289,38 +299,45 @@ def exercise(binary, seed_value, profile, binary_sha256):
                 ledger.require(after[TARGET]["system"] == system, "wrong restored database")
                 compare(before, after, seed_value, profile)
                 restored_iid = change(tenants[TARGET], RESTORED)
-                observations["restored"] = observe(tenants[TARGET], restored_iid, RESTORED)
+                record("restored", tenants[TARGET], restored_iid, RESTORED)
             with local.application(fresh, destination, binary, admin) as restarted:
                 tenants[TARGET].origin = restarted
                 independent(tenants)
-                observations["restored_restart"] = observe(tenants[TARGET], restored_iid, RESTORED)
+                record("restored_restart", tenants[TARGET], restored_iid, RESTORED)
             ledger.require(check_origin(restarted, fresh, destination, system) == restored_storage,
                            "restored volume changed")
         ledger.require(storage(root, env) == receipt["volume"], "source replaced during recovery")
         with local.application(root, env, binary, admin) as prior:
             changed.origin = prior
-            observations["source_restart"] = observe(changed, iid, BRANCH)
+            record("source_restart", changed, iid, BRANCH)
             ledger.require(all(sample(t) == before[k] for k, t in tenants.items() if k != TARGET),
                            "restore write escaped its shard")
         ledger.require(layers(archive) == receipt["layers"], "checkpoint modified during verification")
-    return report(seed_value, profile, binary_sha256, fixtures.checksum(receipt), before, after, observations)
+    return report(seed_value, profile, binary_sha256, fixtures.checksum(receipt), before, after, observations,
+                  git_cycle=measurements)
 
 
-def report(seed_value, profile, binary_sha256, checkpoint, before, after, observations):
+def report(seed_value, profile, binary_sha256, checkpoint, before, after, observations, *, git_cycle=None):
     ledger.hexadecimal(checkpoint)
     ledger.hexadecimal(binary_sha256)
     differences = compare(before, after, seed_value, profile)
     expected = transitions(before[TARGET]["system"], after[TARGET]["system"])
     ledger.require(ledger.encode(observations) == ledger.encode(expected), "unexpected checkpoint access transition")
+    extra = {}
+    if git_cycle is not None:
+        planned = cycle.expected(fixtures.plan(seed_value, profile, 0), expected)
+        ledger.require(ledger.encode(git_cycle) == ledger.encode(planned), "unexpected checkpoint Git transition")
+        extra["git_cycle"] = git_cycle
     return dict(engine="gitcrab", seed=seed_value, profile=profile, checkpoint=checkpoint,
-                format_version=2, binary_sha256=binary_sha256, transitions=observations,
+                format_version=3 if extra else 2, binary_sha256=binary_sha256, transitions=observations,
                 before=before, after=after, differences=differences, paired=False, behavioral_passes=0,
-                outcome="difference" if differences else "local_match")
+                outcome="difference" if differences else "local_match", **extra)
 
 
-def replay(raw, seed_value, profile, binary_sha256):
+def replay(raw, seed_value, profile, binary_sha256, *, git_cycle=False):
+    ledger.require(not git_cycle or isinstance(raw.get("git_cycle"), dict), "missing checkpoint Git cycle")
     result = report(seed_value, profile, binary_sha256, raw["checkpoint"], raw["before"], raw["after"],
-                    raw["transitions"])
+                    raw["transitions"], git_cycle=raw["git_cycle"] if git_cycle else None)
     ledger.require(ledger.encode(result) == ledger.encode(raw), "changed restore decision")
     return result
 
@@ -330,6 +347,7 @@ def main():
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--binary", type=Path)
     mode.add_argument("--verify", type=Path)
+    cli.add_argument("--git-cycle", action="store_true", help="require Git reads and writes across recovery")
     cli.add_argument("--sha256")
     cli.add_argument("--binary-sha256", required=True)
     cli.add_argument("--profile", choices=tuple(fixtures.PROFILES), required=True)
@@ -344,13 +362,13 @@ def main():
         if args.verify:
             raw = ledger.read_file(args.verify.parent, args.verify.name)
             ledger.require(ledger.digest(raw) == args.sha256, "wrong report checksum")
-            result = replay(ledger.decode(raw), args.seed, args.profile, args.binary_sha256)
+            result = replay(ledger.decode(raw), args.seed, args.profile, args.binary_sha256, git_cycle=args.git_cycle)
             print("F04", result["outcome"], "access differences", len(result["differences"]))
         else:
             binary = args.binary.resolve(strict=True)
             with binary.open("rb") as stream:
                 ledger.require(file_digest(stream, "sha256").hexdigest() == args.binary_sha256, "different binary")
-            result = exercise(binary, args.seed, args.profile, args.binary_sha256)
+            result = exercise(binary, args.seed, args.profile, args.binary_sha256, git_cycle=args.git_cycle)
             sys.stdout.buffer.write(ledger.encode(result))
         return int(bool(result["differences"]))
     except (Exception, KeyboardInterrupt) as exc:

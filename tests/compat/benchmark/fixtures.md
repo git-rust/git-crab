@@ -427,6 +427,7 @@ tool=tests/compat/benchmark/fixtures_restore.py
 python3 -B "$tool" --binary "$BIN" --binary-sha256 "$DIGEST" \
   --profile small --seed 35 > "$work/restore.json"
 python3 -B scripts/compat.py run compat.benchmark.test_fixtures_restore --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_fixtures_restore_git --timeout 90
 ```
 
 Two independent GitCrab installations per shard exercise synthetic
@@ -464,8 +465,27 @@ identities. It stores no credentials, account IDs or raw responses.
 | Restored write and subsequent restart | Read | Read and push |
 | Original restart | Hidden | Hidden |
 
-Push permission is the branch API's `can_push` value. These checks do
-not issue a push. All five installations are discarded after the run.
+Format 2 records the branch API's `can_push` value. For actual Git HTTP
+operations add `--git-cycle` to **both** commands, including verification.
+This requires a format 3 report. All five installations are discarded
+after the run.
+
+For each of the six phases the Reporter and Developer fetch the marker
+and prior writes into separate empty repositories. A hidden fetch must
+leave no Git objects. Each actor attempts a new branch from the original
+main tip even after losing read access, as a user retaining a local copy
+could. A Reporter with access must receive HTTP 403 for a push. Both
+operations must hide the repository after revocation.
+
+The owner checks every private and fork head before the first push and
+after each attempt. A separate fetch checks parents, the recreated binary
+file on the marker and a unique binary payload for each accepted write.
+The restored copy must start without the two original writes. After the
+restarts the original and restored installations must each retain only
+their own two new Developer branches alongside the original heads and
+their own marker. The report retains outcomes and content digests.
+It excludes the local repositories, credentials, raw Git output and
+commit IDs.
 
 Keep the report checksum independently. To recheck comparisons and
 role differences offline, supply the same profile, seed and binary digest.
