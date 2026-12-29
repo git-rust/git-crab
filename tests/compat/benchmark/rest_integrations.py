@@ -173,21 +173,13 @@ def remember(req, row, handles):
     return True
 
 
-def schema(row, slug, basic):
-    if not isinstance(row, dict) or slug not in CONFIG:
+def envelope(row, basic):
+    if not isinstance(row, dict):
         return False
     flags = EVENTS | {"inherited", "active"}
     fields = flags | {"id", "slug", "title", "created_at", "updated_at"}
     if not basic:
         fields.add("properties")
-        props = row.get("properties")
-        option = CONFIG[slug][2]
-        if (
-            not isinstance(props, dict)
-            or props.keys() != {option}
-            or not isinstance(props[option], (str, type(None)))
-        ):
-            return False
     if row.keys() != fields or not all(type(row[k]) is bool for k in flags):
         return False
     try:
@@ -198,6 +190,21 @@ def schema(row, slug, basic):
     return (
         type(row["id"]) is int and row["id"] > 0 and all(isinstance(row[k], str) for k in ("title", "slug"))
     )
+
+
+def schema(row, slug, basic):
+    if slug not in CONFIG or not envelope(row, basic):
+        return False
+    if not basic:
+        props = row.get("properties")
+        option = CONFIG[slug][2]
+        if (
+            not isinstance(props, dict)
+            or props.keys() != {option}
+            or not isinstance(props[option], (str, type(None)))
+        ):
+            return False
+    return True
 
 
 def entity(req, row, slug, state, handles, basic):
