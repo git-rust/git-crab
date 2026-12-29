@@ -1,6 +1,8 @@
 """Independent pins for inputs consumed by an E8 conversion."""
 import base64
 import contextlib
+from copy import deepcopy
+from functools import cache
 import gzip
 import hashlib
 import io
@@ -37,6 +39,46 @@ def archive(*entries):
                 info.size = len(data)
                 out.addfile(info, io.BytesIO(data))
     return raw.getvalue()
+
+
+def registry_image(tag, *, payload=None, size_delta=0, diff=None):
+    payload = payload if payload is not None else hashlib.shake_256(f"forge-e7-{tag}\n".encode()).digest(65536)
+    tar = archive(("payload.bin", payload))
+    layer = gzip.compress(tar, mtime=0)
+    config = ledger.encode(dict(architecture="amd64", os="linux",
+                                rootfs=dict(type="layers", diff_ids=[diff or "sha256:" + ledger.digest(tar)])))
+    manifest = ledger.encode(dict(schemaVersion=2, mediaType="application/vnd.oci.image.manifest.v1+json",
+        config=dict(mediaType="application/vnd.oci.image.config.v1+json",
+                    digest="sha256:" + ledger.digest(config), size=len(config) + size_delta),
+        layers=[dict(mediaType="application/vnd.oci.image.layer.v1.tar+gzip",
+                     digest="sha256:" + ledger.digest(layer), size=len(layer))]))
+    files = {}
+    tree = "registry/blobs/docker/registry/v2"
+    repo = tree + "/repositories/e8001122334455owner/e701234567-registry"
+    for content in (config, layer, manifest):
+        digest = ledger.digest(content)
+        files[f"{tree}/blobs/sha256/{digest[:2]}/{digest}/data"] = content
+        if content is not manifest:
+            files[f"{repo}/_layers/sha256/{digest}/link"] = ("sha256:" + digest).encode()
+    digest = ledger.digest(manifest)
+    ref = ("sha256:" + digest).encode()
+    files[f"{repo}/_manifests/revisions/sha256/{digest}/link"] = ref
+    files[f"{repo}/_manifests/tags/{tag}/index/sha256/{digest}/link"] = ref
+    files[f"{repo}/_manifests/tags/{tag}/current/link"] = ref
+    receipt = dict(op="registry", tag=tag, file="sha256:" + ledger.digest(payload), manifest=ref.decode(),
+                   first_release_verified=True,
+                   reporter_publish=dict(generic=403, oci=401), outsider_read=dict(generic=404, oci=401))
+    return files, receipt
+
+
+@cache
+def registry_files():
+    files = {}
+    for phase, count in ((0, 2), (1, 100)):
+        for i in range(1, count + 1):
+            image, receipt = registry_image(f"{phase}.0.{i}")
+            files.update(image)
+    return files, receipt, archive(*files.items())
 
 
 def producer(payload):
@@ -168,6 +210,7 @@ def fixture(folder):
     raw["rounds"]["B"] = None
     for state in raw["rounds"]["A"]["state"].values():
         state["supplemental"] = dict(lfs=dict(passed=True, content_sha256=OID, commit="a"*40))
+        state["registry"] = deepcopy(registry_files()[1])
     raw["rounds"]["A"]["state"]["ce"].update(
         projects=dict(git=11, ci=5, registry=7, ui=12), work_item=1,
         marker=dict(id=3002, iid=2, project_id=12, deleted=3, retried=True, outsider=404),
@@ -190,6 +233,8 @@ def fixture(folder):
         content = access.get(name, ("private-" + name).encode())
         if name in MEMBERS:
             content = storage_archive(name, (MEMBERS[name], PAYLOAD))
+        if name == "./ce-registry.tar":
+            content = registry_files()[2]
         if name == "ce/lfs":
             content = f"{OID}\t65536\n".encode()
         if name == "ce/issues":

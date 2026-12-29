@@ -16,6 +16,7 @@ import tempfile
 
 import conversion_ci
 import conversion_issues
+import conversion_registry
 import conversion_stages as stages
 import ledger
 
@@ -227,8 +228,9 @@ def project_history(ce, pins, profiles, run_id, state):
     owner = users["owner"]["id"]
     history = conversion_issues.check(contents("issues"), state, owner, run_id)
     ci = conversion_ci.History(contents("pipelines"), contents("traces.sha256"), state, owner)
+    registry = conversion_registry.Registry(users["owner"]["username"], run_id, stages.E8.PROFILE)
     return dict(accounts=len(users), direct_memberships=len(direct), effective_grants=len(grants),
-                account_ssh_keys=public_keys(contents("keys"), users, run_id), **history), ci
+                account_ssh_keys=public_keys(contents("keys"), users, run_id), **history), ci, registry
 
 
 def lfs_receipt(raw):
@@ -239,7 +241,7 @@ def lfs_receipt(raw):
     return first["state"]["ce"]["supplemental"]["lfs"]["content_sha256"]
 
 
-def storage_members(stream, archive, oid, ci):
+def storage_members(stream, archive, oid, ci, registry):
     """Read the selected round A payloads without filesystem extraction."""
     ce = archive == "ce.tar"
     expected = (f"{LFS_ROOT}/{oid[:2]}/{oid[2:4]}/{oid[4:]}" if ce
@@ -251,6 +253,9 @@ def storage_members(stream, archive, oid, ci):
             path = item.name
             parts = path.split("/")
             ledger.require(not {"", ".", ".."}.intersection(parts), "ambiguous archive path")
+            if archive == "ce-registry.tar":
+                registry.observe(items, item)
+                continue
             if ce:
                 ci.observe(items, item)
                 ancestor = LFS_ROOT.startswith(path + "/")
@@ -273,8 +278,9 @@ def storage_members(stream, archive, oid, ci):
         end = items.offset
     stream.seek(end)
     trailer = stream.read(MAX_TAIL + 1)
-    ledger.require(found and 1024 <= len(trailer) <= MAX_TAIL and len(trailer) % 512 == 0
-                   and not any(trailer), "missing LFS member or unexpected archive tail")
+    ledger.require(archive == "ce-registry.tar" or found, "missing LFS member")
+    ledger.require(1024 <= len(trailer) <= MAX_TAIL and len(trailer) % 512 == 0
+                   and not any(trailer), "unexpected archive tail")
 
 
 def storage(root, pins, oid, raw):
@@ -293,8 +299,8 @@ def storage(root, pins, oid, raw):
         ledger.require(ledger.digest(exported) == pins["ce/lfs"]
                        and exported == f"{oid}\t{LFS_SIZE}\n".encode(), "different LFS export")
         count, profiles = protected_branches(ce, branches, pins)
-        state = raw["rounds"]["A"]["state"]["ce"]
-        access, ci = project_history(ce, pins, profiles, raw["run_id"], state)
+        states = raw["rounds"]["A"]["state"]
+        access, ci, registry = project_history(ce, pins, profiles, raw["run_id"], states["ce"])
         if "artifact-locks.json" in files:
             ledger.require(read(ce, "artifact-locks.json") == pins["ce/artifact-locks.json"], "wrong export")
         for name in FENCE:
@@ -302,13 +308,12 @@ def storage(root, pins, oid, raw):
         for name in ARCHIVES:
             with regular(root, name, required=True) as stream:
                 ledger.require(hashlib.file_digest(stream, "sha256").hexdigest() == pins["./" + name], "wrong archive")
-                if name in ("ce.tar", "forge.tar"):
-                    stream.seek(0)
-                    try:
-                        storage_members(stream, name, oid, ci)
-                    except (tarfile.TarError, OverflowError, RecursionError) as error:
-                        raise ValueError("invalid checkpoint archive") from error
-        return count, access | ci.summary()
+                stream.seek(0)
+                try:
+                    storage_members(stream, name, oid, ci, registry)
+                except (tarfile.TarError, OverflowError, RecursionError) as error:
+                    raise ValueError("invalid checkpoint archive") from error
+        return count, access | ci.summary() | registry.summary(states)
 
 
 def verify(checkpoint, e8, source, binary, driver, attempt):

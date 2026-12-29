@@ -180,6 +180,37 @@ checksums. These checks cover files in the frozen capture. They do not
 prove that the SQL dump contains the same rows, that a Runner executed
 the jobs or that any CI history was restored.
 
+### Cross-check the CE image registry before copying
+
+The same command reads `ce-registry.tar` without extracting it. It checks
+the Distribution v2 tree used by [the forward registry importer](../../../tools/e8/registry-conversion.sh)
+against the CE project owner and the run's `-registry` project. The
+[round A profile](../../../tools/e8/capacity-v1.json) publishes warmups
+`0.0.1` and `0.0.2`, then `1.0.1` through `1.0.100`. Each tag must lead to
+one image manifest through matching current, index and revision links.
+Both repository blob links must identify the configuration and the
+compressed layer with the exact descriptor type, size and digest.
+
+Check the configuration against the uncompressed layer digest and the
+single `payload.bin` against the [E7 version seed](../../../tools/e7/registry.sh).
+The layer contains 65,536 payload bytes. The reader limits each versioned
+file and each decompressed layer to 80 KiB and bounds the total stored
+bytes by 80 KiB per tag. It rejects duplicate paths and indirect entries.
+Runtime lock files outside the versioned tree are excluded.
+
+Both clients' final round A receipts must identify the same manifest and
+payload for `1.0.100` and record the expected denied requests. The check
+reports counts only, `ce_oci_tags=102`, `ce_oci_blobs=306` and
+`ce_oci_links=510`. A historical capture without these receipts cannot
+establish this check. The Forge registry archive, generic package store,
+database ownership and permissions after import still need their own
+verification. No live registry operation is inferred.
+
+Run `python3 -B scripts/compat.py run compat.benchmark.test_conversion_registry --timeout 90`
+for the synthetic controls. They replace full images, change links and
+substitute a different repository while regenerating the outer receipts.
+A plain file in place of the archive must prevent clone publication.
+
 ### Make a separate copy of the pinned inputs
 
 For a new clone, point `--checkpoint` at the fenced round A capture and add
