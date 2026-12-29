@@ -96,6 +96,88 @@ class ShardRetention(unittest.TestCase):
         return dict(store, uploader=path, uploader_sha256=ledger.digest(path.read_bytes()), workflow_id=98,
                     run_attempt=2, job_id=56), receipt, data
 
+    def upload(self, outcome="match"):
+        args, index, info = self.uploader(outcome)
+        upload = dict(number=8, name="canary upload", status="completed", conclusion="success",
+                      started_at="1970-01-01T00:16:40Z", completed_at="1970-01-01T00:16:40Z")
+        info["job"]["steps"] = [dict(upload, number=3, name="prepare"), upload]
+        args["uploader"].write_bytes(ledger.encode(info))
+        args["uploader_sha256"] = ledger.digest(args["uploader"].read_bytes())
+        outputs = dict(workflow_run_id=7, run_attempt=2, job_id=56, step_name=upload["name"], step_number=8,
+                       index_sha256=index, artifact_id="29", artifact_digest=args["archive_sha256"])
+        path = args["uploader"].with_name("upload.json")
+        path.write_bytes(ledger.encode(outputs))
+        args.update(upload_receipt=path, upload_receipt_sha256=ledger.digest(path.read_bytes()))
+        return args, index, info, outputs
+
+    def test_step_receipt_keeps_original_http_decision_and_handles_same_second(self):
+        for outcome, code in (("match", 0), ("difference", 1), ("blocked", 1)):
+            with self.subTest(outcome=outcome):
+                args, index, _, _ = self.upload(outcome)
+                result = self.execute(args, code, receipt=index, now=1500, stored=True)
+                self.assertIs(result["upload_step_verified"], True)
+                self.assertIs(result["uploader_verified"], True)
+                self.assertEqual(result["upload_receipt_sha256"], args["upload_receipt_sha256"])
+                self.assertIs(result["compatible"], code == 0)
+
+    def test_step_outputs_do_not_survive_substitution_even_with_a_new_digest(self):
+        args, index, _, outputs = self.upload()
+        for key, value in (("artifact_id", "30"), ("artifact_id", 29), ("artifact_digest", "a"*64),
+                           ("index_sha256", "0"*64), ("run_attempt", 1), ("job_id", 57),
+                           ("workflow_run_id", 8), ("step_name", "prepare"), ("step_number", 3),
+                           ("step_number", 8.0), ("step_number", True)):
+            with self.subTest(field=key, value=value):
+                changed = ledger.encode(dict(outputs, **{key: value}))
+                args["upload_receipt"].write_bytes(changed)
+                self.execute(dict(args, upload_receipt_sha256=ledger.digest(changed)), 2, receipt=index, now=1500)
+
+    def test_successful_job_cannot_cover_a_missing_skipped_or_mistimed_upload(self):
+        args, index, info, _ = self.upload()
+        other, target = info["job"]["steps"]
+        for steps in (None, [], [other], [target, target], [other, dict(target, number=3)],
+                      [target, dict(other, name=target["name"])], [dict(target, number=8.0)],
+                      [dict(target, conclusion="skipped")], [dict(target, status="in_progress")],
+                      [dict(target, started_at=None)], [dict(target, completed_at="1970-01-01T00:16:39Z")],
+                      [dict(target, started_at="1970-01-01T00:16:41Z")],
+                      [dict(target, started_at="1970-01-01T00:16:29Z")],
+                      [dict(target, completed_at="1970-01-01T00:16:42Z")]):
+            with self.subTest(steps=steps):
+                info["job"]["steps"] = steps
+                raw = ledger.encode(info)
+                args["uploader"].write_bytes(raw)
+                self.execute(dict(args, uploader_sha256=ledger.digest(raw)), 2, receipt=index, now=1500)
+
+    def test_step_receipt_requires_its_own_pin_and_the_uploader(self):
+        args, index, _, _ = self.upload()
+        for omitted in (("upload_receipt",), ("upload_receipt_sha256",),
+                        ("uploader", "uploader_sha256", "job_id", "workflow_id", "run_attempt")):
+            with self.subTest(omitted=omitted), redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit) as failure:
+                    self.execute({k: v for k, v in args.items() if k not in omitted}, receipt=index, now=1500)
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn("upload receipt", errors.getvalue())
+        self.execute(dict(args, upload_receipt_sha256="0"*64), 2, receipt=index, now=1500)
+        args["upload_receipt"].unlink()
+        self.execute(args, 2, receipt=index, now=1500)
+
+    def test_original_step_receipt_cannot_authorize_a_rerun_at_the_same_commit(self):
+        args, index, info, _ = self.upload()
+        self.execute(args, receipt=index, now=1500, stored=True)
+        info["run"]["run_attempt"] = 3
+        info["job"].update(run_attempt=3, id=57)
+        raw = ledger.encode(info)
+        args["uploader"].write_bytes(raw)
+        retry = dict(args, job_id=57, run_attempt=3, uploader_sha256=ledger.digest(raw))
+        self.execute(retry, 2, receipt=index, now=1500)
+
+    def test_job_only_mode_never_claims_an_upload_step(self):
+        args, index, _, _ = self.upload()
+        job = {key: value for key, value in args.items() if not key.startswith("upload_receipt")}
+        result = self.execute(job, receipt=index, now=1500, stored=True)
+        self.assertIs(result["uploader_verified"], True)
+        self.assertNotIn("upload_step_verified", result)
+        self.assertNotIn("upload_receipt_sha256", result)
+
     def test_exact_uploader_attempt_does_not_override_a_negative_decision(self):
         for status, code in (("match", 0), ("difference", 1), ("blocked", 1)):
             args, receipt, _ = self.uploader(status)
