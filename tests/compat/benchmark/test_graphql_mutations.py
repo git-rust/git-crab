@@ -128,5 +128,81 @@ class MutationLinks(unittest.TestCase):
         self.assertEqual(mutations.propose(*args)[2]["unsupported_name"], 1)
 
 
+METHOD = PATH+"#resolve@1"
+
+
+def method_args():
+    args = controls()
+    row = args[0][PATH]
+    row.update(ce_source=PATH+"#L1", disposition="linked", target=["graphql_roots", ROOT],
+               routing_hint="reviewed")
+    args[5].add(("ce_graphql", PATH))
+    method = dict(kind="ce_method", id=METHOD, suite="T03", domain="W02", ce_source=PATH+"#L26",
+                  disposition="needs_review", routing_hint="projects", exclusion=None, required_legs=[], scenario_ids=[])
+    return args, dict(resolvers={PATH: 26}, methods={METHOD: method})
+
+
+class MutationMethods(unittest.TestCase):
+    def test_direct_instance_definition(self):
+        node = ["def", ["@ident", "resolve", [26, 8]], ["params"], ["bodystmt", []]]
+        self.assertEqual(mutations.resolver([node]), 26)
+        for body in ([], [node, node], [["defs", ["var_ref"], ["@period"], node[1]]],
+                     [["if", ["var_ref"], [node], None]], [["def", ["@ident", "resolve!", [26, 8]]]]):
+            self.assertIsNone(mutations.resolver(body))
+
+    def test_checked_source_method_is_not_an_execution(self):
+        args, kw = method_args()
+        before = deepcopy((args, kw))
+        patches, proof, skipped = mutations.propose(*args, **kw)
+        self.assertEqual(before, (args, kw))
+        self.assertEqual(patches, [dict(kind="ce_method", id=METHOD, disposition="linked",
+                                      target=["graphql_roots", ROOT])])
+        self.assertEqual(proof[0]["line"], 26)
+        self.assertEqual(proof[0]["graphql_name_line"], 6)
+        self.assertEqual(proof[0]["mount_line"], 9)
+        self.assertEqual(proof[0]["ce_blob"], "a"*40)
+        self.assertTrue(proof[0]["source_only"])
+        self.assertFalse(skipped)
+
+    def test_wrong_method_row_or_line_not_linked(self):
+        for update in (dict(id=METHOD+"x"), dict(disposition="support"), dict(domain="W11"),
+                       dict(suite="T02"), dict(routing_hint="reviewed"), dict(required_legs=["A"]),
+                       dict(ce_source=PATH+"#L25"), dict(scenario_ids=["other"]), dict(exclusion={})):
+            args, kw = method_args()
+            kw["methods"][METHOD].update(update)
+            with self.subTest(update=update):
+                self.assertFalse(mutations.propose(*args, **kw)[0])
+
+    def test_previously_linked_file_still_requires_mount_and_schema(self):
+        for action in ("target", "type", "mount", "source", "review"):
+            args, kw = method_args()
+            if action == "target":
+                args[0][PATH]["target"][-1] += "Other"
+            elif action == "type":
+                args[2][ROOT]["type"]["name"] = "OtherPayload"
+            elif action == "mount":
+                args[4].clear()
+            elif action == "source":
+                args[0][PATH]["ce_source"] = "other.rb#L1"
+            else:
+                args[5].clear()
+            with self.subTest(action=action):
+                self.assertFalse(mutations.propose(*args, **kw)[0])
+
+    def test_duplicate_absent_or_reserved_method_not_linked(self):
+        for action in ("second", "method", "missing", "reserved"):
+            args, kw = method_args()
+            if action == "second":
+                kw["methods"][PATH+"#resolve@2"] = {}
+            elif action == "method":
+                kw["resolvers"].clear()
+            elif action == "missing":
+                kw["methods"].clear()
+            else:
+                args[5].add(("ce_method", METHOD))
+            with self.subTest(action=action):
+                self.assertFalse(mutations.propose(*args, **kw)[0])
+
+
 if __name__ == "__main__":
     unittest.main()
