@@ -22,7 +22,7 @@ def receipt(root, interrupted=False):
     return ledger.digest(manifest.encode())
 
 
-class Captures(fixture.Laboratory):
+class Prepared(fixture.Laboratory):
     def setUp(self):
         super().setUp()
         lab.free_port.side_effect = [12003, 12004, 12005, 12006]
@@ -32,22 +32,146 @@ class Captures(fixture.Laboratory):
         pg = fixture.pg_tools()
         for tool in pg:
             pg[tool]["version"] = clients[tool]
-        self.pg.side_effect = lambda env: pg
-        facts = dict(pg_clients=pg, gitcrab=fixture.REV, binary_sha256=fixture.CID, arch="x86_64", locale="C",
-                     timezone="UTC", clients=clients, git_clients=fixture.git_tools(), migrations=3, sqlx_sha256="e"*64, migrations_tree="c"*40,
-                     validator="d"*40, image_id=lab.DIGEST, available_memory=driver.MIN_MEMORY,
-                     free_scratch=driver.MIN_DISK, free_docker=driver.MIN_DISK, memory_shortfall=0,
-                     scratch_shortfall=0, docker_shortfall=0)
+        self.pg_tools = pg
+        self.pg.side_effect = lambda env: self.pg_tools
+        self.git = fixture.git_tools()
+        self.tools.side_effect = lambda env: self.git
+        self.enterContext(patch.object(driver.platform, "machine", return_value="x86_64"))
+        driver.check_runtime.side_effect = lambda env, facts: facts.update(clients=clients)
+        self.sources_data = dict(migrations=3, sqlx_sha256="e"*64, migrations_tree="c"*40, validator="d"*40)
+        self.sources.side_effect = lambda args, env, facts: facts.update(self.sources_data)
+        self.capacity = dict(available_memory=driver.MIN_MEMORY, free_scratch=driver.MIN_DISK,
+                             memory_shortfall=0, scratch_shortfall=0)
+        self.engine_data = dict(free_docker=driver.MIN_DISK, docker_shortfall=0, image_id=lab.DIGEST)
+        driver.check_capacity.side_effect = lambda env, facts: facts.update(self.capacity)
+        driver.check_engine.side_effect = lambda env, facts: facts.update(self.engine_data)
+
+    def pin(self):
+        self.args.append("--pin")
+        code, report = self.cli("preflight")
+        self.args.pop()
+        self.assertEqual(code, 0)
+        self.assertFalse(self.out.exists())
+        self.docker.assert_not_called()
+        self.popen.assert_not_called()
+        self.assertEqual(report["launch"]["timeout"], 3600)
+        digest = report["launch"]["sha256"]
+        facts = report["facts"]
+        for key in ("free_scratch", "free_docker", "available_memory"):
+            del facts[key]
+        expected = dict(kind="lab_launch", version=1, plan=driver.plan(100), facts=facts, timeout=3600)
+        self.assertEqual(digest, ledger.digest(ledger.encode(expected)))
+        return digest
+
+
+class LaunchTests(Prepared):
+    def blocked(self, label, directory):
+        with patch.object(driver, "supervise", side_effect=AssertionError):
+            code, status = self.cli(out=directory)
+        self.assertEqual(code, 2)
+        self.assertEqual(status["container"], "not_requested")
+        self.assertEqual(status["blockers"], [label])
+        self.assertEqual({f.name for f in directory.iterdir()}, {"plan.json", "preflight.json", "status.json"})
+        report = ledger.decode((directory / "preflight.json").read_bytes())
+        self.assertNotIn("launch", report)
+        self.assertEqual(report["blockers"], status["blockers"])
+        self.assertEqual(ledger.decode((directory / "status.json").read_bytes()), status)
+        self.docker.assert_not_called()
+        self.popen.assert_not_called()
+
+    def test_setup_failure_produces_no_pin_or_output(self):
+        self.args.append("--pin")
+        with (patch.object(driver, "check_capacity", return_value="scratch_space"),
+              patch.object(driver, "check_engine", return_value="docker_image_probe")):
+            code, result = self.cli("preflight")
+        self.assertEqual(code, 2)
+        self.assertEqual(result["blockers"], ["scratch_space", "docker_image_probe"])
+        self.assertNotIn("launch", result)
+        self.assertFalse(self.out.exists())
+        self.docker.assert_not_called()
+
+    def test_pin_never_overrides_new_capacity_or_engine_failures(self):
+        self.args.extend(["--expect-launch", self.pin()])
+        for failure in ("scratch_space", "docker_space", "memory", "docker_image_probe"):
+            probe = "check_engine" if failure.startswith("docker") else "check_capacity"
+            with patch.object(driver, probe, return_value=failure):
+                self.blocked(failure, self.root / failure)
+
+    def test_missing_or_unusable_measurements_cannot_be_normalized_away(self):
+        self.args.extend(["--expect-launch", self.pin()])
+        for key in ("free_scratch", "free_docker", "available_memory"):
+            measurements = self.engine_data if key == "free_docker" else self.capacity
+            prior = measurements.pop(key)
+            self.blocked("launch_unverified", self.root / (key + "-absent"))
+            measurements[key] = prior - 1
+            self.blocked("launch_unverified", self.root / key)
+            measurements[key] = prior
+
+    def test_plan_and_timeout_are_bound_before_provisioning(self):
+        self.args.extend(["--expect-launch", self.pin()])
+        for field in ("--timeout", "--samples"):
+            self.args.extend([field, "4"])
+            self.blocked("launch_changed", self.root / field)
+            del self.args[-2:]
+        plan = driver.plan(100)
+        plan["stages"].reverse()
+        with patch.object(driver, "plan", return_value=plan):
+            self.blocked("launch_changed", self.root / "stages")
+
+    def test_replaced_clients_and_validator_cannot_use_an_old_pin(self):
+        self.args.extend(["--expect-launch", self.pin()])
+        with patch.dict(self.git["ssh"], sha256="d"*64):
+            self.blocked("launch_changed", self.root / "git_clients")
+        with patch.dict(self.pg_tools["psql"], sha256="d"*64):
+            self.blocked("launch_changed", self.root / "pg_clients")
+        self.sources_data["validator"] = "e"*40
+        self.blocked("launch_changed", self.root / "validator")
+
+    def test_changed_candidate_or_binary_cannot_reuse_the_same_pin(self):
+        self.args.extend(["--expect-launch", self.pin()])
+        for field in ("--candidate", "--binary-sha256"):
+            index = self.args.index(field) + 1
+            previous = self.args[index]
+            self.args[index] = "3"*len(previous)
+            self.blocked("launch_changed", self.root / field)
+            self.args[index] = previous
+
+    def test_dropping_the_build_receipt_changes_the_launch(self):
+        self.args.extend(["--build-receipt", "9"*64])
+        self.args[self.args.index("--binary")+1] = str(self.root / "forge-server")
+        with patch.object(driver.lab_build, "verify", return_value=fixture.CID):
+            digest = self.pin()
+        del self.args[-2:]
+        self.args.extend(["--expect-launch", digest])
+        self.blocked("launch_changed", self.out)
+
+    def test_invalid_expected_digest_rejected_before_probes(self):
+        self.args.extend(["--expect-launch", "XYZ"])
+        with patch.object(driver, "preflight", side_effect=AssertionError):
+            self.assertEqual(self.cli(), (2, {"blockers": ["invalid_inputs_or_io"]}))
+        self.assertFalse(self.out.exists())
+
+
+class Captures(Prepared):
+    pinned = False
+
+    def setUp(self):
+        super().setUp()
         self.roots = [self.out, self.root / "other", self.root / "interrupted"]
         self.args_cli = ["--candidate", fixture.REV, "--binary-sha256", fixture.CID]
+        if self.pinned:
+            self.digest = self.pin()
+            self.args.extend(["--expect-launch", self.digest])
+            self.args_cli.extend(["--expect-launch", self.digest])
         self.hashes = []
         for i, (role, directory) in enumerate(zip(("first", "second", "interrupted"), self.roots)):
             if i:
                 self.lab = lab.Lab()
             self.interrupt = role == "interrupted"
-            facts["free_scratch"] += i
+            self.capacity["free_scratch"] += i
+            self.capacity["available_memory"] += 2*i
+            self.engine_data["free_docker"] += 3*i
             with (patch.object(fixture, "CID", "bcd"[i]*64),
-                  patch.object(driver, "preflight", return_value=dict(facts=facts, blockers=[])),
                   patch.object(driver, "supervise", side_effect=self.provision)):
                 code, status = self.cli(out=directory)
             self.assertEqual(code, (0, 1, 143)[i], status)
@@ -101,6 +225,37 @@ class Captures(fixture.Laboratory):
         finally:
             path.write_bytes(raw)
             self.args_cli[self.hashes[index]] = original
+
+
+class PinnedIsolation(Captures):
+    pinned = True
+
+    def test_one_preflight_covers_two_fresh_runs_and_interruption(self):
+        report = self.audit(0)
+        self.assertEqual(report["launch_sha256"], self.digest)
+        self.assertEqual(report["behavioral_passes"], 0)
+        self.assertEqual([run["exit"] for run in report["completed"]], [0, 1])
+        self.assertEqual(report["interrupted"]["exit"], 143)
+        index = self.args_cli.index("--expect-launch")
+        self.args_cli[index+1] = "2"*64
+        self.audit()
+        del self.args_cli[index:index+2]
+        self.audit()
+
+    def test_timeout_and_launch_are_checked_in_each_capture(self):
+        for i in range(3):
+            self.alter(i, "preflight.json", lambda row: row.pop("launch"))
+            self.alter(i, "preflight.json", lambda row: row["launch"].update(timeout=12))
+            self.alter(i, "preflight.json", lambda row: row["launch"].update(sha256="9"*64))
+
+    def test_same_client_substitution_in_every_capture_cannot_bypass_initial_pin(self):
+        for i, root in enumerate(self.roots):
+            path = root / "preflight.json"
+            record = ledger.decode(path.read_bytes())
+            record["facts"]["git_clients"]["ssh"]["sha256"] = "f"*64
+            path.write_bytes(ledger.encode(record))
+            self.args_cli[self.hashes[i]] = receipt(root, i == 2)
+        self.audit()
 
 
 class Isolation(Captures):

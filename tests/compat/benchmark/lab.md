@@ -55,8 +55,11 @@ dest="$(mktemp -d /tmp/ce-pair-XXXXXXXX)/run"
 inputs=(--candidate "$candidate" --ce-source ../gitlab-foss
         --binary "$bin" --binary-sha256 "$binary_sha" --build-receipt "$receipt"
         --out "$dest" --samples 100 --timeout 3600)
-python3 -B tests/compat/benchmark/lab_driver.py preflight "${inputs[@]}" &&
-python3 -B tests/compat/benchmark/lab_driver.py run --disposable "${inputs[@]}"
+driver=tests/compat/benchmark/lab_driver.py
+pinned="$(mktemp /tmp/ce-preflight-XXXXXXXX)"
+python3 -B "$driver" preflight --pin "${inputs[@]}" | tee "$pinned"
+launch="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["launch"]["sha256"])' < "$pinned")"
+python3 -B "$driver" run --disposable --expect-launch "$launch" "${inputs[@]}"
 ```
 
 The builder stages the pinned tree through a separate Git index, excluding
@@ -78,6 +81,24 @@ It leaves the output path unallocated. The run repeats the checks, creates a new
 outside both checkouts and delegates seed, freeze, both replays, measurement and reporting to
 `db_swap/bench.py`. Each run requires a fresh destination below an existing caller-owned parent
 without group or public write access. Symlinks in the destination path are rejected.
+
+Keep the first successful preflight pin outside all three captures for
+[isolation review](lab_isolation.md). Reuse it with a fresh `--out` for
+each launch. With `--pin`, preflight emits `launch.sha256` only after
+every check passes. Hash the ledger JSON encoding of the object with
+`kind` set to `lab_launch`, `version` set to 1, the complete `plan` including
+cases and sample count, `timeout` in seconds and the validated `facts`
+including any build receipt. Only the free scratch bytes, free Docker
+bytes and available memory may vary. Each must still meet its minimum.
+
+`run --expect-launch` recomputes the digest before starting the child.
+For example, changing `--samples 100` to `--samples 4` after obtaining
+the pin causes exit 2 with `launch_changed` and `container: not_requested`.
+Incomplete facts give `launch_unverified`. A failed probe retains its
+specific blocker such as `scratch_space` or `docker_image_probe`. Preserve
+the new plan, preflight and status files for diagnosis. A pin cannot reserve
+resources or validate a later checkpoint. Omitting both options retains
+the independent diagnostic commands.
 
 The transport check uses the T05 probes for Git, OpenSSH and ssh-keygen
 on the launch PATH. It records a version and executable SHA-256 for each

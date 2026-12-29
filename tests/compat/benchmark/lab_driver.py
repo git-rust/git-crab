@@ -37,6 +37,8 @@ LOCAL = "unix://" + str(SOCKET)
 GIB = 1 << 30
 MIN_DISK = 12 * GIB
 MIN_MEMORY = 8 * GIB
+CAPACITY = {"available_memory": MIN_MEMORY, "free_docker": MIN_DISK,
+            "free_scratch": MIN_DISK}
 ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, subprocess.SubprocessError)
 
 
@@ -46,9 +48,10 @@ def digest(path):
 
 
 def plan(samples):
+    cases = (SWAP / "cases.json").read_bytes()
     return dict(driver="db_swap", version="19.6.2", ce=lab.PIN, image=lab.IMAGE,
-                image_id=lab.DIGEST, samples=samples, cases_sha256=digest(SWAP / "cases.json"),
-                cases=json.loads((SWAP / "cases.json").read_text()),
+                image_id=lab.DIGEST, samples=samples, cases_sha256=ledger.digest(cases),
+                cases=ledger.decode(cases),
                 stages=["seed.ce", "seed.rust", "freeze", "B.ce_to_rust", "C.rust_to_ce",
                         "report", "teardown"], min_disk_bytes=MIN_DISK, min_memory_bytes=MIN_MEMORY)
 
@@ -335,6 +338,42 @@ def preflight(args, env):
     return dict(facts=facts, blockers=blockers)
 
 
+def normalized_facts(args, measured):
+    """Check all resources before excluding volatile counters from the launch identity."""
+    ledger.require(isinstance(measured, dict), "missing measurements")
+    facts = measured.copy()
+    for field, minimum in CAPACITY.items():
+        value = facts.pop(field)
+        ledger.require(type(value) is int and value >= minimum, "insufficient resources")
+    clients = facts["clients"]
+    ledger.fields(clients, ("python", "git", "docker", *PG_TOOLS, "ruby", "json_schemer"))
+    ledger.require(all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version) for version in clients.values())
+                   and tuple(map(int, clients["python"].split(".")[:2])) >= (3, 12)
+                   and clients["json_schemer"] == "2.4.0", "client versions")
+    verify_pg_clients(facts["pg_clients"], clients)
+    verify_git_clients(facts["git_clients"], clients["git"])
+    ledger.hexadecimal(facts["migrations_tree"], 40)
+    ledger.hexadecimal(facts["validator"], 40)
+    ledger.require(type(facts["migrations"]) is int and facts["migrations"] > 0, "missing migrations")
+    expected = dict(gitcrab=args.candidate, binary_sha256=args.binary_sha256, arch="x86_64", locale="C",
+                    timezone="UTC", image_id=lab.DIGEST, clients=clients, migrations=facts["migrations"],
+                    git_clients=facts["git_clients"], pg_clients=facts["pg_clients"],
+                    migrations_tree=facts["migrations_tree"], validator=facts["validator"],
+                    sqlx_sha256=sqlx_digest(args.candidate),
+                    scratch_shortfall=0, memory_shortfall=0, docker_shortfall=0)
+    if args.build_receipt is not None:
+        ledger.hexadecimal(args.build_receipt)
+        expected["build_receipt"] = args.build_receipt
+    ledger.require(ledger.encode(facts) == ledger.encode(expected), "preflight mismatch")
+    return facts
+
+
+def launch_digest(planned, facts, timeout):
+    ledger.require(type(timeout) is int and timeout > 0, "invalid deadline")
+    record = dict(kind="lab_launch", version=1, plan=planned, facts=facts, timeout=timeout)
+    return ledger.digest(ledger.encode(record))
+
+
 def ownership(raw, cid):
     """Match the creator file to both independent inspections and the original allocation."""
     rows = [ledger.decode(line) for line in raw.splitlines()]
@@ -462,10 +501,22 @@ def save(path, data):
 def execute(args, scratch):
     env = environment(args, scratch)
     run = args.mode == "run"
+    planned = plan(args.samples)
     if run:
         args.out.mkdir(mode=0o700)
-        save(args.out / "plan.json", plan(args.samples))
+        save(args.out / "plan.json", planned)
     checks = preflight(args, env)
+    pinned = args.expect_launch is not None if run else args.pin
+    if pinned and not checks["blockers"]:
+        try:
+            facts = normalized_facts(args, checks["facts"])
+            identity = launch_digest(planned, facts, args.timeout)
+            if run and identity != args.expect_launch:
+                checks["blockers"].append("launch_changed")
+            else:
+                checks["launch"] = dict(timeout=args.timeout, sha256=identity)
+        except ERRORS:
+            checks["blockers"].append("launch_unverified")
     if not run:
         return (2 if checks["blockers"] else 0), checks
     save(args.out / "preflight.json", checks)
@@ -518,6 +569,8 @@ def execute(args, scratch):
 
 
 def validate(args):
+    if args.mode == "run" and args.expect_launch is not None:
+        ledger.hexadecimal(args.expect_launch)
     if args.timeout < 1:
         raise ValueError("invalid input")
     validate_inputs(args)
@@ -552,8 +605,11 @@ def main(argv=None):
         parser.add_argument("--binary-sha256", required=True)
         parser.add_argument("--build-receipt", help="independent digest of the private lab_build receipt")
         parser.add_argument("--timeout", type=int, default=3600)
-        if mode == "run":
+        if mode == "preflight":
+            parser.add_argument("--pin", action="store_true", help="emit a launch pin if every check succeeds")
+        else:
             parser.add_argument("--disposable", action="store_true", required=True)
+            parser.add_argument("--expect-launch", help="require the same plan, deadline and preflight facts")
     args = cli.parse_args(argv)
     if args.samples < 4 or args.samples % 4:
         cli.error("--samples needs a positive multiple of four")
