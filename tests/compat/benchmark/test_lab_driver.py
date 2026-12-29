@@ -22,6 +22,12 @@ CID = "b" * 64
 REV = "a" * 40
 
 
+def git_tools():
+    return {"git": dict(version="2.40", sha256="1"*64),
+            "ssh": dict(version="9.2p1", sha256="2"*64),
+            "ssh-keygen": dict(version="9.2p1", sha256="3"*64)}
+
+
 class Laboratory(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -40,8 +46,9 @@ class Laboratory(unittest.TestCase):
         self.args = ["--candidate", REV, "--binary", str(self.root / "binary"), "--binary-sha256",
                      CID, "--ce-source", str(self.ce)]
         self.enterContext(patch.object(driver, "check_capacity", return_value=None))
+        self.tools = self.enterContext(patch.object(driver, "git_clients", side_effect=lambda env: git_tools()))
         self.enterContext(patch.object(driver, "check_runtime", side_effect=lambda env, facts: facts.update(
-            clients=dict(postgres="17.3", initdb="17.3", pg_dump="17.3", pg_isready="17.3", psql="17.3"))))
+            clients=dict(git="2.40", postgres="17.3", initdb="17.3", pg_dump="17.3", pg_isready="17.3", psql="17.3"))))
         self.enterContext(patch.object(driver, "check_engine", return_value=None))
         self.enterContext(patch.object(driver, "sqlx_digest", return_value="e"*64))
         self.sources = self.enterContext(patch.object(driver, "check_sources",
@@ -147,6 +154,31 @@ class Fixture(Laboratory):
             self.assertEqual(self.cli(out=out)[0], 2)
         self.assertFalse(list(self.out.iterdir()))
         self.sources.assert_not_called()
+
+    def test_missing_git_fingerprint_stops_before_launch(self):
+        self.tools.side_effect = ValueError("private executable")
+        code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["git_clients_probe"]))
+        self.docker.assert_not_called()
+        self.popen.assert_not_called()
+        self.assertNotIn("private executable", (self.out/"preflight.json").read_text())
+
+    def test_replaced_client_blocks_a_success_after_scoped_stop(self):
+        after = git_tools()
+        after["ssh-keygen"]["sha256"] = "9"*64
+        self.tools.side_effect = [git_tools(), after]
+        with patch.object(driver, "supervise", side_effect=self.child):
+            code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["git_clients_changed"]))
+        self.assertEqual(status["container"], "stopped")
+        self.assertEqual(set(status["legs"]), {"ce", "rust", "B", "C"})
+
+    def test_missing_client_after_launch_is_inconclusive(self):
+        self.tools.side_effect = [git_tools(), OSError("private path")]
+        with patch.object(driver, "supervise", side_effect=self.child):
+            code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["git_clients_unverified"]))
+        self.assertNotIn("private path", (self.out/"status.json").read_text())
 
     def test_two_runs_keep_distinct_identity_and_artifacts(self):
         with patch.dict(os.environ, {"HTTPS_PROXY": "private", "PGPASSWORD": "private"}), \
@@ -450,6 +482,32 @@ class Fixture(Laboratory):
 class Preflight(unittest.TestCase):
     def setUp(self):
         self.probe = self.enterContext(patch.object(driver, "probe"))
+
+    def test_transport_versions_and_binary_digests_are_independent(self):
+        tools = git_tools()
+        with patch.object(driver.transport, "installed", side_effect=tools.get):
+            self.assertEqual(driver.git_clients(os.environ), tools)
+        for tool in tools:
+            for fault in (None, dict(version=None), dict(version="2.40", sha256="x"*64),
+                          dict(tools[tool], path="private")):
+                with self.subTest(tool=tool), patch.object(driver.transport, "installed",
+                                                          side_effect=(tools | {tool: fault}).get):
+                    with self.assertRaises(ValueError):
+                        driver.git_clients(os.environ)
+
+    def test_transport_requires_the_launch_search_path(self):
+        with patch.object(driver.transport, "installed") as installed:
+            with self.assertRaises(ValueError):
+                driver.git_clients({"PATH": "/elsewhere"})
+            installed.assert_not_called()
+
+    def test_mixed_or_unparseable_client_versions(self):
+        for name, version in (("ssh-keygen", "9.2p2"), ("ssh", "9.2"), ("git", "2.40 build info"),
+                              ("git", 2.4), ("ssh-keygen", None)):
+            tools = git_tools()
+            tools[name]["version"] = version
+            with self.subTest(tool=name), self.assertRaises(ValueError):
+                driver.verify_git_clients(tools, "2.40")
 
     def test_private_docker_root_does_not_hide_verified_image(self):
         facts = {}
