@@ -60,7 +60,7 @@ pub(super) async fn show(
     project: &Project,
     repo: &Repo,
     reference: &str,
-    lang: &str,
+    lang: &'static str,
     format: Option<&str>,
 ) -> WebResult<Response> {
     match format {
