@@ -82,3 +82,31 @@ paired launcher. It checks bytes at read time only. Keep the source fenced
 and the checked copy isolated from other writers. A match cannot establish
 that the capture was trustworthy, that the copy is an independent installation,
 or that any converted object survived replay.
+
+### Make a separate copy of the pinned inputs
+
+For a new clone, point `--checkpoint` at the fenced round A capture and add
+`--clone-into` with a **new** directory under a private parent you own
+(mode 0700). Reserve space for another copy of both dumps, all three archives
+and the covered exports. The destination must be outside the checkout and
+the source tree, with no symlink components.
+
+```bash
+umask 077
+pins=(--source "$SOURCE_SHA" --binary "$BINARY_SHA256" --driver "$DRIVER_SHA"
+      --attempt "$ATTEMPT_ID" --e8 "$ROUND_A_INPUT" "$ROUND_A_SHA256")
+tool=tests/compat/benchmark/conversion_copies.py
+python3 -B "$tool" "${pins[@]}" --checkpoint "$FENCED_CAPTURE" --clone-into "$PRIVATE/clone"
+python3 -B "$tool" "${pins[@]}" --checkpoint "$PRIVATE/clone/inputs"
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_clone --timeout 90
+```
+
+Require both commands to succeed and `clone_verified` to be true in the
+first response. The copy uses fresh regular files and includes both
+checksum lists. It omits unrelated files, logs and working directories.
+The tool checks the staged bytes and the original again before publishing
+`inputs` with mode 0400 on its files. A retry needs a fresh destination.
+Keep the directory private even after a failed or interrupted command.
+Only a verified `inputs` directory can serve as the copy of the pinned
+data. The original manifest, lab isolation, independent credentials,
+schema eligibility and converter checks are still required separately.
