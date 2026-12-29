@@ -412,18 +412,24 @@ pub(super) fn verify(source: &Path) {
         observe(&restored, root, false);
 
         // Delete only on the restored copy. The other project has the same issue IID.
-        let (app, base) = serve(restored.forge(), root);
-        let admin = Api::new(&base, &owner);
+        let (app, previous) = serve(restored.forge(), root);
+        let admin = Api::new(&previous, &owner);
         let [first, second] = fixtures
             .each_ref()
             .map(|(_, scope, _, issue)| format!("{scope}/issues/{}/notes", issue["iid"]));
         let removed = format!("{first}/{}", admin.get(&first)[0]["id"]);
-        let retained = admin.get(&second);
+        let mut retained = admin.get(&second);
         admin.expect("DELETE", &removed, None, 204);
         // Package replay needs the same exclusive storage lock as the server.
         drop(app);
         import(&restored, root, false);
         let (_app, base) = serve(restored.forge(), root);
+        // Only the local port changes on restart. Keep both profile paths exact.
+        for key in ["avatar_url", "web_url"] {
+            let url = &mut retained[0]["author"][key];
+            let path = url.as_str().unwrap().strip_prefix(&previous).unwrap();
+            *url = json!(format!("{base}{path}"));
+        }
         let admin = Api::new(&base, &owner);
         let author = Api::new(&base, &peer);
         let outside = Api::new(&base, &outsider);
