@@ -150,7 +150,7 @@ class Repository(unittest.TestCase):
 
     def test_plan_pins_both_sources(self):
         self.assertEqual(len(repo.SPECS), 2)
-        self.assertTrue(set(repo.SPECS) <= repo.rspec.pinned())
+        self.assertSetEqual(set(repo.SPECS) - repo.rspec.pinned(), set())
         for key, (blob, line, _) in repo.SPECS.items():
             repo.ledger.hexadecimal(blob, 40)
             self.assertGreater(line, 0)
