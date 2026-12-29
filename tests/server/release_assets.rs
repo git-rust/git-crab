@@ -82,7 +82,13 @@ fn original_release_mutations_preserve_authorization_and_writes() {
         serde_json::from_str::<Value>(&body).unwrap()
     };
     let fields = json!({"name":"Edited","description":"Edited notes","releasedAt":"2026-03-15T08:00:00Z","milestones":["Stable"]});
+    const DELETE: &str = "mutation deleteRelease($input:ReleaseDeleteInput!){
+        releaseDelete(input:$input){release{id} errors clientMutationId}
+    }";
     for denied in [None, Some(reader.as_str()), Some(outsider.as_str())] {
+        let response = mutation(denied, "deleteRelease", DELETE, "missing", json!({}));
+        assert!(response["data"]["releaseDelete"].is_null());
+        assert_eq!(response["errors"][0]["path"], json!(["releaseDelete"]));
         let response = query(denied, "stable/one", fields.clone());
         assert!(response["data"]["releaseUpdate"].is_null());
         assert_eq!(response["errors"][0]["path"], json!(["releaseUpdate"]));
@@ -91,6 +97,18 @@ fn original_release_mutations_preserve_authorization_and_writes() {
             "The resource that you are attempting to access does not exist or you don't have permission to perform this action"
         );
     }
+    let missing = mutation(
+        Some(&writer),
+        "deleteRelease",
+        DELETE,
+        "missing",
+        json!({"clientMutationId":"missing-release"}),
+    );
+    assert_eq!(
+        missing,
+        json!({"data":{"releaseDelete":{"release":null,"errors":["Release does not exist"],
+            "clientMutationId":"missing-release"}}})
+    );
     assert_eq!(stable()["name"], "Original");
     let protected = query(Some(&writer), "protected/one", fields.clone());
     assert_eq!(
@@ -304,17 +322,24 @@ fn graphql_release_changes_return_the_affected_release() {
         update["releaseUpdate"],
         json!({"errors":[],"release":{"id":first,"tagName":"v1","name":"renamed"}})
     );
-    let delete = graphql(
-        api,
-        "mutation($input:ReleaseDeleteInput!){releaseDelete(input:$input){errors release{id tagName name}}}",
-        json!({"input":{"projectPath":"owner/lab","tagName":"v2"}}),
-    );
+    let delete = |api: super::Api, client_id: &str| {
+        graphql(
+            api,
+            "mutation($input:ReleaseDeleteInput!){releaseDelete(input:$input){clientMutationId errors release{id tagName name}}}",
+            json!({"input":{"projectPath":"owner/lab","tagName":"v2","clientMutationId":client_id}}),
+        )["releaseDelete"].clone()
+    };
     assert_eq!(
-        delete["releaseDelete"],
-        json!({"errors":[],"release":{"id":second,"tagName":"v2","name":"second"}})
+        delete(api, "first"),
+        json!({"clientMutationId":"first","errors":[],"release":{"id":second,"tagName":"v2","name":"second"}})
     );
     let verify = |base: &str| {
         let api = super::Api::new(base, &owner);
+        assert_eq!(
+            delete(api, "again"),
+            json!({"clientMutationId":"again","errors":["Release does not exist"],"release":null})
+        );
+        api.expect("DELETE", &format!("{path}/v2"), None, 404);
         assert_eq!(api.get(&format!("{path}/v1"))["name"], "renamed");
         api.expect("GET", &format!("{path}/v2"), None, 404);
     };

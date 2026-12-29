@@ -1,5 +1,7 @@
-use super::{ApiRequest, DENIED, Time, graphql_error, releases::Release};
-use crate::v4::releases::{Changes, edit_for_graphql};
+use super::{ApiRequest, DENIED, Project, Time, graphql_error, releases::Release};
+use crate::v4::releases::{
+    Changes, PublishedRelease, WriteFailure, edit_for_graphql, remove_release,
+};
 use async_graphql::{Context, Error, ID, InputObject, MaybeUndefined, Result, SimpleObject};
 
 #[derive(InputObject)]
@@ -64,15 +66,27 @@ pub(super) async fn update(
         ..Changes::default()
     };
     let request = ctx.data::<ApiRequest>()?;
-    let (release, errors) = match edit_for_graphql(
+    let result = edit_for_graphql(
         &request.app,
         &request.headers,
         project_path.as_str(),
         &tag_name,
         changes,
     )
-    .await
-    {
+    .await;
+    let (release, errors) = mutation_result(request, result)?;
+    Ok(ReleaseUpdatePayload {
+        release,
+        errors,
+        client_mutation_id,
+    })
+}
+
+fn mutation_result(
+    request: &ApiRequest,
+    result: Result<(Project, PublishedRelease), WriteFailure>,
+) -> Result<(Option<Release>, Vec<String>)> {
+    Ok(match result {
         Ok((project, row)) => (
             Some(Release::from_row(&request.app, &project, row)?),
             Vec::new(),
@@ -83,11 +97,6 @@ pub(super) async fn update(
                 .map_err(graphql_error)?;
             (None, vec![message.to_owned()])
         }
-    };
-    Ok(ReleaseUpdatePayload {
-        release,
-        errors,
-        client_mutation_id,
     })
 }
 
@@ -110,17 +119,11 @@ pub(super) async fn delete(
     input: ReleaseDeleteInput,
 ) -> Result<ReleaseDeletePayload> {
     let req = ctx.data::<ApiRequest>()?;
-    let (project, row) = crate::v4::releases::remove_release(
-        &req.app,
-        &req.headers,
-        &input.project_path,
-        &input.tag_name,
-    )
-    .await
-    .map_err(graphql_error)?;
+    let result = remove_release(&req.app, &req.headers, &input.project_path, &input.tag_name).await;
+    let (release, errors) = mutation_result(req, result)?;
     Ok(ReleaseDeletePayload {
-        release: Some(Release::from_row(&req.app, &project, row)?),
-        errors: vec![],
+        release,
+        errors,
         client_mutation_id: input.client_mutation_id,
     })
 }

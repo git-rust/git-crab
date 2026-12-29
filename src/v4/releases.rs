@@ -884,6 +884,20 @@ impl From<WebError> for WriteFailure {
     }
 }
 
+async fn lock_release(
+    db: &mut PgConnection,
+    project: Uuid,
+    tag: &str,
+) -> Result<Release, WriteFailure> {
+    lookup(db, project, tag, true).await.map_err(|error| {
+        if error.0 == StatusCode::NOT_FOUND {
+            WriteFailure::MissingRelease
+        } else {
+            error.into()
+        }
+    })
+}
+
 pub(super) async fn edit_for_graphql(
     app: &App,
     headers: &HeaderMap,
@@ -915,15 +929,7 @@ async fn edit_release(
     let oid = reviews::object(&writer.repo, &full)
         .await?
         .ok_or(WriteFailure::MissingTag)?;
-    let release = lookup(&mut tx, writer.repo.id, tag, true)
-        .await
-        .map_err(|error| {
-            if error.0 == StatusCode::NOT_FOUND {
-                WriteFailure::MissingRelease
-            } else {
-                error.into()
-            }
-        })?;
+    let release = lock_release(&mut tx, writer.repo.id, tag).await?;
     let _tag = crate::review_sources::guard_refs(&writer.repo.path, &[(&full, Some(&oid))]).await?;
     let milestones = assets::resolve_milestones(
         &mut tx,
@@ -956,7 +962,9 @@ async fn remove(
     headers: HeaderMap,
     Path((id, tag)): Path<(String, String)>,
 ) -> WebResult<Json<Value>> {
-    let (_, row) = remove_release(&app, &headers, &id, &tag).await?;
+    let (_, row) = remove_release(&app, &headers, &id, &tag)
+        .await
+        .map_err(WriteFailure::http)?;
     Ok(Json(row.data))
 }
 
@@ -965,14 +973,13 @@ pub(super) async fn remove_release(
     headers: &HeaderMap,
     id: &str,
     tag: &str,
-) -> WebResult<(Project, PublishedRelease)> {
-    let writer = Writer::load(app, headers, id).await?;
-    let mut tx = app.db.begin().await.map_err(internal)?;
-    writer
-        .check(&mut tx, tag)
+) -> Result<(Project, PublishedRelease), WriteFailure> {
+    let writer = Writer::load(app, headers, id)
         .await
-        .map_err(WriteFailure::http)?;
-    let release = lookup(&mut tx, writer.repo.id, tag, true).await?;
+        .map_err(WriteFailure::Access)?;
+    let mut tx = app.db.begin().await.map_err(internal)?;
+    writer.check(&mut tx, tag).await?;
+    let release = lock_release(&mut tx, writer.repo.id, tag).await?;
     sqlx::query("INSERT INTO release_pin_journal(release_id,project_id) VALUES($1,$2)")
         .bind(release.id)
         .bind(writer.repo.id)
