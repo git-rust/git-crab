@@ -315,13 +315,15 @@ async fn list(
     } else {
         ""
     };
+    // Neither native pipelines nor imported histories carry the legacy
+    // yaml_errors field. Modern configuration failures live in config_error.
     let scope = format!("FROM (SELECT {distinct} c.* FROM ci_pipelines c WHERE c.project_id=$1
         AND ($2::text IS NULL OR coalesce(c.merge_request_ref,c.branch)=$2)
         AND ($3::text IS NULL OR c.sha=$3) AND ($4::text IS NULL OR c.status=$4)
         AND (($5::text IS NULL AND c.source<>'parent_pipeline') OR c.source=$5)
         AND ($6::bigint[] IS NULL OR c.id=ANY($6)) AND ($7::bigint[] IS NULL OR c.iid=ANY($7))
         AND ($8::text IS NULL OR c.actor=$8) AND ($9::text IS NULL OR c.name=$9)
-        AND ($10::boolean IS NULL OR (c.config_error IS NOT NULL)=$10)
+        AND NOT coalesce($10::boolean,false)
         AND ($11::timestamptz IS NULL OR c.created_at<=$11) AND ($12::timestamptz IS NULL OR c.created_at>=$12)
         AND ($13::timestamptz IS NULL OR c.updated_at<=$13) AND ($14::timestamptz IS NULL OR c.updated_at>=$14)
         AND {extra} {latest_order}) c JOIN projects p ON p.id=c.project_id JOIN accounts actor ON actor.username=c.actor");
@@ -447,7 +449,7 @@ pub(super) async fn by_id(app: &App, project: uuid::Uuid, number: i64) -> WebRes
     // Count overlapping job intervals only once, as in the GraphQL pipeline header.
     let mut row:Value = sqlx::query_scalar(&format!("SELECT {PIPELINE} || jsonb_build_object(
         'before_sha',coalesce(c.before_sha,repeat('0',40)), 'config_error',c.config_error,
-        'yaml_errors',c.config_error,'tag',c.tag,'archived',false,'coverage',NULL,'committed_at',NULL,
+        'yaml_errors',NULL,'tag',c.tag,'archived',false,'coverage',NULL,'committed_at',NULL,
         'started_at',timing.started_at,'finished_at',timing.finished_at,
         'queued_duration',nullif(floor(extract(epoch FROM (coalesce(timing.started_at,timing.finished_at)-c.created_at))),0),
         'duration',(SELECT floor(sum(extract(epoch FROM upper(period)-lower(period)))) FROM unnest(timing.periods) period),

@@ -1357,6 +1357,9 @@ fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
             let rows = owner.get(&format!("{p}/pipelines?sha={sha}"));
             (rows.as_array()?.len() == 2).then_some(rows)
         });
+        let filters = format!("{p}/pipelines?sha={sha}");
+        assert_eq!(owner.get(&format!("{filters}&yaml_errors=false")), rows);
+        assert_eq!(owner.get(&format!("{filters}&yaml_errors=true")), json!([]));
         for source in ["merge_request_event", "push"] {
             let pipeline = rows
                 .as_array()
@@ -1366,9 +1369,12 @@ fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
                 .expect("source");
             assert_eq!(pipeline["status"], "failed");
             assert_eq!(pipeline["sha"], commit["id"]);
-            let detail = owner.get(&format!("{p}/pipelines/{}", pipeline["id"]));
+            let path = format!("{p}/pipelines/{}", pipeline["id"]);
+            let detail = owner.get(&path);
+            assert_eq!(detail.get("yaml_errors"), Some(&Value::Null));
+            assert_eq!(owner.get(&format!("{path}/jobs")), json!([]));
             assert!(
-                detail["yaml_errors"]
+                detail["config_error"]
                     .as_str()
                     .is_some_and(|message| !message.is_empty())
             );
