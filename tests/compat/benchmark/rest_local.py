@@ -24,6 +24,8 @@ import rest_snippet_notes as conversations
 import rest_templates as templates
 import rest_work_items as items
 import rest_deployment_windows as delivery
+import rest_merge_actions as actions
+import rest_merge_cancellations as cancellations
 import rest_approvals as approvals
 import rest_protections as protections
 import rest_drafts as drafts
@@ -267,7 +269,7 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
     gid = group["id"]
     levels = {users["owner"]: 50, users["reporter"]: 20}
     api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["reporter"], access_level=20))
-    if contract in (audiences, delivery, protections, subscriptions, approvals, drafts, indexes):
+    if contract in (audiences, delivery, protections, subscriptions, approvals, drafts, indexes, actions, cancellations):
         api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["maintainer"], access_level=40))
         levels[users["maintainer"]] = 40
     if contract is audiences:
@@ -291,15 +293,15 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
     ids = dict(group=gid, project=project["id"])
     if contract is indexes:
         ids["guest"] = guest["id"]
-    if contract in (delivery, subscriptions, approvals, drafts, indexes):
+    if contract in (delivery, subscriptions, approvals, drafts, indexes, actions, cancellations):
         ids["maintainer"] = users["maintainer"]
-    if contract in (reactions, threads, subscriptions, approvals, drafts):
+    if contract in (reactions, threads, subscriptions, approvals, drafts, cancellations):
         reactions.seed(api, origin, owner, ids)
     if contract in (subscriptions, drafts):
         contract.seed(api, origin, owner, ids)
     if contract is times:
         ids.update(times.seed(api, origin, owner, ids["project"]))
-    if contract in (snippets, conversations, reactions, threads, subscriptions, approvals, drafts, indexes):
+    if contract in (snippets, conversations, reactions, threads, subscriptions, approvals, drafts, indexes, actions, cancellations):
         ids.update({role: users[role] for role in snippets.USERS})
     if contract is schedules:
         ids["owner"] = users["owner"]
@@ -309,6 +311,8 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
         contract.seed(api, origin, owner, ids, handles)
     if contract is indexes:
         indexes.seed(api, origin, credentials, ids, handles)
+    if contract is actions:
+        actions.seed(api, origin, owner, ids, handles, source, git_ops)
 
     def check(app):
         if contract in (variables, indexes):
@@ -329,7 +333,7 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
     def read_resources(app, tokens, commit, pid):
         check(app)
         kwargs = dict(ids=ids, handles=handles)
-        if contract in (protections, approvals):
+        if contract in (protections, approvals, actions):
             kwargs.update(read_refs=partial(repository_refs, app, owner, source, path=contract.PATH))
         result = contract.read(app, tokens, commit, pid, **kwargs)
         check(app)
@@ -342,10 +346,10 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
                milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
                variable_scope=False, snippet_scope=False, note_scope=False, template_catalog=None, work_scope=False, validation_scope=False,
-               rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, approval_scope=False, draft_scope=False, index_scope=False):
+               rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, approval_scope=False, action_scope=False, cancellation_scope=False, draft_scope=False, index_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                  label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, approval_scope, draft_scope, index_scope)) <= 1)
+                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, approval_scope, action_scope, cancellation_scope, draft_scope, index_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -380,7 +384,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 credentials["admin"] = token
             choices = ((delivery_scope, delivery), (time_scope, times), (audience_scope, audiences), (rule_scope, rules), (validation_scope, validation), (work_scope, items), (template_catalog is not None, templates),
                        (note_scope, conversations), (snippet_scope, snippets), (variable_scope, variables), (integration_scope, integrations),
-                       (schedule_scope, schedules), (award_scope, reactions), (thread_scope, threads), (subscription_scope, subscriptions), (approval_scope, approvals), (draft_scope, drafts), (index_scope, indexes), (protection_scope, protections),
+                       (schedule_scope, schedules), (award_scope, reactions), (thread_scope, threads), (subscription_scope, subscriptions), (approval_scope, approvals), (action_scope, actions), (cancellation_scope, cancellations), (draft_scope, drafts), (index_scope, indexes), (protection_scope, protections),
                        (board_scope, boards), (milestone_scope, milestones), (label_scope, labels), (badge_scope, badges))
             resource = next((module for selected, module in choices if selected), None)
             if resource in (labels, milestones, boards, templates, times, delivery, indexes):
@@ -435,6 +439,8 @@ def main():
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--deployment-windows", action="store_true", help="check deployments and freeze periods")
+    mode.add_argument("--merge-actions", action="store_true", help="check merge previews, raw diffs, rebases and detached pipelines")
+    mode.add_argument("--merge-cancellations", action="store_true", help="probe inactive auto-merge cancellation only")
     mode.add_argument("--approvals", action="store_true", help="check review decisions, commits and merge request changes")
     mode.add_argument("--protections", action="store_true", help="check branch and tag writes and protections")
     mode.add_argument("--drafts", action="store_true", help="check private draft reviews and resource events")
@@ -474,6 +480,10 @@ def main():
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
     if args.deployment_windows:
         output.update(request_plan_sha256=delivery.digest(), mode=delivery.MODE, routes=list(delivery.ROUTES))
+    elif args.merge_actions:
+        output.update(request_plan_sha256=actions.digest(), mode=actions.MODE, routes=list(actions.ROUTES))
+    elif args.merge_cancellations:
+        output.update(request_plan_sha256=cancellations.digest(), mode=cancellations.MODE, routes=list(cancellations.ROUTES))
     elif args.approvals:
         output.update(request_plan_sha256=approvals.digest(), mode=approvals.MODE, routes=list(approvals.ROUTES))
     elif args.protections:
@@ -554,6 +564,10 @@ def main():
         template_catalog = None
         if args.deployment_windows:
             delivery.check_ce(args.ce_source)
+        elif args.merge_actions:
+            actions.check_ce(args.ce_source)
+        elif args.merge_cancellations:
+            cancellations.check_ce(args.ce_source)
         elif args.approvals:
             approvals.check_ce(args.ce_source)
         elif args.protections:
@@ -609,7 +623,7 @@ def main():
                    template_catalog=template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,
                    rule_scope=args.registry_rules, audience_scope=args.feature_audiences, time_scope=args.issuable_time,
                    delivery_scope=args.deployment_windows, award_scope=args.issuable_awards,
-                   thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, approval_scope=args.approvals, draft_scope=args.drafts, index_scope=args.group_issues)
+                   thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, approval_scope=args.approvals, action_scope=args.merge_actions, cancellation_scope=args.merge_cancellations, draft_scope=args.drafts, index_scope=args.group_issues)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__

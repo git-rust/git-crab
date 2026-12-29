@@ -730,6 +730,43 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Merge previews, rebase and detached pipelines (W05)
+
+Use `--merge-actions` with `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_merge_actions --timeout 90`
+for the offline controls. This plan has 25 role cases on five routes, with
+53 initial requests and 36 repeated reads. It uses a private group with an
+owner, Maintainer and Reporter. Check access by an outsider
+and the result of anonymous access separately.
+
+Create two diverged source branches before advancing `main`. One contains
+a UTF-8 file and binary data. The other adds the same path as `main` with
+different content. Check merge preview commit IDs against ordered parents,
+file modes and all file contents in the disposable bare repository. Compare
+raw diffs byte for byte with Git, including the binary notice. Rebase both
+branches with `skip_ci`. Poll for the changed head on the first and an
+error on the other. Compare the conflict message with the pinned CE rebase
+service. Confirm the original conflicting head survives, and compare public
+branch and tag refs over Git HTTP after the requests.
+
+A third branch contains an MR-only pipeline with a blocking manual job.
+The diagnostic does not register a runner or start jobs. Observe one
+automatic pipeline, create a second synchronously and a third asynchronously.
+Check the empty `202` response described by CE separately from completion.
+Poll at most 48 times within a 12-second acceptance window. Match IDs,
+actors, manual state, ref, project, commit and MR head pipeline. Verify
+descending IDs, single-row pages through the empty tail, navigation headers
+and the absence of pipelines on the rebased MR. Restart the same local
+installation and compare the selected GET responses and private digests.
+
+Use `--merge-cancellations` only with `rest_local.py` and a separate output
+file. It probes both cancellation routes on a review with auto-merge off.
+Check the current `409` and the legacy `201` with embedded `406`, missing
+review and role denials. Verify the parent stays open with the same head
+and automatic merge disabled. Repeat the 12 probes after restart. These
+negative controls add no binding until a successful cancellation is tested.
+All results are local diagnostics. The CE and transfer runs are outstanding.
+
 ## Group and instance issue and merge request indexes (W04 and W05)
 
 Use `--group-issues` with `rest_local.py` and `rest_tag_bindings.py`.
