@@ -1315,12 +1315,15 @@ async fn project(
         if method == axum::http::Method::HEAD {
             return Ok(StatusCode::METHOD_NOT_ALLOWED.into_response());
         }
-        let mut location = format!("/api/v4/projects/{}", project.api_id);
+        let mut location = format!("{}api/v4/projects/{}", app.origin, project.api_id);
         if let Some(query) = uri.query() {
             location.push('?');
             location.push_str(query);
         }
-        return Ok(transfer::moved(location));
+        let message = format!("This resource has been moved permanently to {location}");
+        let mut response = transfer::moved(location);
+        *response.body_mut() = axum::body::Body::from(message);
+        return Ok(response);
     }
     let mut detail = forks::detail(&app, &actor, &project).await?;
     if !actor.is_empty() {
