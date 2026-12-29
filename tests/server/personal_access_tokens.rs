@@ -151,18 +151,18 @@ fn granular_repository_tags_preserve_the_selected_project_on_rotation() {
         format!("{:x}", Sha256::digest(serde_json::to_vec(rows).unwrap())),
         "f1c241c20d86991340dc3912e4484bdb5a1ab4e2715f693316e5534a2c3d62bf"
     );
-    let issue = |permission: &str| {
+    let issue = |name: &str, permission: &str| {
         graphql(
             "mutation create($input: PersonalAccessTokenCreateInput!) {
                 personalAccessTokenCreate(input:$input) { token errors }
             }",
-            json!({"input":{"name":"tags","granularScopes":[{
+            json!({"input":{"name":name,"granularScopes":[{
                 "access":"SELECTED_MEMBERSHIPS","resourceIds":[format!("gid://gitlab/Project/{selected}")],
                 "permissions":[permission]
             }]}}),
         )["personalAccessTokenCreate"].take()
     };
-    let invalid = issue("read_tag");
+    let invalid = issue("tags", "read_tag");
     assert!(invalid["token"].is_null());
     assert_eq!(
         invalid["errors"],
@@ -186,20 +186,10 @@ fn granular_repository_tags_preserve_the_selected_project_on_rotation() {
         api(&base, &format!("{tags}/v1"), auth, "DELETE", None, 403);
         assert_eq!(get(&format!("{tags}/v1"), 200)["name"], "v1");
     };
-    let token = credential(issue("read_repository_tag"));
+    let token = credential(issue("tags", "read_repository_tag"));
     check(&token);
-    let health = credential(issue("read_repository_health"));
     let report = format!("{repo}/health?generate=true");
     api(&base, &report, &token, "GET", None, 403);
-    api(&base, &report, &health, "GET", None, 200);
-    api(
-        &base,
-        &format!("/api/v4/projects/{other}/repository/health"),
-        &health,
-        "GET",
-        None,
-        403,
-    );
     // Simulate a grant persisted before the permission was renamed.
     let sql = |statement: &str| {
         checked(Command::new("psql").args([
@@ -243,6 +233,18 @@ fn granular_repository_tags_preserve_the_selected_project_on_rotation() {
              WHERE username='owner' AND name='tags' AND revoked_at IS NULL"
         ),
         b"read_repository_tag\n"
+    );
+
+    let health = credential(issue("health", "read_repository_health"));
+    api(&base, &tags, &health, "GET", None, 403);
+    api(&base, &report, &health, "GET", None, 200);
+    api(
+        &base,
+        &format!("/api/v4/projects/{other}/repository/health"),
+        &health,
+        "GET",
+        None,
+        403,
     );
 }
 
