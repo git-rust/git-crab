@@ -296,11 +296,11 @@ async fn retry(
         AND ($2::bigint IS NULL OR id=$2) AND (status IN ('failed','canceled','canceling') OR ($2 IS NOT NULL AND status='success'))
         RETURNING *), new AS (
         INSERT INTO ci_jobs(pipeline_id,name,stage,stage_index,script,after_script,tags,status,artifact_paths,dependencies,yaml_variables,retry_actor,manual_job,allow_failure,image,needs,environment,bridge_includes,bridge_strategy,bridge_forward_yaml,bridge_forward_pipeline,cross_pipeline_needs,artifact_expire_in,artifact_access,environment_id,environment_auto_stop_seconds,timeout_seconds,node_index,node_total,delayed_seconds,artifact_dotenv_paths,allow_failure_exit_codes,run_when,job_input_spec,debug_trace_enabled,
-            artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish,resource_group_id)
+            artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish,resource_group_id,services)
         SELECT pipeline_id,name,stage,stage_index,script,after_script,tags,'created',artifact_paths,dependencies,yaml_variables,
             CASE WHEN $2 IS NULL AND manual_job AND status='canceled' AND pending_at IS NULL THEN NULL ELSE $3 END,manual_job,
             allow_failure AND allow_failure_exit_codes IS NULL,image,needs,environment,bridge_includes,bridge_strategy,bridge_forward_yaml,bridge_forward_pipeline,cross_pipeline_needs,artifact_expire_in,artifact_access,environment_id,environment_auto_stop_seconds,timeout_seconds,node_index,node_total,delayed_seconds,artifact_dotenv_paths,allow_failure_exit_codes,run_when,job_input_spec,debug_trace_enabled,
-            artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish,resource_group_id
+            artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish,resource_group_id,services
         FROM old ORDER BY stage_index,id RETURNING id,stage_index,name)
         SELECT new.id,new.stage_index AS stage,old.id AS source,
           old.manual_job AND old.bridge_includes IS NULL AS manual

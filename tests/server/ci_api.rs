@@ -1167,3 +1167,36 @@ fn feature_flags_accept_rack_forms_with_encoded_parameters() {
         assert_eq!(owner.get(&item), updated);
     });
 }
+
+fn lint_option(owner: Api<'_>, project: &str, option: &str) -> Value {
+    let content = format!("qa_lint:\n  script: echo lint_ok\n  {option}\n");
+    let body = owner.expect(
+        "POST",
+        &format!("{project}/ci/lint"),
+        Some(json!({
+            "content": content, "dry_run": false, "include_jobs": false
+        })),
+        200,
+    );
+    serde_json::from_str(&body).expect("CI lint response")
+}
+
+fn valid_lint_job(owner: Api<'_>, project: &str, option: &str) -> Value {
+    let lint = lint_option(owner, project, option);
+    assert_eq!(lint["valid"], true, "{lint}");
+    assert_eq!(lint["errors"], json!([]));
+    let merged: Value = yaml_serde::from_str(lint["merged_yaml"].as_str().expect("merged_yaml"))
+        .expect("merged YAML");
+    merged["qa_lint"].clone()
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn lint_accepts_and_preserves_service_images() {
+    project("", |owner, _, p| {
+        assert!(valid_lint_job(owner, p, "").get("services").is_none());
+        let job = valid_lint_job(owner, p, r#"services: ["redis:7"]"#);
+        assert_eq!(job["services"], json!(["redis:7"]));
+        assert_eq!(lint_option(owner, p, "services: ['']")["valid"], false);
+    });
+}

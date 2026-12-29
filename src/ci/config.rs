@@ -33,6 +33,7 @@ impl Commands {
 #[serde(deny_unknown_fields, default)]
 struct Defaults {
     image: Option<super::image::Config>,
+    services: Option<Vec<super::image::Config>>,
     before_script: Option<Commands>,
     after_script: Option<Commands>,
     tags: Option<Vec<String>>,
@@ -182,6 +183,7 @@ impl LegacyRef {
 #[serde(deny_unknown_fields)]
 struct JobConfig {
     image: Option<super::image::Config>,
+    services: Option<Vec<super::image::Config>>,
     #[serde(default)]
     when: When,
     #[serde(default, deserialize_with = "delayed::deserialize")]
@@ -492,6 +494,7 @@ pub(super) struct Job {
     pub bridge_strategy: Option<&'static str>,
     pub bridge_forward: TriggerForward,
     pub image: Option<super::image::Image>,
+    pub services: Vec<super::image::Image>,
     pub manual: bool,
     pub delayed_seconds: Option<f64>,
     pub run_when: &'static str,
@@ -586,6 +589,18 @@ pub(super) async fn compile(
         .or(legacy_image)
         .map(super::image::Config::resolve)
         .transpose()?;
+    let legacy_services = extract::<Vec<super::image::Config>>(&mut root, "services")?;
+    ensure!(
+        legacy_services.is_none() || defaults.services.is_none(),
+        "services cannot be defined both globally and under default"
+    );
+    let default_services = defaults
+        .services
+        .take()
+        .or(legacy_services)
+        .map(super::image::services)
+        .transpose()?
+        .unwrap_or_default();
     let legacy_cache = extract::<cache::Definition>(&mut root, "cache")?;
     ensure!(
         legacy_cache.is_none() || defaults.cache.is_none(),
@@ -696,7 +711,7 @@ pub(super) async fn compile(
                 && !name.contains('\0'),
             "unsupported job name"
         );
-        if matches!(name, "include" | "workflow" | "services" | "spec" | "types") {
+        if matches!(name, "include" | "workflow" | "spec" | "types") {
             bail!("unsupported CI configuration key {name}");
         }
         let mut job: JobConfig = yaml_serde::from_value(value)
@@ -732,6 +747,7 @@ pub(super) async fn compile(
         if bridge_target.is_some() {
             ensure!(
                 job.image.is_none()
+                    && job.services.is_none()
                     && job.before_script.is_none()
                     && job.after_script.is_none()
                     && job.cache.is_none()
@@ -962,6 +978,11 @@ pub(super) async fn compile(
             .map(super::image::Config::resolve)
             .transpose()?
             .or_else(|| default_image.clone().filter(|_| inherits("image")));
+        let services = match job.services {
+            Some(config) => super::image::services(config)?,
+            None if bridge_target.is_none() && inherits("services") => default_services.clone(),
+            None => Vec::new(),
+        };
         let environment = if job.environment.is_some() || job.resource_group.is_some() {
             let available = context
                 .filter(|_| included && rejected.is_none())
@@ -1038,6 +1059,7 @@ pub(super) async fn compile(
             bridge_strategy,
             bridge_forward,
             image,
+            services,
             manual: rule_error.is_none() && manual,
             delayed_seconds,
             run_when,
@@ -1300,6 +1322,30 @@ override:
         ] {
             assert!(parse(invalid.as_bytes()).await.is_err(), "{invalid}");
         }
+    }
+
+    #[tokio::test]
+    async fn resolves_service_images_and_honors_an_empty_override() {
+        let jobs = parse(
+            br#"
+default:
+  services: ["redis:7", {name: "postgres:16", pull_policy: always}]
+first: {script: echo first}
+second: {services: [], script: echo second}
+"#,
+        )
+        .await
+        .expect("service images");
+        let first = jobs.iter().find(|job| job.name == "first").expect("first");
+        let second = jobs
+            .iter()
+            .find(|job| job.name == "second")
+            .expect("second");
+        assert_eq!(
+            serde_json::to_value(&first.services).expect("runner services"),
+            serde_json::json!([{"name":"redis:7"},{"name":"postgres:16","pull_policy":["always"]}])
+        );
+        assert!(second.services.is_empty());
     }
 
     #[tokio::test]

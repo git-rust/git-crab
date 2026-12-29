@@ -85,6 +85,7 @@ struct Assignment {
     runner_uuid: Uuid,
     protected_ref: bool,
     image: Option<Value>,
+    services: Value,
     environment: Option<sqlx::types::Json<crate::ci::environment::Environment>>,
     environment_id: Option<i64>,
     environment_slug: Option<String>,
@@ -322,7 +323,7 @@ impl Assignment {
                 "refspecs":refspecs,"depth":0,"repo_object_format":"sha1"},
             "runner_info":{"uuid":self.runner_uuid,"timeout":timeout},"variables":vars,"steps":steps,"inputs":[],
             "features":{"trace_sections":true},
-            "services":[],"artifacts":artifacts,"cache":cache,"dependencies":[],"credentials":[]});
+            "services":self.services,"artifacts":artifacts,"cache":cache,"dependencies":[],"credentials":[]});
         if self.return_exit_code {
             response["features"]["return_exit_code"] = json!(true);
         }
@@ -353,7 +354,7 @@ async fn claim(
         tx.commit().await.map_err(internal)?;
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
-    let job:Option<Assignment>=sqlx::query_as("SELECT j.resource_group_id,j.id,c.id pipeline_id,c.iid pipeline_iid,p.id project_uuid,c.checkout_id receipt,c.source,c.merge_request_ref,c.merge_request_variables,c.open_merge_requests,c.schedule_id,c.tag,c.protected_ref,j.yaml_variables,j.cross_pipeline_needs,j.image,j.environment,p.api_id project_id,u.api_id user_id,
+    let job:Option<Assignment>=sqlx::query_as("SELECT j.resource_group_id,j.id,c.id pipeline_id,c.iid pipeline_iid,p.id project_uuid,c.checkout_id receipt,c.source,c.merge_request_ref,c.merge_request_variables,c.open_merge_requests,c.schedule_id,c.tag,c.protected_ref,j.yaml_variables,j.cross_pipeline_needs,j.image,j.services,j.environment,p.api_id project_id,u.api_id user_id,
         e.id environment_id,e.slug environment_slug,e.external_url environment_url,e.tier environment_tier,
         j.node_index,j.node_total,j.manual_job,j.job_input_spec<>'[]'::jsonb AS has_inputs,
         coalesce(cardinality(j.allow_failure_exit_codes),0)>0 AS return_exit_code,
