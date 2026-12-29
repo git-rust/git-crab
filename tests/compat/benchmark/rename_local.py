@@ -20,6 +20,7 @@ import rename_clients as transport
 import rename_data as c
 import rename_events
 import rename_issues
+import rename_pending
 import rest
 import rest_client as client
 import rest_local as local
@@ -100,6 +101,8 @@ def register(repo, directory):
         and set(c.ROUTES.values()) <= routes,
         "incomplete R00 plan",
     )
+    ledger.require(all(ids[c.ROUTES[key]] == domain for key, domain in rename_pending.DOMAINS.items()),
+                   "changed pending route owner")
     return dict(
         borrowed={route: ids[route] for route in sorted(c.ROUTES.values())},
         rules=rules,
@@ -143,6 +146,8 @@ def summarize(output):
 
 def verify_stage(journey, output, prefix, index):
     journey.verify(prefix, index)
+    if output.get("pending_ci"):
+        rename_pending.observe(journey, output["control"] == "wrong-pending-job")
     if output.get("fork_issues"):
         rename_issues.observe(journey, output["control"] == "wrong-fork-issue")
     if output.get("event_pages"):
@@ -198,6 +203,8 @@ def run(output, binary):
                         )
                         output["steps"] = journey.rows
                         journey.seed()
+                        if output["pending_ci"]:
+                            rename_pending.seed(journey)
                         if output["fork_issues"]:
                             rename_issues.seed(journey)
                         verify_stage(journey, output, "before", 0)
@@ -216,6 +223,12 @@ def run(output, binary):
                         journey.client = transport.Client(origin, tokens, root)
                     verify_stage(journey, output, stage + ".verify", 2)
                 ledger.require(child.poll() is not None, "child alive")
+    if output["pending_ci"]:
+        output["stage"] = "pending_check"
+        fault = output["control"] == "wrong-pending-job"
+        rename_pending.check(output["steps"], fault)
+        if fault:
+            output["pending_control_matched"] = True
     if output["fork_issues"]:
         output["stage"] = "fork_issues_check"
         fault = output["control"] == "wrong-fork-issue"
@@ -263,6 +276,7 @@ def main():
     parser.add_argument(
         "--lfs", action="store_true", help="fetch the source and fork objects with Git LFS"
     )
+    parser.add_argument("--pending-ci", action="store_true", help="follow separate source and fork jobs")
     parser.add_argument("--fork-issues", action="store_true", help="check overlapping issue numbers in the fork")
     parser.add_argument("--event-pages", action="store_true", help="check push event pagination in both orders")
     parser.add_argument("--git-access", action="store_true", help="read each Git alias with the inherited roles")
@@ -270,10 +284,12 @@ def main():
     parser.add_argument(
         "--fault",
         choices=("none", "wrong-fork-lfs", "wrong-transfer-readback", "wrong-git-actor",
-                 "repeat-event-page", "wrong-fork-issue"),
+                 "repeat-event-page", "wrong-fork-issue", "wrong-pending-job"),
         default="none",
     )
     args = parser.parse_args()
+    if args.fault == "wrong-pending-job" and not args.pending_ci:
+        parser.error("--fault wrong-pending-job requires --pending-ci")
     if args.fault == "wrong-fork-issue" and not args.fork_issues:
         parser.error("--fault wrong-fork-issue requires --fork-issues")
     if args.fault == "repeat-event-page" and not args.event_pages:
@@ -305,6 +321,7 @@ def main():
         git_access=args.git_access,
         event_pages=args.event_pages,
         fork_issues=args.fork_issues,
+        pending_ci=args.pending_ci,
         disconnect_transfer=args.disconnect_transfer,
         control=args.fault,
         blocked_legs=list(ledger.LEGS),

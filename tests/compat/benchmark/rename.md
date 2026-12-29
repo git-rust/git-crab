@@ -4,7 +4,7 @@ Run the second journey of #888 on a disposable GitCrab. Use the same PostgreSQL 
 tools and short temporary path as [W07](pipelines.md). Provide a trusted local server
 binary, its SHA-256, its declared source commit, the F01 lock directory and the
 pinned GitLab FOSS 19.6.2 checkout. The driver validates source anchors in
-`rename_data.RULES` and resolves the 20 borrowed REST keys in the lock before
+`rename_data.RULES` and resolves the 24 borrowed REST keys in the lock before
 creating data.
 
 ```sh
@@ -183,3 +183,47 @@ Expect exit 1, `fork_issues_control_matched=true` and one new W04
 read, a substitute with the wrong identity or another issue failure blocks
 the control with exit 2. Compare the unrelated redirects and the unobserved
 transfer with the normal run.
+
+## Distinguish pending jobs on the same commit
+
+Add `--pending-ci` to the namespace handoff. Use an isolated local database
+without Runners. The original push creates one pending pipeline. The owner
+submits one API pipeline on the fork at the same commit. The two pipelines
+share a project-local IID, branch and job name. They must have different
+global pipeline and job IDs. Loss of the fork creation response blocks
+the run without a second submission.
+
+With the pinned inputs above and a fresh private `OUT_DIR`, run both cases.
+
+```sh
+run_pending() {
+  python3 -B tests/compat/benchmark/rename_local.py \
+    --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+    --binary-sha256 "$DIGEST" --source-sha "$SOURCE" \
+    --pending-ci --disconnect-transfer --event-pages --fork-issues \
+    --git-access --lfs --fault "$1" --out "$OUT_DIR/$1.json"
+}
+run_pending none
+run_pending wrong-pending-job
+python3 -B scripts/compat.py run compat.benchmark.test_rename_pending --timeout 120
+```
+
+The two setup requests and 20 reads at each of four checkpoints add 82
+W07 and W07R observations. Check the pipeline detail, pipeline jobs and
+job detail against the original project, main tip, global and local IDs,
+source, state and current URLs. Check the actor, absence of an assigned
+Runner, start or finish times and artifacts. Require exactly one pending
+job per pipeline. Looking up the other project's job or pipeline through
+any of the three routes must return 404 without object data. The Reporter
+can read the source job only before transfer, the Maintainer only after
+transfer. The outsider cannot read it. None of these three users may read
+the owner's personal fork job. CE scopes these calls in
+`lib/api/ci/pipelines.rb:221,507` and `lib/api/helpers.rb:422`.
+
+The negative control reads the actual source job instead of the fork job
+after restart. Both requests return HTTP 200. Require
+`pending_control_matched=true` and one new W07R `identity` difference at
+`restart.verify.pending.fork.job`. A missing probe or another pending
+failure invalidates the control with exit 2. Compare unrelated differences
+and the unobserved transfer in both reports. These checks do not register
+a Runner, execute CI jobs or award component or CE votes.
