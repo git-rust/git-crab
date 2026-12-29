@@ -52,6 +52,92 @@ class DeliveryWatch(unittest.TestCase):
     def status(self):
         return ledger.decode((self.out / "status.json").read_bytes())
 
+    def verify(self, status=None):
+        expected = status or ledger.digest((self.out / "status.json").read_bytes())
+        return watch.verify(self.out, *self.args, parallel=3, trusted=self.trusted, status_sha256=expected)
+
+    def test_reopen_collected_without_starting_workers(self):
+        expected = self.run_watch()
+        with patch.object(watch, "receive") as receive, patch.object(watch, "publish") as publish:
+            self.assertEqual(self.verify(), expected)
+        publish.assert_not_called()
+        receive.assert_not_called()
+
+    def test_changed_ticket_blocks_original_collection(self):
+        def overwrite(poll):
+            self.healthy(poll)
+            if self.path("readback").exists():
+                (self.out / "wave-1.json").write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            self.run_watch(overwrite)
+        self.assertFalse((self.out / "ledger").exists())
+
+    def test_tickets_swapped_after_sealing(self):
+        self.run_watch()
+        (self.out / "wave-1.json").write_bytes((self.out / "wave-2.json").read_bytes())
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_extra_file_in_completed_directory(self):
+        self.run_watch()
+        (self.out / "wave-4.json").touch()
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_missing_delivery_with_complete_ledger(self):
+        self.run_watch()
+        self.path("prepare").unlink()
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_repinning_a_changed_delivery_cannot_override_the_sealed_observation(self):
+        status = self.run_watch()
+        self.batches["rest"]["batch"]["records"][0]["observation"]["status"] = 404
+        self.submit("rest")
+        path = self.path("rest")
+        status["deliveries"][path.name] = ledger.digest(path.read_bytes())
+        (self.out / "status.json").write_bytes(ledger.encode(status))
+        with self.assertRaisesRegex(ValueError, "different observation"):
+            self.verify()
+
+    def test_missing_or_changed_primary_artifact(self):
+        self.run_watch()
+        next((self.out / "ledger/artifacts").iterdir()).write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_status_pin_is_independent_of_recomputed_success(self):
+        self.run_watch()
+        with self.assertRaises(ValueError):
+            self.verify("0"*64)
+        for change in (dict(release=True), dict(release=0), dict(behavioral_passes=1), dict(pending=["extra"]),
+                       dict(wave=2), dict(state="timeout"), dict(extra=1), dict(schedule_sha256="4"*64)):
+            status = self.status()
+            (self.out / "status.json").write_bytes(ledger.encode(status | change))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.verify()
+            (self.out / "status.json").write_bytes(ledger.encode(status))
+
+    def test_indirect_ticket_or_spool(self):
+        self.run_watch()
+        path = self.out / "wave-1.json"
+        saved = path.rename(self.root / "saved")
+        path.symlink_to(saved)
+        with self.assertRaises(ValueError):
+            self.verify()
+        saved.replace(path)
+        self.out = self.root / "alternate"
+        self.out.symlink_to(self.root / "capture")
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_previous_schedule_for_same_workload(self):
+        self.run_watch()
+        self.args[3]["git"]["timeout_s"] = 40
+        self.trusted = shards.digest(shards.schedule(*self.args))
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_three_waves_and_receipt(self):
         result = self.run_watch()
         self.assertEqual(result, self.status())

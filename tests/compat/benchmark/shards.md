@@ -128,3 +128,31 @@ The controller must cancel its own workers on failure or interruption.
 This command has no service credentials and launches no workers. It
 cannot attest execution order on remote machines, authorize a release
 or provide matched capacity. It refuses capacity jobs.
+
+### Reopen a finished collection
+
+Keep both SHA-256 values printed by the collector outside its directory.
+`receipt` pins the ledger. `status_sha256` also binds that receipt to the
+schedule, delivery filenames and hashes, final wave, empty pending list
+and zero release credit. The collector checks its tickets before sealing.
+For an independent check, first stop the worker controller and all writers.
+Reopen the same immutable directory with the original schedule inputs.
+
+```bash
+python3 -B "$b/shard_watch.py" --run "$RUN" --scope "$SCOPE" \
+  --profile "$PROFILE" --bindings "$BINDINGS" --parallel 3 \
+  --schedule-sha256 "$FULL_SHA256" --out "$NEW_PRIVATE_DIR" \
+  --verify-status "$STATUS_SHA256"
+```
+
+Use the saved pin. Deriving it from the directory under review would lose
+the independent check. Exit 0 with `verified=true` requires every ticket in
+order, an exact delivery set, a matching status and a verified ledger.
+Each original observation and attempt must match the corresponding ledger
+record. A changed ticket, missing shard, replacement ledger, stale status
+or extra file blocks verification. No worker starts and no file is written
+in this mode. Initial collection prints `verified=false`.
+
+The check establishes consistency of the retained files. It cannot prove
+remote job timing, protected execution, artifact retention or a positive
+compatibility result. A complete ledger can contain only blocked attempts.
