@@ -65,9 +65,72 @@ fn matches(group: Option<Group>, mut rows: Vec<String>) -> bool {
     format!("{:x}", digest.finalize()) == group.sha256
 }
 
+// A pending CE job has no completion time. Its pipeline cannot enter the
+// importable batch, but its source identities still belong to the inventory.
+#[derive(Deserialize)]
+struct SourcePipeline {
+    project_id: i64,
+    partition_id: i64,
+    id: i64,
+    iid: i64,
+    sha: String,
+    jobs: Vec<SourceJob>,
+}
+
+#[derive(Deserialize)]
+struct SourceJob {
+    id: i64,
+    #[serde(rename = "type")]
+    kind: String,
+    artifacts: Vec<SourceArtifact>,
+}
+
+#[derive(Deserialize)]
+struct SourceArtifact {
+    id: i64,
+    #[serde(rename = "type")]
+    kind: i64,
+}
+
+#[derive(Default)]
+pub(super) struct SourceRows {
+    pub(super) identities: BTreeMap<(i64, i64), (i64, String)>,
+    pipelines: Vec<String>,
+    builds: Vec<String>,
+    bridges: Vec<String>,
+    artifacts: Vec<String>,
+}
+
+impl SourceRows {
+    pub(super) fn observe(&mut self, line: &[u8]) {
+        let Ok(source) = serde_json::from_slice::<SourcePipeline>(line) else {
+            return;
+        };
+        let partition = source.partition_id;
+        let id = source.id;
+        self.pipelines
+            .push(format!("{partition}:{id}:{}:{}", source.iid, source.sha));
+        self.identities
+            .insert((partition, id), (source.project_id, source.sha));
+        for job in source.jobs {
+            let jobs = if job.kind == "Ci::Bridge" {
+                &mut self.bridges
+            } else {
+                &mut self.builds
+            };
+            jobs.push(format!("{partition}:{id}:{}:{}", job.id, job.kind));
+            for file in job.artifacts {
+                self.artifacts
+                    .push(format!("{partition}:{}:{}:{}", job.id, file.id, file.kind));
+            }
+        }
+    }
+}
+
 impl Check {
     pub(super) fn project_inventory(&mut self, path: &Path, project: i64, batch: &Batch) {
-        for &(partition, id) in batch.identities.keys() {
+        let rows = std::mem::take(&mut self.inventory);
+        for &(partition, id) in rows.identities.keys() {
             if !batch.variable_snapshots.contains_key(&(partition, id)) {
                 self.block("missing_variable_snapshot", Some(id));
             }
@@ -76,34 +139,19 @@ impl Check {
             self.block("invalid_project_inventory", None);
             return;
         };
-        let mut pipelines = Vec::new();
-        let mut builds = Vec::new();
-        let mut bridges = Vec::new();
-        let mut artifacts = Vec::new();
-        for pipeline in batch.pipelines.values() {
-            let partition = pipeline.partition_id;
-            let id = pipeline.id;
-            pipelines.push(format!(
-                "{partition}:{id}:{}:{}",
-                pipeline.iid, pipeline.sha
-            ));
-            for job in &pipeline.jobs {
-                let jobs = if job.kind == "Ci::Bridge" {
-                    &mut bridges
-                } else {
-                    &mut builds
-                };
-                jobs.push(format!("{partition}:{id}:{}:{}", job.id, job.kind));
-                for file in &job.artifacts {
-                    artifacts.push(format!("{partition}:{}:{}:{}", job.id, file.id, file.kind));
-                }
-            }
-        }
         for (group, rows, reason) in [
-            (groups.pipelines, pipelines, "pipeline_inventory_mismatch"),
-            (groups.builds, builds, "build_inventory_mismatch"),
-            (groups.bridges, bridges, "bridge_inventory_mismatch"),
-            (groups.artifacts, artifacts, "artifact_inventory_mismatch"),
+            (
+                groups.pipelines,
+                rows.pipelines,
+                "pipeline_inventory_mismatch",
+            ),
+            (groups.builds, rows.builds, "build_inventory_mismatch"),
+            (groups.bridges, rows.bridges, "bridge_inventory_mismatch"),
+            (
+                groups.artifacts,
+                rows.artifacts,
+                "artifact_inventory_mismatch",
+            ),
         ] {
             if !matches(group, rows) {
                 self.block(reason, None);

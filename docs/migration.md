@@ -811,6 +811,8 @@ commands below. This mode checks counts and ordered identity digests for
 pipelines, builds, bridges and artifacts. Identities include the partition,
 pipeline IID and SHA, job parent and type, and artifact parent and type.
 A mismatched group blocks the batch even when its count is unchanged.
+An unfinished pipeline with complete identities still contributes to the
+inventory. It blocks import until work drains and you take a new snapshot.
 Every pipeline needs an explicit [variable snapshot](#pipeline-variables-and-schedule-recovery).
 A failed read cannot establish that the pipeline had no variables.
 Keep checking artifact bytes, access and source response statuses separately.
@@ -1261,6 +1263,19 @@ payloads with the SQL snapshot, captures the Git bundle and records
 the installed artifact lock codes. An unarchived trace is reported to
 the importer as a staged log with its own digest.
 
+After saving that checkpoint, the [inventory check](../deploy/ce_ci_inventory.py)
+creates a second tag with an unclaimed build and a manual bridge. It
+compares both pipelines and all three jobs with the independent project
+inventory. Each variables request must return `200 OK` with `[]`. The
+driver repeats the nested export to detect changes during capture.
+
+The `full_project` report covers three read-only refusals. The complete
+export must account for both unfinished jobs and the unsupported bridge
+strategy. Omitting the second variable snapshot must add a missing-snapshot
+error. Using only the first pipeline with the second inventory must expose
+the missing pipeline, build and bridge. Target row counts and both ID
+sequences must stay unchanged. Only the earlier checkpoint is imported.
+
 The target must reject the missing ZIP in read-only preflight, accept
 the complete capture and leave job and delivery counts unchanged in
 both checks. The workflow verifies one imported job, the original
@@ -1294,7 +1309,7 @@ job artifacts. The ZIP and JUnit report must both return 404 while the
 trace remains readable. A final replay on GitCrab must preserve this
 deletion. Both GitCrab report endpoints must show zero cases and empty
 suite lists after deletion and again after replay. These checks cover
-one synthetic tag pipeline. Bridges, nonempty variable snapshots and
+one imported tag pipeline. Bridge import, nonempty variable snapshots and
 automatic cleanup at expiry need separate runs.
 Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
 
