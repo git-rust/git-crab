@@ -56,3 +56,34 @@ It also diagnoses missing jobs by wave and lists the absent direct prerequisites
 This library provides no release authorization. Trusted metadata, artifact
 retention, driver ownership, service supervision, timeouts and protected
 execution remain obligations of the calling runner.
+
+## Select a rerun from the repository history
+
+For a private diagnosis, retain the base SHA from the prior comparison and
+the new candidate commit independently. Use the SHA-256 of the new **full**
+schedule and the original concurrency setting. The candidate must match
+the run and inventory. Git must have both commits and enough local history
+to establish ancestry. The working tree and index are ignored.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+args=(--base "$BASE" --head "$CANDIDATE" --schedule-sha256 "$FULL_SHA256"
+      --parallel 3 --run "$RUN" --scope "$SCOPE" --profile "$PROFILE"
+      --bindings "$BINDINGS" --out "$PRIVATE/focus.json")
+python3 -B "$b/shard_focus.py" write "${args[@]}"
+python3 -B "$b/shard_focus.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_shard_focus --timeout 90
+```
+
+The command checks the full schedule, then compares the two committed
+trees. It disables rename detection so both sides of a move participate
+in selection. Deletions, mode changes and submodule changes count. The
+comparison uses NUL-separated names. Empty diffs, unsupported paths and
+shared or unbound files retain every case. Missing history or inconsistent
+receipts block planning with exit 2.
+
+Keep the private output and its printed digest. Verify with the original
+inputs before dispatch. Review the selected waves and explicit omissions.
+The command starts no workers and issues no passes. Never substitute the
+focused digest for the full schedule when collecting release evidence.
