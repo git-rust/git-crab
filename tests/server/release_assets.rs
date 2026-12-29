@@ -401,21 +401,90 @@ fn graphql_release_link_update_reuses_permissions_and_preserves_omitted_fields()
         json!({"name":"doc","url":url,"direct_asset_path":"/docs/guide.txt"}),
     );
     let id = format!("gid://gitlab/Releases::Link/{}", created["id"]);
-    let query = "mutation($input:ReleaseAssetLinkUpdateInput!){releaseAssetLinkUpdate(input:$input){errors link{id name url directAssetPath}}}";
-    let changes = json!({"input":{"id":id,"name":"guide"}});
-    let forbidden = super::Api::new(&base, &reader).expect(
-        "POST",
-        "/api/graphql",
-        Some(json!({"query":query,"variables":changes})),
-        200,
+    let query = "mutation($input:ReleaseAssetLinkUpdateInput!){releaseAssetLinkUpdate(input:$input){errors link{id name url directAssetPath linkType}}}";
+    let run = |actor: super::Api<'_>, input: Value| {
+        let body = actor.expect(
+            "POST",
+            "/api/graphql",
+            Some(json!({"query":query,"variables":{"input":input}})),
+            200,
+        );
+        serde_json::from_str::<Value>(&body).expect("GraphQL response")
+    };
+    let versions = || {
+        let sql = "SELECT l.xmin,r.xmin FROM release_links l
+                   JOIN project_releases r ON r.id=l.release_id";
+        checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            sql,
+        ]))
+    };
+    let before = versions();
+    let changes = json!({"id":id,"name":"guide"});
+    for input in [
+        changes.clone(),
+        json!({"id":id}),
+        json!({"id":id,"name":null}),
+    ] {
+        let denied = run(super::Api::new(&base, &reader), input);
+        assert!(denied["errors"][0]["message"].is_string());
+        assert!(denied["data"]["releaseAssetLinkUpdate"].is_null());
+    }
+    let invalid = run(api, json!({"id":id,"name":"unexpected","linkType":null}));
+    assert_eq!(
+        invalid["errors"][0]["message"],
+        "if the linkType argument is provided, it cannot be null"
     );
-    let denied: Value = serde_json::from_str(&forbidden).expect("GraphQL response");
-    assert!(denied["errors"][0]["message"].is_string());
+    assert!(invalid["data"]["releaseAssetLinkUpdate"].is_null());
     assert_eq!(api.get(&links), json!([created]));
-    let saved = graphql(api, query, changes);
+    for (input, expected) in [
+        (
+            json!({"id":id,"url":"https://example.invalid/other","name":null}),
+            json!(["Name can't be blank"]),
+        ),
+        (
+            json!({"id":id,"name":"unexpected","url":null}),
+            json!(["Url can't be blank", "Url must be a valid URL"]),
+        ),
+    ] {
+        let result = run(api, input);
+        assert!(result.get("errors").is_none(), "{result}");
+        assert_eq!(
+            result["data"]["releaseAssetLinkUpdate"],
+            json!({"link":null,"errors":expected})
+        );
+        assert_eq!(api.get(&links), json!([created]));
+    }
+    let unchanged = graphql(api, query, json!({"input":{"id":id}}));
+    assert_eq!(
+        unchanged["releaseAssetLinkUpdate"],
+        json!({"errors":[],"link":{"id":id,"name":"doc","url":url,"directAssetPath":"/docs/guide.txt","linkType":"OTHER"}})
+    );
+    assert_eq!(api.get(&links), json!([created]));
+    assert_eq!(versions(), before);
+    api.expect(
+        "PUT",
+        &format!("{links}/{}", created["id"]),
+        Some(json!({})),
+        400,
+    );
+    let saved = graphql(api, query, json!({"input":changes}));
     assert_eq!(
         saved["releaseAssetLinkUpdate"],
-        json!({"errors":[],"link":{"id":id,"name":"guide","url":url,"directAssetPath":"/docs/guide.txt"}})
+        json!({"errors":[],"link":{"id":id,"name":"guide","url":url,"directAssetPath":"/docs/guide.txt","linkType":"OTHER"}})
+    );
+    let cleared = graphql(
+        api,
+        query,
+        json!({"input":{"id":id,"directAssetPath":null,"linkType":"IMAGE"}}),
+    );
+    assert_eq!(
+        cleared["releaseAssetLinkUpdate"],
+        json!({"errors":[],"link":{"id":id,"name":"guide","url":url,"directAssetPath":null,"linkType":"IMAGE"}})
     );
     drop(app);
     let (_app, base) = serve(db.forge(), dir.path());
@@ -423,6 +492,8 @@ fn graphql_release_link_update_reuses_permissions_and_preserves_omitted_fields()
     assert_eq!(list.as_array().map(Vec::len), Some(1));
     assert_eq!(list[0]["id"], created["id"]);
     assert_eq!(list[0]["name"], "guide");
+    assert_eq!(list[0]["direct_asset_url"], url);
+    assert_eq!(list[0]["link_type"], "image");
     assert_eq!(list[0]["url"], url);
 }
 

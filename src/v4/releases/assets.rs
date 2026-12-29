@@ -148,16 +148,18 @@ impl Fields {
             && self.direct_asset_path.as_ref().and_then(Option::as_ref) == stored.filepath.as_ref()
     }
 
+    fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.url.is_none()
+            && self.link_type.is_none()
+            && self.direct_asset_path.is_none()
+    }
+
     fn validate(&self, create: bool) -> WebResult<()> {
         if create && (self.name.is_none() || self.url.is_none()) {
             return Err(bad_request("Asset name and URL are required"));
         }
-        if !create
-            && self.name.is_none()
-            && self.url.is_none()
-            && self.link_type.is_none()
-            && self.direct_asset_path.is_none()
-        {
+        if !create && self.is_empty() {
             return Err(bad_request("Supply asset fields to edit"));
         }
         if let Some(name) = &self.name {
@@ -456,10 +458,21 @@ pub(in crate::v4) async fn update_link_by_id(
     app: &App,
     headers: &HeaderMap,
     key: i64,
-    fields: Fields,
+    fields: Option<Fields>,
 ) -> WebResult<(Value, Option<String>)> {
     let (project, tag) = link_location(app, key).await?;
-    edit_link(app, headers, &project.to_string(), &tag, key, fields).await
+    let id = project.to_string();
+    if let Some(fields) = fields.filter(|f| !f.is_empty()) {
+        return edit_link(app, headers, &id, &tag, key, fields).await;
+    }
+
+    // ID-only GraphQL updates return the current link without touching
+    // the release. Use the same authorization and tag checks as a write.
+    let (writer, release, mut tx) = writing(app, headers, &id, &tag).await?;
+    let link = lookup_link(&mut tx, release.id, key).await?;
+    let data = link.published(app, &writer.project, &tag)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(data)
 }
 
 async fn edit_link(

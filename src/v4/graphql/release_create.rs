@@ -200,9 +200,9 @@ fn link_id(id: &str) -> Result<i64> {
 #[derive(InputObject)]
 pub(super) struct ReleaseAssetLinkUpdateInput {
     id: ID,
-    name: Option<String>,
-    url: Option<String>,
-    link_type: Option<ReleaseAssetLinkType>,
+    name: MaybeUndefined<String>,
+    url: MaybeUndefined<String>,
+    link_type: MaybeUndefined<ReleaseAssetLinkType>,
     direct_asset_path: MaybeUndefined<String>,
     client_mutation_id: Option<String>,
 }
@@ -219,23 +219,44 @@ pub(super) async fn update_link(
     input: ReleaseAssetLinkUpdateInput,
 ) -> Result<ReleaseAssetLinkUpdatePayload> {
     let req = ctx.data::<ApiRequest>()?;
+    if input.link_type.is_null() {
+        return Err(Error::new(
+            "if the linkType argument is provided, it cannot be null",
+        ));
+    }
     let id = link_id(&input.id)?;
-    let fields = AssetFields::changes(
-        input.name,
-        input.url,
-        input.link_type.map(ReleaseAssetLinkType::value),
-        match input.direct_asset_path {
-            MaybeUndefined::Undefined => None,
-            MaybeUndefined::Null => Some(None),
-            MaybeUndefined::Value(path) => Some(Some(path)),
-        },
-    );
+    // CE reports name and URL presence failures on the payload. Submit
+    // no changes for the entire input but still require permission to edit.
+    let mut errors = Vec::new();
+    if input.url.is_null() {
+        errors.push("Url can't be blank".to_owned());
+        errors.push("Url must be a valid URL".to_owned());
+    }
+    if input.name.is_null() {
+        errors.push("Name can't be blank".to_owned());
+    }
+    let fields = errors.is_empty().then(|| {
+        AssetFields::changes(
+            input.name.take(),
+            input.url.take(),
+            input.link_type.take().map(ReleaseAssetLinkType::value),
+            match input.direct_asset_path {
+                MaybeUndefined::Undefined => None,
+                MaybeUndefined::Null => Some(None),
+                MaybeUndefined::Value(path) => Some(Some(path)),
+            },
+        )
+    });
     let (data, path) = crate::v4::releases::update_link_by_id(&req.app, &req.headers, id, fields)
         .await
         .map_err(graphql_error)?;
+    let link = errors
+        .is_empty()
+        .then(|| ReleaseAssetLink::from_data(&data, path))
+        .transpose()?;
     Ok(ReleaseAssetLinkUpdatePayload {
-        link: Some(ReleaseAssetLink::from_data(&data, path)?),
-        errors: vec![],
+        link,
+        errors,
         client_mutation_id: input.client_mutation_id,
     })
 }
