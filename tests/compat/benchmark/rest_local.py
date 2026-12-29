@@ -15,6 +15,7 @@ import ledger
 import oracle
 import rest
 import rest_badges as badges
+import rest_labels as labels
 import rest_branches as adapter
 import rest_client as client
 import rest_file_head as files
@@ -228,11 +229,18 @@ def group_reader(origin, credentials, users):
     return read_groups
 
 
-def badge_reader(origin, credentials, users):
+def resource_reader(origin, credentials, users, contract):
     owner = credentials["owner"]
-    group = api(origin, owner, "/groups", dict(name=badges.GROUP, path=badges.GROUP, visibility="private"))
+    group = api(origin, owner, "/groups", dict(name=contract.GROUP, path=contract.GROUP, visibility="private"))
     gid = group["id"]
+    levels = {users["owner"]: 50, users["reporter"]: 20}
     api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["reporter"], access_level=20))
+    if contract is labels:
+        guest = api(origin, credentials["guest"], "/user")
+        require(guest["username"] == labels.GUEST and not guest.get("is_admin") and type(guest["id"]) is int
+                and guest["id"] > 0 and guest["id"] not in users.values())
+        api(origin, owner, f"/groups/{gid}/members", dict(user_id=guest["id"], access_level=10))
+        levels[guest["id"]] = 10
     project = api(origin, owner, "/projects", dict(name="sample", path="sample", namespace_id=gid,
                   visibility="private", initialize_with_readme=False, auto_devops_enabled=False))
     ids = dict(group=gid, project=project["id"])
@@ -243,24 +251,26 @@ def badge_reader(origin, credentials, users):
         g = api(app, owner, f"/groups/{gid}")
         p = api(app, owner, f"/projects/{ids['project']}")
         require(g["id"] == gid and p["id"] == ids["project"] and p["namespace"]["id"] == gid
-                and g["full_path"] == badges.GROUP and p["path_with_namespace"] == badges.PATH
+                and g["full_path"] == contract.GROUP and p["path_with_namespace"] == contract.PATH
                 and g["visibility"] == p["visibility"] == "private")
         members = api(app, owner, f"/groups/{gid}/members/all")
-        require(len(members) == 2 and {m["id"]: m["access_level"] for m in members}
-                == {users["owner"]: 50, users["reporter"]: 20})
+        require(len(members) == len(levels) and {m["id"]: m["access_level"] for m in members} == levels)
+        if contract is labels:
+            actor = api(app, credentials["guest"], "/user")
+            require(actor["username"] == labels.GUEST and not actor.get("is_admin") and levels[actor["id"]] == 10)
 
-    def read_badges(app, tokens, commit, pid):
+    def read_resources(app, tokens, commit, pid):
         check(app)
-        result = badges.read(app, tokens, commit, pid, ids=ids, handles=handles)
+        result = contract.read(app, tokens, commit, pid, ids=ids, handles=handles)
         check(app)
         return result
 
-    return read_badges
+    return read_resources
 
 
 def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False,
-               commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False):
-    require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope)) <= 1)
+               commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False):
+    require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope, label_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -278,6 +288,10 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
             output["stage"] = "accounts"
             credentials = {role: smoke.run(binary, "create-user", name, env=env).stdout.decode().strip()
                            for role, name in NAMES.items()}
+            if label_scope:
+                token = smoke.run(binary, "create-user", labels.GUEST, env=env).stdout.decode().strip()
+                require(token and token not in credentials.values())
+                credentials["guest"] = token
             credentials["anonymous"] = ""
             output["stage"] = "first_start"
             with smoke.application(root, env, with_process=True, binary=binary) as (base, child):
@@ -285,8 +299,8 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 port = client.endpoint(origin)
                 output["stage"] = "seed"
                 fixture = seed(origin, credentials, source, file_head=file_head)
-                if badge_scope:
-                    reader = badge_reader(origin, credentials, fixture[0])
+                if badge_scope or label_scope:
+                    reader = resource_reader(origin, credentials, fixture[0], badges if badge_scope else labels)
                 if group_uploads:
                     reader = group_reader(origin, credentials, fixture[0])
                 if markdown_uploads:
@@ -325,6 +339,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--labels", action="store_true", help="exercise group and project label lifecycles")
     mode.add_argument("--badges", action="store_true", help="bind private group and project badges")
     mode.add_argument("--group-uploads", action="store_true", help="exercise Markdown uploads in two groups")
     mode.add_argument("--markdown-uploads", action="store_true", help="upload, retrieve and delete private files")
@@ -341,7 +356,9 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.badges:
+    if args.labels:
+        output.update(request_plan_sha256=labels.digest(), mode=labels.MODE, routes=list(labels.ROUTES))
+    elif args.badges:
         output.update(request_plan_sha256=badges.digest(), mode=badges.MODE, routes=list(badges.ROUTES))
     elif args.group_uploads:
         output.update(request_plan_sha256=uploads.digest(group=True), mode=uploads.GROUP_MODE,
@@ -376,13 +393,16 @@ def main():
             files.check_ce(args.ce_source)
         if args.commit_statuses:
             statuses.check_ce(args.ce_source)
+        if args.labels:
+            labels.check_ce(args.ce_source)
         if args.badges:
             badges.check_ce(args.ce_source)
         if args.markdown_uploads or args.group_uploads:
             uploads.check_ce(args.ce_source, group=args.group_uploads)
         diagnostic(output, binary, tag_pages=args.tag_pages, unsigned=args.unsigned_refs,
                    file_head=args.file_head, commit_statuses=args.commit_statuses,
-                   markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, badge_scope=args.badges)
+                   markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, badge_scope=args.badges,
+                   label_scope=args.labels)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__

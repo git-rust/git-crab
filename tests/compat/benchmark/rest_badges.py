@@ -1,11 +1,10 @@
 """T02. Project and inherited group badges, including restart readback."""
-import http.client
 from urllib.parse import quote, urlencode
 
 import ledger
 import rest
 import rest_branches as pages
-import rest_client as client
+from rest_client import resource_exchange as exchange, resource_projection as project
 
 MODE = "single_engine_badges"
 FIXTURE = "private-group-badges"
@@ -124,24 +123,6 @@ def target(req, ids, handles):
     return method, path
 
 
-def exchange(origin, token, method, path, payload):
-    headers = {"Accept": "application/json"}
-    if token:
-        headers["PRIVATE-TOKEN"] = token
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-    conn = http.client.HTTPConnection("127.0.0.1", client.endpoint(origin), timeout=15)
-    try:
-        conn.request(method, path, None if payload is None else ledger.encode(payload), headers)
-        response = conn.getresponse()
-        raw = response.read(client.BOUND+1)
-        ledger.require(len(raw) <= client.BOUND and response.length in (0, None), "incomplete badge response")
-        observed = {k: response.getheader(k) for k in client.CONTRACT_HEADERS if response.getheader(k) is not None}
-        return response.status, observed, raw
-    finally:
-        conn.close()
-
-
 def entity(pid, name, kind=None, number=None):
     row = fields(name)
     row.update(rendered_link_url=row["link_url"].replace("%{project_path}", PATH),
@@ -186,16 +167,6 @@ def pagination(req, headers, base, path, ids):
         got["link"] = pages.links(got["link"], base, path.partition("?")[0])
     values = {k.removeprefix("/headers/"): v for k, v in expected.items() if k.startswith("/headers/")}
     return sorted(k for k in got.keys() | values.keys() if k not in got or k not in values or got[k] != values[k])
-
-
-def project(req, status, media, headers, body):
-    ledger.require(type(status) is int and 200 <= status <= 599 and type(media) is type(body) is bool
-                   and isinstance(headers, list) and all(isinstance(k, str) for k in headers)
-                   and headers == sorted(set(headers)) and set(headers) <= client.CONTRACT_HEADERS - {"content-type"},
-                   "invalid badge observation")
-    checks = {"status": status == req["expected"], "content-type": media, **dict.fromkeys(headers, False), "body": body}
-    return dict(id=req["id"], role=req["role"], step=req["step"], status=status, media_ok=media,
-                headers=headers, body_ok=body, differences=[k for k, v in checks.items() if not v])
 
 
 def read(origin, credentials, _commit, _pid, *, ids, handles):
