@@ -66,12 +66,23 @@ tables. Run `bash tools/e8/test-reverse-ci-385-387.sh` to compare synthetic
 trigger histories and inherited runner settings across a restore and restart.
 It starts its own PostgreSQL 17 cluster on a private socket.
 
-To compare frozen GitCrab copies, run `psql -XqAt -v ON_ERROR_STOP=1 -f` with
-[source-note-ids.sql](source-note-ids.sql) and [source-list-iids.sql](source-list-iids.sql)
-on each copy. Compare each result with its counterpart, including the reserved
-note ID and the digests. A missing row, a changed digest or a query error
-requires investigation before replay. These checks cover source snapshots.
-Verify the mapped values separately on CE after restart.
+After checking the SQLx ledger, connect to each frozen GitCrab copy using
+the same read-only account. Run each applicable query from the repository root
+in a separate transaction. The following example assumes SQLx 387.
+
+```bash
+for query in source-note-ids source-list-iids source-ci-385-387; do
+    psql -XqAt -1 -v ON_ERROR_STOP=1 \
+        -c 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY' \
+        -f "tools/e8/reverse/$query.sql" || exit 1
+done
+```
+
+Compare the [note ID](source-note-ids.sql), [list](source-list-iids.sql)
+and [CI](source-ci-385-387.sql) results with their counterparts, including
+the reserved note ID and the digests. A missing row, a changed digest or a
+query error requires investigation before replay. These checks cover source
+snapshots. Verify the mapped values separately on CE after restart.
 
 The later checks require local histories, default runner policy and an exact
 receipt for the issue hook and the temporary push hook. Retain the private
