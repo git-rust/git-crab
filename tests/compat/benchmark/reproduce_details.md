@@ -33,12 +33,27 @@ rerun selectors. It independently joins both artifact references to the sealed
 event index, then compares the normalized rows across runs. Comparing raw digest
 values across runs would fail even for equivalent observations.
 
+## Applying this check to other profiles
+
+[reproduce.py](reproduce.md) applies the same checks to both submitted
+runs, including profiles with no failures. For each incomplete attempt,
+the verifier expects one row per unobserved side and step. For a complete
+attempt, it reruns the locked F05 comparator and derives the first
+difference. It also checks mixed outcomes across attempts for each case
+and leg. Each artifact comes from the sealed index for that exact side,
+attempt and step. A missing step has no artifact or step alias.
+
+The verifier uses the same oracle and public field policies as R01.
+It checks the output of the exporter independently. The hand-enumerated
+18-row fixture above also tests these shared assumptions on a fixed input.
+
 ## Negative controls and limits
 
 A deterministic exporter fault can survive rebuilding both public files with
 the same faulty exporter. The tests inject a dropped row, a duplicate, reversed
-artifact references, an incorrect role and a different selector in memory.
-They also remove a dashboard entry while retaining a correct CSV. The independent
+artifact references, a reference from another attempt, an incorrect role
+and a different selector in memory. They also remove a dashboard entry
+or alter its visible role while retaining a correct CSV. The independent
 checks reject each mutation. No source or saved capture is edited.
 
 Passing these controls demonstrates consistency for this synthetic profile.

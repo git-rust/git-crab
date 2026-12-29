@@ -1,7 +1,6 @@
 """R03. Audit the R01 HTTP drill-down against a two-step, two-run acceptance fixture."""
 from collections import Counter
 import csv
-from html.parser import HTMLParser
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +8,7 @@ import ledger
 import publication
 import report_details
 import reproduce
+from reproduce_details import Dashboard
 import test_reproduce
 
 
@@ -18,35 +18,6 @@ COLUMNS = ("key", "case", "owner", "role", "client", "leg", "attempt", "step", "
 
 def alias(value):
     return "key-" + ledger.digest(ledger.encode(value))
-
-
-class Dashboard(HTMLParser):
-    """Read the actual displayed evidence fields without invoking the renderer."""
-
-    def __init__(self):
-        super().__init__()
-        self.entries = []
-        self.part = None
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "details":
-            self.entries.append({})
-        if tag in ("dt", "dd"):
-            self.part, self.value = tag, ""
-
-    def handle_data(self, data):
-        if self.part:
-            self.value += data
-
-    def handle_endtag(self, tag):
-        if tag == "dt":
-            self.key = self.value
-        if tag == "dd":
-            row = self.entries[-1]
-            ledger.require(self.key not in row, "duplicate dashboard field")
-            row[self.key] = self.value
-        if tag in ("dt", "dd"):
-            self.part = None
 
 
 def expected_rows(spec):
@@ -184,28 +155,57 @@ class ReviewDetails(unittest.TestCase):
                 return rows + rows[:1]
             if mutation == "swap":
                 rows[0][13], rows[0][14] = rows[0][14], rows[0][13]
+            if mutation == "cross_attempt":
+                rows[0][13] = rows[1][13]
             if mutation == "role":
                 rows[0][3] = "guest"
             if mutation == "selector":
                 rows[0][-1] = rows[-1][-1]
             return rows
 
-        for mutation in ("drop", "duplicate", "swap", "role", "selector"):
+        for mutation in ("drop", "duplicate", "swap", "cross_attempt", "role", "selector"):
             with self.subTest(mutation=mutation), patch.object(report_details.Capture, "rows", faulty):
-                for name in ("left", "right"):
-                    spec = self.capture(name + mutation)
+                pair = [self.capture(name + mutation) for name in ("left", "right")]
+                for spec in pair:
                     # The same faulty exporter can reproduce each file byte-for-byte.
                     publication.check(spec.report, publication.rebuild(
                         spec.bundle, spec.receipt, self.fixture.scope, self.fixture.rules, spec.lock))
                     with self.assertRaisesRegex(ValueError, "CSV disagrees"):
                         audit(spec)
+                with self.assertRaisesRegex(reproduce.Rejected, r"^first\.diagnostics$"):
+                    reproduce.compare(*pair, self.fixture.scope, self.fixture.rules)
 
     def test_dashboard_can_omit_a_row_despite_correct_csv(self):
         page = report_details.page
         with patch.object(report_details, "page", lambda rows: page(rows[1:])):
             spec = self.capture("without-first-entry")
+            other = self.capture("also-incomplete")
+            with self.assertRaisesRegex(reproduce.Rejected, r"^first\.diagnostics$"):
+                reproduce.compare(spec, other, self.fixture.scope, self.fixture.rules)
         with self.assertRaisesRegex(ValueError, "dashboard disagrees"):
             audit(spec)
+
+    def test_summary_cannot_change_role_while_preserving_the_detail_fields(self):
+        page = report_details.page
+        with patch.object(report_details, "page", lambda rows: page(rows).replace(b"owner", b"guest", 1)):
+            pair = [self.capture(name) for name in ("one", "two")]
+            with self.assertRaisesRegex(reproduce.Rejected, r"^first\.diagnostics$"):
+                reproduce.compare(*pair, self.fixture.scope, self.fixture.rules)
+
+    def test_cli_rejects_repeated_selector_mismatch_without_disclosing_inputs(self):
+        f = self.fixture
+        (f.home / "rules").write_bytes(ledger.encode(f.rules))
+        original = report_details.Capture.rows
+
+        def faulty(capture, verified, report):
+            rows = original(capture, verified, report)
+            if verified[0]["run_id"] == "two":
+                rows[-1][-1] = alias("private-wrong-selector")
+            return rows
+
+        with patch.object(report_details.Capture, "rows", faulty):
+            data = f.cli(self.capture("one"), self.capture("two"), 2)
+            self.assertEqual(data["rejection"], "second.diagnostics")
 
 
 if __name__ == "__main__":
