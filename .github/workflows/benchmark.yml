@@ -1,0 +1,121 @@
+name: Hetzner CE benchmark
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/benchmark*.yml
+      - tools/hetzner/**
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Workload on one temporary CCX33
+        type: choice
+        required: true
+        default: smoke
+        options: [smoke, compatibility, performance, full]
+      use_schema_387:
+        description: Use the pinned 053c3b6e server for E8 only (performance and full)
+        type: boolean
+        default: false
+      confirm_cost:
+        description: Authorize a paid Hetzner server for this run
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test without cloud credentials
+        run: |
+          python3 -B -m unittest discover -s tools/hetzner
+          shellcheck -S warning -x -P . tools/hetzner/*.sh
+          bash tools/hetzner/terraform.sh init
+      - name: Require explicit billing consent
+        if: github.event_name == 'workflow_dispatch' && !inputs.confirm_cost
+        run: |
+          echo "No instance requested. Select confirm_cost to authorize provisioning."
+          exit 1
+
+  benchmark:
+    needs: checks
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.confirm_cost &&
+      github.repository == 'git-rust/git-crab' && github.ref == 'refs/heads/main' && github.ref_protected
+    environment: hetzner-benchmark
+    concurrency:
+      group: hetzner-benchmark
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      MODE: ${{ inputs.mode }}
+      CANDIDATE_SHA: >-
+        ${{ (inputs.mode == 'performance' || inputs.mode == 'full') && inputs.use_schema_387 &&
+            '053c3b6e35145867ce0d906c2d7ef1f03aa47f77' || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify access is configured
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+        run: test -n "$HCLOUD_TOKEN" || { echo "Missing hetzner-benchmark HCLOUD_TOKEN"; exit 1; }
+      - name: Build and verify the E8 candidate before starting the billing clock
+        if: inputs.mode == 'performance' || inputs.mode == 'full'
+        timeout-minutes: 75
+        run: |
+          source tools/e8/reverse/schema.sh
+          server="$PWD"
+          if [[ "$CANDIDATE_SHA" != "$GITHUB_SHA" ]]; then
+            server="$RUNNER_TEMP/schema-387"
+            git fetch --no-tags --depth=1 origin "$CANDIDATE_SHA"
+            git worktree add --detach "$server" "$CANDIDATE_SHA"
+          fi
+          check_candidate_schema "$CANDIDATE_SHA" --require-local
+          export CARGO_TARGET_DIR="$PWD/target"
+          cargo build --locked --release --example e7 --example e8 --example e8_ci
+          cargo test --locked --release --example e7 --example e8 --example e8_ci
+          (cd "$server" && cargo build --locked --release --bin forge-server)
+          sha256sum target/release/forge-server | tee "$RUNNER_TEMP/candidate.sha256"
+      - name: Prepare local state and one-use SSH keys
+        run: |
+          bash tools/hetzner/terraform.sh init
+          bash tools/hetzner/terraform.sh prepare
+      - name: Create the disposable lab
+        id: provision
+        timeout-minutes: 10
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+        run: bash tools/hetzner/terraform.sh apply
+      - name: Run isolated checks and collect numeric results
+        timeout-minutes: 235
+        run: bash tools/hetzner/remote.sh
+      - name: Destroy the lab from local state
+        if: always() && steps.provision.outcome != 'skipped'
+        timeout-minutes: 8
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+        run: bash tools/hetzner/terraform.sh destroy
+      - name: Remove leftovers and verify deletion by run and attempt
+        if: always() && steps.provision.outcome != 'skipped'
+        timeout-minutes: 8
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+        run: python3 -B tools/hetzner/cleanup.py --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+      - name: Upload the filtered report
+        if: always() && steps.provision.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/benchmark.json
+          if-no-files-found: error
+          retention-days: 7
