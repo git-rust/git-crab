@@ -730,6 +730,39 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Group and instance issue and merge request indexes (W04 and W05)
+
+Use `--group-issues` with `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_group_issues --timeout 90`
+for offline controls. This plan adds 67 cases on 11 routes. It creates a
+private group, a child group and a separate private project outside both.
+The owner sees all three projects. A Maintainer, Reporter and Guest inherit
+membership through the parent group. Test an outsider and an anonymous
+caller separately. Only the global issue detail case uses the disposable
+instance administrator, as required by CE's `GET /issues/:id`.
+
+Keep the first IID and selected titles identical across projects. Interleave
+creation in parent and child projects. Confirm the global ID, project, IID,
+author, timestamps, state and URL for every record. Test the default order
+against a sequence where MR IIDs do not sort by creation time. Check the
+compact MR projection separately. Read full and single-item pages through
+the empty tail, including a search whose matches are separated by unrelated
+tasks. Test the group path with a percent-encoded subgroup separator.
+
+Count all issue states for the visible projects, including a request with
+`state=closed`. CE's statistics endpoint ignores that list filter.
+Requery the list with the remaining filters to verify each count. Check
+the effect of confidentiality, assignment and filtering by author. Use a
+real comment and a closing MR as controls for participants and `closed_by`.
+The spare issues exercise both denied and successful deletion. Check the
+parent after each attempt and repeat the absence checks after restart.
+
+There are 322 initial steps and 311 repeated reads. The restart compares
+the ordered projections and private response digests. A missing route,
+schema difference, extra row or changed aggregate stays visible by role
+and phase. Only projections are exported. This is a local diagnostic.
+The CE comparison and the paired transfer legs remain outstanding.
+
 ## Private review drafts and resource events (W04 and W05)
 
 Use `--drafts` with `rest_local.py` and `rest_tag_bindings.py`.

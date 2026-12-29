@@ -24,6 +24,7 @@ import rest_deployment_windows as delivery
 import rest_approvals as approvals
 import rest_protections as protections
 import rest_drafts as drafts
+import rest_group_issues as indexes
 import rest_subscriptions as subscriptions
 import rest_discussions as threads
 import rest_issuable_awards as reactions
@@ -50,6 +51,7 @@ DELIVERY = "6b18b6ac243a1249c148a88a5700a15a8b4dd8f616ee874ccf642e005d0c7842"
 APPROVALS = "bc541fb302198dee3846db9b448ae3d97fe3801f2d2c821e475bd684309461cf"
 PROTECTIONS = "c2cc76626eed42115a01ca3c7c36862bb7c5d785c488c7d5ab977ee88151f2f9"
 DRAFTS = "b3fe9aa888e9f6eeb760ad4113181fac9081227a7b46a32ce80b7a54a7fab896"
+INDEXES = "6aba2d6ee55e5e7cde96fff072240334d2dea3dd4a9969246130d4484e81aed8"
 SUBSCRIPTIONS = "ef514b7c5b36df4dc6141b78fb90185c916377270a670a98faa4c62c70208465"
 DISCUSSIONS = "c58d4ce5fcf9dbcd9e37b124aad27262e1ca4785bc3c7a82e6256c7a70aab0cb"
 ISSUABLE_AWARDS = "f40bfe6ecbf41d9a827c5374b3553d39cdcc141737c98fedef25819d283281ed"
@@ -142,10 +144,10 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
            markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
            milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
            variable_scope=False, snippet_scope=False, note_scope=False, template_scope=False, work_scope=False, validation_scope=False,
-           rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, approval_scope=False, draft_scope=False):
+           rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, approval_scope=False, draft_scope=False, index_scope=False):
     ledger.require(sum((unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                         label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                        note_scope, template_scope, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, approval_scope, draft_scope)) <= 1,
+                        note_scope, template_scope, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, approval_scope, draft_scope, index_scope)) <= 1,
                    "mixed T02 plans")
     pins = selector_inventory.pins("rest", data)
     ledger.require(pins == dict(driver_sha=driver, source_sha_declared=source, binary_sha256=binary),
@@ -155,7 +157,7 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
                   "request_plan_sha256".split())
     ledger.hexadecimal(data["commit"], 40)
     if (milestone_scope or board_scope or schedule_scope or integration_scope or variable_scope or snippet_scope
-            or note_scope or template_scope or work_scope or validation_scope or rule_scope or audience_scope or time_scope or delivery_scope or award_scope or thread_scope or protection_scope or subscription_scope or approval_scope or draft_scope):
+            or note_scope or template_scope or work_scope or validation_scope or rule_scope or audience_scope or time_scope or delivery_scope or award_scope or thread_scope or protection_scope or subscription_scope or approval_scope or draft_scope or index_scope):
         if delivery_scope:
             ledger.require(data["request_plan_sha256"] == delivery.digest() == DELIVERY, "wrong delivery plan")
             return resource_cases(data, delivery.MODE, delivery.ROUTES, delivery.DOMAINS, delivery.FIXTURE,
@@ -179,6 +181,12 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
                                   drafts.STATE, drafts.requests, lambda req, r: drafts.project(
                                       req, r["status"], r["media_ok"], r["headers"], r["body_ok"],
                                       r["schema_ok"], r["alternate_ok"], r["threads_ok"]))
+        elif index_scope:
+            ledger.require(data["request_plan_sha256"] == indexes.digest() == INDEXES, "wrong index plan")
+            return resource_cases(data, indexes.MODE, indexes.ROUTES, indexes.DOMAINS, indexes.FIXTURE,
+                                  indexes.STATE, indexes.requests, lambda req, r: indexes.project(
+                                      req, r["status"], r["media_ok"], r["headers"], r["body_ok"],
+                                      r["schema_ok"], r["alternate_ok"]))
         elif subscription_scope:
             ledger.require(data["request_plan_sha256"] == subscriptions.digest() == SUBSCRIPTIONS, "wrong subscription plan")
             return resource_cases(data, subscriptions.MODE, subscriptions.ROUTES, subscriptions.DOMAINS, subscriptions.FIXTURE,
@@ -302,7 +310,7 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
 
 
 def bind(row, cases, route=rest_tags.ROUTE):
-    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules, integrations, variables, snippets, conversations, templates, items, validation, rules, audiences, times, delivery, reactions, threads, protections, subscriptions, approvals, drafts))
+    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules, integrations, variables, snippets, conversations, templates, items, validation, rules, audiences, times, delivery, reactions, threads, protections, subscriptions, approvals, drafts, indexes))
     ledger.require(route in SLUGS or resource, "unknown route")
     domain, roles = "W03", list(ROLES)
     if resource:
@@ -322,6 +330,10 @@ def bind(row, cases, route=rest_tags.ROUTE):
             fixture, state, domain = drafts.FIXTURE, drafts.STATE, drafts.DOMAINS[route]
             plan = drafts.requests(False)
             slug = drafts.ROUTES[route]
+        elif route in indexes.ROUTES:
+            fixture, state, domain = indexes.FIXTURE, indexes.STATE, indexes.DOMAINS[route]
+            plan = indexes.requests(False)
+            slug = indexes.ROUTES[route]
         elif route in subscriptions.ROUTES:
             fixture, state, domain = subscriptions.FIXTURE, subscriptions.STATE, subscriptions.DOMAINS[route]
             plan = subscriptions.requests(False)
@@ -451,6 +463,8 @@ def run(args):
         protections.check_ce(args.ce_source)
     elif args.drafts:
         drafts.check_ce(args.ce_source)
+    elif args.group_issues:
+        indexes.check_ce(args.ce_source)
     elif args.subscriptions:
         subscriptions.check_ce(args.ce_source)
     elif args.discussions:
@@ -510,7 +524,7 @@ def run(args):
                           template_scope=args.template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,
                           rule_scope=args.registry_rules, audience_scope=args.feature_audiences, time_scope=args.issuable_time,
                           delivery_scope=args.deployment_windows, award_scope=args.issuable_awards,
-                          thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, approval_scope=args.approvals, draft_scope=args.drafts)
+                          thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, approval_scope=args.approvals, draft_scope=args.drafts, index_scope=args.group_issues)
     routes = data["routes"]
     matches = {}
 
@@ -537,6 +551,8 @@ def run(args):
             prefix = protections.ROUTES[route]
         elif route in drafts.ROUTES:
             prefix = drafts.ROUTES[route]
+        elif route in indexes.ROUTES:
+            prefix = indexes.ROUTES[route]
         elif route in subscriptions.ROUTES:
             prefix = subscriptions.ROUTES[route]
         elif route in threads.ROUTES:
@@ -595,12 +611,12 @@ def run(args):
                    unchanged=data["unchanged"], outcome=data["outcome"], paired=False, approved=False,
                    behavioral_passes=0, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
-    if (args.deployment_windows or args.protections or args.approvals or args.drafts or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
+    if (args.deployment_windows or args.protections or args.approvals or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
             or args.markdown_uploads or args.group_uploads):
         summary["routes"] = routes
     else:
         summary["route"] = rest_tags.ROUTE
-    if args.deployment_windows or args.protections or args.approvals or args.drafts or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
+    if args.deployment_windows or args.protections or args.approvals or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed))
     if args.boards:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed),
@@ -622,6 +638,7 @@ def main():
     plan.add_argument("--approvals", action="store_true")
     plan.add_argument("--protections", action="store_true")
     plan.add_argument("--drafts", action="store_true")
+    plan.add_argument("--group-issues", action="store_true")
     plan.add_argument("--subscriptions", action="store_true")
     plan.add_argument("--discussions", action="store_true")
     plan.add_argument("--issuable-awards", action="store_true")
