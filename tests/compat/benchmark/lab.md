@@ -97,6 +97,23 @@ include the observed PostgreSQL version number, encoding, collation, character t
 timezone and installed extension versions. Each database must have a projects table and
 nonempty migration history. Rails supplies the count and latest version. SQLx also
 requires every migration to have succeeded with a 48-byte checksum.
+
+Both origins require UTF8 and a permanent table or partitioned table at
+`public.projects` with a non-null `id`. Check the observed type against
+`bigint` on CE (FOSS 19.6.2 `db/structure.sql`) and `uuid` on GitCrab
+(`migrations/0001_forge.sql`). A view with the same name cannot establish
+schema readiness. The native initializer uses `--no-locale`, so its
+collation and character type must both be `C`. Record the CE locale independently.
+
+Require the installed Main extensions from the pinned FOSS
+`doc/install/requirements.md` lines 148–152 on CE. These are `amcheck`,
+`btree_gist`, `pg_trgm` and `plpgsql`. Native migrations use `plpgsql`.
+Record versions and allow optional extensions such as `pg_stat_statements`.
+The probe only reads the catalog. A missing required extension, a changed
+project ID type or an older receipt missing this type blocks verification even
+if two runs agree. The disposable PostgreSQL tests require the corresponding
+extension packages. They exercise catalog observations on synthetic tables.
+
 Both probes require access to PostgreSQL's `pg_control_system()` on the
 disposable clusters. The reports contain SHA-256 digests of the decimal
 system identifiers. Before either workload seed, the driver checks the CE

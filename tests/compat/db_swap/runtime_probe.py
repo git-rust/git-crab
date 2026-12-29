@@ -10,6 +10,10 @@ import lab
 
 SERVICES = {"gitaly", "gitlab-workhorse", "nginx", "postgresql", "puma", "redis", "sidekiq"}
 DATABASES = {"ce": lab.DB, "rust": "postgres"}
+# GitLab FOSS 19.6.2 doc/install/requirements.md (Main) and GitCrab's
+# PL/pgSQL migrations. pg_stat_statements is recommended, not required.
+EXTENSIONS = {"ce": {"amcheck", "btree_gist", "pg_trgm", "plpgsql"}, "rust": {"plpgsql"}}
+PROJECT_IDS = {"ce": "bigint", "rust": "uuid"}
 CLUSTER = """(SELECT encode(sha256(convert_to(system_identifier::text, 'UTF8')), 'hex')
               FROM pg_catalog.pg_control_system())"""
 QUERY = f"""
@@ -19,13 +23,18 @@ SELECT json_build_object(
     'server_version_num', current_setting('server_version_num')::integer,
     'encoding', current_setting('server_encoding'),
     'collate', datcollate, 'ctype', datctype, 'timezone', current_setting('TimeZone'),
-    'projects', to_regclass('public.projects') IS NOT NULL,
+    'projects', project.id_type IS NOT NULL, 'project_id_type', project.id_type,
     'extensions', (SELECT coalesce(json_object_agg(extname, extversion ORDER BY extname), '{{}}'::json)
                    FROM pg_catalog.pg_extension),
     'migrations', history.entries, 'latest', history.latest, 'successful', history.successful%s)
 FROM pg_catalog.pg_database CROSS JOIN (
     SELECT count(*) AS entries, max(version)::text AS latest, %s AS successful%s FROM public.%s
-) AS history WHERE datname=current_database()
+) AS history LEFT JOIN (
+    SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) AS id_type
+    FROM pg_catalog.pg_class AS c JOIN pg_catalog.pg_attribute AS a ON a.attrelid=c.oid
+    WHERE c.oid=to_regclass('public.projects') AND c.relkind IN ('r','p') AND c.relpersistence='p'
+      AND a.attname='id' AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull
+) AS project ON true WHERE datname=current_database()
 """
 CE_QUERY = QUERY % ("", "true", "", "schema_migrations")
 # One snapshot for history, status and fingerprint. Keep the same ordering and
@@ -45,6 +54,18 @@ def cluster_id(value):
     return value
 
 
+def verify_catalog(pg, origin):
+    extensions = pg["extensions"]
+    if (not isinstance(extensions, dict) or not EXTENSIONS[origin].issubset(extensions)
+            or not all(isinstance(k, str) and k.strip() and isinstance(v, str) and re.fullmatch(r"\S+", v)
+                       for k, v in extensions.items())):
+        raise ValueError("missing or invalid PostgreSQL extensions")
+    if pg["encoding"] != "UTF8" or (origin == "rust" and (pg["collate"], pg["ctype"]) != ("C", "C")):
+        raise ValueError("unexpected PostgreSQL encoding or locale")
+    if pg["projects"] is not True or pg.get("project_id_type") != PROJECT_IDS[origin]:
+        raise ValueError("unexpected projects relation")
+
+
 def verify(item, origin):
     readiness = item.get("readiness")
     if (origin not in lab.READINESS or not isinstance(readiness, dict)
@@ -58,12 +79,11 @@ def verify(item, origin):
             or (not expected and services) or not all(services.get(k) is True for k in expected)
             or not all(type(v) is bool for v in services.values())):
         raise ValueError("origin services unavailable")
-    if (pg["database"] != DATABASES[origin] or pg["projects"] is not True or pg["successful"] is not True
+    verify_catalog(pg, origin)
+    if (pg["database"] != DATABASES[origin] or pg["successful"] is not True
             or not all(type(pg[k]) is int and pg[k] > 0 for k in ("migrations", "server_version_num"))
-            or not all(isinstance(pg[k], str) and pg[k] for k in ("collate", "ctype", "timezone", "encoding"))
-            or not isinstance(pg["latest"], str) or not re.fullmatch("[0-9]+", pg["latest"])
-            or not isinstance(pg["extensions"], dict)
-            or not all(name and isinstance(v, str) and v for name, v in pg["extensions"].items())):
+            or not all(isinstance(pg[k], str) and pg[k] for k in ("collate", "ctype", "timezone"))
+            or not isinstance(pg["latest"], str) or not re.fullmatch("[0-9]+", pg["latest"])):
         raise ValueError("invalid origin database")
     if origin == "rust" and not re.fullmatch("[0-9a-f]{64}", pg.get("sqlx_sha256", "")):
         raise ValueError("invalid SQLx fingerprint")

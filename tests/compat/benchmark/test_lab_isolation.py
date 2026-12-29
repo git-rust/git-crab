@@ -132,6 +132,15 @@ class Isolation(fixture.Laboratory):
                     raw["runs"][origin]["runtime"]["postgres"]["cluster_sha256"] = previous*64
                 self.alter(1, "db_swap/results.json", reuse)
 
+    def test_rehashed_identical_missing_extension_is_still_inconclusive(self):
+        for i, directory in enumerate(self.roots[:2]):
+            path = directory / "db_swap/results.json"
+            record = ledger.decode(path.read_bytes())
+            del record["runs"]["ce"]["runtime"]["postgres"]["extensions"]["pg_trgm"]
+            path.write_bytes(ledger.encode(record))
+            self.args_cli[self.hashes[i]] = receipt(directory)
+        self.audit()
+
     def test_three_distinct_outputs_required(self):
         self.args_cli[self.hashes[1]-1:self.hashes[1]+1] = self.args_cli[self.hashes[0]-1:self.hashes[0]+1]
         self.audit()

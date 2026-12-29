@@ -10,10 +10,13 @@ import runtime_probe as probe
 
 def captured(origin):
     ce = origin == "ce"
+    extensions = {"plpgsql": "1.0"}
+    if ce:
+        extensions.update(amcheck="1.4", btree_gist="1.7", pg_trgm="1.6")
     return dict(database="gitlabhq_production" if ce else "postgres", server_version_num=170003,
-                encoding="UTF8", collate="C", ctype="C", timezone="UTC", projects=True,
+                encoding="UTF8", collate="C", ctype="C", timezone="UTC", projects=True, project_id_type="bigint" if ce else "uuid",
                 migrations=3, latest="20260101000000" if ce else "3", successful=True,
-                cluster_sha256=("1" if ce else "2")*64, extensions={"plpgsql": "1.0"}, **({} if ce else {"sqlx_sha256": "e"*64}))
+                cluster_sha256=("1" if ce else "2")*64, extensions=extensions, **({} if ce else {"sqlx_sha256": "e"*64}))
 
 
 def receipt(origin):
@@ -139,6 +142,58 @@ class Runtime(unittest.TestCase):
                            data["readiness"] | {"extra": True}):
                 with self.subTest(origin=origin, fields=fields), self.assertRaises(ValueError):
                     probe.verify(dict(data, readiness=fields), origin)
+
+    def test_required_extensions_are_specific_to_each_origin(self):
+        for origin in ("ce", "rust"):
+            original = receipt(origin)
+            probe.verify(original, origin)
+            for name in original["postgres"]["extensions"]:
+                item = receipt(origin)
+                del item["postgres"]["extensions"][name]
+                with self.subTest(origin=origin, name=name), self.assertRaises(ValueError):
+                    probe.verify(item, origin)
+
+    def test_optional_extensions_do_not_replace_required_ones(self):
+        item = receipt("ce")
+        extensions = item["postgres"]["extensions"]
+        extensions["pg_stat_statements"] = "1.11"
+        probe.verify(item, "ce")
+        del extensions["amcheck"]
+        with self.assertRaises(ValueError):
+            probe.verify(item, "ce")
+
+    def test_invalid_extension_data_does_not_count_as_installed(self):
+        for name, version in (("pg_trgm", "  "), ("amcheck", "1.4\n"), ("plpgsql", 1),
+                              ("btree_gist", "1.0 1.1"), ("", "1.0"), (1, "1.0")):
+            item = receipt("ce")
+            item["postgres"]["extensions"][name] = version
+            with self.subTest(name=name, version=version), self.assertRaises(ValueError):
+                probe.verify(item, "ce")
+
+    def test_reject_missing_or_exchanged_project_id_type(self):
+        for origin, wrong in (("ce", "uuid"), ("rust", "bigint")):
+            item = receipt(origin)
+            del item["postgres"]["project_id_type"]
+            with self.assertRaises(ValueError):
+                probe.verify(item, origin)
+            item["postgres"]["project_id_type"] = wrong
+            with self.assertRaises(ValueError):
+                probe.verify(item, origin)
+
+    def test_encoding_and_controlled_native_locale(self):
+        for origin in ("ce", "rust"):
+            item = receipt(origin)
+            item["postgres"]["encoding"] = "SQL_ASCII"
+            with self.assertRaises(ValueError):
+                probe.verify(item, origin)
+        for key in ("ctype", "collate"):
+            item = receipt("rust")
+            item["postgres"][key] = "en_US.UTF-8"
+            with self.assertRaises(ValueError):
+                probe.verify(item, "rust")
+        ce = receipt("ce")
+        ce["postgres"].update(collate="en_US.UTF-8", ctype="en_US.UTF-8")
+        probe.verify(ce, "ce")
 
     def test_short_wrong_or_oversized_ssh_identification(self):
         for payload in (b"", b"SSH-2.0-", b"HTTP/1.1 200 OK\r\n", b"SSH-2.0-" + b"a"*300 + b"\n"):
