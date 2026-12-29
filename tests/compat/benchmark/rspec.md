@@ -5,6 +5,9 @@ The collector resolves GitLab FOSS CE 19.6.2 QA declarations from commit
 in a new archive with no instance URL, credentials or application services.
 Example bodies never run. A dry run always contributes zero behavioral passes.
 
+The [frontend source inventory](jest_sources.md) accounts for the separate
+T01 Jest family and keeps native discovery marked as unavailable.
+
 ## Offline setup
 
 Use Python 3.12, Git with `--no-lazy-fetch`, Ruby 3.4.10 and Bundler 4.0.19.
