@@ -515,6 +515,69 @@ class ImportEvidence(unittest.TestCase):
 
 
 class ReviewSource(unittest.TestCase):
+    @patch("builtins.print")
+    def test_wait_for_author_source_ref_before_single_review_request(self, output):
+        from unittest.mock import Mock, call
+
+        scope = "/projects/12"
+        branch = scope + "/repository/branches/review-source"
+        path = scope + "/merge_requests"
+        first = "a" * 40
+        absent = AssertionError(("HEAD", branch, 404, 204))
+        correct = {"name": reviews.SOURCE, "commit": {"id": first}}
+        proposal = {"source_branch": reviews.SOURCE, "target_branch": "main"}
+        probe = call(branch, "HEAD", expected=204)
+        peer = Mock()
+
+        def wait_for(ready, description, timeout):
+            self.assertEqual(timeout, 30)
+            if not (ready() or ready()):
+                raise TimeoutError
+
+        def exercise(responses, payload=proposal, retained=False, head=first):
+            output.reset_mock()
+            peer.reset_mock()
+            peer.side_effect = responses
+            return reviews.create_review(peer, scope, head, payload, wait_for, retained=retained)
+
+        for role in ("local", "fork", "retained"):
+            payload = proposal | ({"target_project_id": 11} if role == "fork" else {})
+            post = call(path, "POST", payload, 201)
+            with self.subTest(role=role):
+                result = exercise([absent, None, correct, {"id": 2}], payload, role == "retained")
+                self.assertEqual(result, {"id": 2})
+                self.assertEqual(peer.call_args_list, [probe, probe, call(branch), post])
+                output.assert_not_called()
+                with self.assertRaises(AssertionError):
+                    exercise([None, correct, AssertionError(("POST", path, 422, 201))], payload, role == "retained")
+                self.assertEqual(peer.call_args_list, [probe, call(branch), post])
+                expected = {"stage": "ce.review_create", "role": role, "status": 422}
+                output.assert_called_once_with(json.dumps(expected), flush=True)
+
+        with self.assertRaises(TimeoutError):
+            exercise([absent, absent])
+        self.assertEqual(peer.call_args_list, [probe, probe])
+        for bad in (("HEAD", branch, 403, 204), ("HEAD", "other", 404, 204), ("GET", branch, 404, 204)):
+            with self.assertRaises(AssertionError):
+                exercise([AssertionError(bad)])
+            self.assertEqual(peer.call_args_list, [probe])
+        for bad in (correct | {"name": "other"}, correct | {"commit": {"id": ""}},
+                    correct | {"commit": {"id": "b" * 40}}):
+            with self.assertRaises(ValueError):
+                exercise([None, bad])
+            self.assertEqual(peer.call_args_list, [probe, call(branch)])
+        for bad in ("", "0" * 40):
+            with self.assertRaises(ValueError):
+                exercise([], head=bad)
+            peer.assert_not_called()
+        with self.assertRaises(ValueError):
+            exercise([], proposal | {"source_branch": "other"})
+        peer.assert_not_called()
+        for bad in ("private", 600, 99, True, 400.0):
+            with self.assertRaises(AssertionError):
+                exercise([None, correct, AssertionError(("POST", path, bad, 201))])
+            output.assert_not_called()
+
     def test_fork_is_created_once_and_must_match_the_private_parent_and_tip(self):
         target = {"id": 11, "default_branch": "main", "path_with_namespace": "root/source-second"}
         fork = {"id": 12, "default_branch": "main", "visibility": "private",
