@@ -76,6 +76,10 @@ def exercise(target, base, credentials, ssh, work, samples, memory):
         session.skip("perf.success", "No authenticated private fixture")
 
 
+def native_guard():
+    return lab.defer_interrupts(os.getenv("SWAP_LAB_JOURNAL"))
+
+
 def rust_run(target, root, env, fixtures, samples, admin=None, credentials=None, *, expiry=None, native_cluster=None):
     target["started"] = False
     try:
@@ -83,7 +87,7 @@ def rust_run(target, root, env, fixtures, samples, admin=None, credentials=None,
             repos = root / "repos"
             repos.mkdir(mode=0o700)
             created = repos.lstat()
-        with smoke.application(root, env, with_process=True) as (base, proc):
+        with smoke.application(root, env, with_process=True, guard=native_guard) as (base, proc):
             target["started"] = True
             startup = (root/"app.log").read_text()
             ssh = int(startup.split("SSH listening on 127.0.0.1:")[1].split()[0])
@@ -181,7 +185,7 @@ def run(ce, out, admin, samples, data):
         env = native_environment()
         try:
             env["HOME"] = str(native)
-            dsn = stack.enter_context(smoke.cluster(native, env))
+            dsn = stack.enter_context(smoke.cluster(native, env, guard=native_guard))
             env["DATABASE_URL"] = dsn
             native_cluster = runtime_probe.separate(env, runs["ce"], ce)
         except Exception as exc:

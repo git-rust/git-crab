@@ -4,6 +4,7 @@ import copy
 from email.message import Message
 import hashlib
 import json
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -475,6 +476,71 @@ class Regression(unittest.TestCase):
                  "mr.repeat": {"body": {"detailed_merge_status": "mergeable", "changes_count": "1",
                                         "user_notes_count": 1}}}
         self.assertEqual(compare._preparation({"cases": cases}), ["changes_count", "detailed_merge_status"])
+
+
+class NativeCancellation(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, SWAP_LAB_JOURNAL=str(self.root / "journal")))
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, bench.interrupt))
+        self.spawn = subprocess.Popen
+        self.children = []
+
+    def child(self, argv, **kwargs):
+        child = self.spawn([sys.executable, "-B", "-c", "import time; time.sleep(30)"], **kwargs)
+        self.addCleanup(self.reap, child)
+        self.children.append((argv[0], child))
+        return child
+
+    def launch(self, argv, **kwargs):
+        child = self.child(argv, **kwargs)
+        signal.raise_signal(signal.SIGTERM)
+        return child
+
+    @staticmethod
+    def reap(child):
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+
+    def check_reaped(self, executable):
+        self.assertEqual([name for name, _ in self.children], [executable])
+        self.assertIsNotNone(self.children[0][1].returncode)
+        self.assertIs(signal.getsignal(signal.SIGTERM), bench.interrupt)
+
+    def test_cancellation_between_starting_postgres_and_receiving_its_handle(self):
+        with (patch.object(bench.smoke, "run"), patch.object(subprocess, "Popen", side_effect=self.launch),
+              patch.object(bench.smoke, "wait_for") as ready, self.assertRaises(lab.Terminated)):
+            bench.run(None, self.root, None, 4, dict(runs={}))
+        ready.assert_not_called()
+        self.check_reaped("postgres")
+
+    def test_cancellation_between_starting_gitcrab_and_receiving_its_handle(self):
+        target = bench.record("seed")
+        with (patch.object(subprocess, "Popen", side_effect=self.launch),
+              patch.object(bench.smoke, "wait_for") as ready, self.assertRaises(lab.Terminated)):
+            bench.rust_run(target, self.root, {}, self.root, 4, admin="seed")
+        ready.assert_not_called()
+        self.assertIs(target["started"], False)
+        self.check_reaped(bench.smoke.BINARY)
+
+    def test_cancellation_during_readiness_and_again_during_stop(self):
+        def cancel(_, child, log):
+            send = child.send_signal
+
+            def again(sig):
+                signal.raise_signal(signal.SIGTERM)
+                send(sig)
+
+            self.addCleanup(setattr, child, "send_signal", send)
+            child.send_signal = again
+            self.assertIs(signal.getsignal(signal.SIGTERM), bench.interrupt)
+            signal.raise_signal(signal.SIGTERM)
+
+        with (patch.object(subprocess, "Popen", side_effect=self.child),
+              patch.object(bench.smoke, "wait_for", side_effect=cancel), self.assertRaises(lab.Terminated)):
+            bench.rust_run(bench.record("replay"), self.root, {}, self.root, 4, credentials={})
+        self.check_reaped(bench.smoke.BINARY)
 
 
 class NativeRepositories(unittest.TestCase):

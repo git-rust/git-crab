@@ -100,7 +100,8 @@ class TestWorkload(unittest.TestCase):
             dates[base].append(body["expires_at"])
             return 201, {}, {"token": body["name"]}
 
-        def application(root, env, with_process):
+        def application(root, env, with_process, *, guard):
+            self.assertIs(guard, bench.native_guard)
             (root / "app.log").write_text("SSH listening on 127.0.0.1:22\n")
             return nullcontext(("rust", Mock()))
 

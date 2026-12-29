@@ -119,7 +119,7 @@ class Terminated(KeyboardInterrupt):
 
 @contextlib.contextmanager
 def defer_interrupts(managed):
-    """Finish the bounded Docker operation before unwinding an owned lab."""
+    """Keep process acquisition and teardown paired across managed cancellation."""
     pending = []
     previous = {}
     try:
