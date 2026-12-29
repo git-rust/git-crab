@@ -455,3 +455,38 @@ fn merged_request_offers_a_cherry_pick_of_the_recorded_result_to_writers() {
         assert!(!widget(owner));
     });
 }
+
+fn get_error(base: &str, path: &str, auth: &NamedTempFile, expected: u16) -> Value {
+    let (status, body) =
+        super::request(base, path, &["-H", &format!("@{}", auth.path().display())]);
+    assert_eq!(status, expected);
+    serde_json::from_str(&body).expect("JSON API error")
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn invalid_commit_filters_report_parameter_errors() {
+    fixture(|base, scope, sha, owner, _| {
+        let path = format!("{scope}/repository/commits?ref_name=feature");
+        for (invalid, message) in [
+            ("since=invalid-date", "since is invalid"),
+            ("until=invalid-date", "until is invalid"),
+            ("order=created_at", "order does not have a valid value"),
+        ] {
+            assert_eq!(
+                get_error(base, &format!("{path}&{invalid}"), owner, 400),
+                json!({"error":message})
+            );
+            let commits = api(
+                base,
+                &format!("{path}&order=topo&since=2000-01-01T00:00:00Z"),
+                owner,
+                "GET",
+                None,
+                200,
+            );
+            assert_eq!(commits[0]["id"], sha);
+            assert_eq!(commits.as_array().map(Vec::len), Some(2));
+        }
+    });
+}
