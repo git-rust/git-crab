@@ -168,6 +168,7 @@ pub(super) struct Namespace {
     require_two_factor_authentication: bool,
     two_factor_grace_period: i32,
     lfs_enabled: bool,
+    pub(super) request_access_enabled: bool,
     allow_mfa_for_subgroups: bool,
     shared_runners_enabled: bool,
     allow_descendants_override_disabled_shared_runners: bool,
@@ -203,6 +204,7 @@ impl Namespace {
         if self.kind == "group" {
             value["avatar_url"] = Value::Null;
             value["created_at"] = json!(self.created_at);
+            value["request_access_enabled"] = json!(self.request_access_enabled);
             value["lfs_enabled"] = json!(self.lfs_enabled);
             value["archived"] = json!(self.archived);
             value["description"] = json!(self.description);
@@ -228,7 +230,7 @@ impl Namespace {
         value
     }
 }
-const SELECT:&str="SELECT n.id,n.path,n.name,n.full_path,n.kind,n.visibility,forge_group_archived(n.id) AS archived,n.created_at,n.parent_id,coalesce(a.access_level,0) AS access_level,n.project_creation_level,n.subgroup_creation_level,n.require_two_factor_authentication,n.two_factor_grace_period,n.lfs_enabled,n.allow_mfa_for_subgroups,
+const SELECT:&str="SELECT n.id,n.path,n.name,n.full_path,n.kind,n.visibility,forge_group_archived(n.id) AS archived,n.created_at,n.parent_id,coalesce(a.access_level,0) AS access_level,n.project_creation_level,n.subgroup_creation_level,n.require_two_factor_authentication,n.two_factor_grace_period,n.lfs_enabled,n.request_access_enabled,n.allow_mfa_for_subgroups,
     CASE WHEN n.kind='user' THEN (SELECT u.api_id FROM accounts u WHERE u.username=n.personal_owner) END AS personal_owner_id,
     n.shared_runners_enabled,n.allow_descendants_override_disabled_shared_runners,
     n.description,n.deletion_marked_at,forge_group_pending_deletion(n.id) AS pending_deletion,
@@ -658,6 +660,8 @@ struct NewGroup {
     two_factor_grace_period: Option<i32>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     lfs_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    request_access_enabled: Option<bool>,
     avatar: Option<String>,
     description: Option<String>,
     name: String,
@@ -682,6 +686,8 @@ struct EditGroup {
     two_factor_grace_period: Option<i32>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     lfs_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    request_access_enabled: Option<bool>,
     #[serde(flatten)]
     levels: CreationLevels,
 }
@@ -828,8 +834,8 @@ async fn create(
     };
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO namespaces(kind,path,name,parent_id,project_creation_level,subgroup_creation_level,visibility,setup_for_company,jobs_to_be_done,require_two_factor_authentication,two_factor_grace_period,description,lfs_enabled,
-            shared_runners_enabled,allow_descendants_override_disabled_shared_runners)
-         VALUES('group',$1,$2,$3,coalesce($4,'developer'),coalesce($5,'maintainer'),$6,$7,$8,$9,coalesce($10,48),$11,coalesce($12,true),$13,$14) RETURNING id",
+            shared_runners_enabled,allow_descendants_override_disabled_shared_runners,request_access_enabled)
+         VALUES('group',$1,$2,$3,coalesce($4,'developer'),coalesce($5,'maintainer'),$6,$7,$8,$9,coalesce($10,48),$11,coalesce($12,true),$13,$14,coalesce($15,true)) RETURNING id",
     )
     .bind(input.path)
     .bind(input.name)
@@ -839,7 +845,7 @@ async fn create(
     .bind(visibility).bind(input.setup_for_company).bind(input.jobs_to_be_done)
     .bind(input.require_two_factor_authentication).bind(input.two_factor_grace_period)
     .bind(input.description).bind(input.lfs_enabled)
-    .bind(runners_enabled).bind(allow_override)
+    .bind(runners_enabled).bind(allow_override).bind(input.request_access_enabled)
     .fetch_one(&mut *tx)
     .await
     .map_err(route_error)?;
@@ -883,7 +889,7 @@ async fn edit(
     if let Some(setting) = input.shared_runners_setting {
         shared_runners::edit(&mut tx, &group, setting).await?;
     }
-    sqlx::query("UPDATE namespaces SET name=coalesce($2,name),project_creation_level=coalesce($3,project_creation_level),subgroup_creation_level=coalesce($4,subgroup_creation_level),require_two_factor_authentication=coalesce($5,require_two_factor_authentication),two_factor_grace_period=coalesce($6,two_factor_grace_period),description=coalesce($7,description),visibility=coalesce($8,visibility),lfs_enabled=coalesce($9,lfs_enabled) WHERE id=$1")
+    sqlx::query("UPDATE namespaces SET name=coalesce($2,name),project_creation_level=coalesce($3,project_creation_level),subgroup_creation_level=coalesce($4,subgroup_creation_level),require_two_factor_authentication=coalesce($5,require_two_factor_authentication),two_factor_grace_period=coalesce($6,two_factor_grace_period),description=coalesce($7,description),visibility=coalesce($8,visibility),lfs_enabled=coalesce($9,lfs_enabled),request_access_enabled=coalesce($10,request_access_enabled) WHERE id=$1")
         .bind(group.id)
         .bind(input.name)
         .bind(input.levels.project_creation_level)
@@ -893,6 +899,7 @@ async fn edit(
         .bind(input.description)
         .bind(input.visibility)
         .bind(input.lfs_enabled)
+        .bind(input.request_access_enabled)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;

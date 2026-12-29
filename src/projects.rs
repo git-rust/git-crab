@@ -69,6 +69,7 @@ pub async fn create(
         lfs_enabled: None,
         shared_runners_enabled: None,
         remove_source_branch_after_merge: false,
+        request_access_enabled: true,
         packages_enabled: true,
         package_registry_level: Default::default(),
         build_timeout: None,
@@ -115,6 +116,7 @@ pub struct Creation {
     pub lfs_enabled: Option<bool>,
     pub shared_runners_enabled: Option<bool>,
     pub remove_source_branch_after_merge: bool,
+    pub request_access_enabled: bool,
     pub packages_enabled: bool,
     pub package_registry_level: crate::package_policy::Level,
     pub pipeline_variable_role: crate::ci::OverrideRole,
@@ -150,6 +152,7 @@ struct Reservation {
     lfs_enabled: Option<bool>,
     shared_runners_enabled: bool,
     remove_source_branch_after_merge: bool,
+    request_access_enabled: bool,
     packages_enabled: bool,
     package_registry_level: crate::package_policy::Level,
     pipeline_variable_role: crate::ci::OverrideRole,
@@ -277,8 +280,8 @@ pub async fn create_for(app: &App, actor: &str, settings: &Creation) -> WebResul
         .ci_visibility
         .map(|settings| settings.builds_access_level);
     let inserted = sqlx::query(
-        "INSERT INTO projects(id,owner,name,display_name,description,default_branch,seed_readme,require_resolved_discussions,squash_option,merge_method,visibility,topics,pipeline_variable_role,packages_enabled,package_registry_level,wiki_access_level,build_timeout,ci_separated_caches,public_jobs,builds_access_level,merge_requests_access_level,snippets_access_level,repository_access_level,releases_access_level,container_registry_access_level,ci_forward_deployment_enabled,ci_forward_deployment_rollback_allowed,pages_access_level,issues_access_level,lfs_enabled,shared_runners_enabled,remove_source_branch_after_merge)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32) ON CONFLICT (owner,name) DO NOTHING",
+        "INSERT INTO projects(id,owner,name,display_name,description,default_branch,seed_readme,require_resolved_discussions,squash_option,merge_method,visibility,topics,pipeline_variable_role,packages_enabled,package_registry_level,wiki_access_level,build_timeout,ci_separated_caches,public_jobs,builds_access_level,merge_requests_access_level,snippets_access_level,repository_access_level,releases_access_level,container_registry_access_level,ci_forward_deployment_enabled,ci_forward_deployment_rollback_allowed,pages_access_level,issues_access_level,lfs_enabled,shared_runners_enabled,remove_source_branch_after_merge,request_access_enabled)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33) ON CONFLICT (owner,name) DO NOTHING",
     )
     .bind(Uuid::new_v4())
     .bind(&owner)
@@ -309,13 +312,14 @@ pub async fn create_for(app: &App, actor: &str, settings: &Creation) -> WebResul
     .bind(settings.lfs_enabled)
     .bind(shared_runners_enabled)
     .bind(settings.remove_source_branch_after_merge)
+    .bind(settings.request_access_enabled)
     .execute(&mut *reserve)
     .await
     .map_err(crate::v4::groups::route_error)?
     .rows_affected();
     reserve.commit().await.map_err(internal)?;
     let mut tx = app.db.begin().await.map_err(internal)?;
-    let row:Reservation=sqlx::query_as("SELECT id,ready,(import_digest IS NOT NULL OR EXISTS(SELECT FROM project_forks WHERE project_id=projects.id)) AS importing,coalesce(display_name,name) AS display_name,description,default_branch,seed_readme,require_resolved_discussions,squash_option,merge_method,topics,pipeline_variable_role,packages_enabled,package_registry_level,lfs_enabled,shared_runners_enabled,remove_source_branch_after_merge,issues_access_level,wiki_access_level AS wiki_level,pages_access_level AS pages_level,snippets_access_level AS snippets_level,visibility=forge_project_visibility_for(owner,$3) AS visibility_matches,build_timeout,ci_separated_caches,public_jobs,builds_access_level,merge_requests_access_level,repository_access_level,releases_access_level,container_registry_access_level,ci_forward_deployment_enabled,ci_forward_deployment_rollback_allowed
+    let row:Reservation=sqlx::query_as("SELECT id,ready,(import_digest IS NOT NULL OR EXISTS(SELECT FROM project_forks WHERE project_id=projects.id)) AS importing,coalesce(display_name,name) AS display_name,description,default_branch,seed_readme,require_resolved_discussions,squash_option,merge_method,topics,pipeline_variable_role,packages_enabled,package_registry_level,lfs_enabled,shared_runners_enabled,remove_source_branch_after_merge,request_access_enabled,issues_access_level,wiki_access_level AS wiki_level,pages_access_level AS pages_level,snippets_access_level AS snippets_level,visibility=forge_project_visibility_for(owner,$3) AS visibility_matches,build_timeout,ci_separated_caches,public_jobs,builds_access_level,merge_requests_access_level,repository_access_level,releases_access_level,container_registry_access_level,ci_forward_deployment_enabled,ci_forward_deployment_rollback_allowed
         FROM projects WHERE owner=$1 AND name=$2 FOR UPDATE").bind(&owner).bind(&settings.path).bind(&settings.visibility)
         .fetch_one(&mut *tx).await.map_err(internal)?;
     if row.ready {
@@ -342,6 +346,7 @@ pub async fn create_for(app: &App, actor: &str, settings: &Creation) -> WebResul
         || row.lfs_enabled != settings.lfs_enabled
         || row.shared_runners_enabled != shared_runners_enabled
         || row.remove_source_branch_after_merge != settings.remove_source_branch_after_merge
+        || row.request_access_enabled != settings.request_access_enabled
         || row.packages_enabled != settings.packages_enabled
         || row.package_registry_level != settings.package_registry_level
         || row.pipeline_variable_role != settings.pipeline_variable_role

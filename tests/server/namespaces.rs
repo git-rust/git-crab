@@ -397,6 +397,7 @@ fn access_request_queues_resolve_an_authorized_source() {
         for scope in [format!("groups/{source}"), format!("projects/{project}")] {
             let route = format!("/api/v4/{scope}/access_requests");
             api(base, &route, other, "GET", None, 404);
+            api(base, &route, other, "POST", None, 404);
             for _ in 0..2 {
                 assert_eq!(api(base, &route, owner, "GET", None, 200), json!([]));
             }
@@ -695,5 +696,153 @@ fn new_group_creation_levels_persist_defaults_and_explicit_restrictions() {
             assert_eq!(detail["project_creation_level"], projects);
             assert_eq!(detail["subgroup_creation_level"], subgroups);
         }
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn access_requests_survive_restart_and_require_an_authorized_decision() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let first = auth_for(&pg, "first");
+    let second = auth_for(&pg, "second");
+    let (app, base) = serve(pg.forge(), dir.path());
+    let resources = ["groups", "projects"].map(|kind| {
+        let collection = format!("/api/v4/{kind}");
+        let name = format!("public-{kind}");
+        let created = api(
+            &base,
+            &collection,
+            &owner,
+            "POST",
+            Some(json!({"name":name,"path":name,"visibility":"public"})),
+            201,
+        );
+        let path = format!("{collection}/{}", created["id"]);
+        let visible = api(&base, &path, &first, "GET", None, 200);
+        assert_eq!(visible["visibility"], "public");
+        assert_eq!(visible["request_access_enabled"], true);
+        let route = format!("{path}/access_requests");
+        assert_eq!(api(&base, &route, &owner, "GET", None, 200), json!([]));
+        api(&base, &route, &owner, "POST", None, 403);
+        api(&base, &route, &first, "GET", None, 403);
+        let pending = [&first, &second].map(|user| {
+            let uid = api(&base, "/api/v4/user", user, "GET", None, 200)["id"].clone();
+            let request = api(&base, &route, user, "POST", None, 201);
+            assert_eq!(request["id"], uid);
+            assert!(request["requested_at"].is_string());
+            api(&base, &route, user, "POST", None, 409);
+            api(
+                &base,
+                &format!("{path}/members/{uid}"),
+                &owner,
+                "GET",
+                None,
+                404,
+            );
+            request
+        });
+        assert_eq!(api(&base, &route, &owner, "GET", None, 200), json!(pending));
+        assert_eq!(
+            api(
+                &base,
+                &format!("{route}?page=2&per_page=1"),
+                &owner,
+                "GET",
+                None,
+                200
+            ),
+            json!([pending[1]])
+        );
+        (path, pending)
+    });
+    drop(app);
+    let (_app, base) = serve(pg.forge(), dir.path());
+    for (path, pending) in resources {
+        let route = format!("{path}/access_requests");
+        let read = || api(&base, &route, &owner, "GET", None, 200);
+        let rows = read();
+        assert_eq!(rows.as_array().map(Vec::len), Some(2));
+        for (i, row) in pending.iter().enumerate() {
+            for field in ["id", "username", "requested_at"] {
+                assert_eq!(rows[i][field], row[field]);
+            }
+        }
+        api(&base, &route, &first, "GET", None, 403);
+        let id = &pending[0]["id"];
+        let peer = &pending[1]["id"];
+        let approve = format!("{route}/{id}/approve");
+        let decline = format!("{route}/{peer}");
+        api(&base, &approve, &first, "PUT", None, 403);
+        api(&base, &decline, &first, "DELETE", None, 403);
+        api(
+            &base,
+            &approve,
+            &owner,
+            "PUT",
+            Some(json!({"access_level":99})),
+            400,
+        );
+        assert_eq!(read(), rows);
+        let approved = api(
+            &base,
+            &approve,
+            &owner,
+            "PUT",
+            Some(json!({"access_level":20})),
+            200,
+        );
+        assert_eq!(approved["id"], *id);
+        assert_eq!(approved["access_level"], 20);
+        assert_eq!(
+            api(
+                &base,
+                &format!("{path}/members/{id}"),
+                &owner,
+                "GET",
+                None,
+                200
+            )["access_level"],
+            20
+        );
+        api(&base, &approve, &owner, "PUT", None, 404);
+        api(&base, &route, &first, "POST", None, 403);
+        assert_eq!(read(), json!([rows[1]]));
+        api(&base, &decline, &owner, "DELETE", None, 204);
+        api(
+            &base,
+            &format!("{path}/members/{peer}"),
+            &owner,
+            "GET",
+            None,
+            404,
+        );
+        assert_eq!(read(), json!([]));
+        let toggle = |enabled| {
+            api(
+                &base,
+                &path,
+                &owner,
+                "PUT",
+                Some(json!({"request_access_enabled":enabled})),
+                200,
+            )
+        };
+        assert_eq!(toggle(false)["request_access_enabled"], false);
+        api(&base, &route, &second, "POST", None, 403);
+        assert_eq!(read(), json!([]));
+        assert_eq!(toggle(true)["request_access_enabled"], true);
+        api(&base, &route, &second, "POST", None, 201);
+        let granted = api(
+            &base,
+            &format!("{decline}/approve"),
+            &owner,
+            "PUT",
+            None,
+            200,
+        );
+        assert_eq!(granted["access_level"], 30);
+        assert_eq!(read(), json!([]));
     }
 }
