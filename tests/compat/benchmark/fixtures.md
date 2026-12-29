@@ -660,3 +660,48 @@ Git home. Redirects are disabled and only the network commands receive
 process-local HTTP credentials. The report retains the four observations per phase without
 URLs, credentials, command output or Git object IDs. These controls do
 not exercise protected writes or establish paired CE compatibility.
+
+## Compare fast-forwards before and after a grant changes
+
+Use `--protected-cycle` for format 11. Run the two commands in the
+[REST branch diagnostic](#verify-rest-branch-changes-under-overlapping-grants)
+with this flag in place of `--branch-cycle`, using a fresh private output.
+Retain the binary and report digests independently. Run the offline
+controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_fixtures_protected --timeout 120`.
+
+The test keeps the ten membership transitions and REST checks from
+format 9. On each installation the owner creates two temporary branches
+at the original `point-000` commit. The owner protects only `f04-guard`,
+requiring Maintainer for writes and merges with force pushes disabled.
+The other branch, `f04-control`, stays unprotected. Both branches persist
+through promotion, loss of a direct grant, revocation and cascading removal.
+
+At each phase the outsider reads both branches and attempts a single
+fast-forward on each. Each candidate is a new child of the last observed
+tip. A denied commit cannot enter the next update's history. Compare the
+branch API's `can_push` with the Git result and the independently observed
+change to the ref.
+
+| Effective access | `control_push` | `protected_push` | Expected effect |
+| --- | --- | --- | --- |
+| No grant | hidden | hidden | Neither moves |
+| Reporter | forbidden | forbidden | Neither moves |
+| Developer | forward | protected | Only the control moves |
+| Maintainer | forward | forward | Both move |
+
+A protected rejection requires the exact target in Git's porcelain
+response and the branch policy reason from the server. An unrelated hook
+failure, an up-to-date result or a transport error blocks the run. The
+owner verifies the full branch set and exact tips in both repositories
+with `git ls-remote` and reads the affected private branch via REST after
+each push. A denial with a changed ref or a reported success without the
+intended update is a difference. The report retains the two read statuses,
+permissions, outcomes and movement flags for each phase.
+
+The owner checks the rule again, removes it and both temporary branches,
+and verifies the original private and fork heads. The test never writes to
+`main`, changes its protection, requests a forced update or pushes to the
+fork. The separate [format 10](#push-temporary-branches-under-overlapping-grants)
+tests branch creation in both repositories. These local runs do not
+establish paired CE behavior.

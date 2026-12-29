@@ -154,7 +154,7 @@ def cycle_differences(cycle):
 
 
 def report(graph, access, binary_sha256, cycle=None, share=None, expiry=None, bot=None, group_share=None,
-           service=None, overlap=None, *, branch=False, push=False):
+           service=None, overlap=None, *, branch=False, push=False, protected=False):
     differences = fixtures.access_differences(graph, access)
     record = dict(format_version=1, paired=False, behavioral_passes=0, engine="gitcrab", instances=2,
                   binary_sha256=binary_sha256, profile=graph["profile"], seed=graph["seed"], shard=graph["shard"],
@@ -182,12 +182,14 @@ def report(graph, access, binary_sha256, cycle=None, share=None, expiry=None, bo
         ledger.require(all(item is None for item in (cycle, share, expiry, bot, group_share)), "choose one access cycle")
         differences.extend(fixtures_service.differences(service))
         record.update(format_version=7, service_cycle=service)
-    ledger.require(not (branch or push) or overlap is not None, "missing branch cycle")
+    ledger.require(sum((branch, push, protected)) <= 1, "choose one branch cycle")
+    ledger.require(not (branch or push or protected) or overlap is not None, "missing branch cycle")
     if overlap is not None:
         ledger.require(all(item is None for item in (cycle, share, expiry, bot, group_share, service)),
                        "choose one access cycle")
-        differences.extend(fixtures_overlap.differences(overlap, writes=branch, push=push))
-        record.update(format_version=10 if push else 9 if branch else 8, overlap_cycle=overlap)
+        differences.extend(fixtures_overlap.differences(overlap, writes=branch, push=push, protected=protected))
+        version = 10 if push else 9 if branch else 8
+        record.update(format_version=11 if protected else version, overlap_cycle=overlap)
     return dict(record, differences=differences, outcome="difference" if differences else "local_match")
 
 
@@ -227,11 +229,12 @@ def verify(args):
     overlap = None
     branch = getattr(args, "branch_cycle", False)
     push = getattr(args, "push_cycle", False)
-    if getattr(args, "overlap_cycle", False) or branch or push:
+    protected = getattr(args, "protected_cycle", False)
+    if getattr(args, "overlap_cycle", False) or branch or push or protected:
         overlap = record["overlap_cycle"]
         ledger.require(isinstance(overlap, dict), "missing overlap cycle")
     expected = report(graph, record["access"], args.binary_sha256, cycle, share, expiry, bot, group_share,
-                      service, overlap, branch=branch, push=push)
+                      service, overlap, branch=branch, push=push, protected=protected)
     if not expected["differences"]:
         ledger.hexadecimal(record["observed_sha256"])
         ledger.hexadecimal(record["repository_sha256"])
@@ -270,9 +273,11 @@ def run(args):
         options["after_access"] = lambda pair: fixtures_service.cycle(pair, service)
     branch = getattr(args, "branch_cycle", False)
     push = getattr(args, "push_cycle", False)
-    overlap = {} if getattr(args, "overlap_cycle", False) or branch or push else None
+    protected = getattr(args, "protected_cycle", False)
+    overlap = {} if getattr(args, "overlap_cycle", False) or branch or push or protected else None
     if overlap is not None:
-        options["after_access"] = lambda pair: fixtures_overlap.cycle(pair, overlap, writes=branch, push=push)
+        options["after_access"] = lambda pair: fixtures_overlap.cycle(
+            pair, overlap, writes=branch, push=push, protected=protected)
     try:
         with installation(binary) as left, installation(binary) as right:
             result = fixtures.provision(left, right, seed=args.seed, profile=args.profile, shard=args.shard, **options)
@@ -280,10 +285,10 @@ def run(args):
         if not options:
             raise
         return report(error.graph, error.access, args.binary_sha256, cycle, share, expiry, bot, group_share,
-                      service, overlap, branch=branch, push=push)
+                      service, overlap, branch=branch, push=push, protected=protected)
     graph = result["graph"]
     record = report(graph, result["access"], args.binary_sha256, cycle, share, expiry, bot, group_share,
-                    service, overlap, branch=branch, push=push)
+                    service, overlap, branch=branch, push=push, protected=protected)
     if not record["differences"]:
         record.update(success(graph, result))
     return record
@@ -301,6 +306,7 @@ def main():
     cycle.add_argument("--group-share-cycle", action="store_true", help="check access via a group invitation")
     cycle.add_argument("--share-cycle", action="store_true", help="check a shared project, blocking and revocation")
     cycle.add_argument("--overlap-cycle", action="store_true", help="compare overlapping direct and inherited roles")
+    cycle.add_argument("--protected-cycle", action="store_true", help="compare protected and ordinary fast-forwards")
     cycle.add_argument("--push-cycle", action="store_true", help="include Git pushes to private and fork refs")
     cycle.add_argument("--branch-cycle", action="store_true", help="exercise REST branch writes under overlapping roles")
     cycle.add_argument("--service-cycle", action="store_true", help="check instance service accounts")
@@ -331,7 +337,7 @@ def main():
         print(f"GitCrab-only fixture blocked ({error})", file=sys.stderr)
         verifying = (args.verify or args.admin_cycle or args.share_cycle or args.expiry_cycle or args.bot_cycle
                      or args.group_share_cycle or args.service_cycle or args.overlap_cycle or args.branch_cycle
-                     or args.push_cycle)
+                     or args.push_cycle or args.protected_cycle)
         return 2 if verifying else 1
     except (Exception, KeyboardInterrupt) as error:
         print(f"GitCrab-only lab blocked ({type(error).__name__})", file=sys.stderr)
