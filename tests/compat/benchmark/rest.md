@@ -730,6 +730,40 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Repository writes, submodules and changelogs (W03)
+
+Use `--commit-actions` with `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_commit_actions --timeout 90`
+for the offline controls. This plan has 45 role cases for nine routes.
+Create a private group and a project with builds disabled. Test the owner,
+Maintainer, Reporter, outsider and anonymous user separately. Seed the
+branches with Git in the disposable workspace. The submodule fixture uses
+a Git tree entry of mode `160000` and two known local commit IDs. It never
+initializes or fetches a submodule.
+
+Create a UTF-8 path containing a space and a plus sign. Update it with
+binary content and the executable bit, then delete it. Exercise stale
+file revisions and verify both historical commits after deletion. Check
+that a failing third action in a batch leaves the branch untouched. Send
+a valid batch, a separate move and mode change, and a submodule update.
+The pinned CE commits route advertises `200` in its description. Its
+request spec expects `201` for creation, which this plan checks.
+
+Run successful, empty and conflicting cherry-pick and revert previews.
+Submit actual writes independently and check for the resulting commits.
+A missing commit remains a discrepancy when a later GET of the original
+branch returns `200`. Exercise a changelog with and without a matching
+trailer. Publish an explicit version twice. Check the original head, file
+bytes and number of release headers after retry. The pinned CE committer
+skips a release whose header already exists.
+
+Compare public branches and tags over Git HTTP, ordered parents, complete
+tree IDs, authors, messages and the commit detail response. Validate file
+metadata and bytes or the gitlink through the alternate endpoint. Repeat
+36 GET requests after restart, following the first 88 requests. Readbacks
+stay attached to the original write cases. Keep projections and counts in
+the capture. The CE, Workhorse and transfer runs are still outstanding.
+
 ## Merge previews, rebase and detached pipelines (W05)
 
 Use `--merge-actions` with `rest_local.py` and `rest_tag_bindings.py`.
