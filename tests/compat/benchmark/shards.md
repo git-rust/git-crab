@@ -201,3 +201,67 @@ For full HTTP contract profiles, [retain the collected report](retention.md#reta
 using both saved pins. Keep the original spool intact alongside the separate
 retention directory. A verified collection can still produce exit 1 when
 the retained comparison contains differences.
+
+## Rehearse a full schedule with local workers
+
+Use [shard_owned.py](shard_owned.py) with the same four private inputs,
+concurrency and independent full schedule pin as the collector. Python
+3.11+ on Linux and a private filesystem with hard links are required.
+Choose a new directory outside the checkout and inventory for every run.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+python3 -B scripts/compat.py run compat.benchmark.test_shard_owned --timeout 120
+python3 -B "$b/shard_owned.py" --run "$RUN" --scope "$SCOPE" \
+  --profile "$PROFILE" --bindings "$BINDINGS" --parallel 3 \
+  --schedule-sha256 "$FULL_SHA256" --out "$NEW_PRIVATE_DIR"
+```
+
+This offline controller launches one fixed Python child per ticketed
+case. It passes JSON through standard input and drops the host environment.
+It accepts no commands, hooks, URLs or service credentials. Each worker
+records every step on both sides of each scheduled leg and attempt as
+`blocked` with stage `offline_rehearsal`. The rehearsal refuses capacity
+jobs. The local limits are 4,096 cases, 4,096 observations per case,
+100,000 observations overall and one day of planned wave deadlines.
+
+The controller verifies the ticket before launch. A worker must exit
+successfully before the controller links its output into
+`collection/incoming/`. Each observation carries a fresh ownership digest.
+A prior delivery from an identical schedule fails this check. The collector
+validates each slot and the controller checks each accepted file digest
+against its own completed children. The controller reopens the sealed
+collection with the verifier above before issuing its final receipt.
+
+A trusted supervisor can additionally bind the exercise to an F03 pair
+through the [in-process interface](fixtures.md#supervisor-contract).
+Keep the ordered pair of `Origin` objects in the parent. Pin
+`shard_owned.lease_digest(full_sha256, (reference, candidate))` during
+allocation and store it independently. Pass that pin and the same two
+objects to `shard_owned.exercise(out, run, scope, profile, bindings,
+parallel=3, trusted=full_sha256, origins=(reference, candidate),
+lease_sha256=pin)` on the main thread. The callbacks must recheck the
+supervisor's actual resources with bounded local operations. The
+controller rechecks both leases before dispatch, while polling, at
+acceptance, during sealing and after verification. Credentials and
+resource addresses stay out of worker requests and receipts.
+The offline CLI has no live lease. The tests simulate the supervisor
+and replace a real directory between waves.
+
+* Exit 0 requires a verified collection. Save the printed `owner_receipt`
+  separately as the SHA-256 of `owner.json`, along with the status and
+  ledger pins for `collection/`. Inspect the per-worker slot counts and
+  exit codes. A complete rehearsal grants zero behavioral passes.
+* Exit 2 indicates a rejected input, timeout or failed observation.
+  SIGINT and SIGTERM during collection request exit 130. The controller
+  terminates its own outstanding children, gives them one shared second
+  to stop, then kills and reaps any unresponsive workers. Service cleanup
+  stays with the F03 supervisor.
+* Inspect `workers/` for partial writes and `collection/status.json` for
+  accepted digests and unaccepted cases. Keep failed attempts. A complete
+  collector status alone cannot confirm a successful owned exercise.
+
+This exercises process ownership, deadlines and private handoff. Live
+paired drivers, a protected release trigger, dedicated performance hosts
+and verification against the real artifact store remain separate work.

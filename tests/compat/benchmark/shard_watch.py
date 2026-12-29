@@ -47,7 +47,7 @@ def barrier(folder, issued, accepted, checked):
                 checked[path] = stamp
 
 
-def receive(folder, plan, wave, status, end, *, run, cases):
+def receive(folder, plan, wave, status, end, *, run, cases, controller=None):
     jobs = {publication.alias(job["case_id"]) + ".json": job for job in wave}
     status["pending"] = sorted(path[:-5] for path in jobs)
     accepted = status["deliveries"]
@@ -61,6 +61,8 @@ def receive(folder, plan, wave, status, end, *, run, cases):
             ticket(status["schedule_sha256"], status["wave"], wave))
     while jobs:
         ledger.require(folder.is_dir() and not folder.is_symlink(), "changed incoming directory")
+        if controller is not None:
+            controller.poll(folder, status["wave"], wave, expires)
         names = {path.name for path in folder.iterdir()}
         ledger.require(accepted.keys() <= names <= accepted.keys() | jobs.keys(), "missing or unrequested file")
         for name in sorted(names & jobs.keys(), key=lambda entry: (expires[entry], entry)):
@@ -77,6 +79,8 @@ def receive(folder, plan, wave, status, end, *, run, cases):
             profile = [cases[job["case_id"]]]
             ledger.validate_payloads(profile, ingest.collect(run, profile, [item["batch"]]))
             digest = ledger.digest(raw)
+            if controller is not None:
+                controller.accept(name, digest)
             if now() >= expires[name]:
                 raise TimeoutError
             accepted[name] = digest
@@ -185,7 +189,7 @@ def diagnostics(plan, bindings, missing):
     return result
 
 
-def collect(out, run, scope, profile, bindings, *, parallel, trusted):
+def collect(out, run, scope, profile, bindings, *, parallel, trusted, controller=None):
     plan = schedule(out, run, scope, profile, bindings, parallel, trusted)
     cases = {case["case_id"]: case for case in profile}
     out.mkdir(mode=0o700)
@@ -197,12 +201,16 @@ def collect(out, run, scope, profile, bindings, *, parallel, trusted):
         issued, checked = {}, {}
         end = now() + plan["deadline_s"] * SECOND
         for index, wave in enumerate(plan["waves"], 1):
+            if controller is not None:
+                controller.guard()
             status["wave"] = index
-            receive(folder, plan, wave, status, end, run=run, cases=cases)
+            receive(folder, plan, wave, status, end, run=run, cases=cases, controller=controller)
             issued[f"wave-{index}.json"] = ledger.digest(ledger.encode(ticket(trusted, index, wave)))
             barrier(folder, issued, status["deliveries"], checked)
             if now() >= end:
                 raise TimeoutError
+        if controller is not None:
+            controller.guard()
         tickets(out, plan, trusted)
         missing, batches, hashes = deliveries(folder, plan, trusted)
         ledger.require(not missing and hashes == status["deliveries"], "changed delivery")
@@ -213,6 +221,8 @@ def collect(out, run, scope, profile, bindings, *, parallel, trusted):
             confirm_ledger(directory, receipt, run, scope, profile, batches)
             confirm_spool(out, issued, hashes, issued.keys() | {"incoming", stage.name})
             ledger.require(not stage.is_symlink(), "indirect staging directory")
+            if controller is not None:
+                controller.guard()
             directory.rename(out / "ledger")
         status.update(state="collected", receipt=receipt)
     except TimeoutError:
