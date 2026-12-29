@@ -15,6 +15,7 @@ import clients
 import ledger
 import pipelines_local as lab
 import rename as p
+import rename_access
 import rename_clients as transport
 import rename_data as c
 import rest
@@ -138,6 +139,12 @@ def summarize(output):
     return summary
 
 
+def verify_stage(journey, output, prefix, index):
+    journey.verify(prefix, index)
+    if output["git_access"]:
+        rename_access.observe(journey, output["control"] == "wrong-git-actor")
+
+
 def run(output, binary):
     env = {k: os.environ[k] for k in ("PATH", "PGSHAREDIR", "LD_LIBRARY_PATH") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
@@ -185,11 +192,11 @@ def run(output, binary):
                         )
                         output["steps"] = journey.rows
                         journey.seed()
-                        journey.verify("before", 0)
+                        verify_stage(journey, output, "before", 0)
                         if not handoff(journey, output):
                             output["summary"] = summarize(output)
                             return
-                        journey.verify("moved", 1)
+                        verify_stage(journey, output, "moved", 1)
                         journey.rename()
                     else:
                         ledger.require(
@@ -199,8 +206,14 @@ def run(output, binary):
                             "wrong restart",
                         )
                         journey.client = transport.Client(origin, tokens, root)
-                    journey.verify(stage + ".verify", 2)
+                    verify_stage(journey, output, stage + ".verify", 2)
                 ledger.require(child.poll() is not None, "child alive")
+    if output["git_access"]:
+        output["stage"] = "git_access_check"
+        fault = output["control"] == "wrong-git-actor"
+        rename_access.check(output["steps"], fault)
+        if fault:
+            output["git_access_control_matched"] = True
     if output["with_lfs"]:
         output["stage"] = "lfs_check"
         detected = lfs_control(output["steps"])
@@ -230,11 +243,14 @@ def main():
     parser.add_argument(
         "--lfs", action="store_true", help="fetch the source and fork objects with Git LFS"
     )
+    parser.add_argument("--git-access", action="store_true", help="read each Git alias with the inherited roles")
     parser.add_argument("--disconnect-transfer", action="store_true", help="close the socket before reading status")
-    parser.add_argument("--fault", choices=("none", "wrong-fork-lfs", "wrong-transfer-readback"), default="none")
+    parser.add_argument("--fault", choices=("none", "wrong-fork-lfs", "wrong-transfer-readback", "wrong-git-actor"), default="none")
     args = parser.parse_args()
     if args.fault == "wrong-transfer-readback" and not args.disconnect_transfer:
         parser.error("--fault wrong-transfer-readback requires --disconnect-transfer")
+    if args.fault == "wrong-git-actor" and not args.git_access:
+        parser.error("--fault wrong-git-actor requires --git-access")
     if args.fault == "wrong-fork-lfs" and not args.lfs:
         parser.error("--fault wrong-fork-lfs requires --lfs")
     if (
@@ -255,6 +271,7 @@ def main():
         behavioral_passes=0,
         component_votes=0,
         with_lfs=args.lfs,
+        git_access=args.git_access,
         disconnect_transfer=args.disconnect_transfer,
         control=args.fault,
         blocked_legs=list(ledger.LEGS),
@@ -278,12 +295,14 @@ def main():
             driver_dirty=bool(dirty),
         )
         output.update(register(args.ce_source, args.scope))
-        if args.lfs:
+        if args.lfs or args.git_access:
             matrix = clients.compile_matrix(args.ce_source)
-            for name, version in matrix["clients"]["git.lfs"]["tools"].items():
+            for name, version in matrix["clients"]["git.lfs" if args.lfs else "git.http"]["tools"].items():
                 tool = matrix["tools"][name]
-                ledger.require(tool and tool["version"] == version, "unapproved Git LFS client")
-            output.update(client=matrix["tools"]["git"], lfs_client=matrix["tools"]["git-lfs"])
+                ledger.require(tool and tool["version"] == version, "unapproved Git client")
+            output["client"] = matrix["tools"]["git"]
+            if args.lfs:
+                output["lfs_client"] = matrix["tools"]["git-lfs"]
         run(output, binary)
     except Exception as exc:
         output["fault"] = type(exc).__name__
