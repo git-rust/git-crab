@@ -855,3 +855,30 @@ fields directly under `time_stats`. They do not enforce a JSON Schema
 `properties` constraint there. Check the exact projected fields against
 the pinned entity and formatter. Retain the difference between projected
 shape and value. The local run gives no CE or exchange credit.
+
+## Deployment records and freeze periods
+
+Use `--deployment-windows` with the local runner and both binding commands.
+The disposable private project starts with a README and no automatic
+deployment. The driver reads the real main commit on each boot. It posts
+deployment metadata to the API. It never schedules a deployment.
+
+A maintainer registers a running deployment, the owner completes it and
+retries creation with the same revision and status. Check that the retry
+returns the original deployment, that running and current deployments
+cannot be removed, and that superseding one allows removal. Exercise a
+failed deployment in another environment. Check numeric IDs separately
+from IIDs, the creator, null job, branch, environment and status.
+The public deployment schema omits the environment documented in the CE
+entity. Check the environment separately. The deployment review route
+belongs to W05 and covers the empty association only.
+
+Create freeze periods in UTC, partially edit one across time zones,
+try an invalid cron and remove a different entry. Read both resources by
+ID and project path, including denial, filtering, final and empty pages.
+Repeat the last 40 requests after restart. A missing creation leaves a
+visible failed step. Follow-up requests for that record use a missing
+ID instead of another fixture. The local run grants no paired credit.
+
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_deployment_windows --timeout 90`
+for the offline controls.
