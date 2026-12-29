@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import ingest
 import ledger
 import publication
 import shard_watch as watch
@@ -321,6 +322,110 @@ class DeliveryWatch(unittest.TestCase):
             self.run_watch()
         self.assertFalse((self.out / "wave-3.json").exists())
         self.assertTrue(self.path("rest").is_file())
+
+    def typed_inputs(self, driver="e8_direct", kind="transfer"):
+        run, _, profile, bindings = self.args
+        cases = {case["case_id"]: case for case in profile}
+        cases["prepare"].update(driver=driver, legs=["B", "C"], steps=[dict(id="copy", kind=kind)])
+        cases["rest"].update(legs=["A"], steps=[dict(id="sample", kind="measurement")])
+        run["profile_sha256"] = shards.digest(profile)
+        self.plan = shards.schedule(*self.args)
+        self.trusted = shards.digest(self.plan)
+        for item in self.batches.values():
+            item["schedule_sha256"] = self.trusted
+            item["batch"]["run_sha256"] = self.plan["run_sha256"]
+        for case in (cases["prepare"], cases["rest"]):
+            records = []
+            for key, leg, step in ledger.plan_steps([case]):
+                for attempt in range(1, bindings[key]["attempts"] + 1):
+                    for side in ledger.SIDES:
+                        event = dict(run_id=run["run_id"], case_id=key, leg=leg, attempt=attempt, step=step,
+                                     side=side, state="observed")
+                        if step == "copy":
+                            body = dict(origin="ce" if leg == "B" else "gitcrab", stage=step, confirmed=True,
+                                        checkpoint_sha256="7"*64, copy_sha256="8"*64)
+                        else:
+                            body = dict(operation="read", start_ns=1, duration_ns=5, completed=True, warmup=False)
+                        records.append((event, body))
+            key = case["case_id"]
+            self.batches[key] = shards.envelope(self.plan, key, ingest.shard(run, case["driver"], records))
+
+    def test_typed_predecessors_keep_the_independent_ledger_receipt(self):
+        self.typed_inputs()
+        result = self.run_watch()
+        expected = shards.finalize(self.root / "other", *self.args, self.batches.values(),
+                                   parallel=3, trusted_plan=self.trusted)
+        self.assertEqual(self.verify(), result)
+        self.assertEqual(result["receipt"], expected)
+
+    def test_blocked_transfer_is_retained_without_claiming_an_observation(self):
+        self.typed_inputs()
+        for row in self.batches["prepare"]["batch"]["records"]:
+            row["event"]["state"] = "blocked"
+            row["observation"] = {"stage": "boot"}
+        result = self.run_watch()
+        rows = ledger.verify(self.out / "ledger", result["receipt"])[3]
+        self.assertEqual([e["state"] for e, _ in rows if e["case_id"] == "prepare"], ["blocked"] * 8)
+        self.assertEqual(result["behavioral_passes"], 0)
+
+    def rejected_predecessor(self, key, dependent, wave):
+        with self.assertRaises(ValueError):
+            self.run_watch()
+        status = self.status()
+        self.assertEqual(status["state"], "invalid")
+        self.assertEqual(status["wave"], wave)
+        self.assertTrue(self.path(key).is_file())
+        self.assertNotIn(self.path(key).name, status["deliveries"])
+        self.assertIn(publication.alias(key), status["pending"])
+        rows = {r["case"]: r for r in status["unaccepted"]}
+        self.assertEqual(rows[publication.alias(dependent)]["missing_prerequisites"], [publication.alias(key)])
+        self.assertFalse((self.out / f"wave-{wave + 1}.json").exists())
+        self.assertFalse((self.out / "ledger").exists())
+
+    def test_wrong_transfer_origin_on_last_attempt_stops_wave_one(self):
+        self.typed_inputs()
+        self.batches["prepare"]["batch"]["records"][-1]["observation"]["origin"] = "ce"
+        self.rejected_predecessor("prepare", "rest", 1)
+
+    def test_conversion_driver_cannot_unlock_direct_dependents(self):
+        self.typed_inputs(driver="e8_converted")
+        self.rejected_predecessor("prepare", "rest", 1)
+
+    def test_diagnostic_read_is_not_a_direct_transfer(self):
+        self.typed_inputs(kind="read")
+        self.rejected_predecessor("prepare", "rest", 1)
+
+    def test_boolean_duration_stops_readback_without_discarding_accepted_transfer(self):
+        self.typed_inputs()
+        self.batches["rest"]["batch"]["records"][-1]["observation"]["duration_ns"] = True
+        self.rejected_predecessor("rest", "readback", 2)
+        self.assertIn(self.path("prepare").name, self.status()["deliveries"])
+
+    def test_interruption_during_payload_validation_retains_unaccepted_evidence(self):
+        self.typed_inputs()
+        interrupt = patch.object(ledger, "validate_payloads", side_effect=KeyboardInterrupt)
+        with interrupt, self.assertRaises(KeyboardInterrupt):
+            self.run_watch()
+        self.assertEqual(self.status()["state"], "interrupted")
+        self.assertEqual(self.status()["deliveries"], {})
+        self.assertEqual(len(self.status()["unaccepted"]), 4)
+        self.assertTrue(self.path("prepare").is_file())
+        self.assertFalse((self.out / "wave-2.json").exists())
+        self.assertFalse((self.out / "ledger").exists())
+
+    def test_payload_validation_must_fit_the_job_deadline(self):
+        self.typed_inputs()
+        validate = ledger.validate_payloads
+
+        def delayed(profile, rows):
+            validate(profile, rows)
+            self.clock = self.args[3]["prepare"]["timeout_s"] * watch.SECOND
+
+        with patch.object(ledger, "validate_payloads", side_effect=delayed), self.assertRaises(TimeoutError):
+            self.run_watch()
+        self.assertEqual(self.status()["state"], "timeout")
+        self.assertEqual(self.status()["deliveries"], {})
+        self.assertFalse((self.out / "wave-2.json").exists())
 
     def test_timeout_partial_delivery_and_no_retry(self):
         def worker(poll):
