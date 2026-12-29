@@ -8,10 +8,7 @@ schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success'
 [[ $schema =~ ^[0-9]+$ ]]
 if (( schema < 321 )); then exit 0; fi
 [[ $(<version) == "1-$E7_LABEL" && -s fetches.source && -s relations.json ]]
-[[ $(docker port "$CE_REVERSE_CONTAINER" 8080/tcp) == "${CE_REVERSE_URL#http://}" ]]
-docker exec "$CE_REVERSE_CONTAINER" test -s "/var/opt/gitlab/$e8_original/db.oid"
-[[ $(target_sql -c "SELECT count(*) FROM pg_database WHERE datname IN
-    ('${e8_previous}_gitlab','${e8_previous}_registry') AND NOT datallowconn") == 2 ]]
+require_parked_slot
 
 initial=false
 if [[ $1 == import && ! -e fetches.receipt ]]; then initial=true; fi

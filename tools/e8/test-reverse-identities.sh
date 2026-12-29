@@ -3,6 +3,7 @@
 set -euo pipefail
 umask 077
 root=$(mktemp -d /tmp/e8-principals.XXXXXXXX)
+unset PGOPTIONS PGSERVICE PGSERVICEFILE PGHOSTADDR
 export PGHOST=$root PGPORT=18539 PGUSER=bench PGDATABASE=postgres
 export CHECKPOINT=$root/point E7_LABEL=e712345678 E8_LAB_SLOT=e712345678
 export CE_REVERSE_CONTAINER=model CE_REVERSE_URL=http://127.0.0.1:3457
@@ -26,10 +27,19 @@ INSERT INTO users(username,admin) VALUES('root',true);
 INSERT INTO users(username,user_type) VALUES('support_bot',2);
 SQL
 cat >> "$root/env.sh" <<'STUB'
-docker() { if [[ $1 == port ]]; then echo 127.0.0.1:3457; else [[ $1 == exec ]]; fi; }
+docker() {
+    case "$*" in
+        'port model 8080/tcp') echo 127.0.0.1:3457 ;;
+        'exec model test -s /var/opt/gitlab/e8_e712345678_original/db.oid') return 0 ;;
+        'exec model cat /var/opt/gitlab/e8_e712345678_original/db.oid') cat "$PGHOST/db.oid" ;;
+        *) return 2 ;;
+    esac
+}
 target_sql() { PGOPTIONS= psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
 source_sql() {
-    if [[ $1 == -c ]]; then
+    if [[ $1 == -c && $2 == *'_sqlx_migrations'* ]]; then
+        echo "${TEST_SCHEMA:-387}"
+    elif [[ $1 == -c ]]; then
         jq -n '["owner","developer","reporter","outsider"] | map({username:.,name:.,email:(.+"@example.invalid")})'
     else
         jq -n --arg name "${2#path=}" '{owner:"owner",visibility:"private",branch:"main",uuid:$name,
@@ -75,6 +85,15 @@ for mode in seed reverse; do
         if run >"$root/stdout" 2>"$root/error"; then echo "Accepted $1 on $mode" >&2; exit 1; fi
         [[ $(db -c 'SELECT count(*) FROM users') == "$before" && ! -e $FBASE/writes ]]
     }
+    if [[ $mode == reverse ]]; then
+        db -c 'CREATE DATABASE e8_e712345678_original_gitlab ALLOW_CONNECTIONS false' \
+            -c 'CREATE DATABASE e8_e712345678_original_registry ALLOW_CONNECTIONS false'
+        printf 'gitlabhq_production|1\nregistry|2\n' >"$root/db.oid"
+        reject 'mismatched database identities'
+        [[ ! -e $FBASE/version && ! -e $FBASE/owner.password ]]
+        db -c "SELECT CASE WHEN datname='e8_e712345678_original_registry' THEN 'registry' ELSE 'gitlabhq_production' END,oid
+            FROM pg_database WHERE datname IN ('e8_e712345678_original_gitlab','e8_e712345678_original_registry') ORDER BY 1" >"$root/db.oid"
+    fi
     db -c "INSERT INTO users(username) VALUES('unrelated')"
     reject 'pre-existing CE human'
     db -c "DELETE FROM users WHERE username='unrelated'"
@@ -85,6 +104,12 @@ for mode in seed reverse; do
     cp "$FBASE/creds.json" "$root/creds"
     run
     cmp "$FBASE/creds.json" "$root/creds"
+    if [[ $mode == reverse ]]; then
+        mv "$root/db.oid" "$root/parked"
+        reject 'missing marker on retry'
+        TEST_SCHEMA=320 run
+        mv "$root/parked" "$root/db.oid"
+    fi
     [[ ! -e $FBASE/writes ]]
     owner=$(<"$FBASE/owner.id")
     mv "$FBASE/owner.password" "$root/password"

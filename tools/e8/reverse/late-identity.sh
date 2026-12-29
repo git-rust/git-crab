@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/env.sh"
+source "$(dirname "$0")/slot.sh"
 base=$(cd "$(dirname "$0")" && pwd)
 [[ $# == 1 && ( $1 == import || $1 == verify ) ]] || exit 2
 cd "$FBASE"
@@ -9,6 +10,8 @@ case $schema in
     387) ;;
     *) echo 'Unsupported SQLx history for identity recovery.' >&2; exit 1 ;;
 esac
+[[ $(<version) == "1-$E7_LABEL" ]]
+require_parked_slot
 snapshot=$(source_sql -v map="$(<"$MAP")" -v links="$(<relations.json)" -v g="$(<group.map)" -v label="$E7_LABEL" <<'SQL'
 SET TIME ZONE 'UTC';
 WITH people AS (

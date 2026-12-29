@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 root=$(mktemp -d /tmp/e8-identity.XXXXXXXX)
-unset PGOPTIONS PGSERVICE PGSERVICEFILE PGHOSTADDR
+unset PGOPTIONS PGSERVICE PGSERVICEFILE PGHOSTADDR E8_LAB_SLOT
 export PGTZ=UTC PGHOST=$root PGPORT=18539 PGUSER=bench PGDATABASE=postgres
 export FBASE=$root/fixture CHECKPOINT=$root/point E7_LABEL=e712345678
 export CE_REVERSE_CONTAINER=model CE_REVERSE_URL=http://127.0.0.1:3457
@@ -15,9 +15,16 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$FBASE" "$root/driver"
-cp tools/e8/reverse/{late-identity.sh,late-identity.sql,env.sh,schema.sh} "$root/driver"
+cp tools/e8/reverse/{late-identity.sh,late-identity.sql,fetches.sh,env.sh,schema.sh,slot.sh} "$root/driver"
 cat >> "$root/driver/env.sh" <<'ENV'
 target_sql() { PGOPTIONS= psql -XqAt -v ON_ERROR_STOP=1 -d model "$@"; }
+docker() {
+    case "$*" in
+        'port model 8080/tcp') echo 127.0.0.1:3457 ;;
+        'exec model cat /var/opt/gitlab/e8-324-original/db.oid') cat "$PGHOST/db.oid" ;;
+        *) return 2 ;;
+    esac
+}
 ENV
 driver=$root/driver/late-identity.sh
 initdb -D "$root/db" -U bench --auth-host=reject --auth-local=trust --locale=C.UTF-8 >/dev/null
@@ -111,17 +118,30 @@ INSERT INTO members SELECT p.id*100+u.id,'Project',p.id,u.id,p.project_namespace
    CASE WHEN u.id=42 THEN 30 ELSE 20 END,NULL,0,41,'2026-10-26'
    FROM projects p CROSS JOIN users u WHERE p.id<=202 AND u.id IN(42,43);
 SQL
+echo "1-$E7_LABEL" >"$FBASE/version"
+echo '{}' >"$FBASE/fetches.source"
+src -c 'CREATE DATABASE e8_324_previous_gitlab ALLOW_CONNECTIONS false' \
+    -c 'CREATE DATABASE e8_324_previous_registry ALLOW_CONNECTIONS false'
+src -c "SELECT CASE WHEN datname='e8_324_previous_registry' THEN 'registry' ELSE 'gitlabhq_production' END,oid
+    FROM pg_database WHERE datname IN ('e8_324_previous_gitlab','e8_324_previous_registry') ORDER BY 1" >"$root/db.oid"
+CE_REVERSE_URL=http://127.0.0.1:3458 reject import 'wrong CE port'
+src -c 'ALTER DATABASE e8_324_previous_registry ALLOW_CONNECTIONS true'
+reject import 'unfenced registry'
+driver=$root/driver/fetches.sh reject import 'fetch import with unfenced registry'
+grep -Fq 'parked CE databases' "$root/error"
+src -c 'ALTER DATABASE e8_324_previous_registry ALLOW_CONNECTIONS false'
+[[ ! -e $FBASE/late-identity.started && ! -e $FBASE/fetches.receipt ]]
 reject verify 'no receipt'
 # A late mismatch must roll back earlier profile changes. A retry cannot reinitialize.
 ce -c 'UPDATE members SET member_namespace_id=301 WHERE id=20243'
 mkdir "$root/bad"
-cp "$FBASE"/{map.json,relations.json,group.map} "$root/bad/"
+cp "$FBASE"/{map.json,relations.json,group.map,version} "$root/bad/"
 FBASE=$root/bad reject import 'wrong target member namespace'
 [[ $(ce -c 'SELECT current_sign_in_at IS NULL AND color_scheme_id=1 FROM users WHERE id=41') == t ]]
 ce -c 'UPDATE members SET member_namespace_id=302 WHERE id=20243'
 FBASE=$root/bad reject import 'interrupted first import'
 mkdir "$root/unconfirmed"
-cp "$FBASE"/{map.json,relations.json,group.map} "$root/unconfirmed/"
+cp "$FBASE"/{map.json,relations.json,group.map,version} "$root/unconfirmed/"
 ce -c 'UPDATE users SET confirmed_at=NULL WHERE id=41'
 FBASE=$root/unconfirmed reject import 'unconfirmed target with known source confirmation'
 [[ $(ce -c 'SELECT confirmed_at IS NULL FROM users WHERE id=41') == t ]]

@@ -17,6 +17,9 @@ if [[ $# == 1 && $1 == --seed-pair ]]; then
     accounts=$(cat users.json)
 else
     [[ $# == 0 ]]
+    schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
+    check_schema_version "$schema"
+    if [[ $schema == 387 ]]; then require_parked_slot; fi
     accounts=$(source_sql -c 'SELECT json_agg(json_build_object(
         $$username$$,username,$$name$$,coalesce(display_name, username),$$email$$,primary_email,
         $$admin$$,instance_admin,$$blocked$$,blocked,$$bot$$,resource_bot,$$external$$,external)) FROM accounts')
