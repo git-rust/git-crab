@@ -293,7 +293,28 @@ async fn transfer(
         }
         (Service::Receive, None) => {
             let (actor, digest) = git_token(&app.db, req.headers(), true).await?;
-            let (id, granted) = authorize(&app.db, &actor, &owner, name, Permission::Write).await?;
+            let (id, granted) =
+                match authorize(&app.db, &actor, &owner, name, Permission::Write).await {
+                    Err(denied) if discovery && !wiki && denied.0 == StatusCode::NOT_FOUND => {
+                        // A public clone need not have an entry in project_access.
+                        // Only explain the denied push when code is actually readable.
+                        return Err(
+                            match crate::access::readable_git_project(
+                                &app.db, &actor, &owner, name, false,
+                            )
+                            .await
+                            {
+                                Ok(_) => WebError(
+                                    StatusCode::FORBIDDEN,
+                                    "You are not allowed to push code to this project.",
+                                ),
+                                Err(error) if error.0.is_server_error() => error,
+                                Err(_) => denied,
+                            },
+                        );
+                    }
+                    result => result?,
+                };
             let mut command = if wiki {
                 if discovery {
                     crate::v4::wiki::git_read(&app, id, &actor).await?;

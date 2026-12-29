@@ -25,8 +25,8 @@ pub(super) enum ReleaseSort {
     #[default]
     ReleasedAtDesc,
     ReleasedAtAsc,
-    CreatedAtDesc,
-    CreatedAtAsc,
+    CreatedDesc,
+    CreatedAsc,
 }
 
 impl ReleaseSort {
@@ -34,8 +34,8 @@ impl ReleaseSort {
         match self {
             Self::ReleasedAtDesc => "r.released_at DESC",
             Self::ReleasedAtAsc => "r.released_at ASC",
-            Self::CreatedAtDesc => "r.created_at DESC",
-            Self::CreatedAtAsc => "r.created_at ASC",
+            Self::CreatedDesc => "r.created_at DESC",
+            Self::CreatedAsc => "r.created_at ASC",
         }
     }
 }
@@ -52,13 +52,29 @@ struct ReleaseSourceConnection {
 }
 
 #[derive(SimpleObject)]
-struct ReleaseAssetLink {
+pub(super) struct ReleaseAssetLink {
     id: ID,
     name: String,
     url: String,
     direct_asset_url: Option<String>,
     direct_asset_path: Option<String>,
     link_type: String,
+}
+
+impl ReleaseAssetLink {
+    pub(super) fn from_data(link: &Value, direct_asset_path: Option<String>) -> Result<Self> {
+        let id = link["id"]
+            .as_i64()
+            .ok_or_else(|| Error::new("Invalid release link ID"))?;
+        Ok(Self {
+            id: ID(format!("gid://gitlab/Releases::Link/{id}")),
+            name: string(link, "name")?,
+            url: string(link, "url")?,
+            direct_asset_path,
+            direct_asset_url: link["direct_asset_url"].as_str().map(str::to_owned),
+            link_type: string(link, "link_type")?.to_ascii_uppercase(),
+        })
+    }
 }
 
 #[derive(SimpleObject)]
@@ -152,17 +168,33 @@ impl Release {
         let sources: Vec<ReleaseSource> = serde_json::from_value(data["assets"]["sources"].take())?;
         let mut links = vec![];
         for link in data["assets"]["links"].as_array().into_iter().flatten() {
-            links.push(ReleaseAssetLink {
-                id: ID(format!("gid://gitlab/Releases::Link/{}", link["id"])),
-                name: string(link, "name")?,
-                url: string(link, "url")?,
-                direct_asset_path: link["id"]
-                    .as_i64()
-                    .and_then(|id| row.paths.get(&id).cloned()),
-                direct_asset_url: link["direct_asset_url"].as_str().map(str::to_owned),
-                link_type: string(link, "link_type")?.to_ascii_uppercase(),
-            });
+            let path = link["id"]
+                .as_i64()
+                .and_then(|id| row.paths.get(&id).cloned());
+            links.push(ReleaseAssetLink::from_data(link, path)?);
         }
+        let filtered = |collection: &str, state: &str| -> Result<Option<String>> {
+            if !project.code_visible() {
+                return Ok(None);
+            }
+            let mut url =
+                stock_shell::with_path(&app.origin, path.split('/').chain(["-", collection]))
+                    .map_err(graphql_error)?;
+            url.query_pairs_mut()
+                .append_pair("release_tag", &tag_name)
+                .append_pair("scope", "all")
+                .append_pair("state", state);
+            Ok(Some(url.to_string()))
+        };
+        let navigation = ReleaseLinks {
+            edit_url: row.editable.then(|| format!("{self_url}/edit")),
+            self_url,
+            opened_issues_url: filtered("issues", "opened")?,
+            closed_issues_url: filtered("issues", "closed")?,
+            opened_merge_requests_url: filtered("merge_requests", "opened")?,
+            merged_merge_requests_url: filtered("merge_requests", "merged")?,
+            closed_merge_requests_url: filtered("merge_requests", "closed")?,
+        };
         Ok(Self {
             id: ID(format!("gid://gitlab/Release/{}", row.id)),
             name: string(&data, "name")?,
@@ -174,15 +206,7 @@ impl Release {
             created_at: Time::millis(created_at),
             released_at: Time::millis(released_at),
             upcoming_release: data["upcoming_release"] == true,
-            links: ReleaseLinks {
-                edit_url: row.editable.then(|| format!("{self_url}/edit")),
-                self_url,
-                opened_issues_url: None,
-                closed_issues_url: None,
-                opened_merge_requests_url: None,
-                merged_merge_requests_url: None,
-                closed_merge_requests_url: None,
-            },
+            links: navigation,
             assets: ReleaseAssets {
                 count: sources.len() + links.len(),
                 sources: ReleaseSourceConnection { nodes: sources },

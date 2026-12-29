@@ -304,7 +304,7 @@ impl Headings {
 
 /// Where the attachments of a document are served.
 #[derive(Clone, Copy)]
-enum Uploads<'a> {
+pub(in crate::v4) enum Uploads<'a> {
     Project(i64),
     Wiki(&'a str),
 }
@@ -373,8 +373,20 @@ pub(in crate::v4) async fn render_gfm(
         Some(project) => tracker::load(app, project).await?,
         None => None,
     };
+    let uploads = project.map(|p| Uploads::Project(p.api_id));
+    render_gfm_with_uploads(app, actor, project, source, tracker.as_ref(), uploads).await
+}
+
+pub(in crate::v4) async fn render_gfm_with_uploads(
+    app: &App,
+    actor: &str,
+    project: Option<&Project>,
+    source: &str,
+    tracker: Option<&tracker::Tracker>,
+    uploads: Option<Uploads<'_>>,
+) -> WebResult<String> {
     let mut references = References {
-        tracker: tracker.as_ref(),
+        tracker,
         remaining_emoji: references::LIMIT,
         ..Default::default()
     };
@@ -383,7 +395,6 @@ pub(in crate::v4) async fn render_gfm(
     {
         references.issues = references::visible_links(app, actor, project, source).await?;
     }
-    let uploads = project.map(|p| Uploads::Project(p.api_id));
     Ok(render_document(source, uploads, references, None))
 }
 

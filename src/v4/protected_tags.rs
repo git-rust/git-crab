@@ -13,8 +13,21 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-fn body(name: &str, level: u8) -> Value {
-    json!({"name":name,"create_access_levels":[super::protected_branches::level(level)]})
+fn body(project: uuid::Uuid, name: &str, level: u8) -> Value {
+    use sha2::{Digest, Sha256};
+
+    // File-backed rules have one access record per project and pattern. Keep its
+    // API ID independent of list order and within the exact JSON integer range.
+    let digest = Sha256::new()
+        .chain_update(project.as_bytes())
+        .chain_update(name.as_bytes())
+        .finalize();
+    let mut prefix = [0; 8];
+    prefix.copy_from_slice(&digest[..8]);
+    let mut access = super::protected_branches::level(level);
+    access["id"] = json!((u64::from_be_bytes(prefix) >> 11).max(1));
+    access["deploy_key_id"] = Value::Null;
+    json!({"name":name,"create_access_levels":[access]})
 }
 
 pub(super) async fn list(
@@ -29,7 +42,7 @@ pub(super) async fn list(
     let rows: Vec<_> = tags::list(&repo)
         .await?
         .into_iter()
-        .map(|(name, level)| body(&name, level))
+        .map(|(name, level)| body(repo.id, &name, level))
         .collect();
     let total = rows.len() as u64;
     page.response(&app.origin, &uri, page.slice(rows), total)
@@ -41,7 +54,11 @@ pub(super) async fn get(
 ) -> WebResult<Json<Value>> {
     let (_, repo) = repository(&app, &headers, &id).await?;
     let rules = tags::list(&repo).await?;
-    Ok(Json(body(&name, *rules.get(&name).ok_or_else(missing)?)))
+    Ok(Json(body(
+        repo.id,
+        &name,
+        *rules.get(&name).ok_or_else(missing)?,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -59,7 +76,7 @@ pub(super) async fn create(
 ) -> WebResult<(StatusCode, Json<Value>)> {
     let (_, repo) = repository(&app, &headers, &id).await?;
     let level = data.create_access_level.unwrap_or(40);
-    let result = body(&data.name, level);
+    let result = body(repo.id, &data.name, level);
     tags::change(&repo, data.name, Some(level)).await?;
     Ok((StatusCode::CREATED, Json(result)))
 }

@@ -168,6 +168,7 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
     let get = |path: &str| api(&base, path, &admin, "GET", None, 200);
     let settings = get(SETTINGS);
     assert_eq!(settings["deletion_adjourned_period"], 30);
+    assert_eq!(settings["default_project_creation"].as_i64(), Some(2));
     api(&base, SETTINGS, &owner, "GET", None, 403);
     api(
         &base,

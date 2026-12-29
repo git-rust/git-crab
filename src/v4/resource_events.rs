@@ -70,9 +70,8 @@ impl Assignments {
                 "coalesce((SELECT CASE action WHEN 'reopened' THEN 'opened' ELSE action END FROM resource_events WHERE review_id=$1 AND kind='state' ORDER BY id DESC LIMIT 1),'opened')"
             }
         };
-        // Replacing an issue milestone records only the new assignment.
-        // Clearing it still records the previous milestone as removed.
-        let record_removal = matches!(kind, Kind::Review) || after.milestone.is_none();
+        // Replacements record only the new assignment. A removal means
+        // the issue or merge request was explicitly cleared.
         let prefix = kind.prefix();
         sqlx::query(&format!(
             "INSERT INTO resource_events({prefix}_id,author,kind,action,label_id,milestone_id,milestone_state)
@@ -80,14 +79,15 @@ impl Assignments {
                 SELECT 'remove' AS action,un.label_id FROM unnest($3::bigint[]) un(label_id) WHERE label_id<>ALL($4)
                 UNION ALL
                 SELECT 'add',un.label_id FROM unnest($4::bigint[]) un(label_id) WHERE label_id<>ALL($3)
+                ORDER BY action,label_id
              ) labels
              UNION ALL
              SELECT $1,$2,'milestone',changes.action,NULL,m.id,{state}
              FROM (VALUES ('remove',$5::bigint),('add',$6::bigint)) changes(action,id)
              JOIN project_milestones m ON m.id=changes.id
-             WHERE $5 IS DISTINCT FROM $6 AND (changes.action='add' OR $7)"
+             WHERE $5 IS DISTINCT FROM $6 AND (changes.action='add' OR $6 IS NULL)"
         )).bind(after.id).bind(actor).bind(self.labels).bind(after.labels).bind(self.milestone).bind(after.milestone)
-            .bind(record_removal).execute(db).await.map_err(internal)?;
+            .execute(db).await.map_err(internal)?;
         Ok(())
     }
 }

@@ -119,6 +119,8 @@ pub(super) async fn read(conn: &mut PgConnection) -> WebResult<Value> {
             .fetch_one(conn)
             .await
             .map_err(internal)?;
+    // CE encodes the developer creation level as 2, not the membership level 30.
+    row["default_project_creation"] = json!(2);
     if !registration::enabled() {
         row["signup_enabled"] = json!(false);
     }

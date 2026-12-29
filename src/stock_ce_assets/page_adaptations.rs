@@ -47,13 +47,22 @@ const ADAPTATIONS: &[Adaptation] = &[
     // outside the loading condition, keyed so Vue reuses the filled element.
     Adaptation {
         source: "3126.110ece26.chunk.js",
-        output: "3126.ba87d9ab.chunk.js",
+        output: "3126.b7b869e7.chunk.js",
         source_digest: "696e1b1c9aaa51c926b0ea182c145d9039512fde58a176e01739e8acda46fdde",
-        output_digest: "ba87d9abbfa060bcc163978791fa78e1243625210bf051f7c7da48d426c6d9a8",
-        edits: &[(
-            r#",a._v(" "),a.editing?a._e():b("div",{staticClass:"js-wiki-toc"})]],2)"#,
-            r#"],a._v(" "),a.editing?a._e():b("div",{key:"toc",staticClass:"js-wiki-toc"})],2)"#,
-        )],
+        output_digest: "b7b869e7a485fdf9854e7f2cb0fc787c074a5a57dffe4ba3ba9062cf6dc91ff2",
+        edits: &[
+            (
+                r#",a._v(" "),a.editing?a._e():b("div",{staticClass:"js-wiki-toc"})]],2)"#,
+                r#"],a._v(" "),a.editing?a._e():b("div",{key:"toc",staticClass:"js-wiki-toc"})],2)"#,
+            ),
+            // Close an overlay immediately before the browser follows a TOC link.
+            // CE otherwise counts its full height as a sticky header and moves
+            // the target below the viewport. Keep the desktop preference intact.
+            (
+                r#"class:a.initialClasses,attrs:{"aria-label":a.__("Wiki")"#,
+                r#"class:a.initialClasses,on:{click(e){const s=e.currentTarget;if(e.defaultPrevented||e.button||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||!e.target.closest(".js-wiki-toc a")||!s.classList.contains("sidebar-expanded")||getComputedStyle(s).position!=="fixed")return;const t=s.classList.contains("transition-enabled");s.classList.remove("transition-enabled");(0,g.tL)(!1);if(t){void s.offsetWidth;s.classList.add("transition-enabled")}}},attrs:{"aria-label":a.__("Wiki")"#,
+            ),
+        ],
     },
     // Basic Search's FilterDropdown sets searchResults after a debounce.
     // Declare it as reactive data, and rerun a pending search when the

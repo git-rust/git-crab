@@ -592,6 +592,22 @@ const FIELDS: &str = "i.id,i.iid,i.title,i.confidential,i.author_id,i.author,coa
      WHERE x.project_id=p.id AND x.issue_iid=i.iid AND forge_planning_scope(p.id,l.project_id,l.group_id)) AS labels";
 const ACCOUNT_JOINS: &str = "JOIN accounts author ON author.username=i.author
     LEFT JOIN accounts assigned ON assigned.username=i.assignee_name";
+pub(in crate::v4::graphql) async fn by_id(ctx: &Context<'_>, id: i64) -> Result<Option<Card>> {
+    let request = ctx.data::<ApiRequest>()?;
+    let row: Option<StoredCard> = sqlx::query_as(&format!(
+        "SELECT {FIELDS},NULL::bigint AS position FROM issues target
+         JOIN forge_visible_projects($1) p ON p.id=target.project_id
+         JOIN LATERAL forge_readable_issues($1,p.id) i ON i.id=target.id
+         {ACCOUNT_JOINS} WHERE target.id=$2 AND forge_issues_available(p.id,$1)"
+    ))
+    .bind(&request.actor)
+    .bind(id)
+    .fetch_optional(&request.app.db)
+    .await
+    .map_err(|error| graphql_error(internal(error)))?;
+    Ok(row.map(|row| row.card(&request.app)))
+}
+
 const BOARD_PROJECTS: &str = "JOIN forge_visible_projects($1) p ON p.id=board.project_id OR forge_project_in_group(p.id,board.group_id)
     JOIN LATERAL forge_readable_issues($1,p.id) i ON forge_issues_available(p.id,$1)
     LEFT JOIN board_issue_positions pos ON pos.board_id=board.id AND pos.issue_id=i.id";

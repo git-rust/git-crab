@@ -1,4 +1,4 @@
-use super::{Reference, branch_values, tag_values};
+use super::{Reference, branch_values, read_tags};
 use crate::{
     App,
     access::{Permission, WebError, WebResult, authenticated_v4, internal},
@@ -34,10 +34,10 @@ pub(in crate::v4) struct NewBranch {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::v4) struct NewTag {
-    pub(super) tag_name: String,
+    pub(in crate::v4) tag_name: String,
     #[serde(rename = "ref")]
-    pub(super) source: String,
-    pub(super) message: Option<String>,
+    pub(in crate::v4) source: String,
+    pub(in crate::v4) message: Option<String>,
 }
 
 pub(in crate::v4) async fn writable(
@@ -279,7 +279,10 @@ pub(in crate::v4) async fn create_tag(
         oid: oid.clone(),
         kind: kind.into(),
     };
-    let mut response = json::response(&tag_values(&app, &repo, vec![item]).await?.remove(0))?;
+    let mut tag = read_tags(&app, &repo, vec![item]).await?.remove(0);
+    // CE only includes the tagger timestamp on subsequent reads.
+    tag.created_at = None;
+    let mut response = json::response(&tag)?;
     publish(&app, &repo, digest, &full, ZERO, &oid).await?;
     *response.status_mut() = StatusCode::CREATED;
     Ok(response)

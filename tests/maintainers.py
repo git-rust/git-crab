@@ -17,7 +17,7 @@ def exercise(root, env):
             gl={u:gitlab.Gitlab(base,private_token=t) for u,t in tokens.items()}
             for c in gl.values():c.auth()
             ids={u:c.user.id for u,c in gl.items()}
-            group=gl["owner"].groups.create({"name":"Group","path":"group"})
+            group=gl["owner"].groups.create({"name":"Group","path":"group","project_creation_level":"maintainer","subgroup_creation_level":"owner"})
             def api(path,user,method="GET",data=None):return smoke.api(base,"/api/v4"+path,creds[user],method,data)
             group.members.create({"user_id":ids["maint"],"access_level":40})
             project=gl["maint"].projects.create({"name":"shared","namespace_id":group.id,"initialize_with_readme":True})

@@ -274,17 +274,22 @@ async fn remove(
     headers: HeaderMap,
 ) -> WebResult<StatusCode> {
     let (_guard, mut tx, repo) = write_context(&app, &headers, &id).await?;
-    if sqlx::query("DELETE FROM ci_pipeline_triggers WHERE project_id=$1 AND id=$2")
+    let updated = sqlx::query_scalar(
+        "SELECT updated_at FROM ci_pipeline_triggers WHERE project_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(repo.id)
+    .bind(number)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or(WebError(StatusCode::NOT_FOUND, "404 Trigger Not Found"))?;
+    super::require_unmodified_since(&headers, updated)?;
+    sqlx::query("DELETE FROM ci_pipeline_triggers WHERE project_id=$1 AND id=$2")
         .bind(repo.id)
         .bind(number)
         .execute(&mut *tx)
         .await
-        .map_err(internal)?
-        .rows_affected()
-        == 0
-    {
-        return Err(WebError(StatusCode::NOT_FOUND, "404 Trigger Not Found"));
-    }
+        .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }

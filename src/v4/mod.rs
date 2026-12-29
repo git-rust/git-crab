@@ -54,6 +54,7 @@ mod issue_links;
 pub(crate) mod issues;
 mod job_play;
 mod job_variables;
+mod repository_health;
 pub(crate) use job_play::{
     play_stage_web, play_web as play_job_web, unschedule_web as unschedule_job_web,
 };
@@ -586,12 +587,20 @@ pub fn routes(app: App) -> Router<App> {
             "/projects/{id}/repository/tags/{name}",
             get(refs::tag).delete(refs::write::delete_tag),
         )
+        .route(
+            "/projects/{id}/repository/tags/{name}/signature",
+            get(refs::tag_signature),
+        )
         .route("/projects/{id}/repository/blobs/{sha}", get(files::blob))
         .route(
             "/projects/{id}/repository/blobs/{sha}/raw",
             get(files::raw_blob),
         )
         .route("/projects/{id}/repository/tree", get(tree::tree))
+        .route(
+            "/projects/{id}/repository/health",
+            get(repository_health::get),
+        )
         .route(
             "/projects/{id}/repository/submodules/{path}",
             axum::routing::put(files::edit::submodule),
@@ -1311,12 +1320,15 @@ async fn project(
         if method == axum::http::Method::HEAD {
             return Ok(StatusCode::METHOD_NOT_ALLOWED.into_response());
         }
-        let mut location = format!("/api/v4/projects/{}", project.api_id);
+        let mut location = format!("{}api/v4/projects/{}", app.origin, project.api_id);
         if let Some(query) = uri.query() {
             location.push('?');
             location.push_str(query);
         }
-        return Ok(transfer::moved(location));
+        let message = format!("This resource has been moved permanently to {location}");
+        let mut response = transfer::moved(location);
+        *response.body_mut() = axum::body::Body::from(message);
+        return Ok(response);
     }
     let mut detail = forks::detail(&app, &actor, &project).await?;
     if !actor.is_empty() {

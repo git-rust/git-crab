@@ -10,6 +10,16 @@ use axum::{
 };
 use serde_json::{Map, Value, json};
 
+// Position is the persisted smallint value.
+const SKIN_TONES: &[&str] = &[
+    "default",
+    "light",
+    "medium_light",
+    "medium",
+    "medium_dark",
+    "dark",
+];
+
 pub(super) async fn current(State(app): State<App>, headers: HeaderMap) -> WebResult<Json<Value>> {
     // CE's API::Users allows read_user on GET and HEAD, including preferences.
     let actor = profile_actor(&app.db, &headers).await?;
@@ -36,12 +46,25 @@ pub(super) async fn update(
     };
     let view = flag("view_diffs_file_by_file")?;
     let space = flag("show_whitespace_in_diffs")?;
-    // Only the two diff flags are writable here. Reject mixed updates instead
-    // of acknowledging settings that would not be saved.
-    if !params.is_empty() || (view.is_none() && space.is_none()) {
+    let tone = params
+        .remove("emoji_skin_tone")
+        .map(|value| {
+            SKIN_TONES
+                .iter()
+                .position(|tone| Some(*tone) == value.as_str())
+                .and_then(|index| i16::try_from(index).ok())
+                .ok_or_else(|| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error":"emoji_skin_tone does not have a valid value"})),
+                    )
+                })
+        })
+        .transpose()?;
+    if !params.is_empty() || (view.is_none() && space.is_none() && tone.is_none()) {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"error":"Expected diff preferences"})),
+            Json(json!({"error":"Expected user preferences"})),
         )
             .into());
     }
@@ -61,23 +84,26 @@ pub(super) async fn update(
     // omitted fields and repeated values leave the row unchanged.
     sqlx::query(
         "MERGE INTO user_preferences AS prefs
-         USING (VALUES ($1::bigint,$2::boolean,$3::boolean)) AS desired(user_id,files,whitespace)
+         USING (VALUES ($1::bigint,$2::boolean,$3::boolean,$4::smallint)) AS desired(user_id,files,whitespace,tone)
             ON prefs.user_id=desired.user_id
          WHEN MATCHED AND (
               prefs.view_diffs_file_by_file<>desired.files OR
-              prefs.show_whitespace_in_diffs<>desired.whitespace
+              prefs.show_whitespace_in_diffs<>desired.whitespace OR
+              prefs.emoji_skin_tone<>desired.tone
          ) THEN UPDATE SET
             view_diffs_file_by_file=coalesce(desired.files,prefs.view_diffs_file_by_file),
             show_whitespace_in_diffs=coalesce(desired.whitespace,prefs.show_whitespace_in_diffs),
+            emoji_skin_tone=coalesce(desired.tone,prefs.emoji_skin_tone),
             updated_at=statement_timestamp()
          WHEN NOT MATCHED THEN INSERT
-            (user_id,created_at,updated_at,view_diffs_file_by_file,show_whitespace_in_diffs)
+            (user_id,created_at,updated_at,view_diffs_file_by_file,show_whitespace_in_diffs,emoji_skin_tone)
          VALUES (desired.user_id,statement_timestamp(),statement_timestamp(),
-                 coalesce(desired.files,false),coalesce(desired.whitespace,true))",
+                 coalesce(desired.files,false),coalesce(desired.whitespace,true),coalesce(desired.tone,0))",
     )
     .bind(id)
     .bind(view)
     .bind(space)
+    .bind(tone)
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
@@ -97,9 +123,7 @@ async fn read<'a>(db: impl sqlx::PgExecutor<'a>, actor: &str) -> WebResult<Json<
             'show_whitespace_in_diffs', coalesce(p.show_whitespace_in_diffs, true),
             'pass_user_identities_to_ci_jwt', coalesce(p.pass_user_identities_to_ci_jwt, false),
             'policy_advanced_editor', coalesce(p.policy_advanced_editor, false),
-            'emoji_skin_tone', CASE coalesce(p.emoji_skin_tone, 0)
-                WHEN 0 THEN 'default' WHEN 1 THEN 'light' WHEN 2 THEN 'medium_light'
-                WHEN 3 THEN 'medium' WHEN 4 THEN 'medium_dark' WHEN 5 THEN 'dark' END,
+            'emoji_skin_tone', ($2::text[])[coalesce(p.emoji_skin_tone, 0)+1],
             'mobile_push_working_hours_enabled', coalesce(p.mobile_push_working_hours->'enabled', 'false'::jsonb),
             'mobile_push_working_hours_start', p.mobile_push_working_hours->'start',
             'mobile_push_working_hours_end', p.mobile_push_working_hours->'end',
@@ -110,6 +134,7 @@ async fn read<'a>(db: impl sqlx::PgExecutor<'a>, actor: &str) -> WebResult<Json<
          WHERE a.username=$1 AND NOT a.blocked",
     )
     .bind(actor)
+    .bind(SKIN_TONES)
     .fetch_optional(db)
     .await
     .map_err(internal)?

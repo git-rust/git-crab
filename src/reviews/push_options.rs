@@ -260,7 +260,7 @@ impl Options {
                 target_project_id: None,
                 milestone_id: None,
                 draft: self.draft,
-                remove_source_branch: self.remove_source_branch.unwrap_or(false),
+                remove_source_branch: self.remove_source_branch,
                 squash: self.squash,
                 metadata,
             };
