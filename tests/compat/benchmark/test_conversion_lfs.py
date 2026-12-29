@@ -50,7 +50,8 @@ def history(home, oid=OID):
         env["GIT_" + role + "_DATE"] = "2026-01-01T00:00:00Z"
 
     def git(*args):
-        return keys.snapshot.invoke(env, "git", *args)
+        # Snapshot loose objects before the explicit repack, without a concurrent maintenance writer.
+        return keys.snapshot.invoke(env, "git", "-c", "maintenance.auto=false", *args)
 
     git("init", "--quiet", "--initial-branch=main", "--template=")
     (home/".gitattributes").write_bytes(b"*.bin filter=lfs diff=lfs merge=lfs -text\n")
