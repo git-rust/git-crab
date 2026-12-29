@@ -730,6 +730,38 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Commit, issue and merge request discussions (W03, W04 and W05)
+
+Use `--discussions` with both `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_discussions --timeout 90`
+for the offline controls. The 22 new operations cover eight commit
+discussion routes, posting a commit comment, nine issue discussion routes
+and four merge request discussion note routes. Existing merge request
+creation and reply selectors supply the fixture and retain their bindings.
+
+The owner and Reporter start separate threads, reply, edit and delete
+notes in a private project. The Reporter uses the encoded project path.
+Use a second commit and another project with identical issue and merge
+request IIDs to check parent isolation. Check outsider and anonymous
+requests, missing fields, denied edits, retries and deleted notes. On the
+issue, read back a denied resolution before the owner resolves, retries,
+reopens and resolves the thread again. Check every member, resolver and
+timestamp. Commit threads omit resolution fields. For a single note,
+the pinned `Discussions` GET delegates to `NotesHelpers#get_note` with
+the parent and note ID. A different discussion ID on the same parent
+therefore has a separate expected result from a different parent.
+
+The driver sends 150 requests and repeats the final 78 reads after
+restart. Verify ordered pages through the empty tail, maximum page size,
+links and totals. Check the fields exposed by the pinned CE entities for
+these non-diff notes, including import metadata, command changes and
+conditional fields. The commit comment schema permits a null avatar.
+Twelve additional GETs per phase check ordinary notes and the two
+commit comment lists, including authors and edited text. Preserve
+`schema` and `alternate` differences even on HTTP 200. Only the local
+process compares the response bytes across restarts. The review package
+contains projections and leaves all six paired legs blocked.
+
 ## Project snippet discussions and awards
 
 Use `--snippet-notes` for both the local driver and the tag binding
