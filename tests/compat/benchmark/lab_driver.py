@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 
+import clients as transport
 import lab_build
 import ledger
 import schema
@@ -122,6 +123,39 @@ def postgres_version(clients):
     return major * 10000 + patch
 
 
+GIT_TOOLS = ("git", "ssh", "ssh-keygen")
+
+
+def verify_git_clients(tools, version):
+    ledger.fields(tools, GIT_TOOLS)
+    for name in GIT_TOOLS:
+        item = tools[name]
+        ledger.fields(item, ("version", "sha256"))
+        pattern = r"[0-9]+(?:[.][0-9]+)+" if name == "git" else r"[0-9]+[.][0-9]+p[0-9]+"
+        ledger.require(isinstance(item["version"], str) and re.fullmatch(pattern, item["version"]),
+                       "invalid Git or OpenSSH version")
+        ledger.hexadecimal(item["sha256"])
+    ledger.require(tools["git"]["version"] == version and tools["ssh"]["version"] == tools["ssh-keygen"]["version"],
+                   "inconsistent transport versions")
+
+
+def git_clients(env):
+    # T05 resolves executables on the current PATH in an isolated home.
+    ledger.require(env["PATH"] == os.environ["PATH"], "changed launch PATH")
+    tools = {name: transport.installed(name) for name in GIT_TOOLS}
+    ledger.require(isinstance(tools["git"], dict), "missing Git")
+    verify_git_clients(tools, tools["git"].get("version"))
+    return tools
+
+
+def check_git_clients(env, facts):
+    tools = git_clients(env)
+    if "git" in facts.get("clients", {}):
+        verify_git_clients(tools, facts["clients"]["git"])
+    facts["git_clients"] = tools
+    return None
+
+
 def check_runtime(env, facts):
     if (os.geteuid() == 0 or sys.version_info < (3, 12) or sys.platform != "linux"
             or platform.machine() != "x86_64"):
@@ -213,6 +247,7 @@ def preflight(args, env):
                  locale=env["LC_ALL"], timezone=env["TZ"])
     blockers = []
     for label, check in (("runtime", lambda: check_runtime(env, facts)),
+                         ("git_clients", lambda: check_git_clients(env, facts)),
                          ("sources", lambda: check_sources(args, env, facts)),
                          ("build", lambda: check_build(args, facts)),
                          ("capacity", lambda: check_capacity(env, facts)),
@@ -364,6 +399,11 @@ def execute(args, scratch):
             status["blockers"].append("child_cleanup_unverified")
         if status["container"] != "stopped":
             status["blockers"].append("container_" + status["container"])
+        try:
+            if git_clients(env) != checks["facts"]["git_clients"]:
+                status["blockers"].append("git_clients_changed")
+        except ERRORS:
+            status["blockers"].append("git_clients_unverified")
         try:
             status["legs"], passed = evidence(args, scratch, clients)
             if code in (0, 1) and passed is not (code == 0):

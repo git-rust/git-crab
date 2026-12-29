@@ -68,6 +68,21 @@ outside both checkouts and delegates seed, freeze, both replays, measurement and
 `db_swap/bench.py`. Each run requires a fresh destination below an existing caller-owned parent
 without group or public write access. Symlinks in the destination path are rejected.
 
+The transport check uses the T05 probes for Git, OpenSSH and ssh-keygen
+on the launch PATH. It records a version and executable SHA-256 for each
+under `facts.git_clients`. The two OpenSSH programs must be siblings.
+Since ssh-keygen has no version command, it uses the sibling ssh version
+and its own executable digest. The Git version must agree with the runtime
+probe. No paths, banners or keys enter these fields.
+
+After the child exits, the supervisor repeats the probes. A changed tool
+adds `git_clients_changed`. An unavailable or invalid tool adds
+`git_clients_unverified`. Either blocks a successful run. The isolation
+verifier requires the same client records for both completed runs and the
+interruption. Older reports lack these records. This checks two points in
+time. It cannot attest a worker, prove a Git operation succeeded or replace
+an authenticated HTTP or SSH exchange.
+
 Preflight records the versions of `initdb`, `postgres`, `pg_isready`, `psql`
 and `pg_dump` from the isolated PATH. Use released PostgreSQL tools with
 the two-part version format. The server and cluster initializer must
