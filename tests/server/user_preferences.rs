@@ -348,12 +348,22 @@ fn emoji_skin_tones_round_trip_and_preserve_unrelated_preferences() {
             );
         }
         for tone in [json!("purple"), json!(null), json!(4)] {
-            let error = write(
-                json!({"emoji_skin_tone":tone,"view_diffs_file_by_file":false}),
-                400,
+            let payload = json!({"emoji_skin_tone":tone,"view_diffs_file_by_file":false});
+            let (status, error) = super::request(
+                &base,
+                PATH,
+                &[
+                    "-X",
+                    "PUT",
+                    "-H",
+                    &format!("@{}", owner.path().display()),
+                    "--json",
+                    &payload.to_string(),
+                ],
             );
+            assert_eq!(status, 400);
             assert_eq!(
-                error,
+                serde_json::from_str::<Value>(&error).expect("validation error"),
                 json!({"error":"emoji_skin_tone does not have a valid value"})
             );
             assert_eq!(read(&base, &owner), expected);
