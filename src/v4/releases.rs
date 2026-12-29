@@ -979,15 +979,15 @@ pub(super) async fn remove_release(
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
-    // Capture associated assets and milestones before cascade deletion.
-    let response = release
-        .detail(app, &writer.project, &writer.repo, &mut tx)
-        .await?;
     sqlx::query("DELETE FROM project_releases WHERE id=$1")
         .bind(release.id)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+    // Keep the release identity, but omit links removed by the cascade.
+    let response = release
+        .detail(app, &writer.project, &writer.repo, &mut tx)
+        .await?;
     webhook::emit(
         app,
         &mut tx,
