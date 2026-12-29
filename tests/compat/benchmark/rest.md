@@ -730,6 +730,76 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Branch and tag mutations and protections (W03)
+
+Use `--protections` with `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_protections --timeout 90`
+for offline checks. The 16 routes cover branch and tag creation and
+deletion, merged branch cleanup, both legacy protection methods and nine
+protected branch and tag operations. The private project has an owner,
+Maintainer and Reporter. Check outsider and anonymous requests as well.
+Use numeric and encoded project identifiers and nested names. Create
+branches and lightweight tags with identical names on different commits.
+
+After each repository mutation, including rejected requests, verify the
+exact names and object IDs of all heads and tags with `git ls-remote`.
+For each accepted cleanup, start with known merged ancestors. Allow at
+most 40 reads within ten seconds, passing the remaining time to Git.
+Only the selected obsolete branches may disappear. A moved tip, a
+reappearing ref, a missing protected ancestor or deletion of another
+name at the default tip is a `refs` failure even on HTTP 202. The second
+cleanup gets a fresh obsolete branch. The final seven refs must survive
+restart. The driver never contacts a remote outside its local fixture.
+
+Check the protected rule and access IDs, per-role permission levels,
+descriptions and force-push setting. Cross-check legacy updates through
+the rule endpoint. The pinned APIs do not promise a sort order for
+protected refs. Compare the full set before checking the single-item
+pages against its order, including filtered and empty pages. The tag
+creation example in `doc/api/tags.md` documents a null message on
+lightweight tags. For readback use the empty Gitaly message checked in
+[the Git content suite](git_content.md). The shared tag schema permits
+both values. Recheck the distinction on live CE.
+
+The schedule contains 149 initial requests and 51 repeated reads from a
+fresh process. Fifteen additional GETs per phase verify the branch or
+tag behind each surviving and removed protection. A mismatched response
+is an `alternate` difference for that role. The package records verdicts
+without raw refs or response bodies. Local evidence leaves all six paired
+legs blocked.
+
+## Commit, issue and merge request discussions (W03, W04 and W05)
+
+Use `--discussions` with both `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_discussions --timeout 90`
+for the offline controls. The 22 new operations cover eight commit
+discussion routes, posting a commit comment, nine issue discussion routes
+and four merge request discussion note routes. Existing merge request
+creation and reply selectors supply the fixture and retain their bindings.
+
+The owner and Reporter start separate threads, reply, edit and delete
+notes in a private project. The Reporter uses the encoded project path.
+Use a second commit and another project with identical issue and merge
+request IIDs to check parent isolation. Check outsider and anonymous
+requests, missing fields, denied edits, retries and deleted notes. On the
+issue, read back a denied resolution before the owner resolves, retries,
+reopens and resolves the thread again. Check every member, resolver and
+timestamp. Commit threads omit resolution fields. For a single note,
+the pinned `Discussions` GET delegates to `NotesHelpers#get_note` with
+the parent and note ID. A different discussion ID on the same parent
+therefore has a separate expected result from a different parent.
+
+The driver sends 150 requests and repeats the final 78 reads after
+restart. Verify ordered pages through the empty tail, maximum page size,
+links and totals. Check the fields exposed by the pinned CE entities for
+these non-diff notes, including import metadata, command changes and
+conditional fields. The commit comment schema permits a null avatar.
+Twelve additional GETs per phase check ordinary notes and the two
+commit comment lists, including authors and edited text. Preserve
+`schema` and `alternate` differences even on HTTP 200. Only the local
+process compares the response bytes across restarts. The review package
+contains projections and leaves all six paired legs blocked.
+
 ## Project snippet discussions and awards
 
 Use `--snippet-notes` for both the local driver and the tag binding
