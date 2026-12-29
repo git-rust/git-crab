@@ -1105,3 +1105,107 @@ fn effective_group_members_show_the_selected_grant_date() {
     check(30, inherited);
     assert_eq!(inherited_date(), inherited);
 }
+
+fn with_public_parent_project(check: impl Fn(Api, Api, Api, &str, bool)) {
+    let dir = tempfile::tempdir().expect("project fixture");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = GitAccount::create(&db, dir.path(), &base, "owner");
+    let child = GitAccount::create(&db, dir.path(), &base, "childdev");
+    let parent = GitAccount::create(&db, dir.path(), &base, "parentdev");
+    let api = Api::new(&base, &owner);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Fixture","path":"fixture","visibility":"public"}),
+    );
+    let nested = api.post(
+        "/api/v4/groups",
+        json!({"name":"Nested","path":"nested","visibility":"public","parent_id":group["id"]}),
+    );
+    let create = |group: &Value, name: &str, visibility: &str| {
+        api.post(
+            "/api/v4/projects",
+            json!({
+                "name":name,"namespace_id":group["id"],"visibility":visibility,
+                "default_branch":"main","initialize_with_readme":true
+            }),
+        )
+    };
+    let public = create(&group, "sample", "public");
+    create(&group, "hidden", "private");
+    create(&nested, "sample", "public");
+    for (group, user) in [(&group, &parent), (&nested, &child)] {
+        let id = Api::new(&base, user).get("/api/v4/user")["id"].clone();
+        api.post(
+            &format!("/api/v4/groups/{}/members", group["id"]),
+            json!({"user_id":id,"access_level":30}),
+        );
+    }
+    let project = format!("/api/v4/projects/{}", public["id"]);
+    let branches = format!("{project}/repository/branches");
+    let before = api.get(&branches);
+    let verify = |base: &str, restarted| {
+        let owner = Api::new(base, &owner);
+        check(
+            owner,
+            Api::new(base, &child),
+            Api::new(base, &parent),
+            &project,
+            restarted,
+        );
+        let after = owner.get(&branches);
+        assert_eq!(after.as_array().map(Vec::len), Some(1));
+        assert_eq!(after[0]["name"], "main");
+        assert_eq!(after[0]["commit"]["id"], before[0]["commit"]["id"]);
+    };
+    verify(&base, false);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    verify(&base, true);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn subgroup_developer_cannot_write_public_parent_files_or_commits() {
+    with_public_parent_project(|_, child, parent, project, restarted| {
+        for (resource, payload) in [
+            (
+                "files/test.txt",
+                json!({"branch":"try-file","start_branch":"main","content":"new file","commit_message":"Add file"}),
+            ),
+            (
+                "commits",
+                json!({"branch":"try-commit","start_branch":"main","commit_message":"Add file",
+                "actions":[{"action":"create","file_path":"test.txt","content":"new file"}]}),
+            ),
+        ] {
+            for path in [project, "/api/v4/projects/fixture%2Fsample"] {
+                child.get(&format!("{path}/repository/branches/main"));
+                let error = child.expect(
+                    "POST",
+                    &format!("{path}/repository/{resource}"),
+                    Some(payload.clone()),
+                    403,
+                );
+                assert_eq!(
+                    serde_json::from_str::<Value>(&error).expect("JSON API error")["message"],
+                    "403 Forbidden - You are not allowed to push into this branch"
+                );
+            }
+            for name in ["hidden", "absent"] {
+                child.expect(
+                    "POST",
+                    &format!("/api/v4/projects/fixture%2F{name}/repository/{resource}"),
+                    Some(payload.clone()),
+                    404,
+                );
+            }
+            if !restarted {
+                parent.post(
+                    &format!("/api/v4/projects/fixture%2Fnested%2Fsample/repository/{resource}"),
+                    payload,
+                );
+            }
+        }
+    });
+}
