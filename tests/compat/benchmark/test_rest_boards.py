@@ -106,7 +106,7 @@ class Board(unittest.TestCase):
         gap, = [r for r in links if r["differences"]]
         self.assertEqual((gap["route"], gap["phase"]), (row["id"], "reloaded"))
         self.assertTrue(gap["case_id"].endswith(".guest"))
-        self.assertEqual(boards.route_gaps(links), {
+        self.assertEqual(binding.route_gaps(links), {
             gap["route"]: {"reloaded": {gap["case_id"]: [gap["step"]]}}})
 
     def test_cannot_relabel_drop_or_omit_a_schema_check(self):
@@ -188,5 +188,5 @@ class Board(unittest.TestCase):
         self.assertEqual(len(links), len(mapped) + len(extra["selectors"]))
         self.assertNotIn(route, {r["route"] for r in mapped})
         self.assertFalse({r["case_id"] for r in active} & {r["case_id"] for r in extra["cases"]})
-        self.assertIn(route, boards.route_gaps(links))
+        self.assertIn(route, binding.route_gaps(links))
         self.assertIn(row, extra["selectors"])
