@@ -1,7 +1,7 @@
 use super::{readable_repository, tree::resolve};
 use crate::{
     App,
-    access::{WebError, WebResult, internal, missing},
+    access::{WebError, WebResult, internal},
     repository::{LIST_LIMIT, Repo},
     ssh_keys::{self, FIELDS, Key},
 };
@@ -74,6 +74,10 @@ impl Verification {
         json!({"signature_type":"SSH","verification_status":self.status,"key":self.key,"commit_source":"git"})
     }
 }
+pub(super) fn signature_missing() -> WebError {
+    WebError(StatusCode::NOT_FOUND, "404 Signature Not Found")
+}
+
 pub(super) async fn get(
     State(app): State<App>,
     headers: HeaderMap,
@@ -82,7 +86,10 @@ pub(super) async fn get(
     let (_, repo) = readable_repository(&app, &headers, &id).await?;
     let sha = resolve(&repo, Some(&reference)).await?;
     Ok(Json(
-        verify(&app, &repo, &sha).await?.ok_or_else(missing)?.json(),
+        verify(&app, &repo, &sha)
+            .await?
+            .ok_or_else(signature_missing)?
+            .json(),
     ))
 }
 

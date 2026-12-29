@@ -586,6 +586,10 @@ pub fn routes(app: App) -> Router<App> {
             "/projects/{id}/repository/tags/{name}",
             get(refs::tag).delete(refs::write::delete_tag),
         )
+        .route(
+            "/projects/{id}/repository/tags/{name}/signature",
+            get(refs::tag_signature),
+        )
         .route("/projects/{id}/repository/blobs/{sha}", get(files::blob))
         .route(
             "/projects/{id}/repository/blobs/{sha}/raw",

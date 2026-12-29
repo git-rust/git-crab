@@ -490,3 +490,42 @@ fn invalid_commit_filters_report_parameter_errors() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn unsigned_object_signatures_report_a_specific_missing_signature() {
+    fixture(|base, scope, sha, owner, other| {
+        let commit = format!("{scope}/repository/commits/{sha}");
+        let tags = format!("{scope}/repository/tags");
+        let tag = format!("{tags}/qa-0138");
+        api(
+            base,
+            &tags,
+            owner,
+            "POST",
+            Some(json!({"tag_name":"qa-0138","ref":sha,"message":"Unsigned tag"})),
+            201,
+        );
+        for _ in 0..2 {
+            assert_eq!(api(base, &commit, owner, "GET", None, 200)["id"], sha);
+            assert_eq!(
+                get_error(base, &format!("{commit}/signature"), owner, 404),
+                json!({"message":"404 Signature Not Found"})
+            );
+            assert_eq!(
+                api(base, &tag, owner, "GET", None, 200)["commit"]["id"],
+                sha
+            );
+            assert_eq!(
+                get_error(base, &format!("{tag}/signature"), owner, 404),
+                json!({"message":"404 Signature Not Found"})
+            );
+        }
+        for path in [commit, tag] {
+            assert_ne!(
+                get_error(base, &format!("{path}/signature"), other, 404)["message"],
+                "404 Signature Not Found"
+            );
+        }
+    });
+}

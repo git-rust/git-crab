@@ -686,3 +686,32 @@ pub(super) async fn tag(
     let item = one(&repo, "refs/tags/", &name).await?;
     super::json::response(&read_tags(&app, &repo, vec![item]).await?.remove(0))
 }
+
+pub(super) async fn tag_signature(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(String, String)>,
+) -> WebResult<Response> {
+    let (_, repo) = super::readable_repository_for_content(&app, &headers, &id).await?;
+    let item = one(&repo, "refs/tags/", &name).await?;
+    if item.kind == "tag" {
+        let raw = repo
+            .read(&["cat-file", "tag", &item.oid], LIST_LIMIT)
+            .await?;
+        if raw.split(|b| *b == b'\n').any(|line| {
+            matches!(
+                line,
+                b"-----BEGIN SSH SIGNATURE-----"
+                    | b"-----BEGIN PGP SIGNATURE-----"
+                    | b"-----BEGIN PGP MESSAGE-----"
+                    | b"-----BEGIN SIGNED MESSAGE-----"
+            )
+        }) {
+            return Err(crate::access::WebError(
+                StatusCode::NOT_IMPLEMENTED,
+                "Tag signature verification is not supported",
+            ));
+        }
+    }
+    Err(super::commit_signature::signature_missing())
+}
