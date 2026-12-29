@@ -7,6 +7,11 @@ require 'set'
 class GitCrabDeclarations
   RSpec::Core::Formatters.register self, :dump_summary
 
+  # RSpec 3.13 clears the world's groups before :dump_summary if every
+  # example was filtered. Retain the completed roots before that happens.
+  ROOTS = []
+  RSpec.configuration.on_example_group_definition { |group| ROOTS << group }
+
   def initialize(output)
     @output = output
   end
@@ -15,7 +20,10 @@ class GitCrabDeclarations
     raise 'expected discovery only' unless RSpec.configuration.dry_run?
 
     selected = notification.examples.map(&:id).to_set
-    rows = RSpec.world.all_examples.map do |example|
+    examples = ROOTS.flat_map(&:descendants).flat_map(&:examples)
+    raise 'inconsistent discovery' unless selected.subset?(examples.map(&:id).to_set)
+
+    rows = examples.map do |example|
       metadata = example.metadata
       selection = if !selected.include?(example.id)
                     'filtered'

@@ -11,7 +11,7 @@ import rspec
 import rspec_controls as controls
 
 
-def fixture(filtered=False):
+def fixture(filtered=False, *, empty=False):
     rows = []
     for index, (title, line, selection) in enumerate((
         ("owner reads one project", 4, "ready"),
@@ -24,7 +24,7 @@ def fixture(filtered=False):
             id=f"./rspec_fixture.rb[1:{context}]", file="./rspec_fixture.rb",
             title="project access " + title, line=line,
             included=["./rspec_fixture.rb:10"] if line == 4 else [],
-            selection="filtered" if filtered and line != 4 else selection,
+            selection="filtered" if empty or (filtered and line != 4) else selection,
         ))
     return rows
 
@@ -43,15 +43,16 @@ class SharedExamples(unittest.TestCase):
                 self.assertEqual(args[args.index("--options") + 1], "/dev/null")
                 self.assertEqual(args[-1], "./rspec_fixture.rb")
                 self.assertEqual((qa / args[-1]).read_bytes(), controls.FIXTURE.read_bytes())
-                tagged = "--tag" in args
-                if tagged:
-                    self.assertEqual(args[args.index("--tag") + 1], "selected")
-                Path(args[args.index("--out") + 1]).write_bytes(ledger.encode(fixture(tagged)))
+                tag = args[args.index("--tag") + 1] if "--tag" in args else None
+                self.assertIn(tag, (None, "selected", "no_match"))
+                rows = fixture(tag == "selected", empty=tag == "no_match")
+                Path(args[args.index("--out") + 1]).write_bytes(ledger.encode(rows))
 
             result = controls.shared(qa, {}, invoke)
         rows = result["examples"]
         self.assertEqual([r["selection"] for r in rows], ["ready", "ready", "skipped", "pending"])
         self.assertEqual([r["tagged"] for r in rows], ["ready", "ready", "filtered", "filtered"])
+        self.assertEqual([r["empty"] for r in rows], ["filtered"] * 4)
         self.assertEqual(len({r["id"] for r in rows}), 4)
         self.assertEqual(result["fixture_sha256"], ledger.digest(controls.FIXTURE.read_bytes()))
 
@@ -61,16 +62,28 @@ class SharedExamples(unittest.TestCase):
             rows = fixture()
             rows[1][field] = value
             with self.subTest(field=field), self.assertRaises(ValueError):
-                controls.check(rows, fixture(True))
+                controls.check(rows, fixture(True), fixture(empty=True))
 
     def test_filter_must_keep_identity_and_retain_excluded_examples(self):
         for rows in (fixture(), fixture(True)[:-1], fixture(True) + fixture(True)[:1]):
             with self.assertRaises(ValueError):
-                controls.check(fixture(), rows)
+                controls.check(fixture(), rows, fixture(empty=True))
         rows = fixture(True)
         rows[0]["id"], rows[1]["id"] = rows[1]["id"], rows[0]["id"]
         with self.assertRaises(ValueError):
-            controls.check(fixture(), rows)
+            controls.check(fixture(), rows, fixture(empty=True))
+
+    def test_filter_must_not_erase_the_world_or_fall_back_to_running_everything(self):
+        for rows in ([], fixture(), fixture(True), fixture(empty=True)[1:]):
+            with self.assertRaises(ValueError):
+                controls.check(fixture(), fixture(True), rows)
+
+    def test_consistent_renumbering_across_all_runs_is_drift(self):
+        batches = [fixture(), fixture(True), fixture(empty=True)]
+        for rows in batches:
+            rows[0]["id"], rows[1]["id"] = rows[1]["id"], rows[0]["id"]
+        with self.assertRaises(ValueError):
+            controls.check(*batches)
 
     def test_only_the_deliberately_absent_dependency_is_a_control(self):
         with patch("rspec.subprocess.run") as run:
