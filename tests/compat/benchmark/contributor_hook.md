@@ -166,3 +166,26 @@ Inspect `browser.different` even when another component reports a failure.
 A browser difference alone exits 1 with owner T04. A missing phase, invalid
 receipt or failed decoy control blocks the run. This local check contributes
 zero paired results and leaves other clients, roles and states open.
+
+## Recheck the contributor's LFS access after removal
+
+Add `--lfs --publication --member-reads` to the basic callback run. For
+each of the four callback checkpoints, keep the contributor's original
+clone and verify its topic and pointer. A fetch can exit zero after the
+developer loses access if the attachment is already in the local cache.
+Keep that result as a separate control.
+
+Before the callback can stop the application, request the LFS batch as
+both the developer and owner. Fetch the same pointer with pinned Git LFS
+using a new empty storage directory for every role and phase. Check the
+local endpoint and reference directories before using the client. Before
+removal both users must fetch exactly the published bytes. After removal
+and after restart, require a hidden batch, a corresponding client refusal
+and no stored object for the developer. The owner must still fetch exactly
+one matching object. Never infer denial from a connection failure.
+
+The checks in `member_reads` bind eight reads to the topic and
+attachment. They add no separate REST or performance results. They cover
+only this disposable project and the pinned client. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_contributor_access --timeout 90`
+for the offline controls.
