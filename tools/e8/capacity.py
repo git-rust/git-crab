@@ -123,7 +123,12 @@ def check_identity(report, record, source_sha, *, direct=False):
     require(env["ce"]["revision"] == CE and env["ce"]["image"] == IMAGE and env["ce"]["version"] == "19.6.2"
             and report["transfer_modes"] == dict.fromkeys(DIRECTIONS, "direct" if direct else "converted"),
             "unverified transfer or CE")
+    driver = digest(env["driver_revision"], 40)
+    require(report["exchange"]["resume"]["driver_revision"] == driver, "capacity driver changed after round A")
     clients = env["clients"]
+    require(isinstance(clients["curl"], str) and re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+[a-zA-Z0-9.+_-]*", clients["curl"])
+            and isinstance(clients["ssh"], str) and re.fullmatch(r"OpenSSH_[0-9]+[.][0-9]+(?:p[0-9]+)?", clients["ssh"]),
+            "invalid transport client versions")
     require(clients["runner"] == "19.6.0" and clients["registry"] == "v4.43.0-gitlab"
             and clients["qa"]["revision"] == CE and clients["qa"]["mode"] == "upstream_qa"
             and clients["qa"]["seed"] == 20261, "client mismatch")
@@ -548,7 +553,10 @@ def assess(report, record, source_sha, *, direct=False, registry_ms=None):
         timing = recovery(report, record, misses)
     except (KeyError, TypeError, AttributeError, OverflowError) as error:
         raise ValueError("incomplete or invalid evidence") from error
-    return {"profile": PROFILE["name"], "profile_sha256": PROFILE_SHA, "input_sha256": source_sha,
+    env = report["environment"]
+    clients = json.dumps(env["clients"], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return {"driver_revision": env["driver_revision"], "clients_sha256": hashlib.sha256(clients.encode()).hexdigest(),
+            "profile": PROFILE["name"], "profile_sha256": PROFILE_SHA, "input_sha256": source_sha,
             "candidate": record["candidate"], "e8_passed": report["passed"], "limits": limits, "ui_clients": ui,
             "status": "failed" if misses else "open" if timing["downtime"] == "open" else "within_profile",
             "misses": sorted(misses), "concurrency_per_side": PROFILE["environment"]["concurrency"],

@@ -33,6 +33,7 @@ def markdown(report):
         f"The full E8 evaluation {'passed' if report['e8_passed'] else 'failed'}. {missed}".rstrip(),
         f"CE revision `{c.CE}` on image `{c.IMAGE}`. GitCrab revision `{candidate['revision']}` "
         f"with binary SHA-256 `{candidate['binary_sha256']}`.",
+        f"Driver revision `{report['driver_revision']}`. Client inventory SHA-256 `{report['clients_sha256']}`.",
         f"Profile SHA-256 `{report['profile_sha256']}`. Input SHA-256 `{report['input_sha256']}`.",
         f"Both rounds used the cache setting `{c.PROFILE['environment']['cache']}`.",
         f"{affinity} The requested nice adjustment was {ui['nice_adjustment']}.",
