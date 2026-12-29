@@ -33,6 +33,10 @@ pub(super) use Thread::{
 
 pub(crate) mod webhook;
 
+pub(super) const IMPORTED_ISSUE: &str =
+    "EXISTS (SELECT FROM gitlab_issue_imports r JOIN issues i ON i.id=r.issue_id
+             WHERE r.target_project=$1 AND i.project_id=$1 AND i.iid=$2)";
+
 pub(super) fn routes(thread: Thread) -> Router<App> {
     Router::new()
         .route("/", get(list).post(create))
@@ -381,11 +385,40 @@ async fn list(
     let nulls = if dir == "ASC" { "FIRST" } else { "LAST" };
     let mut tx = snapshot(&app.db).await?;
     let show_internal = thread.visibility(&mut tx, &ctx, iid).await?;
-    let count:i64=sqlx::query_scalar(&format!("SELECT count(n.id) FROM {} p LEFT JOIN {} n ON n.{}=p.id{} WHERE p.project_id=$1 AND p.iid=$2 GROUP BY p.id",
-        thread.parent(),thread.table(),thread.foreign_key(),thread.visibility_filter(show_internal)))
-        .bind(ctx.project.id).bind(iid).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
+    let (count, imported): (i64, bool) = sqlx::query_as(&format!(
+        "SELECT count(n.id), {} FROM {} p LEFT JOIN {} n ON n.{}=p.id{}
+         WHERE p.project_id=$1 AND p.iid=$2 GROUP BY p.id",
+        if thread == ISSUE {
+            IMPORTED_ISSUE
+        } else {
+            "false"
+        },
+        thread.parent(),
+        thread.table(),
+        thread.foreign_key(),
+        thread.visibility_filter(show_internal)
+    ))
+    .bind(ctx.project.id)
+    .bind(iid)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    // Keep source and local IDs in separate ranges. Local comments follow
+    // imported comments in ascending order and precede them in descending order.
+    let tie = if imported {
+        let source_nulls = if dir == "ASC" { "LAST" } else { "FIRST" };
+        format!(
+            "(SELECT min(r.source_note) FROM gitlab_issue_note_imports r
+              JOIN gitlab_issue_imports i USING (target_project,source_project,source_issue)
+              WHERE r.target_project=$1 AND r.note_id=n.id AND i.issue_id=n.issue_id
+              HAVING count(*)=1 AND min(r.source_note)>0) {dir} NULLS {source_nulls},"
+        )
+    } else {
+        String::new()
+    };
     let notes: Vec<Note> = sqlx::query_as(&format!(
-        "{} ORDER BY n.{order} {dir} NULLS {nulls},n.id {dir} LIMIT $3 OFFSET $4",
+        "{} ORDER BY n.{order} {dir} NULLS {nulls}, {tie} n.id {dir} LIMIT $3 OFFSET $4",
         thread.select(show_internal)
     ))
     .bind(ctx.project.id)
