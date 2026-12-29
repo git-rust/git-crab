@@ -204,6 +204,9 @@ prepare() {
     capture_revoked ce ce "$source/revoked-pat"
     restore_revoked forge target_db "$source/revoked-pat"
     source tools/e8/forward-project.sh
+    source tools/e8/forward-identity.sh
+    forward_identity import
+    forward_identity verify
     source tools/e8/forward-relations.sh
     source tools/e8/forward-visits.sh
     source tools/e8/callouts.sh

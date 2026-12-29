@@ -53,6 +53,10 @@ SELECT NOT EXISTS ((TABLE expected EXCEPT ALL TABLE actual) UNION ALL (TABLE act
 SQL
 ) == t ]]
 
+failure=identity
+source tools/e8/forward-identity.sh
+forward_identity verify
+
 failure=credentials
 source tools/e8/callouts.sh
 callout_rows forge target_db | cmp "$source/callouts" -

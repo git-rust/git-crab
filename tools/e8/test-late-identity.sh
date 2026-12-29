@@ -3,7 +3,8 @@
 set -euo pipefail
 umask 077
 root=$(mktemp -d /tmp/e8-identity.XXXXXXXX)
-export PGHOST=$root PGPORT=18539 PGUSER=bench PGDATABASE=postgres
+unset PGOPTIONS PGSERVICE PGSERVICEFILE PGHOSTADDR
+export PGTZ=UTC PGHOST=$root PGPORT=18539 PGUSER=bench PGDATABASE=postgres
 export FBASE=$root/fixture CHECKPOINT=$root/point E7_LABEL=e712345678
 export CE_REVERSE_CONTAINER=model CE_REVERSE_URL=http://127.0.0.1:3457
 cleanup() {
@@ -19,10 +20,11 @@ cat >> "$root/driver/env.sh" <<'ENV'
 target_sql() { PGOPTIONS= psql -XqAt -v ON_ERROR_STOP=1 -d model "$@"; }
 ENV
 driver=$root/driver/late-identity.sh
-initdb -D "$root/db" -U bench -A trust --locale=C.UTF-8 >/dev/null
+initdb -D "$root/db" -U bench --auth-host=reject --auth-local=trust --locale=C.UTF-8 >/dev/null
 pg_ctl -D "$root/db" -o "-h '' -k $root -p $PGPORT" -w -l "$root/log" start >/dev/null
 src() { psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
 ce() { src -d model "$@"; }
+[[ $(src -c "SHOW data_directory") == "$root/db" && -z $(src -c "SHOW listen_addresses") ]]
 reject() {
     if bash "$driver" "$1" >"$root/stdout" 2>"$root/error"; then
         echo "Unexpected acceptance of $2 in $1" >&2
@@ -174,3 +176,143 @@ mv "$FBASE/late-identity.sha256" "$root/receipt"
 reject import 'lost receipt'
 reject verify 'lost receipt'
 echo 'Verified four accounts, four direct members, runner defaults, read-only replay and identity drift.'
+
+# Reuse the isolated CE model as the frozen input to the opposite direction.
+# Build the account and member receipts as the two CLI importers leave them.
+source tools/e8/forward-identity.sh
+work=$root/forward
+source=$work/ce
+mkdir -p "$source"
+target_db() { src "$@"; }
+manifest=$work/manifest.json
+E7_CE_CREDS=$root/roles
+echo '{"projects":{"git":201,"registry":202,"ui":203,"ci":204}}' >"$manifest"
+echo '{"id":55,"full_path":"e712345678-team-deletion_scheduled-55"}' >"$source/group"
+ce -c "SELECT json_object_agg(username,json_build_object('id',id,'username',username)) FROM users" >"$E7_CE_CREDS"
+ce <<'SQL'
+ALTER TABLE projects ADD COLUMN creator_id bigint DEFAULT 41;
+ALTER TABLE users ADD COLUMN external boolean DEFAULT false, ADD COLUMN user_type int DEFAULT 0;
+ALTER TABLE members ADD COLUMN type text DEFAULT 'ProjectMember';
+SQL
+if [[ -n ${FORGE_BIN:-} ]]; then
+    src -c 'CREATE DATABASE roundtrip'
+    export PGDATABASE=roundtrip
+    export DATABASE_URL="postgres://bench@localhost:$PGPORT/$PGDATABASE?host=$PGHOST"
+    export FORGE_REPOS=$work/repos
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+    ce -c "SELECT json_build_object('id',id,'username',username,'name',username,'state',state,
+        'user_type',user_type,'external',external,'verified_primary_email',CASE WHEN confirmed_at IS NOT NULL
+           THEN username||'@example.invalid' END) FROM users ORDER BY id" > "$source/accounts"
+    ce -c "SELECT json_build_object('id',m.id,'source_id',m.source_id,'source_type',m.source_type,'user_id',m.user_id,
+            'access_level',m.access_level,'state',m.state,'expires_at',m.expires_at,'created_at',m.created_at AT TIME ZONE 'UTC',
+            'forge_import_restricted',false) FROM members m ORDER BY id" > "$source/members"
+    "$FORGE_BIN" import-accounts --source "$source/accounts" --source-instance "$E7_LABEL" > "$work/users.tsv"
+    [[ $(src -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') == 387 ]]
+    git init -q -b main "$root/git"
+    git -C "$root/git" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm seed
+    git -C "$root/git" bundle create "$root/source.bundle" --all
+    for name in git registry ui ci; do
+        project=$(jq -er --arg name "$name" '.projects[$name]' "$manifest")
+        args=(import-repository --owner owner --name "$E7_LABEL-$name" --preserve-source-instance "$E7_LABEL"
+            --preserve-source-project-id "$project" --source "$root/source.bundle")
+        digest=$("$FORGE_BIN" "${args[@]}" --dry-run | jq -er .snapshot_sha256)
+        "$FORGE_BIN" "${args[@]}" --expect-snapshot "$digest" >/dev/null
+        for _ in 1 2; do
+            "$FORGE_BIN" import-project-members --owner owner --name "$E7_LABEL-$name" --source-project "$project" \
+              --source "$source/members" --users "$work/users.tsv" >/dev/null
+        done
+    done
+    src <<'SQL'
+INSERT INTO namespaces(id,kind,path,name,visibility,created_at,updated_at,deletion_marked_at,
+    deletion_marked_by,deletion_original_name,deletion_original_path) OVERRIDING SYSTEM VALUE
+VALUES(55,'group','e712345678-team-deletion_scheduled-55','e712345678-team-deletion_scheduled-55','private',
+       now(),now(),now(),'owner','e712345678-team','e712345678-team');
+SQL
+    [[ $(src -c 'SELECT count(*) FROM accounts WHERE current_sign_in_at IS NULL AND last_sign_in_at IS NULL
+        AND account_confirmed_at IS NULL AND last_activity_on IS NULL AND color_scheme_id IS NULL') == 4 ]]
+    [[ $(src -c 'SELECT count(*) FROM members m JOIN gitlab_member_imports i ON m.project_id=i.project_id AND
+                 m.username=i.username AND m.created_at=i.source_created_at WHERE m.created_by_id IS NULL') == 4 ]]
+else
+    src <<'SQL'
+ALTER TABLE accounts ADD COLUMN primary_email text, ADD COLUMN external boolean DEFAULT false,
+    ADD COLUMN instance_admin boolean DEFAULT false, ADD COLUMN resource_bot boolean DEFAULT false,
+    ADD COLUMN token_digest bytea DEFAULT 'token', ADD COLUMN password_hash text;
+UPDATE accounts SET current_sign_in_at=NULL,last_sign_in_at=NULL,last_activity_on=NULL,
+    account_confirmed_at=NULL,color_scheme_id=NULL,sign_ins_tracked_from_creation=true,
+    primary_email=CASE WHEN api_id<>4 THEN username||'@example.invalid' END;
+UPDATE members SET created_by_id=NULL;
+UPDATE projects SET api_id=api_id+100;
+UPDATE namespaces SET id=55,full_path='e712345678-team-deletion_scheduled-55' WHERE id=15;
+\i migrations/0098_gitlab_account_imports.sql
+\i migrations/0303_restricted_account_imports.sql
+\i migrations/0238_import_project_identities.sql
+INSERT INTO gitlab_account_imports SELECT 'e712345678',api_id+40,username,false FROM accounts;
+INSERT INTO gitlab_repository_import_projects SELECT api_id,'e712345678',id FROM projects;
+CREATE TABLE gitlab_member_imports AS SELECT p.id AS project_id,p.api_id AS source_container,
+    p.api_id*100+a.source_user AS source_member,a.source_user,m.username,
+    CASE WHEN m.role='reader' THEN 20 ELSE 30 END AS access_level,m.expires_at,m.created_at AS source_created_at
+    FROM members m JOIN gitlab_account_imports a USING(username) JOIN projects p ON m.project_id=p.id;
+SQL
+fi
+forge_digest() {
+    src -c 'SELECT a FROM accounts a ORDER BY username; SELECT m FROM members m ORDER BY project_id,username;' | sha256sum
+}
+refuse_forward() {
+    local before
+    before=$(forge_digest)
+    if (set -e; forward_identity "$1") >"$root/stdout" 2>"$root/error"; then
+        echo "Forward identity accepted $2" >&2
+        exit 1
+    fi
+    [[ $(forge_digest) == "$before" ]]
+}
+refuse_forward verify 'no input'
+ce -c 'UPDATE users SET color_scheme_id=8 WHERE id=44'
+refuse_forward import 'unsupported scheme'
+ce -c 'UPDATE users SET color_scheme_id=1 WHERE id=44'
+ce -c 'UPDATE members SET created_by_id=1000 WHERE id=20143'
+refuse_forward import 'unmapped creator'
+ce -c 'UPDATE members SET created_by_id=42 WHERE id=20143'
+ce -c 'UPDATE namespaces SET shared_runners_enabled=false WHERE id=55'
+refuse_forward import 'disabled runner inheritance'
+ce -c 'UPDATE namespaces SET shared_runners_enabled=true WHERE id=55'
+auth_digest() {
+    src -c 'SELECT api_id,token_digest,password_hash,primary_email,blocked,instance_admin,external,resource_bot FROM accounts ORDER BY api_id;
+            SELECT project_id,username,role,expires_at,created_at FROM members ORDER BY project_id,username;' | sha256sum
+}
+auth=$(auth_digest)
+mkdir "$root/failed"
+src -c 'UPDATE gitlab_member_imports SET source_created_at=NULL WHERE source_member=20243'
+work=$root/failed refuse_forward import 'date mismatch after profile writes'
+src -c 'UPDATE gitlab_member_imports i SET source_created_at=m.created_at FROM members m WHERE m.project_id=i.project_id AND m.username=i.username'
+forward_identity import
+[[ $(auth_digest) == "$auth" ]]
+[[ $(src -c "SELECT current_sign_in_at,last_sign_in_at,account_confirmed_at,last_activity_on,color_scheme_id FROM accounts WHERE api_id=1") == \
+    '2026-03-03 00:00:00.123456+00|2026-03-01 00:01:02+00|2025-11-12 08:55:22.765432+00|2026-03-03|7' ]]
+[[ $(src -c 'SELECT last_sign_in_at,account_confirmed_at FROM accounts WHERE api_id=2') == '|2026-10-24 00:00:00+00' ]]
+[[ $(src -c 'SELECT account_confirmed_at,last_activity_on FROM accounts WHERE api_id=4') == '|' ]]
+[[ $(src -c "SELECT created_by_id,role FROM members m JOIN projects p ON p.id=m.project_id WHERE username='reporter' AND p.api_id=201") == '2|reader' ]]
+[[ $(src -c "SELECT count(*) FROM accounts WHERE password_hash IS NULL AND NOT blocked AND NOT instance_admin AND NOT resource_bot") == 4 ]]
+unset E7_CE_CREDS
+pg_ctl -D "$root/db" -m fast -w restart -l "$root/log" >/dev/null
+[[ $(src -c "SHOW data_directory") == "$root/db" && -z $(src -c "SHOW listen_addresses") ]]
+ce() { echo 'Unexpected reconnect to CE' >&2; return 1; }
+before=$(forge_digest)
+forward_identity import
+forward_identity verify
+[[ $(forge_digest) == "$before" ]]
+src -c 'UPDATE members SET created_by_id=NULL WHERE created_by_id=2'
+refuse_forward import 'lost creator on replay'
+refuse_forward verify 'lost creator after restart'
+src -c "UPDATE members SET created_by_id=2 WHERE project_id=(SELECT id FROM projects WHERE api_id=201) AND username='reporter'"
+src -c 'UPDATE gitlab_member_imports SET source_created_at=NULL'
+refuse_forward verify 'missing membership date receipt'
+src -c 'UPDATE gitlab_member_imports i SET source_created_at=m.created_at FROM members m WHERE m.project_id=i.project_id AND m.username=i.username'
+src -c 'UPDATE accounts SET account_confirmed_at=now() WHERE api_id=4'
+refuse_forward import 'unexpected confirmation'
+src -c 'UPDATE accounts SET account_confirmed_at=NULL WHERE api_id=4'
+src -c "UPDATE namespaces SET shared_runners_enabled=false WHERE personal_owner='owner'"
+refuse_forward verify 'disabled personal runner policy'
+src -c "UPDATE namespaces SET shared_runners_enabled=true WHERE personal_owner='owner'"
+forward_identity verify
+echo 'Verified CE identity recovery, actor mapping and restart checks without source access.'
