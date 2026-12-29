@@ -196,6 +196,20 @@ struct CustomEmoji {
 pub(super) async fn group(ctx: &Context<'_>, full_path: ID) -> Result<Option<GroupObject>> {
     let request = ctx.data::<ApiRequest>()?;
     match groups::web_group(&request.app.db, &request.actor, &full_path).await {
+        // A direct project membership grants the parent path for navigation,
+        // but does not confer access to private group planning or member data.
+        Ok(group)
+            if group.visibility == "private"
+                && group.access_level == 0
+                && !ctx.field().selection_set().all(|field| {
+                    matches!(
+                        field.name(),
+                        "__typename" | "id" | "name" | "path" | "fullPath"
+                    )
+                }) =>
+        {
+            Ok(None)
+        }
         Ok(group) => Ok(Some(GroupObject(group))),
         Err(error) if error.0 == axum::http::StatusCode::NOT_FOUND => Ok(None),
         Err(error) => Err(graphql_error(error)),

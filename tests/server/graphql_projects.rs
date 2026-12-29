@@ -758,6 +758,17 @@ fn direct_project_members_can_read_group_paths_without_admin_rights() {
         Some(json!({"user_id":user["id"],"access_level":20})),
         201,
     );
+    let restricted = api(
+        &base,
+        "/api/graphql",
+        &reporter,
+        "POST",
+        Some(
+            json!({"query":r#"{ group(fullPath:"root-team"){...Counts} } fragment Counts on Group { total:groupMembersCount }"#}),
+        ),
+        200,
+    );
+    assert_eq!(restricted["data"], json!({"group":null}), "{restricted}");
     for (actor, admin) in [(&owner, true), (&reporter, false)] {
         let data = lookup(actor);
         assert_eq!(

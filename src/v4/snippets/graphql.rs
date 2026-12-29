@@ -497,9 +497,7 @@ pub(in crate::v4) async fn content(
                     }
                 }
                 Ok(_) => (),
-                Err(error) if matches!(error.0, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) => {
-                    ()
-                }
+                Err(error) if matches!(error.0, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) => {}
                 Err(error) => return Err(graphql_error(error)),
             }
         }
