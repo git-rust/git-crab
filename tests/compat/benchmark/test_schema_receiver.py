@@ -2,7 +2,9 @@
 from copy import deepcopy
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import direct_b
 import ledger
@@ -32,13 +34,13 @@ class Receiver(unittest.TestCase):
         data = direct_b.data_summary(self.plan, self.plan)
         origin = dict(schema=self.ce, data=data)
         control = dict(target="native", state="ready_empty_list", target_verified=True,
-                       listener=True, first_read_ns=1, first_write_ns=None,
+                       listener=True, startup_ns=1, first_read_ns=1, first_write_ns=None,
                        before=dict(sqlx=empty, postgres="170012", project_id=None), after=self.rust)
         failure = dict(stage="schema_prepare", category="incompatible_project_id", sqlstate=None,
                        relation="projects", column="id", observed="bigint", required="uuid")
         attempts = [dict(target=name, target_verified=True, listener=False, exit=1,
                          state="exited", failure=failure, before=self.ce, after=self.ce,
-                         first_read_ns=None, first_write_ns=None, repository_changed=False,
+                         startup_ns=2, first_read_ns=None, first_write_ns=None, repository_changed=False,
                          catalog_changed=False, counts_changed=False,
                          data_before=deepcopy(data), data_after=deepcopy(data)) for name in direct_b.COPIES]
         self.report = dict(profile=direct_b.PROFILE, source=origin, source_after=origin,
@@ -49,16 +51,65 @@ class Receiver(unittest.TestCase):
     def check(self):
         return receiver.startup_check(self.report, self.ce, self.rust, self.plan)
 
-    def test_refusal_and_future_readiness_remain_separate(self):
-        self.assertEqual(self.check(), ("refusal_unchanged", 1))
+    def ready_copies(self):
         for item in self.report["attempts"]:
             item.update(state="ready_empty_list", listener=True, first_read_ns=2)
             del item["failure"], item["exit"]
         self.report.update(outcome="ready_ddl_only", issue_249="not_applicable", exit=0)
+
+    def test_refusal_and_future_readiness_remain_separate(self):
+        self.assertEqual(self.check(), ("refusal_unchanged", 1))
+        self.ready_copies()
         self.assertEqual(self.check(), ("ready_ddl_only", 0))
         self.report["attempts"][1]["listener"] = False
         with self.assertRaises(ValueError):
             self.check()
+
+    def test_each_read_must_fit_its_own_observation(self):
+        self.ready_copies()
+        runs = [self.report["control"], *self.report["attempts"]]
+        for i, record in enumerate(runs, 1):
+            record.update(startup_ns=100 * i, first_read_ns=100 * i)
+        self.assertEqual(self.check(), ("ready_ddl_only", 0))
+        for record in runs:
+            for value in (None, 0, -1, True, 1.5, record["startup_ns"] + 1):
+                with self.subTest(target=record["target"], read=value), self.assertRaises(ValueError):
+                    record["first_read_ns"] = value
+                    self.check()
+            record["first_read_ns"] = record["startup_ns"]
+
+    def test_repeated_refusal_still_requires_three_elapsed_intervals(self):
+        for record in (self.report["control"], *self.report["attempts"]):
+            saved = record.pop("startup_ns")
+            with self.subTest(target=record["target"], missing=True), self.assertRaises(ValueError):
+                self.check()
+            for value in (None, False, True, "2", 2.0, -1, 0, 2**63):
+                with self.subTest(target=record["target"], elapsed=value), self.assertRaises(ValueError):
+                    record["startup_ns"] = value
+                    self.check()
+            record["startup_ns"] = saved
+        self.assertEqual(self.check(), ("refusal_unchanged", 1))
+
+    def test_successful_native_read_cannot_coexist_with_exit_or_failure(self):
+        control = self.report["control"]
+        for key, value in (("exit", 1), ("failure", self.report["attempts"][0]["failure"])):
+            control[key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.check()
+            del control[key]
+
+    def test_no_read_on_refusal_and_no_write_even_when_ready(self):
+        for attempt in self.report["attempts"]:
+            attempt["first_read_ns"] = 1
+            with self.assertRaises(ValueError):
+                self.check()
+            attempt["first_read_ns"] = None
+        self.ready_copies()
+        for record in (self.report["control"], *self.report["attempts"]):
+            record["first_write_ns"] = 1
+            with self.assertRaises(ValueError):
+                self.check()
+            record["first_write_ns"] = None
 
     def test_matching_migration_counts_but_different_checksums(self):
         after = deepcopy(self.rust)
@@ -155,7 +206,7 @@ class Receiver(unittest.TestCase):
         with self.assertRaises(ValueError):
             receiver.prepare(comparison)
 
-    def test_same_binary_does_not_authorize_mixed_source_or_driver(self):
+    def metadata(self):
         base = dict(ce=schema.CE, structure_sha256=schema.STRUCTURE, version="19.6.2",
                     candidate="1"*40, binary_sha256="b"*64, driver_clean=True, driver="2"*40)
         files = [schema.HERE / n for n in ("schema.py", "schema_inventory.sql", "snapshot.py")]
@@ -163,10 +214,40 @@ class Receiver(unittest.TestCase):
                       driver_files={p.name: ledger.digest(p.read_bytes()) for p in files})}
         files.extend([Path(direct_b.__file__), Path(direct_b.exchange.__file__)])
         meta = base | dict(driver_files={p.name: ledger.digest(p.read_bytes()) for p in files})
+        return comparison, meta
+
+    def test_same_binary_does_not_authorize_mixed_source_or_driver(self):
+        comparison, meta = self.metadata()
         receiver.bind(comparison, {"metadata": meta}, "1"*40, "b"*64, "3"*40)
         for key, value in (("driver", "4"*40), ("candidate", "5"*40), ("driver_clean", 1)):
             with self.assertRaises(ValueError):
                 receiver.bind(comparison, {"metadata": meta | {key: value}}, "1"*40, "b"*64, "3"*40)
+
+    def test_return_only_validated_attempt_fields_in_target_order(self):
+        comparison, self.report["metadata"] = self.metadata()
+        comparison.update(sql_shapes=schema.PROBES, read_only_prepare={
+            side: dict.fromkeys(schema.PROBES, "prepared") for side in ("rust", "ce")})
+        self.report["attempts"][0]["private"] = "local-only.invalid"
+        self.report["attempts"][1]["startup_ns"] = 3
+        files = {"migrations.json": ledger.encode(self.archive), "comparison.json": ledger.encode(comparison),
+                 "ce.jsonl": catalog(False), "rust.jsonl": catalog(True)}
+        args = SimpleNamespace(d02=None, d03=None, receipt="4"*64, candidate="1"*40, binary_sha256="b"*64,
+                               ce_source=None)
+        self.enterContext(patch.object(receiver, "evidence", return_value=files))
+        self.enterContext(patch.object(schema, "git", return_value=b"3"*40))
+        self.enterContext(patch.object(schema, "sources", return_value=(None, {}, self.expected)))
+        for ready in (False, True):
+            if ready:
+                self.ready_copies()
+            files["direct_b.json"] = ledger.encode(self.report)
+            verified = receiver.check(args)
+            self.assertIs(verified["ready"], ready)
+            self.assertEqual(verified["blocked"], len(direct_b.STEPS))
+            self.assertEqual(verified["attempts"], [
+                dict(target="native", state="ready_empty_list", startup_ns=1, empty_list_read_ns=1),
+                *(dict(target=target, state="ready_empty_list" if ready else "exited", startup_ns=i,
+                       empty_list_read_ns=2 if ready else None) for i, target in enumerate(direct_b.COPIES, 2))])
+            self.assertNotIn(b"local-only.invalid", ledger.encode(verified))
 
     def test_receipt_pins_all_five_files(self):
         with tempfile.TemporaryDirectory() as name:

@@ -28,6 +28,20 @@ python3 -B tests/compat/benchmark/schema_receiver.py \
 
 ## Interpretation
 
+The `attempts` array lists the native control and both CE DDL copies in
+launch order. Each `startup_ns` measures one process from the monotonic
+clock sample before launch through observation of readiness or exit. The
+reader requires positive signed 64-bit nanoseconds, including on refusal.
+A successful `empty_list_read_ns` must be positive and no greater than
+that process's `startup_ns`. The two clock samples can coincide. A refusal
+has a null read time. No run may report a write. A read after the end of
+its own observation, even by one nanosecond, invalidates the entire record.
+
+The `ready` flag concerns only the empty project lists on both copies.
+`blocked` counts unexercised checks that require a populated checkpoint.
+These independent intervals cannot measure transfer downtime or confirm
+that a receiver can read existing projects.
+
 * The verifier re-reads both migration sets from pinned Git objects and compares the SHA-384 SQLx values, order and success fields with D02. It recomputes the D03 native ledger digest and both catalog fingerprints from the corresponding D02 evidence. Both receiver copies must start on that exact CE catalog.
 * The D03 v2 profile binds every CE table count and sequence state to the original
   D02 inventory. Replay starts from zero rows and each sequence's own uncalled start,

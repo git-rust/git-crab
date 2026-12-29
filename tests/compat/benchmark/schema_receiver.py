@@ -107,6 +107,18 @@ def check_readback(attempt, plan):
                    and attempt["counts_changed"] is bool(changes["tables"]), "inconsistent data readback")
 
 
+def check_interval(record, *, ready):
+    elapsed, read = record.get("startup_ns"), record["first_read_ns"]
+    ledger.require(type(elapsed) is int and 0 < elapsed < 2**63
+                   and record["listener"] is ready and record["first_write_ns"] is None,
+                   "invalid startup observation")
+    if ready:
+        ledger.require(type(read) is int and 0 < read <= elapsed
+                       and "failure" not in record and "exit" not in record, "inconsistent empty-list read")
+    else:
+        ledger.require(type(record["exit"]) is int and read is None, "conflicting refusal evidence")
+
+
 def startup_check(report, ce, rust, plan):
     control, attempts = report["control"], report["attempts"]
     origin = report["source"]
@@ -120,28 +132,20 @@ def startup_check(report, ce, rust, plan):
                    and ledger.encode(control["after"]) == ledger.encode(rust)
                    and control["before"]["project_id"] is None
                    and control["before"]["postgres"] == rust["postgres"]
-                   and ledger.encode(control["before"]["sqlx"]) == ledger.encode(ce["sqlx"])
-                   and control["listener"] is True and type(control["first_read_ns"]) is int
-                   and control["first_write_ns"] is None
-                   and control["first_read_ns"] > 0, "source or native control mismatch")
+                   and ledger.encode(control["before"]["sqlx"]) == ledger.encode(ce["sqlx"]),
+                   "source or native control mismatch")
+    check_interval(control, ready=True)
     outcome, issue, code = direct_b.verdict(control, attempts, report["source_unchanged"])
     ledger.require(code in (0, 1) and outcome == report["outcome"] and issue == report["issue_249"]
                    and type(report["exit"]) is int and report["exit"] == code,
                    "inconclusive or inconsistent startup")
     for attempt in attempts:
         check_readback(attempt, plan)
+        check_interval(attempt, ready=code == 0)
         ledger.require(ledger.encode(attempt["before"]) == ledger.encode(ce)
                        and attempt["catalog_changed"] is (ledger.encode(attempt["after"]) != ledger.encode(ce))
-                       and type(attempt["repository_changed"]) is bool
-                       and attempt["first_write_ns"] is None, "receiver or change flag mismatch")
-        if code == 0:
-            ledger.require(attempt["listener"] is True and type(attempt["first_read_ns"]) is int
-                           and attempt["first_read_ns"] > 0 and "failure" not in attempt
-                           and "exit" not in attempt,
-                           "no verified read")
-        else:
-            ledger.require(attempt["listener"] is False and type(attempt["exit"]) is int
-                           and attempt["first_read_ns"] is None, "conflicting refusal evidence")
+                       and type(attempt["repository_changed"]) is bool, "receiver or change flag mismatch")
+        if code == 1:
             failure = attempt["failure"]
             if failure["category"] == "incompatible_project_id":
                 ledger.require(failure == dict(stage="schema_prepare", category="incompatible_project_id",
@@ -165,12 +169,16 @@ def check(args):
     outcome, code = startup_check(startup, ce, rust, direct_b.data_plan(rows))
     type_refusal = (code == 1 and startup["attempts"][0]["failure"]["category"]
                     == "incompatible_project_id")
+    attempts = [dict(target=item["target"], state=item["state"], startup_ns=item["startup_ns"],
+                     empty_list_read_ns=item["first_read_ns"])
+                for item in (startup["control"], *startup["attempts"])]
     return dict(kind="empty_schema_crosscheck", receipt=args.receipt, candidate=args.candidate,
                 binary_sha256=args.binary_sha256, ce=schema.CE, migration_tree=tree, source_end=max(expected),
                 sqlx_rows=applied["rows"], postgres=ce["postgres"], prepare_failures=mismatches,
                 probe_count_per_engine=len(schema.PROBES), outcome=outcome, exit=code,
                 project_id_types=dict(ce=ce["project_id"], rust=rust["project_id"]),
-                project_id_guard_refusal=type_refusal,
+                project_id_guard_refusal=type_refusal, profile=startup["profile"], driver=startup["metadata"]["driver"],
+                blocked=len(startup["blocked"]), attempts=attempts, ready=code == 0,
                 phase_b="not_exercised", behavioral_passes=0)
 
 
