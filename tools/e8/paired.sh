@@ -5,14 +5,39 @@ set -euo pipefail
 umask 077
 source tools/e8/exchange.sh
 source tools/e8/reverse/schema.sh
-# A rebuild can replace the server between the initial check and either run.
-check_prerequisites() {
-    local ci_help
-    ci_help=$("${FORGE_BIN:?}" import-ci-history --help) || return 1
-    grep -Eq '^[[:space:]]*--preflight([[:space:]]|$)' <<<"$ci_help" || {
-        echo 'Paired conversion requires import-ci-history --preflight' >&2
+check_recorded_server() {
+    jq -es --arg revision "$E8_FORGE_SHA" --arg digest "$server_sha256" '
+      length==1 and (.[0].environment.forge | .revision==$revision and .sha256==$digest)' "$E8_A" >/dev/null || {
+        echo 'The server build differs from round A.' >&2
         return 1
     }
+}
+check_unchanged_server() {
+    local digest
+    digest=$(sha256sum < "$FORGE_BIN") || return 1
+    [[ ${digest%% *} == "$server_sha256" ]] || {
+        echo 'The server build changed after preflight.' >&2
+        return 1
+    }
+}
+# A rebuild can replace the server between the initial check and either run.
+check_prerequisites() {
+    local ci_help flag
+    server_sha256=$(sha256sum < "${FORGE_BIN:?}" | cut -d' ' -f1) || return 1
+    if [[ -v APPROVED_REVISION || -v APPROVED_BINARY_SHA256 || ( $1 == fresh && ${E8_CAPACITY:-0} == 1 ) ]]; then
+        [[ ${APPROVED_REVISION:-} == "$E8_FORGE_SHA" && ${APPROVED_BINARY_SHA256:-} == "$server_sha256" ]] || {
+            echo 'The server build must match both APPROVED_REVISION and APPROVED_BINARY_SHA256.' >&2
+            return 1
+        }
+    fi
+    if [[ $1 == --from-checkpoint ]]; then check_recorded_server || return 1; fi
+    ci_help=$("$FORGE_BIN" import-ci-history --help) || return 1
+    for flag in --preflight --preserve-source-ids; do
+        grep -Eq "^[[:space:]]*$flag([[:space:]]|$)" <<<"$ci_help" || {
+            echo "Paired conversion requires import-ci-history $flag" >&2
+            return 1
+        }
+    done
     if [[ ${E8_CAPACITY:-0} == 1 ]]; then
         python3 -B tools/e8/capacity_sample.py --check-host
     fi
@@ -21,11 +46,12 @@ check_prerequisites() {
 if [[ ${1:-} == --check-candidate ]]; then
     [[ $# == 1 ]] || exit 2
     check_candidate_schema "${E8_FORGE_SHA:?}" --require-local
-    check_prerequisites
+    check_prerequisites "$1"
+    check_unchanged_server
     exit 0
 fi
 check_candidate_schema "${E8_FORGE_SHA:?}"
-check_prerequisites
+if (( $# == 0 )); then check_prerequisites fresh; fi
 : "${E8_LAB:?fresh private directory outside the repository}"
 [[ $E8_LAB =~ ^/[a-zA-Z0-9._/-]+$ && ! -L $E8_LAB && ${#E8_LAB} -lt 65 ]]
 [[ $(realpath -m "$E8_LAB")/ != "$PWD/"* ]]
@@ -36,6 +62,7 @@ if (( $# )); then
     [[ $# == 1 && $1 == --from-checkpoint ]]
     [[ -O $E8_LAB && -O $E8_CHECKPOINT && $(stat -c %a "$E8_LAB") == 700 ]]
     e8_check_driver_revision "$E8_A"
+    check_prerequisites "$1"
 fi
 bash tools/e8/require-ce.sh
 : "${E7_CE_CONTAINER:?}" "${E8_DISPOSABLE_CE_ID:?}"
@@ -56,6 +83,7 @@ if [[ $# == 0 ]]; then
     [[ ! -e $E8_LAB && ! -e $E8_CHECKPOINT ]]
     projects=$(target_sql -c 'SELECT count(*) FROM projects')
     [[ $projects == 0 ]]
+    check_unchanged_server
     mkdir -m 700 "$E8_LAB"
     echo "Private paired run in $E8_LAB"
 
@@ -73,8 +101,8 @@ else
 fi
 e8_check_ui_clients "$E8_A"
 e8_check_transport_clients "$E8_A"
-[[ $(jq -er .environment.forge.revision "$E8_A") == "$E8_FORGE_SHA" ]]
-[[ $(sha256sum < "$FORGE_BIN" | cut -d' ' -f1) == "$(jq -er .environment.forge.sha256 "$E8_A")" ]]
+check_unchanged_server
+check_recorded_server
 jq -e '.error=="" and .rounds.B==null and .rounds.A!=null and
     ([.exchange.ce_to_forge,.exchange.forge_to_ce] | all(.direct |
         .restore=="passed" and .passed==false and .compatible==false and .projects==4)) and

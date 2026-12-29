@@ -84,17 +84,26 @@ git add migrations
 newer=$(git write-tree)
 git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm driver
 saved=$E8_LAB/a/results/input.json
-printf '{"environment":{"driver_revision":"%s"}}\n' "$(git rev-parse HEAD)" > "$saved"
 
 # A fresh lab requires a known build and a CI importer with read-only preflight.
+unset APPROVED_REVISION APPROVED_BINARY_SHA256 E8_CAPACITY
 export FORGE_BIN=$root/server
 cat >"$FORGE_BIN" <<'SH'
 #!/usr/bin/env bash
 [[ $# == 2 && $1 == import-ci-history && $2 == --help ]] || exit 2
+echo probe > invoked
 echo "  ${FLAG:---preflight}"
+echo "  ${PRESERVE:---preserve-source-ids}"
+if [[ ${REBUILD:-} == 1 ]]; then echo '# rebuilt' >> "$0"; fi
 exit "${HELP_STATUS:-0}"
 SH
 chmod 700 "$FORGE_BIN"
+digest=$(sha256sum < "$FORGE_BIN" | cut -d' ' -f1)
+record_server() {
+    jq -n --arg driver "$(git rev-parse HEAD)" --arg revision "$1" --arg digest "$2" \
+        '{environment:{driver_revision:$driver,forge:{revision:$revision,sha256:$digest}}}' > "$saved"
+}
+record_server "$older" "$digest"
 
 for mode in '' --from-checkpoint; do
     args=()
@@ -130,9 +139,32 @@ for mode in --check-candidate fresh --from-checkpoint; do
     args=()
     if [[ $mode != fresh ]]; then args+=("$mode"); fi
     status=0
-    E8_CAPACITY=1 bash "$driver/paired.sh" "${args[@]}" || status=$?
+    if [[ $mode == fresh ]]; then
+        APPROVED_REVISION=$older APPROVED_BINARY_SHA256=$digest E8_CAPACITY=1 bash "$driver/paired.sh" || status=$?
+    else
+        E8_CAPACITY=1 bash "$driver/paired.sh" "${args[@]}" || status=$?
+    fi
     [[ $status == 43 ]]
 done
+reject_before_cli() {
+    local status=0
+    : > invoked
+    bash "$driver/paired.sh" "$@" 2>error || status=$?
+    [[ $status == 1 && ! -s invoked ]]
+    grep -Fq 'server build' error
+}
+E8_CAPACITY=1 reject_before_cli
+APPROVED_REVISION=$older reject_before_cli --check-candidate
+APPROVED_BINARY_SHA256=$digest reject_before_cli
+APPROVED_REVISION=$current APPROVED_BINARY_SHA256=$digest reject_before_cli --check-candidate
+APPROVED_REVISION=$older APPROVED_BINARY_SHA256='' reject_before_cli --from-checkpoint
+E8_FORGE_SHA=$current reject_before_cli --from-checkpoint
+cp "$FORGE_BIN" original-server
+echo '# replaced' >> "$FORGE_BIN"
+APPROVED_REVISION=$older APPROVED_BINARY_SHA256=$digest reject_before_cli --check-candidate
+APPROVED_REVISION=$older APPROVED_BINARY_SHA256=$digest reject_before_cli
+reject_before_cli --from-checkpoint
+cp original-server "$FORGE_BIN"
 reject_candidate() {
     local status=0
     bash "$driver/paired.sh" --check-candidate 2>error || status=$?
@@ -140,7 +172,11 @@ reject_candidate() {
 }
 FLAG=--preflight-other reject_candidate
 FLAG=--dry-run reject_candidate
+PRESERVE=--preserve-source-ids-other reject_candidate
 HELP_STATUS=1 reject_candidate
+REBUILD=1 reject_candidate
+grep -Fq 'server build' error
+cp original-server "$FORGE_BIN"
 E8_FORGE_SHA=$sparse reject_candidate
 E8_FORGE_SHA=$newer reject_candidate
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
@@ -178,6 +214,7 @@ cp "$driver/reverse/slot.sh" tools/e8/reverse/
     E8_DISPOSABLE_CE_ID=$(printf '%064d' 1)
     export E7_CE_CREDS=model E8_CI_EXE=$FORGE_BIN E8_EXE=$FORGE_BIN E7_EXE=$FORGE_BIN
     export E8_FORGE_SHA=$current PGOPTIONS=unexpected
+    record_server "$current" "$digest"
     unset E8_CHECKPOINT E8_LAB_SLOT
     export PATH=$root:$PATH
     cat > "$root/docker" <<'STUB'
@@ -190,7 +227,7 @@ case "$*" in
     *'SELECT count(*) FROM projects') echo 0 ;;
     *' FROM pg_database'*)
         [[ ! -v PGOPTIONS ]] || exit 1
-        printf 'gitlabhq_production|1\nregistry|3\n' ;;
+        printf 'gitlabhq_production|1\nregistry|%s\n' "${PARKED:-3}" ;;
     *) exit 2 ;;
 esac
 STUB
@@ -201,11 +238,16 @@ STUB
     if bash "$driver/paired.sh" --from-checkpoint 2>error; then exit 1; fi
     grep -Fxq 'Missing or mismatched parked CE databases.' error
     [[ ! -e $E8_LAB/reverse ]]
+    if E8_LAB=$root/fresh E8_LAB_SLOT=e712345678 PARKED=2 REBUILD=1 \
+        APPROVED_REVISION=$current APPROVED_BINARY_SHA256=$digest bash "$driver/paired.sh" 2>error; then exit 1; fi
+    grep -Fq 'server build' error
+    [[ ! -e $root/fresh ]]
 )
 
 # An in-place rebuild can replace the checked executable before launch.
 # Both entry points must refuse a server without CI preflight before lab setup.
 printf '%s\n' '#!/usr/bin/env bash' 'echo "  --dry-run"' > "$FORGE_BIN"
+record_server "$older" "$(sha256sum < "$FORGE_BIN" | cut -d' ' -f1)"
 for mode in '' --from-checkpoint; do
     args=()
     if [[ -n $mode ]]; then args+=("$mode"); fi

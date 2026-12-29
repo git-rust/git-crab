@@ -68,6 +68,7 @@ server="$PWD/target/debug/forge-server"
 [[ -x $server && $(realpath "$server") == "$server" ]]
 [[ $(sha256sum < "$server" | cut -d' ' -f1) == "${APPROVED_BINARY_SHA256:?}" ]]
 export FORGE_BIN="$server" E8_FORGE_SHA="$APPROVED_REVISION"
+export APPROVED_REVISION APPROVED_BINARY_SHA256
 ```
 
 ## Check the server before changing the lab
@@ -95,12 +96,19 @@ build revision. Verify the binary digest against the build record. Repeat
 this step if either value changes. Fetch the server revision in the driver
 checkout if needed. Keep the driver at its own commit.
 
+Export `APPROVED_REVISION` and `APPROVED_BINARY_SHA256` together from the
+verified build record. If either is set, the driver checks both before
+running the server CLI. A fresh `E8_CAPACITY=1` run requires both. An
+ordinary check or run can omit both. A checkpoint restart checks the
+server revision and digest saved in round A even without the pair.
+
 With `E8_CAPACITY=1`, the check also reads the host cgroup limits and the
 counters required by the sampler. Run `python3 -B tools/e8/capacity_sample.py --check-host`
 to check them independently. This produces no measurement.
 
 The check reads the migration tree and runs the server's
-`import-ci-history --help` without contacting CE. It cannot confirm the
+`import-ci-history --help` to check for `--preflight` and
+`--preserve-source-ids` without contacting CE. It cannot confirm the
 executable's provenance or exercise the direct probe. Stop on any error.
 
 ```bash
