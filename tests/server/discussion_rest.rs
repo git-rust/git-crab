@@ -931,7 +931,11 @@ fn fork_merge_requests_snapshot_the_source_preference_without_deletion_rights() 
         let target_id = owner.get(target)["id"].clone();
         let fork = author.post(&format!("{target}/fork"), json!({}));
         let source = format!("/api/v4/projects/{}", fork["id"]);
-        let create = |branch: &str, choice: Option<bool>| {
+        owner.post(
+            &format!("{target}/repository/branches"),
+            json!({"branch":"release","ref":"main"}),
+        );
+        let create = |branch: &str, destination: &str, choice: Option<bool>| {
             author.post(
                 &format!("{source}/repository/commits"),
                 json!({
@@ -940,7 +944,7 @@ fn fork_merge_requests_snapshot_the_source_preference_without_deletion_rights() 
                 }),
             );
             let mut input = json!({
-                "title":branch,"source_branch":branch,"target_branch":"main",
+                "title":branch,"source_branch":branch,"target_branch":destination,
                 "target_project_id":target_id
             });
             if let Some(remove) = choice {
@@ -953,10 +957,10 @@ fn fork_merge_requests_snapshot_the_source_preference_without_deletion_rights() 
             owner.put(target, json!({"remove_source_branch_after_merge":!remove}));
         };
         settings(true);
-        let inherited = create("inherited", None);
-        let keep = create("keep", Some(false));
+        let inherited = create("inherited", "main", None);
+        let keep = create("keep", "release", Some(false));
         settings(false);
-        let reversed = create("reversed", None);
+        let reversed = create("reversed", "main", None);
 
         let list = format!("{target}/merge_requests");
         let rows = owner.get(&list);
@@ -985,12 +989,44 @@ fn fork_merge_requests_snapshot_the_source_preference_without_deletion_rights() 
             owner.get(&detail).get("should_remove_source_branch"),
             Some(&Value::Null)
         );
-        let merged = owner.put(&merge, json!({"sha":inherited["sha"]}));
-        assert_eq!(merged["state"], "merged");
-        assert_eq!(merged["should_remove_source_branch"], false);
-        assert_eq!(owner.get(&detail)["should_remove_source_branch"], false);
-        let branch = author.get(&format!("{source}/repository/branches/inherited"));
-        assert_eq!(branch["commit"]["id"], inherited["sha"]);
+        let check_merge = |created: &Value, input: Value, expected: Value| {
+            let path = format!("{list}/{}", created["iid"]);
+            let merged = owner.put(&format!("{path}/merge"), input);
+            let detail = owner.get(&path);
+            let rows = owner.get(&format!("{list}?state=merged"));
+            let listed = rows
+                .as_array()
+                .expect("merged requests")
+                .iter()
+                .find(|row| row["iid"] == created["iid"])
+                .expect("merged request on list");
+            for row in [&merged, &detail, listed] {
+                assert_eq!(row["state"], "merged");
+                assert_eq!(row.get("should_remove_source_branch"), Some(&expected));
+            }
+        };
+        check_merge(&inherited, json!({"sha":inherited["sha"]}), Value::Null);
+        check_merge(
+            &keep,
+            json!({"sha":keep["sha"],"should_remove_source_branch":false}),
+            Value::Null,
+        );
+        for created in [&inherited, &keep] {
+            let name = created["source_branch"].as_str().expect("fork branch");
+            let branch = author.get(&format!("{source}/repository/branches/{name}"));
+            assert_eq!(branch["commit"]["id"], created["sha"]);
+        }
+
+        let local = owner.get(&merge_request(owner, target, "same-project control"));
+        check_merge(
+            &local,
+            json!({"sha":local["sha"],"should_remove_source_branch":false}),
+            Value::Bool(false),
+        );
+        assert_eq!(
+            owner.get(&format!("{target}/repository/branches/topic"))["commit"]["id"],
+            local["sha"]
+        );
     });
 }
 
