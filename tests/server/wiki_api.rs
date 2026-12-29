@@ -312,3 +312,42 @@ fn wiki_discussions_can_be_resolved_only_after_a_reply() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn current_wiki_lookup_does_not_follow_a_move_to_another_directory() {
+    wiki(|owner, reporter, project| {
+        let pages = format!("/api/v4/projects/{}/wikis", project["id"]);
+        let previous = owner.post(&pages, json!({"title":"Docs/Start Here","content":"first"}));
+        let old = format!("{pages}/Docs%2FStart-Here");
+        assert_eq!(reporter.get(&old), previous);
+        let root = tempfile::tempdir().unwrap();
+        let head = || {
+            let refs = super::checked(owner.user.git(root.path()).args([
+                "ls-remote",
+                &format!("{}/owner/manual.wiki.git", owner.base),
+                "HEAD",
+            ]));
+            String::from_utf8(refs)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        let original = head();
+        let moved = owner.put(&old, json!({"title":"Guide/Install","content":"second"}));
+        assert_eq!(moved["wiki_page_meta_id"], previous["wiki_page_meta_id"]);
+        let current = head();
+        assert_ne!(original, current);
+        for actor in [owner, reporter] {
+            actor.expect("GET", &old, None, 404);
+            actor.expect("GET", &format!("{old}?version={current}"), None, 404);
+            assert_eq!(actor.get(&format!("{old}?version={original}")), previous);
+            assert_eq!(actor.get(&format!("{pages}/Guide%2FInstall")), moved);
+        }
+        let replacement = owner.post(&pages, json!({"title":"Docs/Start Here","content":"third"}));
+        assert_ne!(replacement["wiki_page_meta_id"], moved["wiki_page_meta_id"]);
+        assert_eq!(reporter.get(&old), replacement);
+    });
+}

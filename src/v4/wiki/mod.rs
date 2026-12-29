@@ -240,11 +240,19 @@ async fn detail(
     } else {
         None
     };
-    let row = if version.is_some() {
+    let (directory, leaf) = slug.rsplit_once('/').unwrap_or(("", &slug));
+    let row = if version.is_some() || !leaf.contains(' ') {
         page(&mut db, repo.id, &slug, version).await?
     } else {
-        // A rename writes a removal and a replacement at the same sequence.
-        // Follow the page identity, never an unrelated page reusing its new slug.
+        // A content edit can normalize a Git filename in place. Allow only
+        // that spelling of the same page, never a move or a reused slug.
+        let normalized = title_path(leaf, None).ok().map(|(name, _)| {
+            if directory.is_empty() {
+                name
+            } else {
+                format!("{directory}/{name}")
+            }
+        });
         sqlx::query_as::<_, Page>(&format!(
             "SELECT {FIELDS} FROM wiki_edits WHERE project_id=$1 AND page_id=(
                 SELECT page_id FROM wiki_edits WHERE project_id=$1 AND slug=$2
@@ -256,7 +264,7 @@ async fn detail(
         .fetch_optional(&mut *db)
         .await
         .map_err(internal)?
-        .filter(|row| !row.removed)
+        .filter(|row| !row.removed && (row.slug == slug || normalized.as_ref() == Some(&row.slug)))
     }
     .ok_or_else(missing)?;
     let mut result = row.data(true);
