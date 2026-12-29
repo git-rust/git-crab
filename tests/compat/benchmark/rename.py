@@ -9,16 +9,21 @@ import rename_data as d
 
 
 class Journey:
-    def __init__(self, client, ids, *, with_lfs=False, fault="none"):
+    def __init__(self, client, ids, *, with_lfs=False, with_fork_wiki=False, fault="none"):
         ledger.require(fault == "none" or (with_lfs and fault == "wrong-fork-lfs"), "bad control")
         self.client = client
         self.ids = ids
         self.with_lfs = with_lfs
+        self.with_fork_wiki = with_fork_wiki
         self.fault = fault
         self.rows = []
         self.prefix = "seed"
         self.tracked = {}
         self.transfer_attempted = False
+
+    @property
+    def source_png(self):
+        return d.SOURCE_PNG if self.with_fork_wiki else d.IMAGE
 
     def record(
         self, label, domain, status, route=None, expected=None, actor="owner", extension=None
@@ -137,7 +142,7 @@ class Journey:
             "attach",
             self.pid,
             expected=201,
-            data=transport.attachment(),
+            data=transport.attachment(self.source_png),
             media="multipart/form-data; boundary=R00BOUND",
         )
         self.image = upload["file_path"]
@@ -349,10 +354,10 @@ class Journey:
         self.check(content=d.matches(page, dict(content=self.markdown)))
         result = self.client.request("GET", f"/{path}/-/wikis/{self.image}")
         self.record("image.http", "W06", result["status"], expected=200)
-        self.check(bytes=result["raw"] == d.IMAGE)
+        self.check(bytes=result["raw"] == self.source_png)
         graph["image"] = self.client.clone(path, self.image)
         self.record("image.git", "W06", "observed")
-        self.check(bytes=d.matches(graph["image"], dict(sha256=ledger.digest(d.IMAGE))))
+        self.check(bytes=d.matches(graph["image"], dict(sha256=ledger.digest(self.source_png))))
         row = graph["file"] = self.api("file", "W03", "file", pid, "proof.txt", query="?ref=main")
         self.check(proof=d.content(row))
         fork = graph["fork"] = self.api("fork", "W03", "read", self.copy)
@@ -378,4 +383,4 @@ class Journey:
             for i, event in enumerate(events):
                 self.pinned("push" + str(i), event.get("id"))
         self.record("handoffs", "R00", "observed")
-        self.rows[-1]["differences"] = d.edges(graph)
+        self.rows[-1]["differences"] = d.edges(graph, fork_wiki=self.with_fork_wiki)

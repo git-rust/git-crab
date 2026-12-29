@@ -1,0 +1,211 @@
+"""Private project Wiki attachments with equal names and different pixels."""
+from copy import deepcopy
+from unittest import TestCase
+from unittest.mock import Mock, patch
+import zlib
+
+import ledger
+import pipelines_local
+import rename
+import rename_clients
+import rename_data as data
+import rename_local
+import rename_wiki as wiki
+import test_rename
+
+
+SOURCE = "uploads/" + "a"*32 + "/image.png"
+FORK = "uploads/" + "b"*32 + "/image.png"
+
+
+def journey():
+    j = rename.Journey(Mock(base="http://fixture"), {}, with_fork_wiki=True)
+    j.pid, j.copy, j.image = 8, 9, SOURCE
+    for label, status in (("wiki", 201), ("attach", 201), ("edit", 200)):
+        j.record(label, "W06", status, data.ROUTES[label], status)
+    return j
+
+
+def run(fault=False, change=None, clone=None):
+    j = journey()
+    base = "/api/v4/projects/9/wikis"
+    markdown = f"R00needle\n![image]({FORK})"
+    page = dict(slug="Home", title="Home", content=markdown, wiki_page_meta_id=30)
+
+    def reply(verb, path, actor, body=None, media=None):
+        if path.startswith(base):
+            if actor != "owner":
+                raise AssertionError("unexpected Wiki actor")
+            if verb == "POST" and path == base and body == dict(title="Home", content="R00needle"):
+                result = dict(status=201, body=dict(page, content="R00needle"))
+            elif verb == "POST" and path == base + "/attachments":
+                if media != "multipart/form-data; boundary=R00BOUND" or body != rename_clients.attachment(data.FORK_PNG):
+                    raise AssertionError("unexpected upload")
+                result = dict(status=201, body=dict(file_name="image.png", file_path=FORK, branch="main",
+                              link=dict(url=FORK, markdown=f"![image]({FORK})")))
+            elif path == base + "/Home" and ((verb == "PUT" and body == dict(content=markdown))
+                                            or (verb == "GET" and body is None)):
+                result = dict(status=200, body=dict(page))
+            else:
+                raise AssertionError("unexpected Wiki request")
+        else:
+            project, image = path[1:].split("/-/wikis/")
+            fork = project == data.FORK
+            if verb != "GET" or body or media or image != (FORK if fork else SOURCE):
+                raise AssertionError("incorrect attachment path")
+            allowed = actor == "owner" or (not fork and actor == ("reporter" if j.prefix == "before" else "maintainer"))
+            canonical = wiki.STAGES[j.prefix]
+            if not allowed:
+                result = dict(status=404, raw=b"missing", type="text/plain", location=None)
+            elif not fork and project != canonical:
+                result = dict(status=301, raw=b"", type=None, location=f"/{canonical}/-/wikis/{SOURCE}")
+            else:
+                result = dict(status=200, raw=data.FORK_PNG if fork else data.SOURCE_PNG, type="image/png", location=None)
+        if change:
+            change(j.prefix, path, actor, result)
+        return result
+
+    j.client.request.side_effect = reply
+    j.client.clone.return_value = clone or dict(path=FORK, sha256=ledger.digest(data.FORK_PNG))
+    wiki.seed(j)
+    for j.prefix in wiki.STAGES:
+        j.record("wiki", "W06", 200, data.ROUTES["home"], 200)
+        j.record("image.http", "W06", 200, expected=200)
+        j.record("image.git", "W06", "observed")
+        wiki.observe(j, fault)
+    wiki.check(j.rows, fault)
+    return j
+
+
+class WikiHandoff(TestCase):
+    def test_exact_png_chunks_and_different_pixels_only_when_enabled(self):
+        default = rename.Journey(Mock(), {})
+        self.assertEqual(default.source_png, data.IMAGE)
+        self.assertEqual(journey().source_png, data.SOURCE_PNG)
+        self.assertEqual(len(data.SOURCE_PNG), len(data.FORK_PNG))
+        for image, pixel in ((data.SOURCE_PNG, b"\xff"), (data.FORK_PNG, b"\x00")):
+            self.assertIn(image, rename_clients.attachment(image))
+            self.assertEqual(image[:8], b"\x89PNG\r\n\x1a\n")
+            body = image[8:]
+            for name in (b"IHDR", b"IDAT", b"IEND"):
+                size = int.from_bytes(body[:4], "big")
+                self.assertEqual(body[4:8], name)
+                chunk = body[8:8+size]
+                self.assertEqual(zlib.crc32(name + chunk), int.from_bytes(body[8+size:12+size], "big"))
+                if name == b"IDAT":
+                    self.assertEqual(zlib.decompress(chunk), b"\x01" + pixel + b"\xff")
+                body = body[size+12:]
+            self.assertEqual(body, b"")
+
+    def test_graph_uses_only_the_selected_source_fixture(self):
+        graph = test_rename.graph()
+        for fixture in (data.IMAGE, data.SOURCE_PNG, data.FORK_PNG):
+            graph["image"]["sha256"] = ledger.digest(fixture)
+            self.assertEqual("W06.wiki" in data.edges(graph), fixture != data.IMAGE)
+            self.assertEqual("W06.wiki" in data.edges(graph, fork_wiki=True), fixture != data.SOURCE_PNG)
+
+    def test_incorrect_git_path_or_digest_fails_even_with_correct_http(self):
+        for path, body in ((SOURCE, data.FORK_PNG), (FORK, data.SOURCE_PNG)):
+            clone = dict(path=path, sha256=ledger.digest(body))
+            changed = [r for r in run(clone=clone).rows if r["differences"]]
+            self.assertEqual([r["selector"] for r in changed], [stage+".fork_wiki.git" for stage in wiki.STAGES])
+            with self.assertRaises(ValueError):
+                run(True, clone=clone)
+
+    def test_four_checkpoints_without_disclosing_upload_paths(self):
+        j = run()
+        rows = [r for r in j.rows if ".fork_wiki." in r["selector"]]
+        self.assertEqual(len(rows), 54)
+        self.assertEqual([r["status"] for r in rows if r["role"] == "reporter"], [200]+[404]*12)
+        self.assertEqual(sum(r["status"] == 301 for r in rows), 5)
+        self.assertEqual(sum(r["status"] == 404 for r in rows), 30)
+        self.assertFalse(any(row["differences"] for row in rows))
+        self.assertEqual(pipelines_local.drift(j.rows), [])
+        self.assertEqual(j.client.clone.call_count, 4)
+        j.client.clone.assert_called_with(data.FORK, FORK)
+        self.assertNotIn(b"uploads/", ledger.encode(j.rows))
+
+    def test_wrong_project_returns_200_at_restart_and_only_image_bytes_differ(self):
+        j = run(True)
+        changed, = [r for r in j.rows if r["differences"]]
+        self.assertEqual((changed["selector"], changed["status"], changed["differences"]),
+                         (wiki.CONTROL, 200, ["bytes"]))
+        self.assertEqual(changed["repository"], data.FINAL)
+        self.assertEqual(pipelines_local.drift(j.rows), ["fork_wiki.fork.owner"])
+        with self.assertRaises(ValueError):
+            wiki.check(j.rows, False)
+
+    def test_control_requires_actual_source_content(self):
+        for update in (dict(status=404), dict(raw=data.FORK_PNG), dict(type="text/html"), dict(raw=b"unrelated")):
+            def substitute(stage, path, actor, result):
+                if stage == "restart.verify" and actor == "owner" and path.endswith(SOURCE):
+                    result.update(update)
+            with self.assertRaises(ValueError):
+                run(True, substitute)
+
+    def test_no_retry_after_disconnect(self):
+        j = journey()
+        j.client.request.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            wiki.seed(j)
+        with self.assertRaises(ValueError):
+            wiki.seed(j)
+        self.assertEqual(j.client.request.call_count, 1)
+
+    def test_not_a_distinct_upload(self):
+        for value in (SOURCE, "../image.png", "uploads/other/name.png"):
+            def alter(stage, path, actor, reply):
+                if path.endswith("/attachments"):
+                    reply["body"].update(file_path=value, link=dict(url=value, markdown=f"![image]({value})"))
+            with self.assertRaises(ValueError):
+                run(change=alter)
+
+    def test_restart_rejects_replaced_page_or_changed_current_image(self):
+        def alter(stage, path, actor, reply):
+            if stage == "restart.verify":
+                if path.endswith("/Home"):
+                    reply["body"]["content"] = f"R00needle\n![image]({SOURCE})"
+                if actor == "maintainer" and path.startswith("/" + data.FINAL + "/"):
+                    reply["raw"] = data.FORK_PNG
+        self.assertEqual(pipelines_local.drift(run(change=alter).rows),
+                         ["fork_wiki.page", "fork_wiki.source.2.maintainer"])
+        with self.assertRaises(ValueError):
+            run(True, alter)
+
+    def test_stale_url_requires_one_same_origin_hop_to_current_attachment(self):
+        for target in (f"/{data.MOVED}/-/wikis/{SOURCE}", f"/{data.FINAL}/-/wikis/{FORK}",
+                       f"https://elsewhere.invalid/{data.FINAL}/-/wikis/{SOURCE}", None):
+            def redirect(stage, path, actor, reply):
+                if stage == "restart.verify" and path.startswith("/" + data.OLD + "/") and actor == "maintainer":
+                    reply["location"] = target
+            self.assertEqual(pipelines_local.drift(run(change=redirect).rows), ["fork_wiki.source.0.maintainer"])
+
+    def test_denial_cannot_leak_an_image_or_target(self):
+        for leaked in (dict(raw=data.FORK_PNG), dict(raw=data.SOURCE_PNG), dict(location="/signed")):
+            def leak(stage, path, actor, reply):
+                if stage == "restart.verify" and actor == "reporter" and path.endswith(FORK):
+                    reply.update(leaked)
+            self.assertEqual(pipelines_local.drift(run(change=leak).rows), ["fork_wiki.fork.reporter"])
+            with self.assertRaises(ValueError):
+                run(True, leak)
+
+    def test_schedule_requires_all_source_and_fork_checks(self):
+        rows = run().rows
+        for edits in (rows[::-1], rows + rows[-1:], [r for r in rows if not r["selector"].endswith(".image.git")],
+                      [r for r in rows if not r["selector"].endswith(".fork_wiki.fork.owner")]):
+            with self.assertRaises(ValueError):
+                wiki.check(edits, False)
+        for key, value in (("role", "owner"), ("route", data.ROUTES["home"]), ("domain", "W03"),
+                           ("expected_status", 200), ("repository", data.FINAL)):
+            edited = deepcopy(rows)
+            edited[-1][key] = value
+            with self.assertRaises(ValueError):
+                wiki.check(edited, False)
+
+    def test_driver_dispatches_optional_reads_after_base_source(self):
+        j = Mock()
+        with patch.object(wiki, "observe") as probe:
+            rename_local.verify_stage(j, dict(control="wrong-fork-image", fork_wiki=True, git_access=False),
+                                      "restart.verify", 2)
+            j.verify.assert_called_once_with("restart.verify", 2)
+            probe.assert_called_once_with(j, True)

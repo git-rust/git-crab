@@ -21,6 +21,7 @@ import rename_data as c
 import rename_events
 import rename_issues
 import rename_pending
+import rename_wiki
 import rest
 import rest_client as client
 import rest_local as local
@@ -148,6 +149,8 @@ def verify_stage(journey, output, prefix, index):
     journey.verify(prefix, index)
     if output.get("pending_ci"):
         rename_pending.observe(journey, output["control"] == "wrong-pending-job")
+    if output.get("fork_wiki"):
+        rename_wiki.observe(journey, output["control"] == "wrong-fork-image")
     if output.get("fork_issues"):
         rename_issues.observe(journey, output["control"] == "wrong-fork-issue")
     if output.get("event_pages"):
@@ -199,12 +202,15 @@ def run(output, binary):
                             transport.Client(origin, tokens, root),
                             ids,
                             with_lfs=output["with_lfs"],
+                            with_fork_wiki=output["fork_wiki"],
                             fault="wrong-fork-lfs" if output["control"] == "wrong-fork-lfs" else "none",
                         )
                         output["steps"] = journey.rows
                         journey.seed()
                         if output["pending_ci"]:
                             rename_pending.seed(journey)
+                        if output["fork_wiki"]:
+                            rename_wiki.seed(journey)
                         if output["fork_issues"]:
                             rename_issues.seed(journey)
                         verify_stage(journey, output, "before", 0)
@@ -229,6 +235,12 @@ def run(output, binary):
         rename_pending.check(output["steps"], fault)
         if fault:
             output["pending_control_matched"] = True
+    if output["fork_wiki"]:
+        output["stage"] = "fork_wiki_check"
+        fault = output["control"] == "wrong-fork-image"
+        rename_wiki.check(output["steps"], fault)
+        if fault:
+            output["fork_wiki_control_matched"] = True
     if output["fork_issues"]:
         output["stage"] = "fork_issues_check"
         fault = output["control"] == "wrong-fork-issue"
@@ -277,6 +289,7 @@ def main():
         "--lfs", action="store_true", help="fetch the source and fork objects with Git LFS"
     )
     parser.add_argument("--pending-ci", action="store_true", help="follow separate source and fork jobs")
+    parser.add_argument("--fork-wiki", action="store_true", help="compare source and fork Wiki image reads")
     parser.add_argument("--fork-issues", action="store_true", help="check overlapping issue numbers in the fork")
     parser.add_argument("--event-pages", action="store_true", help="check push event pagination in both orders")
     parser.add_argument("--git-access", action="store_true", help="read each Git alias with the inherited roles")
@@ -284,12 +297,14 @@ def main():
     parser.add_argument(
         "--fault",
         choices=("none", "wrong-fork-lfs", "wrong-transfer-readback", "wrong-git-actor",
-                 "repeat-event-page", "wrong-fork-issue", "wrong-pending-job"),
+                 "repeat-event-page", "wrong-fork-issue", "wrong-pending-job", "wrong-fork-image"),
         default="none",
     )
     args = parser.parse_args()
     if args.fault == "wrong-pending-job" and not args.pending_ci:
         parser.error("--fault wrong-pending-job requires --pending-ci")
+    if args.fault == "wrong-fork-image" and not args.fork_wiki:
+        parser.error("--fault wrong-fork-image requires --fork-wiki")
     if args.fault == "wrong-fork-issue" and not args.fork_issues:
         parser.error("--fault wrong-fork-issue requires --fork-issues")
     if args.fault == "repeat-event-page" and not args.event_pages:
@@ -320,6 +335,7 @@ def main():
         with_lfs=args.lfs,
         git_access=args.git_access,
         event_pages=args.event_pages,
+        fork_wiki=args.fork_wiki,
         fork_issues=args.fork_issues,
         pending_ci=args.pending_ci,
         disconnect_transfer=args.disconnect_transfer,
