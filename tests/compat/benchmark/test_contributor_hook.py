@@ -158,3 +158,62 @@ class ContributorCallbacks(unittest.TestCase):
         self.assertEqual(result["behavioral_passes"], 0)
         with self.assertRaises(ValueError):
             hook.start("unknown")
+
+
+class ContributorMail(unittest.TestCase):
+    def setUp(self):
+        self.body = "@r00dev " + MARKER + " package " + "c"*64
+        self.origin = "http://127.0.0.1:1080"
+        self.row = dict(qid=9, actor="r00owner", recipient="r00dev", pid=7, iid=2,
+                        target="issue", object_id=2, note=5, event="new_note", mentioned=True,
+                        attempts=1, state="delivered", pending=False, sent=True, digest="b"*64)
+        self.record = dict(code=250, digest="b"*64, message="<forge-notification-9@127.0.0.1>",
+                           reason="mentioned", subject="journey | Document a synthetic change (#2)",
+                           body=f"@r00owner\n\n{self.body}\n\n-- \nView it on GitCrab: "
+                                f"{self.origin}/r00owner/journey/-/issues/2#note_5")
+
+    def delivery(self, rows, record):
+        hook.notice.delivery(rows, record, self.origin, ISSUE, 5, self.body)
+
+    def test_private_note_and_envelope(self):
+        self.delivery([self.row], self.record)
+        self.assertIn(hook.notice.READ, inventory.catalogs({})[0]["rest"])
+
+    def test_durable_mail_scope_and_no_duplicate(self):
+        for diff in (dict(pid=8), dict(iid=1), dict(note=6), dict(attempts=2), dict(pending=True),
+                     dict(actor="r00dev"), dict(recipient="other"), dict(mentioned=False),
+                     dict(state="uncertain"), dict(qid=True), dict(target="review")):
+            with self.subTest(diff=diff), self.assertRaises(c.Handoff):
+                self.delivery([self.row | diff], self.record)
+        for rows in ([], [self.row, self.row]):
+            with self.assertRaises(c.Handoff):
+                self.delivery(rows, self.record)
+
+    def test_wrong_note_link_file_subject_or_queue(self):
+        for diff in (dict(subject="issue #1"), dict(message="other"), dict(digest="f"*64),
+                     dict(code=451), dict(reason="subscribed"),
+                     dict(body=self.record["body"].replace("note_5", "note_6")),
+                     dict(body=self.record["body"].replace("c"*64, "d"*64))):
+            with self.subTest(diff=diff), self.assertRaisesRegex(c.Handoff, "smtp_message"):
+                self.delivery([self.row], self.record | diff)
+
+    def test_mail_requires_release(self):
+        for fault in ("none", "wrong-mail"):
+            with self.assertRaises(ValueError):
+                hook.start(fault, mail=True)
+        with self.assertRaises(ValueError):
+            hook.start("wrong-mail", publication=True)
+
+    def test_wrong_mail_for_valid_package_and_hook(self):
+        result = hook.start("wrong-mail", publication=True, mail=True)
+        self.assertFalse(result["paired"])
+        self.assertEqual(result["component_votes"], 0)
+        section = result["mail"]
+        section.update(verified=list(hook.PHASES), sha256="f"*64)
+        with self.assertRaisesRegex(c.Handoff, "mail_to_package"):
+            hook.notice.complete(section, "e"*64, hook.PHASES)
+        with self.assertRaisesRegex(c.Handoff, "mail_sequence"):
+            hook.notice.complete(section, "f"*64, hook.PHASES)
+        section["verified"].pop()
+        with self.assertRaisesRegex(c.Handoff, "mail_checkpoints"):
+            hook.notice.complete(section, "f"*64, hook.PHASES)
