@@ -1622,3 +1622,39 @@ fn project_snippet_raw_distinguishes_missing_ref_file_and_snippet() {
     let (_app, base) = serve(db.forge(), dir.path());
     check(&base);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_snippet_user_agent_detail_requires_instance_admin() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let (collection, path) = private_snippet(super::Api::new(&base, &owner));
+    let detail = format!("{path}/user_agent_detail");
+    let missing = format!("{collection}/100000/user_agent_detail");
+    let check = |base: &str| {
+        let api = super::Api::new(base, &owner);
+        assert_eq!(api.get(&path)["title"], "demo");
+        assert_eq!(request(base, &detail, &[]).0, 401);
+        for route in [&detail, &missing] {
+            api.expect("GET", route, None, 403);
+        }
+    };
+    check(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base);
+    checked(db.forge().args(["grant-instance-admin", "owner"]));
+    let api = super::Api::new(&base, &owner);
+    for (route, message) in [
+        (&detail, "404 UserAgentDetail Not Found"),
+        (&missing, "404 Snippet Not Found"),
+    ] {
+        let body = api.expect("GET", route, None, 404);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).expect("error body"),
+            json!({"message":message})
+        );
+    }
+}

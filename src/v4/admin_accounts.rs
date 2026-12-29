@@ -105,13 +105,20 @@ async fn actor(
     ))
 }
 
+pub(super) async fn admin_actor(
+    app: &App,
+    headers: &HeaderMap,
+) -> WebResult<(String, Transaction<'static, Postgres>)> {
+    actor(app, headers, Operation::Administer)
+        .await
+        .map(|(actor, tx)| (actor.name, tx))
+}
+
 pub(crate) async fn admin_transaction(
     app: &App,
     headers: &HeaderMap,
 ) -> WebResult<Transaction<'static, Postgres>> {
-    actor(app, headers, Operation::Administer)
-        .await
-        .map(|(_, tx)| tx)
+    admin_actor(app, headers).await.map(|(_, tx)| tx)
 }
 
 pub(super) async fn issue_user_agent_detail(
@@ -119,13 +126,13 @@ pub(super) async fn issue_user_agent_detail(
     headers: HeaderMap,
     Path((id, iid)): Path<(String, i64)>,
 ) -> WebResult<StatusCode> {
-    let (admin, mut tx) = actor(&app, &headers, Operation::Administer)
+    let (admin, mut tx) = admin_actor(&app, &headers)
         .await
         .map_err(super::project_error)?;
-    let project = super::find_from_connection(&mut *tx, &admin.name, &id, super::VISIBLE_PROJECTS)
+    let project = super::find_from_connection(&mut *tx, &admin, &id, super::VISIBLE_PROJECTS)
         .await
         .map_err(super::project_error)?;
-    let ctx = super::issues::Context::with_project(admin.name, project)?;
+    let ctx = super::issues::Context::with_project(admin, project)?;
     ctx.readable_issue_id(&mut tx, iid).await?;
 
     // GitCrab stores no issue user agent details. CE distinguishes a missing

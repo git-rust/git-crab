@@ -70,6 +70,10 @@ pub(super) fn routes() -> Router<App> {
             get(show).put(edit).delete(remove),
         )
         .route("/projects/{project}/snippets/{id}/raw", get(raw))
+        .route(
+            "/projects/{project}/snippets/{id}/user_agent_detail",
+            get(user_agent_detail),
+        )
         .merge(notes::routes())
         .route(
             "/projects/{project}/snippets/{id}/files/{reference}/{path}/raw",
@@ -889,6 +893,27 @@ async fn show(
         &app,
         project.as_ref().map(ProjectScope::location),
     )?))
+}
+
+async fn user_agent_detail(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((project, id)): Path<(String, i64)>,
+) -> WebResult<StatusCode> {
+    let (admin, mut tx) = super::admin_accounts::admin_actor(&app, &headers)
+        .await
+        .map_err(super::project_error)?;
+    let scope = ProjectScope::load(&mut tx, &admin, Some(&project))
+        .await
+        .map_err(super::project_error)?;
+    load(&mut tx, id, &admin, scope.as_ref(), Access::Read, false)
+        .await
+        .map_err(|error| read_error(error, "404 Snippet Not Found"))?;
+    // As with issues, GitCrab does not collect user-agent details for snippets.
+    Err(WebError(
+        StatusCode::NOT_FOUND,
+        "404 UserAgentDetail Not Found",
+    ))
 }
 
 async fn raw(
