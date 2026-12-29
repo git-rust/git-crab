@@ -15,12 +15,20 @@ satisfy this check. Preserve them separately.
 python3 -B scripts/compat.py run compat.benchmark.test_lab_driver --timeout 90
 python3 -B scripts/compat.py run compat.db_swap.test_runtime_probe --timeout 90
 python3 -B scripts/compat.py run compat.benchmark.test_lab_isolation --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_lab_interruption --timeout 90
 ```
 
 The simulated runs exercise the supervisor, journal and report writers with
 a Docker double. The second keeps a failed B startup alongside a started C.
 The third interrupts allocation before readiness. Reusing the first ID in
 the third journal and creator file fails verification even with a new hash.
+
+The interruption tests start private Python processes for the supervisor
+and workload. They send SIGINT and SIGTERM to the supervisor after the
+child records ownership. Both must leave the two earlier receipts valid.
+A child exiting 143 on its own or signalling itself fails review. These
+tests exercise real signals with simulated allocation and stop. They need
+no Docker daemon, ports, credentials or running services.
 
 For runs prepared by the [release builder](lab.md), pass the same
 `--build-receipt` digest to the driver and the isolation verifier. All
@@ -45,7 +53,13 @@ set -eo pipefail
   db_swap/results.json db_swap/diff.json db_swap/compat_report.md) | sha256sum
 ```
 
-The interrupted run must have an empty `db_swap/` and no readiness event.
+The interrupted run must have an empty `db_swap/`. Its journal must contain
+exactly `allocation`, `owned`, `interrupted` and `stopped` in order. The
+child records SIGTERM for the owned ID. In `status.json`, `shutdown.trigger`
+must agree with the supervisor exit (SIGINT for 130, SIGTERM for 143).
+Require `terminate_requested: true` and `child_exit: 143` for both. An older
+capture lacking either observation requires a fresh interrupted run.
+Keep the earlier capture unchanged.
 
 ```bash
 (cd "$INTERRUPTED" && sha256sum plan.json preflight.json journal.jsonl journal.jsonl.cid status.json) | sha256sum

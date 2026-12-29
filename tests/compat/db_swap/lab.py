@@ -113,6 +113,10 @@ def docker(*args, **kw):
                           stderr=subprocess.PIPE, timeout=kw.pop("timeout", 360), **kw).stdout
 
 
+class Terminated(KeyboardInterrupt):
+    """Managed cancellation from SIGTERM, distinct from an ordinary interrupt."""
+
+
 @contextlib.contextmanager
 def defer_interrupts(managed):
     """Finish the bounded Docker operation before unwinding an owned lab."""
@@ -127,6 +131,8 @@ def defer_interrupts(managed):
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     if pending:
+        if pending[0] == signal.SIGTERM:
+            raise Terminated
         raise KeyboardInterrupt
 
 
@@ -262,6 +268,10 @@ gitlab_rails['gitlab_shell_ssh_port'] = {self.ssh}
                 self.wait()
                 record(journal, "ready", cid=cid)
                 yield self
+            except Terminated:
+                if cid:
+                    record(journal, "interrupted", cid=cid, signal="SIGTERM")
+                raise
             finally:
                 if cid:
                     with defer_interrupts(journal):

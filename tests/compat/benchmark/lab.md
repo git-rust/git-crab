@@ -224,8 +224,9 @@ GITCRAB_SCHEMA_TEST=1 python3 -B tests/compat/benchmark/test_schema_pg.py
   ID against that creator file, the pinned image, original label, exact loopback bindings
   and automatic removal setting. Both inspections are recorded. The stop command
   must return the same ID. The private workload report carries the origin label.
-  If ownership cannot be established, the driver skips stop and leaves the
-  journal for manual review on the isolated host.
+  When SIGTERM interrupts an owned run, the child records `interrupted` with
+  the same full ID before teardown. If ownership cannot be established, the
+  driver skips stop and leaves the journal for manual review on the isolated host.
 * `status.json` summarizes startup and counts separately for CE, GitCrab, B and C. A missing
   journal or inconsistent ID prevents success. `stopped` records successful completion of the
   scoped stop command. It does not certify post-stop volume reclamation.
@@ -239,7 +240,14 @@ GITCRAB_SCHEMA_TEST=1 python3 -B tests/compat/benchmark/test_schema_pg.py
 Exit 0 indicates a successful preflight or a passing direct profile, depending on the command.
 Exit 1 records failed or blocked comparisons. Exit 2 indicates invalid input, setup failure,
 unverified cleanup or inconsistent evidence. Deadline expiry returns 124, SIGINT returns 130 and
-SIGTERM returns 143. The supervisor requests graceful cleanup with SIGTERM on its own child.
+SIGTERM returns 143. These three codes identify events observed by the supervisor.
+A child independently exiting with one of these codes yields `child_error` and exit 2.
+On cancellation, the supervisor requests graceful cleanup with SIGTERM on its own
+child. The `shutdown` record in `status.json` retains the trigger, whether termination
+was requested and the actual child exit. A late signal after the child exited,
+a missing child acknowledgement or an unexpected exit leaves
+`interruption_unverified` in the blockers.
+
 The child defers interruption during bounded Docker allocation and stop. A further 1,600 seconds
 allows for their timeouts. Forced termination targets only the newly created process group and
 leaves cleanup unverified. Preserve the private journal for manual review on an interrupted host.
@@ -253,10 +261,11 @@ the saved reports and independent receipts. The offline tests simulate Docker.
 This first profile accepts only newly provisioned pairs. Dedicated object, registry and callback
 fixtures, independent job delivery, complete extension and service inventories, reproducible
 builds, focused replay, checkpoint resume, owned URL diagnostics, E8 conversion and ledger
-integration are pending. The host supplies network isolation. The offline tests simulate Docker
-and the child process, including two distinct launches, a failed B with C observed, a mid-create
-interrupt, a changed container label and an altered report. A live two-run interruption test
-remains necessary before using this driver for release decisions.
+integration are pending. The host supplies network isolation. Offline controls use a
+Docker double for two distinct launches, a failed B with C observed, a mid-create
+interrupt, a changed container label and an altered report. The cancellation
+controls also signal private supervisor and child processes during simulated
+provisioning. Live runs on a dedicated host remain necessary for release decisions.
 
 ### Diagnose a blocked preflight
 

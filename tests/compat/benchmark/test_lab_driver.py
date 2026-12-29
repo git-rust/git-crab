@@ -117,7 +117,7 @@ class Laboratory(unittest.TestCase):
                        expected=cases, source_dirty=False, schemas="CE 19.6.2 + projections", runs=runs)
             driver.save(evidence / "results.json", raw)
             result = compare.report(raw, evidence)
-        return int(not result["passed"]), False
+        return driver.Supervision(int(not result["passed"]))
 
 
 class Fixture(Laboratory):
@@ -245,7 +245,7 @@ class Fixture(Laboratory):
             raw["runs"]["B"] = dict(phase="replay", started=False, errors=["startup failed"])
             (out / "results.json").write_text(json.dumps(raw))
             self.assertFalse(compare.report(raw, out)["passed"])
-            return 1, False
+            return driver.Supervision(1)
 
         with patch.object(driver, "supervise", side_effect=blocked):
             code, status = self.cli()
@@ -257,7 +257,7 @@ class Fixture(Laboratory):
         def stale(*args):
             self.child(*args)
             (self.out / "journal.jsonl.cid").write_text("f" * 64)
-            return 0, False
+            return driver.Supervision(0)
 
         with patch.object(driver, "supervise", side_effect=stale):
             code, status = self.cli()
@@ -270,7 +270,7 @@ class Fixture(Laboratory):
                 self.child(*args)
                 target = self.out / "db_swap" / file
                 target.write_text("changed" if file.endswith(".md") else target.read_text().replace(REV, "f" * 40))
-                return 0, False
+                return driver.Supervision(0)
 
             with self.subTest(file=file), patch.object(driver, "supervise", side_effect=altered):
                 self.out = self.root / file
@@ -285,7 +285,7 @@ class Fixture(Laboratory):
             lines = path.read_text().splitlines()
             lines[-1] = '{"event": "ready",' + lines[-1][1:]
             path.write_text("\n".join(lines) + "\n")
-            return 0, False
+            return driver.Supervision(0)
 
         with patch.object(driver, "supervise", side_effect=edited):
             code, status = self.cli()
@@ -306,7 +306,7 @@ class Fixture(Laboratory):
                 if edit == "duplicate":
                     text = '{"passed": false,' + text[1:]
                 path.write_text(text)
-                return 0, False
+                return driver.Supervision(0)
 
             with self.subTest(edit=edit), patch.object(driver, "supervise", side_effect=edited):
                 self.out = self.root / edit
@@ -341,7 +341,7 @@ class Fixture(Laboratory):
                 else:
                     runs["ce"]["runtime"]["services"]["sidekiq"] = False
                 path.write_text(json.dumps(raw))
-                return 0, False
+                return driver.Supervision(0)
 
             with self.subTest(mutation=mutation), patch.object(driver, "supervise", side_effect=edited):
                 self.out = self.root / mutation
@@ -368,7 +368,7 @@ class Fixture(Laboratory):
                     text = text.replace('"samples": 100', '"samples": 0, "samples": 100', 1)
                 path.write_text(text)
                 compare.report(raw, out)
-                return 0, False
+                return driver.Supervision(0)
 
             with self.subTest(edit=edit), patch.object(driver, "supervise", side_effect=edited):
                 self.out = self.root / edit
@@ -377,7 +377,7 @@ class Fixture(Laboratory):
                 self.assertIn("incomplete_evidence", status["blockers"])
 
     def test_missing_evidence_and_forced_shutdown(self):
-        with patch.object(driver, "supervise", return_value=(124, True)):
+        with patch.object(driver, "supervise", return_value=driver.Supervision(-9, "deadline", True, True)):
             code, status = self.cli()
         self.assertEqual(code, 124)
         self.assertEqual(status["blockers"], ["child_cleanup_unverified", "container_unverified",
@@ -388,7 +388,7 @@ class Fixture(Laboratory):
         with self.assertRaisesRegex(RuntimeError, "foreign container"), self.lab.clean():
             self.foreign = True
         self.assertEqual([call.args[0] for call in self.docker.call_args_list], ["run", "inspect", "inspect"])
-        self.assertEqual(driver.journal_status(self.root), "unverified")
+        self.assertEqual(driver.journal_status(self.root), ("unverified", False))
 
     def test_interrupt_during_docker_run_rechecks_and_stops_before_readiness(self):
         os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
@@ -397,7 +397,7 @@ class Fixture(Laboratory):
         with self.assertRaises(KeyboardInterrupt), self.lab.clean():
             self.fail("unexpected readiness")
         self.assertIs(signal.getsignal(signal.SIGTERM), previous)
-        self.assertEqual(driver.journal_status(self.root), "stopped_before_ready")
+        self.assertEqual(driver.journal_status(self.root), ("stopped_before_ready", True))
         self.assertEqual([call.args[0] for call in self.docker.call_args_list],
                          ["run", "inspect", "inspect", "stop"])
 
@@ -407,7 +407,7 @@ class Fixture(Laboratory):
         with self.assertRaisesRegex(RuntimeError, "creator"), self.lab.clean():
             (self.root / "journal.jsonl.cid").write_text("f"*64)
         self.assertNotIn("stop", [call.args[0] for call in self.docker.call_args_list])
-        self.assertEqual(driver.journal_status(self.root), "unverified")
+        self.assertEqual(driver.journal_status(self.root), ("unverified", False))
 
     def test_foreign_allocation_cannot_reach_readiness_or_stop(self):
         def changed(command, *args, **kwargs):
@@ -437,7 +437,7 @@ class Fixture(Laboratory):
         self.docker.side_effect = wrong
         with self.assertRaisesRegex(RuntimeError, "stop response"), self.lab.clean():
             pass
-        self.assertEqual(driver.journal_status(self.root), "unverified")
+        self.assertEqual(driver.journal_status(self.root), ("unverified", False))
 
     def test_symlink_to_matching_creator_file_cannot_authorize_stop(self):
         os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
@@ -479,7 +479,7 @@ class Fixture(Laboratory):
             with self.subTest(change=change):
                 edited = [dict(rows[0], **change), *rows[1:]]
                 path.write_text("".join(json.dumps(value)+"\n" for value in edited))
-                self.assertEqual(driver.journal_status(self.root), "unverified")
+                self.assertEqual(driver.journal_status(self.root), ("unverified", False))
 
     def test_original_entry_point_without_journal(self):
         os.environ["DOCKER_HOST"] = driver.LOCAL
@@ -501,10 +501,31 @@ class Fixture(Laboratory):
         self.popen.return_value.wait.side_effect = interrupted
         saved = signal.getsignal(signal.SIGINT)
         with patch.object(os, "killpg", side_effect=AssertionError):
-            self.assertEqual(driver.supervise(["mock"], {}, 5), (130, False))
+            self.assertEqual(driver.supervise(["mock"], {}, 5), driver.Supervision(-15, "SIGINT", True))
         self.assertIs(signal.getsignal(signal.SIGINT), saved)
         self.assertTrue(self.popen.call_args.kwargs["start_new_session"])
         self.popen.return_value.terminate.assert_called_once_with()
+
+    def test_late_signal_does_not_authorize_an_interruption_receipt(self):
+        def finished(timeout):
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            return 143
+
+        self.popen.side_effect = None
+        self.popen.return_value.wait.side_effect = finished
+        code, status = self.cli()
+        self.assertEqual(code, 143)
+        self.assertEqual(status["shutdown"], dict(trigger="SIGTERM", terminate_requested=False, child_exit=143))
+        self.assertIn("interruption_unverified", status["blockers"])
+        self.popen.return_value.terminate.assert_not_called()
+
+    def test_reserved_child_exits_are_neither_deadlines_nor_interruptions(self):
+        for code in (124, 130, 143):
+            with self.subTest(code=code), patch.object(driver, "supervise", return_value=driver.Supervision(code)):
+                actual, status = self.cli(out=self.root/str(code))
+                self.assertEqual(actual, 2)
+                self.assertNotIn("shutdown", status)
+                self.assertEqual(status["blockers"], ["container_unverified", "incomplete_evidence", "child_error"])
 
     def test_deadline_kills_only_unreaped_session(self):
         self.popen.side_effect = None
@@ -512,7 +533,7 @@ class Fixture(Laboratory):
         proc.pid = 1234567
         proc.wait.side_effect = [subprocess.TimeoutExpired("owned", 1600), -9]
         with patch.object(os, "killpg") as kill:
-            self.assertEqual(driver.supervise(["mock"], {}, 0), (124, True))
+            self.assertEqual(driver.supervise(["mock"], {}, 0), driver.Supervision(-9, "deadline", True, True))
         kill.assert_called_once_with(proc.pid, signal.SIGKILL)
         proc.terminate.assert_called_once_with()
 

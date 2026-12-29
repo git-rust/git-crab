@@ -227,7 +227,7 @@ def run(ce, out, admin, samples, data):
 
 
 def interrupt(*_):
-    raise KeyboardInterrupt
+    raise lab.Terminated
 
 
 def main():
@@ -277,6 +277,10 @@ def main():
             data["runs"]["ce"]["runtime"]["workers"] = runtime_probe.workers(ce.url, "ce", admin)
             stage = "exchange"
             result = run(ce, args.out, admin, args.samples, data)
+    except lab.Terminated:
+        if not os.environ.get("SWAP_LAB_JOURNAL"):
+            raise
+        return 128 + signal.SIGTERM
     except Exception as exc:
         if stage == "CE startup":
             data["runs"]["ce"]["started"] = False
