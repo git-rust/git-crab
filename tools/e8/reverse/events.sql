@@ -8,7 +8,8 @@ SELECT * FROM json_to_recordset(:'issues'::json)
 CREATE TEMP TABLE imported_events ON COMMIT DROP AS
 SELECT m.target AS issue_id, i.namespace_id, u.id AS user_id,
        CASE e.state WHEN 'closed' THEN 2 WHEN 'reopened' THEN 5 END AS state,
-       e.created_at AT TIME ZONE 'UTC' AS created_at
+       -- CE records event instants as timestamptz. Issue rows below use UTC wall time.
+       e.created_at
 FROM json_to_recordset(:'events'::json) AS e(issue_id bigint,author text,state text,created_at timestamptz)
 JOIN issue_map m ON m.source=e.issue_id JOIN issues i ON i.id=m.target
 JOIN users u ON u.username=e.author;
@@ -31,6 +32,9 @@ BEGIN
          AND i.created_at=m.created_at AT TIME ZONE 'UTC'
          AND i.updated_at=m.updated_at AT TIME ZONE 'UTC')<>3
    THEN RAISE EXCEPTION 'Divergent issue timestamps'; END IF;
+   IF EXISTS (SELECT FROM resource_state_events WHERE issue_id IN (SELECT target FROM issue_map)
+              AND source_commit IS NOT NULL)
+   THEN RAISE EXCEPTION 'Unexpected commit on a manual issue transition'; END IF;
    IF (SELECT count(*) FROM imported_events)<>44 OR EXISTS (
       (SELECT issue_id,namespace_id,user_id,state,created_at FROM resource_state_events WHERE issue_id IN (SELECT target FROM issue_map)
        EXCEPT ALL TABLE imported_events)

@@ -11,7 +11,8 @@ INSERT INTO issues(id,namespace_id,author_id,created_at,updated_at,project_id,ii
     (41, 12, 7, '2026-03-01', '2026-03-01', 8, 1),
     (42, 12, 7, '2026-03-02', '2026-03-02', 8, 2),
     (43, 13, 7, '2026-03-03', '2026-03-03', 9, 1);
-CREATE TEMP TABLE resource_state_events(issue_id bigint, namespace_id bigint, user_id bigint, state integer, created_at timestamp);
+CREATE TEMP TABLE resource_state_events(issue_id bigint, namespace_id bigint, user_id bigint, state smallint,
+    created_at timestamptz NOT NULL, source_commit text);
 CREATE TEMP TABLE notes(id bigint, noteable_id bigint, noteable_type text, author_id bigint, system boolean,
                         created_at timestamp, updated_at timestamp);
 CREATE TEMP TABLE system_note_metadata(note_id bigint, action text, created_at timestamp, updated_at timestamp);
@@ -43,11 +44,25 @@ BEGIN
     THEN RAISE EXCEPTION 'Reverse recovery lost issue updated_at'; END IF;
 END $$;
 
+-- A comparison of two timezone-shifted timestamps can pass on replay.
+-- Compare all 44 stored instants with the source in the non-UTC session.
+SELECT true AS event_times_preserved WHERE NOT EXISTS (
+    SELECT created_at FROM resource_state_events
+    EXCEPT ALL SELECT created_at FROM json_to_recordset(:'events'::json) e(created_at timestamptz)
+)
+\gset
+
 -- The same query must retain all three identities after replay and reject
 -- each independent closure signal without relying on a timestamp change.
 \ir reverse/issue-times.sql
 SELECT true AS all_open_after_replay WHERE :ROW_COUNT=3
 \gset
+UPDATE resource_state_events SET source_commit=repeat('a',40)
+    WHERE created_at='2026-01-01T10:00:01+09:00' AND state=2;
+\ir reverse/issue-times.sql
+SELECT true AS refused_invented_commit WHERE :ROW_COUNT=2
+\gset
+UPDATE resource_state_events SET source_commit=NULL;
 UPDATE issues SET state_id=2 WHERE id=43;
 UPDATE issues SET closed_at='2026-03-04 00:00:00+00' WHERE id=41;
 UPDATE issues SET closed_by_id=7 WHERE id=42;
