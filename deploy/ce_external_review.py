@@ -13,6 +13,7 @@ import ce_review_control as control
 import ce_review_history as reviews
 
 EXPORTER = trial.ROOT / "tools/ce/migration/export-project-external-diffs.rb"
+ORIGINAL = "rails-export.ndjson"
 MANIFEST = "external-diffs.ndjson"
 STORE = "/tmp/review-external"
 
@@ -20,6 +21,7 @@ STORE = "/tmp/review-external"
 def compare(row, details, records, read_blob, directory):
     """Match the two CE objects to SQL, REST and the ordered Git inventory."""
     require(len(records) == 2)
+    prepared = []
     for saved, detail, record in zip(row["inline_diffs"], reversed(details), records, strict=True):
         version = saved["id"]
         require(type(version) is int and version > 0 and saved["stored_externally"] is True)
@@ -28,8 +30,10 @@ def compare(row, details, records, read_blob, directory):
                                      [row["target_project_id"], row["id"], version, name]))
         for key in ("base_commit_sha", "start_commit_sha", "head_commit_sha"):
             require(record[key] == saved[key])
-        require(datetime.fromisoformat(record["created_at"]) == datetime.fromisoformat(detail["created_at"])
-                and reviews.milliseconds(saved["created_at"]) == reviews.milliseconds(detail["created_at"]))
+        exported = datetime.fromisoformat(record["created_at"])
+        source = datetime.fromisoformat(saved["created_at"])
+        require(exported == datetime.fromisoformat(detail["created_at"])
+                and exported in (source, reviews.milliseconds(saved["created_at"])))
         metadata = record["metadata"]
         for key in ("state", "patch_id_sha", "real_size"):
             require(metadata[key] == saved[key])
@@ -45,10 +49,11 @@ def compare(row, details, records, read_blob, directory):
         require(control.same_payload(file, {k: v for k, v in expected.items() if k != "diff"}
                                      | {"offset": 0, "size": len(blob), "binary": False}))
         (directory / name).write_bytes(blob)
-        # Keep the exported REST timestamp and bytes as API expectations only.
-        # Neither the SQL versions nor these expectations enter the MR import.
-        saved["created_at"] = record["created_at"]
+        # CE REST can truncate the SQL timestamp to milliseconds. The import
+        # and strict audit need all six digits even when the object is intact.
+        prepared.append(record | {"created_at": saved["created_at"]})
         sql_file["diff"] = blob.decode()
+    return prepared
 
 
 def export(directory, cid, row, details):
@@ -63,9 +68,12 @@ def export(directory, cid, row, details):
         return run("docker", "exec", cid, "cat", f"{STORE}/{name}").encode()
 
     data = read(MANIFEST)
+    original = directory / ORIGINAL
+    original.write_bytes(data)
+    original.chmod(0o400)
     records = [json.loads(line) for line in data.splitlines()]
-    compare(row, details, records, read, directory)
-    (directory / MANIFEST).write_bytes(data)
+    prepared = compare(row, details, records, read, directory)
+    (directory / MANIFEST).write_text("".join(json.dumps(item) + "\n" for item in prepared))
 
 
 def capture(directory, private, cid):
@@ -100,8 +108,10 @@ def exercise():
         directory = Path(work)
         with disposable(peer=True, with_container=True, external_diffs=True) as (private, cid):
             denied = capture(directory, private, cid)
+        original = (directory / ORIGINAL).read_bytes()
         result = control.target(directory, trial.target_env(directory, private), trial.BINARY,
                                 external=directory / MANIFEST)
+        require((directory / ORIGINAL).read_bytes() == original)
     require((revision, binary) == trial.candidate() and type(denied) is int and denied == 10
             and control.same_payload(result, trial.TAGGED))
     print(json.dumps(dict(candidate=revision, binary_sha256=binary, ce=VERSION[0], revision=VERSION[1],

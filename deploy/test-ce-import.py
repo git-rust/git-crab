@@ -1432,14 +1432,42 @@ class ReviewSource(unittest.TestCase):
             records.append(record | dict(metadata=metadata, version_id=saved["id"], blob=name, source_project=11,
                                          source_review=41, sha256=sha256(blob).hexdigest(), size=len(blob)))
 
-        def check(source=row, exported=records, objects=blobs):
-            observed = deepcopy(source)
+        def check(source=row, exported=records, objects=blobs, api=details):
+            observed, original = deepcopy(source), deepcopy(exported)
             with tempfile.TemporaryDirectory() as work:
-                external.compare(observed, details, exported, objects.__getitem__, Path(work))
-                reviews.check_versions(observed, listing, details, base, heads, pushed, stored_externally=True)
+                prepared = external.compare(observed, api, exported, objects.__getitem__, Path(work))
+                self.assertEqual(exported, original)
+                for saved, item, version in zip(source["inline_diffs"], prepared, observed["inline_diffs"], strict=True):
+                    self.assertEqual(version["created_at"], saved["created_at"])
+                    self.assertEqual(item["created_at"], saved["created_at"])
+                summaries = [item | {"created_at": detail["created_at"]} for item, detail in zip(listing, api, strict=True)]
+                reviews.check_versions(observed, summaries, api, base, heads, pushed, stored_externally=True)
                 self.assertEqual({p.name: p.read_bytes() for p in Path(work).iterdir()}, blobs)
 
         check()
+        raw = "".join(json.dumps(item, separators=(",", ":")) + "\n" for item in records)
+        responses = ["", raw, *(blob.decode() for blob in blobs.values())]
+        with tempfile.TemporaryDirectory() as work, patch.object(external, "EXPORTER", Path(__file__)), \
+                patch.object(external, "run", side_effect=responses):
+            directory = Path(work)
+            external.export(directory, "a" * 64, deepcopy(row), details)
+            original = directory / external.ORIGINAL
+            self.assertEqual(original.read_bytes(), raw.encode())
+            self.assertEqual(original.stat().st_mode & 0o777, 0o400)
+            actual = [json.loads(line) for line in (directory / external.MANIFEST).read_bytes().splitlines()]
+            expected = [record | {"created_at": saved["created_at"]}
+                        for record, saved in zip(records, row["inline_diffs"], strict=True)]
+            self.assertTrue(control.same_payload(actual, expected))
+
+        for microseconds in (123456, 123455):
+            stamp = f"2026-03-01T08:30:01.{microseconds}Z"
+            api = [details[0], details[1] | {"created_at": stamp}]
+            exported = [records[0] | {"created_at": stamp}, records[1]]
+            if microseconds == 123456:
+                check(api=api, exported=exported)
+            else:
+                with self.assertRaises(ValueError):
+                    check(api=api, exported=exported)
         for exported in (records[:1], records[::-1], records * 2):
             with self.assertRaises(ValueError):
                 check(exported=exported)

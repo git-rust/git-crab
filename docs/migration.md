@@ -502,12 +502,15 @@ does not exercise S3 or another remote object store.
 
 The pinned Rails exporter reads both objects. The driver compares their
 bytes, checksums, file slices and ordered commit lists with CE REST, SQL
-and the Git proposals. Only the external manifest and its sibling files
-supply the versions to GitCrab. The driver verifies the converted and
-restored project as author, reviewer and outsider, before and after each
-replay. A missing older version, an absent object, a bad checksum and a
-same-length patch substitution with a recomputed checksum must each fail
-strict reconciliation. The original files stay inside the disposable lab.
+and the Git proposals. The driver keeps the original Rails manifest read-only.
+It checks each exported timestamp against REST and allows only the exact SQL
+timestamp or its millisecond truncation. The import and strict audit use a
+separate manifest with the full SQL timestamps and the original object
+bytes. The driver verifies the converted and restored project as author,
+reviewer and outsider, before and after each replay. A missing older
+version, an absent object, a bad checksum and a same-length patch
+substitution with a recomputed checksum must each fail strict
+reconciliation. The original files stay inside the disposable lab.
 
 Fetch the [CE helpers](../tests/compat/README.md#set-up-the-ce-helpers) and make the exporter available on the CE host. Freeze writes to the synthetic project. Capture `merge_requests.ndjson` and export the external versions from the same snapshot on CE, with read access to its database and diff storage. Use a new output directory.
 
