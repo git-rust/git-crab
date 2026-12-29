@@ -1229,29 +1229,72 @@ fn lint_accepts_and_preserves_a_bounded_retry_count() {
     });
 }
 
-#[test]
-#[ignore = "requires local PostgreSQL executables, Git and curl"]
-fn failing_runner_jobs_exhaust_retries_without_losing_services() {
-    let config = r#"check:
+const RETRY_JOB: &str = r#"check:
   script: exit 1
   services: ["redis:7"]
   retry: 2
   rules:
     - if: '$CI_PIPELINE_SOURCE == "api"'
 "#;
-    project(config, |owner, _, p| {
+
+fn retry_runner_claim(owner: Api<'_>, project: &str) -> Value {
+    let runner = owner.post(
+        "/api/v4/user/runners",
+        json!({
+            "runner_type":"project_type","project_id":owner.get(project)["id"],"run_untagged":true
+        }),
+    );
+    json!({"token":runner["token"],"system_id":"s_retry_test"})
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn manually_retrying_a_canceled_job_counts_toward_automatic_retries() {
+    project(RETRY_JOB, |owner, _, p| {
         let url = pipeline(owner, p);
-        let runner = owner.post(
-            "/api/v4/user/runners",
-            json!({
-                "runner_type":"project_type","project_id":owner.get(p)["id"],"run_untagged":true
-            }),
-        );
-        let claim = || json!({"token":runner["token"],"system_id":"s_retry_test"});
+        let jobs = format!("{url}/jobs");
+        let first = owner.get(&jobs)[0]["id"].clone();
+        let retry = |id: &Value| owner.post(&format!("{p}/jobs/{id}/retry"), json!({}));
+        owner.post(&format!("{p}/jobs/{first}/cancel"), json!({}));
+        let manual = retry(&first);
+
+        let claim = retry_runner_claim(owner, p);
+        let path = "/api/v4/jobs/request";
+        let fail = || {
+            let job = owner.post(path, claim.clone());
+            owner.expect(
+                "PUT",
+                &format!("/api/v4/jobs/{}", job["id"]),
+                Some(json!({"token":job["token"],"state":"failed","failure_reason":"script_failure"})),
+                200,
+            );
+            job["id"].clone()
+        };
+        assert_eq!(fail(), manual["id"]);
+        let automatic = fail();
+        assert_ne!(automatic, manual["id"]);
+        owner.expect("POST", path, Some(claim.clone()), 204);
+        assert_eq!(owner.get(&url)["status"], "failed");
+
+        let extra = retry(&automatic);
+        assert_eq!(fail(), extra["id"]);
+        owner.expect("POST", path, Some(claim), 204);
+        assert_eq!(owner.get(&url)["status"], "failed");
+        let history = owner.get(&format!("{jobs}?include_retried=true"));
+        assert_eq!(history.as_array().expect("attempts").len(), 4);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn failing_runner_jobs_exhaust_retries_without_losing_services() {
+    project(RETRY_JOB, |owner, _, p| {
+        let url = pipeline(owner, p);
+        let claim = retry_runner_claim(owner, p);
         let path = "/api/v4/jobs/request";
         let mut previous = 0;
         for _ in 0..3 {
-            let job = owner.post(path, claim());
+            let job = owner.post(path, claim.clone());
             let id = job["id"].as_i64().expect("assigned job ID");
             assert!(id > previous);
             previous = id;
@@ -1267,7 +1310,7 @@ fn failing_runner_jobs_exhaust_retries_without_losing_services() {
                 );
             }
         }
-        owner.expect("POST", path, Some(claim()), 204);
+        owner.expect("POST", path, Some(claim), 204);
         assert_eq!(owner.get(&url)["status"], "failed");
         let jobs = owner.get(&format!("{url}/jobs?include_retried=true"));
         assert_eq!(jobs.as_array().expect("attempts").len(), 3);
