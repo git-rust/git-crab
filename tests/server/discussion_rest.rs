@@ -2473,3 +2473,43 @@ fn merged_description_links_readable_issues_only_in_prose() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn replacing_a_merge_request_milestone_only_removes_on_clear() {
+    with_project(|api, _, project| {
+        let path = merge_request(api, project, "");
+        let milestones = format!("{project}/milestones");
+        let first = api.post(&milestones, json!({"title":"Alpha"}));
+        let second = api.post(&milestones, json!({"title":"Beta"}));
+        for milestone in [&first, &second, &second] {
+            api.put(&path, json!({"milestone_id":milestone["id"]}));
+        }
+        let history = || events(api, &path, "MergeRequest", "milestone");
+        let rows = history();
+        assert_eq!(rows.len(), 2);
+        for (row, milestone) in rows.iter().zip([&first, &second]) {
+            assert_eq!(row["action"], "add");
+            assert_eq!(row["milestone"]["id"], milestone["id"]);
+        }
+        let page = format!("{path}/resource_milestone_events?page=2&per_page=1");
+        let file = tempfile::NamedTempFile::new().expect("headers");
+        let (status, headers, body) = super::request_with_headers(
+            api.base,
+            &page,
+            &["--header", &api.user.private],
+            file.path(),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(super::header_value(&headers, "X-Total"), Some("2"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).expect("second page"),
+            json!([rows[1]])
+        );
+        api.put(&path, json!({"milestone_id":0}));
+        let cleared = history();
+        assert_eq!(cleared.len(), 3);
+        assert_eq!(cleared[2]["action"], "remove");
+        assert_eq!(cleared[2]["milestone"]["id"], second["id"]);
+    });
+}
