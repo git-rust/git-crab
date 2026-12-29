@@ -77,9 +77,55 @@ def project_exports(data):
         identifier, path = row.split(" ")
         ledger.require(re.fullmatch("[1-9][0-9]{0,18}", identifier) and path and identifier not in projects,
                        "invalid project identifier")
+        digest = ledger.digest(identifier.encode())
+        ledger.require(int(identifier) < 2**63 and path == f"@hashed/{digest[:2]}/{digest[2:4]}/{digest}",
+                       "wrong project repository path")
         projects[identifier] = path
     ledger.require(len(set(projects.values())) == len(projects) == 4, "wrong project set")
     return {"branches-" + key for key in projects}
+
+
+def register_id(seen, value):
+    ledger.require(type(value) is int and 0 < value < 2**63 and value not in seen, "wrong or repeated rule ID")
+    seen.add(value)
+
+
+def protected_branches(ce, files, pins):
+    rules = set()
+    levels = {"push_access_levels": set(), "merge_access_levels": set()}
+    profiles = []
+    for name in sorted(files):
+        data = read(ce, name, small=True)
+        ledger.require(ledger.digest(data) == pins["ce/" + name] and (not data or data.endswith(b"\n")),
+                       "wrong protected branch export")
+        project = int(name.removeprefix("branches-"))
+        branches = set()
+        for raw in data.splitlines():
+            item = ledger.decode(raw)
+            ledger.fields(item, "project_id id name created_at updated_at code_owner_approval_required allow_force_push "
+                          "push_access_levels merge_access_levels unprotect_access_levels".split())
+            register_id(rules, item["id"])
+            ledger.require(type(item["project_id"]) is int and item["project_id"] == project
+                           and item["name"] in ("main", "feature-02") and item["name"] not in branches
+                           and item["allow_force_push"] is item["code_owner_approval_required"] is False
+                           and item["unprotect_access_levels"] == []
+                           and all(item[k] is None or isinstance(item[k], str) for k in ("created_at", "updated_at")),
+                           "unexpected branch policy")
+            branches.add(item["name"])
+            for action, seen in levels.items():
+                rows = item[action]
+                ledger.require(isinstance(rows, list) and len(rows) == 1, "expected one access level")
+                level = rows[0]
+                ledger.fields(level, "id protected_branch_id access_level user_id group_id deploy_key_id".split())
+                register_id(seen, level["id"])
+                ledger.require(type(level["protected_branch_id"]) is int and level["protected_branch_id"] == item["id"]
+                               and type(level["access_level"]) is int and level["access_level"] == 40
+                               and all(level[k] is None for k in ("user_id", "group_id", "deploy_key_id")),
+                               "unexpected branch access")
+        profiles.append(sorted(branches))
+    ledger.require(sorted(profiles) == [[], ["feature-02", "main"], ["main"], ["main"]],
+                   "wrong round A branch coverage")
+    return len(rules)
 
 
 def lfs_receipt(raw):
@@ -131,7 +177,8 @@ def storage(root, pins, oid):
     with directory("ce", root) as ce, directory("fence", root) as fence:
         data = read(ce, "repositories", small=True)
         ledger.require(ledger.digest(data) == pins["ce/repositories"], "wrong repository index")
-        files = EXPORTS | project_exports(data)
+        branches = project_exports(data)
+        files = EXPORTS | branches
         if "ce/artifact-locks.json" in pins:
             files.add("artifact-locks.json")
         ledger.fields(pins, FENCE | {"./" + name for name in ARCHIVES} | {"ce/" + name for name in files})
@@ -141,7 +188,8 @@ def storage(root, pins, oid):
         exported = read(ce, "lfs", small=True, required=True)
         ledger.require(ledger.digest(exported) == pins["ce/lfs"]
                        and exported == f"{oid}\t{LFS_SIZE}\n".encode(), "different LFS export")
-        for name in files - {"repositories", "lfs"}:
+        count = protected_branches(ce, branches, pins)
+        for name in files - branches - {"repositories", "lfs"}:
             ledger.require(read(ce, name) == pins["ce/" + name], "wrong export")
         for name in FENCE:
             ledger.require(read(fence, name.split("/")[1], required=True) == pins[name], "wrong fence")
@@ -154,6 +202,7 @@ def storage(root, pins, oid):
                         lfs_member(stream, name, oid)
                     except (tarfile.TarError, OverflowError, RecursionError) as error:
                         raise ValueError("invalid checkpoint archive") from error
+        return count
 
 
 def verify(checkpoint, e8, source, binary, driver, attempt):
@@ -174,9 +223,9 @@ def verify(checkpoint, e8, source, binary, driver, attempt):
         ledger.require({p for p in os.listdir(direct) if p.endswith(".sql")} == sql.keys(), "extra SQL")
         for name, expected in sql.items():
             ledger.require(read(direct, name, required=True) == expected, "wrong dump")
-        storage(folder, pins, lfs_receipt(raw))
+        branches = storage(folder, pins, lfs_receipt(raw))
     return dict(version=1, e8_receipt=e8[1], storage_files=len(pins), sql_files=len(sql), inputs_match=True,
-                lfs_bytes_per_origin=LFS_SIZE, lfs_origins_verified=2,
+                lfs_bytes_per_origin=LFS_SIZE, lfs_origins_verified=2, protected_branches=branches,
                 conversion_verified=False, behavioral_passes=0, release=False)
 
 

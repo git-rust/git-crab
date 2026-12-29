@@ -77,6 +77,22 @@ outcome is allowed. A changed byte, swapped SQL dumps, a missing export, a
 resumed input or a different attempt returns 2. Rebuilding a local checksum
 list cannot replace the original receipt.
 
+Check the four repository paths against the decimal project IDs and the
+hashed layout in CE 19.6.2 `app/models/storage/hashed.rb:22-39`. For each
+`ce/branches-ID`, validate the exact JSON lines from
+`scripts/export-project-protected-branches.sql`. Require the four branch
+protections counted in `tools/e8/forward-core.sh:36-37`. The fixed round A
+profile has three protected main branches, one of them accompanied by
+`feature-02`, and one empty export. Push and merge each require a single
+Maintainer level, with no exceptions, force push, code owner approvals or
+custom unprotect rules. Reject duplicate rule IDs and incorrectly scoped
+level records even if the file checksums were regenerated. The ID sets for
+push and merge are separate because the source uses separate tables.
+
+These are input checks for the fixed workload. They do not identify which
+project owns each logical role, verify Git refs against database rows or
+confirm that conversion restored the effective permissions.
+
 For the fixed round A fixture, verify both clients' LFS receipts using
 the same seed and payload length as the capacity check. Require the
 `ce/lfs` export to contain the one expected OID and size. Check the actual
