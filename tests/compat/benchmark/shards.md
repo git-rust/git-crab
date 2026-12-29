@@ -111,10 +111,17 @@ Publish it once into `incoming/` under `publication.alias(case_id) + ".json"`
 with a hard link. Leave previous deliveries in place. Use a new run ID,
 schedule digest and directory for every attempt.
 
-The monotonic deadline starts before each ticket appears. Delivery and
-validation, including hashing the file, must finish before the job limit and the
-total schedule limit. Submit all legs, both sides and every attempt
-even when blocked. A missing or invalid delivery stops later waves.
+The monotonic deadline starts before each ticket appears. Delivery,
+validation and hashing must finish before the job limit and the total
+schedule limit. Submit all legs, both sides and every attempt even when
+blocked. Before accepting a file, the collector checks the driver and
+leg against the frozen case and applies the [F02](ledger.md) transfer
+and measurement rules to its observations. For example, a reverse copy
+with CE as its origin or a boolean duration stops the wave. The file
+stays in `incoming/` without an accepted hash. No dependent wave gets
+a ticket and no ledger is written. A blocked attempt with a diagnostic
+body still counts towards collection and gives no behavioral credit.
+
 After each wave, the collector checks the exact set of tickets and
 deliveries. A changed ticket, an indirect file or a changed earlier
 delivery stops dispatch before the next ticket. Every barrier, including

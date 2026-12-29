@@ -47,7 +47,7 @@ def barrier(folder, issued, accepted, checked):
                 checked[path] = stamp
 
 
-def receive(folder, plan, wave, status, end):
+def receive(folder, plan, wave, status, end, *, run, cases):
     jobs = {publication.alias(job["case_id"]) + ".json": job for job in wave}
     status["pending"] = sorted(path[:-5] for path in jobs)
     accepted = status["deliveries"]
@@ -73,6 +73,9 @@ def receive(folder, plan, wave, status, end):
             ledger.require(item["schedule_sha256"] == status["schedule_sha256"]
                            and item["case_id"] == job["case_id"], "stale or misplaced shard")
             shards.delivery(plan, job, item["batch"])
+            # Validate just this case before its dependents can receive a ticket.
+            profile = [cases[job["case_id"]]]
+            ledger.validate_payloads(profile, ingest.collect(run, profile, [item["batch"]]))
             digest = ledger.digest(raw)
             if now() >= expires[name]:
                 raise TimeoutError
@@ -169,6 +172,7 @@ def diagnostics(plan, bindings, missing):
 
 def collect(out, run, scope, profile, bindings, *, parallel, trusted):
     plan = schedule(out, run, scope, profile, bindings, parallel, trusted)
+    cases = {case["case_id"]: case for case in profile}
     out.mkdir(mode=0o700)
     folder = out / "incoming"
     status = dict(state="invalid", schedule_sha256=trusted, wave=0, pending=[], deliveries={},
@@ -179,7 +183,7 @@ def collect(out, run, scope, profile, bindings, *, parallel, trusted):
         end = now() + plan["deadline_s"] * SECOND
         for index, wave in enumerate(plan["waves"], 1):
             status["wave"] = index
-            receive(folder, plan, wave, status, end)
+            receive(folder, plan, wave, status, end, run=run, cases=cases)
             issued[f"wave-{index}.json"] = ledger.digest(ledger.encode(ticket(trusted, index, wave)))
             barrier(folder, issued, status["deliveries"], checked)
             if now() >= end:
