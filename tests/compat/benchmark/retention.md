@@ -243,3 +243,52 @@ negative benchmark decision.
 This offline check cannot discover a later rerun from stale snapshots,
 prove which step uploaded the bytes or authorize a release. Without the
 extra pins, the original store check covers the archive and run ID only.
+
+### Bind the upload step to the sharded report
+
+A successful job can contain a skipped upload. For a stronger offline
+check, keep two independent records. Give the intended `actions/upload-artifact`
+step a unique display name and a stable step ID such as `report`.
+At upload time the trusted controller must capture both
+`steps.report.outputs.artifact-id` and `steps.report.outputs.artifact-digest`
+from that step, together with the original retained index digest. Use
+the exact numeric job ID, run ID and attempt for this execution. Keep
+the expected step number and display name from the trusted workflow.
+Never derive the expected action outputs from the archive being checked.
+
+Save the following private record and retain its SHA-256 separately.
+The artifact ID is the original decimal **string** output. The digest
+is the 64 lowercase hex characters with no prefix.
+
+```bash
+umask 077
+jq -n --argjson workflow_run_id "$WORKFLOW_RUN_ID" --argjson run_attempt "$RUN_ATTEMPT" \
+  --argjson job_id "$JOB_ID" --argjson step_number "$UPLOAD_STEP_NUMBER" \
+  --arg step_name "$UPLOAD_STEP_NAME" --arg index_sha256 "$INDEX_SHA256" \
+  --arg artifact_id "$OUTPUT_ARTIFACT_ID" --arg artifact_digest "$OUTPUT_ARTIFACT_DIGEST" \
+  '{workflow_run_id:$workflow_run_id, run_attempt:$run_attempt, job_id:$job_id,
+    step_number:$step_number, step_name:$step_name, index_sha256:$index_sha256,
+    artifact_id:$artifact_id, artifact_digest:$artifact_digest}' > "$PRIVATE/upload.json"
+sha256sum "$PRIVATE/upload.json"
+```
+
+For the second record, use a fresh attempt snapshot as above. Include
+the steps from the job API response in the `job` object before hashing
+`uploader.json`. In its jq projection, replace `started_at, completed_at`
+with `started_at, completed_at, steps: [.steps[] | {number, name, status,
+conclusion, started_at, completed_at}]`. Store step names privately.
+Supply the five attempt arguments and both of these additional arguments
+to the sharded `verify-store` command.
+
+```bash
+step=(--upload-receipt "$PRIVATE/upload.json" --upload-receipt-sha256 "$UPLOAD_RECEIPT_SHA256")
+```
+
+Require `upload_step_verified=true` and the expected `upload_receipt_sha256`.
+The selected step must have succeeded and contain the artifact's creation
+second within its interval. Step numbers may have gaps and timestamps can
+coincide. A different archive, index, step, job or attempt fails the check.
+The output excludes step names. Omitting both arguments leaves the previous
+job check available without step confirmation. These records rely on the
+controller's custody of the original action outputs. They cannot authenticate
+the workflow implementation or prove that the store still hosts the file.

@@ -33,12 +33,39 @@ def instant(value):
     return int(moment.timestamp())
 
 
-def check_uploader(args, revision, started):
-    path = args.uploader
-    ledger.require(path.stat().st_size <= 1024 * 1024, "oversized uploader metadata")
+def pinned_json(path, digest, limit):
+    ledger.require(path.stat().st_size <= limit, "oversized upload metadata")
     raw = ledger.read_file(path.parent, path.name)
-    ledger.require(ledger.digest(raw) == args.uploader_sha256, "different uploader receipt")
-    metadata = ledger.decode(raw)
+    ledger.require(len(raw) <= limit and ledger.digest(raw) == digest, "different upload metadata")
+    return ledger.decode(raw)
+
+
+def check_upload_step(args, job):
+    receipt = pinned_json(args.upload_receipt, args.upload_receipt_sha256, 16 * 1024)
+    steps = job["steps"]
+    ledger.require(isinstance(steps, list), "missing job steps")
+    by_number = {}
+    for step in steps:
+        number = step["number"]
+        ledger.require(type(number) is int and number > 0 and number not in by_number, "ambiguous step number")
+        by_number[number] = step
+    selected = by_number[receipt["step_number"]]
+    name = selected["name"]
+    ledger.require(isinstance(name, str) and name.strip() and sum(s["name"] == name for s in steps) == 1,
+                   "ambiguous upload step")
+    expected = dict(workflow_run_id=args.workflow_run_id, run_attempt=args.run_attempt, job_id=args.job_id,
+                    step_number=selected["number"], step_name=name, index_sha256=args.index_sha256,
+                    artifact_id=str(args.artifact_id), artifact_digest=args.archive_sha256)
+    ledger.require(ledger.encode(receipt) == ledger.encode(expected), "unrelated upload outputs")
+    ledger.require(selected["status"] == "completed" and selected["conclusion"] == "success",
+                   "upload step did not succeed")
+    ledger.require(instant(job["started_at"]) <= instant(selected["started_at"]) <= args.store_issued_at
+                   <= instant(selected["completed_at"]) <= instant(job["completed_at"]),
+                   "artifact outside the upload step")
+
+
+def check_uploader(args, revision, started):
+    metadata = pinned_json(args.uploader, args.uploader_sha256, 1024 * 1024)
     ledger.fields(metadata, ("run", "job"))
     run, job = metadata["run"], metadata["job"]
     for actual, expected in (
@@ -54,6 +81,8 @@ def check_uploader(args, revision, started):
     ledger.require(instant(run["run_started_at"]) <= instant(job["started_at"]) <= args.store_issued_at
                    <= instant(job["completed_at"]) <= instant(run["updated_at"]) <= started,
                    "artifact outside the pinned job interval")
+    if args.upload_receipt is not None:
+        check_upload_step(args, job)
 
 
 def retain(args, root, run, scope, profile, rules, batches, hashes):
@@ -163,6 +192,8 @@ def process(args):
         if args.uploader is not None:
             check_uploader(args, run["gitcrab_sha"], started)
             result.update(uploader_verified=True, uploader_sha256=args.uploader_sha256)
+            if args.upload_receipt is not None:
+                result.update(upload_step_verified=True, upload_receipt_sha256=args.upload_receipt_sha256)
         if watched:
             confirm_collection()
             result.update(collector_verified=True, collector_status_sha256=args.collector_status_sha256)
@@ -199,6 +230,8 @@ def main(argv=None):
     cli.add_argument("--collector-ledger-sha256")
     cli.add_argument("--uploader", type=Path)
     cli.add_argument("--uploader-sha256")
+    cli.add_argument("--upload-receipt", type=Path)
+    cli.add_argument("--upload-receipt-sha256")
     for name in ("workflow-id", "job-id", "run-attempt"):
         cli.add_argument("--" + name, type=int)
     args = retention.parse_store(cli, argv, sharded=True)
@@ -207,6 +240,9 @@ def main(argv=None):
     pins = (args.uploader, args.uploader_sha256, args.workflow_id, args.job_id, args.run_attempt)
     if any(pin is not None for pin in pins) and (args.mode != "verify-store" or None in pins):
         cli.error("supply all uploader pins together with verify-store")
+    if ((args.upload_receipt is None) != (args.upload_receipt_sha256 is None)
+            or (args.upload_receipt is not None and args.uploader is None)):
+        cli.error("supply both upload receipt arguments together with the uploader pins")
     if (args.mode != "issue") != (args.index_sha256 is not None):
         cli.error("--index-sha256 is required only for verification")
     try:
