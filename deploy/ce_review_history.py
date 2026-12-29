@@ -297,6 +297,36 @@ def fork_source(peer, parent, base, wait_for):
     return wait_for(ready, "private fork of the second project")
 
 
+def create_review(peer, source_path, head, proposal, wait_for, *, retained):
+    """CE checks branch existence separately from looking up the pushed commit."""
+    require(proposal["source_branch"] == SOURCE and isinstance(head, str)
+            and re.fullmatch("[a-f0-9]{40}", head) and head != "0" * 40)
+    branch = source_path + "/repository/branches/" + SOURCE
+
+    def visible():
+        try:
+            peer(branch, "HEAD", expected=204)
+        except AssertionError as error:
+            # wire reports HTTP failures as (method, path, status, expected).
+            if error.args != (("HEAD", branch, 404, 204),):
+                raise
+            return False
+        return True
+
+    wait_for(visible, "CE review source branch", timeout=30)
+    current = peer(branch)
+    require(current["name"] == SOURCE and current["commit"]["id"] == head)
+    path = source_path + "/merge_requests"
+    try:
+        return peer(path, "POST", proposal, 201)
+    except AssertionError as error:
+        match error.args:
+            case (("POST", endpoint, status, 201),) if endpoint == path and type(status) is int and 100 <= status <= 599:
+                role = "retained" if retained else "fork" if "target_project_id" in proposal else "local"
+                print(json.dumps({"stage": "ce.review_create", "role": role, "status": status}), flush=True)
+        raise
+
+
 def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork=False, retained=False,
             read_external=None):
     from ci_migration_drain import smoke, wait_for
@@ -344,7 +374,7 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
         proposal = {"title": "Rewritten proposal", "source_branch": SOURCE, "target_branch": target}
         if fork:
             proposal["target_project_id"] = project
-        created = peer(source_path + "/merge_requests", "POST", proposal, 201)
+        created = create_review(peer, source_path, first, proposal, wait_for, retained=retained)
         require(created["source_project_id"] == source["id"] and created["target_project_id"] == project
                 and created["project_id"] == project)
         path = scope + f"/merge_requests/{created['iid']}"

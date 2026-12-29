@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 import ce_external_review as external
 import ce_import as trial
@@ -269,6 +270,63 @@ class ImportEvidence(unittest.TestCase):
                     check([entry], **{role: bad})
                 self.assertNotIn(note["body"], str(error.exception))
 
+    def test_ce_note_pages_distinguish_id_order_from_timestamps_for_both_readers(self):
+        older = "2026-01-01T04:05:06.000Z"
+        later = "2026-01-01T04:05:07.000Z"
+        issue = dict(id=30, iid=5, project_id=9, author={"id": 6}, created_at=older)
+        path = "/projects/9/issues/5"
+        notes = [dict(id=i, noteable_id=30, noteable_iid=5, noteable_type="Issue", project_id=9,
+                      author={"id": 6 if i == 1 else 2}, internal=i == 2, system=False, body=body,
+                      created_at=stamp, updated_at=stamp)
+                 for i, body, stamp in [(1, "Before", later), (2, "Internal", older), (3, "After", older)]]
+        a, b, c = notes
+        threads = [dict(id=str(n["id"]) * 40, individual_note=True, notes=[n]) for n in (b, c, a)]
+        threads.insert(1, {"notes": [{"system": True}]})
+
+        def run(change=None, ignored_stamp=False):
+            def api(actor):
+                def read(route, method="GET", body=None, expected=200):
+                    if method == "POST":
+                        self.assertEqual(expected, 201)
+                        if route == "/projects/9/issues":
+                            self.assertEqual(actor, 6)
+                            return issue
+                        self.assertEqual(route, path + "/notes")
+                        item, = [n for n in notes if n["body"] == body["body"]]
+                        self.assertEqual(actor, item["author"]["id"])
+                        self.assertIs(body.get("internal", False), item["internal"])
+                        self.assertEqual(body.get("created_at"), older if actor == 2 else None)
+                        return item | {"created_at": later} if ignored_stamp and actor == 2 else item
+                    endpoint, query = route.split("?")
+                    params = parse_qs(query)
+                    self.assertEqual(params["per_page"], ["1"])
+                    start = int(params["page"][0]) - 1
+                    if endpoint == path + "/discussions":
+                        rows = threads
+                    else:
+                        self.assertEqual(endpoint, path + "/notes")
+                        self.assertEqual(params["activity_filter"], ["only_comments"])
+                        rows = {"created_at": notes, "updated_at": [b, c, a]}[params.get("order_by", ["created_at"])[0]]
+                        if params.get("sort", ["desc"]) == ["desc"]:
+                            rows = rows[::-1]
+                    if change and actor == 6 and change[0] == endpoint and start == change[1]:
+                        return change[2]
+                    return rows[start:start + 1]
+                return read
+
+            return trial.check_note_order(api(2), api(6), 9, 6, 2)
+
+        self.assertEqual(run(), 58)
+        with self.assertRaises(ValueError):
+            run(ignored_stamp=True)
+        with self.assertRaisesRegex(ValueError, "Missing end"):
+            trial.check_note_pages(lambda _: [threads[1]], path + "/discussions?", (b, c, a), {})
+        for change in (("/notes", 1, []), ("/notes", 1, [b | {"internal": False}]), ("/notes", 3, [a]),
+                       ("/notes", 1, [a]), ("/discussions", 0, [threads[2]]), ("/discussions", 4, [threads[0]]),
+                       ("/discussions", 0, [threads[0] | {"id": "d" * 40}])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                run((path + change[0], *change[1:]))
+
     def test_equal_counts_cannot_hide_a_change_between_ce_rest_and_sql(self):
         created = "2026-03-01T08:30:01.123456+00:00"
         closed = "2026-03-01T08:32:00.010+00:00"
@@ -457,6 +515,69 @@ class ImportEvidence(unittest.TestCase):
 
 
 class ReviewSource(unittest.TestCase):
+    @patch("builtins.print")
+    def test_wait_for_author_source_ref_before_single_review_request(self, output):
+        from unittest.mock import Mock, call
+
+        scope = "/projects/12"
+        branch = scope + "/repository/branches/review-source"
+        path = scope + "/merge_requests"
+        first = "a" * 40
+        absent = AssertionError(("HEAD", branch, 404, 204))
+        correct = {"name": reviews.SOURCE, "commit": {"id": first}}
+        proposal = {"source_branch": reviews.SOURCE, "target_branch": "main"}
+        probe = call(branch, "HEAD", expected=204)
+        peer = Mock()
+
+        def wait_for(ready, description, timeout):
+            self.assertEqual(timeout, 30)
+            if not (ready() or ready()):
+                raise TimeoutError
+
+        def exercise(responses, payload=proposal, retained=False, head=first):
+            output.reset_mock()
+            peer.reset_mock()
+            peer.side_effect = responses
+            return reviews.create_review(peer, scope, head, payload, wait_for, retained=retained)
+
+        for role in ("local", "fork", "retained"):
+            payload = proposal | ({"target_project_id": 11} if role == "fork" else {})
+            post = call(path, "POST", payload, 201)
+            with self.subTest(role=role):
+                result = exercise([absent, None, correct, {"id": 2}], payload, role == "retained")
+                self.assertEqual(result, {"id": 2})
+                self.assertEqual(peer.call_args_list, [probe, probe, call(branch), post])
+                output.assert_not_called()
+                with self.assertRaises(AssertionError):
+                    exercise([None, correct, AssertionError(("POST", path, 422, 201))], payload, role == "retained")
+                self.assertEqual(peer.call_args_list, [probe, call(branch), post])
+                expected = {"stage": "ce.review_create", "role": role, "status": 422}
+                output.assert_called_once_with(json.dumps(expected), flush=True)
+
+        with self.assertRaises(TimeoutError):
+            exercise([absent, absent])
+        self.assertEqual(peer.call_args_list, [probe, probe])
+        for bad in (("HEAD", branch, 403, 204), ("HEAD", "other", 404, 204), ("GET", branch, 404, 204)):
+            with self.assertRaises(AssertionError):
+                exercise([AssertionError(bad)])
+            self.assertEqual(peer.call_args_list, [probe])
+        for bad in (correct | {"name": "other"}, correct | {"commit": {"id": ""}},
+                    correct | {"commit": {"id": "b" * 40}}):
+            with self.assertRaises(ValueError):
+                exercise([None, bad])
+            self.assertEqual(peer.call_args_list, [probe, call(branch)])
+        for bad in ("", "0" * 40):
+            with self.assertRaises(ValueError):
+                exercise([], head=bad)
+            peer.assert_not_called()
+        with self.assertRaises(ValueError):
+            exercise([], proposal | {"source_branch": "other"})
+        peer.assert_not_called()
+        for bad in ("private", 600, 99, True, 400.0):
+            with self.assertRaises(AssertionError):
+                exercise([None, correct, AssertionError(("POST", path, bad, 201))])
+            output.assert_not_called()
+
     def test_fork_is_created_once_and_must_match_the_private_parent_and_tip(self):
         target = {"id": 11, "default_branch": "main", "path_with_namespace": "root/source-second"}
         fork = {"id": 12, "default_branch": "main", "visibility": "private",
