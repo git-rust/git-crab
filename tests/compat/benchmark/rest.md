@@ -677,3 +677,37 @@ under `schema` separately from the entity check. Run the full schema
 validator on the private arrays independently. Confirm permissions,
 ordering, pagination parameters and error envelopes on live CE before
 using the results in a paired comparison.
+
+### Global and project template catalog (W06 and W07)
+
+Use `--template-catalog` on both `rest_local.py` and `rest_tag_bindings.py`.
+This mode checks ten GET routes across owner, reporter, guest, outsider
+and anonymous requests. It uses a private project, a numeric ID and an
+encoded project path. Each pass makes 510 requests including an empty
+page after the last result, license popularity filters, missing names,
+literal and encoded plus signs, and permission checks. Repeat the same
+reads after restarting the application. Bind all 50 route and role cases
+separately so one changed template remains visible in the route gaps.
+
+Read Dockerfile, gitignore and CI template blobs from the pinned CE commit.
+Follow only CE's three known gitignore aliases, within the same Git tree.
+Compare listing order, page headers and links. Compare names as well as
+content on selected lookups, including aliases with identical bytes.
+CE lists 71 CI templates. The finder checks exclusion patterns against
+the full path for a list but the bare name for a lookup. This allows
+Android.latest, OpenTofu.latest and both Browser-Performance variants to
+resolve by name. SAST uses an additional lookup directory.
+GitLab's global route excludes plus signs while the project route accepts
+them. The project list uses key and name even for licenses. Global license
+lists and both license detail endpoints use the full license shape.
+MIT and AGPL exercise escaped holder and project names and the UTC year.
+
+The Licensee dataset is external to the CE source tree. The 46 licenses
+are pinned separately to the anonymous API snapshot in
+`src/v4/templates/licenses.json` at `1bdb5aa5607b20e08375543e64a3f6d297af6aba`.
+This fixture is shared with the candidate. A matching snapshot cannot
+establish independent license data parity. The CE API source, request
+specifications, schemas and ordered catalogs are checked by digest.
+Keep responses and generated reviews outside the checkout. This scenario
+does not exercise custom instance templates, repository issue and merge
+request templates or a live CE application. All six legs remain blocked.

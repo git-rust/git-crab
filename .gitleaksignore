@@ -14,3 +14,5 @@
 9e6323224b0d0ebeb6b4e3ddfc57bc956200c3c1:tests/server/import_accounts.rs:discord-client-id:389
 # The account export test moved the same synthetic profile ID into its shared fixture.
 2c9000950f759c85ab244354e40e6690456f7dbe:tests/server/import_accounts.rs:discord-client-id:144
+# SHA-256 of GitLab FOSS lib/api/api.rb at 1d622aeef067af01274e9569ac3760c8c15c7e1d.
+5991ecd26baf08e858bdbf10eab630332f7cca36:tests/compat/benchmark/rest_templates.py:generic-api-key:41
