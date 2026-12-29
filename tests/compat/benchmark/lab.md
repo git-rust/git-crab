@@ -46,6 +46,15 @@ without group or public write access. Symlinks in the destination path are rejec
 
 ## Origin readiness
 
+Before issuing the CE admin token, repeat the startup check against
+`/api/v4/projects` on the allocated loopback listener. Require a 200 JSON
+list. Before creating native workload tokens, require a 200 JSON response
+from `/health/ready` with both `database` and `storage` set to true.
+The probes use a five-second socket timeout, ignore proxy settings and
+reject redirects, duplicate fields and oversized bodies. Store only the
+successful checks under each origin's `runtime.readiness`. Earlier captures
+without these checks cannot establish origin readiness.
+
 Before creating workload identities each origin must present an SSH 2.0 identification
 on its own loopback port within five seconds. The driver discards the banner. For CE it
 also inspects Omnibus service states, requiring Gitaly, Workhorse, nginx, PostgreSQL,

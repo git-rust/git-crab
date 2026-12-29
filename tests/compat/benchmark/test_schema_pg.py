@@ -40,7 +40,7 @@ class PostgreSQL(unittest.TestCase):
         self.assertEqual((ce["migrations"], ce["latest"]), (1, "20260101000000"))
         self.assertEqual((rust["migrations"], rust["latest"]), (2, "2"))
         self.assertIn("plpgsql", rust["extensions"])
-        item = dict(origin="rust", postgres=rust, ssh=True, services={})
+        item = dict(origin="rust", postgres=rust, ssh=True, services={}, readiness={"database": True, "storage": True})
         with self.assertRaises(ValueError):
             runtime_probe.verify(item, "rust")
         sql(self.env, "UPDATE _sqlx_migrations SET success=true WHERE version=2")
