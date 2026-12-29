@@ -1476,3 +1476,65 @@ fn snippet_connection_lists_only_visible_nodes_with_a_first_bound() {
         json!({"nodes":[{"title":"second"}]})
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn snippet_blob_cursors_and_raw_metadata_survive_a_restart() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "blobowner");
+    let (app, base) = serve(db.forge(), root.path());
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"blobproject","visibility":"private"})),
+        201,
+    );
+    let list = format!("/api/v4/projects/{}/snippets", project["id"]);
+    let mut cases = Vec::new();
+    let page = |base: &str, gid: &str, after: Value| {
+        let query = r#"query($id:SnippetID!,$after:String){snippets(ids:[$id]){nodes{id fileName rawUrl importedFrom blobs(first:1,after:$after){nodes{path} pageInfo{endCursor hasNextPage} hasUnretrievableBlobs}}}}"#;
+        let data = api(
+            base,
+            "/api/graphql",
+            &owner,
+            "POST",
+            Some(json!({"query":query,"variables":{"id":gid,"after":after}})),
+            200,
+        );
+        assert!(data.get("errors").is_none(), "{data}");
+        data["data"]["snippets"]["nodes"][0].clone()
+    };
+    for (route, kind) in [("/api/v4/snippets", "Personal"), (list.as_str(), "Project")] {
+        let snippet = api(
+            &base,
+            route,
+            &owner,
+            "POST",
+            Some(
+                json!({"title":"two files","visibility":"private","files":[{"file_path":"a.txt","content":"a"},{"file_path":"b.txt","content":"b"}]}),
+            ),
+            201,
+        );
+        let gid = format!("gid://gitlab/{kind}Snippet/{}", snippet["id"]);
+        let first = page(&base, &gid, Value::Null);
+        assert_eq!(first["fileName"], "a.txt", "{first}");
+        assert_eq!(first["rawUrl"], snippet["raw_url"]);
+        assert_eq!(first["importedFrom"], "NONE");
+        assert_eq!(first["blobs"]["nodes"], json!([{"path":"a.txt"}]));
+        assert_eq!(first["blobs"]["pageInfo"]["hasNextPage"], true);
+        assert_eq!(first["blobs"]["hasUnretrievableBlobs"], false);
+        cases.push((gid, first["blobs"]["pageInfo"]["endCursor"].clone()));
+    }
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    for (gid, cursor) in cases {
+        let last = page(&base, &gid, cursor);
+        assert_eq!(last["blobs"]["nodes"], json!([{"path":"b.txt"}]));
+        assert_eq!(last["blobs"]["pageInfo"]["hasNextPage"], false);
+        assert_eq!(last["fileName"], "a.txt");
+    }
+}

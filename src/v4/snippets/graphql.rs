@@ -17,6 +17,7 @@ use crate::{
 use async_graphql::{
     Context, Enum, Error, InputValueError, InputValueResult, Object, Result, Scalar, ScalarType,
     SimpleObject, Value,
+    connection::{CursorType, OpaqueCursor, PageInfo},
 };
 use axum::http::StatusCode;
 use chrono::SecondsFormat;
@@ -86,6 +87,11 @@ pub(in crate::v4) enum VisibilityLevelsEnum {
     Public,
 }
 
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+enum ImportSource {
+    None,
+}
+
 pub(in crate::v4) struct SnippetNode {
     id: SnippetId,
     snippet: Snippet,
@@ -143,6 +149,18 @@ impl SnippetNode {
 
     async fn hidden(&self) -> bool {
         false
+    }
+
+    async fn file_name(&self) -> Option<&str> {
+        self.snippet.file_paths.first().map(String::as_str)
+    }
+
+    async fn raw_url(&self, ctx: &Context<'_>) -> Result<String> {
+        Ok(format!("{}/raw", self.web_url(ctx).await?))
+    }
+
+    async fn imported_from(&self) -> ImportSource {
+        ImportSource::None
     }
 
     async fn imported(&self) -> bool {
@@ -234,13 +252,30 @@ impl SnippetNode {
     }
 
     #[graphql(complexity = "10 * child_complexity")]
-    async fn blobs(&self, paths: Option<Vec<String>>) -> SnippetBlobConnection {
+    async fn blobs(
+        &self,
+        paths: Option<Vec<String>>,
+        first: Option<i32>,
+        after: Option<String>,
+    ) -> Result<SnippetBlobConnection> {
+        let limit = v4::graphql::page_size(first, 100)? as usize;
+        let offset = after
+            .as_deref()
+            .map(OpaqueCursor::<usize>::decode_cursor)
+            .transpose()?
+            .map_or(0, |c| c.0);
         let paths = paths
             .filter(|paths| !paths.is_empty())
             .unwrap_or_else(|| self.snippet.file_paths.clone());
-        let nodes: Vec<_> = paths
+        let visible: Vec<_> = paths
             .iter()
             .filter(|path| self.snippet.file_paths.contains(path))
+            .collect();
+        let start = offset.min(visible.len());
+        let end = start.saturating_add(limit).min(visible.len());
+        let nodes: Vec<_> = visible[start..end]
+            .iter()
+            .copied()
             .map(|path| SnippetBlob {
                 repo_id: self.snippet.repo_id,
                 head: self.snippet.head.clone(),
@@ -253,11 +288,17 @@ impl SnippetNode {
         // Distinct file names can normalize to the same UTF-8 path. CE
         // preserves repeated nodes but flags the ambiguity for the UI.
         let mut seen = std::collections::HashSet::new();
-        SnippetBlobConnection {
-            has_unretrievable_blobs: nodes.len() != paths.len()
+        Ok(SnippetBlobConnection {
+            page_info: PageInfo {
+                has_previous_page: start > 0,
+                has_next_page: end < visible.len(),
+                start_cursor: (end > start).then(|| OpaqueCursor(start + 1).encode_cursor()),
+                end_cursor: (end > start).then(|| OpaqueCursor(end).encode_cursor()),
+            },
+            has_unretrievable_blobs: visible.len() != paths.len()
                 || paths.iter().any(|path| !seen.insert(path)),
             nodes,
-        }
+        })
     }
 }
 
@@ -269,6 +310,7 @@ struct SnippetPermissions {
 
 #[derive(SimpleObject)]
 struct SnippetBlobConnection {
+    page_info: PageInfo,
     nodes: Vec<SnippetBlob>,
     has_unretrievable_blobs: bool,
 }
