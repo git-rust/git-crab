@@ -21,6 +21,7 @@ import rest_requests as plan
 import rest_signatures as refs
 import rest_statuses as statuses
 import rest_tags as tags
+import rest_uploads as uploads
 
 TESTS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TESTS))
@@ -194,8 +195,9 @@ def read(origin, credentials, commit, pid):
     return rows, responses
 
 
-def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False, commit_statuses=False):
-    require(sum((tag_pages, unsigned, file_head, commit_statuses)) <= 1)
+def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False,
+               commit_statuses=False, markdown_uploads=False):
+    require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -220,6 +222,8 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 port = client.endpoint(origin)
                 output["stage"] = "seed"
                 fixture = seed(origin, credentials, source, file_head=file_head)
+                if markdown_uploads:
+                    reader = partial(uploads.read, actor=fixture[0]["reporter"], files={})
                 if commit_statuses:
                     seeded = statuses.seed(origin, credentials["owner"], fixture[2], fixture[1], fixture[0]["owner"])
                     reader = partial(statuses.read, seeded=seeded)
@@ -254,6 +258,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--markdown-uploads", action="store_true", help="upload, retrieve and delete private files")
     mode.add_argument("--commit-statuses", action="store_true", help="read external status retries")
     mode.add_argument("--file-head", action="store_true", help="compare private file and blame metadata")
     mode.add_argument("--unsigned-refs", action="store_true", help="compare missing and unsigned refs")
@@ -267,7 +272,9 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.commit_statuses:
+    if args.markdown_uploads:
+        output.update(request_plan_sha256=uploads.digest(), mode=uploads.MODE, routes=list(uploads.ROUTES))
+    elif args.commit_statuses:
         output.update(request_plan_sha256=statuses.digest(), mode=statuses.MODE, routes=[statuses.ROUTE])
     elif args.file_head:
         output.update(request_plan_sha256=files.digest(), mode=files.MODE, routes=list(files.ROUTES))
@@ -295,8 +302,11 @@ def main():
             files.check_ce(args.ce_source)
         if args.commit_statuses:
             statuses.check_ce(args.ce_source)
+        if args.markdown_uploads:
+            uploads.check_ce(args.ce_source)
         diagnostic(output, binary, tag_pages=args.tag_pages, unsigned=args.unsigned_refs,
-                   file_head=args.file_head, commit_statuses=args.commit_statuses)
+                   file_head=args.file_head, commit_statuses=args.commit_statuses,
+                   markdown_uploads=args.markdown_uploads)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__

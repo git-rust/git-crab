@@ -339,3 +339,36 @@ on the paired instance before attributing differences to either server.
 ```bash
 python3 -B scripts/compat.py run compat.benchmark.test_rest_statuses --timeout 90
 ```
+
+## Project Markdown uploads across restart
+
+Use `--markdown-uploads` in the [local command](#run-the-read-only-slice)
+and in both `rest_tag_bindings.py` commands in the
+[review procedure](#bind-the-tag-list-capture-to-an-f01-draft).
+Use new paths and the upload report digest. The flag selects a separate
+**writable** disposable fixture. It never accepts an existing server URL.
+
+The Reporter sends three multipart files to one private project. Compare
+the ID, link, caption and Markdown, then list newest first as Maintainer.
+After two refused Reporter deletions, read the corresponding bytes as
+Maintainer by ID and as Reporter by secret and filename. Delete one file
+by each address as Maintainer and repeat each deletion. A third binary
+has 524,289 bytes, including a final zero byte beyond two 256 KiB chunks.
+
+Repeat the last 16 of 32 requests after restarting the application.
+Check the surviving bytes, list membership and deleted references as
+well as Reporter, outsider and anonymous access. The summary contains
+status and comparison flags. Raw addresses, upload secrets, bodies and
+tokens stay out of the capture. A failed setup or unusable upload identity
+blocks the run. A different comparison produces a draft with differences.
+
+The six T02 routes belong to W06. Each case needs the same ordered
+fixture operations. Preserve both phases when reviewing the 48 selectors.
+CE 19.6.2 sources include `lib/api/markdown_uploads.rb` lines 83–221
+and `spec/requests/api/markdown_uploads_spec.rb` lines 181–489.
+Repeated deletion, denial envelopes and binary media types are hypotheses
+for paired testing. Workhorse authorization and group uploads are separate.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_rest_uploads --timeout 90
+```
