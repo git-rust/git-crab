@@ -35,6 +35,17 @@ def parse(sources, blobs, suffix):
     return trees
 
 
+def classes(nodes, prefix=""):
+    for node in nodes:
+        if node[0] not in ("module", "class") or node[1][0] != "const_ref":
+            continue
+        name = prefix + node[1][1][1]
+        if node[0] == "module":
+            yield from classes(node[2][1], name + "::")
+        else:
+            yield name, node[2], node[3][1]
+
+
 def draft(args, kinds):
     ledger.require(not args.out.is_symlink() and (args.mode == "verify" or not args.out.exists())
                    and not any(args.out.resolve().is_relative_to(root.resolve())
