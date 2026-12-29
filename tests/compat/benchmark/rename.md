@@ -155,3 +155,31 @@ Expect exit 1, `event_pages_control_matched=true` and a single new
 `event` difference on `restart.verify.event_pages.asc.2`. A missing page
 or unrelated event failure invalidates the control with exit 2. Keep
 unrelated redirect differences in both runs.
+
+## Distinguish a deleted issue from a live fork issue
+
+Add `--fork-issues` to the handoff above. Repeat with a fresh output and
+`--fault wrong-fork-issue`. For the complete local scenario, include
+`--disconnect-transfer --event-pages --lfs --git-access` in both runs.
+Run `python3 scripts/compat.py run compat.benchmark.test_rename_issues`
+for the offline controls.
+
+Before transfer the owner creates two issues in the private fork. Their
+project-local numbers and titles must match the open and deleted issues
+in the source. All four global IDs must differ. At each checkpoint read
+both issues directly in each project and search each project for
+`Pending`. The source must retain its open issue and return 404 for the
+deleted one. Both fork issues must remain open. Check the exact search
+results without relying on order, including project ID, global ID, IID,
+state, title and the current work item URL. CE scopes issue lookup to the
+project in `lib/api/helpers.rb` and search in `lib/api/search.rb`.
+
+The two writes and sixteen additional reads reuse the existing W04 routes
+and supplementary W06 search. They add no votes. In the control the first
+fork read after restart requests the renamed source issue instead. Require
+HTTP 200 and the complete source identity with the same IID and title.
+Expect exit 1, `fork_issues_control_matched=true` and one new W04
+`identity` difference at `restart.verify.fork_issues.active`. A missing
+read, a substitute with the wrong identity or another issue failure blocks
+the control with exit 2. Compare the unrelated redirects and the unobserved
+transfer with the normal run.
