@@ -494,6 +494,24 @@ Older imports stored both cases as empty text. Replay keeps local edits and cann
 
 ### External merge request diffs
 
+The [isolated external history check](../.github/workflows/ce-external-review.yml)
+runs manually on `main`. It uses a separate CE 19.6.2 container with
+external diffs on its local filesystem. Its two regular versions are
+separate from the six-version branch deletion rehearsal. This check
+does not exercise S3 or another remote object store.
+
+The pinned Rails exporter reads both objects. The driver compares their
+bytes, checksums, file slices and ordered commit lists with CE REST, SQL
+and the Git proposals. The driver keeps the original Rails manifest read-only.
+It checks each exported timestamp against REST and allows only the exact SQL
+timestamp or its millisecond truncation. The import and strict audit use a
+separate manifest with the full SQL timestamps and the original object
+bytes. The driver verifies the converted and restored project as author,
+reviewer and outsider, before and after each replay. A missing older
+version, an absent object, a bad checksum and a same-length patch
+substitution with a recomputed checksum must each fail strict
+reconciliation. The original files stay inside the disposable lab.
+
 Fetch the [CE helpers](../tests/compat/README.md#set-up-the-ce-helpers) and make the exporter available on the CE host. Freeze writes to the synthetic project. Capture `merge_requests.ndjson` and export the external versions from the same snapshot on CE, with read access to its database and diff storage. Use a new output directory.
 
 ```sh
@@ -811,6 +829,8 @@ commands below. This mode checks counts and ordered identity digests for
 pipelines, builds, bridges and artifacts. Identities include the partition,
 pipeline IID and SHA, job parent and type, and artifact parent and type.
 A mismatched group blocks the batch even when its count is unchanged.
+An unfinished pipeline with complete identities still contributes to the
+inventory. It blocks import until work drains and you take a new snapshot.
 Every pipeline needs an explicit [variable snapshot](#pipeline-variables-and-schedule-recovery).
 A failed read cannot establish that the pipeline had no variables.
 Keep checking artifact bytes, access and source response statuses separately.
@@ -1085,13 +1105,18 @@ are removed before the candidate starts. A cleanup failure stops the run.
 
 The [fixture](../deploy/ce_import.py) exports one ordinary account with
 `scripts/export-accounts.sql` before and after the administrator blocks it.
-Two private projects have distinct confidential issues with the same IID
-and an internal note by that account. The author closes the first issue
+Two private projects have distinct confidential issues with the same IID.
+The author adds an internal note to the first issue and closes it
 manually. The administrator pushes a commit through the CE Commits API
 to the second project's default branch using `Closes #<iid>`. The job
 waits for both the closed issue and its state event. It checks the
 closing user and the exact commit SHA against the branch tip, CE REST
-and SQL. This scenario transfers the event origin only. The repositories
+and SQL. The administrator creates an internal note through the Notes API
+with the exact timestamp of that closure event from a read-only query.
+Both readers compare the note and event timestamps on CE. The SQL export
+must preserve the tie at microsecond precision, and GitCrab must return
+both records with the same timestamp and actor after restore and replay.
+This scenario transfers the event origin only. The repositories
 are outside the scope of this issue import. Each issue
 has a project label and a project milestone. The milestones share an IID
 but have distinct titles and IDs. The first project also supplies a Generic
@@ -1109,7 +1134,7 @@ rehearsal, with separate read-only SQL snapshots
 for the account transitions and the issue histories. It does not attest
 to a production write freeze.
 
-The [source-only MR check](../deploy/ce_review_history.py) compares two
+The [deleted-branch MR check](../deploy/ce_review_history.py) compares two
 proposals with the same project-local IID and distinct global IDs. The
 Developer pushes the first proposal in the first project. For the second,
 the Developer forks the second private project and pushes to the fork.
@@ -1137,12 +1162,24 @@ After branch deletion the check fetches each target project's branches
 and tags into an empty bare repository. It checks the two SQL version
 IDs against the independent inventory. Both start commits must remain
 reachable and both proposal heads must be unreachable in each target.
-The check discards these copies without creating a bundle.
+The private record binds each missing SHA to its target project, source
+project, MR ID, IID and version. The bundle contains only the default branch.
 
-The `ce.review_source_only` record lists both histories, both resolved
+The `ce.review_unretained` record lists both histories, both resolved
 threads and all four notes under `not_imported`. No branch or tag
-retains the rewritten commits. The GitCrab import and restore counts
-exclude these histories.
+retains the rewritten commits. After CE cleanup, the
+[rejection check](../deploy/ce_review_blockers.py) creates two empty private
+review targets from those bundles and a fork owned by the mapped author.
+The same-project import must name the first unreachable version. The fork
+must report unsupported inline history. Both previews and writes must
+fail, and strict reconciliation must confirm the expected outcome.
+The check repeats after restoring an independent database and repositories.
+It checks the database for partial records and confirms both readers see
+empty MR lists. The outsider must receive 404.
+
+Only the final report classifies all six regular versions. Two must survive
+restore and four must have explicit blockers. None may remain unclassified.
+The report contains counts only. The private evidence is deleted with the lab.
 
 In a third private project the Developer pushes one commit, then replaces
 it with two commits in a single force-push. CE tags the two version tips
@@ -1181,9 +1218,11 @@ can receive the missing proof once. Conflicting evidence, multiple events
 and replays after local event deletion stop the import.
 
 The check uses the REST positions only when the original and current
-SQL position columns match. It rejects a missing version in the strict
-audit while the MR is still present. The author and reviewer read the
-versions, notes and approval again after replay, backup and restore,
+SQL position columns match. With the MR still present, strict reconciliation
+must reject a missing version, an older patch changed without changing its
+length, a second closure event and an unmapped closing actor. The author
+and reviewer read the versions one per page and check the empty final page.
+They read versions, notes and approval again after replay, backup and restore,
 before any repairing write and after another replay. Both GitCrab
 approval endpoints must show the same reviewer and timestamp. Only the
 reviewer sees `user_has_approved: true`, and neither reader can approve
@@ -1199,6 +1238,11 @@ On GitCrab the outsider must still get 404 and the deleted branch
 must stay absent. The `tagged_control`
 result covers only this same-project case. It does not establish that
 fork or unreferenced revisions can be migrated.
+
+On the restored copy with active accounts, the reviewer removes the internal
+note from the first confidential issue. Replaying both project exports must
+leave that note absent and the second issue's note unchanged for both
+readers. The outsider must still receive 404.
 
 After both account snapshots, CE creates a separate active user with
 a read-only API token. The check verifies the identity and empty project
@@ -1261,6 +1305,19 @@ payloads with the SQL snapshot, captures the Git bundle and records
 the installed artifact lock codes. An unarchived trace is reported to
 the importer as a staged log with its own digest.
 
+After saving that checkpoint, the [inventory check](../deploy/ce_ci_inventory.py)
+creates a second tag with an unclaimed build and a manual bridge. It
+compares both pipelines and all three jobs with the independent project
+inventory. Each variables request must return `200 OK` with `[]`. The
+driver repeats the nested export to detect changes during capture.
+
+The `full_project` report covers three read-only refusals. The complete
+export must account for both unfinished jobs and the unsupported bridge
+strategy. Omitting the second variable snapshot must add a missing-snapshot
+error. Using only the first pipeline with the second inventory must expose
+the missing pipeline, build and bridge. Target row counts and both ID
+sequences must stay unchanged. Only the earlier checkpoint is imported.
+
 The target must reject the missing ZIP in read-only preflight, accept
 the complete capture and leave job and delivery counts unchanged in
 both checks. The workflow verifies one imported job, the original
@@ -1294,7 +1351,7 @@ job artifacts. The ZIP and JUnit report must both return 404 while the
 trace remains readable. A final replay on GitCrab must preserve this
 deletion. Both GitCrab report endpoints must show zero cases and empty
 suite lists after deletion and again after replay. These checks cover
-one synthetic tag pipeline. Bridges, nonempty variable snapshots and
+one imported tag pipeline. Bridge import, nonempty variable snapshots and
 automatic cleanup at expiry need separate runs.
 Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
 
