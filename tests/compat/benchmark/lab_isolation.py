@@ -50,10 +50,11 @@ def preflight(args, raw):
         value = facts.pop(field)
         ledger.require(type(value) is int and value >= minimum, "insufficient resources")
     clients = facts["clients"]
-    ledger.fields(clients, ("python", "git", "docker", "postgres", "pg_dump", "psql", "ruby", "json_schemer"))
+    ledger.fields(clients, ("python", "git", "docker", *driver.PG_TOOLS, "ruby", "json_schemer"))
     ledger.require(all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version) for version in clients.values())
                    and tuple(map(int, clients["python"].split(".")[:2])) >= (3, 12)
                    and clients["json_schemer"] == "2.4.0", "client versions")
+    driver.postgres_version(clients)
     ledger.hexadecimal(facts["migrations_tree"], 40)
     ledger.hexadecimal(facts["validator"], 40)
     ledger.require(type(facts["migrations"]) is int and facts["migrations"] > 0, "missing migrations")
@@ -69,7 +70,7 @@ def preflight(args, raw):
     return facts
 
 
-def completed(args, raw, owner, migrations, clusters):
+def completed(args, raw, owner, facts, clusters):
     results = ledger.decode(raw["db_swap/results.json"])
     ledger.require(results["origin_label"] == owner["label"], "unrelated workload")
     runtime = {}
@@ -77,10 +78,10 @@ def completed(args, raw, owner, migrations, clusters):
         run = results["runs"][origin]
         ledger.require(run["started"] is True, "origin not started")
         runtime[origin] = run["runtime"]
-    ledger.require(runtime["rust"]["postgres"]["migrations"] == migrations, "native history length mismatch")
+    ledger.require(runtime["rust"]["postgres"]["migrations"] == facts["migrations"], "native history length mismatch")
     with tempfile.TemporaryDirectory(prefix="f03-") as directory:
         legs, passed = driver.review(args, Path(directory), results, ledger.decode(raw["db_swap/diff.json"]),
-                                     ledger.digest(raw["db_swap/compat_report.md"]))
+                                     ledger.digest(raw["db_swap/compat_report.md"]), facts["clients"])
     ledger.require(all(legs[k]["startup"] != "blocked" for k in ("B", "C")), "missing exchange leg")
     # Only the independently checked cluster identifier may vary between runs.
     for item in runtime.values():
@@ -112,7 +113,7 @@ def check(args):
             expected = dict(interruption, legs={},
                             blockers=["container_stopped_before_ready", "incomplete_evidence", "interrupted"])
         else:
-            expected, runtime = completed(args, raw, owner, facts["migrations"], clusters)
+            expected, runtime = completed(args, raw, owner, facts, clusters)
             runtimes.add(runtime)
             runs.append(expected)
         ledger.require(stop == expected["container"] and ledger.encode(status) == ledger.encode(expected),

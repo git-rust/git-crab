@@ -125,6 +125,9 @@ def native(env, port, base, *, expected=None):
     item = capture("rust", query(env, NATIVE_QUERY), {}, port, base)
     if expected is not None and item["postgres"]["cluster_sha256"] != expected:
         raise ValueError("native PostgreSQL cluster changed")
+    if ("SWAP_LAB_JOURNAL" in os.environ and
+            str(item["postgres"]["server_version_num"]) != os.environ.get("SWAP_POSTGRES_VERSION_NUM")):
+        raise ValueError("native PostgreSQL version differs from preflight")
     # The supervisor computes this from the immutable candidate before allocation.
     # Standalone bench.py has no supervised source pin, but still saves the digest.
     if "SWAP_LAB_JOURNAL" in os.environ and item["postgres"]["sqlx_sha256"] != os.environ.get("SWAP_SQLX_SHA256"):

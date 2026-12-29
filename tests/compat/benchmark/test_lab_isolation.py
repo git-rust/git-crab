@@ -27,7 +27,7 @@ class Isolation(fixture.Laboratory):
         super().setUp()
         lab.free_port.side_effect = [12003, 12004, 12005, 12006]
         lab.secrets.token_hex.side_effect = ["3"*24, "4"*24]
-        clients = dict(python="3.12.0", git="2.40", docker="27.0", postgres="17.1",
+        clients = dict(python="3.12.0", git="2.40", docker="27.0", postgres="17.3", initdb="17.3", pg_isready="17.3",
                        pg_dump="17.1", psql="17.1", ruby="3.3", json_schemer="2.4.0")
         facts = dict(gitcrab=fixture.REV, binary_sha256=fixture.CID, arch="x86_64", locale="C",
                      timezone="UTC", clients=clients, migrations=3, sqlx_sha256="e"*64, migrations_tree="c"*40,
@@ -158,6 +158,20 @@ class Isolation(fixture.Laboratory):
         for change in (dict(gitcrab="e"*40), dict(migrations_tree="e"*40), dict(validator="e"*40),
                        dict(binary_sha256="1"*64), dict(image_id="sha256:"+"e"*64)):
             self.alter(2, "preflight.json", lambda row: row["facts"].update(change))
+
+    def test_matching_client_edits_cannot_substitute_for_the_runtime(self):
+        for i, directory in enumerate(self.roots):
+            path = directory / "preflight.json"
+            record = ledger.decode(path.read_bytes())
+            record["facts"]["clients"]["postgres"] = "17.4"
+            path.write_bytes(ledger.encode(record))
+            self.args_cli[self.hashes[i]] = receipt(directory, i == 2)
+        self.audit()
+
+    def test_missing_or_incompatible_dump_and_initdb_receipts(self):
+        for change in (dict(pg_dump="16.5"), dict(initdb="18.1"), dict(pg_isready="17")):
+            with self.subTest(change=change):
+                self.alter(0, "preflight.json", lambda r: r["facts"]["clients"].update(change))
 
     def test_two_matching_native_histories_must_still_agree_with_sources(self):
         for i in (0, 1):
