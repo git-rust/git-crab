@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 import ce_external_review as external
 import ce_import as trial
@@ -268,6 +269,63 @@ class ImportEvidence(unittest.TestCase):
                 with self.assertRaises(ValueError) as error:
                     check([entry], **{role: bad})
                 self.assertNotIn(note["body"], str(error.exception))
+
+    def test_ce_note_pages_distinguish_id_order_from_timestamps_for_both_readers(self):
+        older = "2026-01-01T04:05:06.000Z"
+        later = "2026-01-01T04:05:07.000Z"
+        issue = dict(id=30, iid=5, project_id=9, author={"id": 6}, created_at=older)
+        path = "/projects/9/issues/5"
+        notes = [dict(id=i, noteable_id=30, noteable_iid=5, noteable_type="Issue", project_id=9,
+                      author={"id": 6 if i == 1 else 2}, internal=i == 2, system=False, body=body,
+                      created_at=stamp, updated_at=stamp)
+                 for i, body, stamp in [(1, "Before", later), (2, "Internal", older), (3, "After", older)]]
+        a, b, c = notes
+        threads = [dict(id=str(n["id"]) * 40, individual_note=True, notes=[n]) for n in (b, c, a)]
+        threads.insert(1, {"notes": [{"system": True}]})
+
+        def run(change=None, ignored_stamp=False):
+            def api(actor):
+                def read(route, method="GET", body=None, expected=200):
+                    if method == "POST":
+                        self.assertEqual(expected, 201)
+                        if route == "/projects/9/issues":
+                            self.assertEqual(actor, 6)
+                            return issue
+                        self.assertEqual(route, path + "/notes")
+                        item, = [n for n in notes if n["body"] == body["body"]]
+                        self.assertEqual(actor, item["author"]["id"])
+                        self.assertIs(body.get("internal", False), item["internal"])
+                        self.assertEqual(body.get("created_at"), older if actor == 2 else None)
+                        return item | {"created_at": later} if ignored_stamp and actor == 2 else item
+                    endpoint, query = route.split("?")
+                    params = parse_qs(query)
+                    self.assertEqual(params["per_page"], ["1"])
+                    start = int(params["page"][0]) - 1
+                    if endpoint == path + "/discussions":
+                        rows = threads
+                    else:
+                        self.assertEqual(endpoint, path + "/notes")
+                        self.assertEqual(params["activity_filter"], ["only_comments"])
+                        rows = {"created_at": notes, "updated_at": [b, c, a]}[params.get("order_by", ["created_at"])[0]]
+                        if params.get("sort", ["desc"]) == ["desc"]:
+                            rows = rows[::-1]
+                    if change and actor == 6 and change[0] == endpoint and start == change[1]:
+                        return change[2]
+                    return rows[start:start + 1]
+                return read
+
+            return trial.check_note_order(api(2), api(6), 9, 6, 2)
+
+        self.assertEqual(run(), 58)
+        with self.assertRaises(ValueError):
+            run(ignored_stamp=True)
+        with self.assertRaisesRegex(ValueError, "Missing end"):
+            trial.check_note_pages(lambda _: [threads[1]], path + "/discussions?", (b, c, a), {})
+        for change in (("/notes", 1, []), ("/notes", 1, [b | {"internal": False}]), ("/notes", 3, [a]),
+                       ("/notes", 1, [a]), ("/discussions", 0, [threads[2]]), ("/discussions", 4, [threads[0]]),
+                       ("/discussions", 0, [threads[0] | {"id": "d" * 40}])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                run((path + change[0], *change[1:]))
 
     def test_equal_counts_cannot_hide_a_change_between_ce_rest_and_sql(self):
         created = "2026-03-01T08:30:01.123456+00:00"
