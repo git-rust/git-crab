@@ -8,6 +8,12 @@ SET LOCAL datestyle = 'ISO, YMD';
 DO $$
 BEGIN
     -- The API reserves its next trigger ID from this sequence before insertion.
+    IF NOT EXISTS (
+        SELECT FROM ci_pipeline_triggers_id_seq s
+        JOIN pg_sequence q ON q.seqrelid='ci_pipeline_triggers_id_seq'::regclass
+        WHERE q.seqincrement=1 AND q.seqcache=1 AND NOT q.seqcycle
+          AND s.last_value::numeric+s.is_called::int BETWEEN 1 AND q.seqmax
+    ) THEN RAISE EXCEPTION '385 invalid or exhausted trigger sequence'; END IF;
     IF EXISTS (
         SELECT FROM ci_pipeline_triggers_id_seq
         WHERE last_value-(NOT is_called)::int < (SELECT max(id) FROM ci_pipeline_triggers)

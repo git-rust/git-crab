@@ -40,5 +40,8 @@ reject 'UPDATE issue_design_notes SET id=7' 'note sequence behind assigned IDs'
 reject 'ALTER SEQUENCE issue_notes_id_seq RESTART WITH 6' 'note sequence behind assigned IDs'
 reject 'UPDATE review_comments SET legacy_graphql_id=7;
     ALTER SEQUENCE issue_notes_id_seq RESTART WITH 8' 'legacy GraphQL alias requires mapping'
+reject 'ALTER SEQUENCE issue_notes_id_seq CACHE 2' 'invalid or exhausted note sequence'
+reject 'ALTER SEQUENCE issue_notes_id_seq INCREMENT BY 2' 'invalid or exhausted note sequence'
+reject 'ALTER SEQUENCE issue_notes_id_seq MAXVALUE 7; SELECT nextval($$issue_notes_id_seq$$)' 'invalid or exhausted note sequence'
 reject 'ALTER SEQUENCE issue_notes_id_seq CYCLE' 'invalid or exhausted note sequence'
 reject 'UPDATE issue_review_mentions SET id=0' 'invalid note ID'

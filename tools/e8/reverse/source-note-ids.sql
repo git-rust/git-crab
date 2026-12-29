@@ -20,7 +20,8 @@ BEGIN
             THEN '323 invalid note ID'
         WHEN EXISTS (SELECT FROM notes GROUP BY graphql_id HAVING count(*)>1)
             THEN '323 ambiguous GraphQL note ID'
-        WHEN seqincrement<>1 OR seqcycle OR (is_called AND last_value=seqmax)
+        WHEN seqincrement<>1 OR seqcache<>1 OR seqcycle
+            OR last_value::numeric+is_called::int NOT BETWEEN 1 AND seqmax
             THEN '323 invalid or exhausted note sequence'
         WHEN last_value-(NOT is_called)::int < (SELECT max(greatest(rest_id,graphql_id)) FROM notes)
             THEN '323 note sequence behind assigned IDs'

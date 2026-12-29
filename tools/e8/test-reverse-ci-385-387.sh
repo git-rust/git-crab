@@ -77,6 +77,9 @@ reject() {
     fi
     grep -Fq "$1" "$root/error" || { echo "Wrong failure for $1" >&2; exit 1; }
 }
+for adjustment in 'MAXVALUE 5' 'CYCLE' 'INCREMENT BY 2' 'CACHE 2'; do
+    reject '385 invalid or exhausted trigger sequence' "ALTER SEQUENCE ci_pipeline_triggers_id_seq $adjustment"
+done
 reject '385 trigger sequence behind assigned IDs' 'ALTER TABLE ci_pipeline_triggers ALTER COLUMN id RESTART WITH 4'
 reject '385 missing trigger project' 'UPDATE ci_pipeline_triggers SET project_id=gen_random_uuid() WHERE id=2'
 reject '385 missing trigger project' "UPDATE ci_pipeline_triggers SET owner='missing' WHERE id=2"
@@ -91,4 +94,4 @@ reject '386 forbidden group enable' "UPDATE namespaces SET shared_runners_enable
     allow_descendants_override_disabled_shared_runners=false WHERE path='leaf'"
 reject '387 invalid project namespace' "UPDATE projects SET namespace_id=-1 WHERE name='inherited'"
 reject '387 invalid project namespace' "UPDATE projects SET shared_runners_enabled=true WHERE name='locked'"
-echo 'SQLx 385-387 restore, restart, seven equal-count edits and thirteen malformed snapshots passed.'
+echo 'SQLx 385-387 restore, restart, seven equal-count edits and seventeen malformed snapshots passed.'
