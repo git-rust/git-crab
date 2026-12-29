@@ -1,4 +1,4 @@
-"""Review the two T02 tag list batches against one exact F01 route."""
+"""Review T02 tag pagination or unsigned object batches against exact F01 routes."""
 import argparse
 from collections import Counter
 import os
@@ -12,11 +12,13 @@ import inventory
 import ledger
 import rest
 import rest_client
+import rest_signatures as refs
 import rest_tags
 import selector_inventory
 import ui_bindings
 
 PLAN = "3853037368309b12fe2985b207049c639574113ecd7a6a27ba51e09a2c8dc292"
+UNSIGNED = "cb3b3eee8029c6243b0d12c7c6557987e67faf2052ef11a1d8745da676a1fbee"
 FIXTURE = "private-five-tags"
 ROLES = ("reporter", "outsider", "anonymous")
 BATCHES = ("initial", "reloaded")
@@ -39,7 +41,7 @@ def attempt(row, request):
                    "unexpected tag comparison")
 
 
-def replay(data, source, binary, driver):
+def replay(data, source, binary, driver, *, unsigned=False):
     pins = selector_inventory.pins("rest", data)
     ledger.require(pins == dict(driver_sha=driver, source_sha_declared=source, binary_sha256=binary),
                    "different tag build")
@@ -47,26 +49,40 @@ def replay(data, source, binary, driver):
                   "binary_sha256 driver_sha driver_dirty postgres commit initial reloaded unchanged format_version "
                   "request_plan_sha256".split())
     ledger.hexadecimal(data["commit"], 40)
+    if unsigned:
+        mode, routes, state = refs.MODE, list(refs.ROUTES), refs.STATE
+        planned = list(refs.requests(1, data["commit"]))
+        ledger.require(data["request_plan_sha256"] == refs.digest() == UNSIGNED, "wrong signature plan")
+    else:
+        mode, routes, state = "single_engine_tag_pages", [rest_tags.ROUTE], "lightweight-tags"
+        planned = list(rest_tags.requests(1))
+        ledger.require(data["request_plan_sha256"] == rest_tags.digest() == PLAN, "wrong tag plan")
     ledger.require(type(data["format_version"]) is int and data["format_version"] == 1
-                   and data["mode"] == "single_engine_tag_pages" and data["routes"] == [rest_tags.ROUTE]
-                   and data["request_plan_sha256"] == rest_tags.digest() == PLAN
+                   and data["mode"] == mode and data["routes"] == routes
                    and re.fullmatch(r"17\.[0-9]+", data["postgres"]) and type(data["unchanged"]) is bool,
                    "unexpected tag capture")
-    planned = list(rest_tags.requests(1))
     links, cases = [], {}
     for phase in BATCHES:
         batch = data[phase]
-        ledger.require(isinstance(batch, list) and len(batch) == len(planned) == 24, "missing tag calls")
+        ledger.require(isinstance(batch, list) and len(batch) == len(planned) == (30 if unsigned else 24),
+                       "missing T02 calls")
         for index, (request, row) in enumerate(zip(planned, batch, strict=True)):
-            attempt(row, request)
-            name = f"t02.tags.{row['route']}.{row['role']}"
+            if unsigned:
+                refs.attempt(row, request)
+                slug = "signature." + refs.ROUTES[row["id"]]
+            else:
+                attempt(row, request)
+                slug = "tags"
+            name = f"t02.{slug}.{row['route']}.{row['role']}"
             case = cases.setdefault(name, dict(case_id=name, domain="W03", config=FIXTURE, role=row["role"],
-                                               data_state="lightweight-tags", client="rest-v4", driver="contract",
+                                               data_state=state, client="rest-v4", driver="contract",
                                                legs=list(ledger.LEGS), steps=[]))
             step = phase + "." + row["step"]
             case["steps"].append(dict(id=step, kind="read" if phase == "initial" else "readback"))
             links.append(dict(case_id=name, step=step, phase=phase, index=index,
                               status=row["status"], differences=row["differences"]))
+            if unsigned:
+                links[-1].update(route=row["id"], expected=request["expected"], observed=row["envelope"])
     if data["unchanged"]:
         ledger.require(ledger.encode(data["initial"]) == ledger.encode(data["reloaded"]), "changed tag replay")
     failed = any(row["differences"] for row in links) or not data["unchanged"]
@@ -74,17 +90,24 @@ def replay(data, source, binary, driver):
     return list(cases.values()), links
 
 
-def bind(row, cases):
-    ledger.require(row["kind"] == "rest" and row["id"] == rest_tags.ROUTE and row["domain"] == "W03"
+def bind(row, cases, route=rest_tags.ROUTE):
+    ledger.require(route in (rest_tags.ROUTE, *refs.ROUTES), "unknown route")
+    state = "lightweight-tags" if route == rest_tags.ROUTE else refs.STATE
+    if route in refs.ROUTES:
+        expected = {f"t02.signature.{refs.ROUTES[route]}.{address}.{role}"
+                    for role in ROLES for address in ("id", "path")}
+        ledger.require(len(cases) == len(expected) and {c["case_id"] for c in cases} == expected,
+                       "wrong signature case group")
+    ledger.require(row["kind"] == "rest" and row["id"] == route and row["domain"] == "W03"
                    and row["suite"] == "T02" and row["route_catalog"] == rest.CAPTURE
                    and row["disposition"] == "required" and row["exclusion"] is None
                    and row["required_legs"] == list(ledger.LEGS) and row["fixture"] is None
                    and all(row[key] == [] for key in ("clients", "roles", "data_states", "scenario_ids")),
                    "unexpected or previously bound tag route")
-    patch = dict(roles=list(ROLES), clients=["rest-v4"], data_states=["lightweight-tags"], fixture=FIXTURE,
+    patch = dict(roles=list(ROLES), clients=["rest-v4"], data_states=[state], fixture=FIXTURE,
                  scenario_ids=[case["case_id"] for case in cases])
     inventory.review(row, patch, {})
-    return dict(kind="rest", id=rest_tags.ROUTE, **patch)
+    return dict(kind="rest", id=route, **patch)
 
 
 def run(args):
@@ -101,35 +124,44 @@ def run(args):
         ledger.require(ledger.digest(ledger.read_file(ledger.ROOT, path)) == lock["inputs"][path],
                        "different scope compiler")
     rest.check_ce(args.ce_source)
-    rest_tags.check_ce(args.ce_source)
+    if args.unsigned_refs:
+        refs.check_ce(args.ce_source)
+    else:
+        rest_tags.check_ce(args.ce_source)
     reviews = ledger.read_file(args.reviews.parent, args.reviews.name)
     ledger.require(ledger.digest(reviews) == lock["inputs"]["reviews.jsonl"], "wrong prior reviews")
     prior = coverage_audit.pinned(args.profile.parent, args.profile.name, args.profile_receipt)
     data = coverage_audit.pinned(args.capture.parent, args.capture.name, args.receipt)
-    cases, links = replay(data, args.source_sha, args.binary_sha256, args.driver_sha)
-    matches = []
+    cases, links = replay(data, args.source_sha, args.binary_sha256, args.driver_sha, unsigned=args.unsigned_refs)
+    routes = data["routes"]
+    matches = {}
 
     def records():
         for row in inventory.previous(args.scope):
-            if row["kind"] == "rest" and row["id"] == rest_tags.ROUTE:
-                matches.append(row)
+            if row["kind"] == "rest" and row["id"] in routes:
+                ledger.require(row["id"] not in matches, "duplicate T02 route")
+                matches[row["id"]] = row
             yield row
 
     ui_bindings.previous(records(), prior)
-    ledger.require(len(matches) == 1, "missing or ambiguous tag route")
-    patch = bind(matches[0], cases)
+    ledger.require(matches.keys() == set(routes), "missing T02 route")
+    patches = [bind(matches[r], refs.cases_for(cases, r) if args.unsigned_refs else cases, r) for r in routes]
     profile = prior + cases
     list(ledger.plan_steps(profile))
-    files = {"profile.json": ledger.encode(profile), "reviews.jsonl": ui_bindings.append(reviews, [patch]),
+    files = {"profile.json": ledger.encode(profile), "reviews.jsonl": ui_bindings.append(reviews, patches),
              "selectors.jsonl": b"".join(map(ledger.encode, links))}
     summary = dict(source_sha=args.source_sha, driver_sha=args.driver_sha, binary_sha256=args.binary_sha256,
                    scope_receipt=args.scope_receipt, profile_receipt=args.profile_receipt, capture=args.receipt,
-                   ce_sha=ledger.CE, request_plan_sha256=PLAN, route=rest_tags.ROUTE, cases=len(profile),
+                   ce_sha=ledger.CE, request_plan_sha256=data["request_plan_sha256"], cases=len(profile),
                    new_cases=len(cases), linked_steps=len(links), differing_steps=sum(bool(r["differences"]) for r in links),
                    differences=Counter(key for row in links for key in row["differences"]),
                    unchanged=data["unchanged"], outcome=data["outcome"], paired=False, approved=False,
                    behavioral_passes=0, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
+    if args.unsigned_refs:
+        summary["routes"] = routes
+    else:
+        summary["route"] = rest_tags.ROUTE
     files["summary.json"] = ledger.encode(summary)
     ui_bindings.publish(args.out, files, args.mode)
     return summary
@@ -142,6 +174,7 @@ def main():
         cli.add_argument("--" + key, type=Path, required=True)
     for key in ("source-sha", "driver-sha", "binary-sha256", "receipt", "scope-receipt", "profile-receipt"):
         cli.add_argument("--" + key, required=True)
+    cli.add_argument("--unsigned-refs", action="store_true")
     args = cli.parse_args()
     try:
         print(ledger.encode(run(args)).decode().strip())
