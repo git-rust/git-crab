@@ -23,6 +23,7 @@ import rest_variables as variables
 import rest_snippet_notes as conversations
 import rest_templates as templates
 import rest_work_items as items
+import rest_issuable_time as times
 import rest_feature_audiences as audiences
 import rest_registry_rules as rules
 import rest_integration_validation as validation
@@ -254,7 +255,7 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
         other = api(origin, owner, "/projects", dict(name="separate", path="separate", namespace_id=gid,
                     visibility="private", auto_devops_enabled=False))
         api(origin, owner, f"/projects/{other['id']}/feature_flags_user_lists", dict(name="Separate", user_xids="x"))
-    if contract in (labels, milestones, boards, templates):
+    if contract in (labels, milestones, boards, templates, times):
         guest = api(origin, credentials["guest"], "/user")
         require(guest["username"] == contract.GUEST and not guest.get("is_admin") and type(guest["id"]) is int
                 and guest["id"] > 0 and guest["id"] not in users.values())
@@ -263,9 +264,13 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
     options = dict(builds_access_level="disabled", default_branch="main") if contract is milestones else {}
     if contract is schedules:
         options = dict(default_branch="main")
+    if contract is times:
+        options = dict(default_branch="main", builds_access_level="disabled")
     project = api(origin, owner, "/projects", dict(name="sample", path="sample", namespace_id=gid,
-                  visibility="private", initialize_with_readme=contract in (milestones, schedules), auto_devops_enabled=False, **options))
+                  visibility="private", initialize_with_readme=contract in (milestones, schedules, times), auto_devops_enabled=False, **options))
     ids = dict(group=gid, project=project["id"])
+    if contract is times:
+        ids.update(times.seed(api, origin, owner, ids["project"]))
     if contract in (snippets, conversations):
         ids.update({role: users[role] for role in snippets.USERS})
     if contract is schedules:
@@ -285,7 +290,7 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
                 and g["visibility"] == p["visibility"] == "private")
         members = api(app, owner, f"/groups/{gid}/members/all")
         require(len(members) == len(levels) and {m["id"]: m["access_level"] for m in members} == levels)
-        if contract in (labels, milestones, boards, templates):
+        if contract in (labels, milestones, boards, templates, times):
             actor = api(app, credentials["guest"], "/user")
             require(actor["username"] == contract.GUEST and not actor.get("is_admin") and levels[actor["id"]] == 10)
 
@@ -302,10 +307,10 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
                milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
                variable_scope=False, snippet_scope=False, note_scope=False, template_catalog=None, work_scope=False, validation_scope=False,
-               rule_scope=False, audience_scope=False):
+               rule_scope=False, audience_scope=False, time_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                  label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope)) <= 1)
+                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope, time_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -338,12 +343,12 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 require(token and token not in credentials.values())
                 smoke.run(binary, "grant-instance-admin", variables.OPERATOR, env=env)
                 credentials["admin"] = token
-            choices = ((audience_scope, audiences), (rule_scope, rules), (validation_scope, validation), (work_scope, items), (template_catalog is not None, templates),
+            choices = ((time_scope, times), (audience_scope, audiences), (rule_scope, rules), (validation_scope, validation), (work_scope, items), (template_catalog is not None, templates),
                        (note_scope, conversations), (snippet_scope, snippets), (variable_scope, variables), (integration_scope, integrations),
                        (schedule_scope, schedules),
                        (board_scope, boards), (milestone_scope, milestones), (label_scope, labels), (badge_scope, badges))
             resource = next((module for selected, module in choices if selected), None)
-            if resource in (labels, milestones, boards, templates):
+            if resource in (labels, milestones, boards, templates, times):
                 token = smoke.run(binary, "create-user", resource.GUEST, env=env).stdout.decode().strip()
                 require(token and token not in credentials.values())
                 credentials["guest"] = token
@@ -394,6 +399,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--issuable-time", action="store_true", help="check issue and merge request time tracking")
     mode.add_argument("--feature-audiences", action="store_true", help="check feature flag audiences and settings")
     mode.add_argument("--registry-rules", action="store_true", help="check package and registry protection rules")
     mode.add_argument("--integration-validation", action="store_true", help="probe rejected integration writes")
@@ -423,7 +429,9 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.feature_audiences:
+    if args.issuable_time:
+        output.update(request_plan_sha256=times.digest(), mode=times.MODE, routes=list(times.ROUTES))
+    elif args.feature_audiences:
         output.update(request_plan_sha256=audiences.digest(), mode=audiences.MODE, routes=list(audiences.ROUTES))
     elif args.registry_rules:
         output.update(request_plan_sha256=rules.digest(), mode=rules.MODE, routes=list(rules.ROUTES))
@@ -485,7 +493,9 @@ def main():
         if args.commit_statuses:
             statuses.check_ce(args.ce_source)
         template_catalog = None
-        if args.feature_audiences:
+        if args.issuable_time:
+            times.check_ce(args.ce_source)
+        elif args.feature_audiences:
             audiences.check_ce(args.ce_source)
         elif args.registry_rules:
             rules.check_ce(args.ce_source)
@@ -522,7 +532,7 @@ def main():
                    schedule_scope=args.schedules, integration_scope=args.task_integrations,
                    variable_scope=args.ci_variables, snippet_scope=args.snippet_files, note_scope=args.snippet_notes,
                    template_catalog=template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,
-                   rule_scope=args.registry_rules, audience_scope=args.feature_audiences)
+                   rule_scope=args.registry_rules, audience_scope=args.feature_audiences, time_scope=args.issuable_time)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__
