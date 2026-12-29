@@ -1,0 +1,136 @@
+"""Draft F01 links between literal CE API declarations and the exact registered REST v4 paths."""
+from collections import Counter, defaultdict
+import os
+import re
+
+import ce_sources
+import inventory
+import ledger
+import rest
+import ruby_sources
+import ui_bindings
+
+MOUNT = "lib/api/api.rb"
+VERBS = {"get", "post", "put", "patch", "delete", "head"}
+
+
+def methods(statements, prefix=""):
+    for node in statements:
+        if node[0] != "method_add_block" or node[1][0] != "command" or node[2][0] != "do_block":
+            continue
+        _, ident, args = node[1]
+        name = ident[1]
+        if args[0] != "args_add_block" or not args[1] or node[2][2][0] != "bodystmt":
+            continue
+        value = args[1][0]
+        if value[0] == "symbol_literal" and value[1][0] == "symbol" and value[1][1][0] == "@ident":
+            segment = value[1][1][1]
+        elif (value[0] == "string_literal" and len(value[1]) == 2
+              and value[1][0] == "string_content" and value[1][1][0] == "@tstring_content"):
+            segment = value[1][1][1]
+        else:
+            continue
+        if not re.fullmatch(r"[a-zA-Z0-9_:/.-]+", segment) or "//" in segment or ".." in segment:
+            continue
+        full = (prefix + "/" + segment.strip("/")).rstrip("/") or "/"
+        if name in ("resource", "resources", "namespace"):
+            yield from methods(node[2][2][1], full)
+        elif name in VERBS and value[0] == "string_literal":
+            yield ident[2][0], name.upper() + " " + full
+
+
+def classes(statements, parent=""):
+    for node in statements:
+        if node[0] not in ("module", "class") or node[1][0] != "const_ref":
+            continue
+        name = parent + node[1][1][1]
+        if node[0] == "module":
+            yield from classes(node[2][1], name + "::")
+        elif (node[2] and node[2][0] == "const_path_ref" and node[2][1][0] == "top_const_ref"
+              and node[2][1][1][:2] == ["@const", "API"] and node[2][2][:2] == ["@const", "Base"]):
+            yield name, node[3][1]
+
+
+def mounts(raw):
+    lines = raw.decode().splitlines()
+    ledger.require(len(lines) >= 466 and lines[67].strip() == "version 'v4', using: :path"
+                   and lines[230] == "    namespace do" and lines[465] == "    end", "changed v4 mount")
+    result = defaultdict(list)
+    for line in range(237, 466):
+        match = re.fullmatch(r"      mount ::(API::[A-Za-z0-9_:]+)", lines[line-1])
+        if match:
+            result[match[1]].append(line)
+    return result
+
+
+def collect(checkout, files, paths):
+    mounted = mounts(rest.git_blob(checkout, ledger.CE, MOUNT))
+    result = []
+    for offset in range(0, len(paths), 16):
+        group = {p: files[p] for p in paths[offset:offset+16]}
+        entries = {p: row["ce_blob"] for p, row in group.items()}
+        trees = ruby_sources.parse(group, ce_sources.blobs(checkout, entries), ".rb")
+        for path, tree in trees.items():
+            for owner, body in classes(tree[1]):
+                if owner not in mounted:
+                    continue
+                for line, route in methods(body):
+                    result.append(dict(path=path, line=line, owner=owner, mounts=mounted[owner],
+                                       ce_blob=entries[path], route=route))
+    return result
+
+
+def propose(sources, targets, declarations, reviewed):
+    locations = defaultdict(list)
+    counts = Counter(item["route"] for item in declarations)
+    for item in declarations:
+        locations[f"{item['path']}#L{item['line']}"].append(item)
+    patches, evidence, skipped = [], [], Counter()
+    for key, source in sorted(sources.items()):
+        matches = locations[source["ce_source"]]
+        if (inventory.key(source) in reviewed or source["routing_hint"] == "reviewed"
+                or source["disposition"] != "needs_review" or source["scenario_ids"]
+                or source["required_legs"] or source["exclusion"] is not None or source["suite"] != "T02"):
+            skipped["reserved"] += 1
+            continue
+        if len(matches) != 1 or not matches[0]["mounts"] or counts[matches[0]["route"]] != 1:
+            skipped["unresolved"] += 1
+            continue
+        item, = matches
+        route = item["route"]
+        target = targets.get(route)
+        if (not target or target["domain"] != source["domain"] or target["suite"] != "T02"
+                or target["disposition"] != "required" or target["required_legs"] != list(ledger.LEGS)
+                or target["exclusion"] is not None or target["route_catalog"] != rest.CAPTURE):
+            skipped["no_exact_target"] += 1
+            continue
+        verb = route.split(" ", 1)[0]
+        ledger.require(key == source["id"] and key.startswith(item["path"] + "#" + verb.lower() + " ")
+                       and inventory.key(target) == ("rest", route), "inconsistent declaration")
+        patch = ui_bindings.proposal(source, disposition="linked", target=["rest", route])
+        patches.append(patch)
+        evidence.append(dict(patch, **item, family=verb, domain=source["domain"], source_only=True,
+                             mount_blob=target["ce_blob"]))
+    return patches, evidence, skipped
+
+
+def run(args):
+    kinds = ("ce_api_route", "ce_api", "rest")
+    lock, prior, reviews, reviewed, rows = ruby_sources.draft(args, kinds)
+    sources, files, targets = (rows[k] for k in kinds)
+    capture = ledger.read_file(ledger.ROOT, rest.CAPTURE)
+    mount = rest.check_ce(args.ce_source)
+    ledger.require(ledger.digest(capture) == lock["inputs"][rest.CAPTURE] == rest.CAPTURE_SHA
+                   and files[MOUNT]["ce_blob"] == mount and all(t["ce_blob"] == mount for t in targets.values())
+                   and set(targets) == {" ".join(pair) for pair in ledger.decode(capture)["routes"]},
+                   "different REST registration")
+    paths = sorted({row["ce_source"].split("#")[0] for row in sources.values()})
+    declarations = collect(args.ce_source, files, paths)
+    patches, evidence, skipped = propose(sources, targets, declarations, reviewed)
+    return ruby_sources.publish(args, lock, prior, reviews, patches, evidence, skipped,
+                                sources=len(sources), routes=len(targets), requests_executed=0)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    ruby_sources.main(__doc__, run)

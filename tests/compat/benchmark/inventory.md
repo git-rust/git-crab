@@ -36,6 +36,41 @@ a draft for review and leaves all six legs blocked.
 For a separate file-level review, [link single-example QA files](qa_source_links.md)
 to their required T01 IDs without changing any bindings.
 
+## Link literal T02 declarations to registered REST v4 routes
+
+For a private draft, parse the pinned CE Git blobs as data with Ruby Ripper.
+Use a trusted Ruby on PATH with JSON and Ripper (tested on Ruby 3.4.5).
+Supply the independently recorded SHA-256 receipts for the previous
+scope lock and profile. The review rebuilds F01, checks the original
+inventory and profile bindings and compares the registered routes to
+the CE 19.6.2 capture.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --e8 "$E8" --reviews "$REVIEWS" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/rest-links")
+python3 -B "$b/rest_declarations.py" write "${args[@]}"
+python3 -B "$b/rest_declarations.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_rest_declarations --timeout 90
+```
+
+Inspect each file, line, owner and direct mount in `source-links.jsonl`.
+Repeated mounts of the same class in the unprefixed v4 namespace
+are recorded together. A declaration must resolve to a unique verb and
+literal path through supported resource or namespace blocks. Keep
+parameter names and require the same domain and a required target with
+all six legs. Dynamic, ambiguous and previously reviewed declarations
+stay unchanged. These links establish source provenance only. The tool
+executes no requests and awards no compatibility credit.
+
+After review, recompile with the proposed `reviews.jsonl` and the
+original scope as `--previous`. Check that the remapped set equals the
+proposed `ce_api_route` IDs, with no additions, removals or exclusions.
+The profile must remain byte-identical. Exit 1 still indicates a blocked
+draft when unresolved rows remain.
+
 ## Route CE source declarations
 
 Declarations inherit the driver of their source file. REST API and controller methods use T02.

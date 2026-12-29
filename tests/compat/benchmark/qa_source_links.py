@@ -1,44 +1,22 @@
 """Draft F01 links for single-example QA files using pinned IDs and the Ruby syntax tree."""
 
-import argparse
 from collections import Counter, defaultdict
-import hashlib
 import os
-from pathlib import Path
-import subprocess
-import tempfile
 
 import ce_sources
-import coverage_audit
 import inventory
 import ledger
 import rspec
+import ruby_sources
 import ui_bindings
 
-PARSER = """
-trees = JSON.parse(STDIN.read).map { |source| Ripper.sexp(source) }
-puts JSON.generate(trees, max_nesting: false)
-"""
 EXAMPLES = {"it", "fit", "xit", "specify", "example", "scenario", "pending", "skip",
             "include_examples", "it_behaves_like", "it_should_behave_like", "include_context",
             "shared_examples", "shared_examples_for", "shared_context"}
 
 
 def parse(sources, blobs):
-    inputs, seen = {}, set()
-    for path, data in blobs:
-        oid = hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
-        ledger.require(path not in seen and sources[path]["ce_blob"] == oid, "changed QA file")
-        seen.add(path)
-        if path.endswith("_spec.rb"):
-            inputs[path] = data.decode()
-    ledger.require(seen == sources.keys(), "missing QA file")
-    result = subprocess.run(["ruby", "--disable=gems", "-rjson", "-rripper", "-e", PARSER],
-                            input=ledger.encode(list(inputs.values())), capture_output=True,
-                            timeout=90, env={"PATH": os.environ["PATH"], "LC_ALL": "C.UTF-8"}, check=True)
-    trees = dict(zip(inputs, ledger.decode(result.stdout), strict=True))
-    ledger.require(all(tree and tree[0] == "program" for tree in trees.values()), "invalid QA syntax")
-    return trees
+    return ruby_sources.parse(sources, blobs, "_spec.rb")
 
 
 def walk(node):
@@ -126,66 +104,17 @@ def propose(sources, qa, reviewed, trees):
 
 
 def run(args):
-    ledger.require(not args.out.is_symlink() and (args.mode == "verify" or not args.out.exists())
-                   and not any(args.out.resolve().is_relative_to(root.resolve())
-                               for root in (ledger.ROOT, args.scope, args.ce_source)), "invalid output")
-    ledger.require(not (args.scope / "inventory.jsonl").is_symlink(), "indirect inventory")
-    prior = ledger.read_file(args.profile.parent, args.profile.name)
-    reviews = ledger.read_file(args.reviews.parent, args.reviews.name)
-    ledger.require(ledger.digest(prior) == args.profile_receipt, "wrong profile")
-    profile = ledger.decode(prior)
-    sources = {}
-
-    def records(directory):
-        for row in inventory.previous(directory):
-            if row["kind"] == "ce_qa_file":
-                ledger.require(row["id"] not in sources, "duplicate QA path")
-                sources[row["id"]] = row
-            yield row
-
-    with tempfile.TemporaryDirectory() as tmp:
-        directory = Path(tmp) / "scope"
-        lock = coverage_audit.rebuild(args, directory)
-        ledger.require(lock["approved"] is False and ledger.encode(lock["behavioral_passes"]) == ledger.encode(0)
-                       and lock["inputs"]["reviews.jsonl"] == ledger.digest(reviews), "wrong prior draft")
-        original, qa = rspec.read_plan(args.scope)
-        ledger.require(original == lock, "scope changed during replay")
-        ui_bindings.previous(records(directory), profile)
+    lock, prior, reviews, reviewed, rows = ruby_sources.draft(args, ("ce_qa_file",))
+    original, qa = rspec.read_plan(args.scope)
+    ledger.require(original == lock, "scope changed during replay")
+    sources = rows["ce_qa_file"]
     entries = {p: row["ce_blob"] for p, row in sources.items()}
     trees = parse(sources, ce_sources.blobs(args.ce_source, entries))
-    reviewed = {inventory.key(ledger.decode(line)) for line in reviews.splitlines()}
     patches, anchors, skipped = propose(sources, qa, reviewed, trees)
-    files = {"reviews.jsonl": ui_bindings.append(reviews, patches), "profile.json": prior,
-             "source-links.jsonl": b"".join(map(ledger.encode, anchors))}
-    summary = dict(ce_sha=ledger.CE, scope_receipt=args.scope_receipt, plan_sha256=lock["plan_sha256"],
-                   prior_reviews=ledger.digest(reviews), prior_profile=args.profile_receipt, cases=len(profile),
-                   sources=len(sources), declarations=len(qa), new_links=len(patches), skipped=skipped,
-                   families=Counter(a["family"] for a in anchors), examples_executed=0, approved=False,
-                   behavioral_passes=0, component_votes=0, blocked_legs=list(ledger.LEGS),
-                   files={name: ledger.digest(data) for name, data in files.items()})
-    files["summary.json"] = ledger.encode(summary)
-    ui_bindings.publish(args.out, files, args.mode)
-    return summary
-
-
-def main():
-    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    cli.add_argument("mode", choices=("write", "verify"))
-    for name in ("ce-source", "scope", "reviews", "profile", "e8", "out"):
-        cli.add_argument("--" + name, type=Path, required=True)
-    cli.add_argument("--scope-receipt", required=True)
-    cli.add_argument("--profile-receipt", required=True)
-    args = cli.parse_args()
-    os.environ.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
-    try:
-        summary = run(args)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError,
-            subprocess.SubprocessError):
-        cli.error("blocked QA source review, check pins, profile, source objects and Ruby parser")
-    keys = ("new_links", "families", "skipped", "cases", "behavioral_passes", "component_votes")
-    print(ledger.encode({key: summary[key] for key in keys}).decode().strip())
+    return ruby_sources.publish(args, lock, prior, reviews, patches, anchors, skipped,
+                                sources=len(sources), declarations=len(qa), examples_executed=0)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
-    main()
+    ruby_sources.main(__doc__, run)

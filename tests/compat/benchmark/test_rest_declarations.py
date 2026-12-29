@@ -1,0 +1,115 @@
+"""F01 links require an exact CE declaration and a matching registered path."""
+from copy import deepcopy
+import unittest
+
+import ledger
+import rest
+import rest_declarations as routes
+
+PATH = "lib/api/branches.rb"
+ROUTE = "GET /projects/:id/repository/branches"
+NAME = PATH + "#get ':id/repository/branches'@1"
+BLOB = "a" * 40
+
+
+def block(name, path, *body):
+    arg = ["string_literal", ["string_content", ["@tstring_content", path, [7, 10]]]]
+    call = ["command", ["@ident", name, [7, 6]], ["args_add_block", [arg], False]]
+    return ["method_add_block", call, ["do_block", None, ["bodystmt", list(body), None, None, None]]]
+
+
+def controls():
+    row = dict(kind="ce_api_route", id=NAME, suite="T02", routing_hint="projects", disposition="needs_review", domain="W03",
+               ce_source=PATH + "#L7", scenario_ids=[], exclusion=None, required_legs=[])
+    target = dict(row, kind="rest", id=ROUTE, disposition="required", ce_blob=BLOB,
+                  route_catalog=rest.CAPTURE, required_legs=list(ledger.LEGS))
+    link = dict(route=ROUTE, line=7, path=PATH, owner="API::Branches", mounts=[255], ce_blob="b"*40)
+    return {NAME: row}, {ROUTE: target}, [link], set()
+
+
+class StaticRoutes(unittest.TestCase):
+    def test_only_direct_base_in_static_modules(self):
+        def name(value):
+            return ["const_ref", ["@const", value, [3, 4]]]
+
+        parent = ["const_path_ref", ["top_const_ref", name("API")[1]], name("Base")[1]]
+        body = [block("get", "branches")]
+        item = ["class", name("Branches"), parent, ["bodystmt", body]]
+        scope = ["module", name("API"), ["bodystmt", [item]]]
+        self.assertEqual(list(routes.classes([scope])), [("API::Branches", body)])
+        for base in (None, name("Base"), ["const_path_ref", name("API"), name("Base")[1]]):
+            item[2] = base
+            self.assertFalse(list(routes.classes([scope])))
+
+    def test_mount_namespace_boundaries(self):
+        lines = [""] * 467
+        lines[67] = "    version 'v4', using: :path"
+        lines[230], lines[465] = "    namespace do", "    end"
+        lines[236] = lines[255] = lines[466] = "      mount ::API::Branches"
+        lines[256] = "        mount ::API::Nested"
+        lines[257] = "      mount ::API::Indirect if enabled?"
+        self.assertEqual(routes.mounts("\n".join(lines).encode()), {"API::Branches": [237, 256]})
+        lines[230] = "    namespace :internal do"
+        for data in (b"", "\n".join(lines).encode()):
+            with self.assertRaises(ValueError):
+                routes.mounts(data)
+
+    def test_nested_parameters_and_root(self):
+        get = block("get", "/")
+        items = [block("resource", "projects", block("resource", ":id/repository/branches", get))]
+        self.assertEqual(list(routes.methods(items)), [(7, ROUTE)])
+
+    def test_reject_dynamic_or_indirect_dispatch(self):
+        item = block("get", ":id/repository/branches")
+        dynamic = deepcopy(item)
+        dynamic[1][2][1][0][1].append(["string_embexpr", []])
+        for node in (block("each", "projects", item), block("resource", "projects", dynamic),
+                     ["if", [], [item], None], block("scope", "projects", item),
+                     block("resource", "projects", block("get", "a//b"))):
+            self.assertFalse(list(routes.methods([node])))
+
+    def test_link_preserves_both_rows(self):
+        args = controls()
+        before = deepcopy(args)
+        patches, evidence, skipped = routes.propose(*args)
+        self.assertEqual(args, before)
+        self.assertEqual(patches, [dict(kind="ce_api_route", id=NAME, disposition="linked", target=["rest", ROUTE])])
+        self.assertEqual(evidence[0]["line"], 7)
+        self.assertTrue(evidence[0]["source_only"])
+        self.assertFalse(skipped)
+
+    def test_no_alias_or_line_inference(self):
+        for override in (dict(line=8), dict(path="lib/api/private.rb"), dict(route=ROUTE.replace(":id", ":project")),
+                         dict(route=ROUTE.replace("GET", "POST")), dict(mounts=[])):
+            args = controls()
+            args[2][0].update(override)
+            self.assertEqual(routes.propose(*args)[0], [])
+
+    def test_ambiguous_target_or_lexical_source_is_unresolved(self):
+        args = controls()
+        args[2].append(dict(args[2][0], line=9))
+        self.assertFalse(routes.propose(*args)[0])
+        args = controls()
+        args[2].append(dict(args[2][0], route=ROUTE + "/:branch"))
+        self.assertFalse(routes.propose(*args)[0])
+
+    def test_reviewed_owner_or_unsupported_target_is_preserved(self):
+        args = controls()
+        args[3].add(("ce_api_route", NAME))
+        self.assertFalse(routes.propose(*args)[0])
+        for edits in (dict(domain="W02"), dict(required_legs=["A"]), dict(exclusion={}),
+                      dict(disposition="excluded"), dict(route_catalog="other")):
+            args = controls()
+            args[1][ROUTE].update(edits)
+            self.assertFalse(routes.propose(*args)[0])
+
+    def test_declared_source_bindings_are_not_overwritten(self):
+        for edits in (dict(scenario_ids=["existing"]), dict(exclusion={}), dict(disposition="support"),
+                      dict(required_legs=["B"]), dict(suite="T03"), dict(routing_hint="reviewed")):
+            args = controls()
+            args[0][NAME].update(edits)
+            self.assertFalse(routes.propose(*args)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
