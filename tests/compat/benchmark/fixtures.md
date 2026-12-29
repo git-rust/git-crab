@@ -376,3 +376,38 @@ Both commands return 1 on observed differences, including a consistently
 wrong access decision, and 2 on invalid evidence or setup failure. Exit 0
 means the local controls matched. A receipt cannot authenticate the capture.
 This series does not restore shards or compare the candidate with CE.
+
+## Project and group bot access
+
+Use `--bot-cycle` on both the capture and replay commands for the local
+diagnostic. Format 5 keeps all 64 ordinary project reads. On each fresh
+GitCrab installation, the owner issues separate Reporter credentials with
+only `read_api` on the private project and its team. Each expires two UTC
+dates after the run begins. The operator verifies the resource, identity,
+scope, expiry and access level by reading the grant again. A reused
+credential, switched identity or unexpected secret in the grant readback
+blocks the run. The supervisor discards both installations on exit.
+
+Each bot performs the following reads. Rotation must keep the bot identity
+and change both the credential and its ID. The owner revokes the replacement
+before the final phase.
+
+| Credential | Current user | Private project | Personal fork | Main branch |
+| --- | --- | --- | --- | --- |
+| Issued or rotated | Bot, 200 | 200 | 404 | 200, expected tip, cannot push |
+| Replaced or revoked | 401 | 401 | 401 | 401 |
+
+Inspect `bot_cycle[side][project or group][phase]`. The four phases are
+`issued`, `replaced`, `rotated` and `revoked`. The 64 extra reads retain
+HTTP statuses and push permission only. Any access difference still
+blocks the fixture, including an unrelated administrator mismatch.
+Replay requires the original receipt and the same binary digest, seed,
+shard and profile. Neither operation grants CE credit.
+
+See CE 19.6.2 `lib/api/resource_access_tokens.rb:16-17,87,137,156-174`
+and `lib/api/entities/resource_access_token.rb:7-33`. Dedicated service
+accounts and paired behavior require additional checks.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_fixtures_bot --timeout 90
+```
