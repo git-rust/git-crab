@@ -1,4 +1,5 @@
 """Independent pins for inputs consumed by an E8 conversion."""
+import base64
 import contextlib
 import hashlib
 import io
@@ -53,6 +54,18 @@ def protection(pid, key, name="main"):
                 push_access_levels=[level], merge_access_levels=[dict(level)], unprotect_access_levels=[])
 
 
+def public_row(uid, role):
+    # Deliberately synthetic wire bytes for the framing and ownership checks.
+    blob = b"\0\0\0\x0bssh-ed25519\0\0\0 " + bytes([uid]) * 32
+    title = "e701234567-git-" + role
+    return dict(id=uid+20, user_id=uid, title=title,
+                key="ssh-ed25519 " + base64.b64encode(blob).decode() + " " + title,
+                fingerprint_sha256=base64.b64encode(hashlib.sha256(blob).digest()).decode(),
+                usage_type=0, type=None, state="active", external=False, user_type=0,
+                isolated_organization=False, created_at="2026-01-01T10:00:00+00:00",
+                expires_at=None, last_used_at=None)
+
+
 def access_exports():
     names = {i: "e8001122334455" + role for i, role in enumerate(("owner", "developer", "reporter", "outsider"), 1)}
     accounts = [dict(id=i, username=name, name=name, state="active", user_type=0, external=False,
@@ -67,7 +80,9 @@ def access_exports():
                                 access_level=level, expires_at=None, state=0, forge_import_restricted=False,
                                 created_at="2026-01-01T11:00:00"))
             grants.append((pid, names[uid], level))
-    return {"ce/accounts": b"".join(map(ledger.encode, accounts)), "ce/members": b"".join(map(ledger.encode, members)),
+    rows = [public_row(i, role) for i, role in enumerate(("developer", "reporter", "outsider"), 2)]
+    return {"ce/keys": b"".join(map(ledger.encode, rows)),
+            "ce/accounts": b"".join(map(ledger.encode, accounts)), "ce/members": b"".join(map(ledger.encode, members)),
             "ce/grants": "".join(f"{pid}\t{name}\t{level}\n" for pid, name, level in sorted(grants)).encode()}
 
 
@@ -157,6 +172,75 @@ class CheckpointInputs(unittest.TestCase):
         records = [ledger.decode(line) for line in access_exports()[file].splitlines()]
         records[row].update(changes)
         self.repin(file, b"".join(map(ledger.encode, records)))
+
+    def test_reordered_public_rows_do_not_disclose_any_identity(self):
+        rows = access_exports()["ce/keys"].splitlines()
+        self.repin("ce/keys", b"".join(row + b"\n" for row in reversed(rows)))
+        result = self.verify()
+        self.assertEqual(result["account_ssh_keys"], 3)
+        for row in rows:
+            for field in ("title", "key", "fingerprint_sha256"):
+                self.assertNotIn(ledger.decode(row)[field], str(result))
+
+    def test_regular_key_class_and_last_use(self):
+        self.change_access("ce/keys", 1, type="Key", last_used_at="2026-01-08T11:00:00.012345+00:00")
+        self.assertTrue(self.verify()["inputs_match"])
+
+    def test_empty_missing_repeated_or_unscoped_key_records(self):
+        rows = access_exports()["ce/keys"].splitlines(keepends=True)
+        for data in (b"", b"".join(rows[1:]), b"".join(rows+rows[:1]), b"".join(rows).rstrip(),
+                     b"".join(rows)+b"\n", b"".join(rows)+ledger.encode(public_row(1, "owner"))):
+            self.repin("ce/keys", data)
+            self.reject()
+
+    def test_key_identifiers_are_unique_and_scoped(self):
+        for change in (dict(id=23), dict(id=0), dict(id=True), dict(id=2**63), dict(user_id=1),
+                       dict(user_id=3), dict(user_id=92), dict(user_id=2.0), dict(unknown=False)):
+            self.change_access("ce/keys", 0, **change)
+            self.reject()
+
+    def test_swap_owners_while_preserving_all_three_ids(self):
+        rows = [ledger.decode(line) for line in access_exports()["ce/keys"].splitlines()]
+        rows[1]["user_id"], rows[0]["user_id"] = rows[0]["user_id"], rows[1]["user_id"]
+        self.repin("ce/keys", b"".join(map(ledger.encode, rows)))
+        self.reject()
+
+    def test_reject_ineligible_or_expiring_key(self):
+        for change in (dict(type="DeployKey"), dict(usage_type=1), dict(usage_type=2), dict(usage_type=False),
+                       dict(isolated_organization=True), dict(user_type=False), dict(user_type=1), dict(state="blocked"),
+                       dict(external=True), dict(external=0), dict(expires_at="2026-01-31"), dict(created_at=None),
+                       dict(last_used_at=True)):
+            self.change_access("ce/keys", 1, **change)
+            self.reject()
+
+    def test_round_b_and_other_run_keys_even_with_matching_comments(self):
+        for title in ("e701234567-git-developer-b", "e701234568-git-developer", "e701234567-git-reporter"):
+            key = public_row(2, "developer")["key"].rsplit(" ", 1)[0] + " " + title
+            self.change_access("ce/keys", 0, title=title, key=key)
+            self.reject()
+
+    def test_public_key_framing_and_comment_match_the_fixed_profile(self):
+        key = public_row(2, "developer")["key"]
+        for other in (None, 1, key + " extra", key + "\n", key.replace("developer", "reporter"),
+                      key.replace("ssh-ed25519", "ssh-rsa"), key.replace(" ", "  "), "ssh-ed25519 ! invalid"):
+            self.change_access("ce/keys", 0, key=other)
+            self.reject()
+
+    def test_recomputed_fingerprint_cannot_mask_malformed_wire_data(self):
+        row = public_row(2, "developer")
+        raw = base64.b64decode(row["key"].split()[1])
+        for other in (raw[:-1], raw+b"x", raw.replace(b"ed25519", b"unknown"), raw[:18]+b"!"+raw[19:]):
+            self.change_access("ce/keys", 0, key="ssh-ed25519 " + base64.b64encode(other).decode() + " " + row["title"],
+                               fingerprint_sha256=base64.b64encode(hashlib.sha256(other).digest()).decode())
+            self.reject()
+
+    def test_mismatched_or_reused_public_material(self):
+        item = public_row(2, "developer")
+        self.change_access("ce/keys", 1, fingerprint_sha256=item["fingerprint_sha256"])
+        self.reject()
+        self.change_access("ce/keys", 1, key=item["key"].replace("developer", "reporter"),
+                           fingerprint_sha256=item["fingerprint_sha256"])
+        self.reject()
 
     def test_missing_or_repeated_fixture_user(self):
         for update in (dict(id=1), dict(username="otherowner"), dict(id=True), dict(id=2**63),

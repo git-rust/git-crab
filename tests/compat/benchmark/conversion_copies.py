@@ -1,6 +1,8 @@
 """D05. Check a private round A copy against independent E8 pins before conversion."""
 import argparse
+import base64
 from contextlib import contextmanager
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -128,7 +130,45 @@ def protected_branches(ce, files, pins):
     return len(rules), profiles
 
 
-def access_exports(ce, pins, profiles):
+def public_keys(data, users, run_id):
+    """Check the three round A keys made by tools/e7/git.sh before copying."""
+    expected = {users[role]["id"]: run_id + "-git-" + role for role in ("developer", "reporter", "outsider")}
+    ids = set()
+    fingerprints = set()
+    for line in data[:-1].split(b"\n"):
+        row = ledger.decode(line)
+        ledger.fields(row, ("id user_id title key fingerprint_sha256 usage_type type created_at expires_at "
+                            "last_used_at state user_type external isolated_organization").split())
+        register_id(ids, row["id"])
+        uid = row["user_id"]
+        ledger.require(type(uid) is int and uid in expected and row["title"] == expected[uid], "wrong key owner")
+        title = expected.pop(uid)
+        ledger.require(row["state"] == "active" and row["type"] in (None, "Key") and row["expires_at"] is None
+                       and row["external"] is row["isolated_organization"] is False
+                       and all(type(row[k]) is int and row[k] == 0 for k in ("user_type", "usage_type")),
+                       "ineligible round A key")
+        for field in ("created_at", "last_used_at"):
+            stamp = row[field]
+            if stamp is None and field == "last_used_at":
+                continue
+            ledger.require(isinstance(stamp, str) and datetime.fromisoformat(stamp).tzinfo is not None,
+                           "invalid key timestamp")
+        # One SSH string for the algorithm and one for the 32-byte public key.
+        # The Rust importer independently parses the public material on import.
+        key = row["key"]
+        match = isinstance(key, str) and re.fullmatch(r"ssh-ed25519 ([A-Za-z0-9+/]{68}) " + re.escape(title), key)
+        ledger.require(match, "wrong public key profile")
+        blob = base64.b64decode(match[1], validate=True)
+        ledger.require(blob.startswith(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"), "wrong wire format")
+        fingerprint = base64.b64encode(hashlib.sha256(blob).digest()).decode("ascii")
+        ledger.require(fingerprint == row["fingerprint_sha256"] and fingerprint not in fingerprints,
+                       "wrong or duplicate fingerprint")
+        fingerprints.add(fingerprint)
+    ledger.require(not expected, "missing round A key")
+    return len(ids)
+
+
+def access_exports(ce, pins, profiles, run_id):
     """Reconcile personal owners, E7 roles and effective access before cloning."""
     def contents(name):
         data = read(ce, name, required=True, small=True)
@@ -177,7 +217,8 @@ def access_exports(ce, pins, profiles):
                    and direct == expected, "unexpected project grant matrix")
     exported = "".join(f"{pid}\t{user}\t{level}\n" for pid, user, level in sorted(grants))
     ledger.require(contents("grants") == exported.encode("ascii"), "stale effective access")
-    return dict(accounts=len(users), direct_memberships=len(direct), effective_grants=len(grants))
+    return dict(accounts=len(users), direct_memberships=len(direct), effective_grants=len(grants),
+                account_ssh_keys=public_keys(contents("keys"), users, run_id))
 
 
 def lfs_receipt(raw):
@@ -225,7 +266,7 @@ def lfs_member(stream, archive, oid):
                    and not any(trailer), "missing LFS member or unexpected archive tail")
 
 
-def storage(root, pins, oid):
+def storage(root, pins, oid, run_id):
     with directory("ce", root) as ce, directory("fence", root) as fence:
         data = read(ce, "repositories", small=True)
         ledger.require(ledger.digest(data) == pins["ce/repositories"], "wrong repository index")
@@ -241,8 +282,8 @@ def storage(root, pins, oid):
         ledger.require(ledger.digest(exported) == pins["ce/lfs"]
                        and exported == f"{oid}\t{LFS_SIZE}\n".encode(), "different LFS export")
         count, profiles = protected_branches(ce, branches, pins)
-        access = access_exports(ce, pins, profiles)
-        for name in files - branches - {"repositories", "lfs", "accounts", "members", "grants"}:
+        access = access_exports(ce, pins, profiles, run_id)
+        for name in files - branches - {"repositories", "lfs", "accounts", "members", "grants", "keys"}:
             ledger.require(read(ce, name) == pins["ce/" + name], "wrong export")
         for name in FENCE:
             ledger.require(read(fence, name.split("/")[1], required=True) == pins[name], "wrong fence")
@@ -276,7 +317,7 @@ def verify(checkpoint, e8, source, binary, driver, attempt):
         ledger.require({p for p in os.listdir(direct) if p.endswith(".sql")} == sql.keys(), "extra SQL")
         for name, expected in sql.items():
             ledger.require(read(direct, name, required=True) == expected, "wrong dump")
-        branches, access = storage(folder, pins, lfs_receipt(raw))
+        branches, access = storage(folder, pins, lfs_receipt(raw), raw["run_id"])
     return dict(version=1, e8_receipt=e8[1], storage_files=len(pins), sql_files=len(sql), inputs_match=True,
                 lfs_bytes_per_origin=LFS_SIZE, lfs_origins_verified=2, protected_branches=branches, **access,
                 conversion_verified=False, behavioral_passes=0, release=False)
