@@ -106,6 +106,38 @@ def register(repo, directory):
     )
 
 
+def handoff(journey, output):
+    if not output["disconnect_transfer"]:
+        journey.transfer()
+        return True
+    output["stage"] = "transfer_disconnect"
+    recovered = journey.transfer(disconnect=True, wrong_readback=output["control"] == "wrong-transfer-readback")
+    output["recovered"] = recovered
+    output["stage"] = "initial" if recovered else "unconfirmed_transfer"
+    if output["control"] == "wrong-transfer-readback":
+        ledger.require(not recovered and journey.rows[-1]["status"] == 200
+                       and "project" in journey.rows[-1]["differences"], "wrong transfer control")
+        output["recovery_control_matched"] = True
+    return recovered
+
+
+def summarize(output):
+    rows = output["steps"]
+    unknown = [row for row in rows if row["status"] == "unobserved"]
+    if output["disconnect_transfer"]:
+        ledger.require(len(unknown) == 1 and unknown[0]["selector"] == "handoff.transfer"
+                       and unknown[0]["route"] == c.ROUTES["transfer"]
+                       and "expected_status" not in unknown[0] and not unknown[0]["differences"]
+                       and sum(r["route"] == c.ROUTES["transfer"] for r in rows) == 1,
+                       "missing or repeated transfer")
+    else:
+        ledger.require(not unknown, "unexpected unobserved request")
+    summary = lab.summarize([r for r in rows if r["status"] != "unobserved"])
+    if unknown:
+        summary["unobserved"] = len(unknown)
+    return summary
+
+
 def run(output, binary):
     env = {k: os.environ[k] for k in ("PATH", "PGSHAREDIR", "LD_LIBRARY_PATH") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
@@ -149,12 +181,14 @@ def run(output, binary):
                             transport.Client(origin, tokens, root),
                             ids,
                             with_lfs=output["with_lfs"],
-                            fault=output["control"],
+                            fault="wrong-fork-lfs" if output["control"] == "wrong-fork-lfs" else "none",
                         )
                         output["steps"] = journey.rows
                         journey.seed()
                         journey.verify("before", 0)
-                        journey.transfer()
+                        if not handoff(journey, output):
+                            output["summary"] = summarize(output)
+                            return
                         journey.verify("moved", 1)
                         journey.rename()
                     else:
@@ -175,7 +209,7 @@ def run(output, binary):
             ledger.require(detected, "requested LFS control was not isolated")
     output.update(
         stage="finished",
-        summary=lab.summarize(output["steps"]),
+        summary=summarize(output),
         restart_drift=lab.drift(output["steps"]),
         requested_routes=sorted(
             {
@@ -196,9 +230,12 @@ def main():
     parser.add_argument(
         "--lfs", action="store_true", help="fetch the source and fork objects with Git LFS"
     )
-    parser.add_argument("--fault", choices=("none", "wrong-fork-lfs"), default="none")
+    parser.add_argument("--disconnect-transfer", action="store_true", help="close the socket before reading status")
+    parser.add_argument("--fault", choices=("none", "wrong-fork-lfs", "wrong-transfer-readback"), default="none")
     args = parser.parse_args()
-    if args.fault != "none" and not args.lfs:
+    if args.fault == "wrong-transfer-readback" and not args.disconnect_transfer:
+        parser.error("--fault wrong-transfer-readback requires --disconnect-transfer")
+    if args.fault == "wrong-fork-lfs" and not args.lfs:
         parser.error("--fault wrong-fork-lfs requires --lfs")
     if (
         args.out.exists()
@@ -218,6 +255,7 @@ def main():
         behavioral_passes=0,
         component_votes=0,
         with_lfs=args.lfs,
+        disconnect_transfer=args.disconnect_transfer,
         control=args.fault,
         blocked_legs=list(ledger.LEGS),
         stage="pins",
@@ -254,6 +292,8 @@ def main():
     print("R00 single-engine", output["stage"], output.get("summary", "incomplete"))
     if "fault" in output:
         return 2
+    if output["stage"] == "unconfirmed_transfer":
+        return 1
     return int(
         bool(
             output["summary"]["difference"]
