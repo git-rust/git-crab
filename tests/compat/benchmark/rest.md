@@ -431,3 +431,32 @@ route ID from the merged request parameters, as in
 check expects a Grape error naming `image_url`. Keep Link and error envelope
 differences visible until checked on the paired CE instance. A locally
 reproduced draft can include differences and grants no behavior credit.
+
+## Group and project labels
+
+Use the same pinned inputs and fresh private output directories as for
+badges. Select `--labels` on `rest_local.py` and both `rest_tag_bindings.py`
+commands. Run the offline checks with
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_labels --timeout 90`.
+
+The Owner creates a private group and project. An inherited Reporter and a
+Guest have separate credentials. Verify their membership levels, an outsider
+and an anonymous reader. Six project labels are fixture setup. Keep the
+existing W04 cases for `POST /projects/:id/labels` unchanged. The review
+proposes cases for the other 19 label routes.
+
+Exercise path and collection edits and deletes, duplicate creation, invalid
+parameters, forbidden writes, repeated subscription changes and both forms
+of label promotion. Expect new group identities after promotion based on
+`app/services/labels/promote_service.rb` lines 14–18 and 101–107. Check the
+old IDs, group and project views, encoded names, inheritance, archive state,
+subscription visibility, filters, totals and pagination through the first
+empty page. Verify the four upstream schema files under
+`spec/fixtures/api/schemas/public_api/v4/labels` and compare full typed
+responses including counts and nullable fields.
+
+Run 112 requests and repeat the last 56 reads after restart. Preserve
+mismatches in the private capture even when both processes return the same
+response. Keep tokens, response bodies and raw identifiers out of the report.
+The disposable databases and repositories are discarded on exit. These
+expectations still require execution against a live CE instance.

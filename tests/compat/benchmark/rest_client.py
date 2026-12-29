@@ -64,6 +64,34 @@ def exchange(origin, token, target, payload=None, *, head=False, file_metadata=F
         conn.close()
 
 
+def resource_exchange(origin, token, method, path, payload):
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["PRIVATE-TOKEN"] = token
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    conn = http.client.HTTPConnection("127.0.0.1", endpoint(origin), timeout=15)
+    try:
+        conn.request(method, path, None if payload is None else ledger.encode(payload), headers)
+        response = conn.getresponse()
+        raw = response.read(BOUND+1)
+        ledger.require(len(raw) <= BOUND and response.length in (0, None), "incomplete resource response")
+        observed = {k: response.getheader(k) for k in CONTRACT_HEADERS if response.getheader(k) is not None}
+        return response.status, observed, raw
+    finally:
+        conn.close()
+
+
+def resource_projection(req, status, media, headers, body):
+    ledger.require(type(status) is int and 200 <= status <= 599 and type(media) is type(body) is bool
+                   and isinstance(headers, list) and all(isinstance(k, str) for k in headers)
+                   and headers == sorted(set(headers)) and set(headers) <= CONTRACT_HEADERS - {"content-type"},
+                   "invalid resource observation")
+    checks = {"status": status == req["expected"], "content-type": media, **dict.fromkeys(headers, False), "body": body}
+    return dict(id=req["id"], role=req["role"], step=req["step"], status=status, media_ok=media,
+                headers=headers, body_ok=body, differences=[k for k, v in checks.items() if not v])
+
+
 def validate_tokens(tokens):
     if (tokens.keys() != set(plan.ROLES) or tokens["anonymous"] != ""
             or any(not isinstance(value, str) or not value.isprintable() or not value.strip()
