@@ -70,6 +70,46 @@ class StaticRoutes(unittest.TestCase):
         items = [block("resource", "projects", block("resource", ":id/repository/branches", get))]
         self.assertEqual(list(routes.methods(items)), [(7, ROUTE)])
 
+    def test_segment_preserves_parameters_and_direct_parent(self):
+        read = block("get", "/lists/:list_id")
+        board = block("segment", ":id/boards/:board_id", read)
+        for parent in ("groups", "projects"):
+            wrapped = block("resource", parent, board)
+            self.assertEqual(list(routes.methods([wrapped])),
+                             [(7, f"GET /{parent}/:id/boards/:board_id/lists/:list_id")])
+
+    def test_segment_must_be_one_static_string(self):
+        segment = block("segment", ":id", pathless("get"))
+        for extra in (["splat", ["vcall"]], ["bare_assoc_hash", []], segment[1][2][1][0]):
+            wrapped = deepcopy(segment)
+            wrapped[1][2][1].append(extra)
+            self.assertFalse(list(routes.methods([wrapped])))
+        segment[1][2][1][0][1].append(["string_embexpr", []])
+        self.assertFalse(list(routes.methods([segment])))
+
+    def test_route_param_adds_a_named_parameter(self):
+        param = block("route_param", "id", block("resource", "users", pathless("get")))
+        wrapped = block("resource", "organizations", param)
+        self.assertFalse(list(routes.methods([wrapped])))
+        args = param[1][2][1]
+        args[0] = ["symbol_literal", ["symbol", ["@ident", "id", [2, 3]]]]
+        self.assertEqual(list(routes.methods([wrapped])), [(7, "GET /organizations/:id/users")])
+        integer = ["assoc_new", ["@label", "type:", [2, 7]], ["var_ref", ["@const", "Integer", [2, 12]]]]
+        desc = ["assoc_new", ["@label", "desc:", [2, 20]], block("get", "Organization ID")[1][2][1][0]]
+        args.append(["bare_assoc_hash", [integer, desc]])
+        self.assertEqual(list(routes.methods([wrapped])), [(7, "GET /organizations/:id/users")])
+        for bad in ("other:", "desc:", "requirements:"):
+            integer[1][1] = bad
+            self.assertFalse(list(routes.methods([wrapped])))
+
+    def test_segment_and_ordinary_declarations_can_collide(self):
+        items = [block("segment", "projects/:id", block("get", "repository/branches")),
+                 block("resource", "projects", block("get", ":id/repository/branches"))]
+        self.assertEqual(list(routes.methods(items)), [(7, ROUTE)] * 2)
+        sources, targets, links, reviewed = controls()
+        links.append(dict(links[0], line=11))
+        self.assertFalse(routes.propose(sources, targets, links, reviewed)[0])
+
     def test_bare_verbs_require_an_explicit_resource_path(self):
         for verb in sorted(routes.VERBS):
             item = pathless(verb)

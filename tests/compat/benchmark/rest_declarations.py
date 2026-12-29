@@ -34,6 +34,24 @@ def pathless_verb(call):
     return None
 
 
+def route_parameter(args):
+    """Accept a single symbol and the literal Integer metadata used by CE."""
+    match args:
+        case ["args_add_block", [["symbol_literal", ["symbol", ["@ident", key, _]]], *extra], False]:
+            if not re.fullmatch(r"[a-z_]\w*", key):
+                return None
+            match extra:
+                case []:
+                    return ":" + key
+                case [["bare_assoc_hash", [
+                    ["assoc_new", ["@label", "type:", _], ["var_ref", ["@const", "Integer", _]]],
+                    ["assoc_new", ["@label", "desc:", _],
+                     ["string_literal", ["string_content", ["@tstring_content", _, _]]]],
+                ]]]:
+                    return ":" + key
+    return None
+
+
 def methods(statements, prefix=""):
     for node in statements:
         if node[0] != "method_add_block" or node[2][0] != "do_block" or node[2][2][0] != "bodystmt":
@@ -49,6 +67,12 @@ def methods(statements, prefix=""):
         if args[0] != "args_add_block" or not args[1]:
             continue
         value = args[1][0]
+        if name == "route_param":
+            if parameter := route_parameter(args):
+                yield from methods(node[2][2][1], prefix + "/" + parameter)
+            continue
+        if name == "segment" and (value[0] != "string_literal" or len(args[1]) != 1 or args[2] is not False):
+            continue
         if value[0] == "symbol_literal" and value[1][0] == "symbol" and value[1][1][0] == "@ident":
             segment = value[1][1][1]
         elif (value[0] == "string_literal" and len(value[1]) == 2
@@ -59,7 +83,7 @@ def methods(statements, prefix=""):
         if not re.fullmatch(r"[a-zA-Z0-9_:/.-]+", segment) or "//" in segment or ".." in segment:
             continue
         full = (prefix + "/" + segment.strip("/")).rstrip("/") or "/"
-        if name in ("resource", "resources", "namespace"):
+        if name in ("resource", "resources", "namespace", "segment"):
             yield from methods(node[2][2][1], full)
         elif name in VERBS and value[0] == "string_literal":
             yield ident[2][0], name.upper() + " " + full
