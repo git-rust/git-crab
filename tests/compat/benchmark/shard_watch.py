@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import signal
+import stat
 import sys
 import tempfile
 import time
@@ -23,6 +24,29 @@ def publish(out, name, record):
         os.link(tmp.name, out / name)
 
 
+def ticket(trusted, index, wave):
+    return dict(schedule_sha256=trusted, wave=index, jobs=wave)
+
+
+def barrier(folder, issued, accepted, checked):
+    """Recheck the files behind the completed waves before dispatching more work."""
+    out = folder.parent
+    ledger.require(not out.is_symlink() and not folder.is_symlink(), "indirect spool")
+    ledger.require({p.name for p in out.glob("wave-*.json")} == issued.keys(), "changed ticket set")
+    ledger.require({p.name for p in folder.iterdir()} == accepted.keys(), "changed delivery set")
+    for directory, pins in ((out, issued), (folder, accepted)):
+        for name, expected in pins.items():
+            path = directory / name
+            info = path.lstat()
+            ledger.require(stat.S_ISREG(info.st_mode), "indirect wave file")
+            # Avoid rereading all prior batches at every barrier. Final sealing
+            # still rereads every byte independently of these filesystem hints.
+            stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            if checked.get(path) != stamp:
+                ledger.require(ledger.digest(ledger.read_file(directory, name)) == expected, "changed wave file")
+                checked[path] = stamp
+
+
 def receive(folder, plan, wave, status, end):
     jobs = {publication.alias(job["case_id"]) + ".json": job for job in wave}
     status["pending"] = sorted(path[:-5] for path in jobs)
@@ -34,7 +58,7 @@ def receive(folder, plan, wave, status, end):
         raise TimeoutError
     expires = {name: min(end, start + job["timeout_s"] * SECOND) for name, job in jobs.items()}
     publish(folder.parent, f"wave-{status['wave']}.json",
-            dict(schedule_sha256=status["schedule_sha256"], wave=status["wave"], jobs=wave))
+            ticket(status["schedule_sha256"], status["wave"], wave))
     while jobs:
         ledger.require(folder.is_dir() and not folder.is_symlink(), "changed incoming directory")
         names = {path.name for path in folder.iterdir()}
@@ -72,7 +96,7 @@ def schedule(out, run, scope, profile, bindings, parallel, trusted):
 
 def tickets(out, plan, trusted):
     for i, wave in enumerate(plan["waves"], 1):
-        expected = dict(schedule_sha256=trusted, wave=i, jobs=wave)
+        expected = ticket(trusted, i, wave)
         ledger.require(ledger.read_file(out, f"wave-{i}.json") == ledger.encode(expected), "changed wave ticket")
 
 
@@ -137,10 +161,15 @@ def collect(out, run, scope, profile, bindings, *, parallel, trusted):
                   release=False, behavioral_passes=0)
     try:
         folder.mkdir(mode=0o700)
+        issued, checked = {}, {}
         end = now() + plan["deadline_s"] * SECOND
         for index, wave in enumerate(plan["waves"], 1):
             status["wave"] = index
             receive(folder, plan, wave, status, end)
+            issued[f"wave-{index}.json"] = ledger.digest(ledger.encode(ticket(trusted, index, wave)))
+            barrier(folder, issued, status["deliveries"], checked)
+            if index < len(plan["waves"]) and now() >= end:
+                raise TimeoutError
         tickets(out, plan, trusted)
         missing, batches, hashes = deliveries(folder, plan, trusted)
         ledger.require(not missing and hashes == status["deliveries"], "changed delivery")
