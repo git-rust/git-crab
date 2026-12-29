@@ -160,6 +160,8 @@ compat.benchmark.test_registration	tests/compat/benchmark/test_registration.py	p
 compat.benchmark.test_shards	tests/compat/benchmark/test_shards.py	pr	15	benchmark-shards	fixture	python	-	-
 compat.benchmark.shard_focus	tests/compat/benchmark/shard_focus.py	manual	1	benchmark-shards	files	git,python	compat.benchmark.shards	--help
 compat.benchmark.test_shard_focus	tests/compat/benchmark/test_shard_focus.py	pr	9	benchmark-shards	fixture	git,python	-	-
+compat.benchmark.shard_watch	tests/compat/benchmark/shard_watch.py	manual	1	benchmark-shards	files	python	compat.benchmark.shards	--help
+compat.benchmark.test_shard_watch	tests/compat/benchmark/test_shard_watch.py	pr	12	benchmark-shards	fixture	python	-	-
 compat.benchmark.releases_contracts	tests/compat/benchmark/releases_contracts.py	helper	0	benchmark-releases	fixture	python	compat.benchmark.test_releases	-
 compat.benchmark.releases_local	tests/compat/benchmark/releases_local.py	manual	1	benchmark-releases	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_releases	tests/compat/benchmark/test_releases.py	pr	14	benchmark-releases	fixture	python	-	-

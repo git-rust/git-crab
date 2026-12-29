@@ -87,3 +87,44 @@ Keep the private output and its printed digest. Verify with the original
 inputs before dispatch. Review the selected waves and explicit omissions.
 The command starts no workers and issues no passes. Never substitute the
 focused digest for the full schedule when collecting release evidence.
+
+## Collect private deliveries in waves
+
+On a private local filesystem with hard links, use the inputs of a
+pinned **full** schedule. Start the collector before allowing the
+trusted worker controller to submit any results.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+python3 -B "$b/shard_watch.py" --run "$RUN" --scope "$SCOPE" \
+  --profile "$PROFILE" --bindings "$BINDINGS" --parallel 3 \
+  --schedule-sha256 "$FULL_SHA256" --out "$NEW_PRIVATE_DIR"
+python3 -B scripts/compat.py run compat.benchmark.test_shard_watch --timeout 90
+```
+
+The collector creates the directory once. Each atomic `wave-N.json`
+starts at N=1 and names the schedule digest and current jobs. Validate
+that digest and wave against the controller's own plan. For each job
+write the step 3 envelope to a temporary file **outside** `incoming/`.
+Publish it once into `incoming/` under `publication.alias(case_id) + ".json"`
+with a hard link. Leave previous deliveries in place. Use a new run ID,
+schedule digest and directory for every attempt.
+
+The monotonic deadline starts before each ticket appears. Delivery and
+slot validation must finish before the individual job limit and the
+total schedule limit. Submit all legs, both sides and every attempt
+even when blocked. A missing or invalid delivery stops later waves.
+The collector rechecks all input bytes and seals a private ledger after
+the last wave. Final reconciliation and ledger writing follow the
+delivery deadline. Save the printed receipt independently and verify
+the ledger before comparison.
+
+Exit 0 means collection finished, including when every observation is
+blocked. Exit 2 indicates invalid inputs, timeout or a failed check.
+SIGINT and SIGTERM request exit 130. Inspect `status.json` for the last
+wave, pending aliases and accepted file hashes. Retain partial attempts.
+The controller must cancel its own workers on failure or interruption.
+This command has no service credentials and launches no workers. It
+cannot attest execution order on remote machines, authorize a release
+or provide matched capacity. It refuses capacity jobs.
