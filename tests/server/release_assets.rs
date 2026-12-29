@@ -116,6 +116,51 @@ fn original_release_mutations_preserve_authorization_and_writes() {
         json!(["Access Denied"])
     );
     assert!(protected.get("errors").is_none());
+    let delete_protected = |actor: &str| {
+        mutation(
+            Some(actor),
+            "deleteRelease",
+            DELETE,
+            "protected/one",
+            json!({"clientMutationId":"protected-delete"}),
+        )
+    };
+    assert_eq!(
+        delete_protected(&writer)["data"]["releaseDelete"]["errors"],
+        json!(["Access Denied"])
+    );
+    let deleted = delete_protected(&owner);
+    assert!(deleted["data"]["releaseDelete"]["release"]["id"].is_string());
+    assert_eq!(deleted["data"]["releaseDelete"]["errors"], json!([]));
+    assert_eq!(
+        request(
+            &base,
+            &format!("/api/v4{scope}/repository/tags/protected%2Fone"),
+            &["--header", &writer],
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        delete_protected(&writer),
+        json!({"data":{"releaseDelete":{"release":null,"errors":["Release does not exist"],
+            "clientMutationId":"protected-delete"}}})
+    );
+    for denied in [&reader, &outsider] {
+        assert_eq!(
+            delete_protected(denied)["errors"][0]["path"],
+            json!(["releaseDelete"])
+        );
+    }
+    assert_eq!(
+        request(
+            &base,
+            &format!("/api/v4{scope}/releases/protected%2Fone"),
+            &["--header", &writer, "-X", "DELETE"],
+        )
+        .0,
+        403
+    );
     for (key, expected) in [
         (
             "releasedAt",

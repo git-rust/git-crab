@@ -1,6 +1,6 @@
 use super::{ApiRequest, DENIED, Project, Time, graphql_error, releases::Release};
 use crate::v4::releases::{
-    Changes, PublishedRelease, WriteFailure, edit_for_graphql, remove_release,
+    Changes, DeleteApi, PublishedRelease, WriteFailure, edit_for_graphql, remove_release,
 };
 use async_graphql::{Context, Error, ID, InputObject, MaybeUndefined, Result, SimpleObject};
 
@@ -119,7 +119,14 @@ pub(super) async fn delete(
     input: ReleaseDeleteInput,
 ) -> Result<ReleaseDeletePayload> {
     let req = ctx.data::<ApiRequest>()?;
-    let result = remove_release(&req.app, &req.headers, &input.project_path, &input.tag_name).await;
+    let result = remove_release(
+        &req.app,
+        &req.headers,
+        &input.project_path,
+        &input.tag_name,
+        DeleteApi::Graphql,
+    )
+    .await;
     let (release, errors) = mutation_result(req, result)?;
     Ok(ReleaseDeletePayload {
         release,

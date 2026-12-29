@@ -596,15 +596,23 @@ impl Writer {
             .can_create(tag.as_bytes(), level.level()))
     }
 
-    async fn check(&self, db: &mut PgConnection, tag: &str) -> Result<(), WriteFailure> {
+    async fn check_project(&self, db: &mut PgConnection) -> Result<Permission, WriteFailure> {
         let permission = self.lock_write(db).await.map_err(WriteFailure::Access)?;
         if !permits(level(&mut *db, self.repo.id).await?, true) {
             return Err(WriteFailure::Access(issues::forbidden()));
         }
+        Ok(permission)
+    }
+
+    fn check_tag(&self, tag: &str, permission: Permission) -> Result<(), WriteFailure> {
         if !self.allows_tag(tag, permission)? {
             return Err(WriteFailure::ProtectedTag);
         }
         Ok(())
+    }
+
+    async fn check(&self, db: &mut PgConnection, tag: &str) -> Result<(), WriteFailure> {
+        self.check_tag(tag, self.check_project(db).await?)
     }
 }
 #[derive(Default, Deserialize)]
@@ -962,10 +970,15 @@ async fn remove(
     headers: HeaderMap,
     Path((id, tag)): Path<(String, String)>,
 ) -> WebResult<Json<Value>> {
-    let (_, row) = remove_release(&app, &headers, &id, &tag)
+    let (_, row) = remove_release(&app, &headers, &id, &tag, DeleteApi::Rest)
         .await
         .map_err(WriteFailure::http)?;
     Ok(Json(row.data))
+}
+
+pub(super) enum DeleteApi {
+    Rest,
+    Graphql,
 }
 
 pub(super) async fn remove_release(
@@ -973,13 +986,26 @@ pub(super) async fn remove_release(
     headers: &HeaderMap,
     id: &str,
     tag: &str,
+    api: DeleteApi,
 ) -> Result<(Project, PublishedRelease), WriteFailure> {
     let writer = Writer::load(app, headers, id)
         .await
         .map_err(WriteFailure::Access)?;
     let mut tx = app.db.begin().await.map_err(internal)?;
-    writer.check(&mut tx, tag).await?;
-    let release = lock_release(&mut tx, writer.repo.id, tag).await?;
+    let permission = writer.check_project(&mut tx).await?;
+    // GraphQL reports a missing release even when its tag remains protected.
+    // REST checks the tag first and keeps returning 403 in that case.
+    let release = match api {
+        DeleteApi::Graphql => {
+            let release = lock_release(&mut tx, writer.repo.id, tag).await?;
+            writer.check_tag(tag, permission)?;
+            release
+        }
+        DeleteApi::Rest => {
+            writer.check_tag(tag, permission)?;
+            lock_release(&mut tx, writer.repo.id, tag).await?
+        }
+    };
     sqlx::query("INSERT INTO release_pin_journal(release_id,project_id) VALUES($1,$2)")
         .bind(release.id)
         .bind(writer.repo.id)
