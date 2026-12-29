@@ -382,6 +382,8 @@ compat.db_swap.exchange	tests/compat/db_swap/exchange.py	helper	0	database-excha
 compat.db_swap.git_ops	tests/compat/db_swap/git_ops.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.benchmark.fixtures	tests/compat/benchmark/fixtures.py	manual	1	database-exchange	files	python	-	--seed 35
 compat.benchmark.fixtures_local	tests/compat/benchmark/fixtures_local.py	manual	1	database-exchange	temp	local,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --profile small --seed 35
+compat.benchmark.fixtures_group_share	tests/compat/benchmark/fixtures_group_share.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_fixtures_group_share	-
+compat.benchmark.test_fixtures_group_share	tests/compat/benchmark/test_fixtures_group_share.py	pr	11	database-exchange	fixture	python	-	-
 compat.benchmark.fixtures_share	tests/compat/benchmark/fixtures_share.py	helper	0	database-exchange	fixture	python	compat.benchmark.fixtures_local	-
 compat.benchmark.fixtures_expiry	tests/compat/benchmark/fixtures_expiry.py	helper	0	database-exchange	fixture	python	compat.benchmark.fixtures_local	-
 compat.benchmark.fixtures_bot	tests/compat/benchmark/fixtures_bot.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_fixtures_bot	-
