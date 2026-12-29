@@ -211,6 +211,9 @@ prepare() {
     restore_callouts forge target_db "$source/callouts"
     bash tools/e8/forward-registry.sh import > "$work/distribution.json"
     bash tools/e8/forward-ci.sh import > "$work/history.json"
+    source tools/e8/forward-fetches.sh
+    replay_ce_fetches true
+    replay_ce_fetches false
     sha256sum < "$dir/direct/ce.sql" | cut -d' ' -f1 > "$work/source_sha256"
     cp "$manifest" "$work/manifest.json"
     cp "$dir/ce/lfs" "$work/lfs"

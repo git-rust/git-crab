@@ -185,6 +185,21 @@ verify_review_versions "$source/reviews" "$git_id" "$mr" "$iid" forge
 
 failure=ci
 bash tools/e8/forward-ci.sh verify > "$work/ci-proof.json"
+failure=fetches
+source tools/e8/forward-fetches.sh
+replay_ce_fetches false
+if [[ -s $work/ci/queues/fetches ]]; then
+    today=$(date -u +%F)
+    first=$(date -u -d "$today -29 days" +%F)
+    for name in git registry ui ci; do
+        project=$(jq -er --arg name "$name" '.projects[$name]' "$manifest")
+        api owner "projects/$project/statistics" 200
+        jq -se --slurpfile src "$work/ci/queues/fetches" --arg project "$project" --arg first "$first" \
+            -f tools/e8/fetch-window.jq "$work/response" >/dev/null
+        api outsider "projects/$project/statistics" 404
+    done
+    [[ $(date -u +%F) == "$today" ]]
+fi
 failure=registry
 bash tools/e8/forward-registry.sh verify > "$work/registry-proof.json"
 failure=proof

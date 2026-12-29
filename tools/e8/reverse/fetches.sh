@@ -24,10 +24,7 @@ if [[ $1 == verify ]]; then
     while read -r -u 3 uuid id path; do
         [[ $id =~ ^[1-9][0-9]*$ && -n $path ]]
         api owner GET "projects/$id/statistics" | jq -se --slurpfile src fetches.source \
-            --arg uuid "$uuid" --arg first "$first" '
-            ([$src[0].counts[] | select(.project_id==$uuid and .day >= $first)
-                | {date:.day,count:.fetches}] | sort_by(.date) | reverse) as $days |
-            length==1 and .[0].fetches=={days:$days,total:([$days[].count]|add//0)}' >/dev/null
+            --arg project "$uuid" --arg first "$first" -f "$base/../fetch-window.jq" >/dev/null
         code=$(curl -qsS --noproxy '*' --max-time 30 --header "@$FBASE/outsider.hdr" \
             -o /dev/null -w '%{http_code}' "$CE_REVERSE_URL/api/v4/projects/$id/statistics")
         [[ $code == 404 ]]
