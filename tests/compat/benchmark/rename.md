@@ -273,3 +273,53 @@ Expect exit 1. A missing read or another Wiki failure invalidates the
 control with exit 2. Compare unrelated differences and the unobserved
 transfer across both reports. This single-engine run does not exercise a
 browser or establish CE parity.
+
+## Fetch through the original URL after another project claims it
+
+Add `--reclaim-path` to retain one Git client across transfer, rename
+and two server restarts. Use the private inputs and client pins above
+and two fresh output files.
+
+```sh
+for fault in none wrong-retained-fetch; do
+  code=0
+  python3 -B tests/compat/benchmark/rename_local.py \
+    --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+    --binary-sha256 "$DIGEST" --source-sha "$SOURCE" \
+    --disconnect-transfer --event-pages --fork-issues --pending-ci \
+    --git-access --lfs --fork-wiki --reclaim-path --fault "$fault" \
+    --out "$OUT_DIR/$fault.json" || code=$?
+  printf '%s exit %s\n' "$fault" "$code"
+done
+python3 -B scripts/compat.py run compat.benchmark.test_rename_reclaim --timeout 120
+```
+
+The owner adds the original `qa-source/origin` URL as a remote before the
+transfer. Fetch `main` to a new local ref at each of the four existing
+checkpoints. Require the original tip and the bytes of `proof.txt`.
+A cached ref cannot satisfy the next fetch. The configured remote and
+local Git directory must survive every phase.
+
+After the first restart the owner creates another private project at
+`qa-source/origin` in the source group. Confirm a fresh project ID before
+pushing the same `proof.txt` under a different root commit. GitLab CE
+19.6.2 removes conflicting redirects on creation in
+`app/models/route.rb:27,73`. The client must now fetch the new project's
+tip through the same URL. Repeat on a third process with the same storage.
+
+At both of these checkpoints check the three paths as owner, original
+Reporter, destination Maintainer and outsider. Only the intermediate path
+still redirects for an authorized reader. For a denied request require a
+404 without a Location header. Compare both numeric project and file
+reads with the expected commits. The private fork must still refer to the
+transferred project. The 42 extra observations reuse the existing REST routes
+and grant no component votes.
+
+Expect exit 0 with `none` on a matching run and one intentionally unobserved
+transfer response. The control directs only the last fetch to the intermediate
+alias. Expect six successful fetches with equal file digests, exit 1,
+`reclaim_control_matched=true` and one W03 `commit` difference at
+`reclaimed.restart.reclaim.fetch`. Confirm that `restart_drift` lists only
+`reclaim.fetch`. An incomplete control exits 2. This tests the local Git
+and REST clients. It leaves paired CE execution, project route reuse by
+other owners and server failure during the transfer unverified.
