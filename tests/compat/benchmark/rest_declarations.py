@@ -4,7 +4,6 @@ import hashlib
 import os
 import re
 
-import ce_sources
 import inventory
 import ledger
 import rest
@@ -209,32 +208,33 @@ def nested_mounts(checkout, files, mounted):
 
 
 def collect(checkout, files, paths):
+    return declarations(checkout, files, ruby_sources.trees(checkout, {p: files[p] for p in paths}))
+
+
+def declarations(checkout, files, trees):
     mounted = mounts(rest.git_blob(checkout, ledger.CE, MOUNT))
     nested = nested_mounts(checkout, files, mounted)
     owners = defaultdict(set)
     result = []
-    for offset in range(0, len(paths), 16):
-        group = {p: files[p] for p in paths[offset:offset+16]}
-        entries = {p: row["ce_blob"] for p, row in group.items()}
-        trees = ruby_sources.parse(group, ce_sources.blobs(checkout, entries), ".rb")
-        for path, tree in trees.items():
-            declaration = qualified_class(tree)
-            if declaration is not None:
-                owners[declaration[0]].add(path)
-            if path in QUALIFIED:
-                result.extend(qualified_routes(checkout, path, entries[path], declaration, mounted))
+    for path, tree in trees:
+        blob = files[path]["ce_blob"]
+        declaration = qualified_class(tree)
+        if declaration is not None:
+            owners[declaration[0]].add(path)
+        if path in QUALIFIED:
+            result.extend(qualified_routes(checkout, path, blob, declaration, mounted))
+            continue
+        for owner, body in classes(tree[1], mounted):
+            owners[owner].add(path)
+            via = nested.get(owner)
+            if owner not in mounted and not via:
                 continue
-            for owner, body in classes(tree[1], mounted):
-                owners[owner].add(path)
-                via = nested.get(owner)
-                if owner not in mounted and not via:
-                    continue
-                lines = via["mounts"] if via else mounted[owner]
-                for line, route in methods(body, via["prefix"] if via else ""):
-                    item = dict(path=path, line=line, owner=owner, mounts=lines, ce_blob=entries[path], route=route)
-                    if via:
-                        item["entrypoint"] = via
-                    result.append(item)
+            lines = via["mounts"] if via else mounted[owner]
+            for line, route in methods(body, via["prefix"] if via else ""):
+                item = dict(path=path, line=line, owner=owner, mounts=lines, ce_blob=blob, route=route)
+                if via:
+                    item["entrypoint"] = via
+                result.append(item)
     ledger.require(all(len(owners[item["owner"]]) == 1 for item in result if "request_spec" in item),
                    "multiple files for qualified API owner")
     return result
@@ -275,16 +275,20 @@ def propose(sources, targets, declarations, reviewed):
     return patches, evidence, skipped
 
 
-def run(args):
-    kinds = ("ce_api_route", "ce_api", "rest")
-    lock, prior, reviews, reviewed, rows = ruby_sources.draft(args, kinds)
-    sources, files, targets = (rows[k] for k in kinds)
+def registration(checkout, lock, files, targets):
     capture = ledger.read_file(ledger.ROOT, rest.CAPTURE)
-    mount = rest.check_ce(args.ce_source)
+    mount = rest.check_ce(checkout)
     ledger.require(ledger.digest(capture) == lock["inputs"][rest.CAPTURE] == rest.CAPTURE_SHA
                    and files[MOUNT]["ce_blob"] == mount and all(t["ce_blob"] == mount for t in targets.values())
                    and set(targets) == {" ".join(pair) for pair in ledger.decode(capture)["routes"]},
                    "different REST registration")
+
+
+def run(args):
+    kinds = ("ce_api_route", "ce_api", "rest")
+    lock, prior, reviews, reviewed, rows = ruby_sources.draft(args, kinds)
+    sources, files, targets = (rows[k] for k in kinds)
+    registration(args.ce_source, lock, files, targets)
     paths = sorted({row["ce_source"].split("#")[0] for row in sources.values()})
     declarations = collect(args.ce_source, files, paths)
     patches, evidence, skipped = propose(sources, targets, declarations, reviewed)

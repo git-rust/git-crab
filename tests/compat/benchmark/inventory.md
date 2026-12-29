@@ -125,6 +125,44 @@ proposed `ce_api_route` IDs, with no additions, removals or exclusions.
 The profile must remain byte-identical. Exit 1 still indicates a blocked
 draft when unresolved rows remain.
 
+## Review a T02 file with one registered operation
+
+Run this separate pass after recompiling the reviewed declaration links.
+Point the input paths and receipts at that draft and choose a new output
+directory. Use the same trusted Ruby and CE checkout as above.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --e8 "$E8" --reviews "$REVIEWS" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/rest-file-links")
+python3 -B "$b/rest_file_links.py" write "${args[@]}"
+python3 -B "$b/rest_file_links.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_rest_file_links --timeout 90
+```
+
+Only six reviewed CE files are eligible. They define Avatar, Ci::Catalog,
+ClusterDiscovery, ProjectAvatar, ProjectStatistics and UserCounts.
+Each file contains one direct API class with one handler. Its description,
+parameters, access checks and route settings belong to that handler. Keep
+files with helpers, mixins, other declarations or unknown macros open.
+For example, GroupAvatar imports a helper and ProjectEvents includes shared
+pagination and access controls.
+
+The pass checks the source blob and parses all Ruby files under `lib/api`
+to detect class reopenings and duplicate registrations, including files
+without a lexical route. Require one direct v4 mount and replay the
+declaration against the exact captured verb and path. Check its prior
+`ce_api_route` review, domain and unique target. A separately pinned request
+spec must name the same owner and template. Inspect `declaration_id`,
+`mounts` and `request_spec` in each entry of `source-links.jsonl`.
+
+Recompile the proposed reviews against the input scope. Only the proposed
+`ce_api` file IDs should be remapped. The previous declaration, required
+REST target, all six legs and profile stay unchanged. These file links
+record provenance. No requests or RSpec examples run in this pass.
+
 ## Route CE source declarations
 
 Declarations inherit the driver of their source file. REST API and controller methods use T02.
