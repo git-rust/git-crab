@@ -79,15 +79,24 @@ def exercise(target, base, credentials, ssh, work, samples, memory):
 def rust_run(target, root, env, fixtures, samples, admin=None, credentials=None, *, expiry=None, native_cluster=None):
     target["started"] = False
     try:
+        if admin is not None:
+            repos = root / "repos"
+            repos.mkdir(mode=0o700)
+            created = repos.lstat()
         with smoke.application(root, env, with_process=True) as (base, proc):
             target["started"] = True
-            ssh = int((root/"app.log").read_text().split("SSH listening on 127.0.0.1:")[1].split()[0])
+            startup = (root/"app.log").read_text()
+            ssh = int(startup.split("SSH listening on 127.0.0.1:")[1].split()[0])
             if admin is not None:
+                runtime_probe.repository_host_key(repos, created, env, ssh, startup)
                 target["runtime"] = runtime_probe.native(env, ssh, base, expected=native_cluster)
                 target["runtime"]["workers"] = runtime_probe.workers(base, "rust", admin)
                 credentials = client.token_set(base, admin, expiry=expiry)
             exercise(target, base, credentials, ssh, fixtures, samples,
                      lambda: pss(Path(f"/proc/{proc.pid}/smaps_rollup").read_bytes()))
+            if admin is not None:
+                target["runtime"]["repository_host_key_sha256"] = runtime_probe.repository_host_key(
+                    repos, created, env, ssh, startup)
     finally:
         for name in ("app.log", "pg.log"):
             if (root/name).is_file():

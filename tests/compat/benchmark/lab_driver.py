@@ -434,6 +434,10 @@ def review(args, scratch, raw, saved, markdown_sha256, clients):
             if cluster in clusters:
                 raise ValueError("shared origin database")
             clusters.add(cluster)
+            if origin == "rust":
+                key = run["runtime"]["repository_host_key_sha256"]
+                ledger.hexadecimal(key)
+                ledger.require(key != "0"*64, "invalid native repository host key")
             if origin == "rust" and run["runtime"]["postgres"]["server_version_num"] != postgres_version(clients):
                 raise ValueError("unexpected native PostgreSQL version")
             if origin == "rust" and run["runtime"]["postgres"]["sqlx_sha256"] != sqlx_digest(args.candidate):

@@ -13,6 +13,7 @@ satisfy this check. Preserve them separately.
 
 ```sh
 python3 -B scripts/compat.py run compat.benchmark.test_lab_driver --timeout 90
+python3 -B scripts/compat.py run compat.db_swap.test_bench --timeout 90
 python3 -B scripts/compat.py run compat.db_swap.test_runtime_probe --timeout 90
 python3 -B scripts/compat.py run compat.benchmark.test_lab_isolation --timeout 90
 python3 -B scripts/compat.py run compat.benchmark.test_lab_interruption --timeout 90
@@ -22,6 +23,8 @@ The simulated runs exercise the supervisor, journal and report writers with
 a Docker double. The second keeps a failed B startup alongside a started C.
 The third interrupts allocation before readiness. Reusing the first ID in
 the third journal and creator file fails verification even with a new hash.
+The native controls cover a preexisting repository directory, an unrelated
+SSH host key, a linked key and directory replacement during the workload.
 
 The interruption tests start private Python processes for the supervisor
 and workload. They send SIGINT and SIGTERM to the supervisor after the
@@ -77,7 +80,12 @@ client versions and source pins across all three preflights. Only available
 memory and free scratch and Docker space can vary, each above or at its minimum.
 Both completed runs must report four distinct PostgreSQL system identifier
 digests across the two pairs. The interrupted run stops before readiness.
-Older captures without database digests cannot establish this property.
+The two completed runs must also have distinct native repository host key
+digests. Reusing the first host key with a fresh database and container ID
+fails verification even after recalculating the receipt. Older captures
+without either identity require new runs. The checked host key digests
+are excluded from `runtime_sha256`. Distinct keys cannot establish physical
+separation of the underlying storage.
 
 The `runtime_sha256` comparison excludes the checked cluster identifiers.
 For GitCrab workers, it compares the queue names and enabled flags after
