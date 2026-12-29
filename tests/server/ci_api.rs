@@ -1449,7 +1449,7 @@ fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
                     "query": "query($path: ID!, $iid: ID!) {
                         project(fullPath: $path) {
                             pipeline(iid: $iid) {
-                                source status yamlErrors yamlErrorMessages
+                                source status failureReason yamlErrors yamlErrorMessages
                                 errorMessages { nodes { content } }
                             }
                         }
@@ -1463,6 +1463,7 @@ fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
                     graph["data"]["project"]["pipeline"],
                     json!({
                         "source":source, "status":"FAILED",
+                        "failureReason":"The pipeline failed due to an error on the CI/CD configuration file.",
                         "yamlErrors":false, "yamlErrorMessages":null,
                         "errorMessages":{"nodes":[{"content":detail["config_error"]}]}
                     })
