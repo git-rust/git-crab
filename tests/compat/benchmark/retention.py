@@ -115,6 +115,25 @@ def process(args):
     return result
 
 
+STORE_ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError,
+                OverflowError, zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError)
+
+
+def parse_store(cli, argv, *, sharded=False):
+    store = {"metadata": Path, "archive": Path, "archive-sha256": str, "artifact-id": int,
+             "workflow-run-id": int, "repository-id": int, "artifact-name": str}
+    if sharded:
+        store.update({"store-issued-at": int, "store-expires-at": int})
+    for name, kind in store.items():
+        cli.add_argument("--" + name, type=kind)
+    args = cli.parse_args(argv)
+    for name in store:
+        present = getattr(args, name.replace("-", "_")) is not None
+        if present != (args.mode == "verify-store"):
+            cli.error("--" + name + " is required only with verify-store")
+    return args
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("mode", choices=("issue", "verify", "verify-store"))
@@ -125,21 +144,12 @@ def main(argv=None):
     cli.add_argument("--issued-at", type=int, required=True)
     cli.add_argument("--expires-at", type=int, required=True)
     cli.add_argument("--manifest-sha256")
-    store = {"metadata": Path, "archive": Path, "archive-sha256": str, "artifact-id": int,
-             "workflow-run-id": int, "repository-id": int, "artifact-name": str}
-    for name, kind in store.items():
-        cli.add_argument("--" + name, type=kind)
-    args = cli.parse_args(argv)
-    for name in store:
-        present = getattr(args, name.replace("-", "_")) is not None
-        if present != (args.mode == "verify-store"):
-            cli.error("--" + name + " is required only with verify-store")
+    args = parse_store(cli, argv)
     if (args.mode != "issue") != (args.manifest_sha256 is not None):
         cli.error("--manifest-sha256 is required only for verification")
     try:
         result = process(args)
-    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError,
-            OverflowError, zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError):
+    except STORE_ERRORS:
         print(json.dumps(dict(current=False, release=False)))
         return 2
     print(json.dumps(result, sort_keys=True))

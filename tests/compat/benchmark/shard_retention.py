@@ -72,7 +72,8 @@ def retain(args, root, run, scope, profile, rules, batches, hashes):
         original = ledger.decode(raw)
         receipt, manifest_sha = original["ledger_sha256"], original["manifest_sha256"]
     result = retention.process(SimpleNamespace(
-        mode=args.mode, report=report, ledger=directory, receipt=receipt, scope=args.scope, rules=args.rules,
+        mode="issue" if args.mode == "issue" else "verify", report=report, ledger=directory,
+        receipt=receipt, scope=args.scope, rules=args.rules,
         run_sha256=shards.digest(run), lock=args.lock, issued_at=args.issued_at, expires_at=args.expires_at,
         manifest=root / "retention.json", manifest_sha256=manifest_sha,
     ))
@@ -92,13 +93,29 @@ def retain(args, root, run, scope, profile, rules, batches, hashes):
     ledger.require(ledger.digest(manifest) == result["manifest_sha256"]
                    and ledger.digest(summary) == ledger.decode(manifest)["members"]["summary.json"]["sha256"],
                    "changed retained summary")
+    if args.mode == "verify-store":
+        store = SimpleNamespace(**vars(args))
+        store.ledger = directory
+        store.run_sha256 = shards.digest(run)
+        store.issued_at, store.expires_at = args.store_issued_at, args.store_expires_at
+        retention.check_store(store, ledger.decode(manifest)["members"])
+        result.update(store_issued_at=store.issued_at, store_expires_at=store.expires_at,
+                      archive_sha256=args.archive_sha256)
     return dict(result, index_sha256=ledger.digest(index), ledger_sha256=receipt, shards=len(hashes),
-                compatible=ledger.decode(summary)["decisions"]["compatibility"], store_verified=False)
+                compatible=ledger.decode(summary)["decisions"]["compatibility"], store_verified=args.mode == "verify-store")
+
+
+def check_window(args, current):
+    retention.window(args.issued_at, args.expires_at, current)
+    if args.mode == "verify-store":
+        retention.window(args.store_issued_at, args.store_expires_at, current)
+        ledger.require(args.issued_at <= args.store_issued_at and args.store_expires_at <= args.expires_at,
+                       "artifact lifetime exceeds policy")
 
 
 def process(args):
     started = retention.now()
-    retention.window(args.issued_at, args.expires_at, started)
+    check_window(args, started)
     out = args.out
     ledger.require(not out.is_symlink() and not out.resolve().is_relative_to(ledger.ROOT)
                    and not out.resolve().is_relative_to(args.incoming.resolve())
@@ -122,11 +139,11 @@ def process(args):
     def checked(root):
         result = retain(args, root, run, scope, profile, rules, batches, hashes)
         completed = retention.now()
-        retention.window(args.issued_at, args.expires_at, completed)
+        check_window(args, completed)
         ledger.require(completed >= started, "clock moved backwards")
         return result
 
-    if args.mode == "verify":
+    if args.mode in ("verify", "verify-store"):
         return checked(out)
     ledger.require(not out.exists(), "use a fresh directory")
     with tempfile.TemporaryDirectory(dir=out.parent) as stage:
@@ -140,7 +157,7 @@ def process(args):
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    cli.add_argument("mode", choices=("issue", "verify"))
+    cli.add_argument("mode", choices=("issue", "verify", "verify-store"))
     for field in ("run", "scope", "profile", "rules", "bindings", "incoming", "out"):
         cli.add_argument("--" + field, type=Path, required=True)
     for field in ("parallel", "issued-at", "expires-at"):
@@ -148,12 +165,12 @@ def main(argv=None):
     cli.add_argument("--schedule-sha256", required=True)
     cli.add_argument("--lock", required=True)
     cli.add_argument("--index-sha256")
-    args = cli.parse_args(argv)
-    if (args.mode == "verify") != (args.index_sha256 is not None):
+    args = retention.parse_store(cli, argv, sharded=True)
+    if (args.mode != "issue") != (args.index_sha256 is not None):
         cli.error("--index-sha256 is required only for verification")
     try:
         result = process(args)
-    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, OverflowError):
+    except retention.STORE_ERRORS:
         print(ledger.encode(dict(current=False, release=False, store_verified=False)).decode().strip())
         return 2
     print(ledger.encode(result).decode().strip())

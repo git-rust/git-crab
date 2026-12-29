@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 from copy import deepcopy
+from pathlib import Path
 import io
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import retention
 import shard_retention as tool
 import shards
 import test_publication
+import test_retention
 
 
 class ShardRetention(unittest.TestCase):
@@ -49,11 +51,14 @@ class ShardRetention(unittest.TestCase):
                     out=root / "retained", parallel=3, schedule_sha256=shards.digest(plan),
                     lock=args["--lock"], issued_at=1000, expires_at=2000)
 
-    def execute(self, args, expected=0, *, receipt=None, now=1000):
+    def execute(self, args, expected=0, *, receipt=None, now=1000, stored=False):
         argv = ["issue"] if receipt is None else ["verify", "--index-sha256", receipt]
+        if "metadata" in args:
+            argv[0] = "verify-store"
         for key, value in args.items():
             argv.extend(["--" + key.replace("_", "-"), str(value)])
-        with patch.object(retention, "now", return_value=now), redirect_stdout(io.StringIO()) as out:
+        timing = dict(side_effect=now) if isinstance(now, list) else dict(return_value=now)
+        with patch.object(retention, "now", **timing), redirect_stdout(io.StringIO()) as out:
             code = tool.main(argv)
         self.assertEqual(code, expected, out.getvalue())
         text = out.getvalue().encode()
@@ -61,8 +66,83 @@ class ShardRetention(unittest.TestCase):
             self.assertNotIn(raw, text)
         result = ledger.decode(text)
         self.assertIs(result["release"], False)
-        self.assertIs(result["store_verified"], False)
+        self.assertIs(result["store_verified"], stored)
         return result
+
+    def store(self, args):
+        public = test_retention.Retention().artifact({
+            "--ledger": args["out"] / "ledger", "--report": args["out"] / "report"})
+        options = {key[2:].replace("-", "_"): v for key, v in public.items() if key not in ("--ledger", "--report")}
+        # Copy the operator inputs outside the private bundle.
+        for name in ("metadata", "archive"):
+            path = Path(options[name])
+            options[name] = path.rename(args["out"].parent / path.name)
+        return dict(args, **options, store_issued_at=1000, store_expires_at=2000)
+
+    def test_store_round_trip_retains_independent_windows_and_negative_comparison(self):
+        for status, code in (("match", 0), ("difference", 1), ("blocked", 1)):
+            with self.subTest(status=status):
+                args = dict(self.prepare(["match", status]), issued_at=850, expires_at=2500)
+                receipt = self.execute(args, code)["index_sha256"]
+                store = self.store(args)
+                result = self.execute(store, code, receipt=receipt, stored=True, now=1999)
+                self.assertEqual(result["expires_at"], 2500)
+                self.assertEqual(result["store_expires_at"], 2000)
+                self.assertEqual(result["archive_sha256"], store["archive_sha256"])
+                self.assertIs(result["compatible"], code == 0)
+                self.assertEqual(self.execute(args, code, receipt=receipt)["index_sha256"], receipt)
+
+    def test_no_store_receipt_after_local_or_remote_expiry(self):
+        args = dict(self.prepare(), issued_at=900, expires_at=2500)
+        receipt = self.execute(args)["index_sha256"]
+        store = self.store(args)
+        for now in (999, 2000, 2500, [1999, 1999, 1999, 2000], [1500, 1500, 1500, 1499]):
+            with self.subTest(now=now):
+                self.execute(store, 2, receipt=receipt, now=now)
+
+    def test_actual_window_must_fit_the_predeclared_policy(self):
+        for issued, expires in ((1100, 2100), (900, 1999)):
+            args = dict(self.prepare(), issued_at=issued, expires_at=expires)
+            receipt = self.execute(args, now=1500)["index_sha256"]
+            self.execute(self.store(args), 2, receipt=receipt, now=1500)
+
+    def test_store_cannot_replace_missing_or_mixed_shard(self):
+        args = self.prepare()
+        receipt = self.execute(args)["index_sha256"]
+        store = self.store(args)
+        path = next(args["incoming"].iterdir())
+        changed = ingest.read(path)
+        changed["batch"]["run_sha256"] = "a"*64
+        path.write_bytes(ledger.encode(changed))
+        self.execute(store, 2, receipt=receipt)
+        path.unlink()
+        missing = self.execute(store, 1, receipt=receipt)
+        self.assertFalse(missing["current"])
+        self.assertEqual(missing["missing"][0]["case"], path.stem)
+
+    def test_changed_archive_and_store_identity_do_not_receive_credit(self):
+        args = self.prepare()
+        receipt = self.execute(args)["index_sha256"]
+        store = self.store(args)
+        for key, value in (("artifact_id", 1), ("workflow_run_id", 1), ("archive_sha256", "f"*64),
+                           ("store_issued_at", 1001), ("store_expires_at", 1999)):
+            with self.subTest(key=key):
+                self.execute(dict(store, **{key: value}), 2, receipt=receipt, now=1500)
+        store["archive"].write_bytes(b"invalid archive")
+        record = ingest.read(store["metadata"])
+        store["archive_sha256"] = ledger.digest(store["archive"].read_bytes())
+        record.update(size_in_bytes=store["archive"].stat().st_size, digest="sha256:" + store["archive_sha256"])
+        store["metadata"].write_bytes(ledger.encode(record))
+        self.execute(store, 2, receipt=receipt)
+
+    def test_prior_passing_archive_cannot_replace_a_current_difference(self):
+        previous = self.prepare(attempt="run-1")
+        self.execute(previous)
+        old = self.store(previous)
+        args = self.prepare(["match", "difference"], attempt="run-2")
+        current = self.execute(args, 1)
+        stale = {key: value for key, value in old.items() if key not in previous}
+        self.execute(dict(args, **stale), 2, receipt=current["index_sha256"])
 
     def test_round_trip_links_every_delivery_to_ledger_and_public_directory(self):
         args = self.prepare()

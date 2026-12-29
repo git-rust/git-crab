@@ -103,8 +103,38 @@ python3 -B scripts/compat.py run compat.benchmark.test_shard_retention --timeout
 * Exit 2 rejects expired, stale, malformed, mixed, renamed or altered
   evidence. The command never overwrites an existing destination.
   Local checks cannot prove worker identity, remote availability,
-  deletion at expiry or protected execution. Both `store_verified` and
-  `release` stay false.
+  deletion at expiry or protected execution. In `issue` and `verify`,
+  both `store_verified` and `release` stay false.
+
+### Check a retained shard report after upload
+
+Keep the original schedule, delivery directory, policy window and trusted
+index. Use only the flat sanitized files under `report/` for the artifact.
+Never publish the enclosing bundle. Obtain the workflow identity, archive,
+store metadata and independent pins as described below.
+
+The policy interval for a sharded run is fixed before issue. Supply the
+store's actual creation and expiry times separately after upload. Use UTC
+Unix seconds from the original store response. Do not calculate expiry by
+adding a rounded day count to creation. The stored interval must fit wholly
+within the policy interval. Both intervals must still be current when
+verification finishes.
+
+```bash
+python3 -B "$tool" verify-store "${common[@]}" --index-sha256 "$INDEX_SHA256" \
+  --repository-id "$REPOSITORY_ID" --workflow-run-id "$WORKFLOW_RUN_ID" \
+  --artifact-id "$ARTIFACT_ID" --artifact-name "$ARTIFACT_NAME" \
+  --metadata "$ARTIFACT_JSON" --archive "$ARTIFACT_ZIP" \
+  --archive-sha256 "$TRUSTED_ARCHIVE_SHA256" \
+  --store-issued-at "$CREATED_UTC" --store-expires-at "$EXPIRES_UTC"
+```
+
+The command reconstructs the local report and binds every shard before
+checking the store snapshot against the same manifest. A missing delivery
+leaves `store_verified=false`. A verified archive of a blocked or differing
+run retains that decision and exits 1. `expires_at` reports the policy limit.
+`store_expires_at` reports the actual artifact limit. Keep a fresh store
+snapshot for each check. No mode contacts GitHub or grants release approval.
 
 ## Check a GitHub Actions artifact
 
