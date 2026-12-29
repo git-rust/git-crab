@@ -699,6 +699,37 @@ on this isolated fixture. Check the array schema independently and retain
 the differences. Verify all responses, pagination and URL expectations
 on running CE before assigning compatibility credit.
 
+## Issue and merge request notes and reactions (W04 and W05)
+
+Use `--issuable-awards` with both `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_issuable_awards --timeout 90`
+for the offline controls. The 24 route keys cover 16 reaction operations
+on parents and notes, plus eight operations on notes. The existing issue
+note creation and detail bindings stay intact. The driver uses those
+operations to set up notes and verify writes independently.
+
+The two private projects each have issue 1 and merge request 1. Their
+global IDs differ from the target IIDs. The owner uses the numeric project
+ID and Reporter uses the encoded project path. Both users award the same
+emoji to each target. Check the user, target type and ID, timestamp order
+and null custom URL. Verify edited text and note visibility, a deleted
+reaction, missing fields, duplicate awards, second-project lookups and
+rejected writes. Check anonymous access separately because the notes API
+requires authentication before the project lookup. The pinned API helpers
+distinguish a hidden project from a missing record in the error body.
+
+The local schedule sends 182 requests and repeats its 96 final reads from
+a new process. Verify ascending and descending note pages, the last and
+empty pages, pagination links and totals. Check the pinned notes list
+schema and the entity fields separately. The owner and Reporter also
+read each surviving note by ID and verify both vote counts and the number
+of notes on each parent. These 12 supplementary GETs per phase contribute
+an `alternate` verdict on the relevant page. A changed author or an
+incorrect total must survive replay as a role-specific route gap even
+with HTTP 200. Only the local process compares response bytes across
+restart. The review package contains projections. All six paired legs
+remain blocked until both engines and the transfer cases run.
+
 ## Project snippet discussions and awards
 
 Use `--snippet-notes` for both the local driver and the tag binding
