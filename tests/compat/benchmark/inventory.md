@@ -65,6 +65,16 @@ all six legs. Unclassified owners, dynamic or ambiguous declarations
 and previously reviewed sources stay unchanged. These links establish source provenance only. The tool
 executes no requests and awards no compatibility credit.
 
+A literal Grape `segment` preserves all path parameters. For example, in
+`lib/api/boards.rb` and `lib/api/group_boards.rb`, the same
+`segment ':id/boards/:board_id'` belongs to different parent resources.
+The `route_param :id` block adds `/:id` before nested resources. Accept
+only a single parameter symbol, optionally followed by the literal
+Integer type and description form in `lib/api/organizations.rb`. Leave
+computed segments, extra arguments, unknown metadata or conflicting
+owners for review. Count collisions across ordinary and nested declarations
+before proposing links.
+
 F01 also records a verb that inherits its entire path from the surrounding
 resource, such as `get do` inside `resource :projects`. The file, declaration
 and occurrence distinguish repeated verbs. A single-line keyword form is
