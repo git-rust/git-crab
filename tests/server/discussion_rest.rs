@@ -2435,3 +2435,41 @@ fn missing_merge_request_discussion_fields_reject_writes_without_changes() {
         assert_eq!(changed["notes"][0]["resolved"], true);
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merged_description_links_readable_issues_only_in_prose() {
+    with_project(|owner, developer, project| {
+        owner.post(
+            &format!("{project}/members"),
+            json!({
+                "user_id":developer.get("/api/v4/user")["id"], "access_level":30,
+            }),
+        );
+        let issues = format!("{project}/issues");
+        owner.post(&issues, json!({"title":"First"}));
+        let issue = owner.post(&issues, json!({"title":"Related work"}));
+        let source = "Related to #2, `#2`, and #404";
+        let path = merge_request(developer, project, source);
+        let merged = owner.put(&format!("{path}/merge"), json!({}));
+        assert_eq!(merged["state"], "merged");
+        for viewer in [owner, developer] {
+            assert_eq!(viewer.get(&path)["description"], source);
+            let page = viewer.expect("GET", "/owner/thread-fixture/-/merge_requests/1", None, 200);
+            let description = page
+                .split_once(r#"data-testid="description-content""#)
+                .expect("description")
+                .1
+                .split_once("<textarea")
+                .expect("task source")
+                .0;
+            let link = format!(
+                r#"href="{}">#2</a>"#,
+                issue["web_url"].as_str().expect("issue link")
+            );
+            assert!(description.contains(&link), "{description}");
+            assert_eq!(description.matches("gfm-issue").count(), 1);
+            assert!(description.contains("<code>#2</code>"));
+        }
+    });
+}
