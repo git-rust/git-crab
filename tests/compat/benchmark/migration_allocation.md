@@ -33,7 +33,8 @@ in memory. The original D06 command never starts the HTTP service.
 
 ## Required observations
 
-1. Run the existing 12 checkpoint interruptions, replay checks, changed
+1. Run the 12 checkpoint interruptions and their [verification and changed-input
+   checks](migration.md#verify-an-incomplete-migration), replay checks, changed
    manifest refusal and final verification before starting the API.
 2. Read the PostgreSQL account and object receipts. Match both users,
    issues in projects 42 and 43, their imported notes and the fork MR in

@@ -110,6 +110,52 @@ def deltas(pair):
     return result
 
 
+def pressure(resources, record):
+    """Keep simultaneous signals and distinguish shared counters from per-database evidence."""
+    events = []
+    for window in resources:
+        label, name = window["round"], window["window"]
+        offsets = record["rounds"][label][name]["first_ms"]
+        current = []
+        for signal, resource in (("cpu_throttled", "cpu"), ("memory_high", "memory"),
+                                 ("io_full_us", "io"), ("oom", "memory"), ("oom_kill", "memory")):
+            value = window["cgroup"][signal]
+            if value:
+                current.append(dict(scope="shared", resource=resource, signal=signal, value=value,
+                                    offset_ms=offsets.get(signal)))
+        for side in capacity.SIDES:
+            database = window[side]["database"]
+            if database["peak_active"] == database["max_connections"]:
+                current.append(dict(scope=side, resource="database_connections", signal="db_full",
+                                    value=database["peak_active"], max_connections=database["max_connections"],
+                                    includes_observer=window["database_includes_observer"],
+                                    offset_ms=offsets[f"{side}.db_full"]))
+            if database["deadlocks"]:
+                current.append(dict(scope=side, resource="database_locks", signal="deadlocks",
+                                    value=database["deadlocks"], offset_ms=None))
+        current.sort(key=lambda r: (r["offset_ms"] is None, r["offset_ms"], r["scope"], r["signal"]))
+        events.extend(dict(event, round=label, window=name) for event in current)
+    return events
+
+
+def analysis(report, record, checked, rounds):
+    checkpoint = report["exchange"]["checkpoint"]
+    recovery = dict(checked["recovery"], dump_and_direct_ms=checkpoint["dump_and_direct_ms"],
+                    conversion_ms=checkpoint["conversion_ms"],
+                    conversion_and_restart_ms=report["exchange"]["resume"]["conversion_and_restart_ms"])
+    # Only the four sequential phases in E8's check_checkpoint can be added.
+    recovery["transfer_lower_bound_ms"] = sum(recovery[key] for key in (
+        "freeze_and_storage_ms", "dump_and_direct_ms", "conversion_ms", "conversion_and_restart_ms"))
+    writes = recovery["fence_to_writes_ms"]
+    target = recovery["target_ms"]
+    recovery["reads_to_writes_ms"] = writes - recovery["fence_to_reads_ms"]
+    recovery["target_margin_ms"] = None if target is None else target - writes
+    overlap = {label: {side: {op: data["minimum_overlap"] for op, data in values.items()}
+                       for side, values in row["load"].items()} for label, row in rounds.items()}
+    return dict(limiting_resource=None, limits=checked["limits"], pressure=pressure(checked["resources"], record),
+                api_minimum_overlap=overlap, recovery=recovery)
+
+
 def review(source, report, record, *, mode, source_sha):
     ledger.require(mode in ("converted", "direct"), "unknown transfer")
     for key in ("run_id", "environment", "exchange", "error"):
@@ -124,7 +170,7 @@ def review(source, report, record, *, mode, source_sha):
     misses, rounds = set(checked["misses"]), {}
     if checked["first_saturation"] is not None:
         misses.add("saturation_observed")
-    if checked["status"] == "open":
+    if checked["recovery"]["target_ms"] is None:
         misses.add("missing_recovery_target")
     for label in "AB":
         observed = report["rounds"][label]
@@ -149,7 +195,8 @@ def review(source, report, record, *, mode, source_sha):
                 gitcrab_sha=env["forge"]["revision"], binary_sha256=env["forge"]["sha256"],
                 input_sha256=source_sha, transfer=mode, rounds=rounds, sparse=sparse,
                 misses=sorted(misses), e8_report_passed=report["passed"],
-                first_saturation=checked["first_saturation"], client_identity_verified=False,
+                first_saturation=checked["first_saturation"], analysis=analysis(report, record, checked, rounds),
+                client_identity_verified=False,
                 paired=False, behavioral_passes=0,
                 capacity_verified=False, performance_approved=False)
 

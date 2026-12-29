@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "fixture_sha384": "515f22ea7bd343f40ab4fc508d6c45c40884bb094aa7d83b79f0a943704f9ed64a29221200fb359c0ae46e7ad4c9881c",
+  "rules": {
+    "missing_title": {
+      "control": "missing_column",
+      "path": "public.issues.title",
+      "impact": "The shared issue query cannot select the title.",
+      "first_scenario": "shared.issue_iid"
+    },
+    "extra_priority": {
+      "control": "enum_and_default",
+      "path": "public.priority.labels",
+      "impact": "The baseline enum cannot represent the new critical rank.",
+      "first_scenario": "decode an issue with critical priority"
+    },
+    "changed_rank": {
+      "control": "enum_and_default",
+      "path": "public.issues.rank.default",
+      "impact": "Omitting rank creates a high priority issue instead of a normal one.",
+      "first_scenario": "create an issue without specifying rank"
+    },
+    "reset_sequence": {
+      "control": "zeroed_sequence",
+      "path": "public.projects_id_seq.last_value",
+      "impact": "The next project ID is already allocated.",
+      "first_scenario": "create a project"
+    },
+    "orphan": {
+      "control": "orphan",
+      "path": "public.issues.project_id",
+      "impact": "A project join omits an issue whose parent is missing.",
+      "first_scenario": "list issues by project"
+    },
+    "duplicate": {
+      "control": "scoped_iid",
+      "path": "public.issues(project_id,iid)",
+      "impact": "One project has two rows for the same issue IID.",
+      "first_scenario": "look up issue 1 in project 1"
+    },
+    "checksum": {
+      "control": "migration_checksum",
+      "path": "public._sqlx_migrations[1].checksum",
+      "impact": "The installed checksum differs from the original fixture SQL.",
+      "first_scenario": "SQLx bootstrap"
+    }
+  }
+}

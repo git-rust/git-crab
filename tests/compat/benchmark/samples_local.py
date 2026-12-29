@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 import budgets
 import clients
@@ -97,7 +98,7 @@ def verify(record, *, binary_sha256, source_sha):
     return perf["summary"]
 
 
-def fixture(proc, port, token):
+def project_fixture(proc, port, token):
     def api(path, body=None):
         return local.api(proc, port, token, path, body)
 
@@ -111,9 +112,14 @@ def fixture(proc, port, token):
     ledger.require(samples.semantic("project", project, None)
                    and project.get("builds_access_level") == "disabled"
                    and project.get("jobs_enabled") is False, "project fixture")
+    return actor, project
+
+
+def fixture(proc, port, token):
+    actor, project = project_fixture(proc, port, token)
     project_path = f"/projects/{project['id']}"
-    issue = api(project_path + "/issues", dict(title=TITLE))
-    branch = api(project_path + "/repository/branches/main")
+    issue = local.api(proc, port, token, project_path + "/issues", dict(title=TITLE))
+    branch = local.api(proc, port, token, project_path + "/repository/branches/main")
     return identity(actor, project, issue, branch)
 
 
@@ -135,7 +141,14 @@ def measure(proc, port, token, record):
     record["rank_quality"] = ranks(record["performance"])
 
 
-def exercise(root, env, binary, record):
+def serial_workload(proc, port, token, record, *, root, env, binary):
+    record["stage"] = "fixture"
+    record["fixture_sha256"] = fixture(proc, port, token)
+    record["stage"] = "measurement"
+    measure(proc, port, token, record)
+
+
+def exercise(root, env, binary, record, workload, launch):
     def query(statement):
         return snapshot.invoke(env, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", statement).strip()
 
@@ -148,25 +161,29 @@ def exercise(root, env, binary, record):
     record["stage"] = "application"
     token = snapshot.invoke(env, str(binary), "create-user", OWNER).decode().strip()
     ledger.require(bool(token), "missing owner")
+    if launch is not None:
+        launch["start_ns"] = time.perf_counter_ns()
     with local.serve(binary, root, env) as (proc, ports, _):
+        if launch is not None:
+            launch["listeners_ns"] = time.perf_counter_ns()
         ledger.require(clients.digest(f"/proc/{proc.pid}/exe") == record["binary_sha256"], "wrong server")
-        record["stage"] = "fixture"
-        record["fixture_sha256"] = fixture(proc, ports[0], token)
-        record["stage"] = "measurement"
-        measure(proc, ports[0], token, record)
+        if launch is not None:
+            launch["verified_ns"] = time.perf_counter_ns()
+        workload(proc, ports[0], token, record, root=root, env=env, binary=binary)
         record["stage"] = "postcheck"
         record["no_ci"] = query("SELECT (SELECT count(*) FROM ci_pipelines), "
                                 "(SELECT count(*) FROM ci_jobs)") == b"0|0"
         ledger.require(proc.poll() is None and record["no_ci"], "unexpected server or CI state")
 
 
-def run(args, record):
+def isolated(args, record, workload, *, launch=None):
+    """Invoke an in-tree workload with a private PG17 cluster and a verified local app."""
     ledger.hexadecimal(args.source_sha, 40)
     ledger.hexadecimal(args.binary_sha256)
     binary = args.binary.resolve(strict=True)
     ledger.require(clients.digest(binary) == args.binary_sha256, "binary mismatch")
     git = ["git", "-C", ledger.ROOT]
-    record.update(scope=scope(), source_sha_declared=args.source_sha, binary_sha256=args.binary_sha256,
+    record.update(source_sha_declared=args.source_sha, binary_sha256=args.binary_sha256,
                   driver_sha=subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip(),
                   driver_dirty=bool(subprocess.check_output([*git, "status", "--porcelain"])))
     ledger.require(not record["driver_dirty"], "commit the driver before measuring")
@@ -180,8 +197,13 @@ def run(args, record):
                    GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
         with local.smoke.cluster(root, env) as dsn:
             env["DATABASE_URL"] = dsn
-            exercise(root, env, binary, record)
+            exercise(root, env, binary, record, workload, launch)
     record["stage"] = "finished"
+
+
+def run(args, record):
+    record["scope"] = scope()
+    isolated(args, record, serial_workload)
     verify(record, binary_sha256=args.binary_sha256, source_sha=args.source_sha)
 
 
@@ -189,8 +211,8 @@ def interrupt(_signum, _frame):
     raise KeyboardInterrupt
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def trial_cli(description, execute, validate, report):
+    parser = argparse.ArgumentParser(description=description)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--out", type=Path)
     mode.add_argument("--verify", type=Path)
@@ -208,7 +230,7 @@ def main():
             ledger.require(not args.out.resolve().is_relative_to(ledger.ROOT), "keep trial outside checkout")
             with open(args.out, "xb", opener=meter.private_open) as output:
                 try:
-                    run(args, record)
+                    execute(args, record)
                 except (Exception, KeyboardInterrupt):
                     record["blocked_at"] = record["stage"]
                     record["stage"] = "blocked"
@@ -219,13 +241,20 @@ def main():
         else:
             data = args.verify.read_bytes()
             ledger.require(ledger.digest(data) == args.sha256, "digest mismatch")
-        verify(ledger.decode(data), binary_sha256=args.binary_sha256, source_sha=args.source_sha)
-        print(f"GitCrab only, {COUNT} timed GETs, sparse tails, sha256={ledger.digest(data)}")
+        summary = validate(ledger.decode(data), binary_sha256=args.binary_sha256, source_sha=args.source_sha)
+        return report(summary, ledger.digest(data))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, http.client.HTTPException,
             KeyboardInterrupt) as error:
         print("local trial blocked", record.get("blocked_at", "verification"), type(error).__name__, file=sys.stderr)
         return 2
-    return 0
+
+
+def main():
+    def report(_summary, digest):
+        print(f"GitCrab only, {COUNT} timed GETs, sparse tails, sha256={digest}")
+        return 0
+
+    return trial_cli(__doc__, run, verify, report)
 
 
 if __name__ == "__main__":

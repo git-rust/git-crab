@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const gql = require(process.env.GRAPHQL_MODULE);
 const { hasClient, projection } = require('./graphql_documents.cjs');
+const { sourceProof } = require('./graphql_imports.cjs');
 
 const ce = gql.buildSchema(`
   type Query { project: Project! }
@@ -17,9 +18,27 @@ const recipe = {
           fragment Details on Project { headline: title notes @include(if: $show) { pageInfo { hasNextPage } } }`,
 };
 
+const source = 'app/assets/javascripts/cards/read.graphql';
+const details = 'app/assets/javascripts/cards/details.graphql';
+const paging = 'app/assets/javascripts/shared/paging.graphql';
+const imported = {
+  [source]: '#import "./details.graphql"\nquery Card { project { ...Details } }',
+  [details]: '#import "~/shared/paging.graphql"\nfragment Details on Project { headline: title notes { ...Paging } }',
+  [paging]: 'fragment Paging on Notes { pageInfo { hasNextPage } }',
+};
+const transmitted = gql.print(gql.parse(Object.values(imported).join('\n')));
+function proof(changes = {}, query = transmitted, schema = ce, entry = {}) {
+  const operation = { source, line: 2, document_mentions_client: false, ...entry };
+  return sourceProof(gql, schema, { ...imported, ...changes }, 'Card', operation, () => ({ query }));
+}
+
 test('a comment is not an Apollo local selection', () => {
   assert.equal(hasClient(gql, gql.parse('# @client\nquery Card { project { title } }')), false);
   assert.equal(hasClient(gql, gql.parse('query Card { project { title @client } }')), true);
+  assert.equal(proof({ [paging]: 'fragment Paging on Notes { pageInfo @client { hasNextPage } }' }).status,
+    'unsupported_directive');
+  assert.equal(proof({ [paging]: 'fragment Paging on Notes { pageInfo @local { hasNextPage } }' }).status,
+    'unsupported_directive');
 });
 
 test('fragments, aliases and pagination survive projection and type validation', () => {
@@ -36,6 +55,15 @@ test('fragments, aliases and pagination survive projection and type validation',
   assert.equal(changed.candidate_validation, 'invalid');
   assert.equal(changed.source_validation, 'valid');
   assert.equal(changed.projected_sha256, valid.projected_sha256);
+  const link = proof();
+  assert.equal(link.status, 'verified');
+  assert.deepEqual(link.fragments, [
+    { source: details, name: 'Details', line: 2 }, { source: paging, name: 'Paging', line: 1 },
+  ]);
+  assert.match(link.projected_sha256, /^[0-9a-f]{64}$/);
+  assert.deepEqual(proof({ [details]: imported[details].replace('~/', 'ee_else_ce/') }), link);
+  assert.equal(proof({}, transmitted, broken).status, 'invalid_document');
+  assert.throws(() => proof({}, transmitted, ce, { line: 3 }), /operation anchor/);
 });
 
 test('do not treat a missing subscription root as a validated operation', () => {
@@ -49,4 +77,30 @@ test('do not treat a missing subscription root as a validated operation', () => 
 test('reject a client-only directive in projected bytes', () => {
   const local = { ...recipe, query: 'query Card { project { title @client } }' };
   assert.throws(() => projection(gql, ce, ce, local, new Set()), /client selection/);
+  assert.equal(proof({}, transmitted.replace('headline: title', 'title')).status, 'projection_changed');
+  for (const invalid of ['ee/private.graphql', './absent.graphql', '../../outside.graphql', './read.graphql']) {
+    assert.equal(proof({ [details]: imported[details].replace('~/shared/paging.graphql', invalid) }).status,
+      'unresolved_import');
+  }
+  assert.equal(proof({ [paging]: 'query Other { project { title } }' }).status, 'not_fragment');
+  assert.equal(proof({ [source]: imported[source] + '\nquery Other { project { title } }' }).status,
+    'not_sole_operation');
+  assert.equal(proof({ [details]: imported[details] + '\n' + imported[paging] }).status, 'invalid_document');
+  assert.equal(proof({ [paging]: imported[paging] + '\nfragment Extra on Notes { pageInfo { hasNextPage } }' }).status,
+    'invalid_document');
+});
+
+test('pagination survives a response alias on the pageInfo field', () => {
+  const operation = { kind: 'query', query: 'query Read { project { notes { cursor: pageInfo { hasNextPage } } } }' };
+  const result = projection(gql, ce, null, operation, new Set());
+  assert.equal(result.source_validation, 'valid');
+  assert.equal(result.page_info, true);
+  assert.equal(result.fields.find((field) => field.name === 'pageInfo').response_key, 'cursor');
+});
+
+test('a scalar aliased as pageInfo is not a pagination selection', () => {
+  const operation = { kind: 'query', query: 'query Read { project { pageInfo: title } }' };
+  const result = projection(gql, ce, null, operation, new Set());
+  assert.equal(result.source_validation, 'valid');
+  assert.equal(result.page_info, false);
 });

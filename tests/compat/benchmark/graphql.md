@@ -29,7 +29,13 @@ includes variable type and default, fragment-expanded document digest,
 aliases, selected field types, referenced roots, and the enum and input
 object definitions. GraphQL.js validates projected selections independently
 against each available schema. `uncovered_roots` lists CE roots without a
-source selection. A selection does not imply execution or validation success.
+source selection. The `page_info` marker tracks the selected field name
+even when its response key is an alias. A selection does not imply execution
+or validation success.
+
+Quality runs the six Node projection tests with the same GraphQL package as
+the CE catalog. Keep the two TAP totals in the frontend job in sync when
+adding tests. A skipped case or empty collection fails the job.
 
 | CE source classification | Count | Required evidence |
 | --- | ---: | --- |
@@ -78,3 +84,75 @@ cursor follow-ups, complete error paths for legacy captures, subscription
 events, opposite-origin writes and fresh reads remain separate work.
 Root rows link regression issues #728, #729, #730, #769, #772, #792 and #825.
 Neither static rows nor individual request counts contribute behavioral votes.
+
+## Plan the next T03 requests offline
+
+Use the [request planner](graphql_plan.md) to separate roots without a
+source selection from those without a recorded request. It also lists
+operations awaiting a client, fixture or review.
+
+## Link direct CE mutation classes to the schema
+
+Run this private F01 review on an unapproved draft. It uses Python 3.12,
+Git and Ruby with Ripper and JSON (tested with Ruby 3.4.5). The parser
+reads Git blobs as data. It does not load the application. Supply separately
+recorded receipts for the scope lock and profile.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --reviews "$REVIEWS" --e8 "$E8" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/mutation-links")
+python3 -B "$b/graphql_mutations.py" write "${args[@]}"
+python3 -B "$b/graphql_mutations.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_mutations --timeout 90
+```
+
+Inspect every proposed link in `source-links.jsonl`. Require a single class
+with an explicit literal `graphql_name`, a unique direct mount under
+`Types::MutationType` and a required root in the same domain. Only
+experiment, deprecation, Gitaly and scope metadata may accompany a mount.
+Skip aliases, acronyms and unsupported naming conventions. Verify the
+field name, non-null input object and payload type against the pinned
+introspection and confirm the source and schema lines.
+
+On a subsequent draft the same command can propose a method link for
+an already linked mutation file. It rechecks the mount and schema against
+that exact target. Ripper must find a single direct instance definition of
+`resolve`. Its identifier line must equal the lexical `#resolve@1` source
+line and a second lexical definition disqualifies the file. The method and
+class must have the same domain. Review the recorded method, GraphQL name
+and mount lines. Dynamic dispatch and inherited methods remain unresolved.
+
+After review, rebuild F01 with the new reviews and the original scope
+as `--previous`. The diff should contain only the proposed file or method keys
+under `remapped`. Keep all existing scenarios, profile bytes, roles and
+six required legs. This records source provenance, with zero requests,
+zero behavioral passes and no approval.
+
+## Review direct CE query resolvers
+
+Use the same inputs as the mutation review, with a fresh output directory.
+
+```bash
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --reviews "$REVIEWS" --e8 "$E8" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/query-links")
+python3 -B "$b/graphql_queries.py" write "${args[@]}"
+python3 -B "$b/graphql_queries.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_queries --timeout 90
+```
+
+Review the literal field declaration in `app/graphql/types/query_type.rb`,
+the resolver class and the introspection field under `Query`. A proposal
+requires a unique direct field and resolver, a simple symbol name, literal
+nullability matching the pinned schema and the same T03 domain. The parser
+skips block declarations, dynamic resolver expressions, ambiguous names
+and unsupported options. A separate method link requires exactly one
+direct `def resolve` at the line recorded in the source inventory.
+
+Verify the new review file against the original inputs before compiling
+the next draft. Check that the profile is byte-identical. These links show
+source locations only. They do not execute a request, check dynamic Ruby
+dispatch or complete a behavioral contract.

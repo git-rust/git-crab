@@ -135,3 +135,57 @@ fn markdown_api_expands_gfm_emoji_with_and_without_project_context() {
     let plain = api.post(markdown, json!({"text":text,"gfm":false}));
     assert_eq!(plain["html"], format!("<p>{text}</p>\n"));
 }
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
+fn merge_request_description_links_only_readable_local_issues() {
+    let root = tempfile::tempdir().expect("temporary directory");
+    let postgres = Postgres::start(root.path());
+    let (_app, base) = serve(postgres.forge(), root.path());
+    let author = GitAccount::create(&postgres, root.path(), &base, "author");
+    let reader = GitAccount::create(&postgres, root.path(), &base, "reader");
+    let api = Api::new(&base, &author);
+    let visitor = Api::new(&base, &reader);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"references","visibility":"public","initialize_with_readme":true}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let issues = format!("{scope}/issues");
+    let first = api.post(&issues, json!({"title":"Schedule"}));
+    let second = api.post(&issues, json!({"title":"Draft","confidential":true}));
+    assert_eq!(first["iid"], 1);
+    assert_eq!(second["iid"], 2);
+    api.post(
+        &format!("{scope}/repository/files/change"),
+        json!({"branch":"sample","start_branch":"main","content":"change","commit_message":"Add sample"}),
+    );
+    let source = "Related to #1 and #2. Keep `#1` and #3.";
+    let mr = api.post(
+        &format!("{scope}/merge_requests"),
+        json!({"title":"Sample change","source_branch":"sample","target_branch":"main",
+               "description":source}),
+    );
+    let detail = format!("{scope}/merge_requests/{}", mr["iid"]);
+    assert_eq!(api.get(&detail)["description"], source);
+    let page = format!("/author/references/-/merge_requests/{}", mr["iid"]);
+    for (actor, confidential) in [(api, true), (visitor, false), (api, true)] {
+        let html = actor.expect("GET", &page, None, 200);
+        let (description, field) = html
+            .split_once(r#"data-testid="description-content""#)
+            .and_then(|(_, body)| body.split_once("<textarea"))
+            .expect("merge request description");
+        let value = field.split_once('>').expect("description input").0;
+        assert!(value.contains(&format!(r#"data-value="{source}""#)));
+        for (issue, visible) in [(&first, true), (&second, confidential)] {
+            let url = issue["web_url"].as_str().expect("work item URL");
+            assert_eq!(
+                description.matches(&format!(r#"href="{url}""#)).count(),
+                usize::from(visible)
+            );
+        }
+        assert!(description.contains(">#1</a>"));
+        assert!(description.contains("<code>#1</code>"));
+        assert!(description.contains(" and #3."));
+    }
+}

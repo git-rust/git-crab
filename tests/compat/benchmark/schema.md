@@ -68,3 +68,6 @@ Structural differences and query preparation failures remain in the report. An i
 command fails. The diagnostic has no API, UI, DB Swap or performance verdict. Rails execution,
 real background migration state, populated native copies, validated translators and application
 readback remain separate tasks.
+
+Use the [D02 impact controls](schema_impact.md) to reproduce six classes of mismatch
+on a disposable schema and replay the evidence without PostgreSQL.

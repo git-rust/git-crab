@@ -29,6 +29,180 @@ Exit 0 means the scope was approved. Exit 1 means that the compiler wrote a scop
 * 601 rows carry `e8_assignment`. The remaining 3,400 have no E8 assignment. A registration identifies a client and intended predicate. The executable workload still needs a fixture and specific `scenario_ids`. Keep the 358 page entries and 21 capability gaps separate from the five E8 families.
 * `diff.json` lists added and removed keys, changed definitions under `remapped` and new exclusions of existing keys under `excluded`. Changing an anchor or its metadata can change a definition. None of these counters represents a compatibility percentage.
 
+For the optional W01/T01 profile, [bind the six inherited Developer
+examples](qa_review.md) using the pinned local reports. Each binding is
+a draft for review and leaves all six legs blocked.
+
+For a separate file-level review, [link single-example QA files](qa_source_links.md)
+to their required T01 IDs without changing any bindings.
+
+## Link literal T02 declarations to registered REST v4 routes
+
+For a private draft, parse the pinned CE Git blobs as data with Ruby Ripper.
+Use a trusted Ruby on PATH with JSON and Ripper (tested on Ruby 3.4.5).
+Supply the independently recorded SHA-256 receipts for the previous
+scope lock and profile. The review rebuilds F01, checks the original
+inventory and profile bindings and compares the registered routes to
+the CE 19.6.2 capture.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --e8 "$E8" --reviews "$REVIEWS" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/rest-links")
+python3 -B "$b/rest_declarations.py" write "${args[@]}"
+python3 -B "$b/rest_declarations.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_rest_declarations --timeout 90
+```
+
+Inspect each file, line, owner and direct mount in `source-links.jsonl`.
+Repeated mounts of the same class in the unprefixed v4 namespace
+are recorded together. A declaration must resolve to a unique verb and
+literal path through supported resource or namespace blocks. Keep
+parameter names and require the same domain and a required target with
+all six legs. Unclassified owners, dynamic or ambiguous declarations
+and previously reviewed sources stay unchanged. These links establish source provenance only. The tool
+executes no requests and awards no compatibility credit.
+
+In an explicit parent resource, a bare `resource do` or `namespace do`
+can group routes under a shared filter. For example, the export handlers in
+`lib/api/project_export.rb` keep the `/projects` prefix. Only an argument-free
+block with no block parameters inherits the prefix. Inspect the nested
+declarations for collisions with routes directly on the parent. A static
+link does not establish that a feature flag or authorization check allows
+the request.
+
+A reopened class such as `API::Integrations` can contain a separate API
+inside a Ruby module. Check the outer class mount and the full inner
+owner, including the module name. The inner class must inherit directly
+from `::API::Base` and have its own mount. For example, the two Jira
+`Subscriptions` classes retain their distinct `JiraConnect` and `JiraForge`
+owners. The parent mount supplies no URL path or endpoint by itself.
+
+For the two qualified Error Tracking class names, check the `request_spec`
+field in each proposed link. `lib/api/error_tracking/client_keys.rb` and
+`project_settings.rb` declare `ErrorTracking::ClientKeys` and
+`ErrorTracking::ProjectSettings` under `module API`. Require one direct
+v4 mount for each full name, a direct `::API::Base` superclass and a
+single defining file among the inspected API sources. Each of the three
+verb and path pairs per file must match its own literal request description
+under the same fully qualified RSpec owner. The declaration and spec blobs
+are pinned separately. A conflicting owner, missing description or
+duplicate mount blocks the draft. The review reads these specs without
+executing Ruby examples or inferring feature availability.
+
+For the two MLflow entrypoints, check the extra `entrypoint` record.
+It contains the reviewed CE file and blob, the outer mount, the project
+prefix and the inner mount line for the child class. The prefix constant
+is accepted only in these two pinned files. A missing or ambiguous parent,
+an unexpected child or a changed blob blocks the draft. Keep wildcard
+paths and cross-domain declarations unresolved.
+
+A literal Grape `segment` preserves all path parameters. For example, in
+`lib/api/boards.rb` and `lib/api/group_boards.rb`, the same
+`segment ':id/boards/:board_id'` belongs to different parent resources.
+The `route_param :id` block adds `/:id` before nested resources. Accept
+only a single parameter symbol, optionally followed by the literal
+Integer type and description form in `lib/api/organizations.rb`. Leave
+computed segments, extra arguments, unknown metadata or conflicting
+owners for review. Count collisions across ordinary and nested declarations
+before proposing links.
+
+F01 also records a verb that inherits its entire path from the surrounding
+resource, such as `get do` inside `resource :projects`. The file, declaration
+and occurrence distinguish repeated verbs. A single-line keyword form is
+a discovery hint. Only literal symbols for `urgency` and `feature_category`
+can qualify for an inherited path link. A computed value, format option,
+duplicate keyword or second declaration of the same endpoint needs review.
+Rebuild the input scope first when upgrading an inventory that lacks these
+declarations. Inspect the additions against the previous scope separately
+from the proposed links.
+
+After review, recompile with the proposed `reviews.jsonl` and the
+original scope as `--previous`. Check that the remapped set equals the
+proposed `ce_api_route` IDs, with no additions, removals or exclusions.
+The profile must remain byte-identical. Exit 1 still indicates a blocked
+draft when unresolved rows remain.
+
+## Route CE source declarations
+
+Declarations inherit the driver of their source file. REST API and controller methods use T02.
+The GraphQL controller, schema, application types and shared GraphQL infrastructure use T03.
+Upstream specs, QA and Jest stay on T01 even when the code they exercise uses another driver.
+
+A product name in a path or declaration has priority. For a remaining source the
+[owner table](owners.py) tries an exact Ruby or Rake file, then the narrowest
+reviewed component by whole path segments. The routing hint records the file
+(`ce_file/`) or root (`ce_component/`). For example, `lib/gitlab.rb` provides
+version information for W11. That assignment does not extend to files under
+`lib/gitlab/`. The schema reflection helpers in `lib/gitlab/reflections/` belong
+to D02. The general YAML loader is instance infrastructure in W11. The CI
+configuration entry definitions stay in W07.
+
+For specs, check reviewed test-only roots before looking for a corresponding
+source file. A Jest DOM shim belongs to the test infrastructure owner. A
+`spec/workers/merge_worker_spec.rb` row keeps its own T01 anchor while pointing
+at `app/workers/merge_worker.rb` in W05. The GitLab task mirror maps
+`spec/tasks/gitlab/backup_rake_spec.rb` to `lib/tasks/gitlab/backup.rake` in D01.
+API schema fixtures keep their original T02 driver.
+
+When extending the table, inspect a pinned source unit and its specs. Use an
+exact file for mixed directories and a component only for a coherent subtree.
+Keep an unknown sibling as a negative control. Run the focused checks from the
+repository root.
+
+```sh
+python3 -B scripts/compat.py run compat.benchmark.test_source_owners --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_inventory --timeout 90
+```
+
+Recompile with the same review inputs and `--previous` as above. For an
+ownership-only update, check that only previously unclassified rows were
+remapped. Counts, dispositions, scenario bindings and exclusions must be
+unchanged. An explicit review still overrides the table. An unknown sibling
+still blocks approval, and a routed discovery still needs a disposition.
+Rebuild any bound selector index after a routing change. Retain the original
+lock with historical evidence.
+
+## Apply the CE 19.6.2 routing review
+
+The optional [routing review](ce-19.6.2-routing.jsonl) assigns the 21 previously unclassified service settings in `config/gitlab.yml.example`. It also records the pinned declarations of `gitaly_enforce_requests_limits` and `gitaly_mep_mep`. Both have type `undefined` and default to off. Keep the two flags in scope.
+
+```bash
+compile --reviews tests/compat/benchmark/ce-19.6.2-routing.jsonl \
+  --previous "$out/first" --out "$out/routing"
+cat "$out/routing/diff.json"
+```
+
+The review also assigns 2,316 previously unclassified source rows from 2,236
+files. Each entry selects an exact kind and ID. Methods retain their own anchors
+and the file's driver. These decisions do not apply to a new file under the
+same directory. Review assignments when changing the source pin or owner rules.
+
+- Use the feature description and responsible group for flags. For example,
+  the decision log concerns work items (W04), while MLflow limits concern
+  model artifacts (W08). A flag can still need a separate CE availability check.
+- Assign source-specific helpers and tests to the workflow they exercise.
+  Shared UI infrastructure, standalone brand images and reusable test utilities
+  go to W11 for review. In particular, the logo and illustrations
+  `aws_logo.svg`, `experienced.svg` and `novice.svg` have no confirmed consumer
+  in this tree. Their assignment covers the static assets only. Likewise,
+  `spec/fixtures/sample_schema.json` is an empty shared schema with no
+  identified consumer. It stays in W11 for review.
+- Distinguish tools by their job. The permission generator goes to W01 and
+  the backup CLI to D01. Neither assignment proves an executable case.
+
+Against a fresh inventory without reviews, expect 2,339 remapped keys, no
+additions, removals or exclusions and zero behavioral passes. The reviewed
+inventory has no unclassified rows. All 2,339 still need a disposition. To
+use additional reviews, merge fields for each key into a single object in a
+private copy.
+
+To combine a verified local REST queue with the repository contracts, follow
+the [T02 review procedure](rest_review.md). It requires an explicit choice
+for each displaced case and leaves the original inventory unchanged.
+
 ## Review a discovery
 
 Pass a private UTF-8 JSON Lines file with `--reviews`. One object may update each key. The following lines illustrate alternatives for different rows. Replace the sample scenario, reason and review reference with verified ones before use.
@@ -42,11 +216,56 @@ Pass a private UTF-8 JSON Lines file with `--reviews`. One object may update eac
 
 The example project model link illustrates how to track a source obligation. A single detail request cannot establish parity for the model. Promote independent actions to their own cases. Files and lexical declarations initially have `needs_review` and no required legs. Repository markers such as `.keep` have `support`. A linked row needs an existing required target, while a manual support decision needs a reason and a review reference. Neither creates additional behavioral cases. A required contract cannot be demoted to support. Required cases cover A, B, C, converted forward, converted reverse and rollback on isolated installations.
 
-T01–T05 route drivers. W01–W11 route product domains, including W07R for Runner jobs and W08O for OCI. D01–D07 route storage work. A W11 fallback marked `unclassified` blocks approval. Owners can supply a domain and, when established, a candidate source anchor and a static implementation state of `absent`, `partial` or `needs_tests`.
+T01–T05 route drivers. W01–W11 route product domains, including W07R for Runner jobs and W08O for OCI. D01–D07 route storage work. A W11 fallback marked `unclassified` blocks approval even after a reviewer sets `disposition` to `required` and supplies all scenario bindings. Set `domain` explicitly to confirm W11 or choose another owner. Owners can supply a domain and, when established, a candidate source anchor and a static implementation state of `absent`, `partial` or `needs_tests`.
 
 For an undefined flag include `flag_review` with `ce_blob` from the row, `evidence` equal to the exact CE path followed by `#L` and `flag.type_line`, a nonempty `reason` and an issue number in `review`. This resolves only the flag metadata question. A missing type declaration remains blocked. Only a separate `exclusion` with reason `EE-only`, an existing pinned CE source path and line in `evidence` and a review issue can record an exclusion. The compiler checks references offline. A maintainer must assess the justification, including availability on a real CE instance.
 
+## Link a single GraphQL declaration to its required operation
+
+The optional [GraphQL review](ce-19.6.2-graphql-links.jsonl) links 434 frontend
+documents and 12 files under `app/graphql/queries/`. Each file declares one
+named server operation in the pinned CE source. Its T03 operation stays
+required on all six legs. The source link gives no credit for a UI flow,
+an independent fragment, an upstream test or an executed request.
+
+Use the routing review above as the comparison point. These two files have
+disjoint keys.
+
+```bash
+cat tests/compat/benchmark/ce-19.6.2-{routing,graphql-links}.jsonl > "$out/linked.jsonl"
+compile --reviews "$out/linked.jsonl" --previous "$out/routing" --out "$out/linked"
+cat "$out/linked/diff.json"
+```
+
+Expect 446 remapped keys, no additions, removals or exclusions, and 132,829
+discoveries still awaiting a disposition. To review a change, parse the
+pinned CE blob with GraphQL 16.11.0. Keep only a sole operation with no
+imports, fragment spreads, local directives or directives beyond standard
+`@skip` and `@include`. Check the name and line against the T03 inventory.
+Require a valid CE server document with the same printed declaration before
+and after projection. The compiler also checks that the target is the sole
+required operation from this path, has the same blob and owner, and has no
+`@client` marker. Changing a target to another known operation blocks the
+scope with `broken_link`.
+
+For documents that depend on fragments, use the separate
+[imported operation review](graphql_imports.md). It checks the full CE
+document against the browser loader and leaves the fragment files independent.
+
 ## Limits and offline checks
+
+For Ruby relations and validations the compiler consumes the full leading
+identifier before looking for a literal symbol, quoted field or validator
+constant. Option labels such as `validates:` keep the colon. Grape validators
+such as `validates mutually_exclusive:` retain the option. Computed arguments
+and multiline calls keep the leading identifier and line for review.
+An identifier such as `validated_url` can be a local variable. Treat the
+entry as a lexical hint until its use has been checked.
+
+Recompile older drafts against the previous directory. An anchor with
+a corrected key appears as a removal and an addition in the diff. Check
+the original file and line as well as the key before carrying a review
+forward. New hints still need a disposition.
 
 File enumeration follows the selected CE tree in [ce_sources.py](ce_sources.py). Ruby declarations and DDL objects use lexical hints with line numbers. They can miss dynamic definitions and include nested declarations. RSpec, QA and Jest source files remain distinct from executed examples. REST anchors refer to the CE mount and the exact route capture. Web anchors use the entry, template or routes file. A GraphQL file containing `@client` requires separate analysis of client state and transmitted fields. No live behavior follows from static availability.
 

@@ -217,6 +217,62 @@ fn partial_diff_preferences_survive_another_sign_in() {
     assert_eq!(read(&base, &peer), expected);
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn emoji_skin_tone_persists_without_replacing_other_preferences() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Postgres::start(root.path());
+    let user = auth_for(&db, "ordinary");
+    let peer = auth_for(&db, "peer");
+    let read = |base: &str| api(base, PATH, &user, "GET", None, 200);
+    let expected = {
+        let (_app, base) = serve(db.forge(), root.path());
+        let control = api(&base, PATH, &peer, "GET", None, 200);
+        let write = |body| api(&base, PATH, &user, "PUT", Some(body), 200);
+        let mut expected = read(&base);
+        for tone in [
+            "light",
+            "medium_light",
+            "medium",
+            "medium_dark",
+            "default",
+            "dark",
+        ] {
+            let saved = write(json!({"emoji_skin_tone":tone}));
+            if expected["id"].is_null() {
+                assert!(saved["id"].as_i64().is_some_and(|id| id > 0));
+                expected["id"] = saved["id"].clone();
+            }
+            expected["emoji_skin_tone"] = json!(tone);
+            assert_eq!(saved, expected);
+            assert_eq!(read(&base), expected);
+        }
+        expected["view_diffs_file_by_file"] = json!(true);
+        assert_eq!(write(json!({"view_diffs_file_by_file":true})), expected);
+        let header = format!("@{}", user.path().display());
+        let invalid = json!({"emoji_skin_tone":"purple","view_diffs_file_by_file":false});
+        let (status, body) = super::request(
+            &base,
+            PATH,
+            &["-X", "PUT", "-H", &header, "--json", &invalid.to_string()],
+        );
+        assert_eq!(status, 400);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"error":"emoji_skin_tone does not have a valid value"})
+        );
+        assert_eq!(read(&base), expected);
+        expected["emoji_skin_tone"] = json!("medium");
+        expected["show_whitespace_in_diffs"] = json!(false);
+        let mixed = json!({"emoji_skin_tone":"medium","show_whitespace_in_diffs":false});
+        assert_eq!(write(mixed), expected);
+        assert_eq!(api(&base, PATH, &peer, "GET", None, 200), control);
+        expected
+    };
+    let (_app, base) = serve(db.forge(), root.path());
+    assert_eq!(read(&base), expected);
+}
+
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables and curl"]
 async fn partial_diff_preference_validation_and_scopes_do_not_create_rows() {

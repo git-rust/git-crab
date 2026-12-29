@@ -261,8 +261,11 @@ async fn detail(
     .ok_or_else(missing)?;
     let mut result = row.data(true);
     if q.render_html {
+        // Reference resolution uses its own connection and the current reader.
+        drop(db);
         let base = web::path(&app, &project.owner, &project.name, None)?;
-        result["content"] = json!(web::rendered(&row, &base));
+        result["content"] =
+            json!(web::rendered_detail(&app, &repo.actor, &project, &row, &base).await?);
     }
     Ok(Json(result))
 }

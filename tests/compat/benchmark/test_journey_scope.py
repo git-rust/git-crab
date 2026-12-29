@@ -289,6 +289,12 @@ class JourneyScope(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 scope.reviewed(name, digest, True)
 
+    def test_coordinator_cannot_be_relabelled_as_the_core_journey(self):
+        data = contributor()
+        data.update(ci=dict(checked=list(c.timeline())), no_ci=[])
+        with self.assertRaisesRegex(ValueError, "separate scope"):
+            list(scope.core(data))
+
     def test_historical_blob_must_match_retained_git_anchor(self):
         body = ledger.read_file(Path(__file__).parent, "contributor.py")
         with patch.object(scope.subprocess, "check_output", side_effect=[body, b"unexpected"]):

@@ -35,3 +35,134 @@ Exit 0 means the selected local checks held. Exit 1 indicates a difference and
 exit 2 a blocked run. The queue and journal rules are GitCrab observations.
 The pinned CE specs are source anchors only. This run gives no paired, swap,
 performance or component credit. It excludes other integrations and uses no CI jobs.
+
+## Reconcile the release file with the delivered issue change
+
+Add `--publication` to run the [package and release checks](contributor.md#extend-the-same-graph-with-a-package-and-a-release)
+in the same project, before each callback checkpoint. With `--lfs` the
+developer publishes the attachment materialized by the fresh merge clone.
+Without it the source is the merged guide. Both modes publish a different
+baseline file alongside the chosen one.
+
+The issue change carries the merge SHA and the digest of a package file.
+The receiver checks both the object and change fields of each delivery.
+At all four checkpoints the delivered digest must match the bytes fetched
+through the release asset. This includes retry, manual resend and denial
+after membership removal. Only digests and the existing local projections
+are recorded. The hook payload and its credentials stay private.
+
+For the negative control use a new output and add `--publication --fault wrong-file`.
+The real baseline digest is delivered for the correct issue. The callback
+history, package files and release link must pass their own checks. Expect
+exit 1 at W10 `event_to_package`. This control tests the link across the two
+observations. Inspect the complete publication and hook schedules before
+attributing that failure. The existing `wrong-issue` control fails earlier.
+These are single-engine observations, with zero component votes. CI, the paired registry,
+real deployments and CE execution remain open.
+
+## Check the contributor notification
+
+Add `--publication --mail` to the first command. A second loopback receiver
+accepts one message to a fixed synthetic address. It never forwards mail.
+The developer gets that address only after the merge. The owner mentions
+the developer in a note containing the merged commit and file digest.
+The developer must read the same note before and after the first restart.
+The message must name that issue, link to that note and agree with the
+delivery record, including its payload digest.
+
+After revocation the owner posts two more mentions, one on each side
+of another restart. Check the three notes as owner, require 404 as the
+former developer and verify that neither the queue nor the receiver
+gained another message through shutdown. The report keeps the file
+digest and request outcomes. Mail content and addresses stay private.
+
+Repeat with a fresh output and `--fault wrong-mail`. The owner mentions
+the valid baseline file while the release and hook point to the merged
+file. Expect all four checkpoints and 17 mail requests followed by exit 1
+at W10 `mail_to_package`. This local check excludes external SMTP delivery,
+inbound mail and CE behavior.
+
+## Publish the merge artifact as a local OCI image
+
+Use the private [W08O tools and SHA-256 pins](oci_local.md). Add the following
+arguments to the first command, optionally with `--mail`.
+
+```sh
+--publication --distribution "$TOOLS/docker-registry" --skopeo "$TOOLS/skopeo"
+```
+
+Both executables are required together. The developer pushes one inert
+image to the private project's registry under the tag `merged`. Its single
+layer contains the same bytes as the published package. Its configuration
+names the merge commit. The image never runs. Distribution serves the same
+private store in four fresh processes, one per callback checkpoint. Only
+the loopback GitCrab issuer provides credentials. The owner reads the
+manifest by tag and digest, checks complete blobs and ranges, pulls by
+digest through a fresh Skopeo home and compares the project REST listing
+and tag metadata. The repository ID and manifest digest must stay fixed.
+
+A fresh developer grant must allow reads twice before removal. After removal
+and again after another GitCrab restart, fresh grants must deny both reads
+and upload initiation. The owner checks the original bytes after each pair
+of denials. This leaves previously issued tokens untested.
+
+With `--fault wrong-oci` the developer pushes a valid image of the baseline
+file under the correct commit label. All four registry and publication
+checkpoints should complete, followed by exit 1 at W08O `oci_to_package`.
+The report retains status codes, digests, the synthetic repository ID and
+phase outcomes. This local Distribution run gives no GitLab Registry,
+deployment, CI or paired compatibility credit.
+
+## Link the reviewed push job to the release
+
+Use the same private fixture as above with a different fresh output per run.
+Add `--publication --protocol-ci`, then repeat with `--fault wrong-ci`.
+Both accept `--lfs`, `--mail` and the pinned Distribution and Skopeo pair.
+
+Only this mode enables builds on the disposable project. Its contribution
+includes a fixed inert job filtered to the issue branch. The normal mode
+still requires zero pipelines and jobs. After the discussion, before merge,
+the [W07R protocol client](runner_protocol.md) registers a project runner,
+checks the pending push job and verifies its assignment against the exact
+project, topic ref, commit, pipeline and job. It uploads a synthetic trace,
+a ZIP containing the contributor's guide or LFS attachment, and a synthetic
+success update. It never executes a script or follows assignment URLs.
+
+Check all 38 coordinator operations. Before merge and at the four callback
+checkpoints, the owner reads the successful pipeline, job, trace, ZIP and
+member. The developer must get the same member three times, then 404 on
+removal and again on restart. There must be exactly one pipeline and one
+job through both restarts. The owner deletes the registration and checks
+the project runner list. The report keeps selectors, statuses, source pins
+and digests. Credentials, raw assignments and file contents stay private.
+
+For the control, the job succeeds with the **base** guide. Its trace,
+archive and five readbacks must still pass independently. The release
+continues to serve the merged file. Expect exit 1 at W07R
+`artifact_to_package` after all publication and callback checkpoints.
+A matching run exits 0. A blocked lab exits 2. The protocol exercise gives
+no Runner execution, paired CE, deployment or release credit.
+
+## Follow the same merge in Chromium
+
+Use the [journey browser prerequisites](journey_browser.md). Supply a private
+F01 directory and the SHA-256 of its `scope.lock.json` recorded independently
+at compilation. Keep the report outside that directory and both source trees.
+
+```sh
+python3 -B tests/compat/benchmark/contributor_hook.py \
+  --binary "$FORGE_BIN" --binary-sha256 "$DIGEST" --source-sha "$BUILD_SHA" \
+  --ce-source "$CE" --publication --browser-scope "$SCOPE" \
+  --scope-receipt "$SCOPE_RECEIPT" --out "$FRESH_FILE"
+python3 -B scripts/compat.py run compat.benchmark.test_contributor_browser
+```
+
+These options also work with the LFS, mail, registry and coordinator checks
+above. The browser runs before each callback checkpoint because the first
+delivery intentionally interrupts the server. Check 32 selectors on the same
+topic, merge and file, from merge through reload, restart and access removal.
+A successful response for an unrelated issue must fail the identity check.
+Inspect `browser.different` even when another component reports a failure.
+A browser difference alone exits 1 with owner T04. A missing phase, invalid
+receipt or failed decoy control blocks the run. This local check contributes
+zero paired results and leaves other clients, roles and states open.

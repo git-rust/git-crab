@@ -69,10 +69,10 @@ class Content(unittest.TestCase):
 
     def test_profile_and_selectors(self):
         self.assertEqual(list(self.cases), list(content.CASES))
-        self.assertEqual(len(content.CASES), 13)
-        self.assertEqual(len(set(ledger.plan_steps(content.profile()))), 39 * len(ledger.LEGS))
+        self.assertEqual(len(content.CASES), 19)
+        self.assertEqual(len(set(ledger.plan_steps(content.profile()))), 57 * len(ledger.LEGS))
         links = list(content.reviews())
-        self.assertEqual(len(links), 8)
+        self.assertEqual(len(links), 11)
         self.assertCountEqual([c for row in links for c in row["scenario_ids"]], ["w03." + k for k in content.CASES])
         paths = {name: path for name, path, _ in content.plan(self.advanced)}
         self.assertEqual(paths["branch"], "branches/feature%2Fcontent")
@@ -113,6 +113,64 @@ class Content(unittest.TestCase):
         self.assertEqual(content.errors(expected | dict(blob_id="never-export"), expected), ["/blob_id:value"])
         self.assertEqual(content.errors(expected | dict(content=expected["content"] + "\n"), expected), [])
         self.assertEqual(content.errors(expected | dict(content=""), expected), ["/content:value"])
+
+    def test_blob_metadata_tied_to_git_bytes_even_for_symlink(self):
+        for name, path in (("object.binary", content.BINARY), ("object.link", content.LINK)):
+            expected = self.cases[name]
+            self.assertEqual(expected["sha"], self.advanced["blobs"][self.advanced["tip"]][path]["oid"])
+            self.assertEqual(expected["size"], len(content.files(True)[path][1]))
+            wrapped = dict(expected, content=expected["content"] + "\n")
+            self.assertEqual(content.assess(name, expected, 200, JSON, wrapped), [])
+            for patch in (dict(content=""), dict(size=True), dict(sha=self.seed["tip"]), dict(encoding=None)):
+                self.assertTrue(content.assess(name, expected, 200, JSON, expected | patch))
+        self.assertEqual(self.cases["object.link"]["content"], "dG9vbC50eHQ=")
+
+    def test_fast_forward_cannot_reuse_old_binary_metadata(self):
+        old = {name: data for name, _, data in content.plan(self.seed)}
+        self.assertEqual(old["object.link"], self.cases["object.link"])
+        self.assertIn("/sha:value", content.assess("object.binary", self.cases["object.binary"],
+                                                    200, JSON, old["object.binary"]))
+
+    def test_blame_distinguishes_unchanged_lines_and_new_owner(self):
+        before = {name: data for name, _, data in content.plan(self.seed)}
+        expected = self.cases["blame"]
+        self.assertEqual(expected[0], before["blame"][0])
+        self.assertEqual(expected[1]["commit"]["id"], self.advanced["tip"])
+        self.assertEqual(expected[1]["lines"], ["After restart"])
+        self.assertEqual(self.cases["blame.range"], expected[1:])
+        self.assertEqual(content.assess("blame", expected, 200, JSON, expected), [])
+        for bad in (before["blame"], expected[::-1], expected[:1], expected * 2):
+            self.assertTrue(content.assess("blame", expected, 200, JSON, bad))
+        changed = deepcopy(expected)
+        changed[0]["commit"]["id"] = self.advanced["tip"]
+        self.assertIn("/0/commit/id:value", content.assess("blame", expected, 200, JSON, changed))
+
+    def test_range_is_scoped_to_escaped_path_and_branch(self):
+        requests = {name: path for name, path, _ in content.plan(self.advanced)}
+        self.assertEqual(requests["blame.range"], "files/docs%2Fguide.txt/blame?"
+                         "ref=feature%2Fcontent&range%5Bstart%5D=2&range%5Bend%5D=2")
+
+    def test_contributors_follow_only_selected_history(self):
+        case = "contributors.branch"
+        expected = self.cases[case]
+        self.assertEqual(expected[0]["commits"], 3)
+        self.assertEqual(self.cases["contributors.main"][0]["commits"], 1)
+        headers = dict(JSON, link="pages") | {"x-page": "1", "x-per-page": "20", "x-prev-page": "",
+                    "x-next-page": "", "x-total": "1", "x-total-pages": "1"}
+        self.assertEqual(content.assess(case, expected, 200, headers, expected), [])
+        self.assertEqual(content.assess(case, expected, 200, JSON, expected), ["pagination"])
+        self.assertTrue(content.assess(case, expected, 200, headers, [dict(expected[0], commits=4)]))
+        self.assertTrue(content.assess(case, expected, 200, headers, self.cases["contributors.main"]))
+
+    def test_aggregate_keeps_single_new_read_difference(self):
+        rows = timeline(self.seed, self.advanced)
+        api = rows[1]["api"]
+        target = next(row for row in api if row["case_id"] == "w03.blame.range")
+        target["differences"] = ["/0/commit/id:value"]
+        self.assertEqual(local.complete(rows), "difference")
+        api.remove(target)
+        with self.assertRaises(ValueError):
+            local.complete(rows)
 
     def test_compare_detects_mode_and_patch(self):
         contract = self.cases["compare.branch"]
