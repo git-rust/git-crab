@@ -230,6 +230,8 @@ struct ListedSnippet {
     snippet: Snippet,
     project_api_id: Option<i64>,
     project_path: Option<String>,
+    project_id: Option<Uuid>,
+    project_level: Option<i32>,
 }
 
 impl Snippet {
@@ -733,7 +735,7 @@ async fn page_rows(
     .map_err(internal)?;
     let rows: Vec<ListedSnippet> = sqlx::query_as(&format!(
         "{projects_sql} SELECT s.*,a.api_id AS author_id,coalesce(a.display_name,a.username) AS author_name,
-            p.api_id AS project_api_id,p.path AS project_path
+            p.api_id AS project_api_id,p.path AS project_path,p.level AS project_level
         {filter_sql} AND ($6::text IS NULL OR s.visibility::text=$6) ORDER BY s.id DESC LIMIT $7 OFFSET $8"
     ))
     .bind(actor)

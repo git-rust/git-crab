@@ -1433,3 +1433,46 @@ fn snippet_http_push_publishes_files_and_keeps_read_only_clients_out() {
     let advertised = checked(git(&viewer_git).args(["ls-remote", remote, "refs/heads/main"]));
     assert!(advertised.starts_with(expected.trim_ascii_end()));
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn snippet_connection_lists_only_visible_nodes_with_a_first_bound() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "listowner");
+    let peer = auth_for(&db, "listpeer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let list = |actor: &tempfile::NamedTempFile, query: &str| {
+        let response = api(
+            &base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({"query":query})),
+            200,
+        );
+        assert!(response.get("errors").is_none(), "{response}");
+        response["data"]["snippets"].clone()
+    };
+    let all = "{snippets{__typename nodes{id}}}";
+    let empty = json!({"__typename":"SnippetConnection","nodes":[]});
+    assert_eq!(list(&owner, all), empty);
+    for title in ["first", "second"] {
+        api(
+            &base,
+            "/api/v4/snippets",
+            &owner,
+            "POST",
+            Some(
+                json!({"title":title,"visibility":"private","files":[{"file_path":"a.txt","content":"a"}]}),
+            ),
+            201,
+        );
+    }
+    assert_eq!(list(&peer, all), empty);
+    assert_eq!(
+        list(&owner, "{snippets(first:1){nodes{title}}}"),
+        json!({"nodes":[{"title":"second"}]})
+    );
+}

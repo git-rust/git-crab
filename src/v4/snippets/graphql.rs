@@ -422,35 +422,101 @@ pub(in crate::v4) async fn content(
     ctx: &Context<'_>,
     ids: Option<Vec<SnippetId>>,
     project_id: Option<ProjectId>,
+    first: i32,
 ) -> Result<SnippetConnection> {
-    let ids = ids.as_deref().unwrap_or_default();
-    let [id] = ids else {
-        return Err(Error::new("Provide one snippet global ID"));
-    };
     let request = ctx.data::<ApiRequest>()?;
     let project_route = project_id
         .as_ref()
         .map(|project| project.number().to_string());
-    let scope = match (id.project, project_route.as_deref()) {
-        (true, Some(project)) => LookupScope::Project(project),
-        (true, None) => LookupScope::GlobalApi,
-        (false, None) => LookupScope::Personal,
-        (false, Some(_)) => return Ok(SnippetConnection { nodes: Vec::new() }),
-    };
-    let nodes = match lookup(&request.app, &request.actor, id.number, scope, Access::Read).await {
-        Ok((project, snippet)) if project.is_some() == id.project => {
-            vec![SnippetNode {
-                id: *id,
-                snippet,
+    let mut nodes = Vec::new();
+    if first == 0 {
+        return Ok(SnippetConnection { nodes });
+    }
+    if let Some(ids) = ids {
+        if ids.len() > 100 {
+            return Err(Error::new("Too many snippet IDs"));
+        }
+        for id in ids {
+            let scope = match (id.project, project_route.as_deref()) {
+                (true, Some(project)) => LookupScope::Project(project),
+                (true, None) => LookupScope::GlobalApi,
+                (false, None) => LookupScope::Personal,
+                (false, Some(_)) => continue,
+            };
+            match lookup(&request.app, &request.actor, id.number, scope, Access::Read).await {
+                Ok((project, snippet)) if project.is_some() == id.project => {
+                    nodes.push(SnippetNode {
+                        id,
+                        snippet,
+                        project,
+                    });
+                    if nodes.len() == first as usize {
+                        break;
+                    }
+                }
+                Ok(_) => (),
+                Err(error) if matches!(error.0, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) => {
+                    ()
+                }
+                Err(error) => return Err(graphql_error(error)),
+            }
+        }
+    } else {
+        let scope = if project_route.is_some() {
+            super::Scope::Project
+        } else {
+            super::Scope::All
+        };
+        let filter = super::Filter {
+            paging: v4::Pagination {
+                page: None,
+                per_page: Some(first.to_string()),
+            },
+            created_after: None,
+            created_before: None,
+        };
+        let rows = match super::page_rows(
+            &request.app,
+            &request.actor,
+            filter,
+            scope,
+            project_route.as_deref(),
+            None,
+        )
+        .await
+        {
+            Ok((_, rows, _)) => rows,
+            Err(error) if matches!(error.0, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) => {
+                Vec::new()
+            }
+            Err(error) => return Err(graphql_error(error)),
+        };
+        for row in rows {
+            let project = match (
+                row.project_id,
+                row.project_api_id,
+                row.project_path,
+                row.project_level,
+            ) {
+                (Some(id), Some(api_id), Some(path), Some(level)) => Some(ProjectScope {
+                    id,
+                    api_id,
+                    path,
+                    level,
+                }),
+                (None, None, None, None) => None,
+                _ => return Err(Error::new("Invalid project scope")),
+            };
+            nodes.push(SnippetNode {
+                id: SnippetId {
+                    number: row.snippet.id,
+                    project: project.is_some(),
+                },
+                snippet: row.snippet,
                 project,
-            }]
+            });
         }
-        Ok(_) => Vec::new(),
-        Err(error) if matches!(error.0, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) => {
-            Vec::new()
-        }
-        Err(error) => return Err(graphql_error(error)),
-    };
+    }
     Ok(SnippetConnection { nodes })
 }
 

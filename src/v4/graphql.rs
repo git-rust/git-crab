@@ -641,8 +641,9 @@ impl Query {
         ctx: &Context<'_>,
         ids: Option<Vec<snippet_content::SnippetId>>,
         project_id: Option<project_id::ProjectId>,
+        first: Option<i32>,
     ) -> Result<snippet_content::SnippetConnection> {
-        snippet_content::content(ctx, ids, project_id).await
+        snippet_content::content(ctx, ids, project_id, page_size(first, 20)?).await
     }
 
     async fn gitpod_enabled(&self) -> Option<bool> {
