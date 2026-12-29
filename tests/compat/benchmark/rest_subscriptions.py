@@ -291,7 +291,7 @@ def basic(user):
             and (user.get("avatar_url", "") is None or parents.uri(user.get("avatar_url"))))
 
 
-def parent_schema(row, kind):
+def parent_schema(row, kind, *, source_branch="reaction"):
     # Required public_api/v4 fields, restricted to unassigned open parents
     # without labels, milestones or votes. Issue and MR authors differ.
     if not (isinstance(row, dict) and dates(row) and basic(row.get("author"))
@@ -305,7 +305,7 @@ def parent_schema(row, kind):
         return (row.get("assignees") == [] and row.get("due_date", "") is None and row.get("confidential") is False
                 and row["author"].get("locked") is False and parents.uri(row["author"].get("avatar_url")))
     return (row["author"].get("bot") is False and row.get("assignee", "") is None
-            and row.get("source_branch") == "reaction" and row.get("target_branch") == "main"
+            and row.get("source_branch") == source_branch and row.get("target_branch") == "main"
             and all(common.numeric(row.get(k)) and row[k] == row["project_id"]
                     for k in ("source_project_id", "target_project_id"))
             and all(type(row.get(k)) is bool for k in ("merge_when_pipeline_succeeds", "work_in_progress", "squash"))

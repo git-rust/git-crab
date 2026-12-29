@@ -730,6 +730,43 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Merge request reviews and contextual commits (W05)
+
+Use `--approvals` with `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_approvals --timeout 90`
+for offline controls. This plan adds 14 routes for the owner, Maintainer,
+Reporter, outsider and anonymous caller. Two private projects share an
+MR IID. Test the Maintainer's denied deletion in the second project and
+let the owner delete a spare MR in the first. Verify both results after
+restart. The existing MR detail and repository commit routes serve as
+controls and retain their original cases.
+
+Assign a reviewer, reference a closing issue and approve the initial
+revision as two different people. Check timestamps, reviewer state,
+withdrawals, duplicate attempts, user-specific eligibility and the exact
+approver set. Advance the source branch while the author's approval
+remains. CE's `Approvable` checks approvals on the MR. The documented
+setting for removing approvals after new commits applies to Premium and
+Ultimate. Test retention as a CE expectation pending a live comparison.
+A stale approval attempt must return 409 with the current head. Approve
+the revised commit as the Maintainer and check both the parent GET and
+`git ls-remote` against the known fixture revisions.
+
+Keep contextual commits on their own branch. Verify commit ancestry
+on creation, then test the cached GET representation with null parents
+and the additional `CommitWithLink` fields. Cover the 20-entry limit,
+an unknown SHA, duplicate addition and repeated removal. Verify the
+exact hunk and paths on `/changes` with and without unified diff headers.
+Check the full participants set before walking pages in the returned
+order. Validate list filtering, one-item pages, empty tails, total counts
+and same-origin pagination links.
+
+The 161 initial requests end with 98 reads repeated in a fresh process.
+There are six extra MR detail and Git checks initially and three more
+after restart. Only verdicts enter the review package. This plan has no
+project bot for a successful `reset_approvals`, no Workhorse comparison
+for `raw_diffs` and no paired CE evidence. Those obligations remain open.
+
 ## Personal queues, subscriptions and issue links (W01, W04, W05 and W06)
 
 Use `--subscriptions` with `rest_local.py` and `rest_tag_bindings.py`.
