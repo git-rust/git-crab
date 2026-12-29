@@ -109,7 +109,7 @@ def verify_target(directory, run_git, origin, target, base, heads, *, source, re
     checks, forks, reviews = check_review_heads.read_versions(project, [review_line], expected_versions)
     review, = reviews.values()
     require(review["diff_notes"] == 2 and review["diff_threads"] == 1
-            and len(checks) == 4 and not (retained and forks))
+            and len(checks) == 2 and not (retained and forks))
     require([item["source_project_id"] for item in forks] == ([] if source == project else [source]))
     remote = origin + "/" + target["path_with_namespace"] + ".git"
     branch = target["default_branch"]
@@ -126,7 +126,8 @@ def verify_target(directory, run_git, origin, target, base, heads, *, source, re
         run_git(repo, "fetch", "--no-tags", "--no-write-fetch-head", remote, *refspecs)
         require(sorted(run_git(repo, "show-ref").splitlines()) == expected)
         run_git(repo, "fsck", "--strict", "--full")
-        missing = check_review_heads.unreachable(Path(repo), checks)
+        missing, mismatches = check_review_heads.check_commits(Path(repo), checks)
+        require(not mismatches)
         if not retained:
             require([(item["field"], item["sha"]) for item in missing]
                     == [("head_commit_sha", head) for head in heads])
