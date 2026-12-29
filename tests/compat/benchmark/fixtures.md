@@ -624,3 +624,39 @@ transport, protected writes and paired CE behavior require separate runs.
 
 Run the offline controls with
 `python3 -B scripts/compat.py run compat.benchmark.test_fixtures_overlap --timeout 90`.
+
+## Push temporary branches under overlapping grants
+
+Use `--push-cycle` for format 10. Run the two commands in the
+[REST branch diagnostic](#verify-rest-branch-changes-under-overlapping-grants)
+with `--push-cycle` in place of `--branch-cycle` and a fresh output directory.
+Use the same mode for capture and verification. Retain the report digest
+independently. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_fixtures_push --timeout 90`.
+
+The cycle keeps all ten membership phases, REST writes, owner reads and
+base access checks from format 9. In each phase the outsider also uses
+Git over HTTP to push a fresh synthetic commit to an unprotected temporary
+branch in the private project. The same actor pushes a second commit to
+the same branch name in the personal fork. The owner compares the complete
+branch list and exact tips from `git ls-remote` before and after each push,
+removes any created probe branches and checks the original tips again.
+
+| Effective access | `git_push` | `git_ref` | `fork_push` | `fork_ref` |
+| --- | --- | --- | --- | --- |
+| No grant | hidden | false | hidden | false |
+| Reporter | forbidden | false | hidden | false |
+| Developer or Maintainer | created | true | hidden | false |
+
+`created` requires a successful Git porcelain response for the exact new
+ref. An up-to-date ref cannot qualify. The two denial labels require Git
+to report the expected repository as missing or forbidden. Transport
+errors, unexpected refs, changed leases and incomplete cleanup block the
+run with exit 2. A successful response without a matching ref or a denied
+push that changes the ref counts as a difference, with exit 1.
+
+Only the leased loopback endpoints are eligible. Each phase has a fresh
+Git home. Redirects are disabled and only the network commands receive
+process-local HTTP credentials. The report retains the four observations per phase without
+URLs, credentials, command output or Git object IDs. These controls do
+not exercise protected writes or establish paired CE compatibility.
