@@ -215,3 +215,46 @@ state checks or paired results.
 
 Run `python3 -B scripts/compat.py run compat.benchmark.test_contributor_graphql --timeout 90`
 and `python3 -B scripts/compat.py run compat.benchmark.test_journey_graphql --timeout 90`.
+
+## Retain the published package after removing the CI archive
+
+On the disposable contributor lab only, extend the synthetic coordinator
+handoff with `--artifact-lifecycle`. The control and comparison need fresh
+output paths and separate databases. The driver creates both private
+databases on successive invocations.
+
+```bash
+for control in none wrong-retained-file; do
+  python3 -B tests/compat/benchmark/contributor_hook.py \
+    --binary "$FORGE_BIN" --binary-sha256 "$DIGEST" --source-sha "$BUILD_SHA" \
+    --ce-source "$CE" --publication --protocol-ci --artifact-lifecycle \
+    --out "$OUT_DIR/$control.json" --fault "$control"
+done
+python3 -B scripts/compat.py run compat.benchmark.test_contributor_artifacts --timeout 90
+```
+
+The original 38 coordinator steps and four publication checkpoints still
+apply. Inspect the extra `artifact_lifecycle` section for these three stages.
+
+* With the developer still a member, confirm a finite expiry. Anonymous
+  and Developer attempts to delete the archive must return 401 and 403.
+  The Developer keeps it. The job must lose its deadline and retain the
+  original ZIP, its byte count and the trace.
+* After removing membership and restarting, require 404 for attempts to
+  keep or delete the archive as the former Developer. The owner confirms
+  the kept archive, deletes it and checks the job, trace, package and
+  release link. The archive, tree and individual file must all return 404.
+* Restart again and repeat those three missing reads **before** the owner
+  repeats the deletion. Check the original job, trace and publication
+  again. The database must still contain exactly one job and one pipeline.
+
+For `none`, require exit 0. For `wrong-retained-file`, require exit 1 and
+`W08` at `restarted.package`. The last GET deliberately reads the baseline
+file in the same package and must still return 200. Its SHA-256 must differ
+from the reviewed file. Use the fixed loopback paths only. The driver
+compares the release link with the expected path without following it.
+
+The CE job artifact request spec anchors the access and retention checks.
+Repeated deletion and the exact local storage readbacks are diagnostic
+expectations. No scheduled expiry, real Runner, release deployment or
+paired CE result is implied.
