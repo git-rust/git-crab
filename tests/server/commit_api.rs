@@ -617,3 +617,21 @@ fn branch_list_reports_invalid_per_page_by_id_and_path() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn private_branch_list_hides_the_project_from_anonymous_readers() {
+    fixture(|base, scope, _, owner, _| {
+        for project in [scope, "/api/v4/projects/owner%2Fhistory"] {
+            let path = format!("{project}/repository/branches");
+            let list = api(base, &path, owner, "GET", None, 200);
+            assert_eq!(list.as_array().map(Vec::len), Some(2));
+            let (status, body) = super::request(base, &path, &[]);
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_str::<Value>(&body).expect("JSON API error"),
+                json!({"message":"404 Project Not Found"})
+            );
+        }
+    });
+}

@@ -400,7 +400,9 @@ pub(super) async fn branches(
     Path(id): Path<String>,
     Query(q): Query<RefQuery>,
 ) -> WebResult<Response> {
-    let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let (project, repo) = readable_repository(&app, &headers, &id)
+        .await
+        .map_err(super::project_error)?;
     let page = match q.pagination.validate() {
         Ok(page) => page,
         Err(crate::access::WebError(StatusCode::BAD_REQUEST, "Invalid per_page")) => {
