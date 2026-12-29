@@ -222,33 +222,3 @@ def read(origin, credentials, _commit, pid, *, actor, files, groups=None):
         rows.append(project(req, status, media == mime, body_ok(req, raw, files, target, actor)))
         snapshots.append([status, media, ledger.digest(raw)])
     return rows, snapshots[-len(list(requests(True, group=groups is not None))):]
-
-
-def cases_and_links(data, *, group=False):
-    mode, routes, fixture = (GROUP_MODE, GROUP_ROUTES, GROUP_FIXTURE) if group else (MODE, ROUTES, FIXTURE)
-    ledger.require(type(data["format_version"]) is int and data["format_version"] == 1
-                   and data["mode"] == mode and data["routes"] == list(routes)
-                   and re.fullmatch(r"17\.[0-9]+", data["postgres"]) and type(data["unchanged"]) is bool,
-                   "unexpected upload capture")
-    cases, links = {}, []
-    for phase in ("initial", "reloaded"):
-        batch = data[phase]
-        ledger.require(isinstance(batch, list), "missing upload requests")
-        for index, (req, row) in enumerate(zip(requests(phase == "reloaded", group=group), batch, strict=True)):
-            ledger.require(row == project(req, row["status"], row["media_ok"], row["body_ok"]),
-                           "changed upload selector or projection")
-            route, role = req["id"], req["role"]
-            key = f"t02.markdown.{routes[route]}.{role}"
-            case = cases.setdefault(key, dict(case_id=key, domain="W06", config=fixture, role=role,
-                                              data_state=STATE, client="rest-v4", driver="contract",
-                                              legs=list(ledger.LEGS), steps=[]))
-            step = phase+"."+req["step"]
-            kind = "readback" if phase == "reloaded" else "read" if route.startswith("GET ") else "write"
-            case["steps"].append(dict(id=step, kind=kind))
-            links.append(dict(case_id=key, phase=phase, index=index, step=step, route=route,
-                              expected=req["expected"], status=row["status"], differences=row["differences"]))
-    if data["unchanged"]:
-        ledger.require(data["initial"][-len(data["reloaded"]):] == data["reloaded"], "changed upload replay")
-    failed = any(row["differences"] for row in links) or not data["unchanged"]
-    ledger.require(data["outcome"] == ("difference" if failed else "local_match"), "changed upload verdict")
-    return list(cases.values()), links

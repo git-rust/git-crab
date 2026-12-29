@@ -400,3 +400,34 @@ Review all 56 observations against CE 19.6.2
 `spec/requests/api/markdown_uploads_spec.rb` lines 535–806. The sibling
 checks are local isolation expectations. A passing capture gives no CE
 or transfer credit.
+
+## Group and project badges
+
+Use the same private binary, FOSS 19.6.2 and F01 inputs as for group uploads.
+Pass `--badges` to `rest_local.py` and to both `write` and `verify` on
+`rest_tag_bindings.py`. Start each run in a new private folder. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_badges --timeout 90`
+for the offline controls.
+
+Create a private group with a single private project. Its Reporter inherits
+read access. An Owner previews, creates, edits and deletes badges. Repeat an
+update and a delete. Check that the group's badge is visible in project
+lists but project detail and write routes cannot address it. Test both
+directions of the ID mismatch, numeric and encoded paths, separate
+anonymous, outsider and Reporter decisions, missing image URL validation,
+case-sensitive name filters and all pages at one badge per page.
+
+The initial 57 requests end in 33 reads. Repeat those reads after a server
+restart using the original IDs. Compare response bytes and contract headers
+across processes. Keep only status, differing header names and verdicts in
+the capture. No badge link or image is fetched. The scratch database and
+repositories disappear on teardown. A failure to create a required badge
+blocks the run instead of creating a placeholder identity.
+
+Source expectations come from `lib/api/badges.rb`, its helpers and entities,
+`app/models/badge.rb` and the request specs. The Link checks retain the
+route ID from the merged request parameters, as in
+`lib/gitlab/pagination/offset_header_builder.rb:59-66`. The missing field
+check expects a Grape error naming `image_url`. Keep Link and error envelope
+differences visible until checked on the paired CE instance. A locally
+reproduced draft can include differences and grants no behavior credit.
