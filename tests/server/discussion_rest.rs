@@ -2403,3 +2403,35 @@ fn source_removal_preference_snapshots_project_default_at_creation() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn missing_merge_request_discussion_fields_reject_writes_without_changes() {
+    with_project(|api, _, project| {
+        let mr = merge_request(api, project, "");
+        let list = format!("{mr}/discussions");
+        let thread = discussion(api, &mr);
+        let notes = format!("{thread}/notes");
+        let before = api.get(&list);
+        for (method, path, field) in [
+            ("POST", &list, "body"),
+            ("POST", &notes, "body"),
+            ("PUT", &thread, "resolved"),
+        ] {
+            for payload in [None, Some(json!({}))] {
+                let body = api.expect(method, path, payload, 400);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&body).expect("JSON API error"),
+                    json!({"error":format!("{field} is missing")})
+                );
+                assert_eq!(api.get(&list), before);
+            }
+            api.expect(method, path, Some(json!({(field):42})), 422);
+            assert_eq!(api.get(&list), before);
+        }
+        api.post(&notes, json!({"body":"Reply"}));
+        let changed = api.put(&thread, json!({"resolved":true}));
+        assert_eq!(changed["notes"].as_array().map(Vec::len), Some(2));
+        assert_eq!(changed["notes"][0]["resolved"], true);
+    });
+}
