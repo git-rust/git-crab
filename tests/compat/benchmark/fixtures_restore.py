@@ -1,5 +1,6 @@
-"""F04 single-shard recovery on independent local GitCrab installations."""
+"""F04 / D01 single-shard recovery on independent local GitCrab installations."""
 import argparse
+from contextlib import contextmanager
 from copy import copy
 from hashlib import file_digest
 from itertools import combinations
@@ -24,24 +25,43 @@ BRANCH = "fixture-after-checkpoint"
 RESTORED = "fixture-on-restored-copy"
 
 
+class HistoricalReport(ValueError):
+    """Earlier captures have no observation of an unavailable source."""
+
+
+def owned_directory(path):
+    return (path.is_dir() and path.absolute() == path.resolve(strict=True)
+            and path.stat().st_uid == os.getuid())
+
+
 def tree(path):
-    ledger.require(path.is_dir() and not path.is_symlink(), "bad repository root")
+    ledger.require(owned_directory(path), "bad repository root")
     files = {}
-    for item in sorted(path.rglob("*")):
+    pending = list(path.iterdir())
+    while pending:
+        item = pending.pop()
         info = item.lstat()
-        name = str(item.relative_to(path))
+        ledger.require(info.st_uid == os.getuid(), "foreign repository entry")
+        relative = item.relative_to(path)
+        name = str(relative)
         if stat.S_ISDIR(info.st_mode):
             files[name] = None
+            pending.extend(item.iterdir())
         else:
-            ledger.require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid(), "indirect file")
+            ledger.require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "indirect or shared file")
+            if relative.parts[-3:-1] == ("objects", "info") and item.name in ("alternates", "http-alternates"):
+                ledger.require(info.st_size == 0, "external Git object store")
+            ledger.require(item.name != "commondir" or not (item.parent/"HEAD").exists(), "shared Git directory")
             with item.open("rb") as stream:
+                ledger.require(os.path.samestat(info, os.fstat(stream.fileno())), "changed repository file")
                 files[name] = file_digest(stream, "sha256").hexdigest()
     ledger.require(files and any(name.endswith("/HEAD") for name in files), "empty repositories")
     return fixtures.checksum(files)
 
 
 def layers(archive):
-    ledger.require(not archive.is_symlink(), "indirect archive")
+    ledger.require(owned_directory(archive) and {p.name for p in archive.iterdir()} == {"source.dump", "repos"},
+                   "unexpected checkpoint layers")
     return dict(database=snapshot.layer(archive/"source.dump"), repositories=tree(archive/"repos"))
 
 
@@ -65,6 +85,7 @@ def check_origin(origin, root, env, system):
 
 
 def save(root, env, archive, origin, sample):
+    ledger.require(owned_directory(archive) and not any(archive.iterdir()), "fresh checkpoint directory required")
     volume = check_origin(origin, root, env, sample["system"])
     digest = tree(root/"repos")
     dump = archive/"source.dump"
@@ -75,6 +96,44 @@ def save(root, env, archive, origin, sample):
     ledger.require(check_origin(origin, root, env, sample["system"]) == volume and
                    saved["repositories"] == digest == tree(root/"repos"), "unstable checkpoint")
     return dict(volume=volume, layers=saved, sample=fixtures.checksum(sample))
+
+
+@contextmanager
+def offline_source(root, env, volume):
+    """Make both original addresses unavailable while the receiver loads and restarts."""
+    repos, parked = root/"repos", root/"parked-repos"
+    ledger.require(env["PGDATABASE"] == "postgres" and storage(root, env) == volume
+                   and owned_directory(repos) and not os.path.lexists(parked), "wrong source before isolation")
+    control = dict(env, PGDATABASE="template1")
+    state = """SELECT datallowconn, (SELECT count(*) FROM pg_stat_activity WHERE datname='postgres'
+               AND backend_type='client backend') FROM pg_database WHERE datname='postgres'"""
+
+    def observe():
+        system = ledger.digest(admin_local.pg(control, "SELECT system_identifier FROM pg_control_system()"))
+        ledger.require(system == volume["system"] and admin_local.pg(control, state) == b"f|0",
+                       "source database still available")
+        denied = snapshot.invoke(env, "psql", "-XAtq", "-c", "SELECT 1", success=False)
+        ledger.require(denied.returncode == 2 and b"is not currently accepting connections" in denied.stderr,
+                       "source connection denial unverified")
+        ledger.require(not os.path.lexists(repos) and owned_directory(parked)
+                       and local.identity(parked) == volume["repositories"], "source repository still available")
+        return dict(system=system, clients=0, login="denied", repositories="parked")
+
+    ledger.require(admin_local.pg(control, state) == b"t|0", "source unavailable or busy")
+    try:
+        admin_local.pg(control, "ALTER DATABASE postgres ALLOW_CONNECTIONS false")
+        try:
+            repos.rename(parked)
+            proof = dict(before_restore=observe())
+            yield proof
+            proof["after_restart"] = observe()
+        finally:
+            if os.path.lexists(parked):
+                ledger.require(not os.path.lexists(repos) and owned_directory(parked)
+                               and local.identity(parked) == volume["repositories"], "cannot reopen source store")
+                parked.rename(repos)
+    finally:
+        admin_local.pg(control, "ALTER DATABASE postgres ALLOW_CONNECTIONS true")
 
 
 def load(root, env, archive, receipt, sample, systems):
@@ -325,7 +384,7 @@ def exercise(binary, seed_value, profile, binary_sha256, *, git_cycle=False):
         ledger.require(check_origin(changing, root, env, before[TARGET]["system"]) == receipt["volume"],
                        "switched source after mutation")
         ledger.require(tree(root/"repos") != receipt["layers"]["repositories"], "Git mutation absent")
-        with local.cluster() as (fresh, destination):
+        with offline_source(root, env, receipt["volume"]) as isolation, local.cluster() as (fresh, destination):
             restored_system = load(fresh, destination, archive, receipt, before[TARGET],
                                    {r["system"] for r in before.values()})
             restored_storage = storage(fresh, destination)
@@ -353,13 +412,16 @@ def exercise(binary, seed_value, profile, binary_sha256, *, git_cycle=False):
                            "restore write escaped its shard")
         ledger.require(layers(archive) == receipt["layers"], "checkpoint modified during verification")
     return report(seed_value, profile, binary_sha256, fixtures.checksum(receipt), before, after, observations,
-                  git_cycle=measurements)
+                  isolation=isolation, git_cycle=measurements)
 
 
-def report(seed_value, profile, binary_sha256, checkpoint, before, after, observations, *, git_cycle=None):
+def report(seed_value, profile, binary_sha256, checkpoint, before, after, observations, *, isolation, git_cycle=None):
     ledger.hexadecimal(checkpoint)
     ledger.hexadecimal(binary_sha256)
     differences = compare(before, after, seed_value, profile)
+    offline = dict(system=before[TARGET]["system"], clients=0, login="denied", repositories="parked")
+    ledger.require(ledger.encode(isolation) == ledger.encode(dict(before_restore=offline, after_restart=offline)),
+                   "source isolation unverified")
     expected = transitions(before[TARGET]["system"], after[TARGET]["system"])
     ledger.require(ledger.encode(observations) == ledger.encode(expected), "unexpected checkpoint access transition")
     extra = {}
@@ -368,15 +430,19 @@ def report(seed_value, profile, binary_sha256, checkpoint, before, after, observ
         ledger.require(ledger.encode(git_cycle) == ledger.encode(planned), "unexpected checkpoint Git transition")
         extra["git_cycle"] = git_cycle
     return dict(engine="gitcrab", seed=seed_value, profile=profile, checkpoint=checkpoint,
-                format_version=5 if extra else 4, binary_sha256=binary_sha256, transitions=observations,
+                format_version=7 if extra else 6, binary_sha256=binary_sha256, transitions=observations,
+                source_isolation=isolation,
                 before=before, after=after, differences=differences, paired=False, behavioral_passes=0,
                 outcome="difference" if differences else "local_match", **extra)
 
 
 def replay(raw, seed_value, profile, binary_sha256, *, git_cycle=False):
+    if raw.get("format_version") in (2, 3, 4, 5):
+        raise HistoricalReport("collect a new report to verify source isolation")
     ledger.require(not git_cycle or isinstance(raw.get("git_cycle"), dict), "missing checkpoint Git cycle")
     result = report(seed_value, profile, binary_sha256, raw["checkpoint"], raw["before"], raw["after"],
-                    raw["transitions"], git_cycle=raw["git_cycle"] if git_cycle else None)
+                    raw["transitions"], isolation=raw.get("source_isolation"),
+                    git_cycle=raw["git_cycle"] if git_cycle else None)
     ledger.require(ledger.encode(result) == ledger.encode(raw), "changed restore decision")
     return result
 
@@ -410,6 +476,9 @@ def main():
             result = exercise(binary, args.seed, args.profile, args.binary_sha256, git_cycle=args.git_cycle)
             sys.stdout.buffer.write(ledger.encode(result))
         return int(bool(result["differences"]))
+    except HistoricalReport as exc:
+        print("F04 historical report,", exc, file=sys.stderr)
+        return 2
     except (Exception, KeyboardInterrupt) as exc:
         print("F04 restore blocked", type(exc).__name__, file=sys.stderr)
         return 2

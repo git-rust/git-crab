@@ -58,8 +58,15 @@ synthetic fixture and supply no GitCrab or GitLab performance baseline.
 
 Only PostgreSQL and bare Git exist in this profile. Disabled entries, including Gitaly,
 refer exclusively to the fixture topology. An unknown required store blocks acceptance.
+
+For a separate native GitCrab readback use the
+[F04 shard restore](fixtures.md#reset-one-candidate-shard-on-a-private-lab-host). It disables connections to
+the source database and parks the original repository directory throughout the
+receiver's reads, writes and restart. It rejects Git object pool fallback and
+hard-linked files in the copied tree. Its two roles both use GitCrab.
+
 The census of actual application volumes, HTTP and SSH ingress, scheduler and worker
-fences, credential references, durable resume, queue replay and application-native
-readback still require integration with [E8](../../../tools/e8/exchange.md), the
+fences, credential references, durable resume, queue replay and CE readback still
+require integration with [E8](../../../tools/e8/exchange.md), the
 [direct exchange](../db_swap/README.md) and the [benchmark ledger](ledger.md).
 This exercise cannot certify either direction of a CE and GitCrab database swap.

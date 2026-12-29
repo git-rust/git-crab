@@ -81,6 +81,27 @@ class CheckpointGit(unittest.TestCase):
         self.marker = self.phase["marker"]
         return cycle.probe(self.tenant, phase, self.marker, self.histories[self.marker])
 
+    def test_fsck_can_pass_only_because_the_source_pool_is_available(self):
+        env = git_ops._environment(self.root)
+        store = self.root/"receiver"
+        store.mkdir()
+        repo = store/"personal.git"
+        (self.root/"personal").rename(repo)
+        git_ops._local(repo, env, "remote", "remove", "origin")
+        git_ops._local(repo, env, "fsck", "--full", "--strict")
+        restore.tree(store)
+        pool = self.root/"source-only"
+        (repo/"objects").rename(pool)
+        info = repo/"objects/info"
+        info.mkdir(parents=True)
+        (info/"alternates").write_text(str(pool)+"\n")
+        git_ops._local(repo, env, "fsck", "--full", "--strict")
+        git_ops._local(repo, env, "cat-file", "-e", "HEAD^{commit}")
+        with self.assertRaisesRegex(ValueError, "external Git"):
+            restore.tree(store)
+        pool.rename(self.root/"unavailable")
+        self.assertNotEqual(git_ops._git(repo, env, "cat-file", "-e", "HEAD^{commit}").returncode, 0)
+
     def test_six_phases_with_real_objects_and_distinct_source_and_restored_histories(self):
         rows = {key: self.probe(key) for key in self.phases}
         self.assertEqual(rows, cycle.expected(self.graph, self.phases))
@@ -132,7 +153,7 @@ class Replay(unittest.TestCase):
     def setUp(self):
         self.rest = test_fixtures_restore.Restore().result()
         self.rows = cycle.expected(fixtures.plan(35), self.rest["transitions"])
-        self.result = self.rest | dict(format_version=5, git_cycle=self.rows)
+        self.result = self.rest | dict(format_version=7, git_cycle=self.rows)
 
     def test_explicit_mode_and_complete_receipt_required(self):
         self.assertEqual(restore.replay(self.result, 35, "small", "b"*64, git_cycle=True), self.result)
